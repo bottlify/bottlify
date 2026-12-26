@@ -44,13 +44,13 @@ function random(seed){
 function shadowed(backend){
     const wrapped = Object.create(backend);
     wrapped.createDynamicBuffer = (/** @type {any} */ descriptor)=>{
-        const { source, ...rest } = descriptor;
+        const { store, ...rest } = descriptor;
         const buffer = backend.createDynamicBuffer(rest);
-        if (source)
+        if (store)
         {
             const unlock = buffer.unlock;
             buffer.unlock = (/** @type {any} */ lock, /** @type {any[]} */ ...more)=>{
-                lock.data.set(source().subarray(lock.offset, lock.offset + lock.length));
+                lock.data.set(store.data.subarray(lock.offset, lock.offset + lock.length));
                 return unlock.call(buffer, lock, ...more);
             };
         }

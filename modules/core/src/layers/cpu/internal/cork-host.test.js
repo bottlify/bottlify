@@ -139,6 +139,21 @@ test('a span of dwords reads signed into an array at an offset, as the words rea
     assert.deepEqual(into.slice(1), [0x12000, 0x12004, 0x12008].map(at=>h.readU32(at) | 0));
 });
 
+test('a result left in ST(0) is never a signalling NaN, as an x87 holds none', ()=>{
+    const { fpu } = host();
+    const kept = new Float64Array(new Uint32Array([0x23456780, 0xfff00001]).buffer);
+    fpu().setResult(kept[0]);
+    assert.deepEqual(fpu().getWords(0), [0x23456780, 0xfff80001], 'by its number');
+    fpu().setWords(0x23456780, 0xfff00001);
+    assert.deepEqual(fpu().getWords(0), [0x23456780, 0xfff80001], 'by its words');
+    fpu().setWords(1, 0x7ff00000);
+    assert.deepEqual(fpu().getWords(0), [1, 0x7ff80000], 'its payload in the low word alone');
+    fpu().setWords(0, 0x7ff00000);
+    assert.deepEqual(fpu().getWords(0), [0, 0x7ff00000], 'an infinity stays one');
+    fpu().setResult(-1.5);
+    assert.equal(fpu().get(0), -1.5);
+});
+
 test('a captured context round-trips every block field', ()=>{
     const h = host();
     const layout = h.blockLayout();

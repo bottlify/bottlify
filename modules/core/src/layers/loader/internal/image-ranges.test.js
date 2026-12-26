@@ -41,6 +41,11 @@ const images = [...readdirSync(FIXTURES).filter(name=>/\.(exe|dll)$/i.test(name)
     .map(name=>({ name, file: new Uint8Array(readFileSync(new URL(name, FIXTURES))) })),
 ...Array.from({ length: 20 }, (_, seed)=>syntheticImage(seed + 1))];
 
+/** Those of more than two frames whose room is mostly their file's: a program's empty megabyte
+ * reads nothing, and is laid out with no byte of it here. */
+const large = images.map(each=>({ ...each, image: parsePe(each.file, { wide: true }) }))
+    .filter(({ file, image })=>image.sizeOfImage > 0x20000 && file.length > image.sizeOfImage / 2);
+
 /** @param {import('./pe.js').PeImage} image */
 const basesOf = image=>[image.imageBase, image.imageBase + 0x130000,
     ...image.bits === 64 ? [image.imageBase + 2 ** 33] : []];
@@ -116,9 +121,7 @@ test('a range whose edge cuts a fixup reads it as the whole image does', ()=>{
 });
 
 test('a frame of an image reads only its own part of the file', ()=>{
-    const { name, file } = images
-        .map(each=>({ ...each, image: parsePe(each.file, { wide: true }) }))
-        .filter(({ image })=>image.sizeOfImage > 0x20000)
+    const { name, file } = [...large]
         .sort((a, b)=>b.image.sizeOfImage - a.image.sizeOfImage)[0];
     const image = parsePe(file, { wide: true });
     /** @type {[number, number][]} */
@@ -154,8 +157,6 @@ test('a frame of an image reads only its own part of the file', ()=>{
 // and the same fill once they are reads right.
 test('an image\'s source fills its frames as the image laid out whole, later where its bytes'
     + ' are on their way', ()=>{
-    const large = images.map(each=>({ ...each, image: parsePe(each.file, { wide: true }) }))
-        .filter(({ image })=>image.sizeOfImage > 0x20000);
     assert.deepEqual(new Set(large.map(({ image })=>image.bits)), new Set([32, 64]));
     assert.ok(large.some(({ image })=>image.sections.some(each=>each.writable)));
     for (const { name, file, image } of large)

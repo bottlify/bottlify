@@ -191,6 +191,7 @@ const TRANSFER_BIASES = [LEGACY.RED_BIAS, LEGACY.GREEN_BIAS, LEGACY.BLUE_BIAS,
 export function installLegacyCalls(context, kernel){
     const { enter, setError, record, setState, setValue, diverge } = kernel;
     const on = (/** @type {number} */ cap)=>record(cap).values[0] !== 0;
+    const stippled = record(GL.POLYGON_STIPPLE);
 
     // --- what the context keeps ---
 
@@ -220,7 +221,7 @@ export function installLegacyCalls(context, kernel){
 
     Object.assign(kernel.side, {
         /** The stipple a draw of filled primitives is cut by, or null when it is off. */
-        polygonStipple: ()=>(on(GL.POLYGON_STIPPLE) ? stipple : null),
+        polygonStipple: ()=>(stippled.values[0] !== 0 ? stipple : null),
         pixelTransfer,
         /**
          * Says that `what` passed by the pixel transfer set: a path whose

@@ -18,9 +18,9 @@
  * guest memory, `--batch` draws a run.
  *
  *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
- *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>]
+ *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--put-out]
  *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
- *       [--stream mixed|shader|states|still] [--floor]
+ *       [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
@@ -37,11 +37,17 @@
  * `--digest` prints instead a hash of everything each frame asked of
  * the GPU, with the fake GPU keeping its log. The calls after the first frame agree
  * for a direct run and a remote one of the same seed (`d3d9-ring-replay.itest.js`).
+ * `--put-out` has every frame of the program's memory no lend holds out as the worker plays, as
+ * a full bottle puts them out, and fails where the worker finds bytes nowhere.
+ * `--makes` adds to a frame that many draws, each from a vertex buffer made for it, filled through
+ * its lock and let go of a frame later.
  * `--capture` writes instead what the worker was sent, the frames after the warm ones marked,
  * for `tools/read/graphics-replay.mjs`.
  * `--stream` takes another frame: `shader`, every draw through the shaders; `states`, each with
  * six states more, a second texture and twenty registers of constants, as a game's; `still`, three
- * draws of four asking for what the one before had. `--floor` says, for one of those three, the
+ * draws of four asking for what the one before had; `appended`, each of vertices and indices the
+ * program put after the last draw's in two dynamic buffers before the run, and each line then says
+ * how many pieces of them a frame lent. `--floor` says, for one of the first three, the
  * worker's time a draw beside the least the same calls cost (`lib/plain-draws.mjs`), and fails
  * where the two ask the device for different things.
  */
@@ -70,6 +76,7 @@ const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-devic
 const { FVF } = await import(inGraphics('webgpu/internal/vertexformat.js'));
 const { createCapture } = await import(inGraphics('remote/capture.js'));
 const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
+const { lendPlay, lendTally } = await import(inGraphics('remote/lend-tally.js'));
 const { placeRings } = await import(inGraphics('remote/ring.js'));
 const { playedDirect3D, recordedDirect3D } = await import(inGraphics('remote/direct3d.js'));
 const { sharedGuest } = await import(inGraphics('remote/lending.fixture.js'));
@@ -88,18 +95,20 @@ const runs = Number(flag('--runs', '1'));
 const topSites = Number(flag('--sites', '12'));
 const seed = Number(flag('--seed', '1'));
 const remote = flag('--mode', 'remote') === 'remote';
+const putOut = args.includes('--put-out');
 const cases = Number(flag('--cases', '0'));
+const makes = Number(flag('--makes', '0'));
 const digest = args.includes('--digest');
 /** Where `--digest` writes each frame's calls as the text it hashed, to compare two runs. */
 const dump = flag('--dump', '');
 const captureOut = flag('--capture', '');
 const stream = flag('--stream', 'mixed');
-if (!['mixed', 'shader', 'states', 'still'].includes(stream))
+if (!['mixed', 'shader', 'states', 'still', 'appended'].includes(stream))
 {
-    throw new Error(`--stream ${stream}: mixed, shader, states or still`);
+    throw new Error(`--stream ${stream}: mixed, shader, states, still or appended`);
 }
 const floor = args.includes('--floor');
-if (floor && (stream === 'mixed' || cases > 0 || !remote))
+if (floor && (stream === 'mixed' || stream === 'appended' || cases > 0 || !remote))
 {
     throw new Error('--floor plays draws by shader alone: --stream shader, states or still,'
         + ' no --cases, --mode remote');
@@ -130,6 +139,9 @@ const TEXTURE_SIZE = 64;
 const DYNAMIC_BYTES = 64 << 10;
 /** The vertices a dynamic draw declares and its indices reach, from its stream's offset. */
 const DYNAMIC_VERTICES = 256;
+/** What a draw of the `appended` stream has of its own: vertices, and indices of them. */
+const OWN_VERTICES = 24;
+const OWN_INDICES = 36;
 /** How many offsets dynamic draws read the buffer from, and how far apart, in vertices. */
 const DYNAMIC_OFFSETS = 64;
 const DYNAMIC_STEP = 8;
@@ -219,12 +231,19 @@ function plain(value, ids, depth = 0){
  */
 async function run(profiler = null, capture = null, kept = null){
     const next = random(seed);
-    const shared = await sharedGuest({ ramBytes: 32 << 20, cacheBytes: CACHE_BYTES });
+    const shared = await sharedGuest({ ramBytes: 32 << 20, cacheBytes: CACHE_BYTES, putOut,
+        unread: (/** @type {string} */ detail)=>{
+            throw new Error(detail);
+        } });
     const cache = await testCache({ budget: CACHE_BYTES - (16 << 20), segmentBytes: 16 << 20,
         memory: shared.run.arena });
     const bytes = shared.ram;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let heap = 16 << 20;
+    /** @type {Map<number, number>} */
+    const sizes = new Map();
+    /** @type {Map<number, number[]>} */
+    const freed = new Map();
     const gpu = createFakeDevice({ quiet: !digest && !kept });
     const backend = createBackend({ scratches: (/** @type {string} */ name)=>
         cache.api.scratch(name), device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
@@ -239,9 +258,18 @@ async function run(profiler = null, capture = null, kept = null){
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         allocate: (/** @type {number} */ length)=>{
-            const at = heap;
-            heap += (length + 0xff) & ~0xff;
+            // A block given back is the next of its size, as a heap's.
+            const size = (length + 0xff) & ~0xff;
+            const back = freed.get(size)?.pop();
+            const at = back ?? heap;
+            heap += back === undefined ? size : 0;
+            sizes.set(at, size);
             return at;
+        },
+        free: (/** @type {number} */ address)=>{
+            const size = /** @type {number} */ (sizes.get(address));
+            freed.has(size) || freed.set(size, []);
+            /** @type {number[]} */ (freed.get(size)).push(address);
         },
     };
     let workerMs = 0;
@@ -410,6 +438,56 @@ async function run(profiler = null, capture = null, kept = null){
         D3DPOOL.DEFAULT, dynamicMade), 'CreateVertexBuffer');
     const dynamic = dynamicMade.buffer;
     const dynamicPointer = pointerOf(dynamic);
+    /** The two buffers the `appended` stream fills, a part a run. @type {any[]} */
+    const appended = [];
+    if (stream === 'appended')
+    {
+        /** @type {{ buffer?: any }} */
+        const ownVertices = {};
+        ok(device.CreateVertexBuffer(draws * OWN_VERTICES * STRIDE,
+            D3DUSAGE.DYNAMIC | D3DUSAGE.WRITEONLY, 0, D3DPOOL.DEFAULT, ownVertices),
+        'CreateVertexBuffer');
+        /** @type {{ buffer?: any }} */
+        const ownIndices = {};
+        ok(device.CreateIndexBuffer(draws * OWN_INDICES * 2,
+            D3DUSAGE.DYNAMIC | D3DUSAGE.WRITEONLY, D3DFMT_INDEX.INDEX16, D3DPOOL.DEFAULT,
+            ownIndices), 'CreateIndexBuffer');
+        appended.push(ownVertices.buffer, ownIndices.buffer);
+    }
+    const appendedPointers = appended.map(pointerOf);
+    /** Where the program writes each of them this frame. */
+    const appendedAt = [0, 0];
+    /**
+     * The program's part of draws `first` to `first + count`, put after the last ones: under
+     * locks the guest answers itself, so nothing but the draws says what was written.
+     * @param {number} first @param {number} count @param {number} f
+     */
+    const append = (first, count, f)=>{
+        for (const [which, buffer] of appended.entries())
+        {
+            const own = which === 0 ? OWN_VERTICES * STRIDE : OWN_INDICES * 2;
+            if (first === 0)
+            {
+                onEngine(()=>lockAndFill(buffer, at=>{
+                    appendedAt[which] = at;
+                }, D3DLOCK.DISCARD));
+            }
+            const at = appendedAt[which] + first * own;
+            writing(at, count * own);
+            for (let k = 0; k < count * own; k += which === 0 ? 4 : 2)
+            {
+                if (which === 0)
+                {
+                    view.setFloat32(at + k, ((k >> 2) + first + f) % 97 / 97, true);
+                }
+                else
+                {
+                    // Every vertex named, each draw's by the first of its indices.
+                    view.setUint16(at + k, ((k >> 1) * 5 + f) % OWN_VERTICES, true);
+                }
+            }
+        }
+    };
     /** @type {number[]} */
     const textures = [];
     /** @type {any[]} */
@@ -495,6 +573,11 @@ async function run(profiler = null, capture = null, kept = null){
                 (d % DYNAMIC_OFFSETS) * STRIDE * DYNAMIC_STEP, STRIDE);
             record('SetIndices', dynamicIndexPointer);
         }
+        else if (stream === 'appended')
+        {
+            record('SetStreamSource', 0, appendedPointers[0], 0, STRIDE);
+            record('SetIndices', appendedPointers[1]);
+        }
         else
         {
             record('SetStreamSource', 0, vertexBuffers[step.model], 0, STRIDE);
@@ -514,6 +597,12 @@ async function run(profiler = null, capture = null, kept = null){
             }
             record('SetVertexShaderConstantF', 0, COPIED, 4, ...matrix(d, f));
             record('SetPixelShaderConstantF', 0, COPIED, 1, ...step.tint.map(floatBits));
+        }
+        if (stream === 'appended')
+        {
+            record('DrawIndexedPrimitive', D3DPT.TRIANGLELIST, d * OWN_VERTICES, 0,
+                OWN_VERTICES, d * OWN_INDICES, OWN_INDICES / 3);
+            return;
         }
         record('DrawIndexedPrimitive', D3DPT.TRIANGLELIST, 0, 0,
             step.kind === 'dynamic' ? DYNAMIC_VERTICES : VERTICES, first, count);
@@ -641,6 +730,29 @@ async function run(profiler = null, capture = null, kept = null){
         playRing();
     };
 
+    /** The buffers the frame before made. @type {any[]} */
+    const madeBefore = [];
+    /** @param {number} f */
+    const drawMade = f=>{
+        while (madeBefore.length > 0)
+        {
+            madeBefore.pop().release();
+        }
+        for (let k = 0; k < makes; k++)
+        {
+            ok(device.CreateVertexBuffer(VERTICES * STRIDE, D3DUSAGE.WRITEONLY, 0,
+                D3DPOOL.MANAGED, made), 'CreateVertexBuffer');
+            const { buffer } = /** @type {any} */ (made);
+            lockAndFill(buffer, at=>{
+                writing(at, VERTICES * STRIDE);
+                view.setFloat32(at + 4 * k % 256, f, true);
+            });
+            ok(device.SetStreamSource(0, buffer, 0, STRIDE), 'SetStreamSource');
+            ok(device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 2), 'DrawPrimitive');
+            madeBefore.push(buffer);
+        }
+    };
+
     let last = '';
     /** @param {number} first @param {number} count @param {number} f */
     const playRun = (first, count, f)=>{
@@ -657,6 +769,8 @@ async function run(profiler = null, capture = null, kept = null){
         playRing();
     };
 
+    /** What a warm frame lent of the buffers its draws read. @type {any} */
+    let lent = null;
     /** @type {number[]} */
     const engineMs = [];
     /** @type {number[]} */
@@ -668,6 +782,12 @@ async function run(profiler = null, capture = null, kept = null){
     const ids = { last: -1, start: Infinity };
     for (let f = 0; f < frames; f++)
     {
+        // The last warm frame alone: the count costs time of its own.
+        const counted = remote && stream === 'appended' && f === warm - 1;
+        if (counted)
+        {
+            lendPlay(true);
+        }
         if (f === warm)
         {
             capture?.mark(frames - warm);
@@ -701,9 +821,11 @@ async function run(profiler = null, capture = null, kept = null){
         last = '';
         for (let d = 0; d < draws; d += batch)
         {
+            append(d, Math.min(batch, draws - d), f);
             playRun(d, Math.min(batch, draws - d), f);
         }
         drawCases(f);
+        onEngine(()=>drawMade(f));
         const presented = onEngine(()=>{
             ok(device.EndScene(), 'EndScene');
             return device.Present();
@@ -716,6 +838,11 @@ async function run(profiler = null, capture = null, kept = null){
         await device.idle?.();
         const replayed = performance.now() - replay0 - (workerMs - taken0);
         marks.mark(MARKS.worker);
+        if (counted)
+        {
+            lent = { ...lendTally.kinds.dynamic };
+            lendPlay(false);
+        }
         if (f >= warm)
         {
             engineMs.push(engineTotal - engine0);
@@ -751,8 +878,8 @@ async function run(profiler = null, capture = null, kept = null){
     {
         end();
     }
-    return { engineMs, workerFrameMs, replayMs, digests, profile, errors: digest ? gpu.errors : [],
-        drawn: Math.floor(gpu.stats.draws / frames) };
+    return { engineMs, workerFrameMs, replayMs, lent, digests, profile,
+        errors: digest ? gpu.errors : [], drawn: Math.floor(gpu.stats.draws / frames) };
 }
 
 /**
@@ -853,7 +980,7 @@ if (floor)
 }
 for (let r = 0; r < runs; r++)
 {
-    const { engineMs, workerFrameMs, replayMs } = await run();
+    const { engineMs, workerFrameMs, replayMs, lent } = await run();
     const sorted = [...engineMs].sort((a, b)=>a - b);
     console.log(`run ${r + 1}: engine ${median(engineMs).toFixed(2)} ms a frame (min `
         + `${sorted[0].toFixed(2)}, max ${sorted[sorted.length - 1].toFixed(2)})`
@@ -861,7 +988,9 @@ for (let r = 0; r < runs; r++)
             + `${Math.min(...workerFrameMs).toFixed(2)})` : '')
         + `; replay ${median(replayMs).toFixed(2)} (min ${Math.min(...replayMs).toFixed(2)})`
         + (floor ? `; the worker with its replay ${
-            aDraw(median(workerFrameMs.map((ms, k)=>ms + replayMs[k])))}` : ''));
+            aDraw(median(workerFrameMs.map((ms, k)=>ms + replayMs[k])))}` : '')
+        + (lent ? `; lent ${lent.lends} pieces, ${(lent.bytes / 1024).toFixed(0)} KB a frame`
+            : remote && stream === 'appended' ? '; pieces lent: not measured (--warm 0)' : ''));
 }
 if (floor)
 {

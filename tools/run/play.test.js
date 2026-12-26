@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeBundle } from '../lib/btl.mjs';
 import { ensureEntry, servePlayer } from './play.mjs';
-import { hotBytesOf } from './play/modes.js';
+import { hotBytesOf, settingsOf } from './play/modes.js';
 
 const MAKE_BTL = fileURLToPath(new URL('../bundles/make-btl.mjs', import.meta.url));
 
@@ -37,6 +37,35 @@ test('the most a space of the cache holds is written in MiB, and nothing else is
     assert.deepEqual(hotBytesOf({ blocks: 16, texels: 0.5 }), { blocks: 16777216, texels: 524288 });
     assert.throws(()=>hotBytesOf(/** @type {any} */ ({ blocks: '16 MiB' })), /blocks/);
     assert.throws(()=>hotBytesOf({ texels: 0 }), /texels/);
+});
+
+test('an address sets a run, each parameter over its mode, and one not known is refused', ()=>{
+    const of = (/** @type {string} */ address)=>settingsOf(new URLSearchParams(address)).options;
+    assert.deepEqual(of(''), {});
+    assert.deepEqual(of('cores=1&memory=512&translationStore=0'), { cpu: { cores: 1 },
+        memorySize: 536870912, cork: { config: { store: null } } });
+    assert.deepEqual(of('mode=checked&cork={"callDepth":8}&executors=2'), { cpu: { cores: 2 },
+        cork: { config: { checkReads: true, callDepth: 8 } } });
+    assert.deepEqual(of('drive=0&graphics=off&concurrency=2&cacheHot={"blocks":1}'), {
+        cache: { hotMost: { blocks: 1048576 } }, driveGuestCalls: false, concurrency: 2,
+        device: { graphicsWorker: false } });
+    assert.throws(()=>of('core=1'), /no setting "core"; there are: mode, cores/);
+    assert.throws(()=>of('cores=one'), /cores=one is no number/);
+    assert.deepEqual(settingsOf(new URLSearchParams('bottle=a'), ['bottle']).options, {});
+    assert.throws(()=>of('screen=big'), /screen=big is no size/);
+});
+
+test('the launcher\'s mode gives what it gives, and each of it may be said otherwise', ()=>{
+    const of = (/** @type {string} */ address)=>settingsOf(new URLSearchParams(address));
+    const { options, mount, sound, network } = of('mode=launcher&cores=1&memory=512');
+    assert.deepEqual(options, { cpu: { cores: 1 }, memorySize: 536870912, concurrency: 2,
+        windows: 'auto', gpuProfile: 'host', machine: 'x86', graphics: { driverRules: 'current' },
+        maxFps: 60, quantum: 100000, screen: { width: 1024, height: 768, bitsPerPixel: 32 } });
+    assert.deepEqual([mount, sound, network], [{ prefetch: false }, true, true]);
+    const other = of('mode=launcher&concurrency=1&sound=0&prefetch=1');
+    assert.deepEqual([other.options.concurrency, other.sound, other.mount],
+        [1, false, { prefetch: true }]);
+    assert.deepEqual([of('').mount, of('').sound], [{}, undefined]);
 });
 
 test('the program\'s image comes out of the bundle beside it, once', async()=>{

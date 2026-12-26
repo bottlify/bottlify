@@ -23,20 +23,30 @@ export function collectDeleted(kernel, object){
     const texture = 'levels' in object ? object : null;
     if (group.contexts > 1
         || (texture ? group.textures : group.renderbuffers).objects.get(object.name) === object
-        || [...group.framebuffers.values()].some(fbo=>fbo
-            && [...fbo.attachments.values()].some(held=>attachedObject(held) === object))
-        || (texture && [...group.textures.objects.values()].some(other=>other?.view?.root
-            === texture)))
+        || (group.framebuffers.size > 0 && attachedIn(group, object))
+        || (texture?.levels.viewed && viewedIn(group, texture)))
     {
         return;
     }
     if (texture)
     {
         giveBackTexture(kernel, texture);
+        // A view's levels are its root's, and no lists of its own.
+        texture.view === undefined && group.textures.letGo(texture);
         return;
     }
     kernel.renderbufferGone?.(/** @type {import('./objects.js').RenderbufferObject} */ (object));
 }
+
+/** Whether a framebuffer has `object` attached. @param {import('./objects.js').ShareGroup} group
+ * @param {object} object */
+const attachedIn = (group, object)=>[...group.framebuffers.values()].some(fbo=>fbo
+    && [...fbo.attachments.values()].some(held=>attachedObject(held) === object));
+
+/** Whether a view of `texture` lives. @param {import('./objects.js').ShareGroup} group
+ * @param {object} texture */
+const viewedIn = (group, texture)=>[...group.textures.objects.values()].some(other=>
+    other?.view?.root === texture);
 
 /**
  * A texture's copy on the device and its levels' bytes.
@@ -58,6 +68,25 @@ export function giveBackList(list){
     list?.held.forEach(held=>held.release());
 }
 
+/** What a store given back reads as. */
+const NO_WORDS = new ArrayBuffer(0);
+
+/**
+ * A linked program's uniforms, once nothing runs it: draws have copied what they read of them.
+ *
+ * @param {import('./glsl-link.js').Executable | null} executable
+ */
+export function giveBackExecutable(executable){
+    if (executable)
+    {
+        executable.held.release();
+        executable.store = new Uint8Array(NO_WORDS);
+        executable.floats = new Float32Array(NO_WORDS);
+        executable.ints = new Int32Array(NO_WORDS);
+        executable.words = new Uint32Array(NO_WORDS);
+    }
+}
+
 /**
  * Every object of a group whose last context is deleted: no name of it can be asked for
  * again, so what they hold goes now. A context sharing the group later finds it empty.
@@ -70,6 +99,7 @@ export function giveBackGroup(kernel){
     group.renderbuffers.objects.forEach(object=>kernel.renderbufferGone?.(object));
     group.buffers.objects.forEach(buffer=>kernel.side.giveBackBuffer?.(buffer));
     group.lists.objects.forEach(giveBackList);
+    group.glsl.objects.forEach(object=>giveBackExecutable(object?.executable ?? null));
     group.framebuffers.clear();
     for (const names of [group.textures, group.renderbuffers, group.buffers, group.lists,
         group.programs, group.glsl])

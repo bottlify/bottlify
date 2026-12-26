@@ -88,7 +88,7 @@
  */
 
 import { whenLeaving } from '../../../system/leaving.js';
-import { bufferTotals } from '../buffer-totals.js';
+import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
 import { PLAYED_APIS } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -98,7 +98,7 @@ import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
 import { watchDevice, watchPlayed } from './worker-watch.js';
-import { createBorrower, placeOf } from './lending.js';
+import { createBorrower, placeOf, putOutOf } from './lending.js';
 import { createPassed } from './order.js';
 import { createShares } from '../internal/sharing.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
@@ -287,6 +287,8 @@ export function serveGraphics(scope, deps){
     let longPassesBy = null;
     /** What its dynamic buffers uploaded (`bufferTotals`). @type {(() => any) | null} */
     let uploadsBy = null;
+    /** And what they hold, by their labels (`buffersHeldLine`). @type {(() => string) | null} */
+    let buffersBy = null;
     /** What its texture uploads had under way. @type {(() => any) | null} */
     let underWayBy = null;
     /**
@@ -858,6 +860,7 @@ export function serveGraphics(scope, deps){
         shadersBy = ()=>backend.shaderStats();
         longPassesBy = ()=>backend.longPasses();
         uploadsBy = ()=>bufferTotals(backend.diagnostics());
+        buffersBy = ()=>buffersHeldLine(backend.diagnostics());
         underWayBy = ()=>backend.uploadFigures();
         return { device, backend, adapter: gpuFacts(adapter.info, device) };
     };
@@ -970,7 +973,9 @@ export function serveGraphics(scope, deps){
             /** @type {NonNullable<typeof lending>} */ (lending).lending,
             (address, length)=>placeOf(/** @type {Uint8Array} */ (memory), table, 0, address,
                 length, entryBytes, frameCount), here,
-            detail=>post({ type: 'divergence', api, detail, severity: 'loss' }), ramStart);
+            detail=>post({ type: 'divergence', api, detail, severity: 'loss' }), ramStart,
+            (address, length)=>putOutOf(/** @type {Uint8Array} */ (memory), table, address,
+                length, entryBytes, frameCount));
         /** The root's number in the capture, once it is written down there. */
         let captured = 0;
         if (capture)
@@ -1039,7 +1044,7 @@ export function serveGraphics(scope, deps){
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
-                frameQueued,
+                frames: latency.frames,
             });
         }
         else if (api === 'd3d10')
@@ -1060,7 +1065,7 @@ export function serveGraphics(scope, deps){
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
-                frameQueued,
+                frames: latency.frames,
             });
         }
         else if (api === 'opengl')
@@ -1103,7 +1108,7 @@ export function serveGraphics(scope, deps){
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
                 onDeviceLost,
-                frameQueued,
+                frames: latency.frames,
                 occlusionCounted,
                 gamma: options.gamma ? { applies: ()=>true, set: ()=>{} } : undefined,
             });
@@ -1126,12 +1131,14 @@ export function serveGraphics(scope, deps){
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 longPass: longPassesBy?.() ?? null,
+                buffersHeld: buffersBy?.() ?? null,
                 uploads: uploadsBy?.() ?? null, uploadsUnderWay: underWayBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: `${heldLine([backendRooms, ...roomsOpen]
                     .map(one=>one.figures().byName))}; ${reserve.line()}`,
                 largeRooms: largeRooms(),
-                screen: screenOn.figures() } : null),
+                screen: screenOn.figures(),
+                keeperCalls: backendCache?.slowCalls() ?? null } : null),
             holding: ()=>ledger?.held ?? null,
             times: latency.times,
             // The batches after it may use what the memory gained. Another thread grew it: the

@@ -131,6 +131,7 @@ import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/
 import { archiveMedia, collectFrom, collectLayer, discOptions, isDiscMedia, placementOf,
     prefixOptions, readZip } from '../../modules/installer/src/index.js';
 import { bundleDir, hostFiles, number as numberOf, option, options } from '../lib/common.mjs';
+import { settingsOf } from '../lib/settings-option.mjs';
 import * as recordFrames from '../../modules/cork/src/runtime/record-frame.js';
 
 const argv = process.argv.slice(2);
@@ -442,7 +443,7 @@ const runOptions = {
     ...argv.includes('--executors') ? { cpu: { cores: number('--executors', 1) } } : {},
     // `--cork JSON`: cork's settings (`EngineConfig`).
     cork: { config: {
-        ...argv.includes('--cork') ? JSON.parse(argv[argv.indexOf('--cork') + 1]) : {},
+        ...settingsOf(argv, '--cork'),
         // `--store memory`: the translations kept for the whole run in memory, in
         // the store's own format, as the origin's file system keeps them for a
         // page, so ngen's next worker finds what the last translated.
@@ -453,7 +454,7 @@ const runOptions = {
     } },
     // `--graphics JSON`: the graphics layer's settings beside these, `guestCode` among them.
     graphics: { raster: false,
-        ...argv.includes('--graphics') ? JSON.parse(argv[argv.indexOf('--graphics') + 1]) : {} },
+        ...settingsOf(argv, '--graphics') },
     ...argv.includes('--worker') ? { device: graphicsDevice() } : {},
     // Nobody at the screen unless `--attended`: then a message box is drawn
     // on the desktop and waits for a key or a click like any dialog.

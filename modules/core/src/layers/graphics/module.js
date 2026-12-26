@@ -6,7 +6,7 @@
 
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
-import { reportedBufferTotals } from './buffer-totals.js';
+import { buffersHeldLine, reportedBufferTotals } from './buffer-totals.js';
 import { createShares } from './internal/sharing.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss, lossOf } from './webgpu/loss.js';
@@ -77,11 +77,28 @@ const subtractRect = (rect, hole)=>{
 /**
  * The windows as a tree: whether each is shown, it and every window it is
  * inside, and the top-level window it is in; the shown top-level windows,
- * bottom to top.
+ * bottom to top. Made once of a list that no one can change: the window
+ * manager hands out one until a window does, and each present asks.
  *
  * @param {ListedWindow[]} windows
  */
 function windowTree(windows){
+    const known = trees.get(windows);
+    if (known)
+    {
+        return known;
+    }
+    const tree = treeOf(windows);
+    if (Object.isFrozen(windows))
+    {
+        trees.set(windows, tree);
+    }
+    return tree;
+}
+/** @type {WeakMap<ListedWindow[], ReturnType<typeof treeOf>>} */
+const trees = new WeakMap();
+/** @param {ListedWindow[]} windows */
+function treeOf(windows){
     const byHandle = new Map(windows.map(window=>[window.hwnd, window]));
     /** @param {ListedWindow} window @returns {ListedWindow | null} the one it is inside */
     const parentOf = window=>(window.child && window.parent
@@ -302,6 +319,16 @@ const SCRATCH = Symbol('graphics scratch');
  * parts as the program makes them.
  */
 const RING_DRAIN_BYTES = 16 << 10;
+
+/**
+ * The graphics worker's calls of the run's keeper that were slow to be answered.
+ * @param {{ late: number, long: number, longMs: number, longest: { ms: number, of: string } }
+ *     | null | undefined} calls
+ */
+const slowCallsLine = calls=>(calls
+    ? `${calls.long} of a second and more, ${calls.longMs.toFixed(0)} ms, the longest ${
+        calls.longest.ms.toFixed(0)} ms (${calls.longest.of || 'none'}), ${calls.late} given up`
+    : NOT_SAID_YET);
 
 /**
  * Direct3D 10's rings as one line a report prints: how often and how long
@@ -575,6 +602,14 @@ export function createGraphicsModule(){
              * @type {import('./webgpu/internal/latency.js').FrameQueued}
              */
             const frameQueued = submitted=>state.shown?.queued(submitted) ?? null;
+            /** The same by calls, for the devices that replay a frame themselves.
+             * @type {import('./webgpu/internal/latency.js').FrameBound} */
+            const frames = {
+                recorded: ()=>state.shown?.frames.recorded() ?? 0,
+                submitted: ticket=>state.shown?.frames.submitted(ticket),
+                dropped: ticket=>state.shown?.frames.dropped(ticket),
+                held: ()=>state.shown?.frames.held() ?? null,
+            };
 
             /**
              * The graphics worker, when the assembling caller made one: the
@@ -950,7 +985,7 @@ export function createGraphicsModule(){
                     onDeviceLost,
                     // Where a full-screen device's gamma ramp is shown.
                     gamma: displayGamma,
-                    frameQueued,
+                    frames,
                 }),
                 // The same wiring, except that the backend is asked for only when
                 // this build has a GPU: a Direct3D 9 object made in a headless
@@ -1001,7 +1036,7 @@ export function createGraphicsModule(){
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     gamma: displayGamma,
-                    frameQueued,
+                    frames,
                 }),
                 // OpenGL asks for a device only when there is one, so it is the
                 // one API here that a headless build can run to a finished frame.
@@ -1077,6 +1112,8 @@ export function createGraphicsModule(){
                     // A context is current on one thread at a time, and another
                     // thread's MakeCurrent or DeleteContext of it is ERROR_BUSY.
                     currentThread: ()=>bridge.callerThread()?.id ?? 0,
+                    onThreadEnd: listener=>kernel.onThreadEnd((/** @type {any} */ thread)=>
+                        listener({ id: thread.id, teb: thread.tebAddress ?? 0 })),
                     // The debug callback (4.3) runs on the thread whose call
                     // made the message.
                     /** @param {{ entry: number, args: number[] }} guestCall */
@@ -1120,6 +1157,7 @@ export function createGraphicsModule(){
                     divergence: config?.divergence,
                     // The answer the other APIs get.
                     compressedTextures: blocksFor(caps).on,
+                    astcTextures: blocksFor(caps).astc,
                     // A timestamp query is read against the program's own timers,
                     // which run on the guest's clock, as the raster does.
                     now: config?.guestNow,
@@ -1131,7 +1169,7 @@ export function createGraphicsModule(){
                     // Direct3D has, as nothing is drawn.
                     formatsTier1: gpuHas('texture-formats-tier1'),
                     rg11b10Renderable: gpuHas('rg11b10ufloat-renderable'),
-                    frameQueued,
+                    frames,
                     // What a program maps lives in its own memory, so a map
                     // hands out an address and an unmap reads what it wrote
                     // (the pages written, where the engine watches them).
@@ -1998,14 +2036,21 @@ export function createGraphicsModule(){
                 ringTrace: (/** @type {number | undefined} */ count)=>ringTrace(count),
 
                 /**
-                 * Where the play of the Direct3D 8 and 9 rings goes on this thread, what the
-                 * program asked for, and which of the lends to the graphics worker were too many
-                 * (`ring-tally.js`, `lend-tally.js`), told from now on while `on`: a debugging
+                 * Where the play of the Direct3D 8 and 9 rings goes on this thread and what the
+                 * program asked for (`ring-tally.js`), told from now on while `on`: a debugging
                  * switch.
                  *
                  * @param {boolean} [on]
                  */
-                ringPlay: (/** @type {boolean | undefined} */ on)=>[...ringPlay(on), ...lendPlay(on)],
+                ringPlay: (/** @type {boolean | undefined} */ on)=>ringPlay(on),
+
+                /**
+                 * Which of the lends to the graphics worker were too many (`lend-tally.js`), told
+                 * from now on while `on`: apart from `ringPlay`, whose times it would be in.
+                 *
+                 * @param {boolean} [on]
+                 */
+                lendPlay: (/** @type {boolean | undefined} */ on)=>lendPlay(on),
 
                 /**
                  * Turns the draw check on or off as the program runs: each draw
@@ -2131,10 +2176,16 @@ export function createGraphicsModule(){
                         workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
                         // What it asked in one piece over 1 MiB; this thread's are the cache's.
                         workerLargeRooms: worker?.gpuMemory?.largeRooms ?? null,
+                        // Calls the keeper's thread was a second and more to answer it, on a line.
+                        workerKeeperCalls: slowCallsLine(worker?.gpuMemory?.keeperCalls),
                         // Whether the device that draws keeps a long pass whole (A361).
                         longPass: worker
                             ? worker.gpuMemory?.longPass ?? 'not said: the worker has not answered'
                             : backend?.longPass ?? null,
+                        // The dynamic buffers where they are drawn, by their labels.
+                        buffersHeld: !worker ? buffersHeldLine(backend)
+                            : worker.gpuMemory?.buffersHeld
+                                ?? 'not said: the worker has not answered',
                         // State the program set in the guest, and the calls that never
                         // crossed: the saving is a number here, not a belief.
                         shadow: instance.seam.shadow(),

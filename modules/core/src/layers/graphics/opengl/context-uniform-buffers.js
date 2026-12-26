@@ -30,7 +30,6 @@
  */
 
 import { GL } from './constants.js';
-import { createBufferObject } from './objects.js';
 import { BLOCK_LIMITS, FEEDBACK_LIMITS } from './glsl-link.js';
 import { COUNTER_LIMITS, STORAGE_BUFFER_OFFSET_ALIGNMENT, STORAGE_LIMITS }
     from './glsl-storage.js';
@@ -181,8 +180,7 @@ export function installUniformBufferCalls(context, kernel){
                 return false;
             }
             // A name glBindBuffer would have made an object of, as it does.
-            buffer = createBufferObject(name);
-            group.buffers.define(name, buffer);
+            buffer = group.buffers.make(name);
             group.used = true;
         }
         if (buffer && DEVICE_WRITES.has(target))

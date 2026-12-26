@@ -9,9 +9,14 @@
  * worker of it as a site has it, headless on a GPU that draws nothing. The scene, the windows and
  * what is printed are the node run's (`garbage-run.mjs`); the samplers are held by the browser's
  * protocol, on every worker from before its first line. A browser's V8 is not node's: it boxes a
- * number past 2^30, and has its own streams, timers and messages.
+ * number past 2^30, and has its own streams, timers and messages. The code is as a player has it
+ * (`shipped-script.mjs`).
  *
  *     node tools/checks/garbage-page.mjs <scenario> objects|numbers [times longer] [V8 flags]
+ *
+ * A scene is small, and V8 builds a small function into its caller, where a number needs no object.
+ * In a game's large ones it does not: `numbers --no-turbo-inlining --no-maglev-inlining` shows what
+ * they pay for (the hash of the states: nothing with inlining, 25.7 KB a frame without).
  */
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,6 +27,7 @@ import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { REPO_ROOT } from '../lib/common.mjs';
 import { sceneOf } from '../lib/endless-programs.mjs';
 import { serveStatic } from '../lib/server.mjs';
+import { shippedScript } from '../lib/shipped-script.mjs';
 import { INTERVAL } from './check-garbage.mjs';
 import { measureWindows, orders } from './garbage-windows.mjs';
 
@@ -70,12 +76,16 @@ function start(scene){
 const argv = process.argv.slice(2);
 const flags = argv.filter(arg=>arg.startsWith('--'));
 const { name, what, longer } = orders(argv.filter(arg=>!arg.startsWith('--')));
+if (what === 'sleeps')
+{
+    throw new Error('sleeps are counted in node alone');
+}
 const folder = mkdtempSync(join(tmpdir(), 'garbage-page-'));
 const { executable, settle, ...scene } = sceneOf(name, '', RATE);
 writeFileSync(join(folder, 'program.exe'), executable);
 writeFileSync(join(folder, 'index.html'), '<!doctype html><title>garbage</title>');
 const server = await serveStatic({ sandboxDir: folder, srcDir: join(REPO_ROOT, 'modules/core/src'),
-    coi: true, extra: ['modules', 'tools'].map(one=>
+    coi: true, script: shippedScript, extra: ['modules', 'tools'].map(one=>
         ({ prefix: `/${one}/`, root: join(REPO_ROOT, one) })) });
 const browser = await launchWithGpu({
     extraFlags: flags.length > 0 ? [`--js-flags=${flags.join(',')}`] : [] });

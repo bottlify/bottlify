@@ -284,3 +284,68 @@ test('an arena a level\'s load made large goes back to what its frames take, and
             'no room asked for in play');
         arena.release();
     });
+
+test('a cache with no room for twice a frame\'s blocks gives what it has, and no draw is lost',
+    async()=>{
+        const cache = await testCache({ budget: 1 << 20, segmentBytes: 256 << 10 });
+        const { hold } = cache.space('scratch');
+        /** The most one piece may be: a cache in pieces, or full but for it. */
+        let most = Infinity;
+        const rooms = createScratches((key, length, options)=>(length > most ? null
+            : hold(key, length, options)));
+        const arena = createUniformArena(1024, rooms.hold);
+        for (const piece of [Infinity, 16 << 10, 4 << 10, Infinity])
+        {
+            most = piece;
+            arena.reset();
+            const blocks = Array.from({ length: 200 }, (_, draw)=>{
+                const { floats } = arena.block(draw % 50 === 7 ? 1024 : 64);
+                assert.ok(floats.every(value=>value === 0), `draw ${draw}`);
+                return floats.fill(draw + 1);
+            });
+            blocks.forEach((floats, draw)=>assert.ok(floats.every(value=>value === draw + 1)));
+        }
+        arena.release();
+        assert.equal(rooms.figures().held, 0);
+        // One it has no room for at all is refused still.
+        most = 0;
+        assert.throws(()=>arena.block(1 << 16), { name: 'NoRoom' });
+    });
+
+test('a frame of 711 KB of constants reads the same laid in pieces of a page as in one', async()=>{
+    /** @param {number} most  the largest room the cache gives */
+    const frame = async most=>{
+        const cache = await testCache({ budget: 8 << 20, segmentBytes: 2 << 20 });
+        const { hold } = cache.space('scratch');
+        let asks = 0;
+        const rooms = createScratches((key, length, options)=>{
+            asks++;
+            return length > most ? null : hold(key, length, options);
+        });
+        const arena = createUniformArena(1 << 16, rooms.hold);
+        const next = random(29);
+        const blocks = [];
+        let bytes = 0;
+        // Now and then a vertex stage's 256 registers whole: a page by itself.
+        while (bytes < 711 << 10)
+        {
+            const { floats } = arena.block(next() % 8 === 0 ? 1024 : 4 + next() % 400, true);
+            for (let at = 0; at < floats.length; at++)
+            {
+                floats[at] = next() % 100000 / 7;
+            }
+            bytes += floats.byteLength;
+            blocks.push(floats);
+        }
+        const read = blocks.map(floats=>[...floats]);
+        const { holds } = rooms.figures();
+        arena.release();
+        return { read, holds, asks };
+    };
+    const whole = await frame(Infinity);
+    const pieces = await frame(4096);
+    assert.deepEqual(pieces.read, whole.read);
+    // What a cache in pages costs the frame: some 220 rooms for its 585 blocks, two asks for each.
+    assert.ok(whole.holds === 2 && pieces.holds < 250 && pieces.asks < 550,
+        `${whole.holds}, ${pieces.holds} rooms and ${pieces.asks} asks`);
+});

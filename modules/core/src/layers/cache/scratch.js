@@ -196,6 +196,124 @@ const cleared = (room, length)=>{
 };
 
 /**
+ * What holds a room, a hold or a scratch, in the list of its holder's.
+ *
+ * @typedef {{ before: Holding | null, after: Holding | null, release: () => void,
+ *     renew: (buffer: ArrayBufferLike) => void }} Holding
+ */
+/** @param {HeldRooms} rooms @param {Holding} one */
+const link = (rooms, one)=>{
+    one.before = rooms.last;
+    one.after = null;
+    if (one.before !== null)
+    {
+        one.before.after = one;
+    }
+    rooms.last = one;
+};
+/** @param {HeldRooms} rooms @param {Holding} one */
+const unlink = (rooms, one)=>{
+    const { before, after } = one;
+    if (before !== null)
+    {
+        before.after = after;
+    }
+    if (after !== null)
+    {
+        after.before = before;
+    }
+    else
+    {
+        rooms.last = before;
+    }
+    one.before = one.after = null;
+};
+
+/** No bytes: a scratch with no room. */
+const NOTHING = new Uint8Array(0);
+
+/**
+ * A scratch: its room is a hold's, so one let go of serves the next of its name. A class, as a
+ * buffer a program makes has one of its own.
+ *
+ * @implements {Scratch}
+ */
+class RunScratch {
+    /** @param {HeldRooms} rooms @param {string} name */
+    constructor(rooms, name){
+        this.rooms = rooms;
+        this.name = name;
+        /** @type {Room | null} */
+        this.room = null;
+        /** The last view answered, made again only when the length asked changes.
+         * @type {Uint8Array} */
+        this.view = NOTHING;
+        /** @type {Renewed} */
+        this.renewed = null;
+        /** The most asked for since it was last judged (`Use`), once a frame was shown it.
+         * @type {Use} */
+        this.use = new Use();
+        /** @type {Holding | null} */
+        this.before = null;
+        /** @type {Holding | null} */
+        this.after = null;
+    }
+
+    /** @param {number} length @param {boolean} [clean] */
+    bytes(length, clean = false){
+        this.use.took(roomFor(length));
+        if (this.room === null || length > this.room.got.bytes.length)
+        {
+            this.release();
+            this.rooms.grew();
+            this.room = this.rooms.roomOf(this.name, length, !clean);
+            link(this.rooms, this);
+            this.view = this.room.got.bytes;
+            clean && cleared(this.room, length);
+            this.room.zero = false;
+        }
+        else if (clean)
+        {
+            zero(this.room.got.bytes, 0, length);
+        }
+        if (this.view.length !== length)
+        {
+            this.view = this.room.got.bytes.subarray(0, length);
+        }
+        return this.view;
+    }
+
+    release(){
+        const { room } = this;
+        if (room !== null)
+        {
+            unlink(this.rooms, this);
+            this.room = null;
+            this.view = NOTHING;
+            this.rooms.leave(room);
+        }
+    }
+
+    /** @param {ArrayBufferLike} buffer */
+    renew(buffer){
+        const { got } = /** @type {Room} */ (this.room);
+        if (this.view.buffer !== buffer)
+        {
+            got.bytes = onNow(got.bytes, buffer);
+            this.view = onNow(this.view, buffer);
+            this.renewed?.(buffer);
+        }
+    }
+
+    shown(){
+        if (this.use.settled(this.room === null ? 0 : this.room.got.bytes.length) >= 0)
+        {
+            this.release();
+        }
+    }
+}
+
+/**
  * A hold's room: one record with `until` and `again` on the class, where a hold made a
  * closure for each. `rooms` is its holder's (`createScratches`), whose holds lie in a list through
  * them: a set of them made its table anew every few holds.
@@ -215,15 +333,12 @@ class HeldRoom {
         this.renewed = null;
         /** Whether it holds the room still. */
         this.held = true;
-        /** The hold made before it and the one after, of those held. @type {HeldRoom | null} */
-        this.before = rooms.last;
-        /** @type {HeldRoom | null} */
+        /** The one that took a room before it and the one after, of those holding one.
+         * @type {Holding | null} */
+        this.before = null;
+        /** @type {Holding | null} */
         this.after = null;
-        if (this.before !== null)
-        {
-            this.before.after = this;
-        }
-        rooms.last = this;
+        link(rooms, this);
     }
 
     release(){
@@ -279,7 +394,7 @@ class HeldRoom {
  * What a holder's rooms answer to: the hold made last of those held, the holds let go of as their
  * owners are collected, and a hold's letting go.
  *
- * @typedef {{ last: HeldRoom | null,
+ * @typedef {{ last: Holding | null, grew: () => void,
  *     owned: FinalizationRegistry<{ release: () => void }>,
  *     letGo: (held: HeldRoom) => void, leave: (room: Room) => void,
  *     roomOf: (name: string, length: number, whole: boolean, least?: number) => Room }} HeldRooms
@@ -440,11 +555,6 @@ export function createScratches(hold, reserve = null){
         one.bytes += sign * size;
         one.most = Math.max(one.most, one.bytes);
     };
-    /**
-     * The scratches holding a room now, for `releaseAll`.
-     * @type {Set<{ release: () => void, renew: (buffer: ArrayBufferLike) => void }>}
-     */
-    const holding = new Set();
     /** The memory the rooms lie in, once one was held. @type {{ buffer: ArrayBufferLike } | null} */
     let memory = null;
     /** Its length at the last look, and the length whose buffer the views were last made on. */
@@ -454,7 +564,7 @@ export function createScratches(hold, reserve = null){
     let looking = null;
     /** The rooms' views on the memory's buffer, once it grew and stood since the last look. */
     const look = ()=>{
-        if (holding.size === 0 && rooms.last === null && spares.length === 0)
+        if (rooms.last === null && spare.rooms === 0)
         {
             clearInterval(/** @type {any} */ (looking));
             looking = null;
@@ -468,15 +578,16 @@ export function createScratches(hold, reserve = null){
             renewed = byteLength;
             // Asked of Cellar, which then knows a view on it for its memory's.
             const buffer = bufferReaching(/** @type {any} */ (memory), byteLength);
-            holding.forEach(one=>one.renew(buffer));
             for (let one = rooms.last; one !== null; one = one.before)
             {
                 one.renew(buffer);
             }
-            spares.forEach(one=>{
+            for (let at = 0; at < spare.rooms; at++)
+            {
+                const one = /** @type {Room} */ (spares[at]);
                 one.got.bytes = onNow(one.got.bytes, buffer);
                 one.cut &&= onNow(one.cut, buffer);
-            });
+            }
         }
     };
     /**
@@ -509,6 +620,9 @@ export function createScratches(hold, reserve = null){
     /** @type {HeldRooms} */
     const rooms = {
         last: null,
+        grew(){
+            counts.grows++;
+        },
         owned,
         letGo(held){
             if (!held.held)
@@ -516,20 +630,7 @@ export function createScratches(hold, reserve = null){
                 return;
             }
             held.held = false;
-            const { before, after } = held;
-            if (before !== null)
-            {
-                before.after = after;
-            }
-            if (after !== null)
-            {
-                after.before = before;
-            }
-            else
-            {
-                rooms.last = before;
-            }
-            held.before = held.after = null;
+            unlink(rooms, held);
             owned.unregister(held);
             rooms.leave(held.room);
         },
@@ -565,17 +666,19 @@ export function createScratches(hold, reserve = null){
     };
     /** Names of the cache's made for holds. */
     let keys = 0;
-    /** Rooms let go and kept, the one let go first ahead. @type {Room[]} */
+    /**
+     * Rooms let go and kept, `spare.rooms` of them, the one let go first ahead: never shortened, as
+     * a list emptied and filled again makes its store anew. @type {(Room | null)[]}
+     */
     const spares = [];
     /** The spare room at `at` no spare any more. @param {number} at */
     const unspare = at=>{
-        const one = spares[at];
-        for (let i = at + 1; i < spares.length; i++)
+        const one = /** @type {Room} */ (spares[at]);
+        for (let i = at + 1; i < spare.rooms; i++)
         {
             spares[i - 1] = spares[i];
         }
-        spares.pop();
-        spare.rooms--;
+        spares[--spare.rooms] = null;
         spare.bytes -= one.size;
         return one;
     };
@@ -596,8 +699,8 @@ export function createScratches(hold, reserve = null){
      * @param {number} now
      */
     const trimSpares = now=>{
-        while (spares.length > 0 && (spare.bytes > SPARE_BYTES || spares.length > SPARE_MOST
-            || now - spares[0].since > SPARE_MS))
+        while (spare.rooms > 0 && (spare.bytes > SPARE_BYTES || spare.rooms > SPARE_MOST
+            || now - /** @type {Room} */ (spares[0]).since > SPARE_MS))
         {
             giveBack(unspare(0));
         }
@@ -610,8 +713,7 @@ export function createScratches(hold, reserve = null){
             return;
         }
         one.since = performance.now();
-        spares.push(one);
-        spare.rooms++;
+        spares[spare.rooms++] = one;
         spare.bytes += one.size;
         trimSpares(one.since);
     };
@@ -624,13 +726,14 @@ export function createScratches(hold, reserve = null){
      */
     const spareFor = (name, size)=>{
         let best = -1;
-        for (let at = 0; at < spares.length; at++)
+        let least = Infinity;
+        for (let at = 0; at < spare.rooms; at++)
         {
-            const one = spares[at];
-            if (one.size >= size && one.size <= size * 2 && one.name === name
-                && (best < 0 || one.size < spares[best].size))
+            const one = /** @type {Room} */ (spares[at]);
+            if (one.size >= size && one.size <= size * 2 && one.name === name && one.size < least)
             {
                 best = at;
+                least = one.size;
             }
         }
         return best < 0 ? null : unspare(best);
@@ -671,7 +774,7 @@ export function createScratches(hold, reserve = null){
         {
             // What this thread can give is given before others are waited for: the wait is up to
             // a second, and what it itself holds never comes of waiting.
-            const kept = spares.length > 0;
+            const kept = spare.rooms > 0;
             trimSpares(Infinity);
             got = kept ? ask(key, size, plain) : null;
             got ??= reserve?.give(size) ? ask(key, size, plain) : null;
@@ -698,69 +801,8 @@ export function createScratches(hold, reserve = null){
          * @param {string} name @returns {Scratch}
          */
         scratch(name){
-            const number = ++counts.scratches;
-            /** All of the room, as held. @type {Uint8Array} */
-            let room = new Uint8Array(0);
-            /** The last view answered, made again only when the length asked changes. */
-            let view = room;
-            /** @type {(() => void) | null} */
-            let letGo = null;
-            let grows = 0;
-            const use = new Use();
-            const release = ()=>{
-                if (letGo !== null)
-                {
-                    counted(name, room.length, -1);
-                    letGo();
-                }
-                letGo = null;
-                room = new Uint8Array(0);
-                view = room;
-                holding.delete(scratch);
-            };
-            /** @type {Scratch & { renew: (buffer: ArrayBufferLike) => void }} */
-            const scratch = {
-                renewed: null,
-                renew(buffer){
-                    if (room.buffer !== buffer)
-                    {
-                        room = onNow(room, buffer);
-                        view = onNow(view, buffer);
-                        scratch.renewed?.(buffer);
-                    }
-                },
-                bytes(length, clean = false){
-                    use.took(roomFor(length));
-                    if (length > room.length)
-                    {
-                        const size = roomFor(length);
-                        release();
-                        counts.grows++;
-                        const got = take(name, `${name}/${number}/${++grows}`, size, clean);
-                        room = got.bytes;
-                        view = room;
-                        letGo = got.release;
-                        holding.add(scratch);
-                    }
-                    else if (clean)
-                    {
-                        zero(room, 0, length);
-                    }
-                    if (view.length !== length)
-                    {
-                        view = room.subarray(0, length);
-                    }
-                    return view;
-                },
-                release,
-                shown(){
-                    if (use.settled(room.length) >= 0)
-                    {
-                        release();
-                    }
-                },
-            };
-            return scratch;
+            counts.scratches++;
+            return new RunScratch(rooms, name);
         },
         /**
          * Memory of `length` bytes, zero - but with `whole`, whose caller writes all of it
@@ -784,10 +826,6 @@ export function createScratches(hold, reserve = null){
         /** Every room still held let go: the holder goes. */
         releaseAll(){
             going = true;
-            for (const one of [...holding])
-            {
-                one.release();
-            }
             while (rooms.last !== null)
             {
                 rooms.last.release();

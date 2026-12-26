@@ -39,6 +39,7 @@ import { WrongLayout, openLink } from '@bottlify/cellar';
 import { linkSide } from '../system/run-link.js';
 import { createLogReader, sumZones } from '../layers/log/reader.js';
 import { journalPlaces } from './journal-places.js';
+import { watchSleeps } from '../system/sleeps.js';
 import { linkable } from './page-link.js';
 
 /**
@@ -345,6 +346,7 @@ export function serveKeeper(port, options = {}){
 
     /** @type {import('@bottlify/cellar').Link | null} */
     let link = null;
+    let watched = false;
     /** @param {import('@bottlify/cellar').LinkEnd} end */
     const join = end=>{
         link?.close();
@@ -368,8 +370,11 @@ export function serveKeeper(port, options = {}){
             },
             /**
              * @param {unknown} places @param {number} sequenceBase
+             * @param {number} [sleeps]  where it says what it sleeps on, where that is asked for
              */
-            attach(places, sequenceBase){
+            attach(places, sequenceBase, sleeps){
+                sleeps && !watched && watchSleeps(end, sleeps, 'keeper');
+                watched ||= Boolean(sleeps);
                 // Drain the old journal once more before switching readers.
                 poll();
                 reader = createLogReader({ memory: journalPlaces(places, end.memory) });

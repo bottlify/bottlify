@@ -18,6 +18,7 @@ export { decode } from './decode/decoder.js';
 export { interpret, blockState, forgetRuns } from './interp.js';
 export { interpret64, blockState64 } from './interp64.js';
 export { createMachine } from './machine.js';
+export { settingProblems } from './runtime/setting-shapes.js';
 export { regionModule } from './region-module.js';
 export { replaySlice } from './testing/differential.js';
 export { snapshot, restore, compare } from './testing/snapshot.js';

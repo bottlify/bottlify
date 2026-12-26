@@ -283,7 +283,8 @@ export const workerRun = ()=>createMemory({ memory: { hot: 192 << 20 } });
  * @param {boolean} guestCode
  * @param {{ onDevice?: (device: any) => void, gpu?: boolean,
  *     worker?: Awaited<ReturnType<typeof createMemory>> | null,
- *     caps?: object, traps?: string[], bits?: 32 | 64 }} [options]
+ *     caps?: object, traps?: string[], bits?: 32 | 64,
+ *     heapOver?: typeof countedHeap, quiet?: boolean }} [options]
  *     `onDevice` is told of each device made; `gpu` has the devices draw
  *     through a backend over a recording GPU, the machine's `gpu`; `worker`
  *     has them record what they are asked, as in a graphics worker, for a
@@ -294,18 +295,19 @@ export const workerRun = ()=>createMemory({ memory: { hot: 192 << 20 } });
  *     64 for a 64-bit process: long mode, method tables of eight-byte slots,
  *     each call made as the x64 convention makes one and each trap read as
  *     the bridge's 64-bit trap reads one (`readLongCall`), out-parameters a
- *     pointer apart
+ *     pointer apart; `heapOver` the heap the graphics layer holds, `countedHeap` for none;
+ *     `quiet` a recording GPU that keeps nothing it was asked
  */
 export function machine(version, guestCode, options = {}){
     // Drawn by a graphics worker, the process lies in a space over a run's memory, as a
     // process does: what the device hands its twin is lent there and read in place.
     /** @type {(device: any) => void} */
     const onDevice = options.onDevice ?? (()=>{});
-    const gpu = options.gpu ? createFakeDevice() : null;
+    const gpu = options.gpu ? createFakeDevice(options.quiet ? { quiet: true } : {}) : null;
     const space = options.worker ?? null;
     const { host, memory, vtables, word, readBytes, writeBytes, readU32, writeU32, allocate: place,
         allocateCode, call: callThrough, isTrap } = callMachine({ bits: options.bits, space });
-    const heap = countedHeap(place, { readBytes, writeBytes });
+    const heap = (options.heapOver ?? countedHeap)(place, { readBytes, writeBytes });
     const { allocate, free } = heap;
 
     /**
@@ -411,6 +413,7 @@ export function machine(version, guestCode, options = {}){
      * @type {Map<number, string>}
      */
     const nameOf = new Map();
+    let named = 0;
     /** @type {Map<string, number>} */
     const pointerOf = new Map();
     /** @type {Map<string, any>} */
@@ -427,7 +430,7 @@ export function machine(version, guestCode, options = {}){
         let known = nameOf.get(pointer);
         if (known === undefined)
         {
-            known = `#${nameOf.size}`;
+            known = `#${named++}`;
             nameOf.set(pointer, known);
             pointerOf.set(known, pointer);
             const owner = vtables.objectAt(pointer);
@@ -564,6 +567,14 @@ export function machine(version, guestCode, options = {}){
         gone,
         /** The heap the graphics layer holds (`countedHeap`). */
         heap,
+        /** The program's name for a pointer let go of, and the object kept by it, forgotten.
+         * @param {string} known */
+        forget(known){
+            nameOf.delete(/** @type {number} */ (pointerOf.get(known)));
+            pointerOf.delete(known);
+            objectOf.delete(known);
+            kindOf.delete(known);
+        },
         /** Which of the objects named so far the host has let go of, in naming order. */
         ended: ()=>[...objectOf.entries()].filter(([, object])=>ended(object))
             .map(([key])=>key),

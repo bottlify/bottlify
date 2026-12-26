@@ -652,6 +652,9 @@ export function createPresenter(options = {}){
          */
         queued: latency.queued,
 
+        /** The same by calls (`FrameBound`). */
+        frames: latency.frames,
+
         /**
          * A GPU owns the picture at this address. Presenting the address
          * calls `owner` instead of reading guest memory, until released; what

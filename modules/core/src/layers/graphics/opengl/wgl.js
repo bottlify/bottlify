@@ -479,6 +479,17 @@ export function createWgl(options){
         },
 
         /**
+         * A thread ended: a context current there is current nowhere. wglMakeCurrent and
+         * wglDeleteContext refuse one another thread holds, and it would be held for good.
+         *
+         * @param {number} thread @returns {boolean}  whether one was
+         */
+        threadEnded(thread){
+            current.get(thread)?.context.flushDevice?.();
+            return current.delete(thread);
+        },
+
+        /**
          * wglMakeCurrent, and WGL_ARB_make_current_read's
          * wglMakeContextCurrentARB, whose second DC is the one the default
          * framebuffer is read from: it carries the context's format too.

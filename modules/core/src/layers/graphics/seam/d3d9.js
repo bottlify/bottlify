@@ -387,16 +387,22 @@ export function createDirect3D9Seam(
     const owners = new WeakMap();
 
     /**
-     * A resource's interface, whose methods the host makes after the calls
-     * the program made before them: those its device's command ring still
-     * holds are made first, as the device's own methods make them (`synced`).
-     * A draw in the ring that samples a texture, or reads a buffer, then
-     * meets it as it was rather than as the lock about to be taken leaves it.
+     * A record in the device's ring may name an object of its: the ring is played before the
+     * count is touched on the host.
      *
-     * @type {typeof describe}
+     * @param {any} object @param {Set<number>} pointers  where it was published
      */
-    const describeResource = (id, slots, methods, ...rest)=>describe(id, slots,
-        Object.fromEntries(Object.entries(methods ?? {}).map(([name, method])=>[name,
+    const settles = (object, pointers)=>shadowOf(owners.get(object))?.syncFor(object, pointers);
+    /**
+     * A resource's methods, which the host makes after the calls the program made before them:
+     * those its device's command ring still holds are made first, as before the device's own
+     * methods. A draw in the ring that samples a texture, or reads a buffer, then meets it as it
+     * was rather than as the lock about to be taken leaves it.
+     *
+     * @param {Record<string, any> | undefined} methods
+     */
+    const playedFirst = methods=>methods && Object.fromEntries(
+        Object.entries(methods).map(([name, method])=>[name,
             (/** @type {any} */ object, /** @type {number[]} */ args)=>{
                 const shadow = shadowOf(owners.get(object)
                     ?? (object.container ? owners.get(object.container) : undefined));
@@ -412,7 +418,29 @@ export function createDirect3D9Seam(
                 }
                 shadow?.sync(name);
                 return method(object, args);
-            }])), ...rest);
+            }]));
+    /**
+     * Where the object's device has a block.
+     *
+     * @param {(object: any, shadow: ReturnType<typeof createShadow>) => number} state
+     */
+    const inBlock = state=>(/** @type {any} */ object)=>{
+        const shadow = shadowOf(owners.get(object));
+        return shadow ? state(object, shadow) : 0;
+    };
+    /**
+     * A resource's interface, its methods `playedFirst` and its count settled likewise (`settles`):
+     * the last reference's Release is always the host's. `state` is the block its guest routines
+     * read, made as it is published.
+     *
+     * @param {string} id @param {readonly any[]} slots @param {Record<string, any>} [methods]
+     * @param {Record<string, any>} [guests] @param {(object: any) => void} [released]
+     * @param {(object: any, shadow: ReturnType<typeof createShadow>) => number} [state]
+     * @returns {import('./com.js').InterfaceDescriptor}
+     */
+    const describeResource = (id, slots, methods, guests, released, state)=>({ settles,
+        state: state && inBlock(state),
+        ...describe(id, slots, playedFirst(methods), guests, released) });
 
     /**
      * A create that failed leaves a null where its interface would have gone,
@@ -477,25 +505,6 @@ export function createDirect3D9Seam(
         if (owner)
         {
             owners.set(object, owner);
-            // A record in the device's ring may name it: the ring is played
-            // before its count is touched on the host, which the last
-            // reference's Release always is.
-            object.settleGuestRefs ??= (/** @type {Set<number>} */ pointers)=>
-                shadowOf(owner)?.syncFor(object, pointers);
-            if (interfaces === surfaceInterfaces)
-            {
-                // Its description in a block of its own, for the guest's
-                // GetDesc: nothing changes it while the surface lives.
-                object.guestState ??= ()=>shadowOf(owner)?.attachSurface(object, at=>{
-                    /** @type {{ desc?: any }} */
-                    const held = {};
-                    if (object.GetDesc(held) === D3D_OK && held.desc)
-                    {
-                        fields.writeStruct(at, D3DSURFACE_DESC9,
-                            { ...held.desc, MultiSampleType: 0, MultiSampleQuality: 0 });
-                    }
-                }) ?? 0;
-            }
         }
         return publisher.publish(object, interfaces, id);
     };
@@ -784,6 +793,21 @@ export function createDirect3D9Seam(
     };
 
     /** @type {import('./com.js').InterfaceDescriptor[]} */
+    /**
+     * Its description in a block of its own, for the guest's GetDesc: nothing changes it while
+     * the surface lives.
+     *
+     * @param {any} surface @param {ReturnType<typeof createShadow>} shadow
+     */
+    const surfaceState = (surface, shadow)=>shadow.attachSurface(surface, at=>{
+        /** @type {{ desc?: any }} */
+        const held = {};
+        if (surface.GetDesc(held) === D3D_OK && held.desc)
+        {
+            fields.writeStruct(at, D3DSURFACE_DESC9,
+                { ...held.desc, MultiSampleType: 0, MultiSampleQuality: 0 });
+        }
+    });
     const surfaceInterfaces = [describeResource(IID_IDirect3DSurface9, IDIRECT3DSURFACE9_SLOTS, {
         ...resourceMethods(D3DRTYPE.SURFACE),
         /** @param {any} surface @param {number[]} args */
@@ -874,7 +898,7 @@ export function createDirect3D9Seam(
         ? { GetDesc: builtWide((/** @type {{ trap: number }} */ { trap })=>
             placeCode(at=>getSurfaceDescCode(at, trap, routineWidth))),
         ...levelGuests('surface') }
-        : {}), retire)];
+        : {}), retire, surfaceState)];
 
     /**
      * The six every texture kind shares, over the resource eight.
@@ -1018,13 +1042,21 @@ export function createDirect3D9Seam(
     };
 
     /**
+     * Its block, where the guest finds the levels and what its locks of them need. A cube's
+     * levels are the host's.
+     *
+     * @param {any} texture @param {ReturnType<typeof createShadow>} shadow
+     */
+    const textureState = (texture, shadow)=>(texture.extent
+        ? shadow.attachTexture(texture, publisher.countCell(texture), texture.extent) : 0);
+    /**
      * A texture kind's own interface, and the two it derives from over the
      * same methods: their slots are the front of its own.
      *
      * @param {string} id @param {readonly [string, number, string][]} slots @param {any} methods
      */
     const textureFamily = (id, slots, methods, guests = {})=>[
-        describeResource(id, slots, methods, guests, retire),
+        describeResource(id, slots, methods, guests, retire, textureState),
         { ...describeResource(IID_IDirect3DBaseTexture9, IDIRECT3DBASETEXTURE9_SLOTS, methods),
             sharedWith: id },
         { ...describeResource(IID_IDirect3DResource9, IDIRECT3DRESOURCE9_SLOTS, methods),
@@ -1221,24 +1253,9 @@ export function createDirect3D9Seam(
             Unlock: builtWide(({ trap })=>placeCode(at=>unlockCode(at, trap, routineWidth))),
         }
         : {});
-    /**
-     * A buffer the device just made gets its block before it is handed out:
-     * the block's address is written when the interface is published.
-     *
-     * @param {any} device @param {any} buffer
-     */
-    const attachBuffer = (device, buffer)=>{
-        const shadow = shadowOf(device);
-        if (shadow)
-        {
-            buffer.guestState = ()=>shadow.attachBuffer(buffer);
-            // A binding the guest made in the command ring and the host has
-            // not made yet is made before the buffer's count is touched: the
-            // device holds what is bound, and a Release of the last reference
-            // must find it held.
-            buffer.settleGuestRefs = ()=>shadow.sync('a buffer\'s count');
-        }
-    };
+    /** Its block, which its locks in the guest are kept in.
+     * @param {any} buffer @param {ReturnType<typeof createShadow>} shadow */
+    const bufferState = (buffer, shadow)=>shadow.attachBuffer(buffer);
 
     const vertexBufferInterfaces = [
         describeResource(IID_IDirect3DVertexBuffer9, IDIRECT3DVERTEXBUFFER9_SLOTS, {
@@ -1255,7 +1272,7 @@ export function createDirect3D9Seam(
                 }
                 return hr;
             },
-        }, bufferGuests, retire),
+        }, bufferGuests, retire, bufferState),
     ];
     const indexBufferInterfaces = [
         describeResource(IID_IDirect3DIndexBuffer9, IDIRECT3DINDEXBUFFER9_SLOTS, {
@@ -1272,11 +1289,11 @@ export function createDirect3D9Seam(
                 }
                 return hr;
             },
-        }, bufferGuests, retire),
+        }, bufferGuests, retire, bufferState),
     ];
 
     const declarationInterfaces = [
-        describe(IID_IDirect3DVertexDeclaration9, IDIRECT3DVERTEXDECLARATION9_SLOTS, {
+        { ...describe(IID_IDirect3DVertexDeclaration9, IDIRECT3DVERTEXDECLARATION9_SLOTS, {
             GetDevice: getDevice,
             /**
              * The count pointer is required; the element pointer is optional,
@@ -1299,7 +1316,7 @@ export function createDirect3D9Seam(
                 }
                 return hr;
             },
-        }, {}, retire),
+        }, {}, retire), settles },
     ];
 
     const shaderMethods = {
@@ -1328,10 +1345,12 @@ export function createDirect3D9Seam(
         },
     };
     const vertexShaderInterfaces = [
-        describe(IID_IDirect3DVertexShader9, IDIRECT3DSHADER9_SLOTS, shaderMethods, {}, retire),
+        { ...describe(IID_IDirect3DVertexShader9, IDIRECT3DSHADER9_SLOTS, shaderMethods, {},
+            retire), settles },
     ];
     const pixelShaderInterfaces = [
-        describe(IID_IDirect3DPixelShader9, IDIRECT3DSHADER9_SLOTS, shaderMethods, {}, retire),
+        { ...describe(IID_IDirect3DPixelShader9, IDIRECT3DSHADER9_SLOTS, shaderMethods, {},
+            retire), settles },
     ];
 
     /**
@@ -1386,7 +1405,7 @@ export function createDirect3D9Seam(
             },
         }, allocate
             ? { Capture: stateBlockGuest('Capture'), Apply: stateBlockGuest('Apply', staleDraws) }
-            : {}),
+            : {}, undefined, (_, shadow)=>shadow.address()),
     ];
     // Two tables, one for each kind of block: the Apply each runs in the guest
     // differs in whether the draws after it wait for the host.
@@ -1394,14 +1413,12 @@ export function createDirect3D9Seam(
     const drawingStateBlockInterfaces = stateBlockDescriptors(true);
 
     /**
-     * A state block, handed out as its interface: its methods in the guest
-     * write into its device's ring, found through the device's block.
+     * A state block, handed out as its interface.
      *
      * @param {any} block @param {any} device @param {number} out
      */
     const handBackStateBlock = (block, device, out)=>{
         stateBlocks.add(block);
-        block.guestState = ()=>shadowOf(device)?.address() ?? 0;
         return handBack(block, touchesDraws(block.record) ? drawingStateBlockInterfaces
             : stateBlockInterfaces, IID_IDirect3DStateBlock9, out, E_OUTOFMEMORY, device);
     };
@@ -1528,6 +1545,10 @@ export function createDirect3D9Seam(
         // A count that comes for it later finds no block: that is another query's by then.
         queryBlocks.delete(query);
         retire(query);
+    }, (query, shadow)=>{
+        const block = shadow.attachQuery(query);
+        queryBlocks.set(query, block);
+        return block;
     })];
 
     /** @param {number} address */
@@ -2117,15 +2138,6 @@ export function createDirect3D9Seam(
             {
                 handleGiven(device, asked, shared, held.texture, width >>> 0, height >>> 0,
                     format >>> 0);
-                // Its block, where the guest's GetSurfaceLevel finds the
-                // levels, is written as the interface is published.
-                const shadow = shadowOf(device);
-                const texture = held.texture;
-                if (shadow)
-                {
-                    texture.guestState = ()=>shadow.attachTexture(texture,
-                        publisher.countCell(texture), [width >>> 0, height >>> 0, 1]);
-                }
                 return handBack(held.texture, textureInterfaces, IID_IDirect3DTexture9,
                     out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -2151,14 +2163,6 @@ export function createDirect3D9Seam(
             if (hr === D3D_OK && held.texture)
             {
                 handleGiven(device, asked, shared, held.texture);
-                // Its block, for the guest's locks of its levels and its dirty boxes.
-                const shadow = shadowOf(device);
-                const texture = held.texture;
-                if (shadow)
-                {
-                    texture.guestState = ()=>shadow.attachTexture(texture,
-                        publisher.countCell(texture), [width >>> 0, height >>> 0, depth >>> 0]);
-                }
                 return handBack(held.texture, volumeTextureInterfaces,
                     IID_IDirect3DVolumeTexture9, out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -2208,7 +2212,6 @@ export function createDirect3D9Seam(
             if (hr === D3D_OK && held.buffer)
             {
                 handleGiven(device, asked, shared, held.buffer);
-                attachBuffer(device, held.buffer);
                 return handBack(held.buffer, vertexBufferInterfaces,
                     IID_IDirect3DVertexBuffer9, out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -2233,7 +2236,6 @@ export function createDirect3D9Seam(
                 length >>> 0, usage >>> 0, format >>> 0, pool >>> 0, held);
             if (hr === D3D_OK && held.buffer)
             {
-                attachBuffer(device, held.buffer);
                 return handBack(held.buffer, indexBufferInterfaces,
                     IID_IDirect3DIndexBuffer9, out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -3116,16 +3118,6 @@ export function createDirect3D9Seam(
             const hr = device.CreateQuery(type >>> 0, out === 0 ? null : held);
             if (hr === D3D_OK && out !== 0 && held.query)
             {
-                const shadow = shadowOf(device);
-                if (shadow)
-                {
-                    const query = held.query;
-                    query.guestState = ()=>{
-                        const block = shadow.attachQuery(query);
-                        queryBlocks.set(query, block);
-                        return block;
-                    };
-                }
                 return handBack(held.query, queryInterfaces, IID_IDirect3DQuery9, out,
                     E_OUTOFMEMORY, device);
             }

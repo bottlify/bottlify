@@ -395,7 +395,8 @@
  * @property {{ presenter?: any, compressedTextures?: boolean, maxFrameLatency?: number,
  *     videoMemory?: number, guestCode?: boolean, guestTraps?: string[], worker?: any,
  *     driverRules?: 'legacy' | 'current', display?: { send: (frame: any) => void,
- *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> } }}
+ *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> },
+ *     raster?: boolean, ringBytes?: number }}
  *           [graphics]
  *           The graphics layer's configuration (docs/core/configuration.md,
  *           graphics), forwarded to it as given: `compressedTextures`
@@ -434,6 +435,11 @@
  *           access (a worker); `false` keeps it all in memory: past the
  *           cache's budget what the program writes stays in the tab's memory;
  *           `{ root }` a directory handle of the caller's.
+ * @property {boolean | ((memory: WebAssembly.Memory, at: number) => void)} [sleeps]
+ *           For a hunt: every thread of the run says which word it sleeps on and since when
+ *           (`system/sleeps.js`). A page that starts the engine in a worker writes two lines each
+ *           time a game's frames stop for 300 ms, on its console and in the journal; a function is
+ *           told where the table is, for `host/stall-watch.js`.
  * @property {boolean} [watchLeft]
  *           For a hunt: the rooms of the run's cache and the pages of its memory filled with a
  *           pattern as they are given back and looked at as they are taken again, on every

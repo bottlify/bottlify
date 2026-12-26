@@ -6,18 +6,24 @@ processor. That is why one build of Bottlify runs on x86 and on ARM alike. Trans
 over twenty times faster than decoding every instruction again, and on average only three times
 slower than the real processor.
 
-Cork translates hot loops and whole functions at once and keeps the finished translations, so a
-program's second run is fast from the start. A program's threads can run in parallel, on separate
-cores, over shared memory. The details are in [Why it is fast](#why-it-is-fast) and
+Cork translates hot loops and whole functions at once, on threads of their own. A program's
+threads can run in parallel, on separate cores, over shared memory. The details are in [Why it is fast](#why-it-is-fast) and
 [How it works](how-it-works.md).
 
 In [Bottlify](../../README.md) cork is the processor. It knows nothing about Windows: a system
 call, a port write or a fault stops it and hands control back to
 [`@bottlify/core`](../../modules/core/README.md), home of the Windows API, DirectX and sound.
 
-Cork is written in plain JavaScript and WebAssembly, with one dependency, the project's own Cellar
-(`@bottlify/cellar`, the shared memory its threads keep emitted functions in), and runs in a browser
-and in Node, on an engine with WebAssembly SIMD: one without it is refused as the machine is made.
+What does the work is WebAssembly, built ahead and shipped as such: the translator is written in
+Rust ([`src/emit-rust/`](../../modules/cork/src/emit-rust/)), the interpreter in C. JavaScript
+starts the threads, hands the batches over, has the browser compile what comes back and puts it in
+place. The translator once written in JavaScript is kept in the sources as the reference the Rust is
+held to, byte for byte; a package has neither it nor the interpreter in JavaScript. Used by itself,
+as from the command line, cork translates by the one in JavaScript unless `emitRust` says otherwise.
+
+Cork has one dependency, the project's own Cellar (`@bottlify/cellar`, the shared memory its threads
+keep emitted functions in), and runs in a browser and in Node, on an engine with WebAssembly SIMD:
+one without it is refused as the machine is made.
 
 ## What it runs
 
@@ -76,5 +82,7 @@ a browser (numbers below). This is where the speed comes from:
 - **The program never waits for the translator.** Translation runs in worker threads while the
   program keeps going in the interpreter. The main thread gives the translator a few milliseconds
   at a time at most, so a game does not freeze when it reaches new code.
-- **The second run is fast from the start.** Finished translations are kept in the browser's
-  storage (OPFS) and loaded from there the next time. A bundle can bring them along.
+- **Translating is cheap enough to do again.** The Rust translator reads the program's code where it
+  lies in the shared memory and writes the module there too. So Bottlify keeps no translations
+  between runs: a game's second start took no longer without them
+  ([decision A363](../../roadmap/decisions.md)). A store can still be asked for by name.

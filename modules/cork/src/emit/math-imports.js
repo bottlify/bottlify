@@ -27,6 +27,7 @@ const CALLED = {
 export const SLOTTED = /** @type {(keyof typeof CALLED)[]} */ (Object.keys(CALLED));
 
 /** The import object entries for `MATH_IMPORTS`. */
+// cold: once a runtime, for all its modules
 export const mathImports = ()=>({ sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2, ...CALLED,
     libm: libm() });
 
@@ -35,6 +36,7 @@ export const mathImports = ()=>({ sin: Math.sin, cos: Math.cos, tan: Math.tan, a
  * from there (`addSlotted`): nothing crosses, so nothing is made. The answers are theirs.
  * @param {() => DataView} view  over the memory @param {number} at
  */
+// cold: once a runtime, with its helpers
 export const slottedMath = (view, at)=>({
     exp2m1(){
         const memory = view();

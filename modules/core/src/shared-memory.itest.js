@@ -29,8 +29,12 @@ test('three executors on a thread that may not block run the program on one and 
         // A page's window shares memory once cross-origin isolated, but may not
         // block on it: the process's executor would wait on the others there.
         const executable = buildExe({
-            imports: { 'KERNEL32.dll': ['ExitProcess'] },
-            code: ({ iat })=>[0x6a, 0x07, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+            imports: { 'KERNEL32.dll': ['ExitProcess', 'GetSystemInfo'] },
+            // sub esp, 36; push esp; call GetSystemInfo; mov eax, [esp + 20]; add eax, 6;
+            // push eax; call ExitProcess: six and the processors it is told of.
+            code: ({ iat })=>[0x83, 0xec, 36, 0x54, 0xff, 0x15, ...u32(iat('GetSystemInfo')),
+                0x8b, 0x44, 0x24, 20, 0x83, 0xc0, 6, 0x50, 0xff, 0x15,
+                ...u32(iat('ExitProcess'))],
         });
         const wait = Atomics.wait;
         Atomics.wait = ()=>{

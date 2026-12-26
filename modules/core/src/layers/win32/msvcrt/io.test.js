@@ -7,7 +7,9 @@
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IOINFO_LAYOUTS, createDescriptors, createIoFunctions, ioinfoExport } from './io.js';
+import {
+    IOINFO_LAYOUTS, UNIVERSAL_STATS, createDescriptors, createIoFunctions, ioinfoExport,
+} from './io.js';
 import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { heapGuest } from '../common/guest.fixture.js';
@@ -382,6 +384,21 @@ test('_stati64 answers as _stat does, into the record with the 64-bit size', ()=
     assert.equal(fns._stati64.handler([memory.put('C:\\game\\none'), stat]), -1);
     assert.equal(fns._stati64.handler([0, stat]), -1);
     assert.deepEqual(errno, [ENOENT, ENOENT, EINVAL]);
+});
+
+test('the universal runtime\'s stats take a directory with the separator after it, no file', ()=>{
+    // Wine's ucrtbase:misc test__stat32.
+    const { memory, fns } = build({ 'C:\\game\\data.bin': bytesOf('12345') });
+    const stats = /** @type {any} */ (fns)[UNIVERSAL_STATS];
+    const stat = memory.allocate(STATI64.BYTES);
+    const of = (/** @type {string} */ path)=>[stats._stat32.handler([memory.put(path), stat]),
+        stats._wstat32.handler([memory.putWide(path), stat])];
+    assert.deepEqual(of('C:\\game\\'), [0, 0]);
+    assert.deepEqual(of('C:\\game/'), [0, 0]);
+    assert.deepEqual(of('C:\\'), [0, 0]);
+    assert.deepEqual(of('C:\\game\\data.bin\\'), [-1, -1]);
+    assert.deepEqual(of('C:\\none\\'), [-1, -1]);
+    assert.deepEqual(of('C:'), [-1, -1]);
 });
 
 test('the wide stats read their path wide and answer into the same records', ()=>{
@@ -1341,18 +1358,22 @@ test('_write keeps a split surrogate pair and one CRLF through many bounded bloc
     const text = 'x'.repeat(4092) + '😀\ny\ud800' + 'a'.repeat(8300);
     memory.guest.writeWide(at, text);
     const before = memory.guest.foldBytes;
+    let lent = false;
     memory.guest.foldBytes = (address, length, take, seed)=>{
+        lent = true;
         for (let done = 0; done < length; done += 2729)
         {
             seed = before(address + done, Math.min(2729, length - done),
                 (sum, offset, part)=>take(sum, done + offset, part), seed);
         }
+        lent = false;
         return seed;
     };
     const write = files.write;
     const backing = new Set();
     files.write = (node, position, bytes)=>{
         assert.ok(bytes.length <= 4096);
+        assert.equal(lent, false, 'no room can be made while the program\'s bytes are lent');
         backing.add(bytes.buffer);
         return write(node, position, bytes);
     };
@@ -1360,6 +1381,34 @@ test('_write keeps a split surrogate pair and one CRLF through many bounded bloc
     assert.equal(backing.size, 1);
     assert.deepEqual(files.files[path], new TextEncoder().encode('\ufeff'
         + text.replace('\n', '\r\n')));
+});
+
+test('text written while another write of text waits for its room goes out whole, and so does the'
+    + ' other', ()=>{
+    const { memory, files, fns, open } = build();
+    const lines = (/** @type {string} */ mark)=>`${mark.repeat(9)}\n`.repeat(900);
+    const outer = open('C:\\game\\outer.txt', O_CREAT | O_WRONLY | O_TEXT);
+    const inner = open('C:\\game\\inner.txt', O_CREAT | O_WRONLY | O_TEXT);
+    const [first, second] = ['a', 'b'].map(mark=>memory.put(lines(mark)));
+    const write = files.write;
+    // One converter is kept from a write before.
+    assert.equal(fns._write.handler([inner, second, 10]), 10);
+    let nested = 0;
+    // The wait answers another executor's thread, whose call is a write of text too.
+    files.write = (node, position, bytes)=>{
+        if (bytes[0] === 97 && nested++ < 2)
+        {
+            assert.equal(fns._write.handler([inner, second, 9000]), 9000);
+        }
+        return write(node, position, bytes);
+    };
+    assert.equal(fns._write.handler([outer, first, 9000]), 9000);
+    assert.ok(nested > 2);
+    const asWritten = (/** @type {string} */ mark)=>[...bytesOf(
+        lines(mark).replaceAll('\n', '\r\n'))];
+    assert.deepEqual([...files.files['C:\\game\\outer.txt']], asWritten('a'));
+    assert.deepEqual([...files.files['C:\\game\\inner.txt']],
+        [...bytesOf('bbbbbbbbb\r\n'), ...asWritten('b'), ...asWritten('b')]);
 });
 
 test('a stream consumes its Cellar window directly and a pending fill cannot outlive close',

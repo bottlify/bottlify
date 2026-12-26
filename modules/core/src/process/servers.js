@@ -145,10 +145,11 @@ export function classServers(deps){
             }
         }
         standingBeside().delete(listed);
-        await retire(line.current);
+        const over = await retire(line.current, code);
         serving.delete(line);
         noteMachines()();
         await line.current.dispose();
+        over();
         processGone(line.current);
         sound.giveBack();
         stand()(current());

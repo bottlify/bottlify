@@ -11,6 +11,8 @@ import {
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
 import { roomDenied } from '../../../system/byte-range.js';
+import { KeptList } from '../../../system/kept-list.js';
+import { LongList } from '../../../system/long-list.js';
 import {
     argBytesOf, isDeclared, noRoomFor, placesByHand, shapeOf,
 } from '../../../system/signature.js';
@@ -155,6 +157,8 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     mismatches: number, ms: number } | null} hookStats
  * @property {boolean} readsError
  * @property {number[] & { high?: number[] }} args  A waiting call keeps both halves.
+ * @property {KeptList<number[] & { high?: number[] }> | null} spareArgs  Those of calls that
+ *     waited, answered; null while none has.
  * @property {number} kept          How many of them the ring keeps.
  * @property {number} writer
  *     Where the memory layer charges what this call writes into the guest,
@@ -190,6 +194,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     an answer that comes after a wait goes into RAX zero-extended, as one in place does.
  * @property {any} thread           Whose call this is: parking stamps it as the call begins.
  * @property {Entry | null} entry   The function called.
+ * @property {(number[] & { high?: number[] }) | null} args  Its arguments, while it waits.
+ * @property {{ eip: number, esp: number, registers: Record<string, any> | null }} [sent]
+ *     Where another thread sent its own meanwhile (callback.js `sendOn`).
  */
 
 /**
@@ -709,16 +716,16 @@ class Dispatcher {
          * made at their first call (`entry`). An export placed (`place`) lies here
          * as its own spec, which says all but its name.
          *
-         * @type {any[]}
+         * @type {LongList<any>}
          */
-        this.pending = [];
+        this.pending = new LongList();
         /** By id, of an export placed: its library ('' where its name is whole), its name
-         * there, where its stub is. @type {string[]} */
-        this.placedIn = [];
-        /** @type {string[]} */
-        this.placedNames = [];
-        /** @type {number[]} */
-        this.placedAt = [];
+         * there, where its stub is. @type {LongList<string>} */
+        this.placedIn = new LongList();
+        /** @type {LongList<string>} */
+        this.placedNames = new LongList();
+        /** @type {LongList<number>} */
+        this.placedAt = new LongList();
         this.implemented = 0;
         /**
          * Frames by depth of nesting, reused: a guest callback can trap into
@@ -734,6 +741,8 @@ class Dispatcher {
          * @type {(CallFrame | null | undefined)[]}
          */
         this.frames = [null];
+        /** Those of calls that waited and were answered. @type {KeptList<CallFrame>} */
+        this.spareFrames = new KeptList();
         this.depth = 0;
         /**
          * The high half of the answer the handler running now gives, when it
@@ -1325,17 +1334,19 @@ class Dispatcher {
      * @param {any} result @param {CallFrame} frame
      */
     settleLate(entry, args, at, result, frame){
-        // The handler can still read its arguments and frame after another
-        // thread has entered the same function.
-        entry.args = argumentArray(args.length);
-        this.frames[this.depth] = undefined;
         // A parked call's EAX belongs to whatever wakes the thread, and it
         // carries the wait's own result. Writing a placeholder here would
-        // overwrite the answer before the guest ever sees it.
+        // overwrite the answer before the guest ever sees it. Its handler has
+        // returned, so its arguments and frame are the next call's.
         if (this.kinds[at] === PARKED_KIND)
         {
             return;
         }
+        // The handler can still read its arguments and frame after another
+        // thread has entered the same function.
+        frame.args = args;
+        entry.args = entry.spareArgs?.pop() ?? argumentArray(args.length);
+        this.frames[this.depth] = this.spareFrames.pop();
         if (this.suspend === null)
         {
             throw new Error(
@@ -1346,6 +1357,23 @@ class Dispatcher {
             this.traceAnswer(this.onCall, at, result, frame);
         }
         this.suspend(result, frame);
+    }
+
+    /**
+     * A call that waited has its answer and its thread goes back: what it kept meanwhile is
+     * the next call's. One an exception left keeps its own, as its handler may still run.
+     *
+     * @param {CallFrame} frame
+     */
+    release(frame){
+        const { entry, args } = frame;
+        if (entry !== null && args !== null)
+        {
+            (entry.spareArgs ??= new KeptList()).push(args);
+            this.spareFrames.push(frame);
+            frame.thread = frame.entry = frame.args = null;
+            frame.sent = undefined;
+        }
     }
 
     /**
@@ -1531,7 +1559,7 @@ class Dispatcher {
         const depth = this.depth;
         const frame = this.frames[depth] ??= {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
-            zeroExtends: false, thread: null, entry: null, at: 0,
+            zeroExtends: false, thread: null, entry: null, args: null, sent: undefined, at: 0,
         };
         frame.name = entry.name;
         frame.entry = entry;
@@ -1858,14 +1886,14 @@ class Dispatcher {
      * @param {HostFunction} fn
      */
     register(id, fn){
-        if (this.functions[id] !== undefined || this.pending[id] !== undefined)
+        if (this.functions[id] !== undefined || this.pending.get(id) !== undefined)
         {
             throw new Error(`bridge: trap ${id} is already implemented by ${fn.name}`);
         }
         // Checked now, made when first called (`entry`).
         declare(fn);
         const { hook } = this.shape(fn);
-        this.pending[id] = fn;
+        this.pending.put(id, fn);
         this.implemented++;
         if (hook)
         {
@@ -1892,7 +1920,7 @@ class Dispatcher {
         {
             return undefined;
         }
-        this.pending[id] = undefined;
+        this.pending.put(id, undefined);
         declare(fn);
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
             addresses, sizes, numbers, dwords, words } = this.shape(fn);
@@ -1925,6 +1953,7 @@ class Dispatcher {
             plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
                 numbers, dwords }),
             args: argumentArray(site ? 8 : stackWords + registerArgs),
+            spareArgs: null,
             kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,
             undeclared: fn.undeclared === true && words > 0,
@@ -2040,15 +2069,23 @@ class Dispatcher {
 
     /** A function registered and not called yet, null for none. @param {number} id */
     waiting(id){
-        const held = this.pending[id];
+        const held = this.pending.get(id);
         const name = this.placedName(id);
         return held === undefined ? null : name === null ? held : functionOf(name, held);
     }
 
+    /** What the function a trap calls is named, whether called yet or not. @param {number} id
+     * @returns {string | undefined} */
+    nameOfTrap(id){
+        return this.functions[id]?.name ?? this.placedName(id)
+            ?? this.pending.get(id)?.name;
+    }
+
     /** The whole name of an export placed, null for any other. @param {number} id */
     placedName(id){
-        const library = this.placedIn[id];
-        return library === undefined ? null : qualified(library, this.placedNames[id]);
+        const library = this.placedIn.get(id);
+        return library === undefined ? null : qualified(library,
+            /** @type {string} */ (this.placedNames.get(id)));
     }
 
     /**
@@ -2059,7 +2096,7 @@ class Dispatcher {
      * @param {string} library @param {string} exported @param {any} spec
      */
     place(id, address, library, exported, spec){
-        if (this.functions[id] !== undefined || this.pending[id] !== undefined)
+        if (this.functions[id] !== undefined || this.pending.get(id) !== undefined)
         {
             throw new Error('bridge: trap '
                 + `${id} is already implemented by ${this.lookup(id)?.name}`);
@@ -2071,11 +2108,11 @@ class Dispatcher {
             declare(fn);
             this.shape(fn);
         }
-        this.pending[id] = spec;
+        this.pending.put(id, spec);
         this.implemented++;
-        this.placedIn[id] = library;
-        this.placedNames[id] = exported;
-        this.placedAt[id] = address;
+        this.placedIn.put(id, library);
+        this.placedNames.put(id, exported);
+        this.placedAt.put(id, address);
     }
 
     /**
@@ -2352,32 +2389,6 @@ class Dispatcher {
         };
     }
 
-    /** A function's name by its number, called yet or not. @param {number} id */
-    namedBy(id){
-        return this.functions[id]?.name ?? this.placedName(id) ?? this.pending[id]?.name;
-    }
-
-    /**
-     * What the executors waited for this thread in (`cpu.awaitedCalls`), by name: the calls, the
-     * time from asking to the answer read, and the longest. Past the handler's own time
-     * (`byFunction`) it is the way there and back, this thread's turn waited for in it.
-     *
-     * @param {{ id: number, calls: number, ms: number, longestMs: number }[]} rows
-     */
-    awaited(rows){
-        /** @type {Map<number, { calls: number, ms: number, longestMs: number }>} */
-        const byId = new Map();
-        for (const { id, calls, ms, longestMs } of rows)
-        {
-            const one = byId.get(id) ?? { calls: 0, ms: 0, longestMs: 0 };
-            byId.set(id, { calls: one.calls + calls, ms: one.ms + ms,
-                longestMs: Math.max(one.longestMs, longestMs) });
-        }
-        return [...byId].sort(([, a], [, b])=>b.ms - a.ms).map(([id, { calls, ms, longestMs }])=>
-            `${this.namedBy(id) ?? `call ${id}`} ${calls} calls ${
-                ms.toFixed(1)}ms, the longest ${longestMs.toFixed(2)}ms`);
-    }
-
     /**
      * Keeps the functions named out of the ring of recent calls, or none with
      * an empty list: a debugging aid for reading what a program did around
@@ -2396,7 +2407,7 @@ class Dispatcher {
         const length = Math.max(this.functions.length, this.pending.length);
         for (let id = 0; id < length; id++)
         {
-            const name = this.namedBy(id);
+            const name = this.nameOfTrap(id);
             const bare = name?.slice(name.indexOf('!') + 1) ?? '';
             if (name && (wanted.has(bare) || wanted.has(bare.replace(/[AW]$/, ''))))
             {

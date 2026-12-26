@@ -16,13 +16,15 @@
  * a program maps (`lib/fake-gpu.mjs`); it writes no file in place either, so its files are the
  * tool's (`lib/webkit-disk.mjs`), as real and far slower: memory is measured here, speed is not.
  * What macOS does with pages (compressing them, paying for a length) and the GPU's process are
- * not in it. Where its defaults are not those of Safari today, Safari's are set (`AS_SAFARI`).
+ * not in it. `--simd-interpreted` sets the one default of Safari's this build has otherwise
+ * (`AS_SAFARI`): off, as the interpreter it turns on ends the page at an `extmul`
+ * (`webkit-probe/simd-extmul.html`), which is no fault of the program's.
  * `--browser chrome` measures the same page in Chrome by the same reading, the arm beside it.
  *
  *     apt-get install -y --no-install-recommends webkit2gtk-driver libwebkitgtk-6.0-4 xvfb
  *     node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5]
  *         [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json]
- *         [--browser webkit|chrome] [--stands S]
+ *         [--browser webkit|chrome] [--stands S] [--simd-interpreted]
  *
  * `--stands S`: after S seconds with no frame each worker's wait in the kernel and its stack are
  * told, by gdb: a hang says where by itself, and a long load too. 0, never.
@@ -105,7 +107,7 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
                 figures = createLogReader({ memory: now });
             }
             say({ second: { at: performance.now() - from, frames,
-                files: figures?.counters('filesystem').opened ?? 0 } });
+                files: figures?.counters('filesystem').opened } });
         }, 1000);
         setTimeout(async()=>{
             const { metrics } = (await app.debug.tables()).find((/** @type {any} */ one)=>
@@ -297,9 +299,9 @@ function pageProcess(home, which){
  * @param {string} url
  * @param {string} home  an empty directory of this run's
  * @param {boolean} gc  WebKit's engine writes each collection into `log`
- * @param {Browser} [which]
+ * @param {Browser} [which] @param {Record<string, string>} [switches]  of WebKit's engine
  */
-export async function openPage(url, home, gc, which = 'webkit'){
+export async function openPage(url, home, gc, which = 'webkit', switches = {}){
     const runtime = join(home, 'runtime');
     mkdirSync(runtime, { mode: 0o700 });
     const display = `:${90 + process.pid % 900}`;
@@ -308,7 +310,7 @@ export async function openPage(url, home, gc, which = 'webkit'){
     const browser = spawn(BROWSERS[which], which === 'chrome'
         ? ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
             `--user-data-dir=${join(home, 'chrome')}`, url]
-        : [`--features=${FEATURES.map(name=>`+${name}`).join()}`, url], { env: { ...AS_SAFARI,
+        : [`--features=${FEATURES.map(name=>`+${name}`).join()}`, url], { env: { ...switches,
         ...process.env,
         DISPLAY: display, HOME: home, XDG_RUNTIME_DIR: runtime, XDG_DATA_HOME: home,
         XDG_CACHE_HOME: home, WEBKIT_DISABLE_COMPOSITING_MODE: '1',
@@ -367,12 +369,12 @@ export function wordsOf(file){
  * @param {{ dist: string, entry: string, imagePath: string, prefix: string | null,
  *     args: string, memory: number | null, executors: number, cork: Record<string, unknown>,
  *     seconds: number, every: number, gc: boolean, browser?: Browser, stands?: number,
- *     atEnd?: (pid: number) => any }} how  `stands`: seconds with no frame after which each
- *     worker's place is told, 0 never; `atEnd`: what else is read of the page's process, which
- *     stands still meanwhile, after the last reading
+ *     simdInterpreted?: boolean, atEnd?: (pid: number) => any }} how  `stands`: seconds with no
+ *     frame after which each worker's place is told, 0 never; `atEnd`: what else is read of the
+ *     page's process, which stands still meanwhile, after the last reading
  */
 export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit', atEnd,
-    stands = 0, ...program })
+    stands = 0, simdInterpreted = false, ...program })
 {
     const home = mkdtempSync(join(tmpdir(), 'webkit-'));
     const said = join(home, 'said');
@@ -390,7 +392,7 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
         script: (path, code)=>(path.startsWith('/dist/') && path.endsWith('worker.js')
             ? `import '/sandbox/before.js';${code}` : code) });
     const page = await openPage(`http://127.0.0.1:${server.port}/sandbox/index.html`, home, gc,
-        browser);
+        browser, simdInterpreted ? AS_SAFARI : {});
     const machine = watchMachine();
     try
     {
@@ -496,7 +498,8 @@ if (isMain(import.meta.url))
     args: option(argv, '--args', '') ?? '', memory, executors: number(argv, '--executors', 1),
     cork: JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
     seconds: number(argv, '--seconds', 180), every: number(argv, '--every', 5),
-    stands: number(argv, '--stands', 0), gc: argv.includes('--gc') }).catch(e=>fail(e.message));
+    stands: number(argv, '--stands', 0), simdInterpreted: argv.includes('--simd-interpreted'),
+    gc: argv.includes('--gc') }).catch(e=>fail(e.message));
     if (argv.includes('--json'))
     {
         console.log(JSON.stringify(run));

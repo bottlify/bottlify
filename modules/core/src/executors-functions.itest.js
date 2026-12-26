@@ -109,8 +109,9 @@ function expected(){
 
 test('a routine a thread made hot on one executor is taken from the run\'s cache on another',
     { timeout: 120_000 }, async()=>{
+        // The cache of what was emitted is the JavaScript's: the Rust alone keeps none (A363).
         const app = /** @type {any} */ (await createApp({ executable: buildExecutable(),
-            cpu: { cores: 3 } }));
+            cpu: { cores: 3 }, cork: { config: { emitRust: false } } }));
         try
         {
             const ran = app.run({ timeoutMs: 90_000 });

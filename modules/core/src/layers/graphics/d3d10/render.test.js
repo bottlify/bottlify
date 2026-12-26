@@ -100,7 +100,7 @@ function guestMemory(){
  * @param {{ width?: number, height?: number, compressedTextures?: boolean,
  *           depthClipControl?: boolean, sampleCount?: number, format?: number,
  *           fake?: Parameters<typeof createFakeDevice>[0],
- *           frameQueued?: import('../webgpu/internal/latency.js').FrameQueued,
+ *           frames?: import('../webgpu/internal/latency.js').FrameBound,
  *           guest?: import('./render.js').GuestStorage,
  *           liveDump?: import('./render.js').RenderServices['liveDump'] }} [options]
  */
@@ -133,7 +133,7 @@ function harness(options = {}){
             divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
             compressedTextures: options.compressedTextures,
             depthClipControl: options.depthClipControl,
-            frameQueued: options.frameQueued,
+            frames: options.frames,
             guest: options.guest,
             liveDump: options.liveDump,
         }), S_OK);
@@ -631,6 +631,31 @@ test('a default constant buffer updated between two draws of a frame: each draw 
     assert.deepEqual(constantsRead(h),
         [[...floatBytes([1, 0, 0, 1])], [...floatBytes([0, 1, 0, 1])]]);
     assert.equal(h.gpu.of('createBindGroup').length, 2, 'one a stage');
+});
+
+test('a draw whose indices begin inside an index is lost and said, the frame goes on', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @type {{ resource?: any }} */
+    const made = {};
+    assert.equal(device.CreateBuffer({ ByteWidth: 32, Usage: D3D10_USAGE.DEFAULT,
+        BindFlags: D3D10_BIND.INDEX_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
+    { pSysMem: new Uint8Array(32) }, made), S_OK);
+    for (const [format, offset, drawn] of [[DXGI_FORMAT.R16_UINT, 3, 0],
+        [DXGI_FORMAT.R32_UINT, 6, 0], [DXGI_FORMAT.R16_UINT, 6, 1], [DXGI_FORMAT.R32_UINT, 8, 1]])
+    {
+        h.gpu.calls.length = h.divergences.length = 0;
+        device.IASetIndexBuffer(made.resource, format, offset);
+        device.DrawIndexed(3, 0, 0);
+        device.Draw(3, 0);
+        await h.present();
+        assert.equal(h.gpu.count('drawIndexed'), drawn, `byte ${offset}`);
+        assert.equal(h.gpu.count('draw') > 0, true, 'the draw after it is made');
+        assert.equal(h.divergences.filter(said=>/lost: a draw's indices begin at byte/.test(said))
+            .length, 1 - drawn, h.divergences.join());
+    }
+    assert.deepEqual(h.gpu.errors, []);
 });
 
 test('vertices and indices nobody maps, rewritten in part between draws that still wait for their'
@@ -3321,7 +3346,10 @@ test('a swap chain\'s present past the bound waits for the oldest frame to finis
     let latency = null;
     const h = harness({
         fake: { workDone: true },
-        frameQueued: submitted=>latency?.queued(submitted) ?? null,
+        frames: { recorded: ()=>latency?.frames.recorded() ?? 0,
+            submitted: ticket=>latency?.frames.submitted(ticket),
+            dropped: ticket=>latency?.frames.dropped(ticket),
+            held: ()=>latency?.frames.held() ?? null },
     });
     latency = createFrameLatency({ queue: h.gpu.queue, limit: 1, now: ()=>0 });
     assert.equal(h.swapChain.Present(0, 0), S_OK);
@@ -3662,6 +3690,48 @@ test('a draw through a geometry shader past the room between the passes is drawn
     const code = h.gpu.of('createShaderModule').map((/** @type {any} */ call)=>
         call.descriptor.code).find((/** @type {string} */ text)=>text.includes('geometryMain'));
     assert.match(code, /primitiveId = gsPrim \+ gsParams\.primitiveBase;/);
+});
+
+test('the pass that runs a vertex shader before a geometry shader binds the buffer it reads, at'
+    + ' every draw its own', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [1, 0, 0, 1]);
+    /** @type {{ shader?: any, resource?: any }} */
+    const out = {};
+    const moved = assemble({
+        kind: SHADER_KIND.VERTEX,
+        inputs: [{ name: 'POSITION', register: 0 }],
+        outputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 }],
+        instructions: [dclConstantBuffer(0, 1), dclInput(v(0)),
+            dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), mov(o(0), cb(0, 0)), ret()],
+    });
+    assert.equal(device.CreateVertexShader(moved, out), S_OK);
+    device.VSSetShader(out.shader);
+    assert.equal(device.CreateGeometryShader(triangleGeometryShader(), out), S_OK);
+    device.GSSetShader(out.shader);
+    const buffers = [32, 48].map(ByteWidth=>{
+        assert.equal(device.CreateBuffer({ ByteWidth, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags: D3D10_BIND.CONSTANT_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
+        null, out), S_OK);
+        return out.resource;
+    });
+    for (const buffer of buffers)
+    {
+        device.VSSetConstantBuffers(0, [buffer]);
+        device.Draw(3, 0);
+    }
+    await h.present();
+    assert.deepEqual(h.gpu.errors, []);
+    assert.deepEqual(h.divergences, []);
+    const runs = h.gpu.of('dispatchWorkgroups').filter((/** @type {any} */ call)=>
+        call.pipeline.descriptor.label.startsWith('d3d11:vs-geometry#'));
+    assert.equal(runs.length, 2);
+    const bound = h.gpu.of('createBindGroup').filter((/** @type {any} */ call)=>
+        /^d3d11:vs-geometry#.*:0$/.test(call.descriptor.layout.descriptor.label))
+        .map((/** @type {any} */ call)=>call.descriptor.entries[0].resource.buffer.descriptor.label);
+    assert.deepEqual(bound.map((/** @type {string} */ label)=>/buffer#(\d+)/.exec(label)?.[1]),
+        ['32', '48'], 'each draw\'s own buffer');
 });
 
 test('draws through a geometry shader write their uniforms in place, a backing a'

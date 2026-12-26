@@ -667,6 +667,9 @@ export function createScheduler(options){
     const threadRows = new SlotRows(options.run, threadFields.columns, 32, threadFields.fractions);
     /** @type {any} */
     let current = null;
+    /** Whose slice runs on this executor, till its end: a thread ended in it is current no more
+     * and still on the stack it was given. @type {any} */
+    let onSlice = null;
     /** This scheduler, as its threads hold it. @type {any} */
     let self = null;
     // Thread ids are the run's, as a machine's are: a process started beside
@@ -2899,6 +2902,7 @@ export function createScheduler(options){
         soloShared = shared && solo;
         longTurn = !solo && asked > quantum;
         publishReady();
+        onSlice = next;
         let instructions = cpu.runSlice(asked);
         // A long copy is one instruction and is charged by what it moved: the turn's budget,
         // and the rate the next one is reckoned by, are of both.
@@ -2935,6 +2939,11 @@ export function createScheduler(options){
             }
         }
         account(next, instructions, from, cpu.eip(), asked);
+        onSlice = null;
+        if (next.state === ThreadState.TERMINATED)
+        {
+            cpu.releaseContext(next.context);
+        }
         // A slice that ended on a host call still answering: the answer is the
         // thread's own call, and once it comes the thread goes on (`pick`).
         next.hostContinues = queue.isHeld(next) && !next.answeredElsewhere;
@@ -3552,6 +3561,18 @@ export function createScheduler(options){
      * renderer here met another thread's call there.
      */
     cpu.beforeTrap((/** @type {boolean | undefined} */ crossing)=>{
+        // Ended or suspended by another while it runs on, a thread's slice stops at its next
+        // call, which one that ended does not make. Each call of theirs a trip here, such a
+        // slice held its executor 40 ms from the thread that was to have it, 2 s under load.
+        if (crossing === true && current !== null
+            && (current.suspendCount > 0 || current.state === ThreadState.TERMINATED))
+        {
+            cpu.stop();
+            if (current.state === ThreadState.TERMINATED)
+            {
+                return null;
+            }
+        }
         if (current !== null && crossing !== false && !answering)
         {
             current.crossings++;
@@ -3571,6 +3592,12 @@ export function createScheduler(options){
         {
             answeredAt = rung;
             answerExecutors();
+            // Another executor's call was the end of the thread whose call this is.
+            if (inSlice && current === null && !answering)
+            {
+                cpu.stop();
+                return null;
+            }
         }
         return true;
     }, startWoken);
@@ -4461,7 +4488,7 @@ export function createScheduler(options){
             {
                 cpu.executorBell()?.goOn(false);
             }
-            else
+            else if (thread !== onSlice)
             {
                 cpu.releaseContext(thread.context);
             }
@@ -4474,7 +4501,7 @@ export function createScheduler(options){
          *
          * @param {any} thread
          */
-        running: thread=>thread === current || placedElsewhere(thread),
+        running: thread=>thread === current || thread === onSlice || placedElsewhere(thread),
 
         /**
          * How far down its own stack a thread has been, and whether it left it.

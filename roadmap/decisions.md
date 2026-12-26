@@ -1797,7 +1797,9 @@ Browsers had SIMD before they had WebGPU, which a run needs too. *2026-12-26.*
 **An SSE operation on a NaN gives the NaN the host's engine gives.** Both translators compute
 float lanes in wasm and do not put the processor's choice of NaN back by hand: on an x86 host the
 engine's instruction is the processor's, which keeps the destination's NaN quietened, else the
-source's; only an invalid operation's NaN (0/0, inf - inf, the root of a negative) is made the
+source's - until the engine optimises: wasm leaves the choice open, and V8's optimised code may
+swap an addition's or a multiplication's operands and answer with the source's (`addsd`, `mulsd` of
+two NaNs, node 24, after some thousand calls; `x86-corpus.mjs` counts such answers apart); only an invalid operation's NaN (0/0, inf - inf, the root of a negative) is made the
 processor's default one, sign set, and only on a host whose own default NaN is positive, an arm64
 one. There a NaN operand's payload may come out as that host's rule chooses it. Modelling the
 processor's choice after every float operation cost the long-mode translator three vector
@@ -3170,12 +3172,14 @@ from the GPU instead would make a lock wait for a frame. What the processor read
 make a draw - the indices of a fan, a flat-shaded strip, a wireframe or points, and the vertices of
 points - goes to the graphics worker with the draw. An indexed strip with 0xFFFF (0xFFFFFFFF in 32
 bits) among its indices is rewritten too, and looking for one at every strip would cost each draw its
-indices: they are looked through when the program next locks any of them to write, and if one is there
-the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
-indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
-test's shared memory; in a browser not measured). A dynamic buffer keeps the third copy: its many
-small writes gather there for one upload a frame. *2026-12-21, indices 2026-12-22, the default and
-system pools 2026-12-24.*
+indices: what the strips drawn span is looked through once, at the first draw after a lock that lets
+the program write there, and where one is found every strip's indices go with its draw until the next
+such lock. They were looked for at that lock, and by then a frame of a buffer nobody locked could be
+out on the disk with the worker still to read it. A look that finds none costs 5 us at 3000 indices
+drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 looks made at a lock, node 24 over
+a test's shared memory; at a draw and in a browser not measured). A dynamic buffer keeps the third copy: its many
+small writes gather there for one upload a frame. *2026-12-21, indices 2026-12-22 and 2026-12-26, the
+default and system pools 2026-12-24.*
 
 **A303. Views of one file agree at the edges of a turn, through the file.**
 Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
@@ -3214,6 +3218,10 @@ The system time moves at the same ticks. By timeGetTime and GetSystemTimeAsFileT
 never short; by QueryPerformanceCounter it may be, by less than a
 millisecond, as [Sleep's page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
 allows. Rounded up instead, each was n + 1: a limiter on Sleep(16) drew 59 frames a second, not 62.
+Where the clock is behind the
+host's after a stall it catches up in the program's waits, but by more than a millisecond only
+once the event loop has had a turn since the program ran: an answer already on its way ends a wait
+before its time-out does. One that takes the host longer than that turn may still come after it.
 *2026-12-26.*
 
 **A314. Sleep(0) gives its turn to any thread ready, one of lower priority too, on every Windows.**
@@ -3657,7 +3665,8 @@ steps in place of eight. Made pictures against BC3's own decode: colour 44 to 54
 itself is 0.4 off its source). Doom 3's frames on SwiftShader, seven of one recording, 640x480,
 against BC: 41 to 46 dB, the worst 32x32 part 30 to 36, side by side alike by eye; decoded to RGBA8
 they were 48 to 53. What a texture holds is not guessed at: all go one way. DXT1's
-fourth colour has no place in ASTC, and a texture with it is RGBA8. Direct3D 10 and 11 decode still.
+fourth colour has no place in ASTC, and a texture with it is RGBA8. So is a volume or a
+shared texture of Direct3D 10 and 11.
 Not seen on a phone. *2026-12-25.*
 
 **A349. The run's first program runs on the engine's thread at any concurrency.** With room for more
@@ -3676,10 +3685,9 @@ with a store and without; the engine's thread translates for 0.66 to 0.71 s with
 1.6, and the bottle holds 15 to 20 MB less of records. The price: a worker is busy for 8 s of that
 start rather than 3, and 1 to 7 MB more wasm is held. Executors make their own translations too:
 `vcthreads` on three took 1.73 and 1.86 s without a store, 1.92 and 1.95 with (Node, two runs each);
-a game's were not measured. A
-process translates again what the one before it did, and is no slower for it
-(`no-translation-store.md`). A trial, as the emitter is: to be weighed on a Mac
-and a phone before the store goes for good. A `store` that is named is kept as before. *2026-12-26.*
+a game's were not measured. A process translates again what the one before it did, and is no
+slower for it (`no-translation-store.md`). To be weighed on a phone before the store goes for good.
+A `store` that is named is kept as before. *2026-12-26.*
 
 **A364. SGDT, SIDT, SLDT, STR and SMSW answer a 64-bit program as Windows 7's kernel would, one
 answer for the whole run.** They are not privileged there, and what looks for a virtual machine asks
@@ -3690,3 +3698,34 @@ one machine's finds another. 32-bit code has its own set as before, CR0 with TS 
 is the thread's. A register of 32 bits is written whole and memory a word, as a Xeon did on
 2026-12-26. With UMIP, which later Windows turns on, a processor refuses them; no version of ours
 does. Only the interpreters have them. *2026-12-26.*
+
+**A366. A page's run is translated by the Rust alone, and a package has no other emitter.** Decided
+once, at `createApp`'s entry (`process/cork-emitter.js`), as the pool, the engine's file, the store
+and the run's processes all go by it: `emitRust: 'alone'` where the run has translation workers. The
+emitter in JavaScript is the reference the Rust is held to, and is built in on request
+(`--javascript-emitter`): for a run with no such worker by its own words (`worker: false`, `feed:
+'slice'`), and one that names one of the few settings the Rust does not answer to (`JAVASCRIPT_ONLY`;
+`cork-emitter.itest.js` tries every setting). The sources in Node use it for their tests' sake: with
+the Rust forced on there, 775 runs of 965 of 32-bit programs ended before a worker had loaded, and
+were green with nothing translated. cork by itself translates on the thread that calls it, and keeps
+its own default. *2026-12-26.*
+
+**A369. A `_locale_t` of a named locale is its page's, and the functions that take one mostly the
+C locale's.** `_create_locale` describes a locale named by language, country and page as its
+runtime does: the page, the longest character, each byte's class and case, the names. A program
+compiled against the headers reads those in place. Of the functions given one, `_wcstombs_l`,
+`_mbstowcs_l` and their `_s` forms convert by its page; the others answer as in the C locale - a
+decimal point, English dates, order by number - and that is said as the object is made. `setlocale`
+still takes "C" alone: it would turn every printf of the process. The names are the platform's
+English ones, which part from Windows' in a few countries (Turkey, Korea). *2026-12-26.*
+
+**A367. An ended thread's context is refused whole.** GetThreadContext and SetThreadContext of a
+thread that has ended answer ERROR_GEN_FAILURE for its debug registers alone too, as for the
+rest. Chosen by likeness: no test of Wine's says what Windows does there. *2026-12-25.*
+
+**A368. A rich edit's formats are kept and answered, and not drawn.** What a program sets of
+characters and paragraphs (EM_SETCHARFORMAT, EM_SETPARAFORMAT, EM_SETFONTSIZE) follows the text and is
+answered back as Windows answers it, and the links of EM_AUTOURLDETECT are found; the control still
+draws all its text in its one font, from the left. What an RTF stream says of formats is read past.
+Each is said as a divergence. Drawing them takes lines of more than one height in the edit both
+controls share. *2026-12-25.*

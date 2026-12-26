@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asksHardware, describeAdapter, findBrowser, firstAdapter, launch,
-    sweepLeftProfiles }
+    sweepLeftProfiles, withV8Defaults }
     from './browser.mjs';
 
 test('a launch removes the profiles killed runs left, not one just made or another file', ()=>{
@@ -124,3 +124,10 @@ test('a browser that starts and does not answer is ended, and so is its profile'
         assert.throws(()=>process.kill(pid, 0), { code: 'ESRCH' }, 'no process left');
         assert.equal(existsSync(profile.split('=')[1]), false, 'nor its profile');
     });
+
+test('every launch has V8 as it ships, whatever switches of V8\'s the caller has', ()=>{
+    assert.deepEqual(withV8Defaults(['--mute-audio']), ['--mute-audio',
+        '--js-flags=--no-turbolev']);
+    assert.deepEqual(withV8Defaults(['--js-flags=--no-liftoff --turbolev', '--mute-audio']),
+        ['--mute-audio', '--js-flags=--no-turbolev --no-liftoff --turbolev']);
+});

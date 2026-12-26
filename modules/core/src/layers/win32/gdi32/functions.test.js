@@ -89,13 +89,13 @@ const BI_RLE8 = 1;
  * Guest memory as a flat array. The real memory layer hands back views onto the
  * same bytes, so this one does too.
  */
-function fakeMemory(size = 0x200000){
+function fakeMemory(size = 0x200000, pointerSize = 4){
     const bytes = new Uint8Array(size);
     const view = new DataView(bytes.buffer);
     return {
         bytes,
         /** The handlers' guest, over the same bytes. */
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, /** @type {4 | 8} */ (pointerSize)),
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.subarray(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
@@ -193,8 +193,8 @@ function fakeSurfaces(){
 }
 
 /** @param {Partial<import('./functions.js').GdiHost>} [extra] */
-function setup(extra = {}){
-    const memory = fakeMemory();
+function setup(extra = {}, pointerSize = 4){
+    const memory = fakeMemory(undefined, pointerSize);
     const handles = fakeHandles();
     const surfaces = fakeSurfaces();
     const gdi = createGdiFunctions({ hold: testHold,
@@ -1767,6 +1767,18 @@ test('a face Windows has no measurement for is measured as the engine draws it',
     'and without an engine the estimate stands');
 });
 
+test('a font is described as it was made, with its characters\' height', ()=>{
+    const { gdi, fns } = withDC();
+    const { faceName, weight, em, dpi } = /** @type {any} */ (gdi.draw.describeFont(0));
+    assert.deepEqual({ faceName, weight, em, dpi },
+        { faceName: 'System', weight: 700, em: 13, dpi: 96 }, 'a cell of 16 less its leading');
+    const font = gdi.draw.createFont(
+        { pointSize: 12, faceName: 'Tahoma', weight: 400, italic: 1, charSet: 0 });
+    const made = /** @type {any} */ (gdi.draw.describeFont(font));
+    assert.deepEqual([made.faceName, made.italic, Math.round(made.em)], ['Tahoma', 1, 16]);
+    assert.equal(gdi.draw.describeFont(fns.GetStockObject.handler([0])), null, 'a brush');
+});
+
 test('a dialog\'s font is made from its point size and measured like the base units', ()=>{
     const { gdi, asked, fns, hdc } = withEngine();
     const font = gdi.draw.createFont(
@@ -2838,38 +2850,112 @@ test('D3DKMT opens the adapter behind a display DC, and refuses its escapes', ()
     assert.equal(fns.D3DKMTCloseAdapter.handler([0x2300]), 0);
 });
 
-test('D3DKMTCreateDCFromMemory makes a memory DC over the program\'s own pixels', ()=>{
-    const context = setup();
-    const { fns, memory } = context;
-    const DESC = 0x2000;
-    const PIXELS = 0x2400;
-    const view = new DataView(memory.bytes.buffer);
-    // pMemory, Format (A8R8G8B8), Width, Height, Pitch, hDeviceDc, pColorTable
-    [PIXELS, 21, 4, 4, 16, 0, 0].forEach((value, at)=>view.setUint32(DESC + at * 4, value, true));
-    assert.equal(fns.D3DKMTCreateDCFromMemory.handler([DESC]), 0xc000000d, 'no device DC');
-    view.setUint32(DESC + 20, fns.CreateCompatibleDC.handler([0]), true);
-    assert.equal(fns.D3DKMTCreateDCFromMemory.handler([DESC]), 0);
-    const hdc = view.getUint32(DESC + 28, true);
-    const bitmap = view.getUint32(DESC + 32, true);
-    assert.equal(fns.GetObjectType.handler([hdc]), 10, 'OBJ_MEMDC');
-    assert.equal(fns.GetCurrentObject.handler([hdc, OBJ_BITMAP]), bitmap);
-    const DIB = 0x3000;
-    assert.equal(fns.GetObjectA.handler([bitmap, 24, DIB]), 24);
-    assert.equal(view.getUint32(DIB + 20, true), PIXELS, 'bmBits is the program\'s memory');
+/**
+ * The offsets d3dkmthk.h and wingdi.h give at each width, written here by hand: a layout is
+ * checked against its header, not against itself.
+ */
+const HEADERS = /** @type {const} */ ([
+    { pointerSize: 4, format: 4, width: 8, height: 12, pitch: 16, device: 20, hdc: 28,
+        bitmap: 32, destroyed: 4, adapter: 4, bits: 20 },
+    { pointerSize: 8, format: 8, width: 12, height: 16, pitch: 20, device: 24, hdc: 40,
+        bitmap: 48, destroyed: 8, adapter: 8, bits: 24 },
+]);
 
-    view.setUint32(DESC + 4, 99, true);
-    assert.equal(fns.D3DKMTCreateDCFromMemory.handler([DESC]), 0xc000000d, 'no such format');
-    view.setUint32(DESC + 4, 21, true);
-    view.setUint32(DESC + 16, 8, true);
-    assert.equal(fns.D3DKMTCreateDCFromMemory.handler([DESC]), 0xc000000d, 'a pitch too short');
+for (const at of HEADERS)
+{
+    const bits = at.pointerSize * 8;
+    test(`D3DKMTCreateDCFromMemory makes a memory DC over the program's own pixels, ${bits}`, ()=>{
+        const context = setup({}, at.pointerSize);
+        const { fns, memory } = context;
+        const DESC = 0x2000;
+        const PIXELS = 0x2400;
+        const view = new DataView(memory.bytes.buffer);
+        const put = (/** @type {number} */ offset, /** @type {number} */ value)=>
+            view.setUint32(DESC + offset, value, true);
+        const make = ()=>fns.D3DKMTCreateDCFromMemory.handler([DESC]);
+        put(0, PIXELS);
+        put(at.format, 21);
+        put(at.width, 4);
+        put(at.height, 4);
+        put(at.pitch, 16);
+        assert.equal(make(), 0xc000000d, 'no device DC');
+        put(at.device, fns.CreateCompatibleDC.handler([0]));
+        // What lies past the structure is the program's.
+        memory.bytes.fill(0xcd, DESC + at.hdc, DESC + 0x60);
+        assert.equal(make(), 0);
+        const hdc = view.getUint32(DESC + at.hdc, true);
+        const bitmap = view.getUint32(DESC + at.bitmap, true);
+        const end = at.bitmap + at.pointerSize;
+        assert.ok(memory.bytes.subarray(DESC + end, DESC + 0x60).every(byte=>byte === 0xcd));
+        if (at.pointerSize === 8)
+        {
+            assert.equal(view.getInt32(DESC + at.hdc + 4, true), (hdc | 0) < 0 ? -1 : 0);
+            assert.equal(view.getInt32(DESC + at.bitmap + 4, true), (bitmap | 0) < 0 ? -1 : 0);
+        }
+        assert.equal(fns.GetObjectType.handler([hdc]), 10, 'OBJ_MEMDC');
+        assert.equal(fns.GetCurrentObject.handler([hdc, OBJ_BITMAP]), bitmap);
+        const DIB = 0x3000;
+        assert.equal(fns.GetObjectA.handler([bitmap, at.bits + at.pointerSize, DIB]),
+            at.bits + at.pointerSize);
+        assert.equal(view.getUint32(DIB + at.bits, true), PIXELS,
+            'bmBits is the program\'s memory');
 
-    view.setUint32(DESC + 0x40, hdc, true);
-    view.setUint32(DESC + 0x44, bitmap, true);
-    assert.equal(fns.D3DKMTDestroyDCFromMemory.handler([DESC + 0x40]), 0);
-    assert.equal(fns.GetObjectType.handler([hdc]), 0, 'the DC is gone');
-    assert.equal(fns.GetObjectType.handler([bitmap]), 0, 'and the bitmap');
-    assert.ok(!context.surfaces.freed.includes(PIXELS), 'the pixels stay the program\'s');
-});
+        put(at.format, 99);
+        assert.equal(make(), 0xc000000d, 'no such format');
+        put(at.format, 21);
+        put(at.pitch, 8);
+        assert.equal(make(), 0xc000000d, 'a pitch too short');
+
+        put(0x80, hdc);
+        put(0x80 + at.destroyed, bitmap);
+        assert.equal(fns.D3DKMTDestroyDCFromMemory.handler([DESC + 0x80]), 0);
+        assert.equal(fns.GetObjectType.handler([hdc]), 0, 'the DC is gone');
+        assert.equal(fns.GetObjectType.handler([bitmap]), 0, 'and the bitmap');
+        assert.ok(!context.surfaces.freed.includes(PIXELS), 'the pixels stay the program\'s');
+    });
+
+    test(`D3DKMT answers the adapter, its LUID and source where the header has them, ${bits}`, ()=>{
+        const { fns, memory } = setup({}, at.pointerSize);
+        const view = new DataView(memory.bytes.buffer);
+        const DESC = 0x2000;
+        memory.putString(FACE_NAME, '\\\\.\\DISPLAY1');
+        for (const [open, given, words] of /** @type {const} */ ([
+            ['D3DKMTOpenAdapterFromDeviceName', FACE_NAME, 3],
+            ['D3DKMTOpenAdapterFromHdc', fns.CreateDCA.handler([0, FACE_NAME, 0, 0]), 4],
+        ]))
+        {
+            memory.bytes.fill(0xcd, DESC, DESC + 0x40);
+            view.setUint32(DESC, given, true);
+            at.pointerSize === 8 && view.setUint32(DESC + 4, 0, true);
+            assert.equal(fns[open].handler([DESC]), 0);
+            const answers = Array.from({ length: words + 1 },
+                (_, index)=>view.getUint32(DESC + at.adapter + index * 4, true));
+            assert.equal(view.getUint32(DESC, true), given >>> 0, 'what was asked by stands');
+            assert.notEqual(answers[0], 0xcdcdcdcd);
+            assert.notEqual(answers[1], 0xcdcdcdcd, 'a LUID');
+            assert.equal(answers[2], 0);
+            words === 4 && assert.equal(answers[3], 0, 'the first video present source');
+            assert.equal(answers[words], 0xcdcdcdcd, 'and nothing past it');
+        }
+    });
+
+    test(`CreateBitmapIndirect takes the bits its BITMAP points at, ${bits}`, ()=>{
+        const { fns, memory } = setup({}, at.pointerSize);
+        const view = new DataView(memory.bytes.buffer);
+        const PIXELS = 0x2400;
+        memory.bytes.set([1, 2, 3, 4], PIXELS);
+        memory.bytes.fill(0xcd, STRUCT, STRUCT + 32);
+        [0, 1, 1, 4].forEach((value, index)=>view.setUint32(STRUCT + index * 4, value, true));
+        view.setUint16(STRUCT + 16, 1, true);
+        view.setUint16(STRUCT + 18, 32, true);
+        view.setUint32(STRUCT + at.bits, PIXELS, true);
+        at.pointerSize === 8 && view.setUint32(STRUCT + at.bits + 4, 0, true);
+        const bitmap = fns.CreateBitmapIndirect.handler([STRUCT]);
+        assert.notEqual(bitmap, 0);
+        assert.equal(fns.GetBitmapBits.handler([bitmap, 4, OUT]), 4);
+        assert.deepEqual([...memory.bytes.subarray(OUT, OUT + 4)], [1, 2, 3, 4]);
+    });
+}
 
 test('an enhanced metafile DC closes into a metafile handle; a Windows 3 one records nothing', ()=>{
     const memory = fakeMemory();

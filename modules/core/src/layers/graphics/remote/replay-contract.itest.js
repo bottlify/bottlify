@@ -129,7 +129,27 @@ async function guestMemory(lend, reuse = false){
     /** @type {{ at: number, size: number }[]} */
     const free = [];
     const raw = shared?.raw ?? portOver(ram, {}, 4, RAM_BASE);
+    /** What the played side read in no memory of the program. @type {string[]} */
+    const missed = [];
+    if (shared && !reuse)
+    {
+        const { borrower } = shared;
+        const { placed } = borrower;
+        // A block given back leaves the memory, as a large one of a heap does.
+        borrower.placed = (address, length)=>{
+            for (const at of given)
+            {
+                if (address < at + (sizes.get(at) ?? 0) && address + length > at)
+                {
+                    return -1;
+                }
+            }
+            return placed(address, length);
+        };
+        borrower.lost = detail=>void missed.push(detail);
+    }
     return {
+        missed,
         ram,
         holds: shared?.holds ?? null,
         /** The program's store of `length` bytes at `address`, after the holds over it. @param {number} address @param {number} length */
@@ -745,7 +765,8 @@ async function divergences(version, scenario, ways = WAYS, caps = {}, against = 
             played.on.close();
         }
         refused(way, played.on);
-        found.push(...played.on.losses.map(loss=>`[${way}] lost: ${loss}`));
+        found.push(...played.on.losses.concat(played.on.memory.missed)
+            .map(loss=>`[${way}] lost: ${loss}`));
         const answers = parting(direct.seen, played.seen, 'what the program saw');
         if (answers)
         {

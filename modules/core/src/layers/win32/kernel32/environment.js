@@ -40,6 +40,8 @@ const ERROR_INVALID_PARAMETER = 87;
  * its own inherits its parent's, changes included.
  */
 export const ENVIRONMENT_NOW = Symbol('environmentNow');
+/** The key what sets one of them is carried under, for the C runtime's `_putenv`. */
+export const SET_ENVIRONMENT = Symbol('setEnvironment');
 
 /**
  * The key under which the table expands `%NAME%` in a string as
@@ -321,6 +323,26 @@ export function createEnvironmentFunctions(host){
     };
 
     /**
+     * Sets a variable, null taking it off. The cached blocks describe an
+     * environment that no longer exists: the next reader builds a fresh one,
+     * and the pointers already handed out keep their old contents, which is
+     * exactly what Windows does with a block a caller holds.
+     *
+     * @param {string} name @param {string | null} value
+     */
+    const setVariable = (name, value)=>{
+        if (value === null)
+        {
+            variables.delete(name);
+        }
+        else
+        {
+            variables.set(name, value);
+        }
+        blocks.clear();
+    };
+
+    /**
      * The answer both directory queries give.
      *
      * The count means two different things either side of "it fits", and that
@@ -490,6 +512,7 @@ export function createEnvironmentFunctions(host){
     return {
         /** @returns {Record<string, string>} */
         [ENVIRONMENT_NOW]: ()=>Object.fromEntries(variables.entries()),
+        [SET_ENVIRONMENT]: setVariable,
         /** @param {string} text */
         [EXPAND_ENVIRONMENT]: text=>expand(text),
 
@@ -583,20 +606,8 @@ export function createEnvironmentFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const wanted = guest.cstr(wholeAddress(name), 0x400);
-                if (wholeAddress(value) === 0)
-                {
-                    variables.delete(wanted);
-                }
-                else
-                {
-                    variables.set(wanted, guest.cstr(wholeAddress(value), 0x2000));
-                }
-                // The cached blocks describe an environment that no longer
-                // exists. Dropping them means the next reader builds a fresh
-                // one; the pointers already handed out keep their old contents,
-                // which is exactly what Windows does with a block a caller holds.
-                blocks.clear();
+                setVariable(guest.cstr(wholeAddress(name), 0x400), wholeAddress(value) === 0 ? null
+                    : guest.cstr(wholeAddress(value), 0x2000));
                 return 1;
             },
         },
@@ -680,16 +691,8 @@ export function createEnvironmentFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const wanted = guest.wstr(wholeAddress(name), 0x400 * 2);
-                if (wholeAddress(value) === 0)
-                {
-                    variables.delete(wanted);
-                }
-                else
-                {
-                    variables.set(wanted, guest.wstr(wholeAddress(value), 0x2000));
-                }
-                blocks.clear();
+                setVariable(guest.wstr(wholeAddress(name), 0x400 * 2),
+                    wholeAddress(value) === 0 ? null : guest.wstr(wholeAddress(value), 0x2000));
                 return 1;
             },
         },

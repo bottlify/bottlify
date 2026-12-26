@@ -980,3 +980,35 @@ test('a draw\'s indices read in place on the played side make no view of their p
     const made = await settledBytes(calls, lends + 16384) - lends;
     assert.ok(made <= 16384, `${made} bytes for 2000 draws`);
 });
+
+test('a copy the played device makes in the program\'s memory reads nothing during a call, and is'
+    + ' the program\'s outside one', async()=>{
+    const base = 0x10000;
+    const { ram, memory, forwarded, lost } = await inPlaceOver(base);
+    const port = createPort(memory);
+    ram.set([1, 2, 3, 4], 0x100);
+    memory.playing(true);
+    port.copy(base + 0x200, base + 0x100, 4);
+    // Its source given back since: no memory there.
+    port.copy(base + 0x200, base + 0x20000, 0x2000);
+    assert.deepEqual([forwarded, lost], [[], []]);
+    memory.playing(false);
+    port.copy(base + 0x200, base + 0x100, 4);
+    assert.deepEqual([forwarded, lost], [[[base + 0x200, [1, 2, 3, 4]]], []]);
+});
+
+test('a read of a frame out on the disk no call was lent is said apart from one of no memory of the'
+    + ' program, each once', async()=>{
+    const { memory, borrower, lost } = await inPlaceOver(0x10000);
+    // All past the memory, so in no place of it.
+    borrower.putOut = address=>address < 0x38000;
+    for (const address of [0x30000, 0x31000, 0x38000, 0x39000])
+    {
+        assert.deepEqual([...memory.readBytes(address, 4)], [0, 0, 0, 0]);
+    }
+    assert.deepEqual(lost, [
+        '4 bytes at 0x30000 a call reads are out on the disk, and no call was lent them:'
+            + ' read as zeros',
+        '4 bytes at 0x38000 a call reads lie in no memory of the program: read as zeros',
+    ]);
+});

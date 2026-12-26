@@ -2175,3 +2175,29 @@ test('a depth buffer asked for by its bits is one of 16, 24 or 32, and a format 
         assert.equal(ask(bits, sixteen).surface?.pixelFormat.bitCount, 16);
     }
 });
+
+test('a 64-bit IDirectDraw7 makes no texture, and names what else is wrong with one first', ()=>{
+    // There is no Direct3D 7 in Windows' 64-bit ddraw.dll. The generations before make the
+    // surface all the same (Wine's ddraw7 test_create_surface_pitch, test_resource_priority).
+    const texture = { flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT, caps: DDSCAPS_TEXTURE,
+        width: 32, height: 32 };
+    /** @param {boolean} wide @param {1 | 2 | 4 | 7} version @param {any} request */
+    const made = (wide, version, request)=>{
+        const ddraw = createDirectDraw({ version, wide });
+        ddraw.setCooperativeLevel(1, DDSCL_NORMAL);
+        const { hr, surface } = ddraw.createSurface(request, { version });
+        assert.equal(surface === null, hr !== DD_OK);
+        surface?.release();
+        return hr >>> 0;
+    };
+    const managed = { ...texture, caps2: DDSCAPS2_TEXTUREMANAGE };
+    for (const request of [texture, managed])
+    {
+        assert.equal(made(true, 7, request), E_NOINTERFACE);
+        assert.equal(made(false, 7, request), DD_OK);
+        assert.equal(made(true, 4, request), DD_OK);
+    }
+    assert.equal(made(true, 7, { ...texture, caps: DDSCAPS_OFFSCREENPLAIN }), DD_OK);
+    assert.equal(made(true, 7, { ...texture, width: 0 }), made(false, 7, { ...texture, width: 0 }));
+    assert.notEqual(made(true, 7, { ...texture, width: 0 }), E_NOINTERFACE);
+});

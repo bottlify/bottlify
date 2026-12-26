@@ -214,7 +214,7 @@ test('completeness kept between edits answers as specified after each: a level s
         }
         else if (edit === 5)
         {
-            texture.parameters.delete(GL.TEXTURE_MAX_LEVEL);
+            texture.parameters.set(GL.TEXTURE_MAX_LEVEL, 1000);
         }
         else if (edit === 6)
         {

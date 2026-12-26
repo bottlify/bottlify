@@ -244,7 +244,7 @@ const IMPORTS = {
             'qsort',
             '?set_terminate@@YAP6AXXZP6AXXZ@Z',
             '??3@YAXPAX@Z', '??3@YAXPEAX@Z', '_setjmp3', '_setjmp', 'longjmp', 'fprintf', 'fwrite',
-            'fread',
+            'fread', 'fopen', 'fclose', 'printf',
             '__iob_func',
             '_iob DATA', '_osver DATA', '_winver DATA', '_winmajor DATA', '_winminor DATA',
             '_HUGE DATA', '_environ DATA', '__getmainargs', '_initterm', '_onexit',
@@ -365,6 +365,17 @@ const PROGRAMS = [
     // A file read in big pieces by a program that fills its bottle.
     { name: 'full-read', source: 'full-read.c', cxx: false },
     { name: 'full-read64', source: 'full-read.c', cxx: false, x64: true },
+    // And one it writes, over pieces that went to the disk.
+    { name: 'full-write', source: 'full-write.c', cxx: false },
+    { name: 'full-write64', source: 'full-write.c', cxx: false, x64: true },
+    // The same by the C library's calls.
+    { name: 'full-fwrite', source: 'full-fwrite.c', cxx: false },
+    { name: 'full-fwrite64', source: 'full-fwrite.c', cxx: false, x64: true },
+    // Several threads that save at once in such a bottle, by every call a program saves with.
+    { name: 'saves', source: 'saves.c', cxx: false },
+    { name: 'saves64', source: 'saves.c', cxx: false, x64: true },
+    { name: 'texts', source: 'texts.c', cxx: false },
+    { name: 'texts64', source: 'texts.c', cxx: false, x64: true },
     { name: 'lastchance', source: 'lastchance.c', cxx: false },
     { name: 'lastchance64', source: 'lastchance.c', cxx: false, x64: true },
     { name: 'debugs', source: 'debugs.c', cxx: false },

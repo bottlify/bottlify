@@ -1090,6 +1090,7 @@ function seriesRow(app, count, at){
  *           typed?: { text: string, after: number, afterSeconds?: number }[],
  *           pasted?: { text: string, after: number, afterSeconds?: number }[],
  *           steadyFrames?: number, series?: number, snapFrame?: number, snapEvery?: number,
+ *           sleeps?: boolean,
  *           snapCount?: number, snapFromStart?: boolean }} request
  * @param {PresentState} state
  * @param {any} frame
@@ -1697,7 +1698,9 @@ export const showsLive = request=>request.live === true && request.fakeGpu !== t
  * @param {any} canvas   Where the last frame is shown: the page's, or an
  *     OffscreenCanvas of it inside a worker.
  * @param {{ drainElsewhere?: (table: Uint8Array, ram: WebAssembly.Memory,
- *     sampleRate: number) => void, presented?: Int32Array }} [how]  `drainElsewhere`: where the
+ *     sampleRate: number) => void, presented?: Int32Array,
+ *     sleeps?: (memory: WebAssembly.Memory, at: number) => void }} [how]
+ *     `drainElsewhere`: where the
  *     sound is read, when not on this thread; `presented`: a shared word the presents are
  *     counted in, for a page that has to know when this thread answers nothing
  * @returns {Harness}
@@ -1745,6 +1748,9 @@ export function createHarness(canvas, how = {}){
     /** What the run holds, for the tab's account (`tools/lib/tab-account.mjs`).
      * @type {(() => import('../../../../../tools/lib/tab-account.mjs').TabHeld | null) | null} */
     let tabHeld = null;
+    /** A line put into the running program's journal.
+     * @type {((category: string, text: string) => void) | null} */
+    let noted = null;
     /** The memory of the run going on. @type {any} */
     let theRun = null;
     /** @type {any} */
@@ -1888,6 +1894,7 @@ export function createHarness(canvas, how = {}){
             openedLine: null, failures: [], missing: [], output: [], events: [], shaders: [],
             divergences: [] };
 
+        noted = (category, text)=>app.log.write('warn', category, text);
         tabHeld = ()=>{
             if (!running || !theRun)
             {
@@ -2066,6 +2073,7 @@ export function createHarness(canvas, how = {}){
             return player.options;
         };
         const app = await createApp({
+            sleeps: request.sleeps ? how.sleeps ?? true : undefined,
             win32: network || win32 ? { ...win32, ...network ? { network } : {} }
                 : undefined,
             executable: request.exe ? fromBase64(request.exe)
@@ -2302,7 +2310,7 @@ export function createHarness(canvas, how = {}){
         // are asked for shortly before the end, and in no other run: the look takes a frame's time.
         // What tells a load from the play after it (`tools/lib/run-opening.mjs`): the frames so
         // far, and the files opened, read where the layer publishes them.
-        /** @type {{ at: number, frames: number, files: number }[]} */
+        /** @type {{ at: number, frames: number, files?: number }[]} */
         const seconds = [];
         const figures = createLogReader({ memory: app.log.memory() });
         secondsSoFar = seconds;
@@ -2436,6 +2444,8 @@ export function createHarness(canvas, how = {}){
         const layers = presenting.diagnostics ?? facadeLayers;
         result.processes = presenting.processes;
         result.processesFailed = standingFailed;
+        // What each process made its processor do, those over by now too.
+        result.accounts = await app.debug.accounts().catch(notAnswered);
         // The run's, read once: its keeper is on the run's thread, whichever
         // process the report is of.
         result.runCache = app.runCache?.() ?? 'not measured: this engine reports no run cache';
@@ -2522,11 +2532,12 @@ export function createHarness(canvas, how = {}){
         result.bridge = {
             sequence: metrics('bridge').sequence ?? [],
             hot: metrics('bridge').hot ?? [],
+            // Of the calls an executor waited 5 ms or more for: how many, how long.
+            awaitedAnswers: metrics('bridge').awaitedAnswers ?? null,
             // Every host function by the time its calls took since the start, with
             // how many: the ring above is the last few thousand calls, which a
             // thread waiting in a loop fills by itself.
             byFunction: metrics('bridge').byFunction ?? [],
-            awaited: metrics('bridge').awaited ?? [],
             recent: (metrics('bridge').recentDetailed ?? []).slice(-LIMITS.calls)
                 .map((/** @type {any} */ call)=>({ ...call, fromName: where(call.from >>> 0) })),
             // Named rather than left to `scalars`, which keeps only numbers and
@@ -2744,6 +2755,8 @@ export function createHarness(canvas, how = {}){
             return true;
         },
         tabHeld: ()=>tabHeld?.() ?? null,
+        /** A line of the page's own in the journal. @param {string} category @param {string} text */
+        note: (category, text)=>noted?.(category, text),
         // Asked as the run goes on: a profile of the load ends as they tell its end.
         seconds: ()=>secondsSoFar,
         frameReport: ()=>frameReport ? frameReport() : JSON.stringify({ ready: false }),

@@ -30,7 +30,6 @@
  * room grown to it; patches that did not fit are a loss, said.
  */
 
-import { heard } from '../webgpu/internal/object-cache.js';
 import {
     PATCH_BYTES, TESSELLATOR_BINDINGS, TESSELLATOR_WGSL, TESS_ARGS_WORDS, TESS_SCAN_BINDINGS,
     TESS_SCAN_WGSL,
@@ -164,8 +163,9 @@ fn defaultPatches(@builtin(global_invocation_id) id: vec3u) {
 export function createGlTessellation(services){
     const { backend } = services;
     const BufferUsage = backend.BufferUsage;
-    /** @type {Map<string, Promise<{ gpu: any, layouts: any[] }>>} */
-    const pipelines = new Map();
+    /** @type {import('../webgpu/internal/object-cache.js').ObjectCache<string,
+     *     Promise<{ gpu: any, layouts: any[] }>>} */
+    const pipelines = backend.createCache('pipeline');
     /** @type {Record<string, any>} */
     const scratch = {};
     let args = /** @type {any} */ (null);
@@ -244,7 +244,7 @@ export function createGlTessellation(services){
                 });
                 return { gpu, layouts };
             })();
-            pipelines.set(key, heard(promise));
+            pipelines.set(key, promise);
         }
         return promise;
     };

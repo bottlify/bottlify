@@ -202,6 +202,7 @@ const LEFT_OUT = [
     'topBlocks',                  // the translator's block profile
     'storeTrace:',                // its store trace, which an executor's account only drops by name
     'slice i',                    // a slow slice's account of itself
+    'low lanes owed at',          // the translator's emitter in JavaScript, which no package has
 ];
 
 /**
@@ -218,11 +219,10 @@ registerHooks({ load(url, context, next){
     if (width && !url.endsWith('/system/x86.js')) widths.add(width);
     return next(url, context);
 } });
-const [module, exe, emitRust] = process.argv.slice(2);
+const [module, exe, config] = process.argv.slice(2);
 const { createApp } = await import(module);
 const app = await createApp({ executable: new Uint8Array(await readFile(exe)),
-    cork: { config: { feed: 'slice', hotThreshold: 2, worker: emitRust === 'alone',
-        ...emitRust ? { emitRust } : {} } } });
+    cork: { config: { hotThreshold: 2, ...JSON.parse(config ?? '{}') } } });
 const output = [];
 app.attachLog((_, text)=>output.push(text));
 const code = await app.run({ timeoutMs: 150_000 });
@@ -241,8 +241,8 @@ test('a production bundle carries no diagnostic instrument and runs a program as
         // The entries and every chunk they are split into.
         const names = (await readdir(dist, { recursive: true })).filter(name=>name.endsWith('.js')
             && !name.endsWith('worklet.js'));
-        for (const name of ['core.js', 'engine.worker.js', 'log.worker.js', 'cork/index.js',
-            'cork/translator.worker.js', 'cork/translator-rust.worker.js'])
+        for (const name of ['core.js', 'engine.worker.js', 'log.worker.js',
+            'cork/index-rust.js', 'cork/translator-rust.worker.js'])
         {
             assert.ok(names.includes(name), `the build has no ${name}`);
         }
@@ -263,26 +263,30 @@ test('a production bundle carries no diagnostic instrument and runs a program as
         const scratch = await mkdtemp(join(tmpdir(), 'bottlify-prod-'));
         t.after(()=>rm(scratch, { recursive: true, force: true }));
         await writeFile(join(scratch, 'run.mjs'), RUN);
-        /** @param {string} module @param {string[]} more */
-        const run = (module, ...more)=>{
-            const child = spawnSync(process.execPath, [join(scratch, 'run.mjs'), module,
-                join(PACKAGE, 'test', 'fixtures', more.length > 0 ? 'cxxeh.exe' : 'qsort.exe'),
-                ...more],
-            { encoding: 'utf8' });
-            assert.equal(child.status, 0, `${module}:\n${child.stderr}`);
-            return JSON.parse(child.stdout.trim().split('\n').at(-1) ?? '{}');
-        };
-        const built = run(pathToFileURL(join(dist, 'core.js')).href);
-        const source = run(pathToFileURL(join(PACKAGE, 'src', 'app.js')).href);
+        // One that runs longer than a translator takes to load.
+        const exe = join(PACKAGE, 'test', 'fixtures', 'cxxeh.exe');
+        /** @param {string} module @param {object} [config] */
+        const child = (module, config = {})=>spawnSync(process.execPath, [join(scratch, 'run.mjs'),
+            module, exe, JSON.stringify(config)], { encoding: 'utf8' });
+        // The package is told nothing; the sources, in Node, that they may have a worker.
+        const [built, source] = /** @type {[string, object][]} */ ([[join(dist, 'core.js'), {}],
+            [join(PACKAGE, 'src', 'app.js'), { worker: true }]]).map(([path, config])=>{
+            const { status, stdout, stderr } = child(pathToFileURL(path).href, config);
+            assert.equal(status, 0, `${path}:\n${stderr}`);
+            return JSON.parse(stdout.trim().split('\n').at(-1) ?? '{}');
+        });
         assert.equal(built.code, source.code);
         assert.equal(built.output, source.output);
         // Split in the bundle as in the source: a 32-bit program brings no x86-64.
         assert.deepEqual(built.widths, ['x86']);
         assert.deepEqual(source.widths, ['x86']);
-        assert.ok(built.regions >= 1, `the built translator formed no region: ${built.regions}`);
-        // Its translator that has the Rust alone finds the emitter's file beside it, asked by a
-        // program that runs longer than a worker takes to load.
-        const alone = run(pathToFileURL(join(dist, 'core.js')).href, 'alone');
-        assert.equal(alone.code, 0, alone.output);
-        assert.ok(alone.byRust > 0, `the Rust emitted nothing: ${JSON.stringify(alone.refused)}`);
+        for (const { byRust, refused } of [built, source])
+        {
+            assert.ok(byRust > 0, 'nothing emitted by the Rust');
+            assert.deepEqual(refused, {});
+        }
+        // What only the emitter in JavaScript does is refused, and said.
+        const asked = child(pathToFileURL(join(dist, 'core.js')).href, { worker: false });
+        assert.notEqual(asked.status, 0);
+        assert.match(asked.stderr, /emitter in JavaScript, which this package does not have/);
     });

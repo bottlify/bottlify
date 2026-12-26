@@ -24,6 +24,8 @@
  * With `lists` too a buffered draw's indices are a list of its own, of a length and at an address
  * no draw before it had, as a game builds what it sees of the world: 96 to 12381 of them, written
  * one after another through `LISTS` bytes and round again.
+ * With `makes` each draw is of a buffer and a texture of its own, made, filled and bound for it,
+ * and those made `KEPT` draws before are deleted: a level's objects come and go as it is walked.
  * The uploaded draw samples a texture on alternate frames and rewrites its
  * client indices while the preceding draws still need their copies.
  * A GL error ends the stream with its code before that frame is counted.
@@ -64,24 +66,29 @@ const GL = {
     TEXTURE_ENV: 0x2300,
     TEXTURE_ENV_COLOR: 0x2201,
     TEXTURE_MIN_FILTER: 0x2801,
+    NEAREST: 0x2600,
     NEAREST_MIPMAP_LINEAR: 0x2702,
     ONE: 1,
 };
 
 /** The extension functions a buffered frame calls, each through a slot of its own. */
 const EXTENSIONS = ['glGenBuffersARB', 'glBindBufferARB', 'glBufferDataARB',
-    'glProgramEnvParameter4fvARB', 'glBufferSubDataARB', 'glMapBufferRange', 'glUnmapBufferARB'];
+    'glProgramEnvParameter4fvARB', 'glBufferSubDataARB', 'glMapBufferRange', 'glUnmapBufferARB',
+    'glDeleteBuffersARB'];
 const PARAMETERS = 8;
 const LISTS = 0x400000;
+/** The buffers and textures of `makes` there are at once: a power of two. */
+const KEPT = 64;
+const MADE_EDGE = 16;
 
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
- *     stream?: boolean, lists?: boolean, priorities?: number, reserve?: number,
+ *     stream?: boolean, lists?: boolean, makes?: boolean, priorities?: number, reserve?: number,
  *     high?: boolean }} [shape]  `priorities`: textures given one before each draw, a call each
  * @returns {Uint8Array}
  */
 export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
-    buffered = false, stream = false, lists = false, priorities = 0, reserve = 0,
+    buffered = false, stream = false, lists = false, makes = false, priorities = 0, reserve = 0,
     high = false } = {})
 {
     const f = floatBits;
@@ -94,6 +101,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 'glEnableClientState', 'glVertexPointer', 'glDrawArrays', 'glGenTextures',
                 'wglGetProcAddress', 'glDrawElements', 'glBlendFunc', 'glDepthMask',
                 'glScissor', ...(priorities > 0 ? ['glPrioritizeTextures'] : []),
+                ...(makes ? ['glDeleteTextures', 'glTexImage2D', 'glTexParameteri'] : []),
                 ...(stream ? ['glDisable', 'glDrawBuffer', 'glPolygonMode',
                     'glShadeModel', 'glTexImage2D', 'glGetError',
                     'glFrontFace', 'glTexEnvfv', 'glTexParameteri'] : [])],
@@ -110,6 +118,9 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 .flatMap(v=>u32(f(v))),
             indices: [0, 1, 2, 3, 4, 5].flatMap(u32),
             buffer: u32(0),
+            ...(makes ? { buffers: new Array(KEPT * 4).fill(0),
+                textures: new Array(KEPT * 4).fill(0),
+                texels: new Array(MADE_EDGE * MADE_EDGE * 4).fill(0x80) } : {}),
             ...(lists ? { seed: u32(1), list: u32(0), lists: new Array(LISTS).fill(0) } : {}),
             ...Object.fromEntries(EXTENSIONS.flatMap(name=>[
                 [name, [...Buffer.from(name), 0]], [`${name} slot`, u32(0)]])),
@@ -153,7 +164,29 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 ...nextList,
                 0x4b, //                                                dec ebx
             ];
-            const draw = buffered ? bufferedDraw : [
+            /** push dword [names + esi * 4] @param {string} names */
+            const nameIn = names=>[0xff, 0x34, 0xb5, ...u32(at(names))];
+            /** lea eax, [names + esi * 4]; push eax @param {string} names */
+            const place = names=>[0x8d, 0x04, 0xb5, ...u32(at(names)), 0x50];
+            const madeDraw = ()=>[
+                ...place('buffers'), ...extension('glDeleteBuffersARB', [1]),
+                ...place('buffers'), ...extension('glGenBuffersARB', [1]),
+                ...nameIn('buffers'), ...extension('glBindBufferARB', [GL.ARRAY_BUFFER]),
+                ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 72, at('vertices'),
+                    GL.STATIC_DRAW]),
+                ...place('textures'), ...call(iat, 'glDeleteTextures', [1]),
+                ...place('textures'), ...call(iat, 'glGenTextures', [1]),
+                ...nameIn('textures'), ...call(iat, 'glBindTexture', [GL.TEXTURE_2D]),
+                ...call(iat, 'glTexParameteri', [GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER,
+                    GL.NEAREST]),
+                ...call(iat, 'glTexImage2D', [GL.TEXTURE_2D, 0, GL.RGBA, MADE_EDGE, MADE_EDGE, 0,
+                    GL.RGBA, GL.UNSIGNED_BYTE, at('texels')]),
+                ...call(iat, 'glVertexPointer', [3, GL.FLOAT, 0, 0]),
+                ...call(iat, 'glDrawArrays', [GL.TRIANGLES, 0, 6]),
+                0x46, 0x83, 0xe6, KEPT - 1, //                          inc esi; and esi, KEPT - 1
+                0x4b, //                                                dec ebx
+            ];
+            const draw = makes ? madeDraw() : buffered ? bufferedDraw : [
                 ...call(iat, 'glLoadMatrixf', [at('matrix')]),
                 ...call(iat, 'glColor4f', [f(1), f(0.5), f(0.25), f(1)]),
                 0xff, 0x35, ...u32(at('texture')), //                   push [texture]
@@ -238,12 +271,13 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 ...call(iat, 'glEnable', [GL.TEXTURE_2D]),
                 ...call(iat, 'glEnableClientState', [GL.VERTEX_ARRAY]),
                 ...call(iat, 'glVertexPointer', [3, GL.FLOAT, 0, at('vertices')]),
-                ...(buffered || stream ? [
+                ...(buffered || stream || makes ? [
                     ...EXTENSIONS.flatMap(name=>[
                         ...call(iat, 'wglGetProcAddress', [at(name)]), 0xa3,
                         ...u32(at(`${name} slot`))]), //                mov [slot], eax
                     ...extension('glGenBuffersARB', [1, at('buffer')]),
                 ] : []),
+                ...(makes ? [0x31, 0xf6] : []), //                      xor esi, esi
                 ...(lists ? [0xc7, 0x05, ...u32(at('list')), ...u32(at('lists'))] : []),
                 ...(buffered ? [
                     ...bind,

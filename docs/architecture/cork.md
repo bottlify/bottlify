@@ -5,7 +5,9 @@ of the program's code. What it is, how it translates and runs code, what it supp
 is: [`modules/cork/README.md`](../../modules/cork/README.md). This section is about how it sits in
 Bottlify.
 
-The engine does not import cork: the `cpu` layer loads it by URL (`/engine/cork/index.js`, or `index-rust.js` for a run whose threads load no emitter), and
+The engine does not import cork: the `cpu` layer loads it by URL: `/engine/cork/index-rust.js`, whose
+threads load no emitter. A build of the sources also has `index.js`, for a run that emits by the
+reference in JavaScript; a package has not (A366).
 `createEngine` implements the executor contract in
 [`core/src/layers/cpu/engine.js`](../../modules/core/src/layers/cpu/engine.js); `@bottlify/core` adds
 Win32, threads and the scheduler on top. Only user-mode code runs: nothing reaches a Windows
@@ -13,9 +15,9 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 
 | Where | What it does |
 | --- | --- |
-| Engine thread | The interpreters, region forming, store lookups, publishing and running translated code, traps into the bridge |
-| Translation threads | The emitter and the encoder: a batch of regions becomes the bytes of a wasm module in the run's memory. The engine's thread has them compiled from there (`WebAssembly.compile`, on the browser's own threads) and is the module's one owner: one made on a translation thread stayed there, whole, until that thread collected. Several may work for one process, each with a batch of its own |
-| OPFS | The translation store: records as bodies of the run's cache, `records/<id>/`, kept in the origin's store `bottlify-cache.v1/` |
+| Engine thread | The interpreter, asking for hot code, publishing and running translated code, traps into the bridge |
+| Translation threads | The translator in Rust: it forms the regions of a batch from the program's memory and makes them the bytes of a wasm module in the run's memory. The engine's thread has them compiled from there (`WebAssembly.compile`, on the browser's own threads) and is the module's one owner: one made on a translation thread stayed there, whole, until that thread collected. Several may work for one process, each with a batch of its own |
+| OPFS | The translation store, where a run names one (none by default, A363): records as bodies of the run's cache, `records/<id>/`, kept in the origin's store `bottlify-cache.v1/` |
 | Server | The code of cork and its worker (`/engine/cork/`). A bundle may bring translations ready-made |
 
 **Memory.** Every process is a space (2 GiB, 4 GiB for a large-address-aware program, 16 GiB at
@@ -124,9 +126,11 @@ for the access keeps testing one window for several (`closedReached`).
   and the next do not wait. That worker is none of the translators and ends after 64 modules,
   another in its place, or after a second with none
   ([`ahead-compiler.js`](../../modules/cork/src/runtime/ahead-compiler.js)): a thread holds each
-  module it was handed, its machine code too, until it collects, and a translator hardly does. The report counts what is left to first calls (`firstCalls`). Of a module
-  the engine refuses, the regions at fault are found by halves, said as a loss and left to the
-  interpreter until their page is written, and the others published
+  module it was handed, its machine code too, until it collects, and a translator hardly does.
+  The report counts what is left to first calls (`firstCalls`). Of a module
+  the engine refuses, the regions at fault are found by halves, said as a loss and made once
+  more, as their bytes may have been changed on the way; refused again, they are left to the
+  interpreter until their page is written. The others are published
   ([`refused-module.js`](../../modules/cork/src/runtime/refused-module.js)). A stored
   batch is read, inflated and cut to the regions wanted by a worker (`makeStored`), which reads
   the store itself, and compiled as any other; the engine's thread cuts it only where none can.

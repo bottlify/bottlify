@@ -174,7 +174,7 @@
    "kind": "instrument",
    "browser": false,
    "question": "What objects does a settled program have JavaScriptCore, Safari's engine, make on the engine's thread, and at which places of our code?",
-   "command": "node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe] [--args '...'] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]",
+   "command": "node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe] [--args '...'] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5] [--program BUNDLE --memory 512 [--after FILE:BYTES]]; or --bun PATH --slope [--root A] [--root B]",
    "tests": [
     "tools/run/jsc-objects.test.js"
    ],
@@ -183,7 +183,44 @@
    ],
    "sample": "Bun 1.4.5, the engine of <checkout>\ngl, 1456 steps in 1.5 s, 2.5 KB a frame, objects: Object 13.3, JSLexicalEnvironment 11.0, Function 8.8, BigInt 7.1, Array 4.8, Promise 3.5, FullPromiseReaction 1.3, Cell Butterfly 1.2, Map Iterator 1.1, ArrayIterator 1.0, Immediate 1.0, string 0.2, FunctionCodeBlock 0.2, Structure 0.1\n  by file, KB, the bytes of each reckoned by its kind:\n      2.90  modules/core/src/layers/graphics/opengl/exports.js\n      0.44  modules/core/src/layers/graphics/webgpu/internal/run-screen.js\n      0.38  modules/core/src/layers/graphics/opengl/gpu.js\n      0.22  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js\n      0.19  modules/core/src/layers/graphics/webgpu/internal/latency.js\n      0.14  modules/cork/src/runtime/relink.js\n  by place:\n      2.90  53.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/exports.js:2999 (anonymous) {answered}\n      0.22  4.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/gpu.js:6790 drawArraysNumbered block {start, type, bytes}\n      0.05  1.0 JSLexicalEnvironment modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {queuedAt}\n      0.05  1.0 JSLexicalEnvironment modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {onQueueAt}\n      0.05  1.0 Array modules/core/src/layers/graphics/webgpu/internal/run-screen.js:299 showNow\n      0.05  1.0 Array modules/core/src/layers/graphics/webgpu/internal/run-screen.js:468 keep\n  JSLexicalEnvironment: made 11.0, by place 66.2\n     53.00  modules/core/src/layers/graphics/opengl/exports.js:2999 (anonymous) {answered}\n      4.00  modules/core/src/layers/graphics/opengl/gpu.js:6790 drawArraysNumbered block {start, type, bytes}\n      1.00  modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {queuedAt}\n      1.00  modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {onQueueAt}\n      1.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:1232 (anonymous) {resolve}\n      1.00  modules/cork/src/runtime/relink.js:438 relinkStep {store}",
    "source": "node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/tools, dev 3c83717b4 with the fake GPU's still frames, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25",
-   "read": "The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device*.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted."
+   "read": "The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device*.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted. The kind 'iterator before the optimiser' is no object of Bun's: WebKitGTK 2.52 makes one for an array taken apart and for each for...of while the function is not compiled by its optimiser, and none after, so it counts only for code that runs seldom or is too large to compile; asked for by --kind, and left out of the weights. A bottle is counted from where a file of its own says, as --after 'C:\\App\\demo\\qconsole.log:12300' with +set logFile 2 says Doom 3's level is open: before it, the frames are the loading screen's. Its graphics are drawn on the engine's thread there. A place's count says where to look, not what it made: a gain is the total's slope falling, which --slope measures (unpack of 16 and of 48 MB, five rounds by turns, medians) and tells of two trees only from 4 % on and where no round of one falls among the other's. Bun 1.4.5 is the steadier: 1.5.0 scattered by some 10 % from round to round."
+  },
+  {
+   "path": "tools/run/jsc-bytes.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "How many bytes does one call of a function leave for the collector in JavaScriptCore, Safari's engine?",
+   "command": "node tools/run/jsc-bytes.mjs --bun PATH MODULE [--calls 1000000]",
+   "tests": [
+    "tools/run/jsc-bytes.test.js"
+   ],
+   "parts": [
+    "tools/run/jsc-bytes-run.mjs",
+    "tools/run/jsc-bytes/"
+   ],
+   "sample": "    32.0 bytes a call,    35 collections  control: an object kept\n     0.0 bytes a call,     0 collections  control: nothing\n     0.0 bytes a call,     0 collections  applied\n     0.0 bytes a call,     0 collections  fraction\n    55.1 bytes a call,    61 collections  keyInAndOut\n     0.0 bytes a call,     0 collections  restParameter\n    32.0 bytes a call,    36 collections  spreadCall",
+   "source": "node tools/run/jsc-bytes.mjs --bun <bun 1.4.4> tools/run/jsc-bytes/ways.mjs, a million calls each, the same to half a byte in two runs, a 4-core Linux VM with a test suite on it, 2026-12-25",
+   "read": "Every function a module exports, called twice as often as counted first, then counted between two whole collections by what the engine's log says each of them found allocated. The two controls have to read as an object and as nothing, or nothing is measured. The figure is of compiled code: a call reached a few times a frame runs long before that and may make what the compiler leaves out (a rest parameter reads 0 here). A list spread into a call is made again, applied it is not. Bytes held outside the heap, a typed array's, are in the figure as the engine counts them."
+  },
+  {
+   "path": "tools/run/map-keys.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Which places put a new key into a Map or a Set, or take one out, in a settled program, by thread and a frame?",
+   "command": "node tools/run/map-keys.mjs [--program gl,gl-lists,ddraw] [--settle 12] [--seconds 5] [--top 12] [--json]",
+   "tests": [
+    "tools/run/map-keys.test.js"
+   ],
+   "parts": [
+    "tools/run/map-keys-run.mjs",
+    "tools/run/map-keys.preload.mjs",
+    "tools/run/map-keys-place.mjs"
+   ],
+   "sample": "gl-lists: 612 steps in 5 s, a step:\n  engine: 0.01 keys new, 0.00 gone, 216.22 set that were there\n      0.00  Map new declarationOf modules/core/src/system/signature.js:956\n      0.00  Map new Object.writer modules/core/src/layers/memory/internal/writers.js:133\n      0.00  Map new handsOut modules/core/src/layers/graphics/remote/replay.js:95\n      0.00  Map new recordedAs modules/core/src/layers/graphics/remote/replay.js:2924\n      0.00  Map new make modules/core/src/layers/graphics/remote/replay.js:2266\n  fake-graphics-worker.mjs: 0.06 keys new, 0.00 gone, 122.59 set that were there\n      0.04  Set new scope.createDynamicBuffer modules/core/src/layers/graphics/webgpu/internal/scope.js:289\n      0.02  Map new Object.createDynamicBuffer modules/core/src/layers/graphics/webgpu/backend.js:2187\n      0.00  Map new handsOut modules/core/src/layers/graphics/remote/replay.js:95\nddraw: 3167 steps in 5 s, a step:\n  engine: 1.43 keys new, 0.43 gone, 3.94 set that were there\n      0.86  Set new new Set < bandsOf modules/core/src/layers/win32/gdi32/regions.js:120\n      0.15  Set new new Set < Object.compose [as prepare] modules/core/src/layers/graphics/gdi/screen.js:222\n      0.14  Map new createContext modules/core/src/layers/win32/gdi32/functions.js:969\n      0.14  Map new contextOn modules/core/src/layers/win32/user32/paint.js:913\n      0.14  Map new Object.bind modules/core/src/layers/graphics/gdi/context.js:553\n  fake-graphics-worker.mjs: 0.00 keys new, 0.00 gone, 0.00 set that were there",
+   "source": "node tools/run/map-keys.mjs --program gl-lists,ddraw --top 5, node 24.22.3 on a 4-core Linux VM with a test suite on it, dev 8a22ada62 with cloud/graphics 463c88dab7, 2026-12-25",
+   "read": "Exact counts of the window, not samples, a step of the program (a frame, or what the garbage gate counts the program by). A key set that was there makes nothing and has only its count: a thread that shows it was seen at work. Every thread counts for itself, so one that slept through the window tells nothing and is said not measured. A thousand keys put in and taken out on purpose have to be found, or nothing is measured. Maps the engine's own built-ins fill are not seen, nor are WeakMaps. fake-device*.fixture.js is the stand-in GPU's and left out. The place is the caller's: a map behind a helper shows the helper. The times of such a run mean nothing, as each new key takes a stack."
   },
   {
    "path": "tools/run/jsc-heap.mjs",
@@ -225,13 +262,13 @@
    "kind": "instrument",
    "browser": false,
    "question": "How much memory does a program's tab take in WebKit, Safari's engine, without a Mac: over time, of what, and whose JavaScript heap grows?",
-   "command": "node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5] [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json] [--browser webkit|chrome]",
+   "command": "node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5] [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json] [--browser webkit|chrome] [--stands S] [--simd-interpreted]",
    "tests": [
     "tools/run/webkit.test.js"
    ],
    "sample": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15\n   20 s    820 MB, frame 34\n   40 s   1069 MB, frame 185\n   60 s   1191 MB, frame 196\n   80 s   1347 MB, frame 229\n  100 s   1373 MB, frame 249\n  120 s   1419 MB, frame 322\n  141 s   1548 MB, frame 359\n  161 s   1625 MB, frame 413\n  181 s   1752 MB, frame 601\nat the end, MB: machine code 174, files 145; unnamed, by the size of the mapping: over 256 MB (the bottle) 422, 16 to 256 113, 1 to 16 336, under 1 564\nthe program's memory: 421 MB in, 124 of it pages of zeros; its disk: 468 MB written, 520 read\nwasm held: not measured\nheap 0x7fe6e368c0f8: 47 collections, 18 full; 61.4 MB of cells alive at the last full one, 110.9 made between two at the most; pauses 1015 ms in all, 107 the longest\nheap 0x7fe662bbd0f8: 28 collections, 13 full; 26.8 MB of cells alive at the last full one, 79.2 made between two at the most; pauses 535 ms in all, 43 the longest\nheap 0x7fe6452140f8: 141 collections, 61 full; 5.1 MB of cells alive at the last full one, 72.2 made between two at the most; pauses 2717 ms in all, 112 the longest\nheap 0x7fe6e34000f8: 2 collections, 1 full; 1.1 MB of cells alive at the last full one, 1.6 made between two at the most; pauses 5 ms in all, 2 the longest\nheap 0x7fe6e36ac0f8: 2 collections, 1 full; 0.6 MB of cells alive at the last full one, 0.5 made between two at the most; pauses 2 ms in all, 1 the longest\nno losses",
    "source": "node tools/run/webkit.mjs doom3 --seconds 180 --every 20 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --gc, Doom 3's demo in its first level, a bottle of 512 MB, WebKitGTK 2.52.6, the minified dist of 549f04d74 with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-25; the page answered after the tool had stopped waiting for its wasm, which it now waits longer for",
-   "read": "The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. A byte of wasm held costs the tab some 3.9 in a game (webkit-holds.mjs), 2.6 compiled and never run, 7.5 where all of it is hot. The program's memory is told apart: a page of zeros in it costs what any page does, and WebKit writes them itself over all that a memory grows by. With --gc a heap is a thread: the log has a line for a collection that was, none for one that does not come, so what was made since the last is in neither figure: the engine puts a collection off by the length of every buffer alive. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, a disk's speed (its files are the tool's, hundreds of times slower than Chrome's own), and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside."
+   "read": "Until 2026-12-25 every run had the SIMD interpreter on, now --simd-interpreted: figures from before are to be compared with runs that ask for it. The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. A byte of wasm held costs the tab some 3.9 in a game (webkit-holds.mjs), 2.6 compiled and never run, 7.5 where all of it is hot. The program's memory is told apart: a page of zeros in it costs what any page does, and WebKit writes them itself over all that a memory grows by. With --gc a heap is a thread: the log has a line for a collection that was, none for one that does not come, so what was made since the last is in neither figure: the engine puts a collection off by the length of every buffer alive. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, a disk's speed (its files are the tool's, hundreds of times slower than Chrome's own), and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside."
   },
   {
    "path": "tools/run/webkit-holds.mjs",
@@ -249,6 +286,23 @@
    "sample": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15\nat 182 s, frame 579, with the system's malloc\nthe program's memory 433.2 MB, 125.1 of it zeros; files 254.4, the ledger's own among them\nasked of malloc (counted exactly: 1063.9): 1045.3 MB\n  370.3 MB    45116  JavaScript: the heap's cells\n                       271.7  tryMemalign < JSC::MarkedBlock::tryCreate\n  123.9 MB    30967  wasm: interpreter, a function's metadata\n                       121.2  VectorBuffer < Vector\n  117.9 MB    44077  wasm: module, its description and bytes\n                       107.4  reserveCapacity < expandCapacity\n  111.6 MB   988009  JavaScript: other\n                        39.3  tryZeroedMalloc < JSC::JSArrayBufferView::ConstructionContext::ConstructionContext\n   95.9 MB   259927  JavaScript: FTL, a compile's own\n                        77.9  create < FixedVector\n   54.4 MB   247350  JavaScript: a function's bytecode and profile\n                        22.9  JSC::UnlinkedMetadataTable::finalize < JSC::UnlinkedCodeBlockGenerator::finalize\n   33.8 MB   202516  wasm: OMG, a compile's own\n                         7.5  expandCapacity < appendSlowCase\n   32.5 MB   127563  JavaScript: DFG, a compile's own\n                        13.0  createFromVector < FixedVector\n   32.2 MB    67265  the page (WebCore, WebKit)\n                        13.7  VectorBuffer < Vector\n   16.9 MB    23869  wasm: BBQ, a compile's own\n                        14.7  create < FixedVector\n   13.9 MB     6932  JavaScript: array buffers\n                        11.2  tryMalloc < JSC::ArrayBufferContents::tryAllocate\n   10.7 MB    29484  JavaScript: baseline, a compile's own\n                         5.3  JITCodeMap < finalize\n    6.6 MB    35987  wasm: BBQ, kept of a function\n                         4.2  create < JSC::Wasm::BBQCallee::addJumpTable\n    6.3 MB    77982  JavaScript: inline caches\n                         5.3  JSC::InlineCacheHandler::createPreCompiled < JSC::InlineCacheCompiler::compileOneAccessCaseHandler::$_0::operator_\n    4.3 MB    47820  JavaScript: shapes of objects\n                         1.7  zeroedMalloc < zeroedMalloc\n    2.9 MB    18201  wasm: interpreter, a compile's own\n                         2.4  create < JSC::Wasm::IPIntPlan::compileFunction\n    2.6 MB     2392  JavaScript: the collector's own\n                         1.7  create < JSC::WeakSet::addAllocator\n    1.8 MB    48145  JavaScript: source and its parse\n                         1.1  createUninitializedInternalNonEmpty < createInternal\n    1.5 MB     5002  wasm: a module's functions list\n                         1.0  create < FixedVector\n    1.3 MB    33935  wasm: instances and their JavaScript objects\n                         0.6  tryMalloc < tryMalloc\n    1.2 MB     5365  the page's libraries\n                         0.3  sk_malloc_flags < libfreetype.so.6.20.1\n    0.8 MB    30053  wasm: a compiler, a compile's own\n                         0.7  createWithoutCopying < create\n    0.8 MB     8430  wasm: OMG, kept of a function\n                         0.7  createFromVector < JSC::Wasm::OptimizingJITCallee::setEntrypoint\n    0.6 MB    15164  wasm: module, a compile's own\n                         0.4  tryMalloc < tryMalloc\n    0.5 MB        1  wasm: tables\n                         0.5  JSC::Wasm::Table::grow < JSC::JSWebAssemblyTable::grow\n    0.1 MB     1794  messages between WebKit's processes\n                         0.1  WorkQueueBase < IPC::Connection::Connection\n    0.1 MB      513  JavaScript: regular expressions, a compile's own\n                         0.1  reserveCapacity < appendVector\n    0.1 MB        1  wasm: memory\n                         0.1  call_once < JSC::BufferMemoryHandle::nullBasePointer\nmachine code: 182.7 MB\n  108.6 MB     3679  wasm: BBQ, a compile's own\n                       108.6  JSC::Wasm::BBQPlan::work < JSC::Wasm::Worklist::Thread::work\n   31.3 MB     1415  wasm: OMG, a compile's own\n                        31.3  JSC::Wasm::OMGPlan::work < JSC::Wasm::Worklist::Thread::work\n   28.2 MB     7586  JavaScript: baseline, a compile's own\n                        28.2  JSC::JIT::compileAndLinkWithoutFinalizing < JSC::BaselineJITPlan::compileInThreadImpl\n    6.5 MB     3486  JavaScript: FTL, a compile's own\n                         6.1  JSC::FTL::compile < JSC::DFG::Plan::compileInThreadImpl\n    6.5 MB     3598  JavaScript: DFG, a compile's own\n                         6.5  JSC::DFG::SpeculativeJIT::compileFunction < JSC::DFG::Plan::compileInThreadImpl\n    0.6 MB     3496  wasm: thunks in and out\n                         0.5  JSC::Wasm::wasmToJS < JSC::Wasm::EntryPlan::generateWasmToJSStubs\n    0.6 MB     2489  JavaScript: other\n                         0.4  operationCompileOSRExit < code]\n    0.2 MB      223  JavaScript: regular expressions, a compile's own\n                         0.2  JSC::Yarr::YarrGenerator::compile < JSC::Yarr::jitCompile\n    0.1 MB     1036  JavaScript: inline caches\n                         0.1  JSC::InlineCacheCompiler::compile < JSC::StructureStubInfo::addAccessCase\n    0.0 MB       25  the page (WebCore, WebKit)\n                         0.0  WebCore::SelectorCompiler::SelectorCodeGenerator::compile < WebCore::SelectorCompiler::compileSelector\n    0.0 MB        7  wasm: types\n                         0.0  JSC::Wasm::FunctionSignature::jsToWasmICEntrypoint < jsCallICEntrypoint\n    0.0 MB        3  wasm: a compiler, a compile's own\n                         0.0  call_once < createJSToWasmJITShared\n    0.0 MB       14  JavaScript: a function's bytecode and profile\n                         0.0  JSC::LLInt::generateThunkWithJumpToPrologue < call_once\nno losses",
    "source": "node tools/run/webkit-holds.mjs doom3 --symbols DIR --seconds 180 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --places 1, the run of webkit.mjs's sample again, 2026-12-25",
    "read": "Rows are what was asked for and is held at one moment, the process standing still; the first line's exact count checks the estimate, small pieces being drawn. The system's malloc keeps about as much again for itself, which is not in the table and not Safari's; the run goes slower for it, so compare tables with tables, never with webkit.mjs's megabytes. `a compile's own` holds much that stays after the compile (stack maps, exits): the allocation is told by who made it, not by who keeps it. The heap's cells are blocks, live cells and dead alike. Of the array buffers some are the stand-in card's. Two runs reach different places of the program: set the frames beside."
+  },
+  {
+   "path": "tools/run/webkit-made.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What garbage does our JavaScript make in WebKit, by thread and by the place in our code that makes it, over a stretch of a run?",
+   "command": "node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240] [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--top 30] [--rows FILE]",
+   "tests": [
+    "tools/run/webkit-made.test.js"
+   ],
+   "parts": [
+    "tools/run/made-ledger.c"
+   ],
+   "sample": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15\nat 244 s, frame 2162; MB made in all, from 60 to 95 s, from 180 to 235 s, rows\nthread 6051: 786.0 MB; 15328 times a buffer that was there told its length again, last here\n  255.9   38.5   20.4    3284  butterfly      formAll < formBatch < (no name)\n   25.2    3.7    2.0    3403  array          (not compiled yet: no entry known)\n   14.3    0.7    0.1    1102  butterfly      _RegionEmitter < emitRegion < (no name)\n   12.7    0.5    0.3     116  typed array    take < encode < toBytes\n   10.5    0.6    0.1     969  butterfly      emit < emitRegion < (no name)\n    9.0    0.0    0.0     112  typed array    roomFor < (no name) < readHot\n    8.8    0.6    0.0     800  object         _RegionEmitter < emitRegion < (no name)\n    8.1    1.5    0.5     694  scope          emitForm < emitX87 < emitInstructions\nthread 6012: 1727.6 MB; 24660 times a buffer that was there told its length again, last here\n  496.3  334.8    0.0    3993  array          ask < read < read\n  461.4    1.3    0.0    3827  typed array    write < write < write\n   17.7    0.0    0.0      41  butterfly      missAt < run < runSliceInside\n   15.3    0.9    0.2     520  butterfly      cover < onWorkerResults < (no name)\n   11.4    0.6    0.1    1124  butterfly      applyBuilt < place < publishOn\n    9.9    0.0    0.0    6626  function       (not compiled yet: operationDefaultCall)\n    9.3    3.0    0.0     401  butterfly      askOf < finishBatch < formOn\n    8.3    0.0    0.8     408  butterfly      finishBatch < formOn < translateNow\nno losses",
+   "source": "BOTTLIFY_READABLE=1 build of 898f24f18 with Cellar ea3a202, Doom 3's demo in its first level, --seconds 240 --windows 60-95,180-235, a bottle of 512 MB, WebKitGTK 2.52.6 on a 4-core Linux VM, 2026-12-25; the first eight rows of the first two threads kept",
+   "read": "The columns are MB made in the whole run and in each window asked, and how many times the heap was told. What is made is not what is held: a collection may have taken it since (webkit-heaps.mjs says what is there). `array`, `typed array` and `butterfly` are the bytes of arrays and properties, `object`, `scope` and `function` the cells. A heap is told as a free list runs out, some KB at a time, so sums hold and a line of a few rows may not. `a count alone` is a buffer told its length again as another view is made on it: no memory, but it brings the next collection nearer, so it stands apart and out of the sum. `(not compiled yet)` is made by code the engine still interprets, which has no name here. A build with names makes `arguments` where a minified one does not. The run goes slower for the ledger: compare tables with tables. It needs this very build of the engine, 2.52.6 for x86-64, and says so of another."
   },
   {
    "path": "tools/run/webkit-heaps.mjs",
@@ -306,6 +360,23 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/run/phone-stand.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": true,
+   "question": "At which megabyte of our own ledger, and at which stage of a load, does a phone close the tab, by build and settings, with nobody looking? Its page plays a queue of runs by itself and tells a line a second",
+   "command": "node tools/run/phone-stand.mjs QUEUE.json [--bundles bundles] [--port 8099] [--out DIR] [--fake-gpu]",
+   "tests": [
+    "tools/run/phone-stand.test.js"
+   ],
+   "parts": [
+    "tools/run/phone-stand/"
+   ],
+   "sample": "gdi 1: fallen, first frame at 8 s; told 264 MB: memory 264 (cache 1), modules 0, card's buffers - and textures -\ngdi 2: done, level at 12 s; told 264 MB: memory 264 (cache 1), modules 0, card's buffers - and textures -",
+   "source": "headless Chromium 159 on Linux, the gdi frames program, its first page crashed over CDP, 2026-12-25; no phone yet",
+   "read": "`fallen`: the browser closed the tab, after the line told. `left`: by hand or in the background, and it is run again. `no level`: it did not begin to play in `loadMost` seconds. `told` is what our engine says it holds, not what the phone counts: the difference is the browser's own. `-`: that build or that moment did not say. Staging and the card's memory by holder are only in a build made with --diagnostics. A line a second: what was made in the last second before a fall is not in it. `timers silent`: how long a thread of the engine did not come back to its event loop, 0.1 to 0.3 s in Chrome with Doom 3 in its level."
+  },
+  {
    "path": "tools/run/play.mjs",
    "category": "run",
    "browser": true,
@@ -324,7 +395,7 @@
    "category": "run",
    "browser": false,
    "question": "Do Wine's conformance tests pass in the engine?",
-   "command": "npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser | --engine jsc|v8] [--baseline FILE]",
+   "command": "npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser | --engine jsc|v8] [--baseline FILE] [--translate-first tested|played]",
    "tests": [
     "tools/run/wine-tests.test.js"
    ],
@@ -355,8 +426,8 @@
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
-   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call, what does a draw's second setBindGroup cost the thread, what does its graphics process keep of objects let go of, which order of a staging buffer's life does it refuse, does a long pass keep its stencil reference, and what does it hold beyond the bytes we count, by kind of texture and buffer?",
-   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, bind-groups.html, staging-rules.html, stencil-reference.html and gpu-set.html open as files too",
+   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call and has its interpreter the widening multiply, what does a draw's second setBindGroup cost the thread, what does its graphics process keep of objects let go of, which order of a staging buffer's life does it refuse, does a long pass keep its stencil reference, what does it keep of a page whose tab is closed, and what does it hold beyond the bytes we count, by kind of texture and buffer?",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html and gpu-set.html open as files too",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"
@@ -561,14 +632,14 @@
   {
    "path": "tools/read/long-frames.mjs",
    "category": "read",
-   "question": "What was the engine's thread in through every frame past 15 ms and every slice past 5 ms, by name, summed over a run?",
+   "question": "What was the program in through every frame past 15 ms and every slice past 5 ms, by name, on whichever thread it runs and through whichever it waits for, summed over a run?",
    "command": "node tools/read/long-frames.mjs <reports/game-STAMP> [--from S] [--to S] [--frame 15] [--top 14] [--worst 12] [--json] (a run of game.mjs with --worker --cpu-profile N --journal kernel.slice=debug)",
    "tests": [
     "tools/read/long-frames.test.js"
    ],
-   "sample": "$ long-frames.mjs tools/run/reports/game-<stamp> --from 78 --to 140\n78.0 to 140.0 s since the first frame, the engine's thread\nframes of 15 ms and more: 1868 of 2484, 55393 ms in all\n      ms  a long one  an ordinary  first in\n   29171       15.62         4.50      1509  guest: translated\n    8189        4.38         1.12        56  host call: drain exports.js\n    4243        2.27         1.77       189  event loop: idle\n    2072        1.11         0.39         9  engine: the loop itself\n    1141        0.61         0.60         9  host call: swapBuffers layer-config.js\n    1087        0.58         0.09        41  translator: forming\n...\nthe longest frames: seconds since the first frame, ms, what it was in\n    115.09    162.2  guest: translated 74.4; event loop: idle 19.8; engine: the loop itself 17.4; guest: interpreted 12.5\n    101.72     91.7  translator: emitting 41.3; translator: forming 29.0; guest: translated 5.4; event loop: idle 5.1\n...\nslices of 5 ms and more: 211, 1400 ms in all\n      ms  a long one  first in\n     698        3.31       139  guest: translated\n     229        1.09        38  host call: drain exports.js\n     101        0.48        14  event loop: idle\n      61        0.29         7  host call: swapBuffers layer-config.js\n...",
-   "source": "Doom 3's demo in game/demo_mars_city1, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 1 --run-seconds 150 --cpu-profile 145 --journal kernel.slice=debug on 97b349e1c with the instrument's own change, headless Chromium 1243, a 4-core cloud VM, 2026-12-23",
-   "read": "Each sample of the thread counts under one name: a collection, a wait by who waits, a stage of the translator, a page of memory brought back, guest code translated or interpreted, a host call by its handler, or what the engine's loop called. 'a long one' and 'an ordinary' are the ms of it in a frame past the bound and in one under it; 'first in' is how many long frames had it as the largest part beyond an ordinary frame's: that is what made them long. A slice is told by the scheduler as it ends, so none is guessed from the samples. 'a function's first run' is the time from a region's first sample until another function's: the browser compiles a wasm function at its first call and says so nowhere. The profile costs: the same run without it began to play six seconds sooner. Read a load apart from play by --from and --to. Here 75 % of the frames are long by the program's own code, which is speed and not a hitch; the frame at 101.72 is the translator's, forming and emitting on this thread.",
+   "sample": "$ long-frames.mjs tools/run/reports/game-<stamp> --frame 33 --from 131 --to 191\n131.0 to 191.0 s since the first frame, the program's thread and who it waits for\nframes of 33 ms and more: 706 of 1839, 39819 ms in all\n      ms  a long one  an ordinary  first in\n   26652       37.75        10.80       682  guest: translated\n    3016        4.27         1.19         6  the program waits: an answer on its way\n    2080        2.95         0.81         7  the program waits: graphics at work\n    1048        1.48         1.94        10  the program waits: all threads asleep\n     812        1.15         0.32         0  engine: the loop itself\n     514        0.73         0.24         0  the engine's thread, asked: host call: stored exports.js\n     503        0.71         0.10         0  guest: translated, a function's first run\n     498        0.70         0.10         1  guest: interpreted\n     463        0.66         0.29         0  the engine's thread, asked: guest: translated\nthe longest frames: seconds since the first frame, ms, what it was in\n    131.39    272.5  guest: translated 130.9; guest: interpreted 29.6; guest: translated, a function's first run 23.0; translator: publishing 15.6\n    135.25    269.7  guest: translated 181.1; the program waits: an answer on its way 39.1; engine: the loop itself 8.2; the engine's thread, asked: g\n    147.38    258.3  guest: translated 196.4; the program waits: an answer on its way 17.1; the program waits: all threads asleep 11.8; engine: the lo\nthe program did more in 627 of the 706: its instructions grew with the time\n...",
+   "source": "Doom 3's demo in game/demo_mc_underground, a minute of walking by keys along one way, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --run-seconds 215 --cpu-profile 205 --journal kernel.slice=debug on 8a22ada62, headless Chromium 1243, a 4-core cloud VM, 2026-12-25",
+   "read": "Each sample counts under one name: a collection, a stage of the translator, a page of memory brought back, guest code translated or interpreted, a host call by its handler, or what the engine's loop called. Where the program's thread runs on an executor, that one is read, and where it waits, the engine's thread says what it was asked for, and then the graphics worker whether it was at work. 'a long one' and 'an ordinary' are the ms of it in a frame past the bound and in one under it; 'first in' is how many long frames had it as the largest part beyond an ordinary frame's: that is what made them long. 'the program did more' counts the long frames whose instructions grew with their time: nothing was slower in those, the program had more to do. A slice is told by the scheduler as it ends, so none is guessed from the samples. 'a function's first run' is the time from a region's first sample until another function's: the browser compiles a wasm function at its first call and says so nowhere. The profile costs: the same walk without it had 302 and 410 such frames, not 706. Read a load apart from play by --from and --to. With --fake-gpu the card's work has no name here: give its pipelines a time by --fake-pipeline-ms.",
    "kind": "instrument"
   },
   {
@@ -975,11 +1046,11 @@
    "category": "bench",
    "browser": false,
    "question": "What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, does the played frame ask the GPU what a device of its own asks, and how far is a draw by shader from the least it can cost?",
-   "command": "node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still] [--floor]",
+   "command": "node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>]",
    "tests": [],
    "sample": "remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3\nrun 1: engine 1.69 ms a frame (min 1.48, max 3.18); worker 3.44 ms a frame (min 2.84)\nrun 2: engine 2.20 ms a frame (min 1.82, max 3.03); worker 3.81 ms a frame (min 3.28)\nrun 3: engine 2.02 ms a frame (min 1.75, max 2.93); worker 3.53 ms a frame (min 3.14)\nallocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes, worker 299 bytes\n  engine   11 KB  readU32 pointers.fixture.js:123\n  engine    7 KB  subarray :0 <- window pointers.fixture.js:128\n  engine    3 KB  take write-stamps.js:31\n  engine    3 KB  commandObjects commands.js:291\n  engine    3 KB  call replay.js:1835\n  engine    2 KB  unwrap replay.js:882\n  worker   68 KB  constantBlocks programmable.js:197\n  worker   12 KB  splice :0 <- noteRead buffers.js:306\n  worker   12 KB  noteRead buffers.js:306\n  worker    3 KB  take write-stamps.js:31\n  worker    3 KB  get timeOrigin performance:154\n  worker    3 KB  sleptAsync bell.js:876",
    "source": "node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22",
-   "read": "A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer). The replay is the rest of the worker's frame, from its last take until the device is idle: the draws recorded, played onto the fake GPU. Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller, under a line that says whether each site is told from the caller it may have been compiled into (it is under node's --no-turbo-inlining --no-maglev-inlining: 99 KB a frame made in a one-line function read as 0 without them); the fake GPU's own (fake-device.fixture.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.\n\nObjects from the first frame keep their ids. Later ids count from that boundary across\nall frames, so a copy encoder needed only for a partial first upload cannot shift every\nlater id. --stream takes a frame of draws by shader alone: shader, states (six states more, a second texture, twenty registers of constants), still (three draws of four as the one before). With --floor it prints for one of them the least the same GPU calls cost, one pass over flat arrays that asks again only what a command changed (tools/lib/plain-draws.mjs), and the worker's time a draw with its replay: on 79ed1d448, 2,400 draws, 300 frames, node 24.24.0, 4-core VM, two runs, 216 and 5,100-5,180 ns (shader), 476 and 6,886-7,101 (states), 146 and 3,828-3,982 (still). The floor does only what these frames need - no fixed function, no buffer written between draws, no query - so it is a floor and no promise; it fails where one of its calls is not the engine's.",
+   "read": "A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer). The replay is the rest of the worker's frame, from its last take until the device is idle: the draws recorded, played onto the fake GPU. Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller, under a line that says whether each site is told from the caller it may have been compiled into (it is under node's --no-turbo-inlining --no-maglev-inlining: 99 KB a frame made in a one-line function read as 0 without them); the fake GPU's own (fake-device.fixture.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.\n\nObjects from the first frame keep their ids. Later ids count from that boundary across\nall frames, so a copy encoder needed only for a partial first upload cannot shift every\nlater id. --stream takes a frame of draws by shader alone: shader, states (six states more, a second texture, twenty registers of constants), still (three draws of four as the one before). With --floor it prints for one of them the least the same GPU calls cost, one pass over flat arrays that asks again only what a command changed (tools/lib/plain-draws.mjs), and the worker's time a draw with its replay: on 79ed1d448, 2,400 draws, 300 frames, node 24.24.0, 4-core VM, two runs, 216 and 5,100-5,180 ns (shader), 476 and 6,886-7,101 (states), 146 and 3,828-3,982 (still). The floor does only what these frames need - no fixed function, no buffer written between draws, no query - so it is a floor and no promise; it fails where one of its calls is not the engine's. --makes n adds n draws a frame, each from a vertex buffer made, filled through its lock and let go of a frame later: what a buffer costs is the difference from a run without, over n.",
    "kind": "instrument"
   },
   {
@@ -1204,6 +1275,26 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/gates/wasm-modules-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the count of wasm modules each thread holds (game.mjs --modules) say what two workers are known to hold, as it stands and once collected?",
+   "command": "npm run cdp:modules",
+   "tests": []
+  },
+  {
+   "path": "tools/gates/all.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Do all gates in a real browser pass, one after another, each within its time? The one list of them",
+   "command": "npm run cdp:all [-- NAME...]",
+   "tests": [
+    "tools/gates/all.test.js"
+   ]
+  },
+  {
    "path": "tools/gates/probe.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1310,6 +1401,17 @@
    ]
   },
   {
+   "path": "tools/gates/large-bottle-gate.mjs",
+   "category": "gates",
+   "browser": true,
+   "question": "Does a bottle past 4 GiB, whose memory is a memory64, run in a real browser at both widths?",
+   "command": "npm run cdp:bottle",
+   "tests": [
+    "tools/gates/large-bottle-gate.test.js"
+   ],
+   "kind": "gate"
+  },
+  {
    "path": "tools/gates/last-words-gate.mjs",
    "category": "gates",
    "browser": true,
@@ -1383,6 +1485,18 @@
    ]
   },
   {
+   "path": "tools/gates/kept-textures-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does every draw show the textures bound at it, by its pixels, where one binding, texel or shader changed since the draw before (Direct3D 8 and 9, OpenGL by ARB programs and by GLSL)?",
+   "command": "npm run cdp:kept",
+   "tests": [],
+   "parts": [
+    "tools/gates/kept-textures-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/spirv-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1435,6 +1549,20 @@
    "command": "node tools/checks/check-top-loops.mjs",
    "tests": [
     "tools/checks/check-top-loops.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-garbage-forms.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Is new code of the engine's running paths written in a form that makes garbage each time: a spread, a new list or object answered, a closure handed over, a Map whose keys come and go, an await? Says what to write instead",
+   "command": "node tools/checks/check-garbage-forms.mjs [--write | --anew] [--list [PATH-PIECE]]",
+   "tests": [
+    "tools/checks/check-garbage-forms.test.js"
+   ],
+   "parts": [
+    "tools/checks/garbage-forms-baseline.json"
    ]
   },
   {
@@ -1708,6 +1836,15 @@
    "read": "A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only."
   },
   {
+   "path": "tools/lib/engine-exports.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What the engine's own libraries export by name on a Windows and a width, for the checks that hold it against a list",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/memory-road-arm.mjs",
    "category": "lib",
    "kind": "library",
@@ -1761,6 +1898,17 @@
    "command": "",
    "tests": [
     "tools/lib/test-run.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/shared-messages.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Which message carries shared memory past a thread's set-up, for which JavaScriptCore collects the heap of the thread that hears it: thrown where it is sent, in every thread of the tests (test-preload.mjs)",
+   "command": "",
+   "tests": [
+    "tools/lib/shared-messages.test.js"
    ]
   },
   {
@@ -1829,6 +1977,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-crt-names.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Which functions of Windows' C runtimes do we not have, and has one we had been lost?",
+   "command": "node tools/checks/check-crt-names.mjs",
+   "tests": [
+    "tools/checks/check-crt-names.test.js"
+   ],
+   "parts": [
+    "tools/checks/crt-names.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-crossings.mjs",
    "category": "checks",
    "kind": "check",
@@ -1886,6 +2048,15 @@
     "tools/checks/wide-addresses-known.json",
     "tools/checks/wide-addresses-high.json"
    ]
+  },
+  {
+   "path": "tools/checks/check-option-shapes.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Are the names and kinds createApp and the translator hold their options to those the types declare?",
+   "command": "node tools/checks/check-option-shapes.mjs [--write]",
+   "tests": []
   },
   {
    "path": "tools/checks/check-out-before-park.mjs",
@@ -2025,7 +2196,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "no common control reads a structure in guest memory by a number past the baseline",
+   "question": "no common control and nothing in gdi32 reads a structure in guest memory by a number past the baseline",
    "command": "node tools/checks/check-control-structs.mjs [--list]",
    "tests": [
     "tools/checks/check-control-structs.test.js"
@@ -2365,12 +2536,26 @@
    "read": "Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured."
   },
   {
+   "path": "tools/checks/garbage-of.mjs",
+   "category": "checks",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What does one part of the engine allocate a step, every site down to the smallest, in the code a player has? For taking its garbage out: under two minutes",
+   "command": "node tools/checks/garbage-of.mjs PATH-PIECE [--scenes gl,load]",
+   "tests": [
+    "tools/checks/garbage-of.test.js"
+   ],
+   "sample": "load, engine, objects: 2803.0 of 5841.7 bytes a step\n       560.9  open modules/core/src/layers/filesystem/internal/handles.js:325\n       457.5  stat modules/core/src/layers/filesystem/internal/tree.js:903\n       315.1  formatPath modules/core/src/layers/filesystem/internal/paths.js:248",
+   "source": "garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25",
+   "read": "A step is a round of the scene's program: a frame, a host call, a file round. Beside the part's sum stands all the thread makes. A line is a function's first, with what is made in it and not in what it calls. `not in every window`: chance or rare; run it again before hunting it. A site moves by a third from run to run."
+  },
+  {
    "path": "tools/checks/check-garbage.mjs",
    "category": "checks",
    "kind": "check",
    "browser": false,
    "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8, 9 and 11? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list. `--chrome` (`npm run cdp:garbage`, by hand and before main, 10 minutes): the same in a headless browser, whose V8 boxes every number past 2^30, and whether a site is Chrome's alone",
-   "command": "node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]",
+   "command": "node tools/checks/check-garbage.mjs [scenario...] [--part N/OF] [--chrome] [--write | --anew] [--list] [--sleeps] [--before <tree>]",
    "tests": [
     "tools/checks/check-garbage.test.js"
    ],
@@ -2404,12 +2589,31 @@
    "parts": []
   },
   {
+   "path": "tools/run/webkit-probe/x86-corpus.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": true,
+   "question": "Does a browser's engine compute cork's translation as the processor does, cold and once it is hot? A page for Safari on a Mac or any other browser: the hardware corpora through the interpreter and translated code, each region called till the engine has compiled it at its best",
+   "command": "node tools/run/webkit-probe/x86-corpus.mjs --serve, then http://localhost:8123/x86-corpus.html",
+   "tests": [
+    "tools/run/webkit-probe/x86-corpus.test.js"
+   ],
+   "parts": [
+    "tools/run/webkit-probe/x86-corpus.html",
+    "tools/run/webkit-probe/x86-corpus.worker.js",
+    "tools/run/webkit-probe/x86-corpus.part.js"
+   ],
+   "sample": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15, 4 cores\ntree 007729b63, node v24.24.0, 5000 calls a region, 3 workers, NOT ALL CASES: every=40&workers=3\n\nx86-corpus, exact: 654 cases, 639 judged, 0 diverged, 0 right here and wrong in node, 571 heated, 0 changed when hot, 0 in a NaN's bits alone; 0 are node's too; 10 s\n\nx86-corpus, game: 654 cases, 639 judged, 0 diverged, 0 right here and wrong in node, 571 heated, 0 changed when hot, 3 in a NaN's bits alone; 1088 are node's too; 9 s\n\nDONE: every case as the processor has it, and as node",
+   "source": "WebKitGTK 2.52.6 with shared memory on, over the tree 007729b63 with this page, a 4-core Linux VM, 2026-12-25; the lines of the interpreter and of the floats left out",
+   "read": "Exact is code as the processor computes, judged by the answers of a real one; game is code as a program is given, which leaves out some of the x87's status on purpose, so it is judged by what node made of the same case. Heated: the cases one region runs whole, called 5,000 times, left 25 ms for the compiler and called 300 more, each call from the same state; changed when hot is a call that left other bytes than the first, and is the engine's compiler or cork's reliance on what wasm leaves open. A NaN's bits alone: which of two NaNs an addition answers with is the engine's choice in wasm, and V8 and JavaScriptCore both choose otherwise once the code is hot. A case is told by its number: ?corpus=x86-floats&way=exact&cases=5890 runs it alone. A page that dies in WebKitGTK with JSC_useWasmIPIntSIMD=1 is that engine's: its interpreter has no extmul and ends the process at the case of pmuludq, #760 (2.52.6, webkit-probe/simd-extmul.html)."
+  },
+  {
    "path": "tools/generators/x86-corpus.mjs",
    "category": "generators",
    "kind": "generator",
    "browser": false,
-   "question": "Rewrite the 32-bit instruction corpus a real processor answered (gcc -m32)",
-   "command": "node tools/generators/x86-corpus.mjs",
+   "question": "Rewrite the 32-bit instruction corpus a real processor answered (gcc -m32), or with --only floats the dense set of float operations beside it",
+   "command": "node tools/generators/x86-corpus.mjs [--only floats]",
    "tests": [],
    "parts": [
     "tools/generators/x86-corpus/"
@@ -2690,6 +2894,16 @@
    ]
   },
   {
+   "path": "tools/lib/jit-names.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Which function's machine code lay at an address at a moment, by the JITDump JavaScriptCore writes?",
+   "tests": [
+    "tools/lib/jit-names.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/thread-time.mjs",
    "category": "lib",
    "kind": "library",
@@ -2760,6 +2974,48 @@
    "tests": [
     "tools/lib/jsc-places.test.js"
    ]
+  },
+  {
+   "path": "tools/lib/thread-ticks.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Whether the timers of an engine's threads come while a program plays, and their longest silence",
+   "command": "",
+   "tests": [
+    "tools/lib/thread-ticks.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/shipped-form.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The engine's sources run in node as the build writes them for a player, the places still told by the sources' lines",
+   "command": "",
+   "tests": [
+    "tools/lib/shipped-form.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/shipped-form-make.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Writes those forms, in a process apart from the one measured",
+   "command": "",
+   "tests": [
+    "tools/lib/shipped-form.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/thread-kinds.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What a thread of a node run does, by its name",
+   "command": "",
+   "tests": []
   },
   {
    "path": "tools/lib/node-heaps.mjs",
@@ -2984,6 +3240,36 @@
    "tests": [
     "tools/lib/profile.test.js"
    ]
+  },
+  {
+   "path": "tools/lib/settings-option.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How does a tool take the engine's settings from its command line, Infinity among them, and refuse a name the engine has not?",
+   "command": "import { settingsOf } from '../lib/settings-option.mjs'",
+   "tests": [
+    "tools/lib/settings-option.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/wasm-modules.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": true,
+   "question": "How many wasm modules and instances, of how many bytes, does each thread of a page hold, as it stands and once collected?",
+   "command": "node tools/run/game.mjs <bundle> --worker --coi --modules S",
+   "tests": [
+    "tools/lib/wasm-modules.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/realm-probe.mjs",
+   "category": "lib",
+   "kind": "library",
+   "question": "How does a script get into every thread of a page before its own runs?",
+   "command": "import { probeRealms } from '../lib/realm-probe.mjs'",
+   "tests": []
   },
   {
    "path": "tools/lib/copy-probe.mjs",
@@ -3403,7 +3689,9 @@
    "browser": false,
    "question": "An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers",
    "command": "node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]",
-   "tests": []
+   "tests": [
+    "tools/fixtures/gl-frames-program.test.js"
+   ]
   },
   {
    "path": "tools/fixtures/gl-arb-program.mjs",
@@ -3412,6 +3700,15 @@
    "browser": false,
    "question": "An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end",
    "command": "node tools/fixtures/gl-arb-program.mjs OUT.exe",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/heap-blocks-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that gives a block of its heap back and takes one of another size, round and round, both calls the host's",
+   "command": "",
    "tests": []
   },
   {
@@ -3469,6 +3766,15 @@
    "kind": "fixture",
    "browser": false,
    "question": "A library of so many megabytes mapped and nothing on disk, as a big DLL's data is",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d-made-draw.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A draw of a buffer and a texture made for it, for the Direct3D 8 and 9 frame programs",
    "command": "",
    "tests": []
   },
@@ -3552,6 +3858,17 @@
    "question": "A parent-process test program",
    "command": "",
    "tests": []
+  },
+  {
+   "path": "tools/fixtures/count-sleeps.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "How often each thread of a node run slept on its event loop, counted from ahead of its first module",
+   "command": "",
+   "tests": [
+    "tools/fixtures/count-sleeps.test.js"
+   ]
   },
   {
    "path": "tools/fixtures/fake-graphics-worker.mjs",

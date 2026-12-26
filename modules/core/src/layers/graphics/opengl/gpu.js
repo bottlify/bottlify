@@ -51,17 +51,22 @@ import { ValueMap } from '../../../system/value-key.js';
 import { createBufferReads } from './buffer-reads.js';
 import { IDENTITY, invert, multiply, transpose } from './matrix.js';
 import { writeNormalMatrix } from './lighting.js';
-import {
+import { EMPTY_STORE,
     FACE_STRIDE, Level, attachedLevelKey, attachmentImage, attachmentLayers,
-    createTextureObject, isTextureComplete, knownOf, levelKey, ownBytes, textureEdits, unionRect,
+    createTextureObject, isTextureComplete, knownOf, levelKey, ownBytes, textureCopies,
+    textureEdits, unionRect,
     widenWritten,
 } from './objects.js';
 import { ASTC_BLOCKS, BLOCK_BYTES } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
-import { UniformSlot } from '../webgpu/internal/bindings.js';
+import { UniformSlot, resourceId } from '../webgpu/internal/bindings.js';
+import { ObjectCache } from '../webgpu/internal/object-cache.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
+import { MetSet, createSetsMet } from './sets-met.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { Numbers, Part } from '../internal/part.js';
+import { ByNumber } from '../internal/by-number.js';
+import { Spares } from '../internal/spares.js';
 import { SIZED_FORMATS, TEX, gpuStorageOf, sizedFormatOf } from './formats.js';
 import { blankStorage, depthSlice, deviceBytes } from './texture-levels.js';
 import { compressedBytes, decodeS3tc } from './texture.js';
@@ -355,6 +360,7 @@ const hex = value=>`0x${(value >>> 0).toString(16)}`;
 const describeRect = rect=>`[${rect.x},${rect.y} ${rect.width}x${rect.height}`
     + `${rect.minDepth === undefined ? '' : ` d${rect.minDepth}..${rect.maxDepth}`}]`;
 
+/** @typedef {import('./objects.js').SetParameters} SetParameters */
 /** @typedef {import('../webgpu/internal/bindings.js').UniformRecording} UniformRecording */
 
 /**
@@ -528,6 +534,78 @@ export function describeSnapshot(shot, rect){
     return `${points.map(([x, y])=>at(x, y)).join(',')} distinct=${seen.size}`;
 }
 
+/** The store of no buffer. @type {{ data: Uint8Array, size: number }} */
+const NO_STORE = { data: EMPTY_STORE, size: 0 };
+
+/** @returns {boolean} whether a texture is alive in no context */
+const nobodys = ()=>false;
+
+/**
+ * The device's copy of a texture (`TextureRecord`). One its last user left is filled again.
+ */
+class TextureCopy
+{
+    constructor(){
+        /** @type {any} */
+        this.gpu = null;
+        this.users = 0;
+        this.standalone = false;
+        /** @type {WeakMap<object, any> | undefined} */
+        this.aliases = undefined;
+        this.width = 0;
+        this.height = 0;
+        this.levels = 0;
+        this.cube = false;
+        this.format = '';
+        /** @type {ByNumber<any>} */
+        this.views = new ByNumber();
+        /** @type {number | undefined} */
+        this.usedIn = undefined;
+        /** @type {import('./formats.js').SizedFormat | undefined} */
+        this.sized = undefined;
+        /** @type {number | undefined} */
+        this.depth = undefined;
+        /** @type {string | undefined} */
+        this.dimension = undefined;
+        /** @type {import('./formats.js').GpuStorage | undefined} */
+        this.storage = undefined;
+        /** @type {'f' | 'u' | 'i' | undefined} */
+        this.kind = undefined;
+        this.fitsAt = -1;
+        /** @type {any} */
+        this.sampleView = undefined;
+        /** @type {ByNumber<any>} */
+        this.baseViews = new ByNumber();
+    }
+
+    /**
+     * @param {any} gpu @param {number} width @param {number} height @param {number} levels
+     * @param {boolean} cube @param {string} format
+     */
+    fill(gpu, width, height, levels, cube, format){
+        this.gpu = gpu;
+        this.users = 0;
+        this.standalone = false;
+        this.aliases = undefined;
+        this.width = width;
+        this.height = height;
+        this.levels = levels;
+        this.cube = cube;
+        this.format = format;
+        this.views.clear();
+        this.usedIn = undefined;
+        this.sized = undefined;
+        this.depth = undefined;
+        this.dimension = undefined;
+        this.storage = undefined;
+        this.kind = undefined;
+        this.fitsAt = -1;
+        this.sampleView = undefined;
+        this.baseViews.clear();
+        return this;
+    }
+}
+
 /**
  * The lod range a sampler clamps to (3.8.8): GL_TEXTURE_MIN_LOD and
  * GL_TEXTURE_MAX_LOD, and no level past GL_TEXTURE_MAX_LEVEL, each counted
@@ -535,25 +613,48 @@ export function describeSnapshot(shot, rect){
  * without a mipmap reads the base level alone; WebGPU clamps no lod below
  * zero, so a negative GL_TEXTURE_MIN_LOD is zero.
  *
- * @param {Map<number, number>} parameters  a texture's, or a sampler object's (3.3),
+ * @param {SetParameters} parameters  a texture's, or a sampler object's (3.3),
  *     which has no levels of its own
- * @param {boolean} mipmapped
- * @returns {{ lodMinClamp?: number, lodMaxClamp: number }}
+ * @param {boolean} mipmapped @param {SamplerAsked} asked  where it goes
  */
-function lodRange(parameters, mipmapped){
+function lodRange(parameters, mipmapped, asked){
+    asked.lodMinClamp = undefined;
+    asked.lodMaxClamp = 0;
     if (!mipmapped)
     {
-        return { lodMaxClamp: 0 };
+        return;
     }
     const least = Math.max(0, parameters.get(GL.TEXTURE_MIN_LOD) ?? -1000);
     const levels = parameters.has(GL.TEXTURE_MAX_LEVEL)
         ? (parameters.get(GL.TEXTURE_MAX_LEVEL) ?? 1000)
             - (parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0)
         : 32;
-    const most = Math.max(least, Math.min(32, parameters.get(GL.TEXTURE_MAX_LOD) ?? 1000,
-        levels));
-    return least > 0 ? { lodMinClamp: least, lodMaxClamp: most } : { lodMaxClamp: most };
+    asked.lodMinClamp = least > 0 ? least : undefined;
+    asked.lodMaxClamp = Math.max(least, Math.min(32,
+        parameters.get(GL.TEXTURE_MAX_LOD) ?? 1000, levels));
 }
+
+/**
+ * What a sampler is asked for by. One, filled again for each look and copied for a new sampler.
+ *
+ * @typedef {{ magFilter: string, minFilter: string, mipmapFilter: string,
+ *     maxAnisotropy: number | undefined, lodMinClamp: number | undefined, lodMaxClamp: number,
+ *     addressModeU: string, addressModeV: string, addressModeW: string,
+ *     compare: string | undefined }} SamplerAsked
+ */
+/** @returns {SamplerAsked} */
+const samplerAsked = ()=>({ magFilter: '', minFilter: '', mipmapFilter: '',
+    maxAnisotropy: undefined, lodMinClamp: undefined, lodMaxClamp: 0, addressModeU: '',
+    addressModeV: '', addressModeW: '', compare: undefined });
+
+/** @param {SetParameters} parameters @param {number} query */
+const wrapOf = (parameters, query)=>WRAPS[parameters.get(query) ?? GL.REPEAT] ?? 'repeat';
+/** @param {SetParameters} parameters @param {number} query */
+const clampsToBorder = (parameters, query)=>parameters.get(query) === GL.CLAMP_TO_BORDER;
+/** A filter's name and its mip's. @param {SetParameters} parameters @param {number} query
+ * @param {number} unset */
+const filterOf = (parameters, query, unset)=>FILTERS[parameters.get(query) ?? unset]
+    ?? FILTERS[GL.LINEAR];
 
 /**
  * What a texture a probed draw samples actually holds: target, size, format
@@ -775,7 +876,27 @@ function readsStencilReference(face){
  */
 
 /** What a program asked a texture to be, for the ledger. @param {any} image  its base level */
-const askedOf = image=>`gl ${hex(image.internalFormat)}${image.compressed ? ' in blocks' : ''}`;
+const askedOf = image=>(image.compressed ? askedInBlocks : askedPlain)(image.internalFormat);
+
+/** Texts by a number, each made once. @param {(number: number) => string} make */
+const madeOnce = make=>{
+    /** @type {ByNumber<string>} */
+    const made = new ByNumber();
+    return (/** @type {number} */ number)=>{
+        const known = made.get(number);
+        if (known !== undefined)
+        {
+            return known;
+        }
+        const text = make(number);
+        made.set(number, text);
+        return text;
+    };
+};
+const askedPlain = madeOnce(format=>`gl ${hex(format)}`);
+const askedInBlocks = madeOnce(format=>`gl ${hex(format)} in blocks`);
+const bufferLabel = madeOnce(name=>`gl-buffer:${name}`);
+const textureLabel = madeOnce(name=>`gl-texture:${name}`);
 
 /**
  * @param {GpuServices} services
@@ -1075,16 +1196,21 @@ export function createGpuRenderer(services){
         return false;
     };
 
-    /** @type {Map<string, Promise<any>>} */
-    const pipelines = new Map();
     /**
-     * A draw's generated source, by the same key its pipeline is cached under.
+     * The pipelines built, those no draw asked for lately let go of: a key names a program by
+     * its version, so what was built for one deleted, or given another text, is never asked for.
+     *
+     * @type {ObjectCache<string, Promise<any>>}
+     */
+    const pipelines = backend.createCache('pipeline');
+    /**
+     * A draw's generated source, by the same key its pipeline is cached under, and as long.
      * The pipeline is built from the source once; without this the source was
      * still built for every draw, which is per-draw work for identical state.
      *
-     * @type {Map<string, { generated: ReturnType<typeof generateDraw>, plan: BindPlan }>}
+     * @type {ObjectCache<string, { generated: ReturnType<typeof generateDraw>, plan: BindPlan }>}
      */
-    const generatedDraws = new Map();
+    const generatedDraws = new ObjectCache('pipeline', { frames: backend.frames });
     /** By descriptor's content, as its JSON string was before. @type {ValueMap<any>} */
     const samplers = new ValueMap();
     const stats = {
@@ -1463,8 +1589,7 @@ export function createGpuRenderer(services){
      * @property {any} gpu    the dynamic buffer
      * @property {number} size
      * @property {ReturnType<typeof createBufferReads>} reads
-     * @property {number} writtenIn  the frame it was last written in, for `readsWhole`; past
-     *           every frame, once a write met a draw taken to read all of it
+     * @property {number} writtenIn  the frame it was last written in, or past every (`readsWhole`)
      * @property {number} wholeIn  the recording a draw was last taken to in
      */
     /** @type {WeakMap<import('./objects.js').BufferObject, BufferRecord>} */
@@ -1482,7 +1607,7 @@ export function createGpuRenderer(services){
      * @property {boolean} cube
      * @property {string} format   the surface's own format: `TEXTURE_FORMAT`,
      *           or a BC format when every level travels as blocks
-     * @property {Map<number, any>} views   a level as a target, by level key, once drawn into
+     * @property {ByNumber<any>} views   a level as a target, by level key, once drawn into
      * @property {number} [usedIn]  the last frame whose commands sample or write it
      * @property {import('./formats.js').SizedFormat} [sized]  GL formats can share a device format
      * @property {number} [depth]  a sized texture's depth or layer count
@@ -1494,18 +1619,22 @@ export function createGpuRenderer(services){
      * @property {number} fitsAt  the count of texture edits this copy was last found to be
      *           what its texture needs at
      * @property {any} [sampleView]  the view a sampler reads, where it is not the surface's
-     * @property {Map<number, any>} [baseViews]  the views a draw samples through from a
+     * @property {ByNumber<any>} baseViews  the views a draw samples through from a
      *           GL_TEXTURE_BASE_LEVEL above zero, by that level
      */
-    /** @type {WeakMap<import('./objects.js').TextureObject, TextureRecord>} */
-    const textures = new WeakMap();
+    /** The records whose last user left. */
+    const textureSpares = new Spares(()=>new TextureCopy());
+    /** What a texture's copy of texels or blocks is made by, filled again for each. */
+    const TEXTURE_SURFACE = { width: 0, height: 0, format: '', mipLevelCount: 1, layers: 1,
+        dimension: /** @type {string | undefined} */ (undefined), label: '',
+        asked: /** @type {any} */ (undefined), usage: 0 };
     /**
      * The texture a dump's `t5` names, the last one of that name given a GPU
      * texture: what `app.debug.snapshot` reads.
      *
-     * @type {Map<number, WeakRef<import('./objects.js').TextureObject>>}
+     * @type {ByNumber<import('./objects.js').TextureObject>}
      */
-    const byName = new Map();
+    const byName = new ByNumber();
     /** @type {string[] | null} the ids a snapshot asked for, read at the next frame's end */
     let snapshotWanted = null;
 
@@ -1664,7 +1793,7 @@ export function createGpuRenderer(services){
      */
     const samplerByTexture = new WeakMap();
     /**
-     * @param {{ parameters: Map<number, number>, parametersVersion: number }} texture  the
+     * @param {{ parameters: SetParameters, parametersVersion: number }} texture  the
      *     texture, or the sampler object (3.3) its unit samples it through
      * @param {boolean} [filtered]  false for a texture no sampler may filter,
      *     which is read nearest, the nearest level too
@@ -1683,19 +1812,16 @@ export function createGpuRenderer(services){
      * `samplerFor` a texture whose parameters changed: apart, since its closures would make
      * a context at every call of `samplerFor`.
      *
-     * @param {{ parameters: Map<number, number>, parametersVersion: number }} texture
+     * @param {{ parameters: SetParameters, parametersVersion: number }} texture
      * @param {boolean} filtered @param {boolean} compared
      */
     const madeSampler = (texture, filtered, compared)=>{
         const parameters = texture.parameters;
-        const mag = FILTERS[parameters.get(GL.TEXTURE_MAG_FILTER) ?? GL.LINEAR]
-            ?? FILTERS[GL.LINEAR];
-        const min = FILTERS[parameters.get(GL.TEXTURE_MIN_FILTER) ?? GL.NEAREST_MIPMAP_LINEAR]
-            ?? FILTERS[GL.LINEAR];
-        const wrap = (/** @type {number} */ query)=>
-            WRAPS[parameters.get(query) ?? GL.REPEAT] ?? 'repeat';
-        if ([GL.TEXTURE_WRAP_S, GL.TEXTURE_WRAP_T, GL.TEXTURE_WRAP_R].some(query=>
-            parameters.get(query) === GL.CLAMP_TO_BORDER))
+        const mag = filterOf(parameters, GL.TEXTURE_MAG_FILTER, GL.LINEAR);
+        const min = filterOf(parameters, GL.TEXTURE_MIN_FILTER, GL.NEAREST_MIPMAP_LINEAR);
+        if (clampsToBorder(parameters, GL.TEXTURE_WRAP_S)
+            || clampsToBorder(parameters, GL.TEXTURE_WRAP_T)
+            || clampsToBorder(parameters, GL.TEXTURE_WRAP_R))
         {
             diverge('a texture wrapped GL_CLAMP_TO_BORDER is clamped to its edge: outside it the'
                 + ' edge\'s texels are read, not the border colour');
@@ -1714,28 +1840,44 @@ export function createGpuRenderer(services){
             Math.floor(parameters.get(GL.TEXTURE_MAX_ANISOTROPY) ?? 1));
         const anisotropic = filtered && anisotropy > 1 && mag.filter === 'linear'
             && min.filter === 'linear';
-        const descriptor = {
-            magFilter: filtered ? mag.filter : 'nearest',
-            minFilter: filtered ? min.filter : 'nearest',
-            mipmapFilter: anisotropic ? 'linear' : filtered ? min.mip ?? 'nearest' : 'nearest',
-            ...anisotropic ? { maxAnisotropy: anisotropy } : {},
-            ...lodRange(parameters, min.mip !== null),
-            addressModeU: wrap(GL.TEXTURE_WRAP_S),
-            addressModeV: wrap(GL.TEXTURE_WRAP_T),
-            addressModeW: wrap(GL.TEXTURE_WRAP_R),
-            ...compared ? { compare: COMPARE_FUNCTIONS[parameters.get(TEX.TEXTURE_COMPARE_FUNC)
-                ?? GL.LEQUAL] ?? 'less-equal' } : {},
-        };
-        let sampler = samplers.get(descriptor);
-        if (!sampler)
+        askedSampler.magFilter = filtered ? mag.filter : 'nearest';
+        askedSampler.minFilter = filtered ? min.filter : 'nearest';
+        askedSampler.mipmapFilter = anisotropic ? 'linear'
+            : filtered ? min.mip ?? 'nearest' : 'nearest';
+        askedSampler.maxAnisotropy = anisotropic ? anisotropy : undefined;
+        lodRange(parameters, min.mip !== null, askedSampler);
+        askedSampler.addressModeU = wrapOf(parameters, GL.TEXTURE_WRAP_S);
+        askedSampler.addressModeV = wrapOf(parameters, GL.TEXTURE_WRAP_T);
+        askedSampler.addressModeW = wrapOf(parameters, GL.TEXTURE_WRAP_R);
+        askedSampler.compare = !compared ? undefined
+            : COMPARE_FUNCTIONS[parameters.get(TEX.TEXTURE_COMPARE_FUNC) ?? GL.LEQUAL]
+                ?? 'less-equal';
+        const sampler = samplers.get(askedSampler) ?? newSampler();
+        const kept = samplerByTexture.get(texture);
+        if (kept)
         {
-            sampler = createSampler({ label: `gl-sampler:${samplers.size} ${descriptor.minFilter}/${
-                descriptor.magFilter}/${descriptor.mipmapFilter} ${descriptor.addressModeU}/${
-                descriptor.addressModeV}/${descriptor.addressModeW}`, ...descriptor });
-            samplers.set(descriptor, sampler);
+            kept.version = texture.parametersVersion;
+            kept.sampler = sampler;
+            kept.filtered = filtered;
+            kept.compared = compared;
         }
-        samplerByTexture.set(texture, { version: texture.parametersVersion, sampler, filtered,
-            compared });
+        else
+        {
+            samplerByTexture.set(texture, { version: texture.parametersVersion, sampler, filtered,
+                compared });
+        }
+        return sampler;
+    };
+    const askedSampler = samplerAsked();
+    /** The sampler `askedSampler` describes, made. */
+    const newSampler = ()=>{
+        const descriptor = /** @type {SamplerAsked} */ (Object.fromEntries(
+            Object.entries(askedSampler).filter(([, value])=>value !== undefined)));
+        const sampler = createSampler({ label: `gl-sampler:${samplers.size} ${
+            descriptor.minFilter}/${descriptor.magFilter}/${descriptor.mipmapFilter} ${
+            descriptor.addressModeU}/${descriptor.addressModeV}/${descriptor.addressModeW}`,
+        ...descriptor });
+        samplers.set(descriptor, sampler);
         return sampler;
     };
 
@@ -1842,7 +1984,7 @@ export function createGpuRenderer(services){
         const rect = texture.dirty.get(key);
         return (rect === null
             ? spilledTexels.names.has(image) || ownBytes(image, 'texels') !== null
-            : rect === undefined && textures.get(texture)?.format === format) ? format : undefined;
+            : rect === undefined && texture.copy?.format === format) ? format : undefined;
     };
 
     /**
@@ -1896,6 +2038,8 @@ export function createGpuRenderer(services){
         if (--copy.users === 0)
         {
             backend.releaseSurface(copy.gpu);
+            copy.gpu = null;
+            textureSpares.letGo(/** @type {TextureCopy} */ (copy));
         }
     };
     /**
@@ -1905,20 +2049,22 @@ export function createGpuRenderer(services){
      * @param {import('./objects.js').TextureObject} texture @param {TextureRecord} [next]
      */
     const replaceCopy = (texture, next)=>{
-        const old = textures.get(texture);
+        const old = texture.copy;
+        // A guard: no road was found where a copy goes with no edit of its texture beside it.
+        textureCopies.raise();
         if (next)
         {
             next.users++;
-            textures.set(texture, next);
+            texture.copy = next;
         }
         else
         {
-            textures.delete(texture);
+            texture.copy = undefined;
         }
         if (old)
         {
             old.views.clear();
-            old.baseViews?.clear();
+            old.baseViews.clear();
             old.sampleView = undefined;
             old.aliases = undefined;
             releaseCopy(old);
@@ -1940,9 +2086,13 @@ export function createGpuRenderer(services){
         const home = image.home;
         if (home)
         {
+            const { copy } = home;
             image.home = undefined;
             image.releaseHome = undefined;
-            releaseCopy(home.copy);
+            // Kept to be filled again, and names nothing meanwhile.
+            home.copy = null;
+            home.texture = null;
+            releaseCopy(copy);
         }
     };
     /**
@@ -1960,10 +2110,18 @@ export function createGpuRenderer(services){
         releaseHome(image);
         record.users++;
         image.releaseHome = releaseHome;
-        image.home = { copy: record, texture: record.gpu.texture, format: record.format,
-            kind: record.kind ?? 'f', level, face,
-            asData: !!record.storage && record.storage.conversion === null
-                && !record.storage.depth };
+        const home = image.spareHome ?? { copy: record, texture: null, format: '', kind: 'f',
+            level, face, asData: false };
+        image.spareHome = home;
+        home.copy = record;
+        home.texture = record.gpu.texture;
+        home.format = record.format;
+        home.kind = record.kind ?? 'f';
+        home.level = level;
+        home.face = face;
+        home.asData = !!record.storage && record.storage.conversion === null
+            && !record.storage.depth;
+        image.home = home;
     };
     /**
      * A level's extent on the device: its rows, and its layers (an array's, a volume's
@@ -2143,7 +2301,7 @@ export function createGpuRenderer(services){
         {
             return;
         }
-        if (holdsLevel(texture, textures.get(texture), image, key % FACE_STRIDE)
+        if (holdsLevel(texture, texture.copy, image, key % FACE_STRIDE)
             && hasBase(texture))
         {
             textureFor(texture, recording);
@@ -2530,7 +2688,7 @@ export function createGpuRenderer(services){
         const format = storage.format;
         const dimension = solid ? '3d' : cube ? 'cube' : oneArray || twoArray ? '2d-array'
             : undefined;
-        let record = textures.get(texture);
+        let record = texture.copy;
         let carried = false;
         if (!record || record.sized !== sized || record.format !== format
             || record.width !== base.width || record.height !== base.height
@@ -2540,7 +2698,7 @@ export function createGpuRenderer(services){
             const blocks = sized.compressed && storage.conversion === null;
             const gpu = backend.createSurface({
                 width: base.width, height, format, mipLevelCount: levels, layers,
-                depth: volume, dimension, label: `gl-texture:${texture.name}`,
+                depth: volume, dimension, label: textureLabel(texture.name),
                 asked: askedOf(base),
                 usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
                     | TextureUsage.COPY_SRC
@@ -2549,24 +2707,23 @@ export function createGpuRenderer(services){
                     // An image unit may bind it (4.2).
                     | (IMAGE_STORAGE.has(format) ? TextureUsage.STORAGE_BINDING : 0),
             });
-            record = {
-                gpu, users: 0, fitsAt: -1,
-                width: base.width, height: base.height, levels, cube, format,
-                views: new Map(), sized, depth: baseDepth, dimension, storage,
-                kind: storage.sampleType === 'float' ? 'f'
-                    : storage.sampleType === 'unfilterable-float'
-                        || storage.sampleType === 'depth' ? 'u' : 'i',
-                // A depth format with a stencil is bound for sampling through
-                // its depth alone.
-                sampleView: storage.depth || cubeArray
-                    ? gpu.texture.createView({
-                        label: `gl-texture:${texture.name}:${cubeArray ? 'cubes' : 'depth'}`,
-                        dimension: cubeArray ? 'cube-array' : dimension ?? '2d',
-                        aspect: storage.depth ? 'depth-only' : 'all' })
-                    : null,
-            };
+            record = textureSpares.take().fill(gpu, base.width, base.height, levels, cube, format);
+            record.sized = sized;
+            record.depth = baseDepth;
+            record.dimension = dimension;
+            record.storage = storage;
+            record.kind = storage.sampleType === 'float' ? 'f'
+                : storage.sampleType === 'unfilterable-float'
+                    || storage.sampleType === 'depth' ? 'u' : 'i';
+            // A depth format with a stencil is bound for sampling through its depth alone.
+            record.sampleView = storage.depth || cubeArray
+                ? gpu.texture.createView({
+                    label: `gl-texture:${texture.name}:${cubeArray ? 'cubes' : 'depth'}`,
+                    dimension: cubeArray ? 'cube-array' : dimension ?? '2d',
+                    aspect: storage.depth ? 'depth-only' : 'all' })
+                : null;
             carried = installCopy(texture, record, recording);
-            byName.set(texture.name, new WeakRef(texture));
+            byName.set(texture.name, texture);
         }
         record.fitsAt = asked;
         const ordered = carried
@@ -2737,7 +2894,8 @@ export function createGpuRenderer(services){
         /** @type {TextureRecord} */
         const record = { ...root, levels, cube: dimension === 'cube',
             width: Math.max(1, root.width >> range.minLevel),
-            height: Math.max(1, root.height >> range.minLevel), views: new Map(),
+            height: Math.max(1, root.height >> range.minLevel), views: new ByNumber(),
+            baseViews: new ByNumber(),
             sampleView: view };
         aliases.set(texture, record);
         return record;
@@ -2758,7 +2916,6 @@ export function createGpuRenderer(services){
         {
             return copy.sampleView ?? copy.gpu.view;
         }
-        copy.baseViews ??= new Map();
         let view = copy.baseViews.get(first);
         if (!view)
         {
@@ -2774,8 +2931,8 @@ export function createGpuRenderer(services){
         return view;
     };
 
-    // At equal levels the first face given wins. Map.forEach keeps that order
-    // without an iterator or entry pairs, and the search retains no image.
+    // At equal levels the lowest face wins, found without an iterator or entry pairs, and the
+    // search retains no image.
     const choice = { base: 0, rank: Infinity, key: -1 };
     /** @param {unknown} _image @param {number} key */
     const considerLevel = (_image, key)=>{
@@ -2865,20 +3022,25 @@ export function createGpuRenderer(services){
     /**
      * The texture the last levels were given to (`levelsGiven`), not yet on the device.
      *
-     * @type {{ context: object, texture: import('./objects.js').TextureObject,
-     *     alive: (texture: import('./objects.js').TextureObject) => boolean } | null}
+     * @type {{ context: any, texture: import('./objects.js').TextureObject | null,
+     *     alive: (texture: import('./objects.js').TextureObject) => boolean }}
      */
-    let givenTexture = null;
+    const lastGiven = { context: null, texture: null, alive: nobodys };
+    /** What was given last held no longer, nor the context it was given in. */
+    const forgetGiven = ()=>{
+        lastGiven.context = null;
+        lastGiven.texture = null;
+        lastGiven.alive = nobodys;
+    };
     /** The texture levels were last given to taken to the device, as a draw would. */
     const uploadGiven = ()=>{
-        const given = givenTexture;
-        givenTexture = null;
+        const { context, texture, alive } = lastGiven;
+        forgetGiven();
         // One with no base level is incomplete: nothing goes up until it has one.
-        if (given && !given.texture.view && given.texture.dirty.size > 0
-            && given.alive(given.texture)
-            && hasBase(given.texture) && recordingInto(given.context))
+        if (texture && !texture.view && texture.dirty.size > 0 && alive(texture)
+            && hasBase(texture) && recordingInto(context))
         {
-            textureFor(given.texture, recordingOf(given.context));
+            textureFor(texture, recordingOf(context));
         }
     };
 
@@ -2900,7 +3062,7 @@ export function createGpuRenderer(services){
         }
         const level = key % FACE_STRIDE;
         if (key < (this.target === GL.TEXTURE_CUBE_MAP ? 6 : 1) * FACE_STRIDE
-            && holdsLevel(this, textures.get(this), image, level))
+            && holdsLevel(this, this.copy, image, level))
         {
             uploadKeys[uploadCount++] = key;
         }
@@ -3227,6 +3389,25 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * Whether an image of level `at` fits, a cube's any face of it: one that does goes up, and
+     * another of another size waits for a copy it fits.
+     *
+     * @param {import('./objects.js').TextureObject} texture @param {TextureShape} base
+     * @param {number} at
+     */
+    const someFits = (texture, base, at)=>{
+        for (let face = 0; face < (texture.target === GL.TEXTURE_CUBE_MAP ? 6 : 1); face++)
+        {
+            const image = texture.levels.get(levelKey(at, face));
+            if (image && fitsLevel(texture.target, base, image, at))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    /**
      * The copy's dimensions suffice - capturing the base and count in a closure
      * would give every bind a context and keep a replaced base alive.
      * @param {import('./objects.js').TextureObject} texture
@@ -3235,6 +3416,83 @@ export function createGpuRenderer(services){
      */
     const holdsLevel = (texture, copy, image, at)=>!!copy && at < copy.levels
         && fitsLevel(texture.target, copy, image, at);
+
+    /**
+     * What this side holds of the levels just sent, `uploadKeys`, let go of. A level outside the
+     * chain still needs its bytes: only sent levels can let go.
+     *
+     * @param {import('./objects.js').TextureObject} texture @param {TextureRecord} record
+     * @param {number} uploaded @param {number} levels @param {boolean} blocksGo
+     */
+    const letGoSent = (texture, record, uploaded, levels, blocksGo)=>{
+        for (let i = 0; i < uploaded; i++)
+        {
+            const key = uploadKeys[i];
+            const image = /** @type {import('./objects.js').TextureLevel} */ (
+                texture.levels.get(key));
+            const level = key % FACE_STRIDE;
+            const waits = spilledTexels.names.get(image);
+            const texels = waits === undefined
+                ? ownBytes(image, 'texels')?.byteLength ?? 0
+                : texelStore.lengthOf(waits);
+            const blocksWait = spilledBlocks.names.get(image);
+            const blocks = blocksWait === undefined
+                ? ownBytes(image, 'compressed')?.bytes?.byteLength ?? 0
+                : texelStore.lengthOf(blocksWait);
+            if (level >= levels || !texels && !blocks)
+            {
+                continue;
+            }
+            if (texels)
+            {
+                stats.letGo += texels;
+                levelSpill.replace(image, 'texels', null);
+                if (blocksGo && image.compressedFormat !== undefined)
+                {
+                    // The device made blocks of them, and has them alone.
+                    levelSpill.replace(image, 'compressed',
+                        blocksOnDevice(image.compressedFormat));
+                }
+            }
+            if (blocks)
+            {
+                stats.blocksLetGo += blocks;
+                // As BC the device holds the very blocks: the level stays
+                // compressed, its bytes there alone.
+                levelSpill.replace(image, 'compressed',
+                    blocksGo && image.compressedFormat !== undefined
+                        ? blocksOnDevice(image.compressedFormat) : null);
+            }
+            settle(image, record, level, (key - level) / FACE_STRIDE);
+        }
+    };
+    /**
+     * A copy of `levels` levels for a texture of texels or blocks, empty.
+     *
+     * @param {import('./objects.js').TextureObject} texture @param {TextureShape} base
+     * @param {number} levels @param {boolean} cube @param {string} format
+     * @param {boolean} blocks @returns {TextureRecord}
+     */
+    const newCopy = (texture, base, levels, cube, format, blocks)=>{
+        TEXTURE_SURFACE.width = base.width;
+        TEXTURE_SURFACE.height = base.height;
+        TEXTURE_SURFACE.format = format;
+        TEXTURE_SURFACE.mipLevelCount = levels;
+        TEXTURE_SURFACE.layers = cube ? 6 : 1;
+        TEXTURE_SURFACE.dimension = cube ? 'cube' : undefined;
+        TEXTURE_SURFACE.label = textureLabel(texture.name);
+        TEXTURE_SURFACE.asked = askedOf(base);
+        // A target too: a program copies its framebuffer into a level, and that copy is a
+        // draw into it - except a BC surface, which WebGPU refuses a render attachment usage
+        // on, and which this level shape never needs one for: a copy target is never
+        // compressed.
+        TEXTURE_SURFACE.usage = TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
+            | TextureUsage.COPY_SRC
+            | (blocks ? 0 : TextureUsage.RENDER_ATTACHMENT)
+            | (IMAGE_STORAGE.has(format) ? TextureUsage.STORAGE_BINDING : 0);
+        return textureSpares.take().fill(backend.createSurface(TEXTURE_SURFACE), base.width,
+            base.height, levels, cube, format);
+    };
 
     /**
      * The GPU copy of a texture, uploaded or brought up to date for a command
@@ -3249,7 +3507,7 @@ export function createGpuRenderer(services){
         {
             return viewRecordFor(texture, recording);
         }
-        const held = textures.get(texture);
+        const held = texture.copy;
         if (held && held.fitsAt === textureEdits && texture.dirty.size === 0)
         {
             held.usedIn = recording.id;
@@ -3266,8 +3524,7 @@ export function createGpuRenderer(services){
         let levels = Math.min(first, chain);
         while (levels < chain)
         {
-            const level = levelAt(texture, levels);
-            if (!level || !fitsLevel(target, base, level, levels))
+            if (!someFits(texture, base, levels))
             {
                 break;
             }
@@ -3287,7 +3544,7 @@ export function createGpuRenderer(services){
         // Whether the levels' texels and blocks are let go of once uploaded (below).
         const letsGo = (!bcFormat || blocksGo) && !fixedDump && probeSpec === null;
         const format = bcFormat ?? TEXTURE_FORMAT;
-        let record = textures.get(texture);
+        let record = texture.copy;
         let carried = false;
         // Once back to texels it stays so: a copy made anew each way would cost more than it saves.
         texture.plain ||= !bcFormat && record !== undefined && record.format.startsWith('bc');
@@ -3295,35 +3552,7 @@ export function createGpuRenderer(services){
             || record.width !== base.width || record.height !== base.height
             || record.levels !== levels)
         {
-            record = {
-                gpu: backend.createSurface({
-                    width: base.width,
-                    height: base.height,
-                    format,
-                    mipLevelCount: levels,
-                    layers: cube ? 6 : 1,
-                    dimension: cube ? 'cube' : undefined,
-                    label: `gl-texture:${texture.name}`,
-                    asked: askedOf(base),
-                    // A target too: a program copies its framebuffer into a
-                    // level, and that copy is a draw into it -- except a BC
-                    // surface, which WebGPU refuses a render attachment usage
-                    // on, and which this level shape never needs one for: a
-                    // copy target is never compressed.
-                    usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
-                        | TextureUsage.COPY_SRC
-                        | (bcFormat ? 0 : TextureUsage.RENDER_ATTACHMENT)
-                        | (IMAGE_STORAGE.has(format) ? TextureUsage.STORAGE_BINDING : 0),
-                }),
-                users: 0,
-                fitsAt: -1,
-                width: base.width,
-                height: base.height,
-                levels,
-                cube,
-                format,
-                views: new Map(),
-            };
+            record = newCopy(texture, base, levels, cube, format, !!bcFormat);
             carried = installCopy(texture, record, recording);
         }
         record.fitsAt = asked;
@@ -3336,50 +3565,7 @@ export function createGpuRenderer(services){
         const uploaded = texture.dirty.size > 0
             ? uploadDirty(texture, record, recording, ordered, bcFormat) : 0;
         record.usedIn = recording.id;
-        // A level outside the chain still needs its bytes. Only sent levels can let go.
-        if (letsGo && uploaded)
-        {
-            for (let i = 0; i < uploaded; i++)
-            {
-                const key = uploadKeys[i];
-                const image = /** @type {import('./objects.js').TextureLevel} */ (
-                    texture.levels.get(key));
-                const level = key % FACE_STRIDE;
-                const waits = spilledTexels.names.get(image);
-                const texels = waits === undefined
-                    ? ownBytes(image, 'texels')?.byteLength ?? 0
-                    : texelStore.lengthOf(waits);
-                const blocksWait = spilledBlocks.names.get(image);
-                const blocks = blocksWait === undefined
-                    ? ownBytes(image, 'compressed')?.bytes?.byteLength ?? 0
-                    : texelStore.lengthOf(blocksWait);
-                if (level >= levels || !texels && !blocks)
-                {
-                    continue;
-                }
-                if (texels)
-                {
-                    stats.letGo += texels;
-                    levelSpill.replace(image, 'texels', null);
-                    if (blocksGo && image.compressedFormat !== undefined)
-                    {
-                        // The device made blocks of them, and has them alone.
-                        levelSpill.replace(image, 'compressed',
-                            blocksOnDevice(image.compressedFormat));
-                    }
-                }
-                if (blocks)
-                {
-                    stats.blocksLetGo += blocks;
-                    // As BC the device holds the very blocks: the level stays
-                    // compressed, its bytes there alone.
-                    levelSpill.replace(image, 'compressed',
-                        blocksGo && image.compressedFormat !== undefined
-                            ? blocksOnDevice(image.compressedFormat) : null);
-                }
-                settle(image, record, level, (key - level) / FACE_STRIDE);
-            }
-        }
+        letsGo && uploaded && letGoSent(texture, record, uploaded, levels, blocksGo);
         return record;
     };
 
@@ -3391,29 +3577,16 @@ export function createGpuRenderer(services){
      * @returns {BufferRecord}
      */
     const newBufferRecord = (buffer, capacity)=>{
-        const record = {
-            gpu: backend.createDynamicBuffer({
-                size: capacity,
-                // Storage too: what a pass before a geometry shader reads
-                // an array out of.
-                // Indirect and a copy source too: what a dispatch reads its
-                // grid from, and what a read of data the device wrote
-                // copies back.
-                usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.UNIFORM
-                    | BufferUsage.STORAGE | BufferUsage.INDIRECT | BufferUsage.COPY_SRC
-                    | BufferUsage.COPY_DST,
-                label: `gl-buffer:${buffer.name}`,
-                // The store is the one copy: a lock's bytes go from it to
-                // the queue, with no shadow beside it.
-                source: ()=>buffer.data,
-                sourceSize: ()=>buffer.size,
-            }),
-            size: buffer.size,
-            reads: createBufferReads(isUnflushed),
-            writtenIn: stats.frames,
-            wholeIn: 0,
-        };
-        buffers.set(buffer, record);
+        const record = buffers.get(buffer) ?? firstBufferRecord(buffer);
+        BUFFER_BACKING.label = bufferLabel(buffer.name);
+        BUFFER_BACKING.size = capacity;
+        BUFFER_BACKING.store = buffer;
+        record.gpu = backend.createDynamicBuffer(BUFFER_BACKING);
+        BUFFER_BACKING.store = NO_STORE;
+        record.size = buffer.size;
+        record.reads.clear();
+        record.writtenIn = stats.frames;
+        record.wholeIn = 0;
         // A fresh backing has the whole store to receive.
         if (buffer.size > 0)
         {
@@ -3425,6 +3598,38 @@ export function createGpuRenderer(services){
         }
         return record;
     };
+    /** What a buffer object's copy is made by, filled again for each. */
+    const BUFFER_BACKING = {
+        size: 0,
+        // Storage too: what a pass before a geometry shader reads an array out of.
+        // Indirect and a copy source too: what a dispatch reads its grid from, and what a read
+        // of data the device wrote copies back.
+        usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.UNIFORM
+            | BufferUsage.STORAGE | BufferUsage.INDIRECT | BufferUsage.COPY_SRC
+            | BufferUsage.COPY_DST,
+        label: '',
+        // The one copy: a lock's bytes go from it to the queue, with no shadow beside it.
+        store: NO_STORE,
+    };
+    /**
+     * The record of a buffer object met first. It stays the object's when the program deletes it
+     * and another buffer fills the object.
+     *
+     * @param {import('./objects.js').BufferObject} buffer @returns {BufferRecord}
+     */
+    const firstBufferRecord = buffer=>{
+        /** @type {BufferRecord} */
+        const record = { gpu: null, size: 0, reads: createBufferReads(isUnflushed), writtenIn: 0,
+            wholeIn: 0 };
+        buffers.set(buffer, record);
+        return record;
+    };
+    /** The record of a buffer object that has a copy on the device.
+     * @param {import('./objects.js').BufferObject} buffer @returns {BufferRecord | undefined} */
+    const backedRecord = buffer=>{
+        const record = buffers.get(buffer);
+        return record?.gpu ? record : undefined;
+    };
 
     /**
      * The GPU copy of a buffer object, with what the program wrote since the
@@ -3434,7 +3639,7 @@ export function createGpuRenderer(services){
      * @returns {BufferRecord}
      */
     const bufferFor = buffer=>{
-        let record = buffers.get(buffer);
+        let record = backedRecord(buffer);
         /** @type {number} */
         let capacity = Math.max(4, alignUp(buffer.size));
         if (record && record.size !== buffer.size)
@@ -3517,7 +3722,7 @@ export function createGpuRenderer(services){
         const command = { kind: 'draw', pipeline: 0, uniforms: null,
             vertexUniforms: null, fragmentUniforms: null, blocks: null, memory: null,
             slots: NO_SLOTS, indices: null, count: 0, first: 0, baseVertex: 0, instances: 1,
-            geometry: null, tessellation: null, counted: null, textures: NO_TEXTURE_PLAN.textures,
+            geometry: null, tessellation: null, counted: null, set: /** @type {any} */ (null),
             probeTextures: null, viewport: null,
             scissor: null, stencilReference: 0, target: null, readsDepth: false,
             blendConstant: null, probe: -1, probeDraw: 0, occluded: null, conditioned: null,
@@ -3532,17 +3737,11 @@ export function createGpuRenderer(services){
         return command;
     };
     /**
-     * WebGPU views and samplers are handles. They belong to the draw until
-     * submission, at the binding numbers already in its pipeline plan.
+     * A draw's views and samplers are its own until submission, and no longer.
      * @param {any} command
      */
     const releaseBindings = command=>{
-        for (let k = 0; k < command.textures.length; k++)
-        {
-            const binding = command.textures[k].binding;
-            command[binding] = command[binding + 1] = null;
-        }
-        command.textures = NO_TEXTURE_PLAN.textures;
+        command.set = null;
         command.probeTextures = null;
     };
     /** A merged or skipped draw has no command to replay. @param {Recording} recording */
@@ -3919,7 +4118,11 @@ export function createGpuRenderer(services){
         textures: [],
         /** The unit each GLSL sampler reads. @type {number[]} */
         units: [],
-        swizzles: '', number: 0 };
+        /** Each texture's swizzle, as `textures` has them. @type {string[]} */
+        codes: [],
+        swizzles: '', number: 0,
+        /** Another where a texture of them is, or may be. */
+        turn: 0 };
     const sampledCounts = { kept: 0, found: 0 };
 
     /** @param {ArrayLike<number>} ints @param {readonly any[]} asked  a program's samplers */
@@ -3934,43 +4137,33 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * One texture of `sampledBy` put in its place, and the list of swizzles gone on with.
-     *
-     * @param {string} list @param {number} index
-     * @param {import('./objects.js').TextureObject | null} texture
-     */
-    const takeSampled = (list, index, texture)=>{
-        const held = sampledBy.textures;
-        while (held.length <= index)
-        {
-            held.push(null);
-        }
-        held[index] = texture;
-        const code = texture ? knownOf(texture).swizzle : '';
-        return code ? `${list}${list ? ',' : ''}${index}:${code}` : list;
-    };
-
-    /**
-     * `texturesSampled` where something is another.
+     * `sampledBy` found again. One bind or a sampler's other unit leaves the rest of the textures
+     * as they were.
      *
      * @param {import('./pipeline.js').Scene} scene @param {any} program
-     * @param {readonly any[]} asked  its samplers
+     * @param {readonly any[]} asked  a GLSL program's samplers
      */
     const findTextures = (scene, program, asked)=>{
         const { fragment, glsl } = scene.programs;
         sampledCounts.found++;
-        sampledBy.scene = scene;
-        sampledBy.program = program;
+        const again = sampledBy.stands && program === sampledBy.program
+            && scene === sampledBy.scene && textureEdits === sampledBy.edits;
+        if (!again)
+        {
+            sampledBy.scene = scene;
+            sampledBy.program = program;
+            sampledBy.textures.fill(null);
+            sampledBy.codes.fill('');
+            sampledBy.stands = services.keepDraws !== false && scene.texturesBound !== undefined;
+        }
         sampledBy.bound = scene.texturesBound ?? 0;
-        sampledBy.textures.fill(null);
-        sampledBy.stands = services.keepDraws !== false;
-        let list = '';
+        let changed = !again;
         if (glsl)
         {
             for (let k = 0; k < asked.length; k++)
             {
                 sampledBy.units[k] = glsl.ints[asked[k].leaf.offset + asked[k].element];
-                list = takeSampled(list, k, boundToSampler(scene, glsl, k));
+                changed = takeSampled(k, boundToSampler(scene, glsl, k)) || changed;
                 // A buffer's texels are read out of it at each draw (`bufferTextureAt`).
                 sampledBy.stands &&= boundTargetOf(asked[k]) !== 'buffer';
             }
@@ -3980,14 +4173,53 @@ export function createGpuRenderer(services){
             const samples = samplesOf(fragment.ir);
             for (let k = 0; k < samples.length; k++)
             {
-                list = takeSampled(list, samples[k].unit, boundToUnit(scene, samples[k]));
+                changed = takeSampled(samples[k].unit, boundToUnit(scene, samples[k])) || changed;
             }
+        }
+        if (changed)
+        {
+            sampledBy.turn = sampledBy.turn + 1 | 0;
+            nameSwizzles();
         }
         // Last: a texture asked for the first time may count as an edit.
         sampledBy.edits = textureEdits;
+        return sampledBy;
+    };
+
+    /**
+     * A texture of `sampledBy`; answers whether it is another than was there.
+     *
+     * @param {number} index @param {import('./objects.js').TextureObject | null} texture
+     */
+    const takeSampled = (index, texture)=>{
+        const held = sampledBy.textures;
+        while (held.length <= index)
+        {
+            held.push(null);
+            sampledBy.codes.push('');
+        }
+        if (held[index] === texture)
+        {
+            return false;
+        }
+        held[index] = texture;
+        sampledBy.codes[index] = texture ? knownOf(texture).swizzle : '';
+        return true;
+    };
+
+    /** `sampledBy`'s swizzles put together of its textures' own. */
+    const nameSwizzles = ()=>{
+        const { codes } = sampledBy;
+        let list = '';
+        for (let k = 0; k < codes.length; k++)
+        {
+            if (codes[k] !== '')
+            {
+                list += `${list ? ',' : ''}${k}:${codes[k]}`;
+            }
+        }
         sampledBy.swizzles = list;
         sampledBy.number = textNumber(list);
-        return sampledBy;
     };
 
     /**
@@ -4668,23 +4900,6 @@ export function createGpuRenderer(services){
         return true;
     };
 
-    /** @param {any} a @param {any} b */
-    const sameBindings = (a, b)=>{
-        if (a.textures !== b.textures)
-        {
-            return false;
-        }
-        for (let k = 0; k < a.textures.length; k++)
-        {
-            const binding = a.textures[k].binding;
-            if (a[binding] !== b[binding] || a[binding + 1] !== b[binding + 1])
-            {
-                return false;
-            }
-        }
-        return true;
-    };
-
     /**
      * @param {readonly UniformBlockBinding[] | undefined} a
      * @param {readonly UniformBlockBinding[] | undefined} b
@@ -4720,7 +4935,7 @@ export function createGpuRenderer(services){
         && a.indices.format === b.indices.format && a.indices.gpu === b.indices.gpu
         && sameBlock(a.uniforms, b.uniforms) && sameBlock(a.vertexUniforms, b.vertexUniforms)
         && sameBlock(a.fragmentUniforms, b.fragmentUniforms) && sameSlots(a.slots, b.slots)
-        && sameBindings(a, b) && sameBlocks(a.blocks, b.blocks)
+        && a.set === b.set && sameBlocks(a.blocks, b.blocks)
         && matchRect(a.viewport, b.viewport)
         && matchRect(a.scissor, b.scissor) && a.stencilReference === b.stencilReference
         && a.target === b.target && sameColour(a.blendConstant, b.blendConstant);
@@ -4805,7 +5020,8 @@ export function createGpuRenderer(services){
      * @property {boolean} nothing  a draw by it reaches no pixel
      * @property {string} diverges  why it draws nothing as a program should not see, or ''
      * @property {string} loses  why it draws nothing though it should, or ''
-     * @property {Map<string, any>} pipelines  by the kinds of its textures no sampler filters
+     * @property {any} pipeline  the one of textures a sampler filters, once it was asked for
+     * @property {Map<string, any> | null} byKinds  and those of some no sampler does
      */
 
     /** Each context's pipeline part, by its scene. @type {WeakMap<object, Part<DrawPipeline>>} */
@@ -5008,7 +5224,8 @@ export function createGpuRenderer(services){
         const made = { key: '', generated: /** @type {any} */ (null),
             plan: /** @type {any} */ (null), writesDepth: state.depth.write,
             nothing: !!scene.cull && scene.cull.mode === GL.FRONT_AND_BACK
-                && topology === 'triangle-list', diverges: '', loses: '', pipelines: new Map() };
+                && topology === 'triangle-list', diverges: '', loses: '', pipeline: undefined,
+            byKinds: /** @type {Map<string, any> | null} */ (null) };
         if (made.nothing)
         {
             return made;
@@ -5355,8 +5572,6 @@ export function createGpuRenderer(services){
 
     /** Whether the draw being recorded samples its depth-stencil attachment, held read-only. */
     let samplesDepth = false;
-    /** Each binding's kind of sample. @type {string[]} */
-    const kindsNow = [];
     /**
      * Vertex buffers are held until replay. The caller fills its slots at the next draw.
      * @param {any} command @param {readonly { gpu: any, offset: number }[]} slots
@@ -5392,6 +5607,19 @@ export function createGpuRenderer(services){
         return own;
     };
     /**
+     * The complete texture bound where one binding of a draw's plan reads, or null: found as the
+     * draw's pipeline was (`pipelineOf`).
+     *
+     * @param {import('./pipeline.js').Scene} scene @param {any} executable
+     * @param {BindPlan} plan @param {BindPlan['textures'][number]} entry
+     * @returns {import('./objects.js').TextureObject | null}
+     */
+    const boundAt = (scene, executable, plan, entry)=>(entry.sampler !== undefined && executable
+        ? sampledBy.textures[entry.sampler]
+        : plan.fragmentBlock ? sampledBy.textures[entry.unit ?? 0]
+            : scene.units[samplerIndex(entry.binding)]?.texture) ?? null;
+
+    /**
      * The texture one binding of a draw's plan samples, or the incomplete one where the draw
      * cannot sample it.
      *
@@ -5400,12 +5628,9 @@ export function createGpuRenderer(services){
      * @param {boolean} writesDepth @param {BindPlan['textures'][number]} entry
      */
     const sampledTexture = (scene, executable, plan, target, writesDepth, entry)=>{
-        // Found as the draw's pipeline was (`pipelineOf`).
-        let texture = entry.sampler !== undefined && executable
-            ? sampledBy.textures[entry.sampler] ?? incompleteOf(entry)
-            : (plan.fragmentBlock ? sampledBy.textures[entry.unit]
-                : scene.units[samplerIndex(entry.binding)]?.texture)
-                ?? incompleteTexture(entry.cube);
+        let texture = boundAt(scene, executable, plan, entry)
+            ?? (entry.sampler !== undefined && executable ? incompleteOf(entry)
+                : incompleteTexture(entry.cube));
         // Sampled while it is drawn into: GL leaves it undefined, and
         // WebGPU refuses the pass. The depth of a draw that writes no depth
         // is only read, which WebGPU allows as a read-only aspect of the
@@ -5450,6 +5675,139 @@ export function createGpuRenderer(services){
                 + ' read as a value, not compared');
         }
         return texture;
+    };
+
+    /** What the last draw's textures were found for, and as what. */
+    const setBy = { drawnBy: /** @type {DrawPipeline | null} */ (null),
+        target: /** @type {DrawTarget | null} */ (null), recording: -1,
+        edits: 0, copies: 0, turn: 0, stands: false, met: /** @type {MetSet | null} */ (null) };
+    const setsMet = createSetsMet();
+    /** What a set is met by: the numbers of its pipeline, its target and each of its textures. */
+    const ofSet = new Numbers();
+    /** The one filled where nothing is kept. */
+    const setAlone = new MetSet();
+    /** Each view and sampler of the set being filled, in the plan's order. */
+    const setEntries = /** @type {{ binding: number, resource: any }[]} */ ([]);
+    const setCounts = { kept: 0, found: 0, textures: 0 };
+    /** What a clear binds of textures. @type {any} */
+    let noTextures = null;
+
+    /**
+     * The views and samplers a draw binds, as one kept set (`backend.bindingSet`): the last
+     * draw's while its textures, target and what the device holds of them are the same, else one
+     * met before of the same textures, none of which was edited since.
+     *
+     * @param {import('./pipeline.js').Scene} scene @param {any} executable
+     * @param {DrawPipeline} drawnBy @param {DrawTarget} target @param {Recording} recording
+     * @returns {MetSet}
+     */
+    const setOf = (scene, executable, drawnBy, target, recording)=>{
+        const { plan } = drawnBy;
+        const by = setBy;
+        if (by.met !== null && by.stands && sampledBy.stands && drawnBy === by.drawnBy
+            && target === by.target && recording.id === by.recording
+            && textureEdits === by.edits && textureCopies.version === by.copies
+            && !scene.samplers && by.turn === sampledBy.turn)
+        {
+            setCounts.kept++;
+            return by.met;
+        }
+        setCounts.found++;
+        setsMet.sweep(recording.id);
+        // Sampler objects raise no mark.
+        const keeps = services.keepDraws !== false && !scene.samplers;
+        const met = keeps ? setMet(scene, executable, drawnBy, target) : setAlone;
+        by.drawnBy = drawnBy;
+        by.target = target;
+        by.recording = recording.id;
+        // Before the textures are looked at: one found or uploaded there is looked at once more.
+        by.edits = textureEdits;
+        by.copies = textureCopies.version;
+        by.turn = sampledBy.turn;
+        // Units of no program raise no mark either.
+        by.stands = keeps && (!!executable || !!plan.fragmentBlock);
+        by.met = met;
+        if (!keeps || met.edits !== textureEdits || met.copies !== textureCopies.version)
+        {
+            fillSet(met, scene, executable, drawnBy, target, recording);
+            met.edits = by.edits;
+            met.copies = by.copies;
+        }
+        else if (met.usedIn !== recording.id)
+        {
+            for (let k = 0; k < met.textures; k++)
+            {
+                met.records[k].usedIn = recording.id;
+            }
+        }
+        met.usedIn = recording.id;
+        return met;
+    };
+
+    /**
+     * The set of `setsMet` for a draw's textures, which may be blank or older than they are.
+     *
+     * @param {import('./pipeline.js').Scene} scene @param {any} executable
+     * @param {DrawPipeline} drawnBy @param {DrawTarget} target @returns {MetSet}
+     */
+    const setMet = (scene, executable, drawnBy, target)=>{
+        const { plan } = drawnBy;
+        ofSet.count = 0;
+        ofSet.put(resourceId(drawnBy));
+        ofSet.put(resourceId(target));
+        for (let k = 0; k < plan.textures.length; k++)
+        {
+            const texture = boundAt(scene, executable, plan, plan.textures[k]);
+            ofSet.put(texture === null ? 0 : resourceId(texture));
+        }
+        return setsMet.find(ofSet.words, ofSet.count);
+    };
+
+    /**
+     * The textures of a draw's plan found on the device, uploaded where they are not there yet,
+     * into `met`.
+     *
+     * @param {MetSet} met @param {import('./pipeline.js').Scene} scene @param {any} executable
+     * @param {DrawPipeline} drawnBy @param {DrawTarget} target @param {Recording} recording
+     */
+    const fillSet = (met, scene, executable, { plan, writesDepth }, target, recording)=>{
+        const { length } = plan.textures;
+        while (setEntries.length < length * 2)
+        {
+            setEntries.push({ binding: 0, resource: null });
+        }
+        let kinds = '';
+        met.textures = length;
+        samplesDepth = false;
+        for (let k = 0; k < length; k++)
+        {
+            setCounts.textures++;
+            const entry = plan.textures[k];
+            const texture = sampledTexture(scene, executable, plan, target, writesDepth, entry);
+            const copy = textureFor(texture, recording);
+            met.records[k] = copy;
+            const kind = copy.kind ?? 'f';
+            kinds += kind;
+            const compared = entry.layout?.sampleType === 'depth';
+            // An integer texture is loaded, never sampled: its sampler is a placeholder.
+            const loaded = entry.layout?.sampleType === 'sint'
+                || entry.layout?.sampleType === 'uint';
+            // A unit's sampler object samples in place of the texture's own state.
+            const unit = scene.samplers ? unitOf(scene, executable, entry, plan.fragmentBlock)
+                : -1;
+            const view = setEntries[k * 2];
+            view.binding = entry.binding;
+            view.resource = sampledView(texture, copy);
+            const sampler = setEntries[k * 2 + 1];
+            sampler.binding = entry.binding + 1;
+            // A comparison filters a depth texture as any other is.
+            sampler.resource = samplerFor(scene.samplers?.[unit] ?? texture,
+                kind === 'f' || compared || loaded, compared);
+        }
+        met.readsDepth = samplesDepth;
+        // A texture no sampler filters makes the draw a pipeline of its own.
+        met.kinds = kinds.includes('u') ? kinds : '';
+        met.set = backend.bindingSet(setEntries, length * 2);
     };
 
     /**
@@ -5553,47 +5911,32 @@ export function createGpuRenderer(services){
             recording.cutDraws++;
             return;
         }
-        let unfiltered = false;
         const command = recording.draws[recording.drawn] ?? newDraw(recording);
         recording.drawn++;
-        command.textures = plan.textures;
-        for (let k = 0; k < plan.textures.length; k++)
-        {
-            const entry = plan.textures[k];
-            const texture = sampled ? sampled[k]
-                : sampledTexture(scene, executable, plan, target, drawnBy.writesDepth, entry);
-            const copy = textureFor(texture, recording);
-            const kind = copy.kind ?? 'f';
-            unfiltered ||= kind === 'u';
-            kindsNow[k] = kind;
-            const compared = entry.layout?.sampleType === 'depth';
-            // An integer texture is loaded, never sampled: its sampler is a
-            // placeholder, filters and all.
-            const loaded = entry.layout?.sampleType === 'sint'
-                || entry.layout?.sampleType === 'uint';
-            // A unit's sampler object samples in place of the texture's own state.
-            const unit = scene.samplers ? unitOf(scene, executable, entry,
-                plan.fragmentBlock) : -1;
-            command[entry.binding] = sampledView(texture, copy);
-            // A comparison filters a depth texture as any other is.
-            command[entry.binding + 1] = samplerFor(scene.samplers?.[unit] ?? texture,
-                kind === 'f' || compared || loaded, compared);
-        }
-        // A texture no sampler filters makes the draw a pipeline of its own.
-        const kinds = unfiltered ? kindsNow.slice(0, plan.textures.length).join('') : '';
+        const { set, kinds, readsDepth } = setOf(scene, executable, drawnBy, target, recording);
+        command.set = set;
+        // The stages before the fragment's may read it too (`stagePasses`).
+        samplesDepth = readsDepth;
         const passes = generated.glsl?.geometry ?? null;
         const tessellation = generated.glsl?.tessellation ?? null;
-        let pipeline = drawnBy.pipelines.get(kinds);
+        let pipeline = kinds === '' ? drawnBy.pipeline : drawnBy.byKinds?.get(kinds);
         if (pipeline === undefined)
         {
             const { vertexBuffers, ...descriptor } = drawDescriptor(
                 drawStateOf(scene, layout, topology, target));
             // A geometry shader's draw reads its vertices out of what the passes
             // before it made, not out of arrays; so does an evaluation shader's.
-            pipeline = pipelineFor(unfiltered ? `${key}~${kinds}` : key, generated,
+            pipeline = pipelineFor(kinds ? `${key}~${kinds}` : key, generated,
                 { ...descriptor, vertexBuffers: passes || tessellation ? [] : vertexBuffers },
-                unfiltered ? planOfKinds(plan, kinds) : plan);
-            drawnBy.pipelines.set(kinds, pipeline);
+                kinds ? planOfKinds(plan, kinds) : plan);
+            if (kinds === '')
+            {
+                drawnBy.pipeline = pipeline;
+            }
+            else
+            {
+                (drawnBy.byKinds ??= new Map()).set(kinds, pipeline);
+            }
         }
         // One draw, one MVP: shared with any program stage that reads the
         // same state matrix, instead of each reader multiplying it out again
@@ -5714,7 +6057,7 @@ export function createGpuRenderer(services){
                 {
                     if (one)
                     {
-                        byName.set(one.name, new WeakRef(one));
+                        byName.set(one.name, one);
                     }
                 }
             }
@@ -5767,7 +6110,7 @@ export function createGpuRenderer(services){
                         .map(g=>(g === null ? '-' : hex(g))).join('.')}]`).join(' ')}]`
                 + ` tex=[${sampled.map((texture, i)=>{
                     const entry = planned[i];
-                    const copy = textures.get(texture);
+                    const copy = texture.copy;
                     const base = texture.levels.get(levelKey(0));
                     return `${entry.binding}:${dumpIds[i]}`
                         + (copy ? `:${copy.width}x${copy.height}/${copy.levels}` : '')
@@ -6591,7 +6934,7 @@ export function createGpuRenderer(services){
             for (let face = cube ? into.z : 0; face < (cube ? into.z + size.depth : 1); face++)
             {
                 const level = written.levels.get(levelKey(into.level, face));
-                const copy = textures.get(written);
+                const copy = written.copy;
                 if (level && copy)
                 {
                     settle(level, copy, into.level, face);
@@ -6691,17 +7034,15 @@ export function createGpuRenderer(services){
         {
             const storage = image.sized ? storageFor(image.sized, false) : null;
             const format = storage?.format ?? TEXTURE_FORMAT;
-            own = {
-                gpu: backend.createSurface({ width: image.width, height: rows, format,
-                    layers, dimension: layers > 1 ? '2d-array' : undefined,
-                    label: `gl-texture:${texture.name}:own:${key}`, asked: askedOf(image),
-                    usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
-                        | TextureUsage.COPY_SRC | TextureUsage.RENDER_ATTACHMENT }),
-                users: 0, fitsAt: -1, standalone: true,
-                width: image.width, height: rows, levels: 1, cube: false, format,
-                views: new Map(), storage: storage ?? undefined,
-                kind: storage && storage.sampleType !== 'float' ? 'u' : 'f',
-            };
+            own = textureSpares.take().fill(backend.createSurface({ width: image.width,
+                height: rows, format, layers, dimension: layers > 1 ? '2d-array' : undefined,
+                label: `gl-texture:${texture.name}:own:${key}`, asked: askedOf(image),
+                usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
+                    | TextureUsage.COPY_SRC | TextureUsage.RENDER_ATTACHMENT }),
+            image.width, rows, 1, false, format);
+            own.standalone = true;
+            own.storage = storage ?? undefined;
+            own.kind = storage && storage.sampleType !== 'float' ? 'u' : 'f';
         }
         if (!rendersInto(image))
         {
@@ -7082,7 +7423,7 @@ export function createGpuRenderer(services){
             const slot = slots[k];
             const object = slot.buffer !== 0 && slot.divisor === 0
                 ? request.bufferObject(slot.buffer) : null;
-            const held = object && !object.written ? buffers.get(object) : undefined;
+            const held = object && !object.written ? backedRecord(object) : undefined;
             if (held === undefined || stats.frames - held.writtenIn < STILL_FRAMES)
             {
                 return false;
@@ -7986,13 +8327,14 @@ export function createGpuRenderer(services){
         }
         const code = firstMask | (depth ? 16 : 0) | stencilMask << 5;
         const known = byMask?.get(code);
-        const state = known !== undefined && pipelines.has(known) ? null : { targetFormat,
+        const kept = known === undefined ? undefined : pipelines.get(known);
+        const state = kept !== undefined ? null : { targetFormat,
             depthFormat: target.depthFormat, colourMask: firstMask, depth, stencilMask,
             targets: target.flipped ? clearedTargets(target, request, colourMask) : undefined };
         const key = known ?? clearKey(/** @type {any} */ (state));
         byMask?.set(code, key);
         // Its source and descriptor only where the key has no pipeline yet, as `record`'s.
-        const pipeline = pipelines.get(key) ?? pipelineFor(key,
+        const pipeline = kept ?? pipelines.get(key) ?? pipelineFor(key,
             generateClear(state?.targets?.length ?? 1), clearDescriptor(/** @type {any} */ (state)),
             NO_TEXTURE_PLAN);
         // The recording's own, as a draw's (`record`), its block written in its own record.
@@ -8021,6 +8363,7 @@ export function createGpuRenderer(services){
         command.fragmentUniforms = null;
         command.blocks = null;
         command.memory = null;
+        command.set = noTextures ??= backend.bindingSet([], 0);
         command.slots = NO_SLOTS;
         command.indices = null;
         command.count = 3;
@@ -8123,8 +8466,8 @@ export function createGpuRenderer(services){
      * @param {string} id
      */
     const snapshotTexture = id=>{
-        const texture = byName.get(Number(id.replace(/^t/, '')))?.deref();
-        const held = texture ? textures.get(texture) : undefined;
+        const texture = byName.get(Number(id.replace(/^t/, '')));
+        const held = texture?.copy ?? undefined;
         const info = texture ? describeTexture(texture) : 'no texture of that name has been drawn';
         if (!texture || !held)
         {
@@ -8579,30 +8922,38 @@ export function createGpuRenderer(services){
                     stencilReference = command.stencilReference;
                     pass.setStencilReference(stencilReference);
                 }
-                let used = 0;
-                used = bindEntry(used, 0, pass.uniforms(command.uniforms, uniformsInto[0]));
-                for (let k = 0; k < command.textures.length; k++)
-                {
-                    const binding = command.textures[k].binding;
-                    used = bindEntry(used, binding, command[binding]);
-                    used = bindEntry(used, binding + 1, command[binding + 1]);
-                }
-                if (command.vertexUniforms)
-                {
-                    used = bindEntry(used, VERTEX_PROGRAM_BINDING,
-                        pass.uniforms(command.vertexUniforms, uniformsInto[1]));
-                }
+                const own = pass.uniforms(command.uniforms, uniformsInto[0]);
+                const ofVertices = command.vertexUniforms
+                    ? pass.uniforms(command.vertexUniforms, uniformsInto[1]) : null;
                 const blocks = command.blocks ?? NO_BLOCKS;
-                for (let k = 0; k < blocks.length; k++)
-                {
-                    groupEntries[used++] = blocks[k];
-                }
                 const memory = command.memory ?? NO_BLOCKS;
-                for (let k = 0; k < memory.length; k++)
+                if (blocks.length === 0 && memory.length === 0)
                 {
-                    groupEntries[used++] = memory[k];
+                    pass.bindSet(0, pipeline.groups[0], command.set, own, 0, ofVertices,
+                        VERTEX_PROGRAM_BINDING);
                 }
-                bindGroup(pass, pipeline.groups[0], used);
+                else
+                {
+                    let used = bindEntry(0, 0, own);
+                    const { resources, words } = command.set;
+                    for (let k = 0; k < resources.length; k++)
+                    {
+                        used = bindEntry(used, words[k * 2], resources[k]);
+                    }
+                    if (ofVertices)
+                    {
+                        used = bindEntry(used, VERTEX_PROGRAM_BINDING, ofVertices);
+                    }
+                    for (let k = 0; k < blocks.length; k++)
+                    {
+                        groupEntries[used++] = blocks[k];
+                    }
+                    for (let k = 0; k < memory.length; k++)
+                    {
+                        groupEntries[used++] = memory[k];
+                    }
+                    bindGroup(pass, pipeline.groups[0], used);
+                }
                 if (command.fragmentUniforms)
                 {
                     fragmentEntries[0].resource = pass.uniforms(command.fragmentUniforms,
@@ -8992,7 +9343,7 @@ export function createGpuRenderer(services){
 
     /** @param {any} texture */
     const spillIdle = texture=>{
-        if (!textures.has(texture))
+        if (texture.copy === undefined)
         {
             texture.levels?.forEach(spillLevel, texture);
         }
@@ -9061,11 +9412,13 @@ export function createGpuRenderer(services){
          * @returns {Promise<Uint8Array | null> | null}
          */
         readBuffer(context, buffer){
-            const held = buffers.get(buffer);
-            if (!held || buffer.size === 0)
+            const held = backedRecord(buffer);
+            const { size } = buffer;
+            if (!held || size === 0)
             {
                 return null;
             }
+            const backing = held.gpu;
             const surfaces = drawables.get(context);
             const recorded = surfaces && openOf(context)
                 ? flush(context, surfaces, null) : Promise.resolve(chain);
@@ -9073,8 +9426,7 @@ export function createGpuRenderer(services){
             let bytes = null;
             return queued(recorded.then(async()=>{
                 const frame = backend.beginFrame({ cut: null });
-                const read = frame.copyOut([{ buffer: held.gpu.gpu, offset: 0,
-                    size: buffer.size }]);
+                const read = frame.copyOut([{ buffer: backing.gpu, offset: 0, size }]);
                 frame.end();
                 [bytes] = await read();
             }).catch(error=>{
@@ -9143,13 +9495,12 @@ export function createGpuRenderer(services){
          * @param {import('./objects.js').BufferObject} buffer
          */
         releaseBuffer(buffer){
-            const held = buffers.get(buffer);
+            const held = backedRecord(buffer);
             if (held)
             {
-                buffers.delete(buffer);
                 backend.releaseDynamicBuffer?.(held.gpu);
+                held.gpu = null;
             }
-            indexScanCache.delete(buffer);
         },
 
         /**
@@ -9203,10 +9554,12 @@ export function createGpuRenderer(services){
          * @param {(texture: import('./objects.js').TextureObject) => boolean} alive
          */
         levelsGiven(context, texture, alive){
-            if (givenTexture?.texture !== texture)
+            if (lastGiven.texture !== texture)
             {
                 uploadGiven();
-                givenTexture = { context, texture, alive };
+                lastGiven.context = context;
+                lastGiven.texture = texture;
+                lastGiven.alive = alive;
             }
         },
         uploadGiven,
@@ -9218,6 +9571,14 @@ export function createGpuRenderer(services){
          * @param {import('./objects.js').TextureObject} texture
          */
         textureGone(texture){
+            if (lastGiven.texture === texture)
+            {
+                forgetGiven();
+            }
+            if (byName.get(texture.name) === texture)
+            {
+                byName.delete(texture.name);
+            }
             replaceCopy(texture);
         },
         renderbufferGone,
@@ -9593,7 +9954,7 @@ export function createGpuRenderer(services){
                 keptBytes: 0, blockBytes: 0, undrawnBlockBytes: 0, cachedLevels: 0 };
             all.forEach(texture=>{
                 held.textures++;
-                const copy = textures.get(texture);
+                const copy = texture.copy;
                 for (const [key, image] of texture.levels ?? [])
                 {
                     const texels = ownBytes(image, 'texels');
@@ -9631,6 +9992,7 @@ export function createGpuRenderer(services){
             ...stats,
             pipelinePart: { ...stats.pipelinePart, held: drawPipelines.held() },
             texturesPart: { ...sampledCounts },
+            setPart: { ...setCounts, held: setsMet.held() },
             pipelineWaits: pipelineWaits.report(),
             // Texels and blocks moved into the run's cache while undrawn, and taken back.
             spills: texelStore.cached ? { ...levelSpill.figures(), store: texelStore.figures() }
@@ -9639,7 +10001,7 @@ export function createGpuRenderer(services){
             // among it.
             keptTexels: texelStore.figures(),
             texelsHeld: texelStore.line(),
-            resident: pipelines.size,
+            resident: pipelines.stats().held,
             samplers: samplers.size,
             keptSpares: { count: keptSpares.length, bytes: keptSpareBytes },
             unflushed,

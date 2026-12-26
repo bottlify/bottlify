@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRestartableFunctions } from './mbstate.js';
+import { createLocaleConversions, createRestartableFunctions } from './mbstate.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 
@@ -14,8 +14,11 @@ const build = ()=>{
     const memory = fakeMemory();
     /** @type {number[]} */
     const errno = [];
-    const table = /** @type {Record<string, any>} */ (createRestartableFunctions({
-        ...memory, errno: code=>errno.push(code) }));
+    const host = { ...memory, errno: (/** @type {number} */ code)=>void errno.push(code) };
+    const table = /** @type {Record<string, any>} */ (createRestartableFunctions(host));
+    // No locale here names a page: each is the C one.
+    Object.assign(table, createLocaleConversions({ ...host, pageOf: ()=>null,
+        plain: name=>table[name].handler }));
     /** @param {number} at @param {number} count */
     const units = (at, count)=>Array.from({ length: count },
         (_, i)=>memory.bytes[at + i * 2] | memory.bytes[at + i * 2 + 1] << 8);

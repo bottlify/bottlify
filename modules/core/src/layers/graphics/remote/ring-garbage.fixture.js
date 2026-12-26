@@ -12,13 +12,18 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 /** What `tools/lib/side-allocations.mjs` says of a run whose sites it could tell apart. */
 const SITES_TOLD = 'sites: each booked on the function that allocated';
 
-/** @param {string} bench @param {readonly string[]} args @param {readonly string[]} [node] */
-const saidBy = (bench, args, node = [])=>execFileSync(process.execPath, [...node, bench, ...args],
-    { encoding: 'utf8' });
+/**
+ * A bench's words, the engine's code in it as a player has it (`tools/lib/shipped-form.mjs`).
+ * @param {string} bench @param {readonly string[]} args @param {readonly string[]} [node]
+ */
+const saidBy = (bench, args, node = [])=>execFileSync(process.execPath, ['--import',
+    new URL('../lib/shipped-form.mjs', pathToFileURL(bench)).href, ...node, bench, ...args],
+{ encoding: 'utf8' });
 
 /**
  * The KB a frame each side made, and the draws of it the device had, where the bench says.

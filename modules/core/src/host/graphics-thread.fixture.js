@@ -20,14 +20,20 @@ import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device
 /**
  * @param {Record<string, unknown>} open  the `open` message's options
  * @param {Uint8Array[]} [look]  bytes to look for in what the thread's device is given
- * @param {{ vendor?: string, features?: string[], empty?: boolean }} [card]  its adapter
+ * @param {{ vendor?: string, features?: string[], keeps?: boolean }} [card]  its
+ *     adapter, and whether its device keeps the bytes it is given, for a test that reads them back
+ *
+ * Not said, it keeps them only where bytes are looked for or a picture is asked: a
+ * copy of every upload, 600 MB a second of them in one scene of the garbage gate, had V8 collect
+ * without a pause, and what a measure read was that.
  */
 export function graphicsThread(open, look, card){
     const { port1, port2 } = new MessageChannel();
+    const keeps = card?.keeps ?? (look !== undefined || open.frames !== 'none');
     const thread = new Worker(new URL('../../../../tools/fixtures/fake-graphics-worker.mjs',
         import.meta.url), look
-        ? { workerData: { look, port: port2, card }, transferList: [port2] }
-        : { workerData: { card } });
+        ? { workerData: { look, port: port2, card, keeps }, transferList: [port2] }
+        : { workerData: { card, keeps } });
     /**
      * Which of them it saw, and the draws submitted.
      *

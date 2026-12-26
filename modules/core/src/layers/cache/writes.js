@@ -80,7 +80,8 @@ export function cacheWrites(reader, flags){
         let view = null;
         try
         {
-            view = held ? reader.hold(body, length, options) : reader.reserve(body, length, flags);
+            view = held ? reader.hold(body, length, options)
+                : reader.reserve(body, length, flags, options);
             return view;
         }
         finally
@@ -141,10 +142,11 @@ export function cacheWrites(reader, flags){
          * where another writer of the name is at it, or was given it meanwhile.
          *
          * @param {string} body @param {number} length @param {(view: Uint8Array) => void} write
+         * @param {{ urgent?: boolean }} [options]
          * @returns {boolean | null}
          */
-        write(body, length, write){
-            const view = reserve(body, length, false);
+        write(body, length, write, options){
+            const view = reserve(body, length, false, options);
             if (!view)
             {
                 return view;

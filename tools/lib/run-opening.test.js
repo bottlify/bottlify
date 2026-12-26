@@ -68,3 +68,19 @@ test('a profile ended by a loading screen that looked like play is no profile of
     assert.match(describeLoadWindow(late?.at ?? null, openingOf(whole)), /the whole load, to 76 s/);
     assert.match(describeLoadWindow(null, null), /NOT THE LOAD/);
 });
+
+test('an engine that does not publish the files opened is told of, not the program', ()=>{
+    const seconds = run([50, 5, 200], [30, 24, 0]).map(({ at, frames })=>({ at, frames }));
+    assert.equal(openingOf(seconds), null);
+    assert.match(describeOpening(seconds, null), /not measured: this engine does not publish/);
+    const opening = openingOf(seconds, { at: 50_200, line: 'map loaded' });
+    assert.equal(opening?.at, 51_000, 'a line of the program\'s own needs no files');
+    assert.match(describeOpening(seconds, opening), /BEGAN TO PLAY at 51 s/);
+});
+
+test('a run that opened no file begins to play where frames flow, not by its loading screen', ()=>{
+    // Doom 3's, its files counted in another process: a burst, and one or two a second.
+    const loads = run([4, 40, 0], [2, 1200, 0], [30, 1, 0], [8, 3, 0]);
+    assert.equal(openingOf(loads), null);
+    assert.equal(openingOf(run([4, 40, 0], [2, 1200, 0], [30, 1, 0], [20, 40, 0]))?.at, 37_000);
+});

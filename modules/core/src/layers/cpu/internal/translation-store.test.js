@@ -11,6 +11,7 @@ import {
     createMemoryDirectory, fileNameOf, namesUnder, packSeed, recordsPrefixOf,
     resolveTranslationStore, storeSpecOf, unpackSeed,
 } from './translation-store.js';
+import { NoRoom } from '@bottlify/cellar';
 import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
@@ -213,6 +214,54 @@ test('a store finishes reading shared input before its link can return the room'
     }
 });
 
+test('an addition refused for room in a call is made once the call is over, in its order, and the'
+    + ' store goes on; one never had room for is said', async t=>{
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const run = await runOn(null);
+    /** @type {string[]} */
+    const said = [];
+    let short = false;
+    const { reader } = run;
+    const [read, reserve] = [reader.with, reader.reserve];
+    reader.with = /** @type {any} */ ((/** @type {any[]} */ ...asked)=>{
+        if (short && asked[2]?.wait)
+        {
+            throw new NoRoom(asked[0], 1539661, 'nothing');
+        }
+        return /** @type {any} */ (read)(...asked);
+    });
+    reader.reserve = /** @type {any} */ ((/** @type {any[]} */ ...asked)=>(short ? null
+        : /** @type {any} */ (reserve)(...asked)));
+    const store = createCacheTranslationStore(run, 'game', recordFrames, line=>said.push(line));
+    const all = [];
+    for (let i = 0; i < 40; i++)
+    {
+        // As calls of the program come and go, some with room and some with none.
+        short = i % 5 > 1;
+        await store.append('index', new Uint8Array(10).fill(i));
+        all.push(...new Array(10).fill(i));
+        short = false;
+        i % 9 === 0 && t.mock.timers.tick(1000);
+    }
+    t.mock.timers.tick(1000);
+    assert.equal(store.stats().brokenBy, null);
+    assert.deepEqual([...readWhole(store, 'index').bytes], all);
+    assert.deepEqual(said, []);
+    short = true;
+    await store.append('index', new Uint8Array(10));
+    for (let i = 0; i < 8; i++)
+    {
+        assert.deepEqual(said, []);
+        t.mock.timers.tick(1000);
+    }
+    assert.match(said.join(), /did not write index: no room for its 10 bytes/);
+    short = false;
+    await store.put('other', SMALL);
+    assert.deepEqual(store.getNow('other'), SMALL);
+    await store.close();
+    run.close();
+});
+
 test('a failed inflate on append gives the reservation back before starting a new record',
     async()=>{
         const run = await runOn(null);
@@ -321,11 +370,14 @@ test('additions of any length and number read as if each was laid behind the las
 
 test('a record whose frame does not read is a miss, counted and let go of', async()=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'game', recordFrames);
+    /** @type {string[]} */
+    const said = [];
+    const store = createCacheTranslationStore(run, 'game', recordFrames, one=>said.push(one));
     const name = `${recordsPrefixOf('game')}${fileNameOf('bad')}`;
     assert.ok(run.reader.put(name, Uint8Array.of(7, 1, 2)), 'a frame of no kind');
     assert.equal(store.getNow('bad'), null);
     assert.equal(store.stats().unreadable, 1);
+    assert.deepEqual(said, ['the stored translation bad does not read, it is made again']);
     assert.equal(run.reader.look(name), null, 'let go of, made again');
     run.close();
 });

@@ -557,6 +557,32 @@ const oneValue = (value, options)=>{
     return { read: createReader({ ref: NO_REF, service: NO_REF }).value(buffer, length), length };
 };
 
+test('a long text, or one of thousands, is sent whole each time and kept on neither side', ()=>{
+    const writer = writerOverRing();
+    const reader = createReader({ ref: NO_REF, service: NO_REF, owned: true });
+    const sent = (/** @type {string} */ text)=>{
+        writer.value(text, NO_REF);
+        const { buffer, length } = writer.give();
+        assert.equal(reader.value(buffer, length), text);
+        return length;
+    };
+    const shader = 'void main() { gl_Position = gl_Vertex; }'.repeat(20);
+    const whole = sent(shader);
+    assert.equal(sent(shader), whole);
+    const first = sent('GL_ARB_multitexture');
+    assert.ok(sent('GL_ARB_multitexture') < first, 'a short one goes once');
+    for (let n = 0; n < 5000; n++)
+    {
+        sent(`uniform${n}`);
+    }
+    const late = sent('one more');
+    assert.equal(sent('one more'), late, 'the table is full');
+    assert.ok(sent('GL_ARB_multitexture') < 16, 'and its texts are numbers still');
+    // A call's name is a number for good, whatever the table holds.
+    assert.ok(writer.string('glLater') >= 0);
+    writer.give();
+});
+
 test('a guest span has the same wire layout as bytes across pages and ring parts', async t=>{
     const run = await createMemory({ memory: { hot: 4 << 20 } });
     t.after(()=>run.close());

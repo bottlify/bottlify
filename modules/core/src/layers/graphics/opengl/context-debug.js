@@ -127,8 +127,6 @@ export function installDebugCalls(context, kernel){
     const pushed = [];
     /** The program's callback and its parameter, zero for none. */
     let callback = { entry: 0, parameter: 0 };
-    /** Labels kept on the objects themselves. @type {WeakMap<object, string>} */
-    const ownLabels = new WeakMap();
     /** Labels kept by name. @type {Map<string, string>} */
     const namedLabels = new Map();
 
@@ -188,7 +186,7 @@ export function installDebugCalls(context, kernel){
      * its name otherwise; undefined for none.
      *
      * @param {number} identifier @param {number} name
-     * @returns {object | string | undefined}
+     * @returns {{ label?: string } | string | undefined}
      */
     const labelled = (identifier, name)=>{
         const group = kernel.shareGroup();
@@ -415,14 +413,8 @@ export function installDebugCalls(context, kernel){
             }
             else if (object)
             {
-                if (text === null || text === '')
-                {
-                    ownLabels.delete(object);
-                }
-                else
-                {
-                    ownLabels.set(object, text);
-                }
+                // The object's own, gone with it.
+                object.label = text ?? '';
             }
         },
 
@@ -442,7 +434,7 @@ export function installDebugCalls(context, kernel){
                 return null;
             }
             return typeof object === 'string' ? namedLabels.get(object) ?? ''
-                : object ? ownLabels.get(object) ?? '' : '';
+                : object ? object.label ?? '' : '';
         },
     });
 }

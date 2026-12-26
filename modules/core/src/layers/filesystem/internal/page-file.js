@@ -29,7 +29,7 @@
  */
 
 import { NoRoom, zero } from '@bottlify/cellar';
-import { putAt } from '../../../system/put.js';
+import { putAt, putPart } from '../../../system/put.js';
 import { ErrorCode, fsError } from './errors.js';
 import { PIECE_SIZE, SMALLEST_PIECE, readFromInto, zeroes } from './memory-store.js';
 import { URGENT } from './urgent.js';
@@ -45,7 +45,8 @@ import { UNDER } from '../../../system/laid-image.js';
  * @typedef {Object} PieceSpace
  * @property {<T>(key: string, read: (body: Uint8Array) => T,
  *     options?: { wait?: boolean }) => T | undefined} with
- * @property {(key: string, bytes: Uint8Array) => boolean} put
+ * @property {(key: string, bytes: Uint8Array,
+ *     options?: { urgent?: boolean }) => boolean} put
  * @property {(key: string) => void} drop
  * @property {(prefix: string) => void} dropPrefix  every body under `prefix`
  * @property {(key: string) => 'hot' | 'cold' | null} look
@@ -102,13 +103,16 @@ const putTo = target=>Object.assign(
 
 /** How long room made for a write waits for it. */
 const ASIDE_MS = 1000;
+/** The code of a read of a piece the store could not bring back now. */
+export const PIECE_AWAY = 'PIECE_AWAY';
 
 /**
  * A page file over `space`, holding at most `workingBytes` of pieces being
  * written.
  *
- * A put the cache refuses -- no room left in it, its disk refusing too, or no
- * disk -- is said once through `onFailure`: the pieces stay held, and nothing
+ * A put the cache refuses is made again once its writer has let go of its bytes (`putOwed`),
+ * waiting for room then. Refused so too - no room left, its disk refusing, or no disk - it is
+ * said once through `onFailure`: the pieces stay held, and nothing
  * the program wrote is lost; they are put again once the cache may have room:
  * a body of this file let go of (a file deleted or cut, a piece brought in),
  * or every `RETRY_EVERY` trims. Memory for a piece the cache will not hold
@@ -143,6 +147,11 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     let refused = null;
     /** The bytes the last write refused for a full disk had no room for. */
     let wanted = PIECE_SIZE;
+    /** The stored piece they were to be a copy of. @type {Piece | null} */
+    let wantedOf = null;
+    /** Such copies made (`copyAside`), each its piece's bytes as they are in the store.
+     * @type {Map<Piece, { bytes: Uint8Array, release: () => void }>} */
+    const copies = new Map();
     /** Room made for the write to come (`makeRoom`), held: free, another would have it by then.
      * @type {{ bytes: Uint8Array, release: () => void }[]} */
     const aside = [];
@@ -156,6 +165,10 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     let unread = null;
     /** Trims since the cache refused with nothing of this file let go of: none try to put. */
     let stalled = -1;
+    /** Whether `putOwed` is to come. */
+    let owed = false;
+    /** Whether the last refusal (`stalled`) was of a put that waited for room. */
+    let futile = false;
     /** The number of the write in progress: no trim puts a piece it pinned (`pin`). */
     let writing = 1;
     /** The piece written last, the last of `working`: most writes go on in it. @type {Piece | null} */
@@ -169,6 +182,9 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
 
     /** The cache's body of `piece` let go of, where it has one. @param {Piece} piece */
     const forget = piece=>{
+        // Of what it was in the store.
+        copies.get(piece)?.release();
+        copies.delete(piece);
         if (piece.kept)
         {
             space.drop(piece.key);
@@ -179,13 +195,31 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         }
     };
 
-    /** The cache had no room: said the first time. */
-    const refuse = ()=>{
+    /** The cache had no room: said the first time that waiting for it (`waited`) found none.
+     * @param {boolean} waited */
+    const refuse = waited=>{
         stalled = 0;
-        if (!refused)
+        futile = waited;
+        if (waited && !refused)
         {
             refused = new Error('the run\'s cache has no room for what the program wrote');
             onFailure?.(refused);
+        }
+    };
+
+    /** Whether the cache took a body. @param {string} key @param {Uint8Array} bytes
+     * @param {typeof URGENT} [how] */
+    const taken = (key, bytes, how)=>{
+        try
+        {
+            return space.put(key, bytes, how);
+        }
+        catch (e){
+            if (!(e instanceof NoRoom))
+            {
+                throw e;
+            }
+            return false;
         }
     };
 
@@ -193,13 +227,13 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
      * Puts `piece`, being written, in the cache, its held memory let go of:
      * false where the cache refused it, which then stays held.
      *
-     * @param {Piece} piece
+     * @param {Piece} piece @param {typeof URGENT} [how]
      */
-    const putOne = piece=>{
+    const putOne = (piece, how)=>{
         const bytes = /** @type {Uint8Array} */ (piece.bytes);
-        if (!space.put(piece.key, bytes))
+        if (!taken(piece.key, bytes, how))
         {
-            refuse();
+            refuse(how !== undefined);
             return false;
         }
         stalled = -1;
@@ -222,13 +256,15 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     /**
      * Puts the least recently written piece no write holds a view of, for
      * room: false where there is none, or the cache refused it.
+     *
+     * @param {typeof URGENT} [how]
      */
-    const putOldest = ()=>{
+    const putOldest = how=>{
         for (const piece of working)
         {
             if (piece.pin !== writing)
             {
-                return putOne(piece);
+                return putOne(piece, how);
             }
         }
         return false;
@@ -260,15 +296,34 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         }
     };
 
+    /** Whether a piece's bytes lie in the store alone. @param {Piece} piece */
+    const isStored = piece=>piece.kept && !piece.bytes;
+    /**
+     * What a write is refused with for want of `length` bytes, which `makeRoom` may still make.
+     *
+     * @param {number} length @param {Piece | null} [piece]  a stored one they are to be a copy of
+     */
+    const noRoomFor = (length, piece = null)=>{
+        if (urgent)
+        {
+            sayFull();
+        }
+        counts.diskFull++;
+        wanted = length;
+        wantedOf = piece;
+        return fsError(ErrorCode.DISK_FULL,
+            `the run's cache has no room to hold ${length} bytes the program writes`);
+    };
+
     /**
      * `length` bytes of zeroes held in the cache: room made by putting the
      * pieces being written, which a body may take to the disk and a hold may
      * not; a full disk (`DISK_FULL`) where none is left, which `makeRoom` may still make.
      *
-     * @param {number} length
+     * @param {number} length @param {Piece | null} [piece]  as `noRoomFor`'s
      * @returns {{ bytes: Uint8Array, release: () => void }}
      */
-    const holdBytes = length=>{
+    const holdBytes = (length, piece = null)=>{
         const ready = aside.findIndex(one=>one.bytes.length === length);
         if (ready >= 0)
         {
@@ -293,12 +348,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             {
                 return got;
             }
-            sayFull();
         }
-        counts.diskFull++;
-        wanted = length;
-        throw fsError(ErrorCode.DISK_FULL,
-            `the run's cache has no room to hold ${length} bytes the program writes`);
+        throw noRoomFor(length, piece);
     };
 
     /**
@@ -311,20 +362,51 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
      *     this call cannot give
      */
     const makeRoom = (ofFrames = true)=>{
-        letAside();
-        for (let one = 0; one < 2; one++)
+        const how = ofFrames ? URGENT : undefined;
+        // Another's write may be answered in these waits, and ask for room of its own.
+        const [length, piece] = [wanted, wantedOf];
+        clearTimeout(asideUntil);
+        const made = piece !== null && isStored(piece) ? copyAside(piece, length, how)
+            : holdAside(length, how);
+        asideUntil = setTimeout(letAside, ASIDE_MS);
+        return made;
+    };
+    /** Two runs of `length` bytes aside, or one. @param {number} length
+     * @param {typeof URGENT} [how] */
+    const holdAside = (length, how)=>{
+        const rooms = aside.filter(one=>one.bytes.length === length).length;
+        /** @type {typeof aside} */
+        const got = [];
+        for (let one = rooms; one < 2; one++)
         {
-            const room = takeHeld(wanted, ofFrames ? URGENT : undefined);
-            if (room)
-            {
-                aside.push(room);
-            }
+            const room = takeHeld(length, how);
+            room && got.push(room);
         }
-        if (aside.length > 0)
+        aside.push(...got);
+        return rooms + got.length > 0;
+    };
+    /**
+     * A stored piece's bytes in a room of `length` for the write to go on in: it is brought back
+     * and copied here, where both may be waited for. Room alone would not do for it: what a hold
+     * lets go of is no place for a body.
+     *
+     * @param {Piece} piece @param {number} length @param {typeof URGENT} [how]
+     */
+    const copyAside = (piece, length, how)=>{
+        const held = takeHeld(length, how);
+        if (held === null)
         {
-            asideUntil = setTimeout(letAside, ASIDE_MS);
+            return false;
         }
-        return aside.length > 0;
+        if (!copyStored(piece, putTo(held.bytes)))
+        {
+            held.release();
+            // Held by now, its write goes on in what it is.
+            return !isStored(piece);
+        }
+        copies.get(piece)?.release();
+        copies.set(piece, held);
+        return true;
     };
     /** What a write left of the room made for it, let go of. */
     const letAside = ()=>{
@@ -332,6 +414,15 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         while (aside.length > 0)
         {
             aside.pop()?.release();
+        }
+        // Seldom any, and this is asked at every write.
+        if (copies.size > 0)
+        {
+            for (const held of copies.values())
+            {
+                held.release();
+            }
+            copies.clear();
         }
     };
 
@@ -351,13 +442,36 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
      * fit: each replaces the body it had there.
      */
     const trim = ()=>{
-        if (stalled >= 0 && ++stalled % RETRY_EVERY !== 0)
+        if (workingTotal <= workingBytes)
         {
             return;
         }
-        for (let more = workingTotal > workingBytes; more;)
+        const waits = stalled >= 0 && ++stalled % RETRY_EVERY !== 0;
+        for (let more = !waits; more;)
         {
             more = putOldest() && workingTotal > workingBytes;
+        }
+        // Not where waiting for room found none either: each try may wait a second.
+        if (workingTotal > workingBytes && !owed && !closing && !(waits && futile))
+        {
+            owed = true;
+            queueMicrotask(putOwed);
+        }
+    };
+    /**
+     * What `trim` could not put, once the writer has its bytes back, or its call is over. Till
+     * then they are lent to the write and no page of the program can go for the room; held on,
+     * the pieces filled the memory, as nothing held can leave it.
+     */
+    const putOwed = ()=>{
+        if (!owed)
+        {
+            return;
+        }
+        owed = false;
+        for (let more = !closed; more;)
+        {
+            more = workingTotal > workingBytes && putOldest(URGENT);
         }
     };
 
@@ -371,7 +485,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     const read = (piece, within, length, put)=>{
         if (piece.bytes)
         {
-            put(piece.bytes.subarray(within, within + length), 0);
+            putPart(put, piece.bytes, within, length, 0);
             return;
         }
         if (piece.from)
@@ -409,6 +523,44 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     };
 
     /**
+     * `broughtBack`, for room the pieces being written make as they are put where there is no
+     * other: a body can go to the disk, held memory cannot.
+     *
+     * @param {Piece} piece @param {(body: Uint8Array) => boolean} part
+     */
+    const bringBack = (piece, part)=>{
+        while (!broughtBack(piece, part))
+        {
+            if (space.look(piece.key) !== 'cold' || !putOldest())
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    /**
+     * A stored piece not brought back: its memory all held, or only copies a full disk will not
+     * take, or no room to be made in the call that reads. That one asks again once it is over
+     * (`PIECE_AWAY`); `say`, by who gives up, tells of it as a loss, once.
+     *
+     * @param {Piece} piece
+     */
+    const awayError = piece=>{
+        counts.unreadPieces++;
+        const error = Object.assign(new Error('page file: the run\'s cache has no room to bring'
+            + ` back a piece of ${piece.length} bytes the program wrote`), { code: PIECE_AWAY,
+            say: ()=>{
+                if (!unread)
+                {
+                    unread = error;
+                    onFailure?.(error, 'loss');
+                }
+            } });
+        return error;
+    };
+
+    /**
      * `read` of a piece that lies in the store. Apart, as the write that is urgent: a function
      * with a closure in it is given a scope at every call by JavaScriptCore.
      *
@@ -417,44 +569,48 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
      */
     const readKept = (piece, within, length, put)=>{
         const part = (/** @type {Uint8Array} */ body)=>{
-            put(body.subarray(within, within + length), 0);
+            putPart(put, body, within, length, 0);
             return true;
         };
-        // A cold body is brought back for room the pieces being written make
-        // as they are put: a body can go to the disk, held memory cannot.
-        while (!broughtBack(piece, part))
+        if (!bringBack(piece, part))
         {
-            if (space.look(piece.key) !== 'cold' || !putOldest())
-            {
-                // Its memory all held or only copies a full disk will not take.
-                counts.unreadPieces++;
-                const error = new Error(`page file: the run's cache has no room to bring back a`
-                    + ` piece of ${piece.length} bytes the program wrote`);
-                if (!unread)
-                {
-                    unread = error;
-                    onFailure?.(error, 'loss');
-                }
-                throw error;
-            }
+            throw awayError(piece);
         }
         counts.readBytes += length;
     };
 
+    /** A stored piece's bytes handed `to`, brought back for it: whether they were.
+     * @param {Piece} piece @param {ReturnType<typeof putTo>} to */
+    const copyStored = (piece, to)=>bringBack(piece, body=>{
+        to(body.subarray(0, piece.length), 0);
+        return true;
+    });
+
     /**
-     * Fill the final hold before publishing it to the working set. Bringing a
-     * cold source back may itself evict a working piece to make room.
+     * Fill the final hold before publishing it to the working set. With no room for it, or for
+     * its source to come back, the write is a full disk's: its caller lets go of its bytes and
+     * has the copy made (`makeRoom`).
      * @param {Piece} piece @param {number} length
      */
     const copyHeld = (piece, length)=>{
-        if (piece.kept && !piece.bytes && space.look(piece.key) === 'cold')
+        const ready = copies.get(piece);
+        if (ready?.bytes.length === length)
         {
-            read(piece, 0, 0, ()=>{});
+            copies.delete(piece);
+            return ready;
         }
-        const held = holdBytes(length);
+        const held = holdBytes(length, isStored(piece) ? piece : null);
         try
         {
-            read(piece, 0, piece.length, putTo(held.bytes));
+            // Looked at now: for the room it may have been put in the store itself.
+            if (!isStored(piece))
+            {
+                read(piece, 0, piece.length, putTo(held.bytes));
+            }
+            else if (!copyStored(piece, putTo(held.bytes)))
+            {
+                throw noRoomFor(length, piece);
+            }
             return held;
         }
         catch (e){
@@ -571,7 +727,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 kept: true, refs: 1, from: null, pin: 0 };
             if (!space.put(piece.key, bytes))
             {
-                refuse();
+                refuse(false);
                 return null;
             }
             kept.add(piece);
@@ -793,6 +949,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         },
 
         makeRoom,
+        owes: ()=>owed,
+        putOwed,
         letAside,
         sayFull,
 
@@ -1167,7 +1325,14 @@ export function createPageFileStore(pageFile){
             const start = Math.min(Math.max(offset, 0), entry.size);
             const end = Math.min(start + Math.max(length, 0), entry.size);
             const out = new Uint8Array(end - start);
-            copyOut(entry.pieces, start, end - start, out, 0);
+            try
+            {
+                copyOut(entry.pieces, start, end - start, out, 0);
+            }
+            catch (e){
+                /** @type {any} */ (e)?.say?.();
+                throw e;
+            }
             return out;
         },
 
@@ -1337,6 +1502,8 @@ export function createPageFileStore(pageFile){
         },
 
         makeRoom: urgent=>pageFile.makeRoom(urgent),
+        owes: ()=>pageFile.owes(),
+        putOwed: ()=>pageFile.putOwed(),
         sayFull: ()=>pageFile.sayFull(),
 
         /** The page file's pieces held in memory, every store on it together. */

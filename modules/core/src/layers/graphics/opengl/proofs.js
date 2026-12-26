@@ -58,12 +58,12 @@ export const PROOFS = {
     glEnableClientState: by([0]),
     glDisableClientState: by([0]),
     // A level's textures, some hundreds a frame: at 1,024 places five hundred put each other out.
-    glBindTexture: by([0, 1], 4096),
+    glBindTexture: by([1, 0], 4096, { spread: 1 }),
     glActiveTextureARB: by([0]),
     glClientActiveTextureARB: by([0]),
     // Another target the block does not keep: always a doubt, so its bind is always played.
-    glBindBufferARB: by([0, 1], 1024,
-        { only: { arg: 0, values: [GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER] } }),
+    glBindBufferARB: by([1, 0], 1024, { spread: 1,
+        only: { arg: 0, values: [GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER] } }),
     glBindProgramARB: by([0, 1], 256, { binds: true }),
     glMatrixMode: by([0]),
     glEnableVertexAttribArrayARB: by([0], 32),
@@ -101,7 +101,7 @@ export const PROOFS = {
     glNormalPointer: by([0, 1], 32),
     glVertexAttribPointerARB: by([0, 1, 2, 4], 64),
     glDrawArrays: by([0, ...DRAWN], 64, { signs: [1, 2] }),
-    glDrawElements: by([0, 2, ...DRAWN], 64, { signs: [1] }),
+    glDrawElements: by([0, 2, ...DRAWN], 64, { spread: 3, signs: [1] }),
     glDrawRangeElementsEXT: by([0, 4, ...DRAWN], 64, { signs: [3], ordered: [1, 2] }),
     // Of another target the block does not hold what is bound.
     glBufferDataARB: by([0, 3], 16, { signs: [1], store: 'given',

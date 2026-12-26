@@ -1,0 +1,263 @@
+<!doctype html>
+<!--
+  This Source Code Form is subject to the terms of the Mozilla Public License, version 2.0:
+  https://mozilla.org/MPL/2.0/
+
+  What a browser's graphics process keeps of a WebGPU page once its tab is closed. The page makes
+  500 textures and 500 buffers, writes each and stands still with all of them held; what is done
+  before the end is chosen by the address. It cannot read the graphics process, so count that
+  outside: before the page, while it stands, and 60 s after the tab is closed.
+
+  ?act=nothing   (as it is)       ?act=destroy   destroy() of every texture and buffer
+  ?act=device    device.destroy()    ?act=terminate   terminate() of the worker, with &worker=1
+  &when=hide     the act is done in `pagehide`, as the tab closes (as it is)
+  &when=before   the act is done one second after all is made, and the page then stands
+  &worker=1      the device and all of it in a worker
+  &bound=1       each texture also in a bind group kept, and drawn with once
+  &leave=1       the page goes to a blank one by itself after three seconds, instead of a close
+  &textures=N &buffers=N &side=N   how many, and a texture's side in texels (500, 500, 64)
+
+  The title says when it may be closed. Opened again, it says what the page before it got to do in
+  `pagehide`: an act asked there may never be sent. One file.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Closed tab probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; max-width: 60em; }
+  a { display: block; margin: 0 0 4px; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Closed tab probe</h1>
+<pre id="out"></pre>
+<div id="arms"></div>
+<script type="module">
+/** All that holds the device, in one function: its text is the worker's too. */
+async function open({ textures, buffers, side, bound }, refused){
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter)
+    {
+        throw new Error('no WebGPU adapter here');
+    }
+    const device = await adapter.requestDevice();
+    const { queue } = device;
+    device.addEventListener('uncapturederror', ({ error })=>refused(error.message));
+    const row = Math.ceil(side * 4 / 256) * 256;
+    const pixels = new Uint8Array(Math.max(row * side, 4096)).fill(0x55);
+    const held = { textures: [], buffers: [], groups: [] };
+    for (let k = 0; k < textures; k++)
+    {
+        const texture = device.createTexture({ size: [side, side], format: 'rgba8unorm',
+            usage: 0x04 | 0x02 | 0x10 });
+        queue.writeTexture({ texture }, pixels, { bytesPerRow: row }, [side, side]);
+        held.textures.push(texture);
+    }
+    for (let k = 0; k < buffers; k++)
+    {
+        const buffer = device.createBuffer({ size: 4096, usage: 0x20 | 0x08 });
+        queue.writeBuffer(buffer, 0, pixels, 0, 4096);
+        held.buffers.push(buffer);
+    }
+    if (bound)
+    {
+        const layout = device.createBindGroupLayout({ entries: [
+            { binding: 0, visibility: 2, texture: {} }] });
+        const module = device.createShaderModule({ code: `
+            @group(0) @binding(0) var picture: texture_2d<f32>;
+            @vertex fn vs(@builtin(vertex_index) k: u32) -> @builtin(position) vec4f {
+                return vec4f(f32(k & 1) * 4 - 1, f32(k >> 1) * 4 - 1, 0, 1); }
+            @fragment fn fs() -> @location(0) vec4f {
+                return textureLoad(picture, vec2i(0, 0), 0); }` });
+        const pipeline = await device.createRenderPipelineAsync({
+            layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+            vertex: { module, entryPoint: 'vs' },
+            fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] } });
+        held.target = device.createTexture({ size: [4, 4], format: 'rgba8unorm', usage: 0x10 });
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({ colorAttachments: [{
+            view: held.target.createView(), loadOp: 'clear', storeOp: 'store' }] });
+        pass.setPipeline(pipeline);
+        for (const texture of held.textures)
+        {
+            const group = device.createBindGroup({ layout, entries: [
+                { binding: 0, resource: texture.createView() }] });
+            held.groups.push(group);
+            pass.setBindGroup(0, group);
+            pass.draw(3);
+        }
+        pass.end();
+        queue.submit([encoder.finish()]);
+    }
+    /** Chrome gives memory back at the device's next work, not at the call that let go of it. */
+    const settled = async()=>{
+        for (let turn = 0; turn < 2; turn++)
+        {
+            queue.submit([]);
+            await queue.onSubmittedWorkDone();
+        }
+    };
+    await settled();
+    // Held by the thread's global, so that no collection is what lets go of them.
+    globalThis.held = held;
+    return { destroy(){
+        [...held.textures, ...held.buffers, held.target].forEach(one=>one?.destroy());
+        return settled();
+    }, device(){
+        device.destroy();
+    }, nothing(){} };
+}
+
+const asked = new URLSearchParams(location.search);
+const number = (name, fallback)=>Math.max(0, Number(asked.get(name) ?? fallback) || 0);
+const act = asked.get('act') ?? 'nothing';
+const when = asked.get('when') ?? 'hide';
+const inWorker = asked.get('worker') === '1';
+const out = document.getElementById('out');
+const NOTE = 'closed-tab-probe';
+const say = line=>{
+    out.textContent += `${line}\n`;
+    document.title = line;
+};
+/** What a page leaves for the next one to say; not every page has a storage. */
+const note = text=>{
+    try
+    {
+        localStorage.setItem(NOTE, text);
+    }
+    catch {}
+};
+const noted = ()=>{
+    try
+    {
+        return localStorage.getItem(NOTE);
+    }
+    catch (e){
+        return `not known: ${e.message}`;
+    }
+};
+const refusals = [];
+const refused = message=>{
+    refusals.push(message);
+    if (refusals.length <= 3)
+    {
+        say(`refused: ${message}`);
+    }
+};
+
+/** @returns what does an act by its name; in a worker it is only sent, and answers when done */
+async function made(){
+    const sizes = { textures: number('textures', 500), buffers: number('buffers', 500),
+        side: number('side', 64) || 64, bound: asked.get('bound') === '1' };
+    if (!inWorker)
+    {
+        const acts = await open(sizes, refused);
+        return async name=>acts[name]();
+    }
+    const text = `const opened = ${open};
+        let acts = null;
+        onmessage = async({ data })=>{
+            try
+            {
+                data.sizes ? acts = await opened(data.sizes, refused=>postMessage({ refused }))
+                    : await acts[data.name]();
+                postMessage({ done: true });
+            }
+            catch (e){
+                postMessage({ failed: String(e?.message ?? e) });
+            }
+        };`;
+    const worker = new Worker(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })));
+    const ask = message=>new Promise((resolve, reject)=>{
+        worker.onerror = e=>reject(new Error(e.message));
+        worker.onmessage = ({ data })=>{
+            if (data.refused)
+            {
+                refused(data.refused);
+                return;
+            }
+            data.failed ? reject(new Error(data.failed)) : resolve();
+        };
+        worker.postMessage(message);
+    });
+    await ask({ sizes });
+    return async name=>(name === 'terminate' ? worker.terminate() : ask({ name }));
+}
+
+const wait = ms=>new Promise(resolve=>setTimeout(resolve, ms));
+const ACTS = ['nothing', 'destroy', 'device', 'terminate'];
+if (asked.get('blank') === '1')
+{
+    say('left: this page made nothing');
+    globalThis.answer = { left: true, before: noted() };
+}
+else if (asked.size === 0)
+{
+    // No arm by address: a list of them, and nothing made that would be counted.
+    say('choose one; each is a page to close');
+    say(`the page before this one: ${noted() ?? 'none noted'}`);
+    for (const worker of ['', '&worker=1'])
+    {
+        for (const one of ACTS.filter(name=>worker || name !== 'terminate'))
+        {
+            for (const time of one === 'nothing' ? ['hide'] : ['hide', 'before'])
+            {
+                const link = document.createElement('a');
+                link.href = `?act=${one}&when=${time}${worker}`;
+                link.textContent = link.getAttribute('href');
+                document.getElementById('arms').append(link);
+            }
+        }
+    }
+    globalThis.answer = { listed: true, before: noted() };
+}
+else
+{
+    try
+    {
+        if (!ACTS.includes(act) || act === 'terminate' && !inWorker
+            || !['hide', 'before'].includes(when))
+        {
+            throw new Error(`no such arm: act=${act}, when=${when}${inWorker ? ', worker' : ''}`);
+        }
+        say(`the page before this one: ${noted() ?? 'none noted'}`);
+        note(`${location.search}: made, and no pagehide came`);
+        const run = await made();
+        say(`made: ${number('textures', 500)} textures, ${number('buffers', 500)} buffers`);
+        if (when === 'before')
+        {
+            await wait(1000);
+            await run(act);
+            say(`done before the end: ${act}`);
+        }
+        addEventListener('pagehide', ({ persisted })=>{
+            // Written on both sides of the act, so that one cut short is told.
+            const at = `${location.search}: pagehide${persisted ? ', the page kept for a return' : ''}`;
+            note(`${at}, the act not reached`);
+            if (when === 'hide')
+            {
+                run(act).catch(()=>{});
+            }
+            note(`${at}, ${when === 'hide' ? `${act} asked in it` : `${act} done before it`}`);
+        });
+        globalThis.answer = { ready: true, act, when, inWorker, refused: refusals };
+        say(`ready to close: ${act}, ${when}${inWorker ? ', worker' : ''}, ${
+            refusals.length} refused`);
+        if (asked.get('leave') === '1')
+        {
+            await wait(3000);
+            location.href = `${location.pathname}?blank=1`;
+        }
+    }
+    catch (e){
+        say(`not measured: ${e?.message ?? e}`);
+        globalThis.answer = { error: String(e?.message ?? e) };
+    }
+}
+</script>
+</body>
+</html>

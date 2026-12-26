@@ -17,6 +17,7 @@ import { cacheSpace } from '../layers/cache/module.js';
 import { fileBytes } from '../layers/loader/internal/pe.js';
 import { describeEvent, localProgramFile } from './libraries.js';
 import { programInPlaceOf, systemProgramImage } from '../layers/win32/programs/table.js';
+import { RUST_ONLY } from './cork-emitter.js';
 
 /**
  * Which process a page event goes to, by the run's window manager: the
@@ -63,12 +64,18 @@ const CORK = /** @type {{ env?: { BOTTLIFY_CORK?: string } }} */ (import.meta).e
 /**
  * The translator to load for `cork`: what the caller named, else
  * the one built beside this module (see `CORK`): that with no emitter in JavaScript where the
- * run emits by the Rust alone.
+ * run emits by the Rust alone. A package has no other (`build.mjs`): a run that asks for one there
+ * is refused, and told by what.
  *
  * @param {{ moduleUrl?: string, config?: { emitRust?: unknown } } | undefined} asked
  * @param {string} [here]
  */
 export function corkArtifacts(asked, here = import.meta.url){
+    if (RUST_ONLY && asked?.moduleUrl === undefined && asked?.config?.emitRust !== 'alone')
+    {
+        throw new Error('cork.config asks for the emitter in JavaScript, which this package does'
+            + ` not have: it names ${Object.keys(asked?.config ?? {}).join(', ')}`);
+    }
     return { moduleUrl: asked?.moduleUrl ?? new URL(CORK
         + (asked?.config?.emitRust === 'alone' ? 'index-rust.js' : 'index.js'), here).href };
 }
@@ -84,6 +91,19 @@ export function corkArtifacts(asked, here = import.meta.url){
 export async function engineVersion(cork){
     const engine = await import(corkArtifacts(cork).moduleUrl);
     return typeof engine.version === 'string' ? engine.version : undefined;
+}
+
+/**
+ * What is wrong with the translator's settings, by the translator that is to run: one of another
+ * version may read others. cold: once a run
+ *
+ * @param {Parameters<typeof corkArtifacts>[0]} cork
+ * @returns {Promise<string[]>}  none where its machine's own load of it is to say why it has none
+ */
+export async function settingProblemsOf(cork){
+    const { moduleUrl } = corkArtifacts(cork);
+    const engine = await import(moduleUrl).catch(()=>null); // cold: the same
+    return engine?.settingProblems?.(cork?.config, 'cork.config.') ?? [];
 }
 
 /**

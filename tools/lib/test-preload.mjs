@@ -5,8 +5,10 @@
  */
 
 /**
- * Loaded into every test file by the runner (`node --import`, test-run.mjs), for two things of
- * node's own runner and one of the translator's.
+ * Loaded into every test file by the runner (`node --import`, test-run.mjs), and into its
+ * threads: no message carries shared memory past a thread's set-up (`shared-messages.mjs`), and
+ * what is given back to be used again throws when it is named still. And for two things of
+ * node's own runner.
  *
  * A turn of the event loop after each test: a file's report leaves its process at such a turn,
  * and tests that await nothing were not heard of until the last was over.
@@ -20,9 +22,10 @@
 
 import { isMainThread } from 'node:worker_threads';
 import { watchGivenBack } from '../../modules/cork/src/runtime/used-again.js';
+import { watchSharedMessages } from './shared-messages.mjs';
 
-// In a test's workers too, whose executors translate.
 watchGivenBack();
+watchSharedMessages();
 
 // A worker a test makes is given the same `--import`: it runs no tests.
 if (isMainThread)

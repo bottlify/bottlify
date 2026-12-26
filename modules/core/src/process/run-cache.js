@@ -366,9 +366,9 @@ export async function openRunCache(opened = {}){
     const spaceHeads = [];
     /** Whether `name` lies under a space already known. @param {string} name */
     const knownSpace = name=>{
-        for (const head of spaceHeads)
+        for (let i = 0; i < spaceHeads.length; i++)
         {
-            if (name.startsWith(head))
+            if (name.startsWith(spaceHeads[i]))
             {
                 return true;
             }

@@ -153,7 +153,7 @@ async function hostWith(memory, drawable, calling){
         windows: ()=>(drawable.window ? [{ hwnd: `0x${drawable.window.toString(16)}`,
             client: { left: 0, top: 0, right: drawable.width, bottom: drawable.height } }]
             : []) }),
-        kernel: { pumpMemory: ()=>0 },
+        kernel: { pumpMemory: ()=>0, onThreadEnd: ()=>{} },
         bridge: { callGuest: ()=>Promise.resolve(0), callerThread: ()=>calling.thread },
         cache: (await testCache({ budget: 64 << 20, segmentBytes: 16 << 20 })).api,
         log: await testLog(),

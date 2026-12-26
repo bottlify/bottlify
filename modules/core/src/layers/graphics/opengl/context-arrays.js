@@ -24,7 +24,7 @@ import { GL } from './constants.js';
 import {
     ArrayRecord, INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
 } from './arrays.js';
-import { EMPTY_STORE, createBufferObject, widenWritten } from './objects.js';
+import { EMPTY_STORE, NO_NAMES, widenWritten } from './objects.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
 import { clientBytes, transferError, unpackToStorage } from './texture-transfer.js';
 import { TEXTURE_COORDS } from './state.js';
@@ -146,6 +146,7 @@ const BINDING_QUERIES = new Map([
     [GL.TEXTURE_BUFFER, GL.TEXTURE_BUFFER],
     [GL.TRANSFORM_FEEDBACK_BUFFER, GL.TRANSFORM_FEEDBACK_BUFFER_BINDING],
 ]);
+const BOUND_QUERIES = [...BINDING_QUERIES.values()];
 
 /**
  * The words of one indirect command (OpenGL 4.6 section 10.4): an arrays
@@ -422,12 +423,21 @@ export function installArrayCalls(context, kernel){
     /** The coordinate arrays, each with its unit's enable. */
     const texCoordPointers = Array.from({ length: TEXTURE_COORDS },
         ()=>new ArrayRecord(shapes, 4, GL.FLOAT));
+    /** Every one of them, for a buffer deleted under it. */
+    const everyArray = [...Object.values(pointers), ...texCoordPointers];
+    /** What each of `BOUND_QUERIES` has bound. */
+    const bindings = BOUND_QUERIES.map(record);
     // The other named arrays' enables are the context's state, and count the same.
     for (const name of ['vertex', ...SOURCE_ARRAYS, 'edgeFlag', 'index'])
     {
         kernel.states.counted(record(ARRAYS[name].enable), shapes);
     }
+    // Asked at every draw or pointer: each is the context's one record of its query.
     const arrayBuffer = record(GL.ARRAY_BUFFER_BINDING);
+    const elementBuffer = record(GL.ELEMENT_ARRAY_BUFFER_BINDING);
+    const vertexArray = record(GL.VERTEX_ARRAY);
+    const restartFixed = record(GL.PRIMITIVE_RESTART_FIXED_INDEX);
+    const restartOn = record(GL.PRIMITIVE_RESTART);
     // The kinds whose conventional pointer normalises what it reads; a generic
     // write through the aliasing table overwrites the flag either way.
     pointers.normal.normalised = 1;
@@ -445,44 +455,26 @@ export function installArrayCalls(context, kernel){
     const pointerOf = name=>(name === 'texCoord' ? texCoordPointers[clientActive] : pointers[name]);
 
     /**
-     * One value of the mirror, replaced only when it differs: a record's
-     * values are replaced whole on a change and never written in place, and
-     * a program sets its pointers before nearly every draw, mostly to what
-     * they already were.
+     * What answers a query of an array's shape: the array itself, the active unit's of the
+     * coordinates.
      *
-     * @param {number} query @param {number} value
+     * @param {string} name @param {(array: ArrayRecord) => number} field
      */
-    const mirrorOne = (query, value)=>{
-        const values = record(query).values;
-        if (values.length !== 1 || values[0] !== value)
-        {
-            setValue(query, value);
-        }
-    };
+    const shapeOf = (name, field)=>()=>({ kind: /** @type {const} */ ('int'),
+        values: [field(pointerOf(name))] });
+    const queries = kernel.side.queries ??= new Map();
+    for (const [name, spec] of Object.entries(ARRAYS))
+    {
+        queries.set(spec.stride, shapeOf(name, array=>array.stride));
+        spec.size !== null && queries.set(spec.size, shapeOf(name, array=>array.size));
+        spec.binding !== null && queries.set(spec.binding, shapeOf(name, array=>array.buffer));
+        // An edge flag's type is no state.
+        name !== 'edgeFlag' && queries.set(spec.type, shapeOf(name, array=>array.type));
+    }
 
-    /** Rewrites the flat mirror of one array's record. @param {string} name */
-    const mirror = name=>{
-        const spec = ARRAYS[name];
-        const pointer = pointerOf(name);
-        if (spec.size !== null)
-        {
-            mirrorOne(spec.size, pointer.size);
-        }
-        if (name !== 'edgeFlag')
-        {
-            mirrorOne(spec.type, pointer.type);
-        }
-        mirrorOne(spec.stride, pointer.stride);
-        if (spec.binding !== null)
-        {
-            mirrorOne(spec.binding, pointer.buffer);
-        }
-        if (name === 'texCoord')
-        {
-            mirrorOne(GL.TEXTURE_COORD_ARRAY, pointer.enabled);
-        }
-        pointer.mirrored = true;
-    };
+    /** The flat enable of the coordinates is the client-active unit's. */
+    const coordinatesEnabled = ()=>setValue(GL.TEXTURE_COORD_ARRAY,
+        texCoordPointers[clientActive].enabled);
 
     /**
      * Where an array's bytes come from: a buffer object's store when one was
@@ -599,11 +591,6 @@ export function installArrayCalls(context, kernel){
         pointer.pointer = address;
         pointer.buffer = buffer;
         pointer.normalised = spec.normalised ? 1 : 0;
-        // Most calls move an array alone, which the flat queries do not say.
-        if (!pointer.mirrored && (name !== 'texCoord' || unit === clientActive))
-        {
-            mirror(name);
-        }
         // The generic attribute this array is: its binding point follows (4.3).
         const generic = GENERIC_OF[name] ?? (name === 'texCoord' ? 8 + unit : null);
         if (generic !== null)
@@ -789,7 +776,7 @@ export function installArrayCalls(context, kernel){
     function hasVertexSource(){
         // Attribute 0's enable is the vertex array's enable: the aliasing
         // table's pairs are one array, whichever entry point enabled it.
-        return record(GL.VERTEX_ARRAY).values[0] !== 0;
+        return vertexArray.values[0] !== 0;
     }
 
     /**
@@ -829,7 +816,7 @@ export function installArrayCalls(context, kernel){
         if (indexed)
         {
             const length = count * componentBytes(indexed.type);
-            const bound = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0];
+            const bound = elementBuffer.values[0];
             const supplied = indexed.indices;
             if (typeof supplied === 'number' && !readable(bound))
             {
@@ -1015,7 +1002,7 @@ export function installArrayCalls(context, kernel){
      * @returns {number[] | null}
      */
     function readIndices(count, type, indices, from = 0){
-        const bound = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0];
+        const bound = elementBuffer.values[0];
         const base = typeof indices === 'number' ? indices : from;
         const read = typeof indices !== 'number'
             ? (/** @type {number} */ at, /** @type {number} */ length)=>
@@ -1470,10 +1457,7 @@ export function installArrayCalls(context, kernel){
             texCoordPointers.forEach((pointer, i)=>{
                 Object.assign(pointer, state.texCoordPointers[i]);
             });
-            for (const name of Object.keys(ARRAYS))
-            {
-                mirror(name);
-            }
+            coordinatesEnabled();
             kernel.side.restoreClientPrograms(state.programs);
         },
 
@@ -1506,10 +1490,7 @@ export function installArrayCalls(context, kernel){
             });
             clientActive = saved.clientActive;
             locked = saved.locked;
-            for (const name of Object.keys(ARRAYS))
-            {
-                mirror(name);
-            }
+            coordinatesEnabled();
         },
     });
 
@@ -1762,8 +1743,8 @@ export function installArrayCalls(context, kernel){
      * @returns {boolean} whether the draw was made here
      */
     function restarting(name, mode, count, type, indices, from, baseVertex, instancing){
-        const fixed = record(GL.PRIMITIVE_RESTART_FIXED_INDEX).values[0] !== 0;
-        if (!fixed && record(GL.PRIMITIVE_RESTART).values[0] === 0)
+        const fixed = restartFixed.values[0] !== 0;
+        if (!fixed && restartOn.values[0] === 0)
         {
             return false;
         }
@@ -1911,7 +1892,7 @@ export function installArrayCalls(context, kernel){
             setError(GL.INVALID_ENUM);
             return;
         }
-        if (record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0] === 0)
+        if (elementBuffer.values[0] === 0)
         {
             setError(GL.INVALID_OPERATION);
             return;
@@ -2006,7 +1987,6 @@ export function installArrayCalls(context, kernel){
         return sources;
     }
     Object.defineProperty(context, 'drawSources', { get: drawSources });
-    const elementBuffer = record(GL.ELEMENT_ARRAY_BUFFER_BINDING);
     const currentProgram = record(GL.CURRENT_PROGRAM);
     const drawFramebuffer = record(GL.FRAMEBUFFER_BINDING);
     const readFramebuffer = record(GL.READ_FRAMEBUFFER_BINDING);
@@ -2084,7 +2064,7 @@ export function installArrayCalls(context, kernel){
         {
             clientActive = words[first + 2];
             setValue(GL.CLIENT_ACTIVE_TEXTURE, GL.TEXTURE0 + clientActive);
-            mirror('texCoord');
+            coordinatesEnabled();
         }
         const from = first + (GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4;
         for (let bit = 0; bit < GL_POINTERS.COUNT; bit++)
@@ -2271,7 +2251,7 @@ export function installArrayCalls(context, kernel){
             }
             clientActive = unit - GL.TEXTURE0;
             setValue(GL.CLIENT_ACTIVE_TEXTURE, unit);
-            mirror('texCoord');
+            coordinatesEnabled();
         },
 
         /**
@@ -2459,7 +2439,7 @@ export function installArrayCalls(context, kernel){
          */
         ringIndices(name, count, type, copied){
             context.ringArrays(name);
-            const bound = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0] !== 0;
+            const bound = elementBuffer.values[0] !== 0;
             const bytes = INDEX_TYPES.has(type) && count > 0 ? count * componentBytes(type) : 0;
             if (bound ? copied <= 0 : copied > 0 && copied >= bytes)
             {
@@ -2799,16 +2779,16 @@ export function installArrayCalls(context, kernel){
 
         // --- GL_ARB_vertex_buffer_object ---
 
-        /** @param {number} count @returns {number[]} */
+        /** @param {number} count @returns {number[]}  `reserve`'s */
         glGenBuffersARB(count){
             if (!enter('glGenBuffersARB', count))
             {
-                return [];
+                return NO_NAMES;
             }
             if (count < 0)
             {
                 setError(GL.INVALID_VALUE);
-                return [];
+                return NO_NAMES;
             }
             return kernel.shareGroup().buffers.reserve(count);
         },
@@ -2835,7 +2815,7 @@ export function installArrayCalls(context, kernel){
                     setError(GL.INVALID_OPERATION);
                     return;
                 }
-                group.buffers.define(name, createBufferObject(name));
+                group.buffers.make(name);
                 group.used = true;
             }
             if (target === GL.QUERY_BUFFER && name !== 0)
@@ -2853,8 +2833,9 @@ export function installArrayCalls(context, kernel){
                 return;
             }
             const group = kernel.shareGroup();
-            for (const name of names)
+            for (let k = 0; k < names.length; k++)
             {
+                const name = names[k];
                 const object = name === 0 ? undefined : group.buffers.objects.get(name);
                 if (!object)
                 {
@@ -2862,24 +2843,22 @@ export function installArrayCalls(context, kernel){
                 }
                 giveBackBuffer(object);
                 group.buffers.remove(name);
-                for (const query of BINDING_QUERIES.values())
+                for (let at = 0; at < bindings.length; at++)
                 {
-                    if (record(query).values[0] === name)
+                    if (bindings[at].values[0] === name)
                     {
-                        setValue(query, 0);
+                        setValue(BOUND_QUERIES[at], 0);
                     }
                 }
-                for (const pointer of [...Object.values(pointers), ...texCoordPointers])
+                for (let at = 0; at < everyArray.length; at++)
                 {
-                    if (pointer.buffer === name)
+                    if (everyArray[at].buffer === name)
                     {
-                        pointer.buffer = 0;
+                        everyArray[at].buffer = 0;
                     }
                 }
-            }
-            for (const array of Object.keys(ARRAYS))
-            {
-                mirror(array);
+                // Another context may be in a call with it.
+                group.contexts <= 1 && group.buffers.letGo(object);
             }
         },
 

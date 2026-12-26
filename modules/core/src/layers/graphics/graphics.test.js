@@ -10,6 +10,7 @@
  * directory; this is about assembly.
  */
 
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { clientUncovered, graphicsModule, swapChainShows, uncoveredRegion,
@@ -43,7 +44,7 @@ async function hostWith(/** @type {any} */ memory){
         // Only the part this layer reaches for: a device context over a surface
         // it owns rather than gdi32 does.
         win32: graphicsWin32(),
-        kernel: { pumpMemory: ()=>0 },
+        kernel: { pumpMemory: ()=>0, onThreadEnd: ()=>{} },
         bridge: { callGuest: ()=>Promise.resolve(0), callerThread: ()=>null },
         // A run's cache in memory, as every run has: one a host, gone with it.
         cache: (await testCache({ budget: 64 << 20, segmentBytes: 16 << 20 })).api,
@@ -1413,6 +1414,27 @@ test('a device\'s window is the picture while nothing over it reaches its client
         parent: '0x36' };
     assert.equal(clientUncovered([gui, demo, pane], 0x40, size), true,
         'a child window filling it, its top-level window topmost');
+});
+
+test('the list the window manager hands out until a window changes is looked through once, and the'
+    + ' next one anew', async()=>{
+    const size = { width: 1280, height: 720 };
+    const whole = Object.freeze({ left: 0, top: 0, right: 1280, bottom: 720 });
+    const windowOf = (/** @type {number} */ hwnd, visible = true)=>Object.freeze({
+        hwnd: `0x${hwnd.toString(16)}`, rect: whole, client: whole, visible, parent: null });
+    const list = Object.freeze([1, 2, 3, 4, 5, 6].map(hwnd=>windowOf(hwnd)));
+    const ask = (/** @type {any} */ windows)=>clientUncovered(windows, 6, size);
+    assert.equal(ask(list), true);
+    assert.equal(ask(Object.freeze([...list, windowOf(7)])), false);
+    assert.equal(ask(Object.freeze([...list, windowOf(7, false)])), true);
+    assert.equal(ask(list), true);
+    // One that can change is looked through each time.
+    const open = [...list];
+    assert.equal(ask(open), true);
+    open.push(windowOf(8));
+    assert.equal(ask(open), false);
+    const bytes = await bytesPerCall(()=>ask(list));
+    assert.ok(bytes < 200, `${bytes.toFixed(0)} bytes a call, 200 at most`);
 });
 
 test('the windows over a window that has the screen are the shown top-levels above it', ()=>{

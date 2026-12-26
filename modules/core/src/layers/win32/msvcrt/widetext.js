@@ -155,6 +155,20 @@ export class TextOutput {
         this.high = -1;
     }
 
+    /**
+     * Room for `length` bytes more taken, the block written now where it lacks it: nothing is
+     * written as they are taken then. Each makes two at the most: a line's end of one or two
+     * bytes, a unit of three in UTF-8; and what is held back from the bytes before, a few.
+     *
+     * @param {number} length  half the block at the most
+     */
+    ready(length){
+        if (this.used + 2 * length + 16 > this.bytes.length)
+        {
+            this.flush();
+        }
+    }
+
     flush(){
         if (!this.used || this.short)
         {

@@ -448,14 +448,14 @@ export function createOverlay({
     /** @param {string[]} components @returns {Node | null} */
     const lookUp = components=>{
         let node = root;
-        for (const part of components)
+        for (let i = 0; i < components.length; i++)
         {
             const inside = follow(node);
             if (!inside?.directory)
             {
                 return null;
             }
-            const child = inside.children.get(foldName(part));
+            const child = inside.children.get(foldName(components[i]));
             if (!child || child.tombstone)
             {
                 return null;
@@ -1423,6 +1423,9 @@ export function createOverlay({
         /** Room for a write refused as a full disk, where the writable layer can make any.
          * @param {boolean} [urgent]  asked of the programs' frames too */
         makeRoom: urgent=>writable.makeRoom?.(urgent) === true,
+        /** Whether writes left anything in memory for want of room, and that put to the disk. */
+        owes: ()=>writable.owes?.() === true,
+        putOwed: ()=>writable.putOwed?.(),
         /** Such a write refused for good. */
         sayFull: ()=>writable.sayFull?.(),
 

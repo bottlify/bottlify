@@ -231,16 +231,13 @@ export function createFirstAsked(state){
         request.jobs = NO_JOBS;
         request.around.held = request.around.claimed = null;
     }, ask=>[ask, ask.request, ask.claimed]);
-    /** The pages of stubs, few programs' and apart from `askOf`. @param {number[]} into */
-    const stubsInto = into=>{
-        for (const page of dropped.keys())
-        {
-            rt.stubPage(page) && into.push(page);
-        }
-    };
     /** An ask's answer is read. @param {any} ask */
     const askDone = ask=>asksUsed.give(ask);
 
+    /** The pages let go of that have a stub, into `stubs`. @param {number[]} stubs */
+    const stubsInto = stubs=>dropped.forEach((_, page)=>{
+        rt.stubPage(page) && stubs.push(page);
+    });
     /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */
     const askOf = metas=>{
         const ask = asksUsed.take();
