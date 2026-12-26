@@ -1638,7 +1638,8 @@ export function createWin32Module(){
                 signalEvent: handle=>{
                     eventSignals.set(handle);
                 },
-                shared: handle=>kernel.handles.resolve(handle, 'socket'),
+                shared: handle=>(kernel.handles.typeOf(handle) === 'socket'
+                    ? kernel.handles.resolve(handle) : null),
                 /**
                  * Whether a handle was opened for synchronous I/O: a file or pipe
                  * end without FILE_FLAG_OVERLAPPED, which no port takes. Any other
