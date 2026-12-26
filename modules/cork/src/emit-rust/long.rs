@@ -8,29 +8,18 @@
 //! the wide product of two and the quotient, the carry's rotations, bits, sixteen bytes exchanged.
 
 use crate::body::{op, EMPTY};
-use crate::decode::{Ins, Operand, CF, IMM, MEM, OF, REL, ZF};
+use crate::decode::{Ins, Operand, CF, IMM, MEM, OF, ZF};
 use crate::integer::{held, load_of, ops_of};
 use crate::memory::{Held, PLAIN, THROUGH};
 use crate::region::{exit, local, name, Emitter};
 use crate::tables::*;
 use crate::width::LONG_WIDE;
-use crate::Why;
 
 /// The product's middle part, its high quadword and its low one.
 const MIDDLE: u32 = LONG_WIDE;
 const HIGH: u32 = LONG_WIDE + 1;
 const LOW: u32 = LONG_WIDE + 2;
 pub const HALF: i64 = 0xffff_ffff;
-
-/// The piece an instruction of long mode waits for, if any, asked of a whole region before anything
-/// is planned.
-pub fn long_lacks(one: &Ins) -> Option<Why> {
-    match one.op {
-        CALL | RET => Some(Why::LongFunction),
-        JMP if one.ops[0].kind != REL => Some(Why::LongFunction),
-        _ => None,
-    }
-}
 
 impl Emitter<'_> {
     /// A doubleword turned or shifted by nothing is written all the same, the half above it gone.

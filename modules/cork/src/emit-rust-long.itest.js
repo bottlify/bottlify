@@ -28,8 +28,7 @@ const MODULE = await loadRustEmitter();
 const PAGES = 600;
 const memory = new WebAssembly.Memory({ initial: PAGES, maximum: PAGES, shared: true });
 const CODE_AT = 0x80000;
-/** The Rust has no code for a memory64. */
-const LAYOUTS = layoutsOf(64).filter(({ name })=>name !== 'memory64');
+const LAYOUTS = layoutsOf(64);
 /** What is asked of a region besides, but for a job whose bytes changed. */
 const JOBS = JOB_KINDS.filter(job=>job !== null);
 const OPTIONS = { hash: true, callReturn: true };
@@ -122,8 +121,6 @@ function *everyForm(){
     }
 }
 
-/** What waits: the calls and returns, and a jump by a register. */
-const WAITS = /^long mode: functions$/;
 /** Of the vectors' and MMX's, those with no form between registers, and those left in long mode. */
 const REACH_MEMORY = new Set(['movntps', 'movntpd', 'movntdq', 'movntq', 'lddqu', 'ldmxcsr',
     'stmxcsr', 'maskmovq', 'maskmovdqu', 'movntdqa', 'movlpd', 'movhpd']);
@@ -131,7 +128,7 @@ const REACH_MEMORY = new Set(['movntps', 'movntpd', 'movntdq', 'movntq', 'lddqu'
 test('each form of the decoder\'s tables between long mode\'s registers: the same', t=>{
     const { same, left, taken } = compared(everyForm());
     t.diagnostic(`${same} the same; ${[...left].map(([why, ops])=>`${why}: ${ops.size}`).join()}`);
-    assert.deepEqual([...left.keys()].filter(why=>!WAITS.test(why)), []);
+    assert.deepEqual([...left.keys()], []);
     // Of the integers none is left where it reaches no memory.
     for (const op of ['mov', 'movzx', 'movsx', 'movsxd', 'add', 'adc', 'sub', 'sbb', 'cmp',
         'and', 'or', 'xor', 'test', 'inc', 'dec', 'neg', 'not', 'shl', 'shr', 'sar', 'rol', 'ror',
@@ -256,7 +253,7 @@ test('each form of the tables on a place in memory: the same', t=>{
     }
     const { same, left } = compared(programs(), { jobs: JOBS });
     t.diagnostic(`${same} the same; ${[...left].map(([why, ops])=>`${why}: ${ops.size}`).join()}`);
-    assert.deepEqual([...left.keys()].filter(why=>!WAITS.test(why)), []);
+    assert.deepEqual([...left.keys()], []);
 });
 
 test('sixteen bytes on their boundary, tested once while what they are reached by is known', ()=>{
@@ -265,7 +262,7 @@ test('sixteen bytes on their boundary, tested once while what they are reached b
         [0x48, 0x89, 0xc3], [0x48, 0x8d, 0x5b, 0x10], [0x53, 0x5b]];
     const { left } = compared(moves.flatMap(move=>[0, 8, 0x10].flatMap(from=>[0, 8, 0x30].map(to=>
         [0x0f, 0x28, 0x43, from, ...move, 0x66, 0x0f, 0xfe, 0x4b, to]))));
-    assert.deepEqual([...left.keys()].filter(why=>!WAITS.test(why)), []);
+    assert.deepEqual([...left.keys()], []);
 });
 
 test('each locked instruction, by width, place and flags read: the same', ()=>{
@@ -296,7 +293,7 @@ test('each locked instruction, by width, place and flags read: the same', ()=>{
     for (const atomic of [true, false])
     {
         const { left } = compared(programs(), { atomic });
-        assert.deepEqual([...left.keys()].filter(why=>!WAITS.test(why)), []);
+        assert.deepEqual([...left.keys()], []);
     }
 });
 
@@ -322,7 +319,7 @@ test('each routine of a 64-bit runtime a call is made as, called and through an 
                     [0xff, 0x15, ...dword(SLOT - CODE_AT - 6)]];
                 const { left, taken } = compared(ways.map(way=>[...way, 0x48, 0x01, 0xc8, 0xc3]),
                     { held, helpers: [known], jobs: JOBS });
-                assert.deepEqual([...left.keys()].filter(why=>!WAITS.test(why)), [], does);
+                assert.deepEqual([...left.keys()], [], does);
                 assert.ok(taken.has('crt') || [...left.values()].some(ops=>ops.has('crt')),
                     `${does}: not formed`);
             }

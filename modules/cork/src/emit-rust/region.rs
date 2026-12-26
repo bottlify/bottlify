@@ -19,7 +19,6 @@ use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, 
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
 use crate::memory::{reads_alone, stores_any};
 use crate::integer::StackRun;
-use crate::long::long_lacks;
 use crate::mmx::Mmx;
 use crate::module::Module;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
@@ -30,7 +29,7 @@ use crate::shape::{guest_of, Block, Kind, Region, SITE};
 use crate::simd::{Aligned, SimdState};
 use crate::strings::{repeats_compare, StringLocals};
 use crate::tables::*;
-use crate::width::LONG_SCRATCH;
+use crate::width::{LONG_SCRATCH, LONG_WIDE};
 use crate::x87::{self, X87State};
 use crate::form::Text;
 use crate::{form, sites, told, Why};
@@ -93,7 +92,11 @@ pub mod lazy {
     pub const CRT_SIZE: usize = 13;
     /// Long mode's address whole, in a space past 4 GiB.
     pub const WHOLE: usize = 14;
-    pub const COUNT: usize = 15;
+    /// A switch's index, where its register is written over before the jump.
+    pub const SWITCH_INDEX: usize = 15;
+    /// Where the process's range lies, read once in long mode.
+    pub const RANGE_BASE: usize = 16;
+    pub const COUNT: usize = 17;
 }
 
 /// The return stack, in the state page.
@@ -189,6 +192,8 @@ const WIDEST: i64 = 16;
 pub const PARAMS: u32 = 6;
 /// The parameter a placed function takes its process's range in.
 pub const RANGE: u32 = 5;
+/// The module's global that says the same.
+const RANGE_GLOBAL: u32 = 0;
 /// The record's locals, as the state has its words (`State`).
 const RECORD: [u32; 5] = [local::KIND, local::RES, local::OP1, local::OP2, local::CIN];
 
@@ -198,6 +203,8 @@ const FIXED_FRAME_MISS: u32 = 8;
 const RECORD_ABSENT: i32 = 44;
 /// A stack put far from where it was.
 pub const RARE: u32 = 6;
+/// The first of a space's 4 GiB blocks, left for from code of another.
+const FAR: u32 = 9;
 /// The vector of a call left to be made as it was.
 pub const MADE: u32 = 5;
 
@@ -225,6 +232,8 @@ pub enum Pushed {
     Held(u8),
     /// The vector in a local.
     Vector(u32),
+    /// The 4 GiB block of the address in an i64 local.
+    Far(u32),
 }
 
 /// Whose test an instruction's access goes by.
@@ -480,7 +489,7 @@ pub struct Emitter<'a> {
     // Where the emitter is.
     pub block_index: usize,
     pub block_retired: i32,
-    block_carried: i32,
+    pub block_carried: i32,
     block_depth: usize,
     pub at: usize,
     pub current: u32,
@@ -505,6 +514,8 @@ pub struct Emitter<'a> {
     pub noted: i32,
     /// The local that holds the next access's delta, or -1.
     pub armed: i32,
+    /// Every address the code made now takes lies below 4 GiB, as it was tested (`below_four`).
+    pub below: bool,
     pub stack_next: bool,
     pub fixed_next: i64,
     pub mem_plan: MemPlan,
@@ -658,14 +669,6 @@ type Made<'a> = (Emitter<'a>, u32, Option<u32>);
 fn emit_formed<'a>(arena: &'a mut Arena, formed: &Region, config: Config, copied: bool)
     -> Result<Made<'a>, (Why, u32)>
 {
-    if config.width.bits == 64 {
-        let blocks = formed.blocks.items().iter();
-        let lacking = blocks.flat_map(|block| formed.code(block))
-            .find_map(|one| Some((long_lacks(one)?, one.eip)));
-        if let Some(why) = lacking {
-            return Err(why);
-        }
-    }
     let index = Index::over(arena, formed.blocks);
     let region = sites::sited(arena, formed, index);
     let is_sited = region.blocks.len() != formed.blocks.len();
@@ -1135,6 +1138,7 @@ impl<'a> Emitter<'a> {
             self_loop: false,
             noted: -1,
             armed: -1,
+            below: false,
             stack_next: false,
             fixed_next: -1,
             mem_plan: MemPlan::None,
@@ -1176,8 +1180,7 @@ impl<'a> Emitter<'a> {
         self.copy_function = copies;
         self.b = Body::new(self.arena, bytes * units, 4 * units);
         self.roster = Roster::new(self.arena, PARAMS, 256 + units / 2);
-        self.b.wide = self.cfg.memory64.then_some(Wide { roster: self.roster,
-            range: self.cfg.placed.then_some(RangeAt::Local(RANGE)) });
+        self.b.wide = self.cfg.memory64.then_some(Wide { roster: self.roster, range: None });
         for &kind in self.cfg.width.locals.iter().chain(self.cfg.width.upper) {
             self.roster.push(kind);
         }
@@ -1275,6 +1278,7 @@ impl<'a> Emitter<'a> {
         if self.lazy[which] < 0 {
             self.lazy[which] = self.new_local(match which {
                 lazy::WHOLE => I64,
+                lazy::RANGE_BASE if self.cfg.memory64 => I64,
                 lazy::FRAME_ENTRY | lazy::RUN_DELTA => self.cfg.delta_type(),
                 lazy::RUN_TOP | lazy::STACK_FROM | lazy::STACK_SPAN | lazy::STACK_WAS =>
                     self.cfg.width.register,
@@ -1486,6 +1490,10 @@ impl<'a> Emitter<'a> {
             self.close();
         }
         self.defer(Fix::Bases);
+        if self.cfg.memory64 && self.cfg.placed {
+            let range = self.lazy(lazy::RANGE_BASE);
+            self.b.wide = Some(Wide { roster: self.roster, range: Some(RangeAt::Local(range)) });
+        }
         self.prologue();
         self.defer(Fix::Open);
         self.open(name::OUT, EMPTY);
@@ -1574,7 +1582,12 @@ impl<'a> Emitter<'a> {
             if self.x87.active { self.b.get(local::X87_TOP) } else { self.b.i32(-1) };
         } else {
             let top = self.x87_current_top();
-            self.b.get(local::COUNT).i32(top);
+            if self.is_long() {
+                self.b.get(LONG_WIDE).op(op::WRAP);
+            } else {
+                self.b.get(local::COUNT);
+            }
+            self.b.i32(top);
         }
         self.b.i32(address as u32 as i32).long(label).call(self.cfg.check);
     }
@@ -1739,12 +1752,23 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// Pushes how a call's target compares with a callee, long mode's the whole quadwords.
+    fn push_callee(&mut self, callee: u64, narrow: u8, whole: u8) {
+        if self.is_long() {
+            self.b.get(LONG_WIDE);
+            self.code_address(callee as u32);
+            self.b.op(whole);
+        } else {
+            self.b.get(local::COUNT).i32(callee as u32 as i32).op(narrow);
+        }
+    }
+
     fn compare_callees(&mut self, callees: Vek<u64>, from: usize, to: usize) {
         /// The most compared one after another; more are halved first.
         const CHAIN: usize = 8;
         if to - from > CHAIN {
             let middle = (from + to) / 2;
-            self.b.get(local::COUNT).i32(callees[middle] as u32 as i32).op(op::LT_U);
+            self.push_callee(callees[middle], op::LT_U, op::LT_U_64);
             self.open_if(name::ANY, EMPTY);
             self.compare_callees(callees, from, middle);
             self.b.otherwise();
@@ -1753,7 +1777,7 @@ impl<'a> Emitter<'a> {
             return;
         }
         for k in (from..to).rev() {
-            self.b.get(local::COUNT).i32(callees[k] as u32 as i32).op(op::EQ);
+            self.push_callee(callees[k], op::EQ, op::EQ_64);
             self.open_if(name::ANY, EMPTY);
             if self.cfg.check != 0 {
                 let label = self.entry_label(self.layout.edges.get(callees[k]) as usize);
@@ -1798,10 +1822,25 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// Pushes where the process's range lies: a parameter, in long mode the module's global, whose
+    /// registers take the parameters.
+    pub fn push_range(&mut self) {
+        self.b.ranged = true;
+        if self.cfg.memory64 {
+            // The code's addresses are offsets from the range, which each access adds: a zero in its
+            // place, never one with a constant stored before it.
+            self.b.byte(0x41).byte(0);
+        } else if self.is_long() {
+            self.push_base(RANGE_GLOBAL, lazy::RANGE_BASE);
+        } else {
+            self.b.get(RANGE);
+        }
+    }
+
     /// Pushes where the state begins.
     pub fn push_state(&mut self) -> &mut Body {
         if self.cfg.moved {
-            self.b.range_at(RANGE);
+            self.push_range();
         } else if self.cfg.shared {
             self.push_base(self.cfg.state_global, lazy::STATE_BASE);
         } else {
@@ -1813,7 +1852,7 @@ impl<'a> Emitter<'a> {
     /// Pushes where the tables begin.
     pub fn at_tables(&mut self) -> &mut Body {
         if self.cfg.moved {
-            self.b.range_at(RANGE);
+            self.push_range();
         } else if self.cfg.shared {
             self.push_base(self.cfg.tables_global, lazy::TABLES_BASE);
         } else {
@@ -1830,7 +1869,7 @@ impl<'a> Emitter<'a> {
 
     /// A distance into the state on the stack becomes its place.
     fn add_state(&mut self) -> &mut Body {
-        if self.cfg.moved || self.cfg.shared {
+        if self.cfg.shared || self.cfg.moved && !self.cfg.memory64 {
             self.push_state().op(op::ADD);
         }
         &mut self.b
@@ -1869,7 +1908,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Makes the quadword on the stack a doubleword where registers are quadwords, and back.
-    fn narrow(&mut self) {
+    pub fn narrow(&mut self) {
         if self.is_long() {
             self.b.op(op::WRAP);
         }
@@ -1922,15 +1961,18 @@ impl<'a> Emitter<'a> {
     fn prologue(&mut self) {
         let used = self.cfg.used + (self.region.entry.wrapping_mul(0x9e3779b1) >> 14);
         let placed = self.cfg.placed;
-        self.b.ranged |= placed;
         let offset = if placed { used } else { 0 };
-        let base = |b: &mut Body| {
-            if placed { b.range_at(RANGE) } else { b.i32(used as i32) };
+        let base = |e: &mut Self| {
+            if placed {
+                e.push_range();
+            } else {
+                e.b.i32(used as i32);
+            }
         };
-        base(&mut self.b);
+        base(self);
         self.b.at(LOAD_8U, offset).i32(1).op(op::AND).op(op::EQZ).when(EMPTY);
-        base(&mut self.b);
-        base(&mut self.b);
+        base(self);
+        base(self);
         self.b.at(LOAD_8U, offset).i32(1).op(op::OR).at(STORE_8, offset).end();
         self.b.i32(1).global_set(self.cfg.entered);
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
@@ -2186,7 +2228,7 @@ impl<'a> Emitter<'a> {
 
     fn fill_bases(&mut self) {
         self.bases_held = true;
-        for (which, global) in [(lazy::STATE_BASE, self.cfg.state_global),
+        for (which, global) in [(lazy::RANGE_BASE, RANGE_GLOBAL), (lazy::STATE_BASE, self.cfg.state_global),
             (lazy::TABLES_BASE, self.cfg.tables_global)] {
             if self.lazy[which] >= 0 {
                 self.b.global_get(global).set(self.lazy[which] as u32);
@@ -3937,6 +3979,7 @@ impl<'a> Emitter<'a> {
                 self.pay_bytes();
                 self.owed_bytes = 0;
             }
+            self.keep_switch_index(&one);
             let loose_move = self.cfg.flat && self.loose && moves_stack_anywhere(&one);
             let frame_gone = loose_move && lets_frame_go(&one);
             if frame_gone {
@@ -4351,7 +4394,7 @@ impl<'a> Emitter<'a> {
         self.exit_with_kind(kind, vector, live, Pushed::Nothing);
     }
 
-    fn no_way_in(&mut self, block: i32) {
+    pub fn no_way_in(&mut self, block: i32) {
         if !self.leaving.items().contains(&block) {
             self.leaving.push(block);
         }
@@ -4546,6 +4589,10 @@ impl<'a> Emitter<'a> {
             Pushed::Held(size) => self.push_held(size),
             Pushed::Vector(from) => {
                 self.b.get(from).i32(8).op(op::SHL).i32(exit::UNTRANSLATED as i32).op(op::OR);
+            }
+            Pushed::Far(target) => {
+                self.b.get(target).i64(32).op(op::SHR_U_64).op(op::WRAP).i32(FAR as i32).op(op::ADD)
+                    .i32(8).op(op::SHL).i32(exit::UNTRANSLATED as i32).op(op::OR);
             }
         }
         if self.stale_check {

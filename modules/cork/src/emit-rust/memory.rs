@@ -12,7 +12,7 @@ use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_8U
 use crate::decode::{Ins, Operand, MEM, DF};
 use crate::integer::ops_of;
 use crate::plan::{reads_only, LoopPlan, READS_ONLY};
-use crate::region::{exit, lazy, local, name, Emitter, MemPlan, Pushed, RANGE};
+use crate::region::{exit, lazy, local, name, Emitter, MemPlan, Pushed};
 use crate::Why;
 
 /// The page flags: code there, a write watched for.
@@ -166,7 +166,7 @@ impl Emitter<'_> {
     /// Pushes the base of an address in the process's range, and answers its offset.
     pub fn fixed_place(&mut self, address: u32) -> u32 {
         if self.cfg.placed {
-            self.b.range_at(RANGE);
+            self.push_range();
             return address;
         }
         self.b.i32(address as i32);
@@ -227,7 +227,7 @@ impl Emitter<'_> {
     }
 
     fn takes_high(&self, held: Held) -> bool {
-        self.cfg.memory64 && self.reaches_high()
+        self.cfg.memory64 && self.finds_high()
             && !matches!(held, Held::Fixed(at) if at < 1 << 32)
     }
 
@@ -241,13 +241,26 @@ impl Emitter<'_> {
     }
 
     /// A space past 4 GiB, whose addresses a local holds whole beside the address local.
-    fn in_space(&self) -> bool {
+    pub fn in_space(&self) -> bool {
         self.cfg.space_bits > 32
     }
 
     /// Such a space, its code not of one run below 4 GiB: the half above says which page.
     fn reaches_high(&self) -> bool {
         self.in_space() && !self.cfg.flat
+    }
+
+    /// Whether an access's frame is found by the whole address.
+    fn finds_high(&self) -> bool {
+        self.reaches_high() && !self.below
+    }
+
+    /// Emits code every address of which lies below 4 GiB, as it was tested: its frames are found by
+    /// the address alone, not by the half above of one another access left.
+    pub fn below_four(&mut self, emit: impl FnOnce(&mut Self)) {
+        self.below = true;
+        emit(self);
+        self.below = false;
     }
 
     /// The local an address of long mode is whole in.
@@ -261,7 +274,7 @@ impl Emitter<'_> {
         if !self.in_space() {
             return;
         }
-        if self.cfg.flat {
+        if !self.finds_high() {
             self.b.op(op::EXTEND_U);
             return;
         }
@@ -276,7 +289,7 @@ impl Emitter<'_> {
 
     /// Makes the address on the stack its frame's place in the table.
     fn frame_place(&mut self) {
-        if !self.reaches_high() {
+        if !self.finds_high() {
             self.frame_slot();
             return;
         }
@@ -353,8 +366,10 @@ impl Emitter<'_> {
 
     /// Adds where the process's range lies, for what lies in it.
     fn add_range(&mut self) {
-        if self.cfg.placed {
-            self.b.add_range(RANGE);
+        // Each access to a memory64 adds it.
+        if self.cfg.placed && !self.cfg.memory64 {
+            self.push_range();
+            self.b.op(op::ADD);
         }
     }
 
@@ -467,9 +482,11 @@ impl Emitter<'_> {
         let delta = if self.cfg.flat || !grouped || !store && self.selected().loose() { -1 }
             else { self.plan_delta() };
         if self.in_space() && delta < 0 && (grouped || wraps) {
-            let whole = self.lazy(lazy::WHOLE);
             if !unasked {
                 self.emit_whole_address(operand);
+            }
+            let whole = self.lazy(lazy::WHOLE);
+            if !unasked {
                 self.b.set(whole);
             }
             self.emit_address(operand);
@@ -949,7 +966,7 @@ impl Emitter<'_> {
     /// Pushes the base of a place the layout fixes, in the process's range where that is placed.
     fn span_place(&mut self, at: u32) -> u32 {
         if self.cfg.placed {
-            self.b.range_at(RANGE);
+            self.push_range();
         } else {
             self.b.i32(0);
         }

@@ -141,7 +141,6 @@ const TOUCHED: usize = 64;
 #[derive(Clone, Copy)]
 pub enum RangeAt {
     Local(u32),
-    #[expect(dead_code, reason = "the module's own functions of a memory64")]
     Global(u32),
 }
 
@@ -532,25 +531,6 @@ impl Body {
 
     fn widen_length(&mut self) -> &mut Self {
         if self.wide.is_some() { self.byte(op::EXTEND_U) } else { self }
-    }
-
-    /// Pushes where the process's range lies, as its parameter has it: of a memory64 nothing yet, as
-    /// each access adds it.
-    pub fn range_at(&mut self, range: u32) -> &mut Self {
-        if self.wide.is_some() {
-            return self.byte(0x41).byte(0);
-        }
-        self.ranged = true;
-        self.get(range)
-    }
-
-    /// The same added to the i32 address on the stack.
-    pub fn add_range(&mut self, range: u32) -> &mut Self {
-        if self.wide.is_some() {
-            return self;
-        }
-        self.ranged = true;
-        self.get(range).op(op::ADD)
     }
 
     /// The same at an address that is the memory's already.

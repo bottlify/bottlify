@@ -41,7 +41,12 @@ mod f64s {
 type Push<'a> = &'a dyn Fn(&mut Emitter);
 
 impl Emitter<'_> {
+    /// A call made as the runtime's routine, whose operands lie below 4 GiB.
     pub fn routine(&mut self, one: &Ins) {
+        self.below_four(|e| e.routine_below(one));
+    }
+
+    fn routine_below(&mut self, one: &Ins) {
         let call = one.routine();
         let what = ROUTINES[call.kind as usize].does;
         let whole = matches!(what, does::MEMMOVE | does::MEMSET | does::STRLEN | does::MEMCMP

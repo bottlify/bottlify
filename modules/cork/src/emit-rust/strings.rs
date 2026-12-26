@@ -570,44 +570,46 @@ impl Emitter<'_> {
         }
         self.b.i64(32).op(op::SHR_U_64).op(op::EQZ_64);
         self.open_if(name::ANY, EMPTY);
-        for &(pointer, low) in sides {
-            self.b.get(pointer).op(op::WRAP).set(low);
-        }
-        self.b.get(step).i64(size).op(op::EQ_64).set(local::T2);
-        self.b.get(rcx).i64(PAGE).get(rcx).i64(PAGE).op(op::LT_U_64).op(op::SELECT).op(op::WRAP)
-            .set(local::T0);
-        for &(_, low) in sides {
-            self.bulk_room(size, low);
-        }
-        self.b.get(local::T0).i32(shift).op(op::SHL).set(local::T1).get(local::T0).i32(0)
-            .op(op::NE);
-        self.page_clear(to, self.cfg.shut | STORE_FLAGS);
-        self.b.op(op::AND);
-        if movs {
-            self.page_clear(from, self.cfg.shut);
-            self.b.op(op::AND);
-            self.apart(to, from, size);
-            self.b.op(op::AND);
-        } else {
-            let ones = u64::MAX >> (64 - 8 * size);
-            self.b.get(rax).i64(0xff).op(op::AND_64).long((ones / 255) as i64).op(op::MUL_64)
-                .get(rax).long(ones as i64).op(op::AND_64).op(op::EQ_64).op(op::AND);
-        }
-        self.open_if(name::ANY, EMPTY);
-        self.lowest(to, size);
-        if movs {
-            self.lowest(from, size);
-            self.b.get(local::T1).copy_bytes();
-        } else {
-            self.b.get(rax).op(op::WRAP).get(local::T1).fill_bytes();
-        }
-        for &(pointer, _) in sides {
-            self.b.get(pointer).get(local::T0).op(op::EXTEND_U).get(step).op(op::MUL_64)
-                .op(op::ADD_64).set(pointer);
-        }
-        self.b.get(rcx).get(local::T0).op(op::EXTEND_U).op(op::SUB_64).set(rcx);
-        self.ran_bulk();
-        self.close();
+        self.below_four(|e| {
+            for &(pointer, low) in sides {
+                e.b.get(pointer).op(op::WRAP).set(low);
+            }
+            e.b.get(step).i64(size).op(op::EQ_64).set(local::T2);
+            e.b.get(rcx).i64(PAGE).get(rcx).i64(PAGE).op(op::LT_U_64).op(op::SELECT).op(op::WRAP)
+                .set(local::T0);
+            for &(_, low) in sides {
+                e.bulk_room(size, low);
+            }
+            e.b.get(local::T0).i32(shift).op(op::SHL).set(local::T1).get(local::T0).i32(0)
+                .op(op::NE);
+            e.page_clear(to, e.cfg.shut | STORE_FLAGS);
+            e.b.op(op::AND);
+            if movs {
+                e.page_clear(from, e.cfg.shut);
+                e.b.op(op::AND);
+                e.apart(to, from, size);
+                e.b.op(op::AND);
+            } else {
+                let ones = u64::MAX >> (64 - 8 * size);
+                e.b.get(rax).i64(0xff).op(op::AND_64).long((ones / 255) as i64).op(op::MUL_64)
+                    .get(rax).long(ones as i64).op(op::AND_64).op(op::EQ_64).op(op::AND);
+            }
+            e.open_if(name::ANY, EMPTY);
+            e.lowest(to, size);
+            if movs {
+                e.lowest(from, size);
+                e.b.get(local::T1).copy_bytes();
+            } else {
+                e.b.get(rax).op(op::WRAP).get(local::T1).fill_bytes();
+            }
+            for &(pointer, _) in sides {
+                e.b.get(pointer).get(local::T0).op(op::EXTEND_U).get(step).op(op::MUL_64)
+                    .op(op::ADD_64).set(pointer);
+            }
+            e.b.get(rcx).get(local::T0).op(op::EXTEND_U).op(op::SUB_64).set(rcx);
+            e.ran_bulk();
+            e.close();
+        });
         self.close();
     }
 
@@ -866,14 +868,16 @@ impl Emitter<'_> {
         self.range_flags(to, turns);
         self.b.i32(self.cfg.shut | STORE_FLAGS).op(op::AND).op(op::OR);
         self.branch_if(name::COPY_LOOP);
-        self.take_frames(from, turns);
-        self.take_frames(to, turns);
-        self.b.op(op::OR);
-        self.lead_of(to, from);
-        self.b.get(turns).op(op::ADD).i32(1).op(op::SUB).get(turns).i32(1).op(op::SHL).i32(1)
-            .op(op::SUB).op(op::LT_U).op(op::OR);
-        self.branch_if(name::COPY_LOOP);
-        self.copy_run([to, from], turns, offset, left, 1);
+        self.below_four(|e| {
+            e.take_frames(from, turns);
+            e.take_frames(to, turns);
+            e.b.op(op::OR);
+            e.lead_of(to, from);
+            e.b.get(turns).op(op::ADD).i32(1).op(op::SUB).get(turns).i32(1).op(op::SHL).i32(1)
+                .op(op::SUB).op(op::LT_U).op(op::OR);
+            e.branch_if(name::COPY_LOOP);
+            e.copy_run([to, from], turns, offset, left, 1);
+        });
         // The registers as the last turn leaves them.
         if copy.copy != copy.value {
             self.b.get(from);

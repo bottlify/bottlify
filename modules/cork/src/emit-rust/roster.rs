@@ -12,7 +12,7 @@ use crate::arena::{Arena, Vek, T};
 use crate::body::{F32, F64, I32, I64, V128};
 
 /// By type, a scratch and the one of a value under it.
-const SCRATCHES: usize = 10;
+pub const SCRATCHES: usize = 10;
 
 #[derive(Clone, Copy)]
 pub struct Roster {

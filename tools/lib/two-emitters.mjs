@@ -58,10 +58,22 @@ export function layoutsOf(bits){
         { name: 'space', layout: ownLayout(space), options: {} },
         { name: 'space in a run', options: flat,
             layout: inRun(ownLayout({ ...space, stateAt: RAM }), RUN) },
-        { name: 'space, code past 4 GiB', options: {},
-            layout: ownLayout({ ...space, codeBase: 2 ** 32 }) },
         { name: 'memory64', options: {}, layout: ownLayout({ ...space, stateAt: RAM,
             address: 'i64', entryBytes: 8 }) },
+        { name: 'space, code past 4 GiB', options: {},
+            layout: ownLayout({ ...space, codeBase: 2 ** 32 }) },
+        { name: 'space placed', options: {},
+            layout: placedLayout(ownLayout({ ...space, stateAt: RAM })) },
+        { name: 'space in a run placed', options: flat,
+            layout: placedLayout(sharedLayout(inRun(ownLayout({ ...space, stateAt: RAM }), RUN))) },
+        { name: 'space in a run placed, three executors', options: { ...flat, atomic: true },
+            layout: placedLayout(sharedLayout(inRun(ownLayout({ ...space, stateAt: RAM,
+                processors: 3 }), RUN))) },
+        { name: 'memory64 placed', options: {}, layout: placedLayout(ownLayout({ ...space,
+            stateAt: RAM, address: 'i64', entryBytes: 8 })) },
+        { name: 'memory64 placed, three executors', options: { atomic: true },
+            layout: placedLayout(sharedLayout(ownLayout({ ...space, stateAt: RAM, processors: 3,
+                address: 'i64', entryBytes: 8 }))) },
     ];
 }
 
@@ -125,8 +137,9 @@ const dirtyRoom = (/** @type {number} */ length)=>
  *
  * @param {32 | 64} bits
  * @param {{ regions?: number, sequences?: number, size?: number,
- *     programs?: Iterable<{ name: string, code: Uint8Array, at: number, entry: number }>
- * }} [of]  programs: these in the corpus' place
+ *     programs?: Iterable<{ name: string, code: Uint8Array, at: number, entry: number,
+ *         callTargets?: Map<number, number[]> }>
+ * }} [of]  programs: these in the corpus' place, their indirect calls going to `callTargets`
  * @returns {Generator<Batch>}
  */
 export function* batchesOf(bits, { regions, sequences, size = 9,
@@ -148,12 +161,12 @@ export function* batchesOf(bits, { regions, sequences, size = 9,
             yield { name: `${bits} bits, ${named}, from ${some[0].name}`, bits,
                 layout: at.layout, features: host.features,
                 options: { ...USUAL, ...at.options, ...set },
-                jobs: ()=>some.map(({ code, at: base, entry }, i)=>{
+                jobs: ()=>some.map(({ code, at: base, entry, callTargets }, i)=>{
                     const kind = JOB_KINDS[(kinds + i) % JOB_KINDS.length];
                     return kind === null ? null : { ...kind, region: formRegion(address=>{
                         const offset = address - base;
                         return offset >= 0 && offset < code.length ? code[offset] : 0xf4;
-                    }, entry, form) };
+                    }, entry, callTargets === undefined ? form : { ...form, callTargets }) };
                 }) };
         }
     }
