@@ -285,6 +285,17 @@ const windowsOf = samples=>settled(samples.map(count=>({ steps: 100,
 const sampledIn = samples=>({ engine: { numbers: 0, grain: 0.1, sites: windowsOf(samples) } });
 const NONE = { engine: { sites: {}, numbers: 0 } };
 
+test('a thread whose waits are not counted is allowed a sleep a step, and no more', ()=>{
+    const [look, slept] = ['lookAsync cellar/src/bell.js', 'sleptAsync cellar/src/bell.js'];
+    // Behind the engine it slept in one step of twenty as the list was made.
+    const listed = { graphics: { sites: { [look]: 1.4, [slept]: 1.5, [RUN]: 1000 }, numbers: 0 } };
+    const run = (/** @type {number} */ bytes, /** @type {any} */ more = {})=>judge({ graphics: {
+        ...thread({ [look]: bytes, [RUN]: 1000 }), ...more } }, listed);
+    assert.deepEqual(run(80), []);
+    assert.equal(run(500).length, 1);
+    assert.equal(run(80, { waits: 1 }).length, 1, 'counted, they are held to the list');
+});
+
 test('an unlisted site in most windows with too few samples in one is in doubt, not passed', ()=>{
     assert.deepEqual(judge(sampledIn([5, 3, 8]), NONE), []);
     assert.deepEqual(doubted(sampledIn([5, 3, 8]), NONE).map(({ site })=>site), [RUN]);

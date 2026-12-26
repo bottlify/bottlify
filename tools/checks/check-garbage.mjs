@@ -119,6 +119,12 @@ const WAITED = new RegExp('^(.* cellar/src/(bell|wake|link)\\.js'
     + '|answered modules/core/src/layers/bridge/internal/callback\\.js)$');
 /** How far past the listed its waits may read, taken together and for as many of them. */
 const WAITS_GROWN = 2;
+/**
+ * What a sleep a step makes, in bytes (gl's graphics thread, 0.8 to 1.1 of them), allowed to a
+ * thread whose waits are not counted: one that is behind sleeps in a step in twenty or in two, as
+ * the machine has it. What a sleep costs is held where a thread sleeps at every step.
+ */
+const ONE_SLEEP = 400;
 /** Samples in every window for a site to be a step's: fewer is chance. */
 const STEADY = 4;
 /**
@@ -282,7 +288,8 @@ export function judge(measured, listed){
                     + `${allowed} listed`);
             }
         }
-        if (sleeping > WAITS_GROWN * slept && sleeping - slept > WEIGHS * whole)
+        if (sleeping > Math.max(WAITS_GROWN * slept, waits === undefined ? ONE_SLEEP : 0)
+            && sleeping - slept > WEIGHS * whole)
         {
             found.push(`${thread}: its waits allocate ${shown(sleeping)} bytes a step, `
                 + `${shown(slept)} listed for as many`);
