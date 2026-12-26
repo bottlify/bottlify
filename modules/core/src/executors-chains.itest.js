@@ -321,9 +321,9 @@ test('a process in a worker of its own opens the executors its threads want, as 
     try
     {
         assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
-        const cpu = tables('cpu', true);
-        assert.equal(cpu?.executors?.length, 2, 'executors open; did not open:'
-            + ` ${JSON.stringify(cpu?.executorsUnopened)}`);
+        const cpu = tables('cpu');
+        assert.equal(cpu?.executors, 2, 'executors open; did not open:'
+            + ` ${cpu?.executorsUnopened}`);
     }
     finally
     {
