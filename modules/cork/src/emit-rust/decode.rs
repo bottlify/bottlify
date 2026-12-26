@@ -127,6 +127,16 @@ pub struct Ins {
     pub ops: [Operand; 3],
 }
 
+/// A call formed as something else than it is: through the slot of an import's stub it goes to, or
+/// as a runtime's routine.
+#[derive(Clone, Copy)]
+pub struct Called {
+    pub eip: u32,
+    /// None: the stub's slot alone.
+    pub routine: Option<Routine>,
+    pub slot: u32,
+}
+
 /// A runtime routine a call is made as (`crt.rs`): which, how many instructions were formed before
 /// it, the word the runtime set for it, and the import's slot it was found through, if any.
 #[derive(Clone, Copy)]

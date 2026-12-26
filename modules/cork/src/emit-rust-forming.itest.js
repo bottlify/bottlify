@@ -18,6 +18,9 @@ import { createMemory } from '@bottlify/cellar';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { Answer, BEFORE, createRustEmitter } from './emit-rust.js';
 import { formRegion } from './region.js';
+import { tellHelpers } from './emit-rust-helpers.js';
+import { QUICK_BYTES, RUNTIME_HELPERS, fingerprint, kindOfRoutine, maskedFingerprint,
+    routineKinds } from './helpers.js';
 import { ANY_TOP, createEntries } from './runtime/entries.js';
 import { formFirst } from './runtime/first-form.js';
 import { heldTables } from './runtime/held-reader.js';
@@ -57,14 +60,35 @@ before(placeTestWorkspace);
 /** The slot a call of an import's stub goes through. @param {any} last */
 const stubOf = last=>(last?.thunk === undefined ? [] : [last.operands[0].disp]);
 
+/** The calls made as a runtime's routine: the address, which of the dictionary's kinds, its word,
+ * and the slot and target of one an import led to. @param {readonly any[]} instructions */
+const routinesOf = instructions=>{
+    const made = instructions.filter(({ helper, thunk })=>helper !== undefined
+        && thunk === undefined);
+    return [...new Set(made.map(({ eip })=>eip))].map(eip=>{
+        const { crt, crtPrecise, crtWord = 0, crtSlot = 0, crtTarget = 0 } =
+            made.find(one=>one.eip === eip && one.op === 'crt') ?? {};
+        return [eip, KINDS_OF_ROUTINES.indexOf(crt === undefined ? '_ftol2'
+            : kindOfRoutine(crt, crtPrecise)), crtWord, crtSlot, crtTarget];
+    });
+};
+const KINDS_OF_ROUTINES = [...routineKinds(RUNTIME_HELPERS).keys()];
+/** @param {readonly any[]} instructions */
+const countedRoutines = instructions=>{
+    const calls = routinesOf(instructions);
+    return calls.length === 0 ? [] : [calls.length, ...calls.flat()];
+};
+
 /** A region as the words of `told.rs`, by the format's description and not by the writer's code.
  * @param {import('./region.js').Region} region */
 const wordsOf = region=>[region.entry, region.blocks.length, ...region.blocks.flatMap(
     ({ start, end, exit, instructions })=>[start, end, KINDS.indexOf(exit.kind)
         | (exit.predicted ? 0x100 : 0) | (exit.quiet ? 0x200 : 0)
         | (stubOf(instructions.at(-1)).length > 0 ? 0x400 : 0)
+        | (routinesOf(instructions).length > 0 ? 0x800 : 0)
         | exit.targets.reduce((bits, to, k)=>bits | (exit.cold?.includes(to) ? 1 << 16 + k : 0), 0),
-    exit.next, ...stubOf(instructions.at(-1)), exit.targets.length,
+    exit.next, ...countedRoutines(instructions), ...stubOf(instructions.at(-1)),
+    exit.targets.length,
     ...exit.targets, exit.table?.entries.length ?? 0, ...exit.table === undefined ? []
         : [exit.table.index, exit.table.address, ...exit.table.entries]])];
 
@@ -75,11 +99,15 @@ const wordsOf = region=>[region.entry, region.blocks.length, ...region.blocks.fl
 /** @type {Under} */
 const PLAIN = { maxBlocks: 128, maxBytes: 8192, stops: [], shut: [] };
 /** @typedef {{ name: string, code: Uint8Array, at: number, entry: number, top?: number,
- *     under?: Under, beside?: number[] }} Case  `beside`: where regions that run begin */
+ *     under?: Under, beside?: number[],
+ *     helpers?: readonly import('./helpers.js').RuntimeHelper[] }} Case
+ *     `beside`: where regions that run begin; `helpers`: the runtime's functions, not the usual */
 
 /** @param {Case} asked */
-function reference({ code, at, entry, top = 0, under: { shut, marks, ...under } = PLAIN }){
-    return keptOf(formRegion(address=>code[address - at] ?? 0xf4, entry, { ...under,
+function reference({ code, at, entry, top = 0, helpers,
+    under: { shut, marks, ...under } = PLAIN })
+{
+    return keptOf(formRegion(address=>code[address - at] ?? 0xf4, entry, { ...under, helpers,
         translatable: address=>!shut.includes(address >>> 12),
         ...marks && { ran: address=>marks[address >>> 2 & marks.length - 1] > 0 } }), top);
 }
@@ -150,6 +178,8 @@ function compare(regions){
     const left = {};
     for (const asked of regions)
     {
+        assert.ok(asked.helpers === undefined || tellHelpers(rust.exports,
+            new Uint32Array(rust.bytes.buffer), asked.helpers), asked.name);
         if (formHere(rust, asked, PLACES) !== 0)
         {
             const why = rust.refusal(rust.formed).replace(/ at .*/, '');
@@ -395,6 +425,73 @@ function switchLoop(maxBlocks, apart, stops){
     return { name: `switch${maxBlocks},${apart}`, code, at: FLOW_AT, entry: FLOW_AT,
         beside: [FLOW_AT + LOOP], under: { ...PLAIN, maxBlocks, stops } };
 }
+
+/** A program some of whose functions are a runtime's: each told by a print of one of the shapes the
+ * dictionary has - whole, or its spans some bytes apart, some of them masked, its first bytes
+ * looked at first, told apart by the code a displacement in it leads to, with a word it was linked
+ * with - and one or two that are not there for each that is.
+ * @param {Case} one @param {(n: number) => number} pick */
+function withHelpers(one, pick){
+    const kinds = [...routineKinds(RUNTIME_HELPERS).values()];
+    const read = (/** @type {number} */ address)=>one.code[address - one.at] ?? 0;
+    const print = (/** @type {number} */ from)=>{
+        const spans = [[0, 1 + pick(40)]];
+        pick(3) === 0 && spans.push([spans[0][1] + 1 + pick(4), 1 + pick(12)]);
+        const masks = pick(2) === 0 ? []
+            : Array.from({ length: 1 + pick(4) }, ()=>pick(spans[0][1]))
+                .sort((a, b)=>a - b).filter((at, i, all)=>at !== all[i - 1]);
+        const head = [[0, Math.min(QUICK_BYTES, spans[0][1])]];
+        return { spans, masks, hash: maskedFingerprint(read, from, spans, masks),
+            quick: maskedFingerprint(read, from, head, masks) };
+    };
+    const helpers = Array.from({ length: 1 + pick(9) }, (_, k)=>{
+        const from = one.at + APART * pick(FUNCTIONS);
+        const { name, does, lead, body, precise } = kinds[pick(kinds.length)];
+        const its = { name: does === undefined ? name : `own ${k}`, does, lead, body, precise,
+            ...pick(3) === 0 ? { word: pick(30) } : {} };
+        const { spans, masks, hash, quick } = print(from);
+        const told = pick(2) === 0
+            ? { length: spans[0][1], hash: fingerprint(read, from, spans[0][1]) }
+            : { spans, masks, hash, quick, length: spans[spans.length - 1][0]
+                + spans[spans.length - 1][1] };
+        const at = pick(20), to = from + at + 4 + new DataView(Uint8Array.from([0, 1, 2, 3],
+            n=>read(from + at + n)).buffer).getInt32(0, true);
+        const offset = pick(3);
+        const via = pick(4) > 0 || !('quick' in told) ? {}
+            : { via: { ...print(to + offset), at, offset, name: 'to', length: 0 } };
+        return /** @type {any} */ ({ ...its, ...told, ...via,
+            ...pick(4) === 0 ? { hash: '0123456789abcdef' } : {} });
+    });
+    helpers.splice(pick(helpers.length), 0, ...pick(2) === 0 ? RUNTIME_HELPERS : []);
+    return { ...one, helpers };
+}
+
+test('calls of a runtime\'s functions, by their prints: each region alike', t=>{
+    const next = random(515);
+    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+    const met = { regions: 0, direct: 0, slot: 0, stub: 0, word: 0, body: 0, cut: 0 };
+    const cases = [...conditioned(flows(1500), 31)].map(one=>withHelpers(one, pick));
+    const { left } = compare(cases);
+    assert.deepEqual(left, {});
+    for (const { code, at, entry, helpers, under } of cases)
+    {
+        const { shut, marks, ...given } = /** @type {Under} */ (under);
+        const { blocks } = formRegion(address=>code[address - at] ?? 0xf4, entry, { ...given,
+            helpers, translatable: address=>!shut.includes(address >>> 12),
+            ...marks && { ran: address=>marks[address >>> 2 & marks.length - 1] > 0 } });
+        const made = blocks.flatMap(({ instructions })=>instructions)
+            .filter(({ helper, thunk })=>helper !== undefined && thunk === undefined);
+        met.regions += made.length > 0 ? 1 : 0;
+        met.direct += made.some(({ op, crtSlot })=>op === 'crt' && crtSlot === undefined) ? 1 : 0;
+        met.slot += made.some(({ crtSlot, stub })=>crtSlot !== undefined && !stub) ? 1 : 0;
+        met.stub += made.some(({ stub })=>stub !== undefined) ? 1 : 0;
+        met.word += made.some(({ crtWord })=>crtWord !== undefined) ? 1 : 0;
+        met.body += made.some(({ op })=>op !== 'crt') ? 1 : 0;
+        met.cut += made.length > 0 && blocks.some(({ exit })=>exit.kind === 'cut') ? 1 : 0;
+    }
+    t.diagnostic(JSON.stringify(met));
+    assert.ok(Object.values(met).every(count=>count >= 15), JSON.stringify(met));
+});
 
 test('formed for the first time beside regions that run: the same stops, and the same region',
     async t=>{
@@ -648,7 +745,9 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                 const most = seed % 5 === 0 ? 1 + pick(20) : 128;
                 const { code, at, beside } = most < 128 ? switchLoop(most, 1 + pick(16), [])
                     : /** @type {Case} */ (flowProgram(seed));
-                const form = { maxBlocks: most, leafCalls: true };
+                // Each third finds a runtime's functions among its own.
+                const form = { maxBlocks: most, leafCalls: true, ...seed % 3 > 0 ? {}
+                    : { helpers: withHelpers({ name: '', code, at, entry: at }, pick).helpers } };
                 bytes.set(code, ram.ramBase + at);
                 const first = at >>> 12, count = (code.length >>> 12) + 1;
                 for (let page = first; page < first + count; page++)

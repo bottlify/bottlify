@@ -9,11 +9,14 @@
 //! read from.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{decode, Decoded, Ins, Operand, IMM, MEM, NONE, REG, REL};
+use crate::decode::{decode, Called, Decoded, Ins, Operand, IMM, MEM, NONE, REG, REL,
+    Routine};
+use crate::helpers::{self, dword, helper_at, Bytes, Helper};
 use crate::live::Live;
 use crate::shape::{Block, Exit, Kind, Region, Table};
 use crate::sites::SITE_BLOCKS;
 use crate::stops::{stops_of, Held};
+use crate::told::expand;
 use crate::tables::*;
 use crate::Why;
 
@@ -26,6 +29,9 @@ const COLD_REACH: i64 = 4096;
 const BLOCK_LIMIT: usize = REGION_BLOCKS + 32 * LEAF_BLOCKS;
 const INSTRUCTION_LIMIT: usize = REGION_BYTES + 32 * LEAF_BYTES;
 const SWITCH_ENTRIES: u32 = 1024;
+/// The calls formed as something else: some hundreds is the most met, and one past it is left for
+/// want of room.
+const CALLS: usize = 1024;
 /// The targets exits may name: two each, and those of the switches.
 const TARGETS: usize = 8 * BLOCK_LIMIT + 8 * SWITCH_ENTRIES as usize;
 
@@ -174,14 +180,15 @@ impl Text {
         }
     }
 
-    /// The instruction a region has at an address, a call of a stub as that through its slot.
-    fn one(&self, eip: u32, through: &[[u32; 2]]) -> Ins {
+    /// The instruction a region has at an address, a call of a stub as that through its slot; one
+    /// made as a routine is the call it was.
+    fn one(&self, eip: u32, called: &[Called]) -> Ins {
         let Decoded::One(one) = decode(&mut |address| self.byte(address), eip) else {
             unreachable!()
         };
-        match through.iter().find(|call| call[0] == eip) {
-            Some(&[_, slot]) => through_slot(&one, slot),
-            None => one,
+        match called.iter().find(|call| call.eip == eip) {
+            Some(&Called { routine: None, slot, .. }) => through_slot(&one, slot),
+            _ => one,
         }
     }
 }
@@ -201,6 +208,39 @@ fn through_slot(call: &Ins, slot: u32) -> Ins {
 /// A list forming works with, at the room's other end from what it answers.
 fn working<E: Copy>(arena: &mut Arena, most: usize) -> Vek<E> {
     Vek { t: arena.aside(most), n: 0 }
+}
+
+/// What a call is formed as.
+enum Callee {
+    Itself(Ins),
+    Routine,
+    /// Nothing: its records are past the region's.
+    Full,
+}
+
+/// How many instructions a call of a routine is formed as.
+fn records_of(kind: &crate::tables::Kind) -> usize {
+    let count = |bytes: &[u8]| {
+        let (mut from, mut count) = (0, 0);
+        while let Some(rest) = bytes.get(from..).filter(|rest| !rest.is_empty()) {
+            let read = &mut |at: u32| rest.get(at as usize).copied().unwrap_or(0);
+            let Decoded::One(one) = decode(read, 0) else { unreachable!() };
+            from += one.length as usize;
+            count += 1;
+        }
+        count
+    };
+    count(kind.lead) + (kind.does != does::NONE) as usize + count(kind.body)
+}
+
+impl Bytes for Former {
+    fn read(&mut self, address: u32) -> u8 {
+        Former::read(self, address)
+    }
+
+    fn glance(&self, address: u32) -> u8 {
+        self.source(address)
+    }
 }
 
 struct Former {
@@ -256,8 +296,10 @@ struct Former {
     heated: bool,
     /// The import stubs calls were formed through: an address, a length.
     stubs: Vek<[u32; 2]>,
-    /// And those calls: an address, the slot.
-    through: Vek<[u32; 2]>,
+    /// And the calls formed as something else, that or a runtime's routine; and how many more
+    /// records those take than calls.
+    called: Vek<Called>,
+    extra: usize,
 }
 
 impl Former {
@@ -274,7 +316,7 @@ impl Former {
 
     /// The region's `k`th instruction as it was met.
     fn one(&self, k: u32) -> Ins {
-        self.text.one(self.ins[k], self.through.items())
+        self.text.one(self.ins[k], self.called.items())
     }
 
     fn read(&mut self, address: u32) -> u8 {
@@ -696,71 +738,102 @@ impl Former {
         true
     }
 
-    /// `call` as the region has it: through the import's slot where it calls a stub that jumps
-    /// there, at its own place and of its length.
-    fn look_at_callee(&mut self, call: Ins) -> Ins {
+    /// `call` as the region has it: as the runtime's routine it goes to, itself or by an import's
+    /// slot; through that slot at its own place and of its length, where it goes to a stub that
+    /// jumps there; or as it is.
+    fn look_at_callee(&mut self, call: Ins) -> Callee {
         let operand = &call.ops[0];
         if is_slot(operand) && !call.narrow {
-            self.look_at_slot(operand.value, call.eip);
+            if let Some((helper, target)) = self.helper_by_slot(operand.value, call.eip) {
+                return self.as_routine(&call, helper, target, operand.value, None);
+            }
         }
         if operand.kind != REL {
-            return call;
+            return Callee::Itself(call);
         }
         let target = operand.value;
         if !self.translatable(target) {
+            return Callee::Itself(call);
+        }
+        if let Some(helper) = self.helper_at(target, call.eip) {
+            return self.as_routine(&call, helper, target, 0, None);
+        }
+        let Decoded::One(jump) = self.decode(target) else { return Callee::Itself(call) };
+        let slot = jump.ops[0];
+        if jump.op != JMP || jump.narrow || !is_slot(&slot) {
+            return Callee::Itself(call);
+        }
+        let stub = [target, jump.length as u32];
+        if let Some((helper, target)) = self.helper_by_slot(slot.value, call.eip) {
+            return self.as_routine(&call, helper, target, slot.value, Some(stub));
+        }
+        Callee::Itself(self.by_stub(call))
+    }
+
+    /// A call of an import's stub, which jumps through its slot, as one through that slot
+    /// (`thunkCall`).
+    fn by_stub(&mut self, call: Ins) -> Ins {
+        let target = call.ops[0].value;
+        if call.ops[0].kind != REL || call.narrow || !self.translatable(target) {
             return call;
         }
-        self.look_at_helper(target, call.eip);
         let Decoded::One(jump) = self.decode(target) else { return call };
         let slot = &jump.ops[0];
         if jump.op != JMP || jump.narrow || !is_slot(slot) {
             return call;
         }
-        self.look_at_slot(slot.value, call.eip);
-        if call.narrow {
-            return call;
-        }
         self.stubs.push([target, jump.length as u32]);
-        self.through.push([call.eip, slot.value]);
+        self.called.push(Called { eip: call.eip, routine: None, slot: slot.value });
         through_slot(&call, slot.value)
     }
 
-    /// Whether the function at `target` is one the JavaScript forms as what it amounts to.
-    fn look_at_helper(&mut self, target: u32, eip: u32) {
-        let mut head = [0; 16];
-        for (at, byte) in head.iter_mut().enumerate() {
-            *byte = self.read(target.wrapping_add(at as u32));
+    /// A call of the function at `target` as what it does; its bytes decide the code as the
+    /// region's own do, and so do those of the stub it was come to by.
+    fn as_routine(&mut self, call: &Ins, helper: Helper, target: u32, slot: u32,
+        stub: Option<[u32; 2]>) -> Callee
+    {
+        let kind = &ROUTINES[helper.kind as usize];
+        let more = records_of(kind) - 1;
+        if self.ins.n + self.extra + more >= INSTRUCTION_LIMIT {
+            return Callee::Full;
         }
-        for look in &LOOKS {
-            let (mut fnv, mut position) = (0x811c9dc5u32, 0x050c5d1fu32);
-            let mut masks = look.masks.iter().peekable();
-            for at in 0..look.length {
-                let mut byte = head[at as usize];
-                if masks.peek() == Some(&&at) {
-                    byte = 0;
-                    masks.next();
-                }
-                fnv = (fnv ^ byte as u32).wrapping_mul(0x01000193);
-                position = (position ^ (byte ^ at) as u32).wrapping_mul(0x01000193);
-            }
-            if look.keys.contains(&((position ^ fnv >> 16) & 0x3fffffff)) {
-                self.nope(Why::Helper, eip);
-            }
+        let word = helper.word.filter(|_| kind.does != does::NONE)
+            .map_or(0, |at| dword(self, target.wrapping_add(at as u32)));
+        if let Some(stub) = stub {
+            self.stubs.push(stub);
         }
+        let first = target.wrapping_add(helper.first as u32);
+        self.stubs.push([first, (helper.end - helper.first) as u32]);
+        self.called.push(Called { eip: call.eip, slot, routine: Some(Routine { kind: helper.kind,
+            lead: 0, word, slot, target: if slot == 0 { 0 } else { target } }) });
+        self.extra += more;
+        Callee::Routine
     }
 
-    /// The function an import's slot holds, which may be a runtime helper too.
-    fn look_at_slot(&mut self, slot: u32, eip: u32) {
-        let target = self.dword(slot);
-        if target != 0 && self.translatable(target) {
-            self.look_at_helper(target, eip);
+    /// The runtime's function at `target`, if it is one.
+    fn helper_at(&mut self, target: u32, eip: u32) -> Option<Helper> {
+        let found = helper_at(self, target);
+        // One who does not form by itself has the other form the region.
+        if found.is_some() && !self.alone {
+            self.nope(Why::Helper, eip);
         }
+        found
+    }
+
+    /// The function an import's slot holds, where it is a runtime's with an operation of its own:
+    /// it, and where it lies.
+    fn helper_by_slot(&mut self, slot: u32, eip: u32) -> Option<(Helper, u32)> {
+        let target = self.dword(slot);
+        if target == 0 || !self.translatable(target) {
+            return None;
+        }
+        self.helper_at(target, eip)
+            .filter(|helper| ROUTINES[helper.kind as usize].does != does::NONE)
+            .map(|helper| (helper, target))
     }
 
     fn dword(&mut self, at: u32) -> u32 {
-        (0..4).fold(0, |word, byte| {
-            word | (self.read(at.wrapping_add(byte)) as u32) << (8 * byte)
-        })
+        dword(self, at)
     }
 
     /// The places the run was seen to go to from an instruction, where it was looked at.
@@ -954,6 +1027,14 @@ impl Former {
         true
     }
 
+    /// Counts an instruction or a call in a block, its last.
+    fn took(&mut self, index: usize, one: &Ins) {
+        self.ins.push(one.eip);
+        self.blocks[index].count += 1;
+        self.blocks[index].end = one.eip.wrapping_add(one.length as u32);
+        self.predicted_bytes += if self.predicting { one.length as usize } else { 0 };
+    }
+
     /// Forms a block; whether the region's caps cut it.
     fn form_block(&mut self, start: u32, bytes: &mut usize, bytes_most: usize) -> bool {
         let index = self.add_block(start);
@@ -974,7 +1055,7 @@ impl Former {
                 return false;
             }
             let apart = if self.predicting { 0 } else { self.predicted_bytes };
-            if self.ins.n >= INSTRUCTION_LIMIT || *bytes >= bytes_most + apart {
+            if self.ins.n + self.extra >= INSTRUCTION_LIMIT || *bytes >= bytes_most + apart {
                 self.set_exit(exit, Kind::Cut, eip, &[]);
                 return true;
             }
@@ -994,8 +1075,22 @@ impl Former {
                 self.nope(Why::Forming, eip);
                 return false;
             }
-            if one.op == CALL {
-                one = self.look_at_callee(one);
+            if one.op == CALL && helpers::any() {
+                match self.look_at_callee(one) {
+                    Callee::Itself(call) => one = call,
+                    Callee::Full => {
+                        self.set_exit(exit, Kind::Cut, eip, &[]);
+                        return true;
+                    }
+                    Callee::Routine => {
+                        self.took(index, &one);
+                        *bytes += one.length as usize;
+                        eip = end as u32;
+                        continue;
+                    }
+                }
+            } else if one.op == CALL {
+                one = self.by_stub(one);
             }
             // Two instructions of zeros in a row are a page's fill, not code.
             if one.length == 2 && self.zeros(eip) {
@@ -1017,12 +1112,9 @@ impl Former {
             if self.why.0 != Why::Emitted {
                 return false;
             }
-            self.ins.push(one.eip);
-            self.blocks[index].count += 1;
+            self.took(index, &one);
             *bytes += one.length as usize;
-            self.predicted_bytes += if self.predicting { one.length as usize } else { 0 };
             eip = end as u32;
-            self.blocks[index].end = eip;
             self.overlapping |= end > limit;
             if !self.exit_of(&one, exit) {
                 continue;
@@ -1329,8 +1421,9 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
         predicted_blocks: 0,
         predicted_bytes: 0,
         heated: false,
-        stubs: working(arena, INSTRUCTION_LIMIT / 5),
-        through: working(arena, INSTRUCTION_LIMIT / 5),
+        stubs: working(arena, 2 * CALLS),
+        called: working(arena, CALLS),
+        extra: 0,
         candidate: entry,
     };
     // Row 0 is no start, and exit 0 the one a leaf's instructions are looked at with.
@@ -1375,7 +1468,14 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
         let table = f.tables[k];
         lanes.code(&mut f, table.address, table.address + 4 * table.count);
     }
-    // Each stub once, by its address: its bytes decide the code as the region's own do.
+    // The slots its calls were formed as a routine through, then each stub and routine once, by
+    // its address: their bytes decide the code as the region's own do.
+    let mut slot = 0;
+    while let Some(next) = f.called.items().iter().filter_map(|call| call.routine)
+        .map(|routine| routine.slot).filter(|&next| next > slot).min() {
+        slot = next;
+        lanes.code(&mut f, slot, slot.wrapping_add(4));
+    }
     f.stubs.t.items_mut()[..f.stubs.n].sort_unstable();
     let met = core::mem::replace(&mut f.stubs.n, 0);
     for k in 0..met {
@@ -1413,6 +1513,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
         entry,
         blocks,
         ins: Vek::none(),
+        called: arena.settle(f.called.t.part(0, f.called.n)),
         targets,
         tables: filled(arena.settle(f.tables.t.part(0, f.tables.n))),
         table_entries: kept(arena, f.table_entries),
@@ -1425,28 +1526,33 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
         sources: filled(arena.settle(f.spans.t.part(0, f.spans.n))),
         source_bytes,
     };
-    let through = arena.settle(f.through.t.part(0, f.through.n));
     arena.aside_to(mark);
     // The records, now that what found them is given back.
-    region.decode(arena, text, through.items());
+    region.decode(arena, text, f.ins.n + f.extra);
     Ok((region, left))
 }
 
 impl Region {
-    /// The records of its instructions, by its blocks and the code; `through` are its calls of
-    /// import stubs, an address and the slot.
-    pub fn decode(&mut self, arena: &mut Arena, text: Text, through: &[[u32; 2]]) {
-        let count = self.blocks.items().iter().map(|block| block.count as usize).sum();
-        self.ins = arena.list(count);
+    /// The records of its instructions, by its blocks, its calls formed as something else and the
+    /// code: `most` at most.
+    pub fn decode(&mut self, arena: &mut Arena, text: Text, most: usize) {
+        self.ins = arena.list(most);
         for block in self.blocks.items_mut() {
             let mut eip = block.start as u32;
             block.first = self.ins.n as u32;
-            for _ in 0..block.count {
-                let one = text.one(eip, through);
-                self.ins.push(one);
+            while eip != block.end as u32 {
+                let one = text.one(eip, self.called.items());
+                match self.called.items().iter().find(|call| call.eip == eip) {
+                    Some(&Called { routine: Some(routine), .. }) => {
+                        let _ = expand(&mut self.ins, &one, routine);
+                    }
+                    _ => { self.ins.push(one); }
+                }
                 eip = one.next();
             }
+            block.count = self.ins.n as u32 - block.first;
         }
+        arena.trim(&mut self.ins);
     }
 }
 

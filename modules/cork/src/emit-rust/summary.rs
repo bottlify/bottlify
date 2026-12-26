@@ -26,6 +26,8 @@ mod part {
     pub const SOURCES: usize = 5;
     pub const CALLS: usize = 6;
     pub const EMPTIES: usize = 7;
+    /// The words of the C runtime functions formed in: how often each, and its name.
+    pub const CRT: usize = 8;
     pub const FLAGS: usize = 9;
     pub const BYTES: usize = 10;
     pub const HEADER: usize = 11;
@@ -69,6 +71,30 @@ fn empty_code(region: &Region, index: &Index, block: &Block) -> u32 {
     0
 }
 
+/// The import slots its calls were formed as a routine through, each once by address.
+pub fn slots_of(region: &Region) -> impl Iterator<Item = u32> + '_ {
+    let mut last = 0;
+    core::iter::from_fn(move || {
+        last = region.called.items().iter().filter_map(|call| call.routine)
+            .map(|routine| routine.slot).filter(|&slot| slot > last).min()?;
+        Some(last)
+    })
+}
+
+/// Each routine made by its name, in the order they are met (`putCrt`).
+fn routines_made(region: &Region, out: &mut Vek<u32>) {
+    let made = || region.ins.items().iter().filter(|one| one.op == CRT)
+        .map(|one| &ROUTINES[one.routine().kind as usize]);
+    for (nth, what) in made().enumerate() {
+        if made().take(nth).any(|before| before.does == what.does) {
+            continue;
+        }
+        out.push(made().filter(|other| other.does == what.does).count() as u32);
+        out.push(what.name.len() as u32);
+        what.name.iter().for_each(|&letter| { out.push(letter as u32); });
+    }
+}
+
 /// The summary of a region formed here, entered at an x87 top. `stubs`: the import stubs its calls
 /// go through, each once in order.
 pub fn summarise(arena: &mut Arena, region: &Region, stubs: &[[u32; 2]], entry_top: u32)
@@ -83,7 +109,8 @@ pub fn summarise(arena: &mut Arena, region: &Region, stubs: &[[u32; 2]], entry_t
         T::none()
     };
     let most = part::HEADER + 6 * blocks.len() + region.granted.n + region.reads.n + region.pages.n
-        + region.targets.n + 3 * region.tables.n + 2 * stubs.len() + 3 * region.sources.n;
+        + region.targets.n + 3 * region.tables.n + 2 * stubs.len() + 3 * region.sources.n
+        + 3 * region.called.len() + 20 * ROUTINES.len();
     let mut out: Vek<u32> = arena.list(most);
     (0..part::HEADER).for_each(|_| { out.push(0); });
     for block in blocks {
@@ -119,6 +146,7 @@ pub fn summarise(arena: &mut Arena, region: &Region, stubs: &[[u32; 2]], entry_t
         [address, 0, length].iter().for_each(|&word| { out.push(word); });
     };
     region.tables.items().iter().for_each(|one| table(&mut out, one.address, 4 * one.count));
+    slots_of(region).for_each(|slot| table(&mut out, slot, 4));
     counted(&mut out, part::TABLES, 3);
     stubs.iter().flatten().for_each(|&word| { out.push(word); });
     counted(&mut out, part::HELPERS, 2);
@@ -139,6 +167,8 @@ pub fn summarise(arena: &mut Arena, region: &Region, stubs: &[[u32; 2]], entry_t
         }
     }
     counted(&mut out, part::EMPTIES, 2);
+    routines_made(region, &mut out);
+    counted(&mut out, part::CRT, 1);
     out[part::FLAGS] = if facts.active { X87_CODE } else { 0 }
         | if region.ins.items().iter().any(through_esp) { STACK } else { 0 };
     out[part::BYTES] = region.bytes as u32;

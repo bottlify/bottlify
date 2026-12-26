@@ -93,9 +93,9 @@ SETS.forEach((set, which)=>{
 });
 
 /** What a translator's thread gives the Rust for all of it. */
-const THREAD_ROOM = 1 << 20;
+const THREAD_ROOM = RUST_BYTES;
 /** Where the guest's code is put, past the emitter. */
-const CODE_AT = 2 << 20;
+const CODE_AT = RUST_BYTES + (1 << 20);
 
 /** Ways out few programs have: a write to the host's port, bytes that are no instruction, one
  * that always faults, a `loop`; and a callee of three calls, which each get a copy of it. */
@@ -210,7 +210,7 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
             met.push([told.taken.regions, told.why.get('room') ?? 0]);
             assert.ok(![...told.why.keys()].some(why=>why.startsWith('fault')), [...told.why.keys()]
                 .join(', '));
-        }, batch, [214 << 10, 264 << 10, 364 << 10, 576 << 10]);
+        }, batch, [240 << 10, 290 << 10, 390 << 10, 600 << 10]);
         assert.deepEqual(differences, []);
         assert.equal(refused, 0);
     }
