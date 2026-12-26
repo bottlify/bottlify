@@ -21,6 +21,7 @@ const [AF_INET, SOCK_STREAM, IPPROTO_TCP] = [2, 1, 6];
 const [FIONBIO, IOCTL_AFD_POLL, AFD_POLL_READ, AFD_POLL_WRITE] = [0x8004667e, 0x12024, 1, 4];
 const [WSA_IO_PENDING, WAIT_OBJECT_0, WAIT_TIMEOUT] = [997, 0, 258];
 const FD_READ = 1;
+const POLLRDNORM = 0x100;
 const WAIT_MS = 200;
 const A = 97;
 
@@ -28,7 +29,7 @@ const IMPORTS = {
     'KERNEL32.dll': ['ExitProcess', 'CreateEventA', 'WaitForSingleObject', 'GetOverlappedResult',
         'CreateIoCompletionPort', 'GetQueuedCompletionStatus'],
     'WS2_32.dll': ['WSAStartup', 'socket', 'bind', 'listen', 'connect', 'accept', 'send', 'recv',
-        'ioctlsocket', 'WSARecv', 'WSASend', 'WSAEventSelect', 'WSAGetLastError'],
+        'ioctlsocket', 'WSARecv', 'WSASend', 'WSAEventSelect', 'WSAGetLastError', 'WSAPoll'],
     'ntdll.dll': ['NtDeviceIoControlFile'],
 };
 
@@ -37,7 +38,7 @@ const DATA = {
     listener: 8, client: 8, server: 8, port: 8, key: 8, which: 8, count: 8, flags: 8, one: 8,
     events: 8, first: 32, firstEvent: 8, firstBytes: 16, firstBuffer: 16, second: 32,
     secondEvent: 8, secondBytes: 16, secondBuffer: 16, block: 16, poll: 64,
-    sent: [A, A + 1, 0, 0], big: 0x30000, bigBuffer: 16,
+    sent: [A, A + 1, 0, 0], polled: 16, big: 0x30000, bigBuffer: 16,
 };
 
 /** The two ends of a connection, `server` accepted. @param {Writer} w */
@@ -188,6 +189,27 @@ const CASES = {
             w.foldSame('which', 'one');
         },
         says: [WSA_IO_PENDING, 1, 1, 1, 7, 1],
+    },
+    'WSAPoll of a socket with a receive under way': {
+        run: w=>{
+            const look = (/** @type {number} */ timeout)=>{
+                w.load('server');
+                w.keep('polled');
+                w.store('polled', w.long ? 8 : 4, POLLRDNORM);
+                w.call('WSAPoll', [at('polled'), 1, timeout]);
+                w.fold();
+                // events and revents, a word each.
+                w.foldWord('polled', w.long ? 8 : 4);
+            };
+            receive(w, 'first');
+            send(w, 1);
+            look(0);
+            send(w, 1);
+            look(WAIT_MS);
+            ended(w, 'first');
+        },
+        says: [WSA_IO_PENDING, 1, 0, POLLRDNORM, 1, 1, POLLRDNORM * 0x10001,
+            WAIT_OBJECT_0, 1, 1],
     },
     'a send that waits for room': {
         run: w=>{

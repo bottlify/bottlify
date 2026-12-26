@@ -51,7 +51,7 @@ import {
     INADDR_ANY, SD_BOTH, SD_RECEIVE, SD_SEND, SOCK_DGRAM, SOCK_STREAM,
     SO_ERROR, SO_RCVBUF, SO_SNDBUF, WSAEADDRINUSE, WSAECONNREFUSED, WSAECONNRESET, WSAEINVAL,
     WSAEISCONN, WSAENOBUFS,
-    WSAENOTCONN, WSAENOTSOCK, WSAEOPNOTSUPP, WSAEWOULDBLOCK,
+    WSAENOTCONN, WSAENOTSOCK, WSAEOPNOTSUPP, WSAETIMEDOUT, WSAEWOULDBLOCK,
 } from './constants.js';
 import { ownedBytes, writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
@@ -76,6 +76,7 @@ import { TRANSPORT_LOST, asNetwork } from './transport.js';
  * @property {(error: unknown) => void} refuse
  * @property {boolean} trying
  * @property {boolean} ended
+ * @property {ReturnType<typeof timerAt> | null} timer
  */
 
 /**
@@ -200,6 +201,7 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
     /** @param {Operation} operation */
     const leave = operation=>{
         operation.ended = true;
+        operation.timer?.clear();
         for (const socket of operation.watched)
         {
             socket.operations = socket.operations.filter(
@@ -492,6 +494,7 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
                 // Recorded as well as returned: a non-blocking connect learns
                 // why from getsockopt(SO_ERROR) and never sees this value.
                 socket.error = opened.error;
+                wake(socket);
                 return failure(opened.error);
             }
             socket.remote = wanted;
@@ -950,14 +953,24 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
          * @param {() => any} attempt  Returns an outcome, or an error of WSAEWOULDBLOCK.
          * @param {(outcome: any) => void} settle
          * @param {(error: unknown) => void} refuse  What `attempt` or `settle` threw.
+         * @param {number | null} [timeoutMs]  After it the outcome is WSAETIMEDOUT; null for none.
          */
-        onceReady(watched, attempt, settle, refuse){
-            const operation = { watched, attempt, settle, refuse, trying: false, ended: false };
+        onceReady(watched, attempt, settle, refuse, timeoutMs = null){
+            /** @type {Operation} */
+            const operation = { watched, attempt, settle, refuse, trying: false, ended: false,
+                timer: null };
             for (const socket of watched)
             {
                 socket.operations.push(operation);
             }
             tryAgain(operation);
+            if (timeoutMs !== null && !operation.ended)
+            {
+                operation.timer = timerAt(deadlineOf(timeoutMs), ()=>{
+                    leave(operation);
+                    settle(failure(WSAETIMEDOUT));
+                });
+            }
         },
 
         /**

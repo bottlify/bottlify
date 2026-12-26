@@ -35,9 +35,10 @@ import {
     ADDRINFO, AF_INET, AF_UNSPEC, AI_CANONNAME, AI_NUMERICHOST, AI_PASSIVE,
     FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_MAX_EVENTS, FD_READ, FD_WRITE, FIONBIO, FIONREAD,
     FROM_PROTOCOL_INFO, HOSTENT, INADDR_ANY, INADDR_LOOPBACK, INADDR_NONE, INVALID_SOCKET,
-    NI_DGRAM, NI_NAMEREQD, NI_NUMERICHOST, NI_NUMERICSERV, PROTOENT, SD_BOTH,
+    NI_DGRAM, NI_NAMEREQD, NI_NUMERICHOST, NI_NUMERICSERV, POLLERR, POLLHUP, POLLNVAL,
+    POLLRDBAND, POLLRDNORM, POLLWRNORM, PROTOENT, SD_BOTH,
     SOCKET_ERROR, SOCK_DGRAM, SOCK_RAW, SOCK_RDM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
-    SOCKET_ADDRESS_LIST, SO_TYPE, WSABUF, WSADESCRIPTION, WSAMSG, WSAPROTOCOL_INFO,
+    SOCKET_ADDRESS_LIST, SO_TYPE, WSABUF, WSADESCRIPTION, WSAMSG, WSAPOLLFD, WSAPROTOCOL_INFO,
     WSASYSSTATUS,
     WSAEAFNOSUPPORT, WSAEFAULT, WSAEINVAL, WSAENOTSOCK, WSAEMSGSIZE, WSAEOPNOTSUPP,
     WSAESOCKTNOSUPPORT, WSAEWOULDBLOCK, WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSANO_DATA,
@@ -288,6 +289,7 @@ class PendingSend extends ByteRange {
  *           TransmitFile reads its file through ReadFile. Absent, those
  *           calls are refused.
  * @property {(api: string, detail: string) => void} [divergence]
+ * @property {boolean} [tellsFailedConnect]  WSAPoll does, as Windows 10 from its 2004 on.
  * @property {(name: string) => number | Promise<number>} [extension]
  *           Where mswsock's export of this name is, mswsock loaded first if
  *           it is not yet, as ws2_32 loads it for its provider; zero for one
@@ -526,12 +528,13 @@ export function createWinsockFunctions(host){
     /**
      * What a call that waits answers, once its socket lets it.
      *
-     * @param {any} socket
+     * @param {any[]} watched  Its own socket first, or all it asks after.
      * @param {() => any} attempt  Returns an outcome, or an error of WSAEWOULDBLOCK.
+     * @param {number | null} [timeoutMs]
      * @returns {Promise<any>}
      */
-    const until = (socket, attempt)=>new Promise((resolve, reject)=>
-        registry.onceReady([socket], attempt, resolve, reject));
+    const until = (watched, attempt, timeoutMs = null)=>new Promise((resolve, reject)=>
+        registry.onceReady(watched, attempt, resolve, reject, timeoutMs));
 
     /**
      * The shape every blocking call here shares: try it, and if it would block,
@@ -551,7 +554,7 @@ export function createWinsockFunctions(host){
         {
             return fail(WSAEWOULDBLOCK);
         }
-        return andThen(until(socket, attempt), settle);
+        return andThen(until([socket], attempt), settle);
     };
 
     /**
@@ -658,7 +661,7 @@ export function createWinsockFunctions(host){
         const rest = restOf(socket, bytes, sent);
         try
         {
-            return await until(socket, rest.attempt);
+            return await until([socket], rest.attempt);
         }
         finally
         {
@@ -852,6 +855,29 @@ export function createWinsockFunctions(host){
     const writeReady = (args, ready)=>(!writeFdSet(args[1], ready.read)
         || !writeFdSet(args[2], ready.write) || !writeFdSet(args[3], ready.except)
         ? fail(WSAEFAULT) : ok(ready.read.length + ready.write.length + ready.except.length));
+
+    /**
+     * What WSAPoll tells of a socket: what it was asked, and always an end or an error. The end
+     * of what the peer sends is POLLHUP, and nothing to read once all of it was read.
+     *
+     * @param {any} socket @param {number} events
+     */
+    const polled = (socket, events)=>{
+        if (socket.closed)
+        {
+            return POLLNVAL;
+        }
+        if (isStream(socket) && !socket.connected && !socket.listening)
+        {
+            // A connect that failed is told of from Windows 10 2004 on; before, never.
+            return socket.error !== 0 && host.tellsFailedConnect
+                ? POLLHUP | POLLERR | events & POLLWRNORM : 0;
+        }
+        const readable = socket.rx.length > 0 || socket.backlog.length > 0;
+        return (readable ? events & POLLRDNORM : 0)
+            | (registry.writable(socket) ? events & POLLWRNORM : 0)
+            | (socket.finished ? POLLHUP : 0) | (socket.error !== 0 ? POLLERR : 0);
+    };
 
     /** A select() that waits, over lists of its own: another may be asked meanwhile.
      * @param {number[]} args  its own @param {number | null} milliseconds */
@@ -1400,7 +1426,7 @@ export function createWinsockFunctions(host){
         {
             return fail(WSAEWOULDBLOCK);
         }
-        return andThen(until(socket, attempt),
+        return andThen(until([socket], attempt),
             (/** @type {any} */ outcome)=>answer(deliver(outcome)));
     };
 
@@ -2204,6 +2230,64 @@ export function createWinsockFunctions(host){
                 return milliseconds === 0
                     || ready.read.length + ready.write.length + ready.except.length > 0
                     ? writeReady(args, ready) : selectSoon(args.slice(), milliseconds);
+            },
+        },
+
+        /**
+         * What each of the sockets is ready for, once one is or the time is over. An entry that
+         * names no socket is told POLLNVAL and not counted; one closed during the wait is.
+         */
+        WSAPoll: {
+            sig: 'int WSAPoll(LPWSAPOLLFD fdArray, ULONG fds, INT timeout)',
+            /** @param {number[]} args */
+            handler: ([array, fds, timeout])=>{
+                const count = fds >>> 0;
+                if (count === 0 || array === 0)
+                {
+                    return fail(count === 0 ? WSAEINVAL : WSAEFAULT);
+                }
+                const layout = WSAPOLLFD.at(POINTER);
+                /** @type {{ at: number, events: number, socket: any }[]} */
+                const asked = [];
+                let refused = false;
+                for (let index = 0; index < count; index++)
+                {
+                    const at = array + index * layout.SIZE;
+                    const events = guest.u16(at + layout.events);
+                    asked.push({ at: at + layout.revents, events,
+                        socket: socketOf(guest.ptr(at + layout.fd)) ?? null });
+                    // A negative number is no socket's, and nothing asked of it is judged.
+                    refused ||= (events & ~(POLLRDNORM | POLLRDBAND | POLLWRNORM)) !== 0
+                        && guest.i32(at + layout.fd + POINTER - 4) >= 0;
+                }
+                const watched = [...new Set(asked.map(({ socket })=>socket)
+                    .filter(socket=>socket !== null))];
+                const none = watched.length === 0;
+                asked.forEach(({ at, socket })=>
+                    guest.set16(at, socket === null && (none || !refused) ? POLLNVAL : 0));
+                if (none || refused)
+                {
+                    return fail(none ? WSAENOTSOCK : WSAEINVAL);
+                }
+                const look = ()=>{
+                    let ready = 0;
+                    for (const { at, events, socket } of asked)
+                    {
+                        const told = socket === null ? 0 : polled(socket, events);
+                        if (told !== 0)
+                        {
+                            guest.set16(at, told);
+                            ready++;
+                        }
+                    }
+                    return ready > 0 ? { value: ready } : { error: WSAEWOULDBLOCK };
+                };
+                /** @param {any} outcome */
+                const answer = outcome=>ok(outcome.error ? 0 : outcome.value);
+                const now = look();
+                return !now.error || (timeout | 0) === 0 ? answer(now)
+                    : andThen(until(watched, look, (timeout | 0) < 0 ? null : timeout | 0),
+                        answer);
             },
         },
 

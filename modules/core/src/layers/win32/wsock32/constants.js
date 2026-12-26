@@ -123,6 +123,15 @@ export const WSAPROTOCOL_INFO = struct([['dwServiceFlags1', 'u32'], ['dwServiceF
     ['iProtocolMaxOffset', 'i32'], ['iNetworkByteOrder', 'i32'], ['iSecurityScheme', 'i32'],
     ['dwMessageSize', 'u32'], ['dwProviderReserved', 'u32'], ['szProtocol', 'tchar', 256]]);
 
+/** WSAPOLLFD: a socket, what WSAPoll is asked of it and what it answers. */
+export const WSAPOLLFD = struct([['fd', 'ptr'], ['events', 'i16'], ['revents', 'i16']]);
+export const POLLERR = 0x0001;
+export const POLLHUP = 0x0002;
+export const POLLNVAL = 0x0004;
+export const POLLWRNORM = 0x0010;
+export const POLLRDNORM = 0x0100;
+export const POLLRDBAND = 0x0200;
+
 /** WSABUF, one piece of what a call sends or receives. */
 export const WSABUF = struct([['len', 'u32'], ['buf', 'ptr']]);
 
