@@ -79,7 +79,7 @@ and branches 3.0, arithmetic 2.4, registers moved 2.1 and the state block 1.4.
 | 1.87 | 0.11 | 0.06 | 0.08 | 0.05 | 0.07 | 2.23 |
 
 So all that is not the work is 0.36, a sixth, in a region of 3.2 % of the run: taken away whole it
-gives 0.1 % of the run. (The first version of this page said 1.5 for this function; it divided by a wider
+gives 0.2 % of the run. (The first version of this page said 1.5 for this function; it divided by a wider
 share.) By rule: the precision tested once at an entry (`wideFirst`) saves 5.0 % of the run, the
 stack's shape (`x87Shapes`) 1.3 %, `floatSingles` nothing here. What is left of x87 is in its short
 blocks: 499950 (43 % x87, 5.4 a block) takes 4.36, 1.16 of it spills.
