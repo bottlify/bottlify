@@ -2373,8 +2373,6 @@
   "codeBlockPages"
  ],
  "modules/cork/src/runtime/publish.js": [
-  "an empty default of applyRelink",
-  "an empty default of publishBatch",
   "an empty default of publishBatch",
   "an empty default of publishLater",
   "compileOn",
@@ -2407,8 +2405,6 @@
   "pagesOf"
  ],
  "modules/cork/src/runtime/translators.js": [
-  "(anonymous)",
-  "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"
  ],

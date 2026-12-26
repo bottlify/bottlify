@@ -222,13 +222,9 @@ export function createRelink(state){
                 }
             }
         }
-        if (rt.uncompiled.size === 0)
+        for (const { relink } of rt.compiling)
         {
-            return false;
-        }
-        for (const one of rt.uncompiled)
-        {
-            if ((one.relink?.store ?? null) !== null)
+            if (relink !== undefined)
             {
                 return true;
             }
@@ -1593,10 +1589,7 @@ export function createRelink(state){
         if (translator !== null)
         {
             const pending = { id: ++rt.workerRequest, relink: chunk, store, at: performance.now(),
-                alone: true,
-                // What a program runs now is compiled there; the rest as it is next called.
-                ahead: chunk.flatMap(({ entry }, at)=>(rt.entered.lately(entry) ? [`r${at}`]
-                    : [])) };
+                alone: true };
             rt.postBatch(translator, pending, relink, transfer);
             rt.stretches?.event(`chunk out, ${chunk.length} regions`);
             return true;
