@@ -27,7 +27,7 @@ import { glPrograms } from './programs.fixture.js';
 import { deviceCopy } from './device-copy.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
-import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { freshSpace, roomy, testScratch } from '../../cache/testing.fixture.js';
 import { createScratches } from '../../cache/scratch.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
@@ -106,7 +106,7 @@ export function rig(){
         }
     };
     // The context's and the renderer's rooms in the run's cache, counted.
-    const rooms = createScratches(roomy.api.hold);
+    const rooms = createScratches(freshSpace('scratch').hold);
     /** @type {(name: string, length: number) => any} */
     const holds = (name, length)=>rooms.hold(name, length);
     const renderer = createGpuRenderer({

@@ -17,7 +17,7 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { createScratches } from '../../cache/scratch.js';
-import { roomy } from '../../cache/testing.fixture.js';
+import { freshSpace, roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { createOpenglRoot } from './root.js';
 import { glRun } from './run.fixture.js';
@@ -448,7 +448,7 @@ test('a store made anew at about its size keeps its room, holds what was given o
 
 test('a stream defined small between its large stores asks the cache for no room after its first'
     + ' frame', ()=>{
-    const rooms = createScratches(roomy.api.hold);
+    const rooms = createScratches(freshSpace('scratch').hold);
     const root = createOpenglRoot({ run: glRun, holds: rooms.hold });
     const gl = /** @type {any} */ (root.CreateContext({}));
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
