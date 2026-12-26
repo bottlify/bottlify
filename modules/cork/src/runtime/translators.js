@@ -530,6 +530,8 @@ export function createTranslators(state){
      * @param {Pending} pending @param {{ needed: number, own: number } | undefined} made */
     const giveRoom = (pending, made)=>batchRooms.answered(pending.room,
         (pending.relink ?? pending.metas ?? [0]).length, made);
+    /** @param {Promise<WebAssembly.Module>} compiled @param {any} ahead */
+    const withAhead = async(compiled, ahead)=>compiledAhead(await compiled, ahead);
     /** An answer's bytes compiled, and what is asked ahead of them, those left out passed over.
      * @param {Pending} pending @param {Uint8Array} bytes */
     const moduleOf = (pending, bytes)=>{
