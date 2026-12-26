@@ -17,7 +17,7 @@ import { CdpEndpoint } from './cdp.mjs';
 
 /**
  * @typedef {object} DrawFigures
- * @property {number} frames  submits with a draw in them
+ * @property {number} frames  recordings (`GPUCommandEncoder.finish`) with a draw in them
  * @property {number} draws
  * @property {Record<string, number>} after  draws by what differs from the draw before in its
  *     pass: each in one, the first that holds
@@ -26,6 +26,7 @@ import { CdpEndpoint } from './cdp.mjs';
  * @property {number} againWhole  the same with every uniform at its place of then
  * @property {number} inOrder  those of `again` in the frame before's very place, from its start
  * @property {number} sameFrames  frames of which every draw was so
+ * @property {number} groups  the bind groups each frame bound, told apart, added up
  */
 
 /**
@@ -36,7 +37,7 @@ import { CdpEndpoint } from './cdp.mjs';
  */
 export function countDraws(scope){
     const pass = scope.GPURenderPassEncoder.prototype;
-    const queue = scope.GPUQueue.prototype;
+    const recording = scope.GPUCommandEncoder.prototype;
     /** @type {[any, string, Function][]} */
     const own = [];
     const wrap = (/** @type {any} */ on, /** @type {string} */ name, /** @type {Function} */ before)=>{
@@ -66,9 +67,11 @@ export function countDraws(scope){
     const figures = { frames: 0, draws: 0, after: /** @type {Record<string, number>} */ ({
         'the first of its pass': 0, 'nothing but its range': 0, 'uniforms\' places alone': 0,
         'places in the same buffers': 0, 'other buffers': 0, 'other bind groups': 0,
-        'another pipeline': 0 }),
+        'a rectangle, reference or constant': 0, 'another pipeline': 0 }),
     calls: /** @type {Record<string, number>} */ ({}), again: 0, againWhole: 0, inOrder: 0,
-    sameFrames: 0 };
+    sameFrames: 0, groups: 0 };
+    /** Bound since the last frame ended. @type {Set<number>} */
+    const bound = new Set();
     const called = (/** @type {string} */ name)=>{
         figures.calls[name] = (figures.calls[name] ?? 0) + 1;
     };
@@ -81,6 +84,7 @@ export function countDraws(scope){
         called('setBindGroup');
         const state = stateOf(on);
         state.groups[at] = idOf(group);
+        bound.add(state.groups[at]);
         state.offsets[at] = offsets
             ? Array.from(from === undefined ? offsets : offsets.subarray(from, from + count)).join()
             : '';
@@ -114,33 +118,38 @@ export function countDraws(scope){
     /** @param {string} name @param {any} on @param {any[]} args */
     const drawn = (name, on, args)=>{
         const state = stateOf(on);
-        const now = { pipeline: `${state.pipeline}|${state.setViewport}|${state.setScissorRect}|${
-            state.setStencilReference}|${state.setBlendConstant}`, groups: state.groups.join(),
+        const now = { pipeline: state.pipeline, rest: `${state.setViewport}|${
+            state.setScissorRect}|${state.setStencilReference}|${state.setBlendConstant}`,
+        groups: state.groups.join(),
         offsets: state.offsets.join(';'), buffers: `${state.vertices}|${state.index}`,
         places: `${state.starts}|${state.indexStart}` };
         const { last } = state;
         const how = last === null ? 'the first of its pass'
             : now.pipeline !== last.pipeline ? 'another pipeline'
-                : now.groups !== last.groups ? 'other bind groups'
-                    : now.buffers !== last.buffers ? 'other buffers'
-                        : now.places !== last.places ? 'places in the same buffers'
-                            : now.offsets !== last.offsets ? 'uniforms\' places alone'
-                                : 'nothing but its range';
+                : now.rest !== last.rest ? 'a rectangle, reference or constant'
+                    : now.groups !== last.groups ? 'other bind groups'
+                        : now.buffers !== last.buffers ? 'other buffers'
+                            : now.places !== last.places ? 'places in the same buffers'
+                                : now.offsets !== last.offsets ? 'uniforms\' places alone'
+                                    : 'nothing but its range';
         figures.after[how]++;
         figures.draws++;
         state.last = now;
-        const said = `${now.pipeline}/${now.groups}/${now.buffers}/${now.places}/${name}${
+        const said = `${now.pipeline}/${now.rest}/${now.groups}/${now.buffers}/${now.places}/${name}${
             args.map(arg=>(typeof arg === 'object' ? idOf(arg) : arg))}`;
         frame.push({ said, whole: `${said}/${now.offsets}` });
     };
     ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect'].forEach(name=>
         wrap(pass, name, (/** @type {any} */ on, /** @type {any[]} */ args)=>drawn(name, on, args)));
-    wrap(queue, 'submit', ()=>{
+    // Not at `submit`: other instruments of a run put their own on the queue, past any wrap here.
+    wrap(recording, 'finish', ()=>{
         if (frame.length === 0)
         {
             return;
         }
         figures.frames++;
+        figures.groups += bound.size;
+        bound.clear();
         /** @type {Map<string, number>} */
         const had = new Map();
         for (const { said, whole } of before)
@@ -241,16 +250,21 @@ export function describeDraws(threads){
     }
     return threads.flatMap(({ thread, figures })=>{
         const { frames, draws } = figures;
+        if (frames === 0)
+        {
+            return [`${thread}: not measured: ${draws} draws, and no recording of them ended`];
+        }
         const share = (/** @type {number} */ count)=>`${(count / draws * 100).toFixed(1)} %`;
-        return [`${thread}: ${frames} submits, ${(draws / frames).toFixed(1)} draws each`,
-            '  a draw differs from the one before it in',
-            ...Object.entries(figures.after).map(([how, count])=>
-                `    ${share(count).padStart(7)}  ${how}`),
-            '  calls beside a draw: ' + Object.entries(figures.calls).map(([name, count])=>
-                `${name} ${(count / draws).toFixed(2)}`).join(', '),
-            `  of the submit before: ${share(figures.again)} said again wherever,`
+        return [`${thread}: ${frames} recordings, ${(draws / frames).toFixed(1)} draws`
+            + ` and ${(figures.groups / frames).toFixed(1)} bind groups each`,
+        '  a draw differs from the one before it in',
+        ...Object.entries(figures.after).map(([how, count])=>
+            `    ${share(count).padStart(7)}  ${how}`),
+        '  calls beside a draw: ' + Object.entries(figures.calls).map(([name, count])=>
+            `${name} ${(count / draws).toFixed(2)}`).join(', '),
+        `  of the recording before: ${share(figures.again)} said again wherever,`
             + ` ${share(figures.inOrder)} in its very place from the start,`
             + ` ${share(figures.againWhole)} with every uniform's place too;`
-            + ` ${figures.sameFrames} submits the same throughout`];
+            + ` ${figures.sameFrames} recordings the same throughout`];
     });
 }
