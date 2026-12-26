@@ -169,7 +169,8 @@ test('a place moved under the translated code is another layout, whose code is a
             const places = structuredClone(PLACES);
             [...path].reduce((at, step)=>/** @type {any} */ (at)[step], /** @type {any} */ (places))[
                 name] = value + 4;
-            assert.notEqual(keyOf(layoutId(fields, placesHash(places))), keyOf(id), [...path, name].join('.'));
+            assert.notEqual(keyOf(layoutId(fields, placesHash(places))), keyOf(id),
+                [...path, name].join('.'));
             moved++;
         }
     };
