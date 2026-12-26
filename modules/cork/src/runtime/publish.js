@@ -688,6 +688,10 @@ export function createPublish(state, onPublished){
                 counts.dropped++;
                 askAgain(metas[i]);
             }
+            else if (message.startsWith(REFUSED) && refusedNow(metas[i]))
+            {
+                askAgain(metas[i]);
+            }
             else
             {
                 // Nobody wrote its code, and its own copy forms another region: a record that
@@ -747,6 +751,7 @@ export function createPublish(state, onPublished){
                 continue;
             }
             foldTranslation(rows, i);
+            refusedOnce.size > 0 && takenAgain(metas[i]);
             const at = rowAt(rows, i);
             if (waiting !== null)
             {
@@ -767,6 +772,23 @@ export function createPublish(state, onPublished){
         return published + here;
     };
 
+    /** The regions a module was refused for once, till they are taken: no emitter makes such bytes
+     * of the code its tests know, so they may have been changed on the way, and are made again.
+     * Refused twice, they are what the emitter makes. @type {Set<number>} */
+    const refusedOnce = new Set();
+    /** Whether a region is refused for the first time. @param {any} one */
+    const refusedNow = ({ region: { entry }, entryTop })=>{
+        const key = keyOf(entry, entryTop);
+        return !refusedOnce.has(key) && refusedOnce.add(key).size > 0;
+    };
+    /** Says of one made again that the engine took it. @param {any} one */
+    const takenAgain = ({ region: { entry }, entryTop })=>{
+        if (refusedOnce.delete(keyOf(entry, entryTop)))
+        {
+            settings.onLoss?.(`the code at 0x${entry.toString(16)} is taken as it is made again:`
+                + ' the bytes refused were changed after they were made');
+        }
+    };
     /** Whether it was said that good bytes were not taken: once a run, as it is of all of it. */
     let saidNotTaken = false;
     /** The engine takes the module's bytes and made nothing of them, short of memory or of code
