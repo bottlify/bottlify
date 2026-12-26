@@ -83,6 +83,7 @@ import { createTexelStore } from '../internal/texel-store.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { storedToHalves } from '../d3d9/half.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
+import { DirtyLevels } from './dirty-levels.js';
 import { FrameCommands } from './frame-commands.js';
 import { WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
@@ -3739,6 +3740,11 @@ export function createRenderer(options){
     const passing = Object.values(rooms);
     /** @param {typeof passing[number]} room */
     const roomShown = room=>room.shown();
+    /** The upload whose texels are being read out of the store (`uploadKept`). @type {any} */
+    let uploadPlayed = null;
+    /** @param {Uint8Array} data */
+    const sendPlayed = data=>sendTexels(uploadPlayed.surface, uploadPlayed, data,
+        uploadPlayed.blocks, uploadPlayed.y, uploadPlayed.height, true);
     /** The key of the next upload kept in the store: each upload its own. */
     let keptUploads = 0;
     // One id or several, comma-separated: a picture painted by a family of
@@ -6269,11 +6275,7 @@ export function createRenderer(options){
      * the staged path on the frame's own encoder.
      *
      * @param {any} surface a backend surface
-     * @param {{ format: string, mipLevel: number, width: number, height: number,
-     *           layer?: number, depth?: number, x?: number,
-     *           y?: number }} upload
-     *        `layer` is a cube's face; `depth` a volume level's slices, one after another;
-     *        `x` and `y` where a rectangle of the level goes.
+     * @param {import('./frame-commands.js').Upload} upload  read here, and not kept
      * @param {boolean} ordered @param {number} address @param {number} format
      * @param {number} [pitch] @param {boolean} [keepsBlocks] @param {any} [inspect]
      */
@@ -6282,7 +6284,8 @@ export function createRenderer(options){
     {
         const { width, height, mipLevel } = upload;
         const blocks = upload.format === ASTC_BLOCKS ? S3TC_OF[format] : undefined;
-        const rows = height * (upload.depth ?? 1);
+        const depth = upload.depth ?? 0;
+        const rows = height * (depth || 1);
         const info = FORMAT_INFO[format];
         const wide = info.wide;
         const native = format === D3DFMT.A8R8G8B8 || format === D3DFMT.Q8W8V8U8
@@ -6292,27 +6295,21 @@ export function createRenderer(options){
         const length = keepsBlocks ? surfaceBytes(format, width, rows) : width * rows * output;
         // A dump outlives even the frame's final replay. Only a captured top level
         // has an independent owner, shared with the upload while the cache takes it.
-        const capture = inspect && dumpDraws && mipLevel === 0;
+        const capture = inspect !== null && dumpDraws && mipLevel === 0;
         const save = capture && (uploaded.has(inspect.id) || uploaded.size < TEXTURE_DUMP_LIMIT);
-        /** @param {Uint8Array} [into] */
-        const read = into=>{
-            const texels = texelsFrom(address, format, width, rows, pitch, native,
-                output, keepsBlocks, into);
-            if (inspect && width * height <= 16)
-            {
-                (inspect.tails ??= {})[mipLevel] = [...texels];
-            }
-            if (capture)
-            {
-                inspect.census = censusOf(texels);
-                if (save)
-                {
-                    uploaded.set(inspect.id, { id: inspect.id, format, width, height,
-                        texels, gpu: inspect.gpu });
-                }
-            }
-            return texels;
-        };
+        reading.address = address;
+        reading.format = format;
+        reading.width = width;
+        reading.height = height;
+        reading.rows = rows;
+        reading.pitch = pitch;
+        reading.native = native;
+        reading.output = output;
+        reading.keepsBlocks = keepsBlocks;
+        reading.mipLevel = mipLevel;
+        reading.inspect = inspect;
+        reading.capture = capture;
+        reading.save = save;
         const dumpBytes = save ? new Uint8Array(length) : undefined;
         if (ordered)
         {
@@ -6320,40 +6317,27 @@ export function createRenderer(options){
             const key = String(++keptUploads);
             if (dumpBytes)
             {
-                texelStore.put(key, read(dumpBytes));
+                texelStore.put(key, readTexels(dumpBytes));
             }
             else
             {
-                texelStore.fill(key, length, read);
+                texelStore.fill(key, length, readTexels);
             }
-            (frame.texels ??= []).push(key);
+            frame.texels.push(key);
             frame.bytes += length;
-            frame.commands.push({ kind: 'upload', surface, ...upload, blocks, key });
+            frame.commands.upload(surface, upload, blocks, key);
             return;
         }
-        /** @param {Uint8Array} data @param {number} top @param {number} tall */
-        const send = (data, top, tall)=>backend.uploadTexture({
-            texture: surface.texture,
-            format: upload.format,
-            mipLevel: upload.mipLevel,
-            width: upload.width,
-            height: tall,
-            data,
-            blocks,
-            ...(upload.layer || upload.x || top ? { origin: { x: upload.x ?? 0,
-                y: top, z: upload.layer ?? 0 } } : {}),
-            ...(upload.depth ? { depthOrArrayLayers: upload.depth } : {}),
-        });
         const top = upload.y ?? 0;
         // Rows of blocks, or of texels, as they lie in guest memory.
         const deep = isCompressed(format) ? 4 : 1;
         const stride = deep === 4 ? surfaceBytes(format, width, 4)
             : pitch ?? surfacePitch(format, width);
         const lies = (native && stride === width * info.bytesPerPixel) || keepsBlocks;
-        if (length <= RESERVE_BYTES || capture || upload.depth
+        if (length <= RESERVE_BYTES || capture || depth > 0
             || (lies && guest.contiguous(address, length)))
         {
-            send(read(dumpBytes), top, height);
+            sendTexels(surface, upload, readTexels(dumpBytes), blocks, top, height);
             return;
         }
         // In bands of whole rows: a full cache has room for one where it has none for the level.
@@ -6361,9 +6345,66 @@ export function createRenderer(options){
         for (let row = 0; row < height; row += tall)
         {
             const part = Math.min(tall, height - row);
-            send(texelsFrom(address + row / deep * stride, format, width, part, pitch, native,
-                output, keepsBlocks), top + row, part);
+            sendTexels(surface, upload, texelsFrom(address + row / deep * stride, format, width,
+                part, pitch, native, output, keepsBlocks), blocks, top + row, part);
         }
+    };
+    /** The level `uploadTexels` has in hand, for `readTexels`: one at a time, read at once. */
+    const reading = { address: 0, format: 0, width: 0, height: 0, rows: 0,
+        pitch: /** @type {number | undefined} */ (undefined), native: false, output: 0,
+        keepsBlocks: false, mipLevel: 0, inspect: /** @type {any} */ (null), capture: false,
+        save: false };
+    /** Its texels as the GPU takes them. @param {Uint8Array} [into] */
+    const readTexels = into=>{
+        const { format, width, height, inspect } = reading;
+        const texels = texelsFrom(reading.address, format, width, reading.rows, reading.pitch,
+            reading.native, reading.output, reading.keepsBlocks, into);
+        if (inspect !== null && width * height <= 16)
+        {
+            (inspect.tails ??= {})[reading.mipLevel] = [...texels];
+        }
+        if (reading.capture)
+        {
+            inspect.census = censusOf(texels);
+            if (reading.save)
+            {
+                uploaded.set(inspect.id, { id: inspect.id, format, width, height, texels,
+                    gpu: inspect.gpu });
+            }
+        }
+        return texels;
+    };
+
+    /**
+     * What the backend is handed for an upload, filled again for each: it copies what it reads
+     * before it returns.
+     */
+    const sending = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
+        height: 0, data: /** @type {Uint8Array | null} */ (null), origin: { x: 0, y: 0, z: 0 },
+        depthOrArrayLayers: 1, blocks: /** @type {any} */ (undefined),
+        staging: /** @type {boolean | undefined} */ (undefined) };
+    /**
+     * `tall` rows of an upload onto the queue, from row `top` of the level.
+     *
+     * @param {any} surface @param {import('./frame-commands.js').Upload} upload
+     * @param {Uint8Array} data @param {any} blocks @param {number} top @param {number} tall
+     * @param {boolean} [staging]  through a staging buffer whatever the format
+     */
+    const sendTexels = (surface, upload, data, blocks, top, tall, staging = undefined)=>{
+        sending.texture = surface.texture;
+        sending.format = upload.format;
+        sending.mipLevel = upload.mipLevel;
+        sending.width = upload.width;
+        sending.height = tall;
+        sending.data = data;
+        sending.origin.x = upload.x ?? 0;
+        sending.origin.y = top;
+        sending.origin.z = upload.layer ?? 0;
+        sending.depthOrArrayLayers = upload.depth || 1;
+        sending.blocks = blocks;
+        sending.staging = staging;
+        backend.uploadTexture(sending);
+        sending.texture = sending.data = null;
     };
 
     /**
@@ -6937,7 +6978,9 @@ export function createRenderer(options){
      * @param {any} texture @param {any} record
      */
     const givenFourthColour = (texture, record)=>{
-        for (const subresource of record.dirtyLevels)
+        const { dirtyLevels } = record;
+        for (let subresource = dirtyLevels.next(0); subresource >= 0;
+            subresource = dirtyLevels.next(subresource + 1))
         {
             const level = subresource % record.levels;
             const base = texture.levelBase(Math.floor(subresource / record.levels), level);
@@ -6960,10 +7003,7 @@ export function createRenderer(options){
             record.levelSurfaces = undefined;
             record.dirty = true;
             contentVersion++;
-            for (let subresource = 0; subresource < record.levels * record.faces; subresource++)
-            {
-                record.dirtyLevels.add(subresource);
-            }
+            record.dirtyLevels.addAll();
         }
     };
 
@@ -7034,7 +7074,9 @@ export function createRenderer(options){
             // fell back) on the base alone, so every level -- mips round down
             // further still -- follows the same choice.
             const keepsBlocks = keepsBlocksOf(gpuFormat);
-            for (const subresource of [...record.dirtyLevels].sort((left, right)=>left - right))
+            const { dirtyLevels } = record;
+            for (let subresource = dirtyLevels.next(0); subresource >= 0;
+                subresource = dirtyLevels.next(subresource + 1))
             {
                 const level = subresource % record.levels;
                 const face = Math.floor(subresource / record.levels);
@@ -7050,8 +7092,8 @@ export function createRenderer(options){
                 // there, which is what a real device does with such a level.
                 const base = texture.levelBase(face, level);
                 const pitch = texture.levelPitch(level);
-                const part = isCompressed(record.format) ? undefined
-                    : record.dirtyRects.get(subresource);
+                const part = isCompressed(record.format) ? null
+                    : dirtyLevels.part(subresource);
                 const texel = FORMAT_INFO[record.format]?.bytesPerPixel ?? 0;
                 // A rectangle's rows alone, read and widened, where all of the
                 // level is not wanted here: a dump takes the whole of it, and
@@ -7063,10 +7105,9 @@ export function createRenderer(options){
                     const across = part.right - part.left;
                     const rows = part.bottom - part.top;
                     const start = base + part.top * pitch + part.left * texel;
-                    uploadTexels(record.gpu, { format: gpuFormat, mipLevel: level,
-                        width: across, height: rows,
-                        layer: face, x: part.left, y: part.top }, ordered,
-                    start, record.format, pitch);
+                    uploadTexels(record.gpu,
+                        partOf(gpuFormat, level, across, rows, face, part.left, part.top),
+                        ordered, start, record.format, pitch);
                     tookIn?.(start, (rows - 1) * pitch + across * texel);
                     if (level === 0)
                     {
@@ -7076,7 +7117,7 @@ export function createRenderer(options){
                     continue;
                 }
                 uploadTexels(record.gpu,
-                    { format: gpuFormat, mipLevel: level, width, height, layer: face },
+                    partOf(gpuFormat, level, width, height, face, 0, 0),
                     ordered, base, record.format, pitch, keepsBlocks,
                     face === 0 && !keepsBlocks ? record : null);
                 tookIn?.(base, isCompressed(record.format)
@@ -7087,12 +7128,28 @@ export function createRenderer(options){
                 }
                 (record.written ??= new Set()).add(level);
             }
-            record.dirtyLevels.clear();
-            record.dirtyRects.clear();
+            dirtyLevels.clear();
             record.dirty = false;
         }
         record.usedIn = counters.frames;
         return record.gpu;
+    };
+
+    /** A level, or a rectangle of it, of a texture to go up: one record, filled again. */
+    const partGiven = { format: '', mipLevel: 0, width: 0, height: 0, layer: 0, x: 0, y: 0 };
+    /**
+     * @param {string} format @param {number} level @param {number} width @param {number} height
+     * @param {number} face @param {number} x @param {number} y
+     */
+    const partOf = (format, level, width, height, face, x, y)=>{
+        partGiven.format = format;
+        partGiven.mipLevel = level;
+        partGiven.width = width;
+        partGiven.height = height;
+        partGiven.layer = face;
+        partGiven.x = x;
+        partGiven.y = y;
+        return partGiven;
     };
 
     // --- recording ---
@@ -7206,13 +7263,10 @@ export function createRenderer(options){
             }
         }
         arenas.push(recorded.arena);
-        if (recorded.texels)
+        const { texels } = recorded;
+        while (texels.length > 0)
         {
-            for (const key of recorded.texels)
-            {
-                texelStore.drop(key);
-            }
-            recorded.texels = null;
+            texelStore.drop(texels.pop());
         }
     };
 
@@ -7289,8 +7343,8 @@ export function createRenderer(options){
             /** The rectangle last set, null where it is the viewport's.
              * @type {{ x: number, y: number, width: number, height: number } | null} */
             scissor: null,
-            /** Its texels' keys in the store, and their bytes. @type {string[] | null} */
-            texels: null, bytes: 0,
+            /** Its texels' keys in the store, and their bytes. @type {string[]} */
+            texels: [], bytes: 0,
             /** The backend's count of what was let go of, as it began. */
             aside: 0,
             drawsTaken: 0, occlusion: false, cut: /** @type {number | undefined} */ (undefined),
@@ -7313,7 +7367,7 @@ export function createRenderer(options){
             const recorded = arena.recording;
             recorded.commands.clear();
             recorded.pending = recorded.pass = recorded.viewport = recorded.scissor = null;
-            recorded.texels = recorded.surface = recorded.shots = recorded.told = null;
+            recorded.surface = recorded.shots = recorded.told = null;
             recorded.pipelineCount = recorded.bytes = recorded.drawsTaken = recorded.replays = 0;
             recorded.aside = backend.frames?.aside ?? 0;
             recorded.occlusion = recorded.parked = recorded.leaving = false;
@@ -7420,29 +7474,38 @@ export function createRenderer(options){
      */
     const extraSurfacesOf = (model, target)=>{
         const bound = model.extraTargets;
-        // Apart, since what the mapping captures would be made at every call.
-        return !bound || bound.length === 0 ? null : sizedSurfacesOf(bound, target);
+        if (!bound || bound.length === 0)
+        {
+            return null;
+        }
+        if (sizedSurfaces.length !== bound.length)
+        {
+            sizedSurfaces.length = bound.length;
+        }
+        for (let index = 0; index < bound.length; index++)
+        {
+            sizedSurfaces[index] = bound[index]
+                ? sizedSurfaceOf(surfaceFor(bound[index]), target, index) : null;
+        }
+        return sizedSurfaces;
     };
-    /** @param {readonly any[]} bound @param {any} target */
-    const sizedSurfacesOf = (bound, target)=>bound.map((surface, index)=>{
-        if (!surface)
+    /** What `extraSurfacesOf` answers, filled again by the next. @type {any[]} */
+    const sizedSurfaces = [];
+    /** @param {any} made @param {any} target @param {number} index */
+    const sizedSurfaceOf = (made, target, index)=>{
+        if (made.width === target.width && made.height === target.height)
         {
-            return null;
+            return made;
         }
-        const made = surfaceFor(surface);
-        if (made.width !== target.width || made.height !== target.height)
+        const detail = `target ${index + 1}, ${made.width}x${made.height}, beside a first of`
+            + ` ${target.width}x${target.height}, was not drawn into`;
+        if (!unsizedTargets.has(detail))
         {
-            const detail = `target ${index + 1}, ${made.width}x${made.height}, beside a first of`
-                + ` ${target.width}x${target.height}, was not drawn into`;
-            if (!unsizedTargets.has(detail))
-            {
-                unsizedTargets.add(detail);
-                divergence?.('Direct3D', detail, 'loss');
-            }
-            return null;
+            unsizedTargets.add(detail);
+            divergence?.('Direct3D', detail, 'loss');
         }
-        return made;
-    });
+        return null;
+    };
     /** What `extraSurfacesOf` said already. @type {Set<string>} */
     const unsizedTargets = new Set();
 
@@ -7533,7 +7596,7 @@ export function createRenderer(options){
         const pass = frame.commands.pass();
         pass.target = target;
         pass.depth = depth;
-        pass.extra = extra;
+        pass.extra = extra === null ? null : keptExtras(pass.extraKept, extra);
         pass.clearColor = pass.clearValue = undefined;
         pass.clear = clearColor !== undefined;
         if (clearColor !== undefined)
@@ -7553,6 +7616,19 @@ export function createRenderer(options){
         frame.pass = pass;
         frame.viewport = null;
         frame.scissor = null;
+    };
+
+    /** A pass's own list of them. @param {any[]} into @param {any[]} extra */
+    const keptExtras = (into, extra)=>{
+        if (into.length !== extra.length)
+        {
+            into.length = extra.length;
+        }
+        for (let index = 0; index < extra.length; index++)
+        {
+            into[index] = extra[index];
+        }
+        return into;
     };
 
     /** @param {RenderModel} model @param {boolean} readsDepth */
@@ -7584,28 +7660,61 @@ export function createRenderer(options){
         const target = surfaceFor(model.renderTarget);
         const depth = model.depthStencil ? surfaceFor(model.depthStencil) : undefined;
         const known = lastFormats;
-        if (known && known.renderTarget === model.renderTarget && known.target === target
-            && known.depth === depth && known.extraTargets === model.extraTargets
+        if (known.formats !== null && known.renderTarget === model.renderTarget
+            && known.target === target && known.depth === depth
+            && known.extraTargets === model.extraTargets
             && (!model.extraTargets || model.extraTargets.length === 0))
         {
             return known.formats;
         }
         const extra = extraSurfacesOf(model, target);
+        const targetHasAlpha = FORMAT_INFO[describe(model.renderTarget).Format].alpha !== false;
+        known.formats = null;
+        for (let at = 0; at < formatsMade.length && known.formats === null; at++)
+        {
+            const made = formatsMade[at];
+            known.formats = made.targetFormat === target.format
+                && made.targetHasAlpha === targetHasAlpha && made.depthFormat === depth?.format
+                && sameFormats(made.extraFormats, extra) ? made : null;
+        }
+        known.renderTarget = model.renderTarget;
+        known.target = target;
+        known.depth = depth;
+        known.extraTargets = model.extraTargets;
+        return known.formats ??= makeFormats(target, targetHasAlpha, depth, extra);
+    };
+    /** Each made once: a game changes among a few all through a frame. @type {TargetFormats[]} */
+    const formatsMade = [];
+    /** What `formatsOf` was last asked of, and its answer. */
+    const lastFormats = { renderTarget: /** @type {any} */ (null),
+        target: /** @type {any} */ (null), depth: /** @type {any} */ (null),
+        extraTargets: /** @type {any} */ (null), formats: /** @type {TargetFormats | null} */ (null) };
+    /** @param {any[] | undefined} formats @param {any[] | null} extra */
+    const sameFormats = (formats, extra)=>{
+        const count = extra?.length ?? 0;
+        if ((formats?.length ?? 0) !== count)
+        {
+            return false;
+        }
+        for (let index = 0; index < count; index++)
+        {
+            if (formats?.[index] !== (extra?.[index]?.format ?? null))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    /** @param {any} target @param {boolean} targetHasAlpha @param {any} depth @param {any[] | null} extra */
+    const makeFormats = (target, targetHasAlpha, depth, extra)=>{
         /** @type {TargetFormats} */
-        const formats = {
-            targetFormat: target.format,
-            targetHasAlpha: FORMAT_INFO[describe(model.renderTarget).Format].alpha !== false,
-            depthFormat: depth?.format,
+        const made = {
+            targetFormat: target.format, targetHasAlpha, depthFormat: depth?.format,
             ...extra ? { extraFormats: extra.map(surface=>surface?.format ?? null) } : {},
         };
-        lastFormats = {
-            renderTarget: model.renderTarget, target, depth, extraTargets: model.extraTargets,
-            formats,
-        };
-        return formats;
+        formatsMade.push(made);
+        return made;
     };
-    /** @type {{ renderTarget: any, target: any, depth: any, extraTargets: any, formats: TargetFormats } | null} */
-    let lastFormats = null;
 
     /** A viewport over all of 0..1 in depth, one a viewport. @type {WeakMap<object, any>} */
     const wholeDepthOf = new WeakMap();
@@ -11496,18 +11605,7 @@ export function createRenderer(options){
                 // what it wrote. Crysis made four (2560x1600 down to 320x200)
                 // and let them go every frame of a view toward the sea, and
                 // 22 MB of zeroes went up for them each frame.
-                dirtyLevels: target ? new Set()
-                    : new Set(Array.from({ length: levels * faces }, (_, index)=>index)),
-                /**
-                 * The part of a dirty level AddDirtyRect named, where only a
-                 * part is: the rest of it is not uploaded (Wine's d3d8 and
-                 * d3d9 add_dirty_rect_test). A level dirty and absent here is
-                 * dirty whole.
-                 *
-                 * @type {Map<number, { left: number, top: number, right: number,
-                 *     bottom: number }>}
-                 */
-                dirtyRects: new Map(),
+                dirtyLevels: new DirtyLevels(levels * faces),
                 serial: nextTextureId,
                 id: `t${nextTextureId++}`,
                 // The frame whose draws counted it (`frameStats.textures`).
@@ -11515,6 +11613,7 @@ export function createRenderer(options){
                 sampledAs: sampledAsFormat(desc.format),
                 ...desc,
             };
+            target || entry.dirtyLevels.addAll();
             textures.set(texture, entry);
             roster.add(entry);
 
@@ -11540,7 +11639,7 @@ export function createRenderer(options){
 
             /**
              * @param {number} level
-             * @param {{ left: number, top: number, right: number, bottom: number }} [part]
+             * @param {{ left: number, top: number, right: number, bottom: number } | null} [part]
              */
             const soiled = (level, part)=>soil(entry, level, part);
             /**
@@ -11568,8 +11667,7 @@ export function createRenderer(options){
             {
                 if (!keepsCopy(flags))
                 {
-                    soiled(place, rect ? { left: rect.left, top: rect.top, right: rect.right,
-                        bottom: rect.bottom } : undefined);
+                    soiled(place, rect);
                 }
             });
             const addDirtyRect = texture.AddDirtyRect;
@@ -11802,11 +11900,7 @@ export function createRenderer(options){
                 {
                     continue;
                 }
-                for (let index = 0; index < entry.levels * entry.faces; index++)
-                {
-                    entry.dirtyLevels.add(index);
-                }
-                entry.dirtyRects.clear();
+                entry.dirtyLevels.addAll();
                 entry.dirty = true;
                 contentVersion++;
             }
@@ -13402,44 +13496,20 @@ export function createRenderer(options){
      * A level of a texture written, to go up at its next use.
      *
      * @param {any} entry @param {number} level
-     * @param {{ left: number, top: number, right: number, bottom: number }} [part]
-     *     of the level alone; absent, all of it
+     * @param {{ left: number, top: number, right: number, bottom: number } | null} [part]
+     *     of the level alone, read here; absent, all of it
      */
     function soil(entry, level, part){
-        const before = entry.dirtyRects.get(level);
-        if (part && (!entry.dirtyLevels.has(level) || before))
-        {
-            entry.dirtyRects.set(level, before ? {
-                left: Math.min(before.left, part.left),
-                top: Math.min(before.top, part.top),
-                right: Math.max(before.right, part.right),
-                bottom: Math.max(before.bottom, part.bottom),
-            } : part);
-        }
-        else
-        {
-            entry.dirtyRects.delete(level);
-        }
-        entry.dirtyLevels.add(level);
+        entry.dirtyLevels.add(level, part);
         entry.dirty = true;
         contentVersion++;
     }
 
     /** An upload's texels out of the store, onto the queue. @param {any} command */
     function uploadKept(command){
-        texelStore.with(command.key, data=>backend.uploadTexture({
-            texture: command.surface.texture,
-            format: command.format,
-            mipLevel: command.mipLevel,
-            width: command.width,
-            height: command.height,
-            data,
-            blocks: command.blocks,
-            staging: true,
-            ...(command.layer || command.x || command.y ? { origin: { x: command.x ?? 0,
-                y: command.y ?? 0, z: command.layer ?? 0 } } : {}),
-            ...(command.depth ? { depthOrArrayLayers: command.depth } : {}),
-        }));
+        uploadPlayed = command;
+        texelStore.with(command.key, sendPlayed);
+        uploadPlayed = null;
     }
 
     /**

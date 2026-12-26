@@ -2758,6 +2758,52 @@ test('a pass through stand-ins is the frame\'s one more time, not a new one for 
         call.descriptor.colorAttachments.length), [2, 2, 1, 1, 2, 2, 1, 1]);
 });
 
+test('a texture written and a second target bound and let go of in every pass make nothing',
+    async()=>{
+        const h = harness({ width: 32, height: 32 });
+        const { device } = h;
+        const targets = [0, 1, 2].map(()=>{
+            /** @type {{ surface?: any }} */
+            const made = {};
+            assert.equal(device.CreateRenderTarget(32, 32, D3DFMT.A8R8G8B8, false, made), D3D_OK);
+            return made.surface;
+        });
+        /** @type {{ texture?: any }} */
+        const made = {};
+        assert.equal(device.CreateTexture(16, 16, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made),
+            D3D_OK);
+        const { texture } = made;
+        assert.equal(device.SetTexture(0, texture), D3D_OK);
+        const triangle = new Uint8Array(3 * TRIANGLE_STRIDE);
+        assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
+        const part = { left: 1, top: 2, right: 5, bottom: 6 };
+        const frame = async()=>{
+            device.BeginScene();
+            for (let pass = 0; pass < 40; pass++)
+            {
+                device.SetRenderTarget(0, targets[pass % 2]);
+                device.SetRenderTarget(1, (pass & 2) === 0 ? targets[2] : null);
+                texture.LockRect(0, part, {}, 0);
+                texture.UnlockRect(0);
+                device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle, TRIANGLE_STRIDE);
+            }
+            device.EndScene();
+            await h.present();
+        };
+        await frame();
+        const uploads = h.gpu.count('copyBufferToTexture') + h.gpu.count('writeTexture');
+        await frame();
+        assert.equal(h.gpu.count('copyBufferToTexture') + h.gpu.count('writeTexture') - uploads,
+            40, 'each write goes up');
+        assert.equal(await bytesMadeIn(['/d3d8/render.js', '/d3d8/dirty-levels.js',
+            '/d3d8/frame-commands.js'], frame, { named: ['soil', 'soiled', 'add', 'part',
+            'uploadTexels', 'readTexels', 'sendTexels', 'uploadKept', 'upload', 'uploadIfDirty',
+            'formatsOf', 'extraSurfacesOf', 'beginPass', 'ensurePass'] }), 0);
+        assert.deepEqual(h.gpu.errors, []);
+        texture.release();
+        targets.forEach(surface=>surface.release());
+    });
+
 test('a clear clears a target of another size than the first in a pass of its own', async()=>{
     // Wine's d3d9 test_clear_different_size_surfaces.
     const h = harness({ width: 16, height: 16 });
