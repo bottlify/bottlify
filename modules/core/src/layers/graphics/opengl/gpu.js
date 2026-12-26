@@ -4825,7 +4825,8 @@ export function createGpuRenderer(services){
      * @property {boolean} nothing  a draw by it reaches no pixel
      * @property {string} diverges  why it draws nothing as a program should not see, or ''
      * @property {string} loses  why it draws nothing though it should, or ''
-     * @property {Map<string, any>} pipelines  by the kinds of its textures no sampler filters
+     * @property {any} pipeline  the one of textures a sampler filters, once it was asked for
+     * @property {Map<string, any> | null} byKinds  and those of some no sampler does
      */
 
     /** Each context's pipeline part, by its scene. @type {WeakMap<object, Part<DrawPipeline>>} */
@@ -5028,7 +5029,8 @@ export function createGpuRenderer(services){
         const made = { key: '', generated: /** @type {any} */ (null),
             plan: /** @type {any} */ (null), writesDepth: state.depth.write,
             nothing: !!scene.cull && scene.cull.mode === GL.FRONT_AND_BACK
-                && topology === 'triangle-list', diverges: '', loses: '', pipelines: new Map() };
+                && topology === 'triangle-list', diverges: '', loses: '', pipeline: undefined,
+            byKinds: /** @type {Map<string, any> | null} */ (null) };
         if (made.nothing)
         {
             return made;
@@ -5722,7 +5724,7 @@ export function createGpuRenderer(services){
         samplesDepth = readsDepth;
         const passes = generated.glsl?.geometry ?? null;
         const tessellation = generated.glsl?.tessellation ?? null;
-        let pipeline = drawnBy.pipelines.get(kinds);
+        let pipeline = kinds === '' ? drawnBy.pipeline : drawnBy.byKinds?.get(kinds);
         if (pipeline === undefined)
         {
             const { vertexBuffers, ...descriptor } = drawDescriptor(
@@ -5732,7 +5734,14 @@ export function createGpuRenderer(services){
             pipeline = pipelineFor(kinds ? `${key}~${kinds}` : key, generated,
                 { ...descriptor, vertexBuffers: passes || tessellation ? [] : vertexBuffers },
                 kinds ? planOfKinds(plan, kinds) : plan);
-            drawnBy.pipelines.set(kinds, pipeline);
+            if (kinds === '')
+            {
+                drawnBy.pipeline = pipeline;
+            }
+            else
+            {
+                (drawnBy.byKinds ??= new Map()).set(kinds, pipeline);
+            }
         }
         // One draw, one MVP: shared with any program stage that reads the
         // same state matrix, instead of each reader multiplying it out again
