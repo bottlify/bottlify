@@ -794,12 +794,12 @@ export function evaluate(instruction, state){
             const target = operands[0].kind === 'rel'
                 ? /** @type {number} */ (operands[0].target)
                 : read(state, op, operands[0]);
-            push(state, next, 4);
+            push(state, next, instruction.prefixes.operand ? 2 : 4);
             state.eip = target;
             return;
         }
         case 'ret':
-            state.eip = pop(state, 4);
+            state.eip = pop(state, instruction.prefixes.operand ? 2 : 4);
             if (operands.length === 1)
             {
                 state.reg[4] = (state.reg[4] + /** @type {number} */ (operands[0].value)) >>> 0;
