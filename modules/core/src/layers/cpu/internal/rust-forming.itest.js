@@ -11,6 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { createCorkHost } from './cork-host.js';
 import { testAccount } from '../testing.fixture.js';
@@ -165,6 +166,41 @@ for (const [bits, seed] of /** @type {[32 | 64, number][]} */ ([[64, 1], [64, 2]
     }));
 }
 
+test('a batch and its answer are a number each on the threads\' messages, all else in the run',
+    async()=>{
+        /** What went each way once the translator was ready. @type {any[][]} */
+        const [asked, answered] = [[], []];
+        const { postMessage, emit } = Worker.prototype;
+        let ready = false;
+        Worker.prototype.postMessage = function(/** @type {any} */ data,
+            /** @type {any[]} */ ...rest)
+        {
+            ready && asked.push(data);
+            return postMessage.call(this, data, ...rest);
+        };
+        Worker.prototype.emit = function(/** @type {any} */ event,
+            /** @type {any[]} */ ...rest)
+        {
+            event === 'message' && (ready ? answered.push(rest[0]) : ready = rest[0]?.ready);
+            return emit.call(this, event, ...rest);
+        };
+        try
+        {
+            const { regions } = await leaves(1, { worker: true, emitRust: 'alone' });
+            assert.ok(regions > 0, 'translated');
+        }
+        finally
+        {
+            Object.assign(Worker.prototype, { postMessage, emit });
+        }
+        assert.ok(asked.length > 0 && answered.length >= asked.length, `${asked.length} asked`);
+        // An emitter short of room asks for more in the midst of a batch; a module to be compiled
+        // ahead is no number.
+        const batches = [...asked, ...answered].filter(data=>data?.lack === undefined
+            && data?.compile === undefined);
+        assert.deepEqual(batches.filter(data=>typeof data !== 'number'), []);
+    });
+
 test('a run of one value stored in a memory64, a word at a time, as interpreted', ifRoom(async()=>{
     const le = (/** @type {number} */ value)=>[0, 8, 16, 24].map(by=>value >> by & 0xff);
     // `mov ecx, n; mov edi, at; std or cld; rep stos; cld` of eax, not one byte repeated.
@@ -180,7 +216,8 @@ test('a run of one value stored in a memory64, a word at a time, as interpreted'
     {
         // A module the engine refuses throws here (`onLoss`).
         const { seen, emitters, regions } = await leaves(3, { worker: true, emitRust }, program,
-            Infinity, 32, 6 * 2 ** 30);
+            // On till it is translated, however busy the machine.
+            100, 32, 6 * 2 ** 30);
         assert.deepEqual(seen, model.seen);
         assert.ok(regions > 0, 'translated');
         emitRust && assert.ok(emitters.taken.regions > 0 && emitters.left.regions === 0);

@@ -1543,27 +1543,28 @@ From `node tools/bench/heap-frames.mjs on core 63f3a738a with the heap's kept fr
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `node tools/bench/serve.mjs, then open the address it prints (this checkout); or node tools/bench/build.mjs --arm A=REV --arm B=. and serve or publish tools/bench/dist/ (two builds side by side); an arm takes ,callTargets=off (no predicted callees), compared by what it computes; its arm boxes (or ?arms=NAME,NAME) pick the arms run; its fields (or ?only=NAME,NAME and ?warmMs=N in the address) narrow the run to workloads by their names' beginnings and set the guest work before the rounds, at least (more for a workload of many regions)` and put what it prints here.
 
-### What garbage does the engine's thread make to take in a translated region, and where?
+### What garbage do the engine's thread and the translator's make of a translated region, and of a batch, and where?
 
-[`bench/region-garbage.mjs`](bench/region-garbage.mjs): `node tools/bench/region-garbage.mjs [--regions 3000] [--rows 40] [--only text]`
+[`bench/region-garbage.mjs`](bench/region-garbage.mjs): `node tools/bench/region-garbage.mjs [--load whole,alone,relinked,stored] [--rust] [--regions 1000] [--rows 40] [--only text]`
 
 ```
-made: 9855 bytes a region, 8056 of them garbage
+whole, the engine: 4014 bytes a region, 2493 of them garbage
  garbage     made  site  (made by)
-     421      423  recordOf cellar/src/keeper.js:1255  (Int32Array, next, values)
-     419      428  formOn modules/cork/src/runtime/forming.js:487  (add, next, push)
-     356      358  keepBuilt modules/cork/src/runtime/publish.js:734  (then, catch)
-     266      267  standing modules/cork/src/runtime/first-asked.js:178
+     234      234  firstOf modules/cork/src/runtime/first-asked.js:109
+     199      199  countExtents modules/cork/src/runtime/regions.js:116
 
-from the store: 8772 bytes a region, 7194 of them garbage
+whole, the translator: 1844 bytes a region, 1793 of them garbage
  garbage     made  site  (made by)
-    1223     1225  formOn modules/cork/src/runtime/forming.js:487  (next, add, entries)
-     403      404  get pages modules/cork/src/runtime/summary.js:499  (Set)
-     351      351  hashOfSources modules/cork/src/runtime/summary.js:569  (toString, padStart)
-     329      329  laneText modules/cork/src/region.js:3982  (toString, padStart)
+     326      331  run modules/cork/src/emit-rust-former.js:264  (toString, padStart)
+     296      297  writeFirsts modules/cork/src/runtime/first-rows.js:212  (values, next, push)
+
+alone, the translator: 12778 bytes a region, 12732 of them garbage
+ garbage     made  site  (made by)
+    3819     3857  (no JS caller)  ((V8 API), (native))
+    1191     1192  (anonymous) modules/cork/src/runtime/translating.js:173  (Set, from, filter)
 ```
 
-From `region-garbage.mjs --rows 4 at a2589ea1f, Cellar 573215c, node 24.24.0, 4-core Linux VM, 2026-12-25`. Two loads of small regions, one formed and emitted by a translator beside the engine's thread, one taken from the store the first filled; bytes of objects a region, this thread's alone. `made` is all a site made, `garbage` what of it is not alive at the load's end. V8's sampling: a site moves by a tenth from run to run, and one under some 20 bytes is noise. It is V8's price: JavaScriptCore pays more for a Map or a Set emptied and filled again.
+From `region-garbage.mjs --rust --rows 3 over 4ef0370abd with the translator's batch held, Cellar 86a7844, node 24.24.0, 4-core Linux VM, 2026-12-26; cut to three loads of eight and two rows each`. Loads of the regions of compiled programs, each on two threads: `whole` some fifty a batch, `alone` one a batch, so what it has over `whole` is a batch's own cost; `relinked` counts the relinks beside; `stored` comes from the store the load filled before. `--rust` is emitRust 'alone', without it the JavaScript's emitter. `made` is all a site made, `garbage` what of it is not alive at the load's end. V8's sampling: a site moves by a tenth from run to run, and one under some 20 bytes is noise; some 0.9 KB a batch on the engine's thread is the tool's own. It is V8's price: JavaScriptCore pays more for a Map or a Set emptied and filled again.
 
 ### How long does one write to the GPU stand while hundreds of pipelines are made, and which way of asking for them, or of writing, ends it?
 

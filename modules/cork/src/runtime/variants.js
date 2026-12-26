@@ -168,6 +168,16 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         into.ownWindows = ownKeys.size > 0 && ownKeys.has(key);
         return into;
     };
+    /** `precisionJob` written into one of the caller's.
+     * @param {Parameters<typeof precisionJob>[0]} one
+     * @param {ReturnType<typeof precisionJob> & { checked?: boolean }} into */
+    const precisionInto = (one, into)=>{
+        into.precision = one.wide === true ? 'wide' : one.narrow === true ? 'narrow' : undefined;
+        into.floats = one.wide !== true && one.narrow === true && one.floats === true || undefined;
+        into.frameFallback = one.frameFallback || undefined;
+        into.ownWindows = one.ownWindows === true || undefined;
+        return into;
+    };
     /**
      * What a job's emitter is told of its precision: nothing for `mixed`, the
      * emitter's default.
@@ -785,6 +795,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         precisionNow,
         checkedKeys,
         precisionJob,
+        precisionInto,
         get readsChecked(){
             return readsChecked
                 || (closedUnderFlat || holed) && !mapped && settings.checkReads !== false;

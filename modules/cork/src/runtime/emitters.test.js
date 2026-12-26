@@ -10,7 +10,7 @@ import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { WORKER_WORKSPACE_BYTES } from '../emit/workspace.js';
 import { formRegion } from '../region.js';
-import { batchWords, readAnswer, writeRequest } from './batch-record.js';
+import { batchWords, isBatch, readAnswer, writeRequest } from './batch-record.js';
 import { rowMessage, rowOk } from './batch-rows.js';
 import { BEFORE } from '../emit-rust.js';
 import { RUST_BYTES, addEmitters, noEmitters } from './emitters.js';
@@ -58,17 +58,17 @@ test('a worker given the emitter in Rust answers the same module, and what each 
                     layout, features: { simd: true, tailCalls: true } } });
                 await once(worker, 'message');
                 const words = batchWords(workspace);
-                worker.postMessage({ id: 1, options: {}, keeps: true,
+                worker.postMessage(writeRequest(words, { id: 1, keeps: true, ownRam: true,
                     room: [new Uint8Array(memory.buffer, lent, ROOM)],
-                    record: writeRequest(words, { jobs, form, ram }) });
+                    relink: { jobs, form, ram } }));
                 let [reply] = await once(worker, 'message');
                 while (reply.alive !== undefined)
                 {
                     [reply] = await once(worker, 'message');
                 }
-                assert.ok(reply.record, reply.message);
-                const { module, rows } = readAnswer(words, reply.record);
-                return { module: Buffer.from(module), emitters: reply.emitters,
+                assert.ok(isBatch(reply), reply.message);
+                const { batch: { module, rows }, emitters } = readAnswer(words, reply, memory);
+                return { module: Buffer.from(module), emitters: /** @type {any} */ (emitters),
                     failed: jobs.map((_, k)=>(rowOk(rows, k) ? null : rowMessage(rows, k))) };
             }
             finally
@@ -81,14 +81,15 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         const asked = await answerOf({ counts: false, layers: true });
         assert.equal(plain.emitters, undefined);
         assert.ok(plain.module.equals(counted.module) && plain.module.equals(asked.module));
-        assert.deepEqual([counted.emitters.taken.regions, counted.emitters.left.regions], [0, 3]);
-        assert.deepEqual([asked.emitters.taken.regions, asked.emitters.left.regions], [3, 0]);
-        assert.deepEqual([asked.emitters.why, asked.emitters.layers], [[], []]);
+        /** The regions of each of `SIDES`. @param {any} answer */
+        const regions = ({ emitters: { counts } })=>[counts[0], counts[3], counts[6]];
+        assert.deepEqual(regions(counted).slice(0, 2), [0, 3]);
+        assert.deepEqual(regions(asked).slice(0, 2), [3, 0]);
+        assert.deepEqual([asked.emitters.why, asked.emitters.layers], [undefined, undefined]);
         // With no emitter in JavaScript what the Rust does not emit is a failure, and why.
         const alone = await answerOf({ counts: false, layers: false }, 'alone');
         assert.ok(alone.module.equals(plain.module));
-        assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions,
-            alone.emitters.formed.regions], [3, 0, 3]);
+        assert.deepEqual(regions(alone), [3, 0, 3]);
         const bytes = BEFORE + (26 << 10);
         await assert.rejects(answerOf({ counts: false, layers: false, bytes }, 'alone'),
             /a module's end has no room/);
@@ -99,5 +100,5 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         addEmitters(sum, asked.emitters);
         addEmitters(sum, { ...asked.emitters, why: [['a routine', 2]], layers: [['routine', 2]] });
         assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.why['a routine'],
-            sum.layers.routine], [6, 3, counted.emitters.left.bytes, 2, 2]);
+            sum.layers.routine], [6, 3, counted.emitters.counts[4], 2, 2]);
     });

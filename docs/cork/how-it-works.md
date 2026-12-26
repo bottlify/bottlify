@@ -66,7 +66,9 @@ flowchart LR
 A translator takes one batch at a time. Its [record](../../modules/cork/src/runtime/batch-record.js)
 uses the worker's shared workspace before and after emission. The worker reads the request
 before taking any tables. The executor copies the answer out before sending another batch.
-Numbers that do not fit travel in the same order in the message. Text travels as a list.
+The message itself is the batch's number: whatever lies in the run's memory is told by its place
+there. Only what is no number goes beside it - a reason, a store's name, bytes of an array's own -
+and the numbers that did not fit, in the same order.
 An answer has a [row](../../modules/cork/src/runtime/batch-rows.js) a region, laid out as a stored
 record's [words](../../modules/cork/src/runtime/record-words.js): publishing, a relink and the
 store read rows and records by the same functions, and make no object of a region on the way.

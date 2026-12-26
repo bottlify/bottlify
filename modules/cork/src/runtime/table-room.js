@@ -66,16 +66,17 @@ export function createTableRoom(state, onNoTables){
          * What `work`, which takes tables, answers; where the run has no page for them, or had
          * none a moment ago, what `without` does. Both are given what they work on: a closure
          * a call is garbage on a path that is nearly never short of room.
-         * @template T, N, A, B
-         * @param {(a: A, b: B) => T} work @param {(a: A, b: B) => N} without
-         * @param {A} [a] @param {B} [b] @returns {T | N}
+         * @template T, N, A, B, C, D
+         * @param {(a: A, b: B, c: C, d: D) => T} work @param {(a: A, b: B) => N} without
+         * @param {A} [a] @param {B} [b] @param {C} [c] @param {D} [d] @returns {T | N}
          */
-        withTables(work, without, a, b){
+        withTables(work, without, a, b, c, d){
             if (mayHaveTables())
             {
                 try
                 {
-                    return work(/** @type {A} */ (a), /** @type {B} */ (b));
+                    return work(/** @type {A} */ (a), /** @type {B} */ (b),
+                        /** @type {C} */ (c), /** @type {D} */ (d));
                 }
                 catch (e){
                     if (!(e instanceof NoTables))

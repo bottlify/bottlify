@@ -9,7 +9,7 @@
  * one who forms it, a summary of it and a record read again all come to the same number.
  */
 
-import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
+import { FNV_OFFSET, POSITION_OFFSET, hexOf } from './hash.js';
 
 /** @param {(address: number) => number} read @param {number} start @param {number} end */
 export function mixBytes(read, start, end){
@@ -64,12 +64,10 @@ export function mixLanes(byte){
     LANES[4] = LANES[4] + 1 & 0x3fffffff;
 }
 
-/** @param {number} at @returns {string} */
-export function laneText(at){
-    return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
-}
+/** The hash's text: the second lane, then the first. */
+export const lanesText = ()=>hexOf(LANES[2] << 16 | LANES[3], LANES[0] << 16 | LANES[1]);
 
-/** Whether the lanes are those of a hash's text (`laneText` of the second, then the first): one
+/** Whether the lanes are those of a hash's text (`lanesText`): one
  * compared for every region met is made no text for. @param {string} hash @returns {boolean} */
 export function lanesAre(hash){
     for (let k = 0; k < 16; k++)

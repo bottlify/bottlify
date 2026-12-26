@@ -21,17 +21,16 @@
 import { digestOfText } from '../hash.js';
 import { RowWriter } from './batch-rows.js';
 import { ROOM } from './emitters.js';
-import { copiesOf } from './compiled-ahead.js';
-import { exportNameOf } from './record-words.js';
 import { TRANSFER_CHECKS_VARIANT } from './cache.js';
 import { NoTables } from '../emit/workspace.js';
+import { HeldUnder } from './held-under.js';
 
 /**
  * @typedef {Object} BuiltModule
  * @property {Uint8Array} module   every region of the batch, one function each
  * @property {import('./batch-rows.js').BatchRows} rows
  *     one per job, in order: a region the emitter failed on is left out of the module
- * @property {import('./compiled-ahead.js').Body[]} [bodies]  where it was emitted, its functions
+ * @property {import('./compiled-ahead.js').Bodies} [bodies]  where it was emitted, its functions
  * @property {number} emitMs @property {number} encodeMs
  * @property {string} [digest]  `moduleDigest` of `module`, taken by a translation worker
  * @property {Uint8Array} [packed]  its record (`packRegion`) @property {Uint8Array} [framed] kept
@@ -60,7 +59,7 @@ import { NoTables } from '../emit/workspace.js';
 /** @typedef {import('./relink-forming.js').FormedOver} FormedOver */
 /** What a batch's jobs were formed over just now on this thread: `formed` what the JavaScript read
  * and found; `held`, by job, where the Rust holds its region and the bytes of its code (`hold` of
- * `emit-rust-former.js`). @typedef {{ formed?: FormedOver, held?: number[] }} Over */
+ * `emit-rust-former.js`). @typedef {{ formed?: FormedOver, held?: (number | undefined)[] }} Over */
 
 /**
  * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`);
@@ -76,9 +75,8 @@ import { NoTables } from '../emit/workspace.js';
  * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
  *     armHost?: boolean }} features
  * @param {NonNullable<Parameters<typeof emitBatchBy>[4]>} options
- * @param {Set<string>} leaveOut
  */
-function contextKey(layout, features, options, leaveOut){
+function contextKey(layout, features, options){
     return JSON.stringify([layout.id ?? layout, features.tailCalls,
         features.defaultNaNNegative === true, features.armHost === true,
         options.hash === true, options.memory?.shared === true, options.memory?.maxPages,
@@ -90,24 +88,14 @@ function contextKey(layout, features, options, leaveOut){
         options.looseStacks === true,
         options.checkReads === true, options.flat === true, options.expansion != null,
         options.alignedVectors === true,
-        options.crossTailCalls !== false, [...leaveOut].sort(),
+        options.crossTailCalls !== false, [...options.leaveOut ?? []].sort(),
         ...options.watchWrites ? ['watchWrites'] : []])
         + (options.checkTransfers ? '/' + TRANSFER_CHECKS_VARIANT : '');
 }
 
-/** The last text hashed by `optionsOf`: a run's batches differ in it a few times. */
-let lastOptions = '';
-let lastHash = '';
-
-/** `contextKey` as a record says it. @param {string} text */
-function optionsOf(text){
-    if (text !== lastOptions)
-    {
-        lastOptions = text;
-        lastHash = digestOfText(text);
-    }
-    return lastHash;
-}
+/** `contextKey` as a record says it. */
+const keys = new HeldUnder((layout, features, options)=>
+    digestOfText(contextKey(layout, features, options)));
 
 /**
  * Many regions in one module, one function each: a call from one region into
@@ -186,13 +174,10 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
 {
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true
         ? ()=>performance.now() : ()=>0;
-    const leaveOut = options.leaveOut instanceof Set
-        ? options.leaveOut
-        : new Set(options.leaveOut ?? []);
     const built = beginModule(layout, features, options, count);
     const { m, context } = built;
     const emitAt = clock();
-    const under = optionsOf(contextKey(layout, features, options, leaveOut));
+    const under = keys.of(layout, features, options);
     /** @type {string[] | undefined} */
     const how = replay?.take && new Array(count).fill('emitted: failed');
     /** @param {number} index @param {string} what */
@@ -209,7 +194,7 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
         say(index, 'emitted: changed');
         rows.failed(index, 'changed');
     };
-    /** @type {import('./compiled-ahead.js').Body[]} */
+    /** @type {import('./compiled-ahead.js').Bodies} */
     const bodies = [];
     /** What the emitter is told of each region: one for them all.
      * @type {NonNullable<Parameters<EmitRegion>[2]>} */
@@ -264,16 +249,11 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
                 translation.writeRow !== undefined ? translation.writeRow(rows, index)
                     : rows.emitted(index, translation);
             }
-            const exportName = exportNameOf(index);
             // Named by its address, so a browser's CPU profile of the engine says which regions the
             // time went to. Its region alone calls the copies: exported to be compiled ahead of
             // that where it is worth it (`compileFunctions`).
             built.region(index, entry, functionIndex, copiesIndex);
-            bodies.push({ name: exportName, bytes: built.ownBytes });
-            if (copiesIndex >= 0)
-            {
-                bodies.push({ name: copiesOf(exportName), bytes: built.copiesBytes });
-            }
+            bodies.push(index, built.ownBytes, copiesIndex >= 0 ? built.copiesBytes : -1);
         }
         catch (e){
             if (e instanceof NoTables)

@@ -40,21 +40,27 @@ export const noEmitters = ()=>({ taken: none(), left: none(), formed: none(), gr
 /** @typedef {{ regions: number, bytes: number, ms: number }} Count */
 
 /** What a worker tells with a batch.
- * @typedef {{ taken: Count, left: Count, formed: Count, why: [string, number][],
- *     layers: [string, number][] }} EmittersTold */
+ * @typedef {{ counts: ArrayLike<number>, why?: [string, number][],
+ *     layers?: [string, number][] }} EmittersTold  counts: a `Count`'s three numbers for each of
+ *     `SIDES`; the rest where there is any */
+export const SIDES = /** @type {const} */ (['taken', 'left', 'formed']);
+/** @param {Record<string, number>} into @param {[string, number][]} told */
+function addNamed(into, told){
+    for (const [name, times] of told)
+    {
+        into[name] = (into[name] ?? 0) + times;
+    }
+}
 /** @param {ReturnType<typeof noEmitters>} into @param {EmittersTold} told */
 export function addEmitters(into, told){
-    for (const side of /** @type {const} */ (['taken', 'left', 'formed']))
+    const { counts, why, layers } = told;
+    for (let side = 0; side < SIDES.length; side++)
     {
-        into[side].regions += told[side].regions;
-        into[side].bytes += told[side].bytes;
-        into[side].ms += told[side].ms;
+        const count = into[SIDES[side]];
+        count.regions += counts[3 * side];
+        count.bytes += counts[3 * side + 1];
+        count.ms += counts[3 * side + 2];
     }
-    for (const by of /** @type {const} */ (['why', 'layers']))
-    {
-        for (const [name, times] of told[by])
-        {
-            into[by][name] = (into[by][name] ?? 0) + times;
-        }
-    }
+    why && addNamed(into.why, why);
+    layers && addNamed(into.layers, layers);
 }

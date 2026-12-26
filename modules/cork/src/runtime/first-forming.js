@@ -117,7 +117,7 @@ export class FirstForming {
     /** The region at the batch's place. @param {number} index  its job's */
     first(index){
         const batch = /** @type {Batch} */ (this.batch);
-        const { entry, entryTop } = batch.all[index];
+        const { entry, entryTop } = batch.all.items[index];
         const { stops, firsts } = batch;
         const { region, unrun, held: stopped } = this.firstOf();
         stops.unrun += unrun.length;
@@ -137,7 +137,7 @@ export class FirstForming {
      * @param {NonNullable<FirstJob['again']>} again */
     again(index, again){
         const batch = /** @type {Batch} */ (this.batch);
-        const { entry, entryTop } = batch.all[index];
+        const { entry, entryTop } = batch.all.items[index];
         const { region, missed } = formAgain(this.formed, again);
         if (region === null)
         {
