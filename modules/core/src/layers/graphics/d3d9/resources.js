@@ -79,6 +79,7 @@ export const D3DLOCK_NO_DIRTY_UPDATE = 0x00008000;
  * @property {(cell: CountCell | null) => void} place  Keeps the count in the
  *           cell from now on, or, given null, back on the host.
  * @property {number} placed  The address of the cell it is kept in, or 0.
+ * @property {boolean} [shared]  Whether a texture and its levels are counted by it.
  * @property {ReferenceCount} [owner]  The count a first reference is one on:
  *           an implicit resource's device, whose count its crossings of zero
  *           move by one -- here, or in the guest's AddRef and Release when
@@ -393,6 +394,8 @@ export function createReferenceCount(options = {}){
  * then the surface it asked for -- and the storage has to go whichever it is.
  */
 class SharedCount {
+    /** Whoever keeps something by an object ends it for all of them (`seam/com.js`). */
+    shared = true;
     /** @type {ReferenceCount} */
     #count;
     /** @type {{ retire: () => void }} */

@@ -3399,7 +3399,8 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
     /** Where the last look stopped (`SWEEP_SLICE`); a set's iterator follows its changes. */
     let sweeping = uncounted.values();
     /**
-     * The numbers of a texture and of the levels of it the program was given, by the texture.
+     * The numbers of a texture and of the levels of it the program was given, by their count and
+     * by each: an object at its end is asked for nothing more.
      *
      * @type {WeakMap<object, number[]>}
      */
@@ -3430,12 +3431,7 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
         {
             holdWeakly(number);
             // A texture and its levels have one count: no call comes on the others any more.
-            const beside = besides.get(object.container ?? object);
-            if (beside !== undefined)
-            {
-                beside.forEach(holdWeakly);
-                besides.delete(object.container ?? object);
-            }
+            besides.get(object)?.forEach(holdWeakly);
         }
         else
         {
@@ -3451,8 +3447,8 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             }
         }
     };
-    /** The objects numbered here, with their numbers. @type {WeakMap<object, number>} */
-    const known = new WeakMap([[root, 0]]);
+    /** @type {WeakSet<object>} */
+    const known = new WeakSet([root]);
     /** The device takes its addresses and service replies during this call.
      * @type {import('./wire.js').ReadCall | undefined} */
     let active;
@@ -3547,20 +3543,14 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
     const bind = object=>{
         if (!known.has(object))
         {
-            known.set(object, objects.length);
-            const { container } = /** @type {any} */ (object);
-            const whole = container ? known.get(container) : undefined;
-            if (whole !== undefined)
+            known.add(object);
+            const { counter } = /** @type {any} */ (object);
+            if (counter?.shared === true)
             {
-                const beside = besides.get(container);
-                if (beside === undefined)
-                {
-                    besides.set(container, [whole, objects.length]);
-                }
-                else
-                {
-                    beside.push(objects.length);
-                }
+                const beside = besides.get(counter) ?? [];
+                besides.set(counter, beside);
+                besides.set(object, beside);
+                beside.push(objects.length);
             }
             if (counting.counts(object))
             {
