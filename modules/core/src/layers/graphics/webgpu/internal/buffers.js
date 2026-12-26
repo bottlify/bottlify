@@ -390,6 +390,8 @@ class DynamicBuffer {
     /** @type {{ start: number, end: number, frame: number }[]} */
     #reads = [];
     #readCount = 0;
+    /** The one a draw was noted in last: another may lie there since, so it is looked at. */
+    #readAt = 0;
     /** @type {any} */
     #held = null;
     /** Its one lease (`BufferLock`), filled again by each lock: none before the first.
@@ -477,6 +479,16 @@ class DynamicBuffer {
     /** @param {number} start @param {number} end */
     #noteRead(start, end){
         const frame = this.#frames.presents;
+        // A draw mostly reads within the range the draw before it did.
+        if (this.#readAt < this.#readCount)
+        {
+            const last = this.#reads[this.#readAt];
+            if (last.start <= start && last.end >= end)
+            {
+                last.frame = frame;
+                return;
+            }
+        }
         // The first range that starts past it. Appended draws read at the last one or past it;
         // a level's draws out of one large buffer read in any order.
         let at = this.#readCount;
@@ -511,6 +523,7 @@ class DynamicBuffer {
             this.#reads[at].start = start;
             this.#reads[at].end = end;
         }
+        this.#readAt = at;
         // Into the first range it touches, in place, the others it reaches with it.
         const merged = this.#reads[at];
         merged.start = Math.min(merged.start, start);
