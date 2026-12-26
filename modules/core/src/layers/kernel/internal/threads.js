@@ -26,7 +26,7 @@ import { takeId } from './processes.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { createRunQueue } from './run-queue.js';
 import { createDeadlines } from '../../../system/deadlines.js';
-import { UPTIME_MS } from '../../../system/guest-time.js';
+import { UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { HOST_MS, readHost } from '../../../system/host-clock.js';
 import { noteRing } from '../../../system/note-ring.js';
 import { SlotRows, slotLayout } from '../../../system/slot-rows.js';
@@ -963,7 +963,8 @@ export function createScheduler(options){
         const period = timerPeriods[token];
         if (period > 0)
         {
-            due += (Math.floor((expiringAt[0] - due) / period) + 1) * period;
+            // On a whole millisecond, wherever between two it was first set for (`dueAfter`).
+            due = dueAfter(due, (Math.floor((expiringAt[0] - due) / period) + 1) * period);
             timers.move(token, due);
         }
         else
@@ -3419,13 +3420,23 @@ export function createScheduler(options){
                 // wait here runs out. A wait that saw none ends the turn as one
                 // the others ran (`elsewhere`), not an idle machine's: no thread
                 // of this executor's is the turn's, theirs still being run.
-                const deadline = soonest();
+                // Counted from the clock as it is, not as the round began: slept past by what
+                // the answers since had taken, a game's 16 ms timer came 1 ms late or more one
+                // time in six, and its ticks none at one wake and two at the next.
+                options.refreshClock?.();
+                readNow();
+                readDue();
+                const clear = times[DUE] - guestMs[UPTIME_MS];
                 readWall();
                 const waitFrom = wallMs[0];
-                bell.wait(seen, Math.max(0, Math.min(lookSoon ? SOON_WAIT_MS : EXECUTORS_WAIT_MS,
-                    deadline === null ? Infinity : deadline - now())));
-                sharedTime.waitMs += wall() - waitFrom;
-                if (bell.rung() === seen)
+                const most = lookSoon ? SOON_WAIT_MS : EXECUTORS_WAIT_MS;
+                bell.wait(seen, clear <= 0 ? 0 : clear < most ? clear : most);
+                readWall();
+                const waited = wallMs[0] - waitFrom;
+                sharedTime.waitMs += waited;
+                // Round again where it was the deadline that ended it: whoever it wakes runs
+                // here at once, not after the run loop's own work.
+                if (bell.rung() === seen && waited < clear)
                 {
                     return turned(null, instructions, false, true);
                 }

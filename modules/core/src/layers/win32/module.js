@@ -175,6 +175,7 @@ import { fromBase64 } from '../../system/base64.js';
 import { utf16le, utf8 } from '../../system/text.js';
 import { partsOf, signed } from '../../system/signature.js';
 import { paired } from './common/text.js';
+import { dueAfter } from '../../system/guest-time.js';
 
 /**
  * The locale functions with MultiByteToWideChar and WideCharToMultiByte
@@ -4449,7 +4450,7 @@ export function createWin32Module(){
                         /** @param {number} ms @param {() => void} tick */
                         every: (ms, tick)=>{
                             const timer = kernel.createTimer({ name: 'section watch' });
-                            kernel.armTimer(timer, kernel.timeNow() + ms, ms, tick);
+                            kernel.armTimer(timer, dueAfter(kernel.timeNow(), ms), ms, tick);
                             return ()=>kernel.cancelTimer(timer);
                         },
                         /** @param {number} bytes @param {{ alignment?: number }} [options] */

@@ -269,3 +269,22 @@ test('timers come due in the order of their due times, those due together as arm
     h.sched.runOnce();
     assert.deepEqual(order, ['early', 'tie-first', 'tie-second', 'late']);
 });
+
+test('a periodic timer first due between two milliseconds comes due at whole ones after', ()=>{
+    // As one armed for now with a period is: whoever counts its ticks by the millisecond clock
+    // reads the same millisecond of each, a wake a little late or not.
+    const h = harness();
+    const timer = h.sync.createTimer({ manualReset: false, name: 'tick' });
+    h.sync.armTimer(timer, 1000.97, 16);
+    const thread = h.thread('a');
+    /** @type {number[]} */
+    const woke = [];
+    for (let round = 0; round < 4; round++)
+    {
+        h.sync.wait(timer, thread);
+        h.sched.runOnce();
+        woke.push(h.now());
+    }
+    assert.deepEqual(woke, [1000.97, 1017, 1033, 1049]);
+});
+

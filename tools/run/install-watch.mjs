@@ -848,7 +848,7 @@ setInterval(async()=>{
                         forming: figures.formingMs, lookup: figures.lookupMs,
                         emit: figures.emitMs, encode: figures.encodeMs,
                         instantiate: figures.instantiateMs, publish: figures.publishMs,
-                        workerEmit: figures.workerEmitMs, workerCompile: figures.workerCompileMs,
+                        workerEmit: figures.workerEmitMs, compile: figures.compileMs,
                     },
                     modules: figures.modules, compiledApart: figures.compiledApart,
                     invalidations: figures.invalidations, dropped: figures.dropped,

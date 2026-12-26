@@ -3812,3 +3812,39 @@ test('a turn inside one long copy is no idle one, and the next is reckoned by wh
     assert.ok((asked.at(-1) ?? 0) > 2000, `asked ${asked.join()}`);
     assert.equal(sched.diagnostics().overruns, 0);
 });
+
+test('a thread asleep here wakes as its time comes, though the other executor was answered since'
+    + ' the clock was last moved, and runs in that same turn', ()=>{
+    const { cpu, waits } = twoExecutors();
+    /** Host time, and the guest's clock as last brought up to it. */
+    let host = 100;
+    let guest = host;
+    const sched = scheduled({ switcher: createSwitcher({ cpu }), quantum: 5000,
+        now: ()=>guest, wall: ()=>host, refreshClock: ()=>{
+            guest = host;
+        }, cpu: { ...cpu, executorBell: ()=>({ ...cpu.executorBell(),
+            wait: (/** @type {number} */ seen, /** @type {number} */ ms)=>{
+                waits.push(ms);
+                host += ms;
+            } }) } });
+    const sleeper = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'sleeper' });
+    const busy = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'busy' });
+    busy.affinityMask = 0b10;
+    sched.block(sleeper, 'a timer', { deadline: 103 });
+    // Each look at the other executor answers a call of 0.75 ms.
+    cpu.executors()[0].step = ()=>{
+        host += 0.75;
+        return null;
+    };
+    let turns = 0;
+    let ran = null;
+    while (ran !== sleeper && turns++ < 10)
+    {
+        ({ ran } = sched.runOnce());
+    }
+    assert.equal(ran, sleeper);
+    assert.ok(waits.length > 0, 'it was waited for');
+    assert.equal(turns, 1, 'the turn whose wait its time ended runs it');
+    assert.ok(host <= 103 + 0.75, `${host - 103} ms late: no more than the last call answered`);
+});
+

@@ -27,6 +27,7 @@ import { putBytes } from '../../../system/byte-source.js';
 import { RESERVED_MOST, reservedOf } from '../../../system/reserved.js';
 import { WATCH_BYTES, watchWaits } from './worker-watch.js';
 import { createWriteStamps } from './write-stamps.js';
+import { lendTally } from './lend-tally.js';
 
 /** How many lends may be outstanding at once; one more is copied as before. */
 export const LEND_SLOTS = 4096;
@@ -650,6 +651,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             lengths[lend % LEND_SLOTS] = length;
             starts[lend % LEND_SLOTS] = address;
             unsent.push(lend);
+            if (lendTally.on)
+            {
+                lendTally.lent(lender, lend, address, length, kind);
+            }
             if (stashed)
             {
                 // Its room taken at the lend, the copy is made now, before the program

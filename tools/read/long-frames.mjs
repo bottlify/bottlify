@@ -43,7 +43,7 @@ const WORK = [
     [/\/cork\/src\/runtime\/(relink|cut-module|stored-functions)\.js/, 'translator: relinking'],
     [/\/cork\/src\/runtime\/(store|cache|stored-blocks|shared-code|shared-modules)\.js/,
         'translator: store'],
-    [/\/cork\/src\/runtime\/(modules|module-[a-z]+|weak-instances|compiled-ahead)\.js/,
+    [/\/cork\/src\/runtime\/(modules|module-[a-z]+|weak-instances|first-calls)\.js/,
         'translator: modules'],
     [/\/cork\/src\/runtime\/(code-writes|code-granules|transfer-checks|pages|word-runs)\.js/,
         'translator: code written'],

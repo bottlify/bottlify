@@ -18,6 +18,8 @@ import { liesIn } from '../../../system/buffer-now.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from '../opengl/constants.js';
 import { indexBounds } from '../opengl/gpu-layout.js';
+import { createDynamicBuffer } from '../webgpu/internal/buffers.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 
 /**
  * A RAM of `length` bytes whose first byte is guest address `base` in a run's memory,
@@ -880,6 +882,43 @@ test('a mapped range goes straight from its lend into the store', async()=>{
     assert.equal(into[56], 91);
     assert.ok(bytes < 16384, `${bytes} bytes for 2000 reads`);
 });
+
+test('a buffer takes in what the program wrote under a draw that reads it, and makes nothing',
+    async()=>{
+        // On the played side's own port, into a copy in the run's memory as the cache gives one.
+        const { ram, memory, lender } = await inPlaceOver(0);
+        const guest = createPort(memory);
+        const copy = ram.subarray(0x8000, 0xc000);
+        const gpu = createFakeDevice({ quiet: true });
+        const room = /** @type {any} */ ({ bytes: (/** @type {number} */ size)=>
+            copy.subarray(0, size), release(){} });
+        const dynamic = createDynamicBuffer({ room, device: gpu.device, queue: gpu.queue,
+            size: 0x3000, usage: 0x2c, label: 'vertices',
+            frames: { presents: 0, submits: 0, aside: 0 } });
+        for (let at = 0; at < 0x3000; at++)
+        {
+            ram[0x1000 + at] = at * 7;
+        }
+        dynamic.takeIn(0, 0x3000, guest, 0x1000);
+        dynamic.markRead(0, 0x3000);
+        const calls = ()=>{
+            for (let n = 0; n < 500; n++)
+            {
+                // The last page lent, as a lock's, and the others read as the memory lies.
+                memory.take(lender.lend(0x3000, 0x1000), 0x3000, 0x1000);
+                dynamic.takeIn(0x100, 0x2f00, guest, 0x1100);
+                memory.unlend();
+            }
+        };
+        calls();
+        assert.equal(await bytesMadeIn(['remote/in-place.js', 'internal/buffers.js',
+            'system/byte-source.js', 'system/port.js'], calls, { windows: 6 }), 0);
+        assert.equal(dynamic.renames, 0, 'the same bytes');
+        ram[0x3fff]++;
+        dynamic.takeIn(0x100, 0x2f00, guest, 0x1100);
+        assert.equal(dynamic.renames, 1, 'the last byte of the last page is another');
+        assert.deepEqual(copy.subarray(0, 0x3000), ram.subarray(0x1000, 0x4000));
+    });
 
 test('a call given lends read in place reads a range they reach in part as the memory, with no'
     + ' record or copy made', async()=>{

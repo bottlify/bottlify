@@ -24,10 +24,12 @@
 import { GL } from './constants.js';
 import { GuestSpan, noteRead, putBytes } from '../internal/guest-span.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
+import { Mark } from '../internal/mark.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { digestBlocks, digestImage, digestRows } from './texel-digests.js';
 import {
-    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba, forgetRgba,
+    BUFFER_ROW, BoundNames, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba,
+    forgetRgba,
     isTextureComplete, keepRgba, levelKey, markDirty as markLevelDirty, noteBlocks,
     holdsFourthColour, noteFourthColour, ownRgba, replaceBytes, rgbaCache,
 } from './objects.js';
@@ -559,12 +561,13 @@ function rgbaFromClient(bytes, width, height, depth, format, type, state){
  * @param {Map<number, import('./objects.js').TextureObject>} defaults  the
  *        context's texture 0 per target: the initial objects belong to the
  *        name space, which every unit shares, not to a unit
+ * @param {Mark} bound  raised by each change of what a unit has bound
  * @returns {TextureUnit}
  */
-function createUnit(defaults){
+function createUnit(defaults, bound){
     return {
         enabled: new Map(TARGETS.map(target=>[target, 0])),
-        bindings: new Map(BIND_TARGETS.map(target=>[target, 0])),
+        bindings: new BoundNames(BIND_TARGETS, bound),
         defaults,
         env: createTextureEnvironment(),
         genEnabled: [0, 0, 0, 0],
@@ -607,8 +610,9 @@ export function installTextureCalls(context, kernel){
     // A context's own, whatever it shares.
     kernel.side.giveBackDefaults = ()=>defaults.forEach(
         texture=>giveBackTexture(kernel, texture));
+    const bindsMark = new Mark();
     /** @type {TextureUnit[]} */
-    const units = Array.from({ length: TEXTURE_UNITS }, ()=>createUnit(defaults));
+    const units = Array.from({ length: TEXTURE_UNITS }, ()=>createUnit(defaults, bindsMark));
     let active = 0;
     /** `activeTextures`' entries, and its lists of the first so many of them. */
     const activeEntries = Array.from({ length: CONVENTIONAL_UNITS }, ()=>({ index: 0,
@@ -680,6 +684,8 @@ export function installTextureCalls(context, kernel){
 
     Object.assign(kernel.side, {
         units,
+        /** Raised by each change of what the units have bound. */
+        texturesBound: bindsMark,
         texCoords,
         /** Raised where one of them changes. */
         texCoordsVersion: 0,
@@ -897,7 +903,10 @@ export function installTextureCalls(context, kernel){
                 unit.genEnabled = [...was.genEnabled];
                 if (mask & GL.TEXTURE_BIT)
                 {
-                    unit.bindings = new Map(was.bindings);
+                    for (let k = 0; k < BIND_TARGETS.length; k++)
+                    {
+                        unit.bindings.set(BIND_TARGETS[k], was.bindings.get(BIND_TARGETS[k]) ?? 0);
+                    }
                     unit.env = was.env;
                     unit.genModes = [...was.genModes];
                     unit.objectPlanes = was.objectPlanes.map((/** @type {number[]} */ p)=>[...p]);
