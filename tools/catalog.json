@@ -3535,6 +3535,15 @@
    "browser": false,
    "command": "",
    "tests": [],
+   "path": "tools/fixtures/frame-calls-program.mjs",
+   "question": "A program that makes for ever the calls a game makes in a frame beside its drawing and its sound: waits, messages, clocks, timers, text"
+  },
+  {
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "command": "",
+   "tests": [],
    "path": "tools/fixtures/input-program.mjs",
    "question": "A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame"
   },

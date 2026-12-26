@@ -996,14 +996,35 @@ function playVoiceBlock(slot, engine, block, blockFrames, outputRate, playing){
 }
 
 /**
+ * Whether any slot is to be heard: a queue open and not paused, a voice whose Play has not come
+ * to its end. Asked where a block came out short.
+ *
+ * @param {PlayedTable['slots']} slots
+ */
+function anyAsked(slots){
+    for (let slot = 0; slot < slots.length; slot++)
+    {
+        const engine = slots[slot].engine.look();
+        if (engine[STATE] === STATE_OPEN && (engine[KIND] === KIND_DMA
+            ? engine[PLAY] !== 0 && slots[slot].device.words[ENDED] !== engine[PLAY]
+            : engine[PAUSED] === 0))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * One table's part of an output block: every slot played into it, the
  * table's block and starvation counts moved on. The caller zeroes the block
  * once and adds each process's table in turn, as two films playing at once
  * meet only at the speaker.
  *
- * A block is starved - the artifact a person hears as a click - when no slot
- * had enough to fill it: an idle title with nothing open counts too, because
- * that is what the reader really found.
+ * A block is starved - the artifact a person hears as a click - when a sound was
+ * asked for and no slot had enough to fill it. With nothing open, or every voice
+ * stopped or played out, the silence is the program's: counted, the time before a
+ * game opened its sound read as 1500 blocks of hunger.
  *
  * @param {PlayedTable} played
  * @param {Float32Array} block  Added into; zeroed by the caller.
@@ -1032,7 +1053,7 @@ export function mixBlock(played, block, blockFrames){
     }
     counts.begin();
     counts.put(BLOCKS, counts.words[BLOCKS] + (first ? 0 : 1));
-    if (maxProduced < blockFrames)
+    if (maxProduced < blockFrames && anyAsked(played.slots))
     {
         counts.put(STARVED_BLOCKS, counts.words[STARVED_BLOCKS] + 1);
         counts.put(STARVED_FRAMES, counts.words[STARVED_FRAMES] + blockFrames - maxProduced);

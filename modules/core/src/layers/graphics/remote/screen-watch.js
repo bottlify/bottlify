@@ -60,12 +60,16 @@ export function createScreenWatch({ presented, post }){
         },
         /** @param {number} frameIndex */
         presented: frameIndex=>presented(++count, frameIndex),
-        /** @param {any} device @param {{ surface: any, frameIndex: number }} seen */
+        /**
+         * A picture was shown: `seen` answers it, asked only while one is wanted.
+         *
+         * @param {any} device @param {() => { surface: any, frameIndex: number }} seen
+         */
         shown(device, seen){
             if (left > 0)
             {
                 left--;
-                read(device, series, seen);
+                read(device, series, seen());
             }
         },
     };

@@ -93,13 +93,15 @@ const READ_MAX = 1 << 20;
  * @property {(object: number, iid: string, thread: unknown) => Promise<number>} queryPointer
  *           QueryInterface: the pointer, which the caller releases, or 0.
  * @property {() => unknown} callerThread
+ * @property {<T>(thread: unknown, step: () => T) => T} answering  A step run as its call.
  * @property {() => any} currentThread
  * @property {(clsid: string, definition: import('./objects.js').ComClassDefinition)
  *     => import('./objects.js').ComObject | null} makeObject
  * @property {(object: import('./objects.js').ComObject, iid: string) => number} publish
- * @property {(clsid: string, outer: number, context: number, iid: string, out: number)
- *     => Promise<number>} createInstance  CoCreateInstance, the GUIDs lent.
- * @property {(medium: number) => number | Promise<number>} releaseMedium  ReleaseStgMedium.
+ * @property {(clsid: string, outer: number, context: number, iid: string, out: number,
+ *     thread: unknown) => Promise<number>} createInstance  CoCreateInstance, the GUIDs lent.
+ * @property {(medium: number, thread: unknown) => number | Promise<number>} releaseMedium
+ *           ReleaseStgMedium.
  * @property {(thread: any) => boolean} oleInitialized
  *           Whether the thread is inside OleInitialize, not only CoInitialize.
  * @property {{ root: (id: number) => any, open: (key: any, path: string) => any,
