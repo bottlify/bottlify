@@ -66,3 +66,22 @@ for (const emitRust of /** @type {const} */ ([true, 'alone']))
             });
     }
 }
+
+test('by the Rust alone three executors run it with no store between them', { timeout: 120_000 },
+    async t=>{
+        const app = await createApp({ executable: new Uint8Array(await readFile(
+            new URL('../test/fixtures/vcthreads.exe', import.meta.url))), windows: 'winxp',
+        cpu: { cores: 3 },
+        cork: { config: { emitRust: 'alone', hotThreshold: 2, worker: true } } });
+        t.after(()=>app.dispose());
+        /** @type {string[]} */
+        const output = [];
+        app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
+            output.push(text));
+        assert.equal(await app.run({ timeoutMs: 100_000 }), 0, output.join(''));
+        const { metrics } = (await app.diagnostics()).find(
+            (/** @type {{ name: string }} */ layer)=>layer.name === 'cpu');
+        assert.ok(metrics.cork.emitters.taken.regions > 0, 'none was emitted by the Rust');
+        assert.deepEqual([metrics.cork.cacheHits, metrics.cork.cacheMisses], [0, 0],
+            'a store was asked');
+    });
