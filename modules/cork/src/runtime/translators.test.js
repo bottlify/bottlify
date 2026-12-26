@@ -812,3 +812,84 @@ for (const seed of [21, 22])
             assert.ok(waited >= 12, `${waited} waited`);
         });
 }
+
+for (const gatherMs of [0, 300])
+{
+    test(`new code met after a batch ${gatherMs === 0 ? 'goes at once'
+        : 'waits for more, and goes with it on time, nobody asking'}`, async()=>{
+        const m = machine({ worker: true, translators: 0, gatherMs, holdMs: 0 });
+        const fakes = [fakeTranslator(), fakeTranslator(), fakeTranslator()];
+        const sent = ()=>fakes.map(({ batches })=>batches.length);
+        /** @param {number} at */
+        const met = async at=>{
+            m.write(at, piece(at >> 12, 100, 3).code);
+            m.runtime.noteHot(at, 0, 2);
+            await m.runtime.translatePending();
+        };
+        try
+        {
+            fakes.forEach(({ adapter })=>m.runtime.attachTranslator?.(adapter));
+            await later(20);
+            await met(0x2000);
+            const from = performance.now();
+            assert.equal(sent().reduce((sum, one)=>sum + one), 1, 'the first waits for nothing');
+            await met(0x3000);
+            await met(0x4000);
+            if (gatherMs === 0)
+            {
+                assert.deepEqual(sent(), [1, 1, 1], 'each is a batch of its own');
+                return;
+            }
+            assert.equal(sent().reduce((sum, one)=>sum + one), 1, 'the next two wait');
+            while (sent().reduce((sum, one)=>sum + one) === 1 && performance.now() - from < 5000)
+            {
+                await later(5);
+            }
+            assert.ok(performance.now() - from >= gatherMs - 20, 'no sooner');
+            const jobs = fakes.flatMap(({ batches })=>batches).slice(1)
+                .map(({ relink, first })=>(relink ?? first).jobs.length);
+            assert.deepEqual(jobs, [2], 'in one');
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+}
+
+test('new code that waits goes as a translator answers, though its timer never comes', async()=>{
+    const GATHER = 300;
+    const m = machine({ worker: true, translators: 0, gatherMs: GATHER, holdMs: 0 });
+    // One with a batch out, one free: what waits, waits for more to go with it alone.
+    const fakes = [fakeTranslator(), fakeTranslator()];
+    const sent = ()=>fakes.flatMap(({ batches })=>batches);
+    const { setTimeout: set } = globalThis;
+    // A worker's timer comes only once its messages are through, on one engine.
+    globalThis.setTimeout = /** @type {any} */ ((/** @type {any} */ run, /** @type {number} */ ms,
+        /** @type {any[]} */ ...rest)=>(ms > GATHER / 2 && ms <= GATHER ? 0
+        : set(run, ms, ...rest)));
+    try
+    {
+        fakes.forEach(({ adapter })=>m.runtime.attachTranslator?.(adapter));
+        await later(20);
+        for (const at of [0x2000, 0x3000])
+        {
+            m.write(at, piece(at >> 12, 100, 3).code);
+            m.runtime.noteHot(at, 0, 2);
+            await m.runtime.translatePending();
+        }
+        assert.equal(sent().length, 1);
+        await new Promise(resolve=>set(resolve, GATHER + 20));
+        assert.equal(sent().length, 1, 'no timer came, and nobody asked');
+        // An answer with nothing to publish.
+        const from = fakes.find(({ batches })=>batches.length > 0);
+        from?.say({ id: from.batches[0].id, batch: null, message: 'the worker failed' });
+        await later(50);
+        assert.equal(sent().length, 2);
+    }
+    finally
+    {
+        globalThis.setTimeout = set;
+        await m.runtime.flush();
+    }
+});

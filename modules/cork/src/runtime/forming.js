@@ -127,6 +127,36 @@ export function createForming(state){
     const hasHot = ()=>candidates.anyFrom(HOT_BUCKET);
     /** @type {Forming | null} */
     let forming = null;
+    /** When a translator was last given new code, and whether a call is set for when it may be
+     * again. */
+    let gaveAt = -Infinity;
+    let gathering = false;
+    const gathered = ()=>{
+        gathering = false;
+        rt.workerClosed || runtimeApi?.translatePending().catch(()=>{});
+    };
+    /**
+     * Whether new code waits for more to go with it: less than a whole batch, sooner after the
+     * last than `gatherMs`. A quick translator is free several times a frame, and code comes a
+     * few regions at a time.
+     */
+    const gathers = ()=>{
+        const wait = gaveAt + settings.gatherMs - performance.now();
+        if (candidates.queued >= settings.maxBatchRegions || !(wait > 0))
+        {
+            gaveAt = performance.now();
+            return false;
+        }
+        if (!gathering)
+        {
+            gathering = true;
+            setTimeout(gathered, wait);
+        }
+        // Whoever takes a batch's answer asks too (`sendNext`): a timer waits for a worker's
+        // messages to be through on one engine, and a program may come to no more new code.
+        owed = Math.max(owed, 1);
+        return true;
+    };
     /**
      * Whether the translator's work here is bounded (`holdMs`): only where a
      * worker is wanted, which is where frames pace the run -- a run with none
@@ -434,12 +464,17 @@ export function createForming(state){
         }
         // A batch can wait for a loading translator. With none coming, bound inline work.
         const inline = !translatorReady();
+        if (!inline && gathers())
+        {
+            return 0;
+        }
         const loading = translatorLoading();
         const ceiling = inline && holding() && !loading ? 1 : settings.maxBatchRegions;
-        // Take a quarter of a deep queue. Fold a short tail into the last batch
-        // so it does not cost another module and worker round trip.
+        // A translator takes the whole queue: a part of it was a module of its own each time, and
+        // each was built again by the next relink. Here a quarter of a deep one, as the thread
+        // waits for it, a short tail folded into the last.
         const batchSize = settings.batchRegions;
-        const wanted = Math.min(ceiling, candidates.queued < 2 * batchSize
+        const wanted = Math.min(ceiling, !inline || candidates.queued < 2 * batchSize
             ? candidates.queued : Math.max(batchSize, candidates.queued >> 2));
         covered.clear();
         forming = { batch: candidates.hottest(wanted),
