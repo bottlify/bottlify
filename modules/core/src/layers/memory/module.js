@@ -565,9 +565,11 @@ export function createMemoryModule(){
                  * where the memory could not hold it.
                  *
                  * @param {number} from @param {number} to @param {string} [caller]
+                 * @param {number[]} [given]  filled with the spans of frames given now, zeroed
                  * @returns {boolean}
                  */
-                back: (from, to, caller)=>live() && machine.back(from, to, caller) === true,
+                back: (from, to, caller, given)=>live()
+                    && machine.back(from, to, caller, given) === true,
                 /**
                  * Backs [from, to), whole frames none backed yet, by a file where it lies
                  * in the run's cache (the cpu layer's `mapFile`): false where it cannot,

@@ -26,7 +26,7 @@ import { takeId } from './processes.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { createRunQueue } from './run-queue.js';
 import { createDeadlines } from '../../../system/deadlines.js';
-import { UPTIME_MS } from '../../../system/guest-time.js';
+import { UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { HOST_MS, readHost } from '../../../system/host-clock.js';
 import { noteRing } from '../../../system/note-ring.js';
 import { SlotRows, slotLayout } from '../../../system/slot-rows.js';
@@ -88,7 +88,15 @@ const threadFields = slotLayout({
     'cpuMs', 'crossRate', 'instructions', 'elsewhere', 'hostTotal', 'blockedAt',
     'wokenAt', 'publishedAt', 'had', 'readyMs', 'windowCpu', 'windowCrossed',
     'wokeHereAt', 'besideAt'],
-toldQueue('state', 'awaitingHost', 'suspendCount', 'priority', 'affinityMask'));
+{ ...toldQueue('state', 'suspendCount', 'priority', 'affinityMask'),
+    awaitingHost(thread, value){
+        thread.queue.changed(thread, 'awaitingHost', value);
+        // The deadline its call had (`parkUntil`), not that of a block the answer made.
+        if (!value && thread.waitId >= 0 && thread.state !== ThreadState.BLOCKED)
+        {
+            thread.waits.remove(thread.waitId);
+        }
+    } });
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
     sinceWait: SINCE_WAIT, betweenWaits: BETWEEN_WAITS, perMs: RATE, cpuMs: CPU,
     crossRate: CROSS, instructions: RETIRED, elsewhere: ELSEWHERE, hostTotal: HOST_TOTAL,
@@ -848,6 +856,7 @@ export function createScheduler(options){
      * The blocked threads' timed waits, by the id each thread holds
      * (`waitId`), and the thread under each: the soonest is read every turn
      * and the ones passed are taken in order, with no walk over the threads.
+     * A thread whose call the host holds has its call's there (`parkUntil`).
      */
     const waits = createDeadlines();
     /** @type {any[]} */
@@ -958,7 +967,8 @@ export function createScheduler(options){
         const period = timerPeriods[token];
         if (period > 0)
         {
-            due += (Math.floor((expiringAt[0] - due) / period) + 1) * period;
+            // On a whole millisecond, wherever between two it was first set for (`dueAfter`).
+            due = dueAfter(due, (Math.floor((expiringAt[0] - due) / period) + 1) * period);
             timers.move(token, due);
         }
         else
@@ -978,6 +988,11 @@ export function createScheduler(options){
      */
     const expireWait = id=>{
         const thread = waitingThreads[id];
+        if (thread.state !== ThreadState.BLOCKED)
+        {
+            // The host's to answer (`parkUntil`): it looks at the clock itself.
+            return;
+        }
         thread.waitResult = thread.timeoutResult ?? 0;
         thread.state = ThreadState.READY;
         threadFields.numbers(thread)[READY_SINCE] = expiringAt[0];
@@ -1628,7 +1643,7 @@ export function createScheduler(options){
      * Where this thread's time went while the process had other executors, in
      * milliseconds: its own slices (`hereMs`, which hold the answers given at
      * its crossings), answering the others (`answerMs`), waiting for them with
-     * nothing to run here (`waitMs`), and its caller's between turns
+     * nothing to run here (`waitMs`, in `waits` of them), and its caller's between turns
      * (`betweenMs`). And the others' side of it: from each of their slices'
      * start to its end taken here (`heldMs`, against the time the executor
      * itself reports in its slices), and from that to its next start (`gapMs`).
@@ -1638,7 +1653,7 @@ export function createScheduler(options){
      * (`answers` counts the passes that answered them), those of them answered
      * inside a slice of this one's (`crossingsInTurn`).
      */
-    const sharedTime = { hereMs: 0, answerMs: 0, waitMs: 0, answers: 0, crossings: 0,
+    const sharedTime = { hereMs: 0, answerMs: 0, waitMs: 0, waits: 0, answers: 0, crossings: 0,
         crossingsInTurn: 0, turns: 0,
         betweenMs: 0, heldMs: 0, gapMs: 0, gaps: 0, hereRetired: 0, elsewhereRetired: 0,
         // Counts by bound in ms: the gaps before another executor's next slice,
@@ -3064,12 +3079,14 @@ export function createScheduler(options){
                 }
             }
             // One that ran here last, whatever its home, goes on here where nobody was chosen
-            // before it; behind a visitor it waits for that one (`waitsHere`).
-            if (here === null && (home === 0 || next.ranHere && allowedOn(next, 0)))
+            // before it; behind a visitor it waits for that one (`waitsHere`). Not one pinned
+            // away since: it would wait for ever, its executor given to the next each time.
+            const staysHere = next.ranHere && allowedOn(next, 0);
+            if (here === null && (home === 0 || staysHere))
             {
                 here = next;
             }
-            else if (remoteAt >= 0 && !next.ranHere)
+            else if (remoteAt >= 0 && !staysHere)
             {
                 goingRemotes.push(free[remoteAt]);
                 goingThreads.push(next);
@@ -3412,13 +3429,24 @@ export function createScheduler(options){
                 // wait here runs out. A wait that saw none ends the turn as one
                 // the others ran (`elsewhere`), not an idle machine's: no thread
                 // of this executor's is the turn's, theirs still being run.
-                const deadline = soonest();
+                // Counted from the clock as it is, not as the round began: slept past by what
+                // the answers since had taken, a game's 16 ms timer came 1 ms late or more one
+                // time in six, and its ticks none at one wake and two at the next.
+                options.refreshClock?.();
+                readNow();
+                readDue();
+                const clear = times[DUE] - guestMs[UPTIME_MS];
                 readWall();
                 const waitFrom = wallMs[0];
-                bell.wait(seen, Math.max(0, Math.min(EXECUTORS_WAIT_MS,
-                    deadline === null ? Infinity : deadline - now())));
-                sharedTime.waitMs += wall() - waitFrom;
-                if (bell.rung() === seen)
+                bell.wait(seen, clear <= 0 ? 0
+                    : clear < EXECUTORS_WAIT_MS ? clear : EXECUTORS_WAIT_MS);
+                readWall();
+                const waited = wallMs[0] - waitFrom;
+                sharedTime.waitMs += waited;
+                sharedTime.waits++;
+                // Round again where it was the deadline that ended it: whoever it wakes runs
+                // here at once, not after the run loop's own work.
+                if (bell.rung() === seen && waited < clear)
                 {
                     return turned(null, instructions, false, true);
                 }
@@ -3601,6 +3629,8 @@ export function createScheduler(options){
                 scheduler: self,
                 /** Told of the writes that move it in the queue, and its place there. */
                 queue,
+                /** Where its deadline is, under `waitId`. */
+                waits,
                 place: null,
                 /** The processors it may run on; undefined, every one. */
                 affinityMask: undefined,
@@ -4049,6 +4079,30 @@ export function createScheduler(options){
             else
             {
                 waits.add(due, thread.waitId);
+            }
+        },
+
+        /**
+         * When a call of the thread's that the host holds gives up, Infinity for never: a
+         * deadline of the machine's like a blocked thread's, so that nothing sleeps past it.
+         * Said again at each look, as a call made inside this one says its own; over once the
+         * call is answered (`awaitingHost`).
+         *
+         * @param {any} thread @param {number} deadline
+         */
+        parkUntil(thread, deadline){
+            if (thread.waitId < 0 || thread.state === ThreadState.BLOCKED
+                || waits.due(thread.waitId) === deadline)
+            {
+                return;
+            }
+            if (deadline === Infinity)
+            {
+                waits.remove(thread.waitId);
+            }
+            else
+            {
+                waits.add(deadline, thread.waitId);
             }
         },
 

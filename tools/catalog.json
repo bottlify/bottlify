@@ -2187,6 +2187,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-doorbell-places.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No word of ours lies in a doorbell's place, whose words are all Cellar's: one there was written over by a later Cellar, and an executor ran past its slice",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-doorbell-places.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-kept-rooms.mjs",
    "category": "checks",
    "kind": "check",
