@@ -177,6 +177,29 @@ export class StateValues extends Mark {
         return this.typedOf(entry, length);
     }
 
+    /**
+     * A record's floats taken from a list as they lie there, in place: a colour or a normal
+     * given again as it was, which a program does at each of its draws, raises nothing.
+     *
+     * @param {StateRecord} entry @param {number} length @param {ArrayLike<number>} from
+     */
+    taken(entry, length, from){
+        const values = this.typedOf(entry, length);
+        let same = true;
+        for (let k = 0; k < length; k++)
+        {
+            if (!Object.is(values[k], from[k]))
+            {
+                values[k] = from[k];
+                same = false;
+            }
+        }
+        if (!same && entry.counted)
+        {
+            entry.counted.raise();
+        }
+    }
+
     /** @param {StateRecord} entry @param {number} length @returns {Float64Array} */
     typedOf(entry, length){
         let values = /** @type {any} */ (entry.values);
