@@ -35,6 +35,8 @@ export const runLate = timeoutMs=>Object.assign(
  * that is not a promise makes one to await, at every turn.
  */
 const SETTLED = Promise.resolve();
+/** The promises between a parked caller's answer and its thread, at most: 2 to 4 were met. */
+const ANSWER_TICKS = 4;
 
 /** How many of the hottest sampled addresses a report carries the code around. */
 const HOT_CODE_SAMPLES = 64;
@@ -443,6 +445,13 @@ export function processController(deps){
                         noteLook();
                         idlers.look();
                         await SETTLED;
+                        // One that did not park again has its answer, a few promises from its
+                        // thread: slept on, each MsgWaitForMultipleObjects cost a second sleep.
+                        for (let tick = 0; tick < ANSWER_TICKS && idlers.parked < queued
+                            && !kernel.threadReady(); tick++)
+                        {
+                            await SETTLED;
+                        }
                         journal.end('idlers');
                     }
 
