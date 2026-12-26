@@ -598,15 +598,7 @@ export function processController(deps){
                         // time is the guest actually executing -- which is the
                         // number every question about speed starts from.
                         journal.begin('guest', journal.PhaseKind.GUEST);
-                        const compiledBefore = import.meta.BOTTLIFY_DIAGNOSTICS !== false
-                            ? cpu.compiledModules() : 0;
                         step = kernel.runOnce();
-                        // Compiling happens inside the slice, on the way to a
-                        // hot page, and is the guest's time only by position.
-                        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-                        {
-                            journal.compiled(cpu.compiledModules() - compiledBefore);
-                        }
                         // Where the guest stood when its slice ran out. Sampled
                         // here because this is the only boundary the host owns: a
                         // program that decides something inside its own code makes

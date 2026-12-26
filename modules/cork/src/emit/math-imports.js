@@ -6,7 +6,7 @@
 
 /** math-imports - the host's functions a module imports for the transcendentals. */
 
-import { atan2 } from '../host-math.js';
+import { atan2, moduleOf } from '../host-math.js';
 
 /**
  * The host functions a module imports for the transcendentals, by name; an
@@ -47,9 +47,8 @@ let libmHere = null;
 function libm(){
     if (libmHere === null)
     {
-        libmHere = new WebAssembly.Instance(new WebAssembly.Module(
-            Uint8Array.from(atob(LIBM_BYTES), letter=>letter.charCodeAt(0))),
-        { Math: /** @type {any} */ (Math) }).exports.libm;
+        libmHere = new WebAssembly.Instance(moduleOf(LIBM_BYTES),
+            { Math: /** @type {any} */ (Math) }).exports.libm;
     }
     return libmHere;
 }

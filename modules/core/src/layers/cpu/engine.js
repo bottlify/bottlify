@@ -620,6 +620,8 @@ export function engineContractProblem(engineModule, url){
  *     Optional.
  * @property {(key: string) => boolean | Promise<boolean>} [warm]  Ask the keeper to
  *     bring a cold record into the same cache where every executor reads it.
+ * @property {(key: string) => boolean} [hot]  Whether a record lies in that cache's memory now,
+ *     counted as used: one that does is not asked for by `warm`. Nothing is made for the answer.
  * @property {import('@bottlify/cellar').SharedIndex} [recordIndex] The cache owning the prefix.
  * @property {(key: string) => string} [nameOf]  Where a record lies in that cache, framed: with
  *     `recordIndex` a translation worker reads batches' modules there for a relink. Optional: a

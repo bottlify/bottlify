@@ -14,10 +14,6 @@ import { functionReferences } from '../wasm/calls.js';
 import { Bytes, CODE, EXPORTS, FUNCTION, FUNCTIONS, HINTS, IMPORTS, importedAt, sectionsOf }
     from './module-bytes.js';
 
-/** @type {never[]} */
-const NONE = [];
-Object.freeze(NONE);
-
 /** A column as long as `length` at least, what is in it lost.
  * @param {Int32Array<ArrayBuffer>} column @param {number} length */
 const longer = (column, length)=>(column.length >= length ? column : new Int32Array(2 * length));
@@ -25,6 +21,8 @@ const longer = (column, length)=>(column.length >= length ? column : new Int32Ar
 /** The functions a function names, as `functionReferences` answers them, filled
  * from its start. @type {number[]} */
 const named = [];
+/** A function's hints, filled from its start (`hintsOf`). @type {number[]} */
+const hinted = [];
 
 /** Whether `text`, its length first, lies at `at`.
  * @param {Uint8Array} wasm @param {number} at @param {string} text */
@@ -65,6 +63,9 @@ export class ModuleFunctions {
         this.regions = 0;
         /** A function renumbered for the module it goes to, which copies it. */
         this.scratch = new Uint8Array(0);
+        /** What a function's code is read by, and its hints. */
+        this.code = new Bytes(this.wasm);
+        this.marks = new Bytes(this.wasm);
     }
 
     /** @param {Uint8Array} wasm  read until the next is opened
@@ -183,8 +184,9 @@ export class ModuleFunctions {
         const end = this.ends[region];
         const own = m.importedFunctions + m.functions.length;
         this.to.length = 0;
-        for (const field of this.fields)
+        for (let i = 0; i < this.fields.length; i++)
         {
+            const field = this.fields[i];
             let index = m.functionFields.length - 1;
             while (index >= 0 && !saysAt(wasm, field, m.functionFields[index]))
             {
@@ -197,7 +199,7 @@ export class ModuleFunctions {
             this.to.push(index);
         }
         // Asked of both before either is put, so a refusal leaves the module as it was.
-        let bytes = 0, hinted = 0, calls = 0;
+        let bytes = 0, marks = 0, calls = 0;
         for (let index = first; index < end; index++)
         {
             const count = this.referencesOf(index - imported);
@@ -207,20 +209,20 @@ export class ModuleFunctions {
             }
             // A renumbered call may be longer, four bytes at most.
             bytes += new Bytes(wasm, this.codes[index - imported]).number() + 4 * count;
-            hinted += this.hintsOf(index - imported).length;
+            marks += this.hintsOf(index - imported);
             calls += count;
         }
-        if (m.holds?.(end - first, bytes, hinted, calls) === false)
+        if (m.holds?.(end - first, bytes, marks, calls) === false)
         {
             return -1;
         }
         for (let index = first; index < end; index++)
         {
             const at = index - imported;
-            const code = new Bytes(wasm, this.codes[at]);
-            const length = code.number();
             const hints = this.hintsOf(at);
             const count = this.referencesOf(at);
+            const code = this.code.over(wasm, this.codes[at]);
+            const length = code.number();
             for (let k = 2; k < 3 * count; k += 3)
             {
                 const called = named[k];
@@ -229,7 +231,7 @@ export class ModuleFunctions {
                         : called - imported + m.importedFunctions;
             }
             const whole = this.renumbered(code.at, length, count, hints);
-            m.whole(this.types[at], whole, hints, named, count);
+            m.whole(this.types[at], whole, hinted, hints, named, count);
         }
         return own;
     }
@@ -237,7 +239,7 @@ export class ModuleFunctions {
     /** Fills `named` with a function's references, from its code's start.
      * @param {number} at @returns {number}  how many; -1 where one cannot be told */
     referencesOf(at){
-        const code = new Bytes(this.wasm, this.codes[at]);
+        const code = this.code.over(this.wasm, this.codes[at]);
         const length = code.number();
         const from = code.at;
         for (let runs = code.number(); runs > 0; runs--)
@@ -248,26 +250,27 @@ export class ModuleFunctions {
         return functionReferences(this.wasm, named, code.at, from + length);
     }
 
-    /** @param {number} at @returns {number[]}  counted from the function's locals on */
+    /** Fills `hinted` with a function's hints, counted from its locals on.
+     * @param {number} at @returns {number}  how many */
     hintsOf(at){
         if (this.hints[at] < 0)
         {
-            return NONE;
+            return 0;
         }
-        const bytes = new Bytes(this.wasm, this.hints[at]);
-        const places = new Array(bytes.number());
-        for (let i = 0; i < places.length; i++)
+        const bytes = this.marks.over(this.wasm, this.hints[at]);
+        const count = bytes.number();
+        for (let i = 0; i < count; i++)
         {
-            places[i] = bytes.number();
+            hinted[i] = bytes.number();
             bytes.skip();
         }
-        return places;
+        return count;
     }
 
     /**
-     * A function with the indices it names written as `named` has them, and its hints moved.
+     * A function with the indices it names written as `named` has them, and `hinted` moved.
      * @param {number} from @param {number} length @param {number} count  of `named`
-     * @param {number[]} hints
+     * @param {number} hints  how many
      */
     renumbered(from, length, count, hints){
         const { wasm } = this;
@@ -287,9 +290,9 @@ export class ModuleFunctions {
             {
                 scratch[out++] = wasm[read];
             }
-            for (; hint < hints.length && hints[hint] <= at - from; hint++)
+            for (; hint < hints && hinted[hint] <= at - from; hint++)
             {
-                hints[hint] += grown;
+                hinted[hint] += grown;
             }
             const before = out;
             // Read above: where it is written now takes its place, for the module (`whole`).
@@ -307,9 +310,9 @@ export class ModuleFunctions {
         {
             scratch[out++] = wasm[read];
         }
-        for (; hint < hints.length; hint++)
+        for (; hint < hints; hint++)
         {
-            hints[hint] += grown;
+            hinted[hint] += grown;
         }
         return scratch.subarray(0, out);
     }
