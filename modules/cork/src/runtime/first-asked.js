@@ -20,6 +20,7 @@ import { relinkPages } from './emit-jobs.js';
 import { createClaims, ticketOf } from './claims.js';
 import { PAGE_WORDS, createPagedWords } from './paged-words.js';
 import { AGAIN_MS } from './table-room.js';
+import { usedAgain } from './used-again.js';
 
 /** Of one not formed yet. @type {ReadonlySet<number>} */
 const NO_PAGES = new Set();
@@ -28,10 +29,46 @@ const NO_PAGES = new Set();
 const NOTHING_CAP = 1 << 12;
 /** One asked for with all it will be told of, written over as it is asked, formed and published:
  * a field put past those an object is made with has it made longer, some at a time. */
-const FIRST = Object.freeze({ first: true, entryTop: 0, cached: null, waited: true, stamp: 0,
-    region: null, registers: undefined, wide: false, narrow: false, floats: false,
-    frameFallback: 0, ownWindows: false, loose: false, wrapped: false, flat: false,
-    checked: false });
+class FirstCandidate {
+    constructor(){
+        /** What is known of it until it is formed. */
+        this.asked = { entry: 0, entries: [0], pages: NO_PAGES };
+        this.clear();
+    }
+
+    /** As it is before anything is known, naming nothing. */
+    clear(){
+        this.first = true;
+        this.entryTop = 0;
+        /** @type {any} */
+        this.cached = null;
+        this.waited = true;
+        this.stamp = 0;
+        /** @type {any} */
+        this.region = this.asked;
+        /** @type {(number | null)[] | undefined} */
+        this.registers = undefined;
+        this.wide = this.narrow = this.floats = false;
+        this.frameFallback = 0;
+        this.ownWindows = this.loose = this.wrapped = this.flat = this.checked = false;
+        /** Of one that runs and is formed again (`formedAnew`). @type {any} */
+        this.again = undefined;
+        /** @type {any} */
+        this.replaces = undefined;
+        /** @type {any} */
+        this.targets = undefined;
+        /** @type {boolean | undefined} */
+        this.copies = undefined;
+        /** @type {boolean | undefined} */
+        this.copying = undefined;
+        /** @type {number[] | undefined} */
+        this.sites = undefined;
+        /** @type {number | undefined} */
+        this.quiet = undefined;
+        /** @type {string | undefined} */
+        this.moduleKey = undefined;
+    }
+}
 
 /** @param {any} state */
 export function createFirstAsked(state){
@@ -148,9 +185,18 @@ export function createFirstAsked(state){
     /** A candidate as the batch carries it until it is formed; one that runs and is formed
      * again carries what for (`again`).
      * @param {number} eip @param {number} entryTop */
-    const firstOf = (eip, entryTop)=>({ ...FIRST, entryTop,
-        region: { entry: eip, entries: [eip], pages: NO_PAGES },
-        registers: registers === 0 ? undefined : registersNow() });
+    const firstOf = (eip, entryTop)=>{
+        const one = candidatesUsed.take();
+        one.asked.entry = one.asked.entries[0] = eip;
+        one.entryTop = entryTop;
+        one.registers = registers === 0 ? undefined : registersNow();
+        return one;
+    };
+    const candidatesUsed = usedAgain(()=>new FirstCandidate(), one=>one.clear());
+    /** A region published names what it was asked by no more. @param {any} one */
+    const firstDone = one=>{
+        one instanceof FirstCandidate && candidatesUsed.give(one);
+    };
 
     /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */
     const askOf = metas=>{
@@ -331,7 +377,8 @@ export function createFirstAsked(state){
     };
     return { asksFirst,
         /** Whether a translator does not see the tables for want of room (`tables`). */
-        tablesAway: ()=>held !== null && !allSeen, firstOf, askOf, formedApart,
+        tablesAway: ()=>held !== null && !allSeen, firstOf, firstDone, askOf,
+        formedApart,
         /** A key no region formed and unpublished covers any more. @param {number} key */
         unclaim: key=>claims?.release(key),
         /** No batch is out and none waits: nothing is claimed. */

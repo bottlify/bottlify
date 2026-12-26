@@ -1270,7 +1270,7 @@ export function createRelink(state){
         const as = { ...of, replaces: record, targets: again.targets };
         if (apart)
         {
-            return { ...rt.firstOf(entry, entryTop), again, ...as };
+            return Object.assign(rt.firstOf(entry, entryTop), { again }, as);
         }
         const formedAt = clock();
         const { former } = rt;

@@ -29,6 +29,7 @@ import { PageFlag } from './pages.js';
 import { RELAXED_READS, REFUSALS, UNSUPPORTED, addCounted, anyOk, relaxedX87Reads, rowAt,
     okCount, refuseRow, rowMessage, rowOk } from './batch-rows.js';
 import { packWords } from './cache.js';
+import { usedAgain } from './used-again.js';
 import { NamedModules } from './named-modules.js';
 import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportNameOf, exportOf, listHas, placeOf }
     from './record-words.js';
@@ -50,7 +51,7 @@ const NO_MODULES = new Map();
 export const takesOver = ({ one, relink })=>relink !== undefined || one.replaces !== undefined;
 /** A record the store did not take is made again by the next run: the store says so itself. */
 const notKept = ()=>{};
-const NO_MODULE = new Uint8Array(0);
+const NO_MODULE = new Uint8Array(0), NO_WORDS = new Uint32Array(0);
 /** What a row says whose function the engine refused, before its reason. */
 const REFUSED = 'the wasm engine refused it: ';
 
@@ -604,6 +605,27 @@ export function createPublish(state, onPublished){
         return whole;
     };
 
+    const waitingUsed = usedAgain(()=>/** @type {Waiting} */ ({ one: null, words: NO_WORDS, at: 0,
+        instance: null, source: undefined, bytes: undefined, relink: undefined, keep: undefined }),
+    entry=>{
+        entry.one = entry.instance = null;
+        entry.words = NO_WORDS;
+        entry.source = entry.bytes = entry.relink = entry.keep = undefined;
+    });
+    /** @param {any} one @param {Uint32Array} words @param {number} at
+     * @param {WebAssembly.Instance | null} instance @param {Waiting['relink']} relink
+     * @param {Waiting['keep']} keep */
+    const waitingOf = (one, words, at, instance, relink, keep)=>{
+        const entry = waitingUsed.take();
+        entry.one = one;
+        entry.words = words;
+        entry.at = at;
+        entry.instance = instance;
+        entry.relink = relink;
+        entry.keep = keep;
+        return entry;
+    };
+
     /**
      * An emitted batch: its module instantiated once, kept under its own key
      * with a record per region naming it, and every region published from it.
@@ -750,7 +772,7 @@ export function createPublish(state, onPublished){
             const at = rowAt(rows, i);
             if (waiting !== null)
             {
-                waiting.push({ one: metas[i], words, at, instance, keep });
+                waiting.push(waitingOf(metas[i], words, at, instance, undefined, keep));
                 continue;
             }
             keepBuilt(metas[i], words, at, keep);
@@ -957,8 +979,8 @@ export function createPublish(state, onPublished){
             }
             if (waiting !== null)
             {
-                waiting.push({ one: records[i], words: rows.words, at: rowAt(rows, i), instance,
-                    relink });
+                waiting.push(waitingOf(records[i], rows.words, rowAt(rows, i), instance, relink,
+                    undefined));
                 continue;
             }
             place(records[i], rows.words, rowAt(rows, i), instance, relink);
@@ -1279,12 +1301,14 @@ export function createPublish(state, onPublished){
                 const instance = entry.instance
                     ?? instanceFor(batch, entry.source,
                         (words[at + FLAGS] & LINKED) !== 0);
-                if (instance !== null)
-                {
-                    published += place(one, words, at, instance, relink);
-                }
+                const stands = instance === null ? 0 : place(one, words, at, instance, relink);
+                published += stands;
+                // One that does not stand waits to be asked for again (`askAgain`).
+                stands > 0 && rt.firstDone(one);
             }
             uncoverKeys(batch.covers);
+            // Together: until then a relink's are looked at to know that it is out (`relinkOut`).
+            batch.waiting.forEach(waitingUsed.give);
             toPublish.shift();
         }
         // The asks owed while they waited: as after a batch the store answered
@@ -1386,8 +1410,11 @@ export function createPublish(state, onPublished){
                 // The guest runs before it is published; the entry holds the
                 // instance found until then, as `batchInstance` did.
                 one.waited = true;
-                waiting.push({ one, words: one.cached.words, at: 0, instance: instance ?? null,
-                    source: cut ?? key ?? one, bytes });
+                const entry = waitingOf(one, one.cached.words, 0, instance ?? null, undefined,
+                    undefined);
+                entry.source = cut ?? key ?? one;
+                entry.bytes = bytes;
+                waiting.push(entry);
                 continue;
             }
             if (instance === undefined)
