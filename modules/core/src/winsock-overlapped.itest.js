@@ -22,14 +22,17 @@ const [FIONBIO, IOCTL_AFD_POLL, AFD_POLL_READ, AFD_POLL_WRITE] = [0x8004667e, 0x
 const [WSA_IO_PENDING, WAIT_OBJECT_0, WAIT_TIMEOUT] = [997, 0, 258];
 const FD_READ = 1;
 const POLLRDNORM = 0x100;
+const [ERROR_OPERATION_ABORTED, STATUS_CANCELLED] = [995, 0xc0000120];
 const WAIT_MS = 200;
 const A = 97;
 
 const IMPORTS = {
     'KERNEL32.dll': ['ExitProcess', 'CreateEventA', 'WaitForSingleObject', 'GetOverlappedResult',
-        'CreateIoCompletionPort', 'GetQueuedCompletionStatus'],
+        'CreateIoCompletionPort', 'GetQueuedCompletionStatus', 'GetCurrentProcessId',
+        'GetLastError'],
     'WS2_32.dll': ['WSAStartup', 'socket', 'bind', 'listen', 'connect', 'accept', 'send', 'recv',
-        'ioctlsocket', 'WSARecv', 'WSASend', 'WSAEventSelect', 'WSAGetLastError', 'WSAPoll'],
+        'ioctlsocket', 'WSARecv', 'WSASend', 'WSAEventSelect', 'WSAGetLastError', 'WSAPoll',
+        'WSADuplicateSocketA', 'WSASocketA', 'closesocket'],
     'ntdll.dll': ['NtDeviceIoControlFile'],
 };
 
@@ -38,7 +41,8 @@ const DATA = {
     listener: 8, client: 8, server: 8, port: 8, key: 8, which: 8, count: 8, flags: 8, one: 8,
     events: 8, first: 32, firstEvent: 8, firstBytes: 16, firstBuffer: 16, second: 32,
     secondEvent: 8, secondBytes: 16, secondBuffer: 16, block: 16, poll: 64,
-    sent: [A, A + 1, 0, 0], polled: 16, big: 0x30000, bigBuffer: 16,
+    sent: [A, A + 1, 0, 0], polled: 16, process: 8, copy: 8, description: 372,
+    big: 0x30000, bigBuffer: 16,
 };
 
 /** The two ends of a connection, `server` accepted. @param {Writer} w */
@@ -228,6 +232,45 @@ const CASES = {
         says: [WSA_IO_PENDING, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, DATA.big],
     },
 };
+
+for (const [first, last] of [['copy', 'server'], ['server', 'copy']])
+{
+    CASES[`work begun by a socket's second number, the ${first} closed first`] = {
+        run: w=>{
+            w.call('CreateIoCompletionPort', [held('server'), 0, 125, 0]);
+            w.keep('port');
+            w.call('GetCurrentProcessId');
+            w.keep('process');
+            w.call('WSADuplicateSocketA', [held('server'), held('process'), at('description')]);
+            w.fold();
+            w.call('WSASocketA', [0, 0, 0, at('description'), 0, 0]);
+            w.keep('copy');
+            w.foldSame('copy', 'server');
+            prepare(w, 'first');
+            w.call('WSARecv', [held('copy'), at('firstBuffer'), 1, 0, at('flags'), at('first'), 0]);
+            w.call('WSAGetLastError');
+            w.fold();
+            const packet = (/** @type {number} */ timeout)=>{
+                w.call('GetQueuedCompletionStatus', [held('port'), at('count'), at('key'),
+                    at('which'), timeout]);
+                w.fold();
+                w.call('GetLastError');
+                w.fold();
+            };
+            w.call('closesocket', [held(first)]);
+            w.fold();
+            packet(0);
+            w.call('closesocket', [held(last)]);
+            w.fold();
+            packet(WAIT_MS);
+            w.foldWord('key');
+            w.foldWord('count');
+            w.foldWord('first');
+        },
+        says: [0, 0, WSA_IO_PENDING, 0, 0, WAIT_TIMEOUT, 0, 0, ERROR_OPERATION_ABORTED, 125, 0,
+            STATUS_CANCELLED],
+    };
+}
 
 /** The answers folded as the program folds them. @param {number[]} answers */
 const folded = answers=>answers.reduce((sum, answer)=>

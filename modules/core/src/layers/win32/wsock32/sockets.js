@@ -554,6 +554,8 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
             error: 0,
             /** Overlapped operations with nowhere to report completion yet. */
             pending: [],
+            /** The numbers it has beside `handle`. @type {number[]} */
+            others: [],
         };
         socket.handle = numbers ? numbers.open(socket) : nextHandle++;
         sockets.set(socket.handle, socket);
@@ -843,7 +845,8 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
 
             if (socket.rx.length === 0)
             {
-                return failure(WSAEWOULDBLOCK);
+                // With no port nobody can send to it: refused, not waited for.
+                return failure(socket.bound ? WSAEWOULDBLOCK : WSAEINVAL);
             }
             const datagram = socket.rx.shift();
             const size = datagram.bytes.length;
@@ -908,11 +911,36 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
             }
         },
 
-        /** @param {any} socket */
-        close(socket){
+        /**
+         * Another number for the same socket: what either is given or takes, the other has.
+         *
+         * @param {any} socket
+         */
+        duplicate(socket){
+            const handle = numbers ? numbers.open(socket) : nextHandle++;
+            sockets.set(handle, socket);
+            socket.others.push(handle);
+            return count(handle);
+        },
+
+        /**
+         * One number of a socket given up; the socket ends with its last.
+         *
+         * @param {any} socket @param {number} [handle]
+         */
+        close(socket, handle = socket.handle){
             if (socket.closed)
             {
                 return failure(WSAENOTSOCK);
+            }
+            const at = socket.others.indexOf(handle);
+            if (socket.others.length > 0)
+            {
+                socket.handle = at >= 0 ? socket.handle : socket.others[0];
+                socket.others.splice(Math.max(at, 0), 1);
+                sockets.delete(handle);
+                numbers?.close(handle);
+                return count(0);
             }
             socket.closed = true;
             discard(socket);
@@ -939,15 +967,14 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
             socket.backlog = [];
             finish(socket);
             wake(socket);
-            sockets.delete(socket.handle);
-            numbers?.close(socket.handle);
+            sockets.delete(handle);
+            numbers?.close(handle);
             return count(0);
         },
 
         /**
          * Runs an operation until it can answer: tried now and at every change of a socket it
-         * watches, ended in the change that let it. Not a promise later: the machine could find
-         * nothing to run in between, and pass the deadline of a wait the answer ends.
+         * watches, ended in that change. A promise later the clock may have passed a wait's end.
          *
          * @param {any[]} watched  Its own socket first: the operation ends when that one closes.
          * @param {() => any} attempt  Returns an outcome, or an error of WSAEWOULDBLOCK.

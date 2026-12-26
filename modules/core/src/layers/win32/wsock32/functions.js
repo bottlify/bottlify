@@ -57,6 +57,7 @@ import { createRefusals } from '../common/refusal.js';
 import { bufferPort, guestBytesEqual, verifyGuestRange, writeRange } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { paired } from '../common/text.js';
 import { utf16z } from '../common/utf16.js';
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
 import { readToEnd } from '../common/stream-read.js';
@@ -273,6 +274,7 @@ class PendingSend extends ByteRange {
  * @property {() => any} currentThread
  * @property {any} heap                 Allocates the buffers we hand back pointers to.
  * @property {any} registry             The socket registry.
+ * @property {number} [processId]       This process's, the one a duplicate can go to.
  * @property {(message: { hwnd: number, message: number, wParam: number,
  *             lParam: number }) => void} post
  *           Where a readiness notification goes -- the same window queue
@@ -805,14 +807,22 @@ export function createWinsockFunctions(host){
         {
             return true;
         }
-        if (sockets.length > guest.u32(pointer))
+        const asked = guest.u32(pointer);
+        if (sockets.length > asked)
         {
             return false;
         }
         guest.set32(pointer, sockets.length);
-        for (let at = 0; at < sockets.length; at++)
+        // In the order asked, each by the number it was asked with: a socket may have several.
+        let kept = 0;
+        for (let at = 0; at < asked && kept < sockets.length; at++)
         {
-            guest.setPtr(pointer + FDS.fd_array + at * POINTER, sockets[at].handle);
+            const handle = guest.ptr(pointer + FDS.fd_array + at * POINTER);
+            if ((socketOf(handle) ?? sockets[kept]) === sockets[kept])
+            {
+                guest.setPtr(pointer + FDS.fd_array + kept * POINTER, handle);
+                kept++;
+            }
         }
         return true;
     };
@@ -923,7 +933,7 @@ export function createWinsockFunctions(host){
         if (select)
         {
             post({
-                hwnd: select.hwnd, message: select.msg, wParam: socket.handle >>> 0,
+                hwnd: select.hwnd, message: select.msg, wParam: select.handle,
                 lParam: ((event & 0xffff) | ((error & 0xffff) << 16)) >>> 0,
             });
             return;
@@ -1633,6 +1643,35 @@ export function createWinsockFunctions(host){
     };
 
     /**
+     * A protocol's WSAPROTOCOL_INFO, into `at`.
+     *
+     * @param {number} at @param {typeof BASE_PROTOCOLS[number]} entry @param {boolean} wideNames
+     * @param {number} number  A socket's, in the description of a duplicate; 0 in the catalogue.
+     */
+    const describe = (at, entry, wideNames, number)=>{
+        const layout = WSAPROTOCOL_INFO.at(POINTER, wideNames ? 2 : 1);
+        const record = new Uint8Array(layout.SIZE);
+        const view = new DataView(record.buffer);
+        view.setUint32(layout.dwServiceFlags1, entry.flags, true);
+        // PFL_MATCHES_PROTOCOL_ZERO: socket(AF_INET, type, 0) finds it.
+        view.setUint32(layout.dwProviderFlags, 0x8, true);
+        record.set(MSAFD_TCPIP, layout.ProviderId);
+        view.setUint32(layout.dwCatalogEntryId, entry.catalog, true);
+        // A base protocol's chain is itself alone.
+        view.setUint32(layout.ChainLen, 1, true);
+        view.setUint32(layout.iVersion, 2, true);
+        view.setUint32(layout.iAddressFamily, AF_INET, true);
+        view.setUint32(layout.iMaxSockAddr, SOCKADDR_IN_SIZE, true);
+        view.setUint32(layout.iMinSockAddr, SOCKADDR_IN_SIZE, true);
+        view.setUint32(layout.iSocketType, entry.type, true);
+        view.setUint32(layout.iProtocol, entry.protocol, true);
+        view.setUint32(layout.dwMessageSize, entry.messageSize, true);
+        record.set(wideNames ? wide(entry.name) : sz(entry.name), layout.szProtocol);
+        view.setUint32(layout.dwProviderReserved, number, true);
+        guest.setBytes(at, record);
+    };
+
+    /**
      * The protocol catalogue into `buffer`, as WSCEnumProtocols and
      * WSAEnumProtocols give it: the base protocols the zero-terminated list
      * at `protocols` names (all, without one), their count as the answer.
@@ -1662,37 +1701,56 @@ export function createWinsockFunctions(host){
         }
         const chosen = BASE_PROTOCOLS.filter(entry=>wanted === null
             || wanted.includes(entry.protocol));
-        const layout = WSAPROTOCOL_INFO.at(POINTER, wideNames ? 2 : 1);
-        const size = layout.SIZE;
+        const size = WSAPROTOCOL_INFO.at(POINTER, wideNames ? 2 : 1).SIZE;
         if (!buffer || guest.u32(length) < chosen.length * size)
         {
             guest.set32(length, chosen.length * size);
             return refuseWith(WSAENOBUFS);
         }
         chosen.forEach((entry, index)=>{
-            const record = new Uint8Array(size);
-            const view = new DataView(record.buffer);
-            view.setUint32(layout.dwServiceFlags1, entry.flags, true);
-            // PFL_MATCHES_PROTOCOL_ZERO: socket(AF_INET, type, 0) finds it.
-            view.setUint32(layout.dwProviderFlags, 0x8, true);
-            record.set(MSAFD_TCPIP, layout.ProviderId);
-            view.setUint32(layout.dwCatalogEntryId, entry.catalog, true);
-            // A base protocol's chain is itself alone.
-            view.setUint32(layout.ChainLen, 1, true);
-            view.setUint32(layout.iVersion, 2, true);
-            view.setUint32(layout.iAddressFamily, AF_INET, true);
-            view.setUint32(layout.iMaxSockAddr, SOCKADDR_IN_SIZE, true);
-            view.setUint32(layout.iMinSockAddr, SOCKADDR_IN_SIZE, true);
-            view.setUint32(layout.iSocketType, entry.type, true);
-            view.setUint32(layout.iProtocol, entry.protocol, true);
-            view.setUint32(layout.dwMessageSize, entry.messageSize, true);
-            record.set(wideNames ? wide(entry.name) : sz(entry.name), layout.szProtocol);
-            guest.setBytes(buffer + index * size, record);
+            describe(buffer + index * size, entry, wideNames, 0);
         });
         return chosen.length;
     };
 
+    /** The calls Windows has in two spellings, each declared once. */
+    const pairs = paired(guest, {
+        /** Another number of the socket, in a description that WSASocket answers it by. */
+        WSADuplicateSocket: {
+            text: true,
+            sig: 'int WSADuplicateSocket(SOCKET s, DWORD dwProcessId, '
+                + 'LPWSAPROTOCOL_INFO lpProtocolInfo)',
+            noRoom: SOCKET_ERROR,
+            handler: ([handle, process, info], text)=>{
+                const socket = socketOf(handle);
+                if (!socket)
+                {
+                    return fail(WSAENOTSOCK);
+                }
+                if (process !== host.processId)
+                {
+                    // A registry is one process's: a socket cannot go to another.
+                    if (process !== 0)
+                    {
+                        host.divergence?.('WSADuplicateSocket',
+                            'a socket cannot be shared with another process');
+                    }
+                    return fail(WSAEINVAL);
+                }
+                if (!info)
+                {
+                    return fail(WSAEFAULT);
+                }
+                const entry = /** @type {typeof BASE_PROTOCOLS[number]} */ (
+                    BASE_PROTOCOLS.find(protocol=>protocol.type === socket.type));
+                describe(info, entry, text.wide, registry.duplicate(socket).value);
+                return ok(0);
+            },
+        },
+    });
+
     const table = {
+        ...pairs,
         WSAStartup: {
             sig: 'int WSAStartup(WORD wVersionRequested, LPWSADATA lpWSAData)',
             /** @param {number[]} args */
@@ -1774,7 +1832,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAENOTSOCK);
                 }
-                const outcome = registry.close(socket);
+                const outcome = registry.close(socket, handle);
                 return outcome.error ? fail(outcome.error) : ok(0);
             },
         },
@@ -2239,9 +2297,9 @@ export function createWinsockFunctions(host){
          */
         WSAPoll: {
             sig: 'int WSAPoll(LPWSAPOLLFD fdArray, ULONG fds, INT timeout)',
+            noRoom: SOCKET_ERROR,
             /** @param {number[]} args */
-            handler: ([array, fds, timeout])=>{
-                const count = fds >>> 0;
+            handler: ([array, count, timeout])=>{
                 if (count === 0 || array === 0)
                 {
                     return fail(count === 0 ? WSAEINVAL : WSAEFAULT);
@@ -2285,8 +2343,8 @@ export function createWinsockFunctions(host){
                 /** @param {any} outcome */
                 const answer = outcome=>ok(outcome.error ? 0 : outcome.value);
                 const now = look();
-                return !now.error || (timeout | 0) === 0 ? answer(now)
-                    : andThen(until(watched, look, (timeout | 0) < 0 ? null : timeout | 0),
+                return !now.error || timeout === 0 ? answer(now)
+                    : andThen(until(watched, look, timeout < 0 ? null : timeout),
                         answer);
             },
         },
@@ -2323,7 +2381,7 @@ export function createWinsockFunctions(host){
                     return ok(0);
                 }
                 socket.asyncSelect = {
-                    hwnd: hwnd >>> 0, msg: msg >>> 0, mask: bits,
+                    handle, hwnd: hwnd >>> 0, msg: msg >>> 0, mask: bits,
                     readArmed: true, acceptArmed: true, writeSent: false, closeSent: false,
                 };
                 watch(socket);
@@ -2895,6 +2953,12 @@ export function createWinsockFunctions(host){
                     return fail(WSAEINVAL, INVALID_SOCKET);
                 }
                 const layout = WSAPROTOCOL_INFO.at(POINTER);
+                // The description of a duplicate names the socket itself, by its new number.
+                const number = info === 0 ? 0 : guest.u32(info + layout.dwProviderReserved);
+                if (number !== 0 && socketOf(number))
+                {
+                    return ok(number);
+                }
                 const described = (/** @type {number} */ value, /** @type {number} */ offset)=>
                     ((value | 0) === FROM_PROTOCOL_INFO && info !== 0
                         ? guest.u32(info + offset) : value);
@@ -2989,30 +3053,6 @@ export function createWinsockFunctions(host){
                 }
                 guest.writeAnsi(buffer, text);
                 return buffer;
-            },
-        },
-
-        /**
-         * A socket is this process's registry's alone; no other process can
-         * be handed it, so the duplicate is refused as for a process it
-         * cannot go to.
-         */
-        WSADuplicateSocketW: {
-            sig: 'int WSADuplicateSocketW(SOCKET s, DWORD dwProcessId, '
-                + 'LPWSAPROTOCOL_INFOW lpProtocolInfo)',
-            /** @param {number[]} args */
-            handler: ([handle, , info])=>{
-                if (!socketOf(handle))
-                {
-                    return fail(WSAENOTSOCK);
-                }
-                if (!info)
-                {
-                    return fail(WSAEFAULT);
-                }
-                host.divergence?.('WSADuplicateSocketW',
-                    'a socket cannot be shared with another process');
-                return fail(WSAEINVAL);
             },
         },
 

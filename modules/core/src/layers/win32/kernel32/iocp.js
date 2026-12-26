@@ -135,6 +135,7 @@ const whole = (args, index)=>{
  * @property {() => any} currentThread
  * @property {(thread?: any) => any} park        Stops a thread; returns the parked token.
  * @property {(handle: number) => void} signalEvent
+ * @property {(handle: number) => any} [shared]  the socket a handle is one number of, or null
  * @property {(handle: number) => boolean} [synchronous]  a handle opened for synchronous
  *     I/O, which no port takes
  * @property {(alertable: boolean, wait: () => any, answer?: () => number) => any} [alertably]
@@ -167,16 +168,17 @@ export function createIoCompletionPorts(host){
     const ports = new Set();
 
     /**
-     * fileHandle -> the port its completions go to, and the key they carry.
+     * fileHandle -> the port its completions go to, and the key they carry: one table,
+     * as a completion is posted from the file's side, which knows a handle alone. A thread
+     * pool I/O object takes its file's itself (`sink`). A socket's is the socket's own,
+     * whichever of its numbers is asked with (`shared`).
      *
-     * One table for the process rather than one per port: a completion is posted
-     * from the file's side, which knows a handle and nothing else. A thread pool
-     * I/O object takes its file's completions itself (`sink`).
-     *
-     * @type {Map<number, { port: any, key: number | bigint,
+     * @type {Map<any, { port: any, key: number | bigint,
      *     sink?: (packet: CompletionPacket) => void }>}
      */
     const associations = new Map();
+    /** What a handle's association is kept by. @param {number} file */
+    const keyOf = file=>host.shared?.(file >>> 0) ?? file >>> 0;
 
     kernel.onTimeout((/** @type {any} */ thread)=>{
         // A thread whose wait ran out has stopped waiting. Left on the queue it
@@ -434,7 +436,7 @@ export function createIoCompletionPorts(host){
                         // handle opened for synchronous I/O completes nothing.
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    associations.set(file >>> 0, { port, key });
+                    associations.set(keyOf(file), { port, key });
                     return wholeAddress(existing);
                 }
                 if (bindable && host.synchronous?.(file >>> 0))
@@ -444,7 +446,7 @@ export function createIoCompletionPorts(host){
                 const port = makePort();
                 if (bindable)
                 {
-                    associations.set(file >>> 0, { port, key });
+                    associations.set(keyOf(file), { port, key });
                 }
                 return port.handle;
             },
@@ -925,7 +927,7 @@ export function createIoCompletionPorts(host){
                     host.signalEvent(event);
                 }
             }
-            const association = associations.get(file >>> 0);
+            const association = associations.get(keyOf(file));
             if (!association || skip.port)
             {
                 return false;
@@ -953,7 +955,7 @@ export function createIoCompletionPorts(host){
          * @returns {boolean} whether a port took it
          */
         posted(file, transferred, status, value){
-            const association = associations.get(file >>> 0);
+            const association = associations.get(keyOf(file));
             if (!association)
             {
                 return false;
@@ -982,9 +984,9 @@ export function createIoCompletionPorts(host){
         bindSink(file, sink){
             if (sink === null)
             {
-                if (associations.get(file >>> 0)?.sink)
+                if (associations.get(keyOf(file))?.sink)
                 {
-                    associations.delete(file >>> 0);
+                    associations.delete(keyOf(file));
                 }
                 return true;
             }
@@ -992,7 +994,7 @@ export function createIoCompletionPorts(host){
             {
                 return 'synchronous';
             }
-            associations.set(file >>> 0, { port: null, key: 0, sink });
+            associations.set(keyOf(file), { port: null, key: 0, sink });
             return true;
         },
 
@@ -1002,7 +1004,7 @@ export function createIoCompletionPorts(host){
          *
          * @param {number} file
          */
-        bound: file=>Boolean(associations.get(file >>> 0)?.port),
+        bound: file=>Boolean(associations.get(keyOf(file))?.port),
 
         /**
          * Binds a file handle to a port under a key: what CreateIoCompletionPort
@@ -1023,7 +1025,7 @@ export function createIoCompletionPorts(host){
             {
                 return 'synchronous';
             }
-            associations.set(file >>> 0, { port, key: wholeAddress(key) });
+            associations.set(keyOf(file), { port, key: wholeAddress(key) });
             return true;
         },
 
@@ -1032,10 +1034,15 @@ export function createIoCompletionPorts(host){
          * it -- handle numbers are recycled, and an association that outlives its
          * handle sends the next file's completions somewhere nobody is reading.
          *
-         * @param {number} handle @param {any} object  What the handle named.
+         * @param {number} handle @param {any} object  What the handle named: a socket's goes
+         *     with its last number, told by `closed`.
          */
         closed(handle, object){
             associations.delete(handle >>> 0);
+            if (object?.closed)
+            {
+                associations.delete(object);
+            }
             if (!object || !ports.has(object))
             {
                 return;

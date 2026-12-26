@@ -1255,12 +1255,13 @@ test('an overlapped send completes at once, its event signalled as Windows does'
 });
 
 /** A fixture whose completed operations are recorded as the port would be told them. */
-function withPort(){
+function withPort(/** @type {Record<string, any>} */ extra = {}){
     /** @type {[number, number, number, number, boolean][]} */
     const packets = [];
     const fx = fixture({
         completed: (/** @type {[number, number, number, number, boolean]} */ ...packet)=>
             packets.push(packet),
+        ...extra,
     });
     return { fx, packets };
 }
@@ -1918,13 +1919,65 @@ test('the catalogue holds MSAFD\'s TCP and UDP, its path unexpanded; no name spa
         assert.equal(fx.call('WSASetServiceW', [0x1000, 0, 0]), SOCKET_ERROR);
     });
 
-test('a socket is not duplicated into another process', ()=>{
-    const fx = fixture();
-    const socket = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    assert.equal(fx.call('WSADuplicateSocketW', [socket, 1234, OUT]), SOCKET_ERROR);
-    assert.equal(fx.call('WSAGetLastError', []), WSAEINVAL);
-    assert.equal(fx.call('WSADuplicateSocketW', [999, 1234, OUT]), SOCKET_ERROR);
-    assert.equal(fx.call('WSAGetLastError', []), WSAENOTSOCK);
+for (const spelling of ['A', 'W'])
+{
+    test(`WSADuplicateSocket${spelling} gives a socket another number, and it ends with the last`,
+        async()=>{
+            const OWN = 0x1000;
+            const { fx, packets } = withPort({ processId: OWN });
+            const duplicate = `WSADuplicateSocket${spelling}`;
+            const refused = (/** @type {number[]} */ args)=>[fx.call(duplicate, args),
+                fx.call('WSAGetLastError', [])];
+            const source = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+            // The socket is judged first, then the process, then the description.
+            assert.deepEqual(refused([0, 0, 0]), [SOCKET_ERROR, WSAENOTSOCK]);
+            assert.deepEqual(refused([source, 0, 0]), [SOCKET_ERROR, WSAEINVAL]);
+            assert.deepEqual(refused([source, 0xffffffff, OUT2]), [SOCKET_ERROR, WSAEINVAL]);
+            assert.deepEqual(refused([0, OWN, OUT2]), [SOCKET_ERROR, WSAENOTSOCK]);
+            assert.deepEqual(refused([source, OWN, 0]), [SOCKET_ERROR, 10014]);
+            assert.equal(fx.call(duplicate, [source, OWN, OUT2]), 0);
+            assert.deepEqual([76, 88, 92].map(at=>fx.dword(OUT2 + at)), [AF_INET, SOCK_DGRAM, 17],
+                'iAddressFamily, iSocketType, iProtocol');
+            assert.equal(fx.call('recvfrom', [source, BUFFER, 8, 0, 0, 0]), SOCKET_ERROR);
+            assert.equal(fx.call('WSAGetLastError', []), WSAEINVAL, 'not bound: nothing can come');
+            // The description may be older than the bind.
+            writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
+            assert.equal(fx.call('bind', [source, NAME, SOCKADDR_IN_SIZE]), 0);
+            const copy = fx.call(`WSASocket${spelling}`, [0, 0, 0, OUT2, 0, 0]);
+            assert.notEqual(copy, INVALID_SOCKET);
+            assert.notEqual(copy, source);
+            assert.equal(fx.call('sendto', [source, TEXT, fx.put(TEXT, 'ping'), 0, NAME, 16]), 4);
+            assert.equal(await fx.call('recv', [copy, BUFFER, 8, 0]), 4);
+            assert.equal(fx.read(BUFFER, 4), 'ping');
+
+            // Work begun by one number outlives it, and is aborted with the last.
+            fx.setDword(WSABUF, 8);
+            fx.setDword(WSABUF + 4, BUFFER);
+            assert.equal(fx.call('WSARecv', [copy, WSABUF, 1, 0, TIMEVAL, overlapped(fx), 0]),
+                SOCKET_ERROR);
+            const [first, last] = spelling === 'A' ? [copy, source] : [source, copy];
+            assert.equal(fx.call('closesocket', [first]), 0);
+            assert.equal(fx.call('closesocket', [first]), SOCKET_ERROR, 'that number is gone');
+            assert.equal(fx.dword(OVERLAPPED), STATUS_PENDING);
+            assert.deepEqual(packets, []);
+            assert.equal(fx.call('closesocket', [last]), 0);
+            assert.equal(fx.dword(OVERLAPPED), 0xc0000120, 'STATUS_CANCELLED');
+            assert.equal(packets.length, 1);
+        });
+}
+
+test('select answers with the number it was asked by, whichever of a socket\'s', ()=>{
+    const OWN = 0x1000;
+    const fx = fixture({ processId: OWN });
+    const source = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+    const other = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+    fx.call('WSADuplicateSocketA', [source, OWN, OUT2]);
+    const copy = fx.call('WSASocketA', [0, 0, 0, OUT2, 0, 0]);
+    [3, copy, other, source].forEach((value, at)=>fx.setDword(FDSET + at * 4, value));
+    fx.setDword(TIMEVAL, 0);
+    fx.setDword(TIMEVAL + 4, 0);
+    assert.equal(fx.call('select', [0, 0, FDSET, 0, TIMEVAL]), 3);
+    assert.deepEqual([0, 1, 2, 3].map(at=>fx.dword(FDSET + at * 4)), [3, copy, other, source]);
 });
 
 test('WSAAccept accepts as accept does, and says a condition function goes uncalled', ()=>{
