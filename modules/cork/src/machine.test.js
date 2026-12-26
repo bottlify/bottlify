@@ -265,3 +265,26 @@ test('calls made as transfers are refused where the JavaScript emitter is not th
     await assert.rejects(createMachine({ ramSize: 1 << 20,
         config: { emitRust: 'alone', callReturn: false } }), /callReturn: false/);
 });
+
+test('data in the first 64 KiB, and in the last bytes of the RAM, is the program\'s: only past'
+    + ' the RAM a read or a store faults, at its instruction', async()=>{
+    const RAM = 1 << 20;
+    // mov ecx, 5000; L: mov eax, [ebx]; mov [ebx], ecx; dec ecx; jnz L; hlt
+    const code = [0xb9, ...u32(5000), 0x8b, 0x03, 0x89, 0x0b, 0x49, 0x75, 0xf9, 0xf4];
+    for (const at of [0x10, 0x2000, 0xfffc, 0x10000, RAM - 32, RAM - 5, RAM - 4])
+    {
+        const m = await createMachine({ ramSize: RAM });
+        m.load(CODE, code);
+        m.setReg('ebx', at);
+        m.setReg('eip', CODE);
+        const { reason, translated } = await m.run();
+        assert.equal(reason, 'halt', at.toString(16));
+        assert.deepEqual([m.reg('eax'), [...m.read(at, 4)]], [2, u32(1)], at.toString(16));
+        assert.ok(translated > 15_000, `${translated} translated, at ${at.toString(16)}`);
+        m.setReg('ebx', RAM - 3);
+        m.setReg('eip', CODE);
+        const past = await m.run();
+        assert.deepEqual([past.reason, past.vector, m.reg('eip')], ['fault', 13, CODE + 5]);
+        await m.dispose();
+    }
+});

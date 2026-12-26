@@ -6,7 +6,8 @@ What changes for someone who uses `@bottlify/cork`.
 
 - **Changed:** `createMachine()` answers a promise: `const machine = await createMachine(...)`. The
   machine's memory is shared and lies in a run's (`run`, or one opened for the machine), so a page
-  has to be cross-origin isolated. The program's RAM begins at `machine.layout.runBase`.
+  has to be cross-origin isolated. The program's RAM begins at `machine.layout.runBase`, and a
+  read past its end faults, where it found the RAM's own bytes.
 - **Removed:** `createMachine({ growing })` and the machine's `grow()`; `readUndoLog`,
   `resetUndoLog` and `spansOf`.
 - **Changed:** an engine without WebAssembly SIMD is refused as the machine is made.
