@@ -8556,8 +8556,7 @@ export function createRenderer(options){
     const throughShaders = { version: undefined, stride: 0, topology: '',
         state: /** @type {any} */ (null), uniforms: EMPTY_BLOCK, template: null,
         stageBindings: [], lighting: null, fogSetting: '', layout: null, textures: NO_TEXTURES,
-        truncated: null, usedAt: 0, pipelineKey: null, recordedIn: 0, firstDraw: 0,
-        program: blankProgram() };
+        truncated: null, usedAt: 0, program: blankProgram() };
 
     /**
      * Each sampler's level-of-detail bias, into the registers a translation
@@ -9868,9 +9867,10 @@ export function createRenderer(options){
         {
             regenerateSampled(frame, prepared);
         }
-        // A shader draw's preparation is its own, and the pipeline is its
-        // pieces': asked for once per recording, as a fixed-function one is.
-        const holder = prepared.program?.held ?? prepared;
+        // A draw's preparation is of its textures, and the pipeline is its pieces': asked for
+        // once per recording.
+        const holder = prepared.program?.held
+            ?? /** @type {PipelineAsked} */ (prepared.pieces);
         const pool = frame.arena.draws;
         let build;
         if (holder.recordedIn !== frame.arena.serial)
@@ -10095,18 +10095,42 @@ export function createRenderer(options){
      *     The block every draw of this state copies, with the two world rows still to write.
      * @property {number | null} [packedLights]
      *     The lights the template's rows hold, by the device's count of their changes.
-     * @property {{ view: any, sampler: any, placeholder?: boolean, record?: any }[]} stageBindings
+     * @property {{ view: any, sampler: any, placeholder?: boolean, record?: any,
+     *     texture?: any }[]} stageBindings
      * @property {import('../webgpu/internal/pipeline.js').LightingState | null} lighting
      * @property {string} fogSetting            Built on first use; a frame's diagnostics read it.
      * @property {import('../webgpu/internal/vertexformat.js').VertexLayout | null} layout
      * @property {(any | null)[]} textures
      * @property {CascadeTruncation | null} truncated
-     * @property {string | null} pipelineKey    Its pipeline's, once a draw asked for it.
      * @property {number} usedAt                When a cache last served it (`keptRecently`).
+     * @property {PipelineAsked} [pieces]       A fixed-function draw's, shared with others.
+     * @property {any} program                  The programmable half, or null.
+     */
+    /**
+     * What a fixed-function draw is prepared of beside which textures it samples: one for all
+     * whose states are equal and whose textures are alike to the shader (`piecesKeyOf`).
+     *
+     * @typedef {FixedShape & PipelineAsked & { usedAt: number }} FixedPieces  `usedAt`: when a
+     *     cache last served it (`keptRecently`)
+     */
+    /**
+     * @typedef {Object} FixedShape
+     * @property {import('../webgpu/internal/pipeline.js').PipelineState} state
+     * @property {Float32Array} template
+     * @property {import('../webgpu/internal/pipeline.js').LightingState | null} lighting
+     * @property {import('../webgpu/internal/vertexformat.js').VertexLayout} layout
+     * @property {boolean[]} samples            By stage, whether it reads its texture.
+     * @property {any[]} samplers               By stage.
+     * @property {CascadeTruncation | null} truncated
+     */
+    /**
+     * The pipeline draws of one state share, asked for once a recording.
+     *
+     * @typedef {Object} PipelineAsked
+     * @property {string | null} pipelineKey    Its key, once a draw asked for it.
      * @property {number} recordedIn            The recording the index below belongs to, by its
      *     arena's serial.
-     * @property {number} firstDraw          The draw that asked for this pipeline.
-     * @property {any} program                  The programmable half, or null.
+     * @property {number} firstDraw             The draw that asked for this pipeline.
      */
 
     /**
@@ -10184,6 +10208,8 @@ export function createRenderer(options){
      * @type {Map<number, PreparedDraw>}
      */
     const preparedCache = new Map();
+    /** By `piecesKeyOf`, kept as `preparedCache` is. @type {Map<number, FixedPieces>} */
+    const fixedPiecesKept = new Map();
     /** How many preparations are kept whether they are drawn with or not. */
     const PREPARED_KEPT = 64;
     /**
@@ -10252,6 +10278,10 @@ export function createRenderer(options){
         if (preparedCache.size > PREPARED_KEPT)
         {
             preparedCache.forEach(dropUnused);
+        }
+        if (fixedPiecesKept.size > PIECES_KEPT)
+        {
+            fixedPiecesKept.forEach(dropUnused);
         }
         if (programPiecesKept.size > PIECES_KEPT)
         {
@@ -10740,7 +10770,35 @@ export function createRenderer(options){
         return keyNumbering(words, at);
     };
 
-    const keyWords = new Int32Array(3 + STAGE_COUNT * 5);
+    /**
+     * What a preparation's pieces depend on, as a number: `preparationKeyOf`, just asked, with
+     * what the shader and the block are shaped by in place of which texture it is - its
+     * dimension and filled channels (`textureShapeOf`), its level of detail, its colour key.
+     *
+     * @param {RenderModel} model @param {number} stride @param {string} topology
+     * @returns {number}
+     */
+    const piecesKeyOf = (model, stride, topology)=>{
+        const words = keyWords;
+        let at = 0;
+        words[at++] = stateKey;
+        words[at++] = stride;
+        words[at++] = topologyIdOf(topology);
+        words[at++] = textureShapeOf(model);
+        for (let stage = 0; stage < STAGE_COUNT; stage++)
+        {
+            const texture = model.textures.get(stage);
+            words[at++] = lodOf(texture);
+            const colorKey = texture?.colorKey?.() ?? null;
+            // The key is a texel, expanded as its format is.
+            words[at++] = colorKey === null ? -1 : textures.get(texture)?.format ?? -1;
+            words[at++] = colorKey ?? 0;
+        }
+        return piecesNumbering(words, at);
+    };
+    const piecesNumbering = createNumbering();
+
+    const keyWords = new Int32Array(4 + STAGE_COUNT * 5);
     const keyNumbering = createNumbering();
     /** @type {Map<string, number>} */
     const topologyIds = new Map();
@@ -10969,6 +11027,7 @@ export function createRenderer(options){
             preparedLimit = stageLimit();
             preparedState = null;
             preparedCache.clear();
+            fixedPiecesKept.clear();
         }
         const version = preparedVersion(model);
         if (preparedState !== null && version !== undefined && preparedState.version === version
@@ -11001,14 +11060,100 @@ export function createRenderer(options){
         binding=>skipTextures().has(binding.record?.id ?? ''));
 
     /**
-     * A fixed-function draw's preparation built from the state, and kept under its key
-     * (`preparationKeyOf`): apart from `prepareDraw`, whose every draw would otherwise make
-     * the context the closures here read their variables from.
+     * A fixed-function draw's preparation of its textures, kept under its key
+     * (`preparationKeyOf`). All else of it is its pieces', so a texture not met before costs its
+     * bindings and no state looked at again.
      *
      * @param {RenderModel} model @param {number} stride @param {string} topology
      * @param {number} key @returns {PreparedDraw | null}
      */
     const builtDraw = (model, stride, topology, key)=>{
+        const piecesKey = piecesKeyOf(model, stride, topology);
+        let pieces = keptRecently(fixedPiecesKept, piecesKey) ?? null;
+        if (pieces === null)
+        {
+            pieces = fixedPiecesOf(model, stride, topology);
+            if (pieces === null)
+            {
+                return null;
+            }
+            keepState(fixedPiecesKept, piecesKey, pieces);
+        }
+        const { samples, samplers: bound, state, template, lighting, layout, truncated } = pieces;
+        /** @type {(any | null)[]} */
+        const sampled = [];
+        /** @type {PreparedDraw['stageBindings']} */
+        const stageBindings = [];
+        for (let stage = 0; stage < samples.length; stage++)
+        {
+            const texture = samples[stage] ? model.textures.get(stage) : null;
+            sampled.push(texture);
+            stageBindings.push({
+                texture,
+                record: texture ? textures.get(texture) : null,
+                view: texture ? stageViewOf(texture, model, stage) : placeholderView(),
+                sampler: bound[stage],
+                // Which of those two it was, recorded rather than inferred: a
+                // stage bound to the placeholder samples a texture nothing
+                // wrote, and every piece of state around it still names the
+                // texture the program bound.
+                placeholder: !texture,
+            });
+        }
+        if (skipTextures().size > 0 && samplesSkipped(stageBindings))
+        {
+            skip('texture');
+            return null;
+        }
+        counters.prepared.built++;
+        // `layout` and `textures` are the frame dump's, and are handed back
+        // rather than worked out again there: both are already in hand and
+        // neither can be recovered from the recorded command.
+        preparedState = {
+            version: preparedVersion(model),
+            stride,
+            topology,
+            state,
+            uniforms: EMPTY_BLOCK,
+            template,
+            packedLights: null,
+            stageBindings,
+            lighting,
+            fogSetting: '',
+            layout,
+            textures: sampled,
+            truncated,
+            usedAt: 0,
+            pieces,
+            program: null,
+        };
+        reportCascade(preparedState);
+        countLighting(model, preparedState);
+        preparedState.uniforms = blockFor(model, preparedState);
+        keepState(preparedCache, key, preparedState);
+        return preparedState;
+    };
+
+    /** @param {any} texture */
+    const isBound = texture=>texture !== null;
+    /** @param {RenderModel} model
+     * @param {import('../webgpu/internal/pipeline.js').StageKey[]} stages */
+    const samplersOf = (model, stages)=>stages.map((stage, index)=>(stage.dimension === 'shadow'
+        ? comparisonSamplerFor(model.stageStates(index)) : samplerFor(model.stageStates(index))));
+    /** @param {import('../webgpu/internal/vertexformat.js').VertexLayout} declared
+     * @param {number} stride */
+    const declaredKeyOf = (declared, stride)=>`d${stride}:${declared.attributes
+        .map(attribute=>`${attribute.name}@${attribute.stream ?? 0}.${attribute.offset}`
+            + `:${attribute.format}${attribute.rgba ? 'r' : ''}`)
+        .join(',')}${streamsKey(declared)}`;
+
+    /**
+     * The pieces of the state the model is in, or null for a draw that cannot be rendered.
+     *
+     * @param {RenderModel} model @param {number} stride @param {string} topology
+     * @returns {FixedPieces | null}
+     */
+    const fixedPiecesOf = (model, stride, topology)=>{
         const processing = model.stageProcessing;
         /** @type {import('../webgpu/internal/vertexformat.js').VertexLayout} */
         let layout;
@@ -11031,10 +11176,7 @@ export function createRenderer(options){
                 return null;
             }
             layout = declared;
-            vertexLayoutKey = `d${stride}:${declared.attributes
-                .map(attribute=>`${attribute.name}@${attribute.stream ?? 0}.${attribute.offset}`
-                    + `:${attribute.format}${attribute.rgba ? 'r' : ''}`)
-                .join(',')}${streamsKey(declared)}`;
+            vertexLayoutKey = declaredKeyOf(declared, stride);
         }
         else
         {
@@ -11057,33 +11199,9 @@ export function createRenderer(options){
             comparedOf: comparedTexture,
             ...(stageLimit() < 0 ? {} : { stageLimit: stageLimit() }) });
         keyStages(model, cascade);
-        reportCascade(cascade);
-        const stageBindings = cascade.stages.map((stage, index)=>{
-            const texture = cascade.textures[index];
-            return {
-                texture,
-                record: texture ? textures.get(texture) : null,
-                view: texture ? stageViewOf(texture, model, index)
-                    : placeholderView(),
-                sampler: cascade.stages[index]?.dimension === 'shadow'
-                    ? comparisonSamplerFor(model.stageStates(index))
-                    : samplerFor(model.stageStates(index)),
-                // Which of those two it was, recorded rather than inferred: a
-                // stage bound to the placeholder samples a texture nothing
-                // wrote, and every piece of state around it still names the
-                // texture the program bound.
-                placeholder: !texture,
-            };
-        });
-        if (skipTextures().size > 0 && samplesSkipped(stageBindings))
-        {
-            skip('texture');
-            return null;
-        }
         const lighting = lightingOf(model, layout);
         reportCoordGeneration(cascade.stages);
         reportWrap(model);
-        counters.prepared.built++;
         const state = pipelineStateOf(model, {
             diverge: stateDiverge,
             fvf: processing.fvf,
@@ -11098,38 +11216,14 @@ export function createRenderer(options){
             clipsBehindEye: layout.preTransformed
                 && (behindEyeAlways || model.clipsTransformed === true),
         });
-        // `layout` and `textures` are the frame dump's, and are handed back
-        // rather than worked out again there: both are already in hand and
-        // neither can be recovered from the recorded command.
-        //
-        // The template carries whatever world transform this draw had; the
-        // block below writes those two fields again, here as in every later
+        // The template carries whatever world transform and lights this draw had; the
+        // block of each draw writes those fields again, here as in every later
         // draw of this state, so one draw and a hundred produce the same bytes.
-        preparedState = {
-            version: preparedVersion(model),
-            stride,
-            topology,
-            state,
-            uniforms: EMPTY_BLOCK,
+        return { state, lighting, layout, truncated: cascade.truncated,
             template: uniformsOf(model, lighting, undefined, mipsApplied,
                 vertexTailOf(state, layout.preTransformed)),
-            packedLights: lighting ? model.lightsVersion ?? null : null,
-            stageBindings,
-            lighting,
-            fogSetting: '',
-            layout,
-            textures: cascade.textures,
-            truncated: cascade.truncated,
-            pipelineKey: null,
-            usedAt: 0,
-            recordedIn: 0,
-            firstDraw: 0,
-            program: null,
-        };
-        countLighting(model, preparedState);
-        preparedState.uniforms = blockFor(model, preparedState);
-        keepState(preparedCache, key, preparedState);
-        return preparedState;
+            samples: cascade.textures.map(isBound), samplers: samplersOf(model, cascade.stages),
+            pipelineKey: null, usedAt: 0, recordedIn: 0, firstDraw: 0 };
     };
 
     /** @type {typeof prepareDraw} */
@@ -12415,10 +12509,8 @@ export function createRenderer(options){
                 layout: null,
                 textures: [],
                 truncated: null,
-                pipelineKey: null,
                 usedAt: 0,
-                recordedIn: 0,
-                firstDraw: 0,
+                pieces: { pipelineKey: null, recordedIn: 0, firstDraw: 0 },
                 program: null,
             });
             const quadColour = formatsOf(model).targetHasAlpha ? color >>> 0
