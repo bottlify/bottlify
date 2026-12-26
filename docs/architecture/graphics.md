@@ -382,7 +382,8 @@ flowchart TB
   stage or sampler state, a matrix or shader constants: it lays the values down in the ring's order
   and makes one call a state when something there may read them, a getter that reaches the host, a
   state block, a reset (`d3d8/owed-states.js`). The states a draw reads there, the fill and shade
-  modes and the scissor's switch, are set at once.
+  modes and the scissor's switch, are set at once; textures, which no draw reads there, are bound
+  once at the end of a run of the ring, as no Release of the program's comes within one.
   With several executors the routine and the host may run on different cores, and a host that
   reorders stores (arm64) may show one core's stores to another out of order. So a routine
   lets the device's lock go with a locked instruction and publishes a record's length, its last
