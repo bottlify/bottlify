@@ -168,7 +168,8 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
             const nameIn = names=>[0xff, 0x34, 0xb5, ...u32(at(names))];
             /** lea eax, [names + esi * 4]; push eax @param {string} names */
             const place = names=>[0x8d, 0x04, 0xb5, ...u32(at(names)), 0x50];
-            const madeDraw = [
+            // What it names is in the data of a program that makes alone.
+            const madeDraw = !makes ? [] : [
                 ...place('buffers'), ...extension('glDeleteBuffersARB', [1]),
                 ...place('buffers'), ...extension('glGenBuffersARB', [1]),
                 ...nameIn('buffers'), ...extension('glBindBufferARB', [GL.ARRAY_BUFFER]),
