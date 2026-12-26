@@ -25,7 +25,6 @@ import { COUNT } from './met-rows.js';
 import { EXIT_BACK, EXIT_FIRST, EXIT_HELD, EXIT_LAST, EXIT_TOPS, exitTime } from './queue.js';
 import { createStretches } from './untranslated-stretches.js';
 import { PageFlag } from './pages.js';
-import { noFirstCalls } from './first-calls.js';
 import { Tables, frameRuns, hashSlotsOf } from './layout.js';
 import { blockCounts, mechanismCounts, reachRows, stopRows, topBlocks, transferTargets }
     from './block-profile.js';
@@ -265,9 +264,10 @@ export function createDiagnostics(state){
         // Calls that formed part of a batch and left the rest to a later one
         // (`holdMs`), that published part of a batch's store hits, and asks
         // the spent credit put off; the hits' modules compiled off this thread.
-        formedInPart: 0, publishedInPart: 0, heldBack: 0, madeApart: 0,
-        // Functions this thread compiles should it call them (`first-calls.js`).
-        firstCalls: noFirstCalls(),
+        formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledAhead: 0, madeApart: 0,
+        // Functions this thread compiles should it call them (`compiled-ahead.js`), and those
+        // no translator was there to compile; regions that waited for theirs to be compiled.
+        firstCalls: { functions: 0, bytes: 0, largest: 0 }, leftToCall: 0, waitedCompiled: 0,
         compiledApart: 0, answeredFirst: 0,
         // Calls that found a batch whole and every translator busy (`holdMs`).
         formedWaiting: 0,
@@ -830,10 +830,11 @@ export function createDiagnostics(state){
             answeredFirst: counts.answeredFirst,
             publishedInPart: counts.publishedInPart,
             heldBack: counts.heldBack,
-            // Compiled at their first call, whether it comes or not, and the largest one's bytes:
-            // the longest pause such a call makes.
-            firstCalls: { ...counts.firstCalls },
-            // Stored modules a translator read and cut (`makeStored`).
+            // Regions' functions a translator compiled before the program came to them.
+            compiledAhead: counts.compiledAhead,
+            firstCalls: { ...counts.firstCalls, left: counts.leftToCall },
+            waitedCompiled: counts.waitedCompiled,
+            // Stored modules a translator read, cut and compiled (`makeStored`).
             madeApart: counts.madeApart,
             compiledApart: counts.compiledApart,
             formedWaiting: counts.formedWaiting,
@@ -943,8 +944,8 @@ export function createDiagnostics(state){
             imageScans: rt.imageScans.figures(),
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
-            // Batches back and not yet published.
-            publishing: rt.compiling.size + rt.toPublish.length,
+            // Batches back and not yet published, regions whose large function is compiled now.
+            publishing: rt.compiling.size + rt.toPublish.length + rt.uncompiled.size,
             prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
                 reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
                 noRegion: counts.predictNoRegion, held: counts.predictHeld,

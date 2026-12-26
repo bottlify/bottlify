@@ -19,7 +19,7 @@
 import { turning } from '@bottlify/cellar/advanced';
 import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
-import { addFirstCalls } from './first-calls.js';
+import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
@@ -44,7 +44,7 @@ import { usesX87 } from './variants.js';
 const NONE = [];
 /** Whether a region that waits to be published takes the place of one that runs, or moves it.
  * @param {Waiting} waiting */
-const takesOver = ({ one, relink })=>relink !== undefined || one.replaces !== undefined;
+export const takesOver = ({ one, relink })=>relink !== undefined || one.replaces !== undefined;
 /** A record the store did not take is made again by the next run: the store says so itself. */
 const notKept = ()=>{};
 
@@ -100,6 +100,9 @@ export function createPublish(state, onPublished){
     let emittedHereMs = 0;
     /** @type {Publishing[]} */
     const toPublish = [];
+    /** Regions with a function too large to be compiled at its first call, each until a
+     * translator has (`publishCompiled`). @type {Set<Waiting>} */
+    const uncompiled = new Set();
     let workerRequest = 0;
 
     /** Folds what the emitter left out of a row's region into the run's refusal maps, the reads
@@ -608,14 +611,17 @@ export function createPublish(state, onPublished){
      *     (`publishOn`) rather than in this one
      * @param {number[]} [covers]  what the regions cover until they are published
      *     (`coveredOut`)
+     * @param {string[]} [large]  the exports of regions to publish once they are compiled
      * @returns {number} regions published
      */
-    const publishBatch = (metas, batch, compiled, store, later = false, covers = [])=>{
+    const publishBatch = (metas, batch, compiled, store, later = false, covers = [],
+        large = [])=>
+    {
         const { rows } = batch;
-        if (batch.firstCalls !== undefined)
+        if (batch.bodies !== undefined)
         {
             // Emitted here, it is compiled here too.
-            addFirstCalls(counts.firstCalls, batch.firstCalls);
+            addFirstCalls(counts.firstCalls, firstCallsOf(batch.bodies, [], Infinity).firstCalls);
         }
         /** @type {any[]} */
         const apart = [];
@@ -711,7 +717,7 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting, covers);
+            publishLater(compiledFirst(waiting, compiled, large), covers);
         }
         else
         {
@@ -789,8 +795,9 @@ export function createPublish(state, onPublished){
      * @param {any} store
      * @param {boolean} [later]  the regions moved a credit's worth a call
      *     (`publishOn`) rather than in this one
+     * @param {string[]} [large]  the exports of regions to move once they are compiled
      */
-    const applyRelink = (records, batch, compiled, store, later = false)=>{
+    const applyRelink = (records, batch, compiled, store, later = false, large = [])=>{
         // Absent from a module another runtime relinked, taken from the store.
         for (let i = 0; i < records.length && batch.how !== undefined; i++)
         {
@@ -833,7 +840,47 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting);
+            publishLater(compiledFirst(waiting, compiled, large));
+        }
+    };
+
+    /**
+     * Of a module's regions those to publish now: one with a large function waits, alone, for
+     * a translator to compile it (`publishCompiled`). The rest do not wait for it, nor does
+     * the next batch: the functions go one by one, each to a translator free by then.
+     *
+     * @param {Waiting[]} waiting @param {WebAssembly.Module | null} compiled
+     * @param {string[]} large
+     */
+    const compiledFirst = (waiting, compiled, large)=>{
+        const those = new Set(compiled === null ? [] : large);
+        const held = waiting.filter(({ words, at })=>those.has(exportOf(words, at)));
+        if (compiled === null || held.length === 0)
+        {
+            return waiting;
+        }
+        for (const entry of held)
+        {
+            uncompiled.add(entry);
+            // They are few, and another executor that wants one need not wait as well.
+            keepBuilt(entry.one, entry.words, entry.at, entry.keep);
+            entry.keep = undefined;
+        }
+        counts.waitedCompiled += held.length;
+        publishCompiled(held, compiled).catch(()=>{});
+        return waiting.filter(one=>!uncompiled.has(one));
+    };
+
+    /** @param {Waiting[]} held @param {WebAssembly.Module} module */
+    const publishCompiled = async(held, module)=>{
+        // One made anew answers for its addresses meanwhile; a running one does already.
+        const covers = held.map(({ one, relink })=>(relink === undefined
+            ? cover(coverKeys([one])) : []));
+        for (let i = 0; i < held.length; i++)
+        {
+            await rt.compiledAhead(module, [exportOf(held[i].words, held[i].at)]);
+            uncompiled.delete(held[i]);
+            publishLater([held[i]], covers[i]);
         }
     };
 
@@ -919,29 +966,37 @@ export function createPublish(state, onPublished){
     const publishLater = (waiting, covers = [])=>{
         /** @type {Publishing['compile']} */
         const compile = [];
-        /** The modules met. @type {Set<string | object>} */
-        const named = new Set();
+        /** Each module's exports to compile ahead. @type {Map<string | object, string[]>} */
+        const named = new Map();
         /** @type {Publishing['compiled']} */
         const compiled = new Map();
         let alone = false;
         for (let i = 0; i < waiting.length; i++)
         {
-            const { instance, source, bytes } = waiting[i];
+            const { one, words, at, instance, source, bytes, relink } = waiting[i];
             alone ||= takesOver(waiting[i]);
-            if (instance !== null || source === undefined || bytes === undefined
-                || named.has(source))
+            if (instance !== null || source === undefined || bytes === undefined)
             {
                 continue;
             }
-            named.add(source);
-            // Compiled already by a runtime sharing the store.
-            if (bytes instanceof WebAssembly.Module)
+            let ahead = named.get(source);
+            if (ahead === undefined)
             {
-                compiled.set(source, bytes);
+                named.set(source, ahead = []);
+                // Compiled already by a runtime sharing the store.
+                if (bytes instanceof WebAssembly.Module)
+                {
+                    compiled.set(source, bytes);
+                }
+                else
+                {
+                    compile.push({ source, bytes, ahead });
+                }
             }
-            else
+            // One the program asked for, or one it runs that another executor relinked.
+            if (relink === undefined || rt.entered.lately(one.entry))
             {
-                compile.push({ source, bytes });
+                ahead.push(exportOf(words, at));
             }
         }
         toPublish.push({ waiting, next: 0, ready: compile.length === 0, compile, started: [],
@@ -976,7 +1031,7 @@ export function createPublish(state, onPublished){
         const until = performance.now() + left;
         while (batch.compile.length > 0)
         {
-            const { source, bytes } = /** @type {Publishing['compile'][number]} */ (
+            const { source, bytes, ahead } = /** @type {Publishing['compile'][number]} */ (
                 batch.compile.shift());
             counts.compiledApart++;
             // A module the store reads in place is read again and compiled inside that read.
@@ -984,6 +1039,7 @@ export function createPublish(state, onPublished){
                 ? turning(WebAssembly.compile(
                     /** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
                 : bytes.start())
+                .then(module=>rt.compiledAhead(module, ahead))
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);
@@ -1253,6 +1309,9 @@ export function createPublish(state, onPublished){
                 at: performance.now(),
                 ...firsts.length > 0 ? { first: rt.askOf(firsts) } : {},
                 alone: rt.postingAlone,
+                // Made anew while the program runs it.
+                ...rt.postingAlone
+                    ? { ahead: metas.map((_, at)=>`r${at}`) } : {},
                 covers: cover(coverKeys(metas)) };
             for (const one of unbuilt)
             {
@@ -1303,6 +1362,7 @@ export function createPublish(state, onPublished){
         get emittedHereMs(){ return emittedHereMs; },
         set emittedHereMs(value){ emittedHereMs = value; },
         toPublish,
+        uncompiled,
         keepWaiting,
         get workerRequest(){ return workerRequest; },
         set workerRequest(value){ workerRequest = value; },
