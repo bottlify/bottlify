@@ -11,7 +11,9 @@ import { ObjectCache } from './object-cache.js';
 /**
  * The textures and samplers draws bind together, as one object: asked for where a draw is
  * recorded (`createBindingSets`), carried by its command, and bound with the group it had last
- * (`Pass.bindSet`), so that a replay compares no texture. Its entries are never written again.
+ * (`Pass.bindSet`), so that a replay compares no texture. It is never written again: the k-th
+ * view or sampler and, first of two words of its key, its binding. An entry of each as an object
+ * was most of what the thousands kept held.
  */
 export class BindingSet {
     /** @type {any} */
@@ -27,10 +29,25 @@ export class BindingSet {
     /** The next set whose key has the same hash. @type {BindingSet | undefined} */
     next = undefined;
 
-    /** @param {{ binding: number, resource: any }[]} entries @param {Int32Array} words */
-    constructor(entries, words){
-        this.entries = entries;
+    /** @param {any[]} resources @param {Int32Array} words */
+    constructor(resources, words){
+        this.resources = resources;
         this.words = words;
+    }
+
+    /**
+     * Its entries written over `into`'s from `at` on, which has as many.
+     *
+     * @param {{ binding: number, resource: any }[]} into @param {number} at
+     */
+    entriesInto(into, at){
+        const { resources, words } = this;
+        for (let k = 0; k < resources.length; k++)
+        {
+            const entry = into[at + k];
+            entry.binding = words[k * 2];
+            entry.resource = resources[k];
+        }
     }
 
     /**
@@ -160,8 +177,12 @@ export function createBindingSets(options = {}){
                     return set;
                 }
             }
-            last = new BindingSet(entries.slice(0, count).map(entry=>({ ...entry })),
-                words.slice(0, length));
+            const resources = new Array(count);
+            for (let k = 0; k < count; k++)
+            {
+                resources[k] = entries[k].resource;
+            }
+            last = new BindingSet(resources, words.slice(0, length));
             if (first === undefined)
             {
                 sets.set(hash, last);

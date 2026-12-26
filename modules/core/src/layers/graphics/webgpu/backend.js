@@ -294,14 +294,30 @@ export function createBackend(options){
      * @param {any} first @param {number} firstAt @param {any} second @param {number} secondAt
      */
     const findSet = (index, layout, set, first, firstAt, second, secondAt)=>{
-        const entries = [];
-        first && entries.push({ binding: firstAt, resource: first });
-        set.entries.forEach(entry=>entries.push(entry));
-        second && entries.push({ binding: secondAt, resource: second });
+        const { length } = set.resources;
+        while (setEntries.length < length + 2)
+        {
+            setEntries.push({ binding: 0, resource: null });
+        }
+        let count = 0;
+        if (first !== null)
+        {
+            setEntries[count].binding = firstAt;
+            setEntries[count++].resource = first;
+        }
+        set.entriesInto(setEntries, count);
+        count += length;
+        if (second !== null)
+        {
+            setEntries[count].binding = secondAt;
+            setEntries[count++].resource = second;
+        }
         const before = cache.created();
-        set.keep(layout, first, second, cache.get(layout, entries, undefined, index));
+        set.keep(layout, first, second, cache.get(layout, setEntries, undefined, index, count));
         profiler.countBindGroup(cache.created() > before);
     };
+    /** What `findSet` finds a group by, as many as the longest had. @type {{ binding: number, resource: any }[]} */
+    const setEntries = [];
     /**
      * Blocks as the entries of their group, each given its slot in the uniform ring: one list
      * of each length, written over, as the group is found from them at once.
