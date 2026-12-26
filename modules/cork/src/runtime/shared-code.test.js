@@ -1299,9 +1299,10 @@ test('a region left to another executor is asked for again with no word from the
     await one.flush();
 });
 
-test('a relink is the executor\'s till its last region has moved', async()=>{
+test('a relink is the executor\'s till its last region has moved, one that waits for its large'
+    + ' function too', async()=>{
     const { a, at, ram, place } = executorPair(32,
-        [{ worker: true, translators: 0, relinkRegions: 1 }, {}], true);
+        [{ worker: true, translators: 0 }, {}], true);
     const other = createSharedCode(ram, at, 1);
     /** @type {any[]} */
     const posts = [];
@@ -1314,10 +1315,9 @@ test('a relink is the executor\'s till its last region has moved', async()=>{
     answer({ ready: true });
     const entries = [0x100000, 0x100040, 0x100080];
     entries.forEach(place);
-    /** The relink's last chunk, kept back. @type {{ id: number, batch: any } | null} */
-    let kept = null;
-    let chunks = 0;
-    /** Turns until `done`, each batch answered but that one.
+    /** @type {any} */
+    let asked = null;
+    /** Turns until `done`, each batch answered; of a relink, its first region is large.
      * @param {() => boolean} done */
     const turnsUntil = async done=>{
         for (let turn = 0; turn < 500 && !done(); turn++)
@@ -1325,29 +1325,27 @@ test('a relink is the executor\'s till its last region has moved', async()=>{
             entries.filter(entry=>a.entryOf(entry) < 0).forEach(entry=>a.noteHot(entry, 0, 64));
             await a.translatePending();
             await new Promise(resolve=>setTimeout(resolve, 1));
-            for (const { id, relink, layout, features, options } of posts.splice(0))
+            for (const { id, compile, relink, layout, features, options, ahead } of posts.splice(0))
             {
-                const said = relink && { id,
-                    batch: relinkBatch(relink, layout, features, options) };
-                chunks += relink?.from ? 1 : 0;
-                if (relink?.from && chunks === entries.length)
+                if (compile !== undefined)
                 {
-                    kept = said;
+                    asked = compile;
                     continue;
                 }
-                relink && answer(said);
+                const batch = relink && relinkBatch(relink, layout, features, options);
+                relink && answer({ id, batch, large: ahead === undefined ? [] : ['r0'] });
             }
         }
         assert.ok(done());
     };
     const relinked = ()=>a.diagnostics().relinked ?? 0;
-    await turnsUntil(()=>kept !== null && relinked() === entries.length - 1);
+    await turnsUntil(()=>asked !== null && relinked() === entries.length - 1);
     await a.translatePending();
     assert.equal(other.claimRelink(), false, 'one has not moved yet');
     // A relink is let in over minutes, and the runtime is asked every turn meanwhile.
     const idle = a.translatePending();
     assert.equal(a.translatePending(), idle, 'no promise made while there is nothing to end');
-    answer(kept);
+    answer({ compile: asked, compiledAhead: 1 });
     await turnsUntil(()=>relinked() === entries.length);
     await a.translatePending();
     assert.equal(other.claimRelink(), true);
