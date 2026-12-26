@@ -2167,10 +2167,11 @@ export function createWin32Module(){
             });
             // A thread's stack once the kernel's pool is full: the arena's
             // address space, as VirtualAlloc's is, given back when the thread
-            // is gone - on Windows every stack is such a reservation.
+            // is gone - on Windows every stack is such a reservation. The lowest room, where
+            // a stack lies at its own place in the RAM while any is left (`flatBytesOf`).
             kernel.lendStacks({
                 take: (/** @type {number} */ bytes)=>allocator.allocate(bytes,
-                    { alignment: 0x10000, owner: STACKS }) || 0,
+                    { alignment: 0x10000, owner: STACKS, lowest: true }) || 0,
                 give: (/** @type {number} */ base)=>{
                     allocator.free(base);
                 },

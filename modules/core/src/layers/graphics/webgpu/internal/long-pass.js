@@ -79,6 +79,8 @@ export async function keepsLongPass(device, queue, answers){
                 size: { width: WIDTH, height: HEIGHT } })));
         const read = keep(device.createBuffer({ label: 'long-pass', size: ROW_BYTES * HEIGHT,
             usage: 0x09 }));
+        // A refusal here is an answer, not a frame lost.
+        device.pushErrorScope('validation');
         const encoder = device.createCommandEncoder({ label: 'long-pass' });
         const pass = encoder.beginRenderPass({ label: 'long-pass',
             colorAttachments: [{ view: colour.createView(), loadOp: 'clear', storeOp: 'store',
@@ -100,6 +102,11 @@ export async function keepsLongPass(device, queue, answers){
         encoder.copyTextureToBuffer({ texture: colour }, { buffer: read, bytesPerRow: ROW_BYTES },
             { width: WIDTH, height: HEIGHT });
         queue.submit([encoder.finish()]);
+        const refused = await answers.of(device.popErrorScope(), 'its long pass');
+        if (refused)
+        {
+            return `not measured: refused: ${refused.message}`;
+        }
         await answers.of(read.mapAsync(1), 'its long pass');
         const pixels = new Uint8Array(read.getMappedRange());
         for (let k = 0; k <= DRAWS; k++)
