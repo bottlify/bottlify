@@ -20,6 +20,7 @@ import { LOAD_CALLS, loadRoundsProgram } from '../fixtures/load-rounds-program.m
 import { FILE_CALLS, fileRoundsProgram } from '../fixtures/file-rounds-program.mjs';
 import { gdiDepthsProgram, gdiFramesProgram } from '../fixtures/gdi-frames-program.mjs';
 import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
+import { HEAP_CALLS, heapBlocksProgram } from '../fixtures/heap-blocks-program.mjs';
 import { INPUT_CALLS, inputProgram } from '../fixtures/input-program.mjs';
 import { threadsProgram } from '../fixtures/threads-program.mjs';
 import { directSoundTone, waveOutTone, wasapiTone } from '../fixtures/tone-program.mjs';
@@ -50,6 +51,8 @@ export const ENDLESS = {
     files: { program: ()=>fileRoundsProgram(), step: { of: 'calls', each: FILE_CALLS } },
     // A game that loads: files opened, there and not there, read, blocks of the heap.
     load: { program: ()=>loadRoundsProgram(), step: { of: 'calls', each: LOAD_CALLS } },
+    // Blocks of the heap given back and taken, round and round.
+    heap: { program: heapBlocksProgram, step: { of: 'calls', each: HEAP_CALLS } },
     // A buffer kept full as it plays, the program asleep between.
     sound: { program: ()=>directSoundTone({ endless: true }),
         step: { of: 'turns' } },
