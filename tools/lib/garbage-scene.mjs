@@ -54,7 +54,7 @@ export function makeKnown(count){
  * @returns {Promise<() => Mark>}
  */
 export async function startScene({ executable, step, options = {}, openWorker, listen }){
-    const gpu = createFakeDevice({ workDone: true, quiet: true });
+    const gpu = createFakeDevice({ workDone: true, quiet: true, empty: true });
     setInterval(()=>gpu.finish(), 1);
     Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });

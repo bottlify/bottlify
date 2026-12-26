@@ -22,7 +22,7 @@ const APART_MS = 1200;
 const STOP_MS = 700;
 /** Frames told of a thread, its waits' own aside. */
 const TOLD = 5;
-/** What a frame of a wait knows of it (Cellar's bell.js: `waitFor`, `sleepFor`, `sleepOnce`). */
+/** What a frame of a wait knows of it (Cellar's bell.js: `waitFor`, `sleepIn`, `sleepOnce`). */
 const WORD = `({ at: words.byteOffset + 4 * (typeof index === 'undefined' ? bell : index),
     seen: seen | 0, now: Atomics.load(words, typeof index === 'undefined' ? bell : index),
     left: typeof deadline === 'undefined' || deadline === Infinity ? null

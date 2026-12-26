@@ -54,7 +54,7 @@ async function held(textures, shaders, drawn, locked){
     const { createFakeDevice } = await import(
         '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js');
     const heaps = await sampleHeaps();
-    const gpu = createFakeDevice({ workDone: true, quiet: true });
+    const gpu = createFakeDevice({ workDone: true, quiet: true, empty: true });
     setInterval(()=>gpu.finish(), 1);
     Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });

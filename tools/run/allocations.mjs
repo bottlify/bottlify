@@ -104,7 +104,7 @@ async function measure(kind, frames){
     // program runs dozens of frames ahead and every frame makes its own arena,
     // which no browser's device lets happen. No log of the calls (`quiet`): the
     // stand-in's own garbage is not the engine's.
-    const gpu = createFakeDevice({ workDone: true, quiet: true });
+    const gpu = createFakeDevice({ workDone: true, quiet: true, empty: true });
     const pace = setInterval(()=>gpu.finish(), 1);
     Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });

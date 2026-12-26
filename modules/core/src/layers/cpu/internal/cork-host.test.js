@@ -1782,7 +1782,16 @@ test('code away on the translator as the run is holed comes back as none that wr
             {
                 await new Promise(resolve=>setImmediate(resolve));
             }
+            // In the last, back before the switch, which has it go: the program comes to it anew.
+            const waits = lap === 9 ? starts : [];
+            while (waits.some(at=>cork.entryOf(at, 0) < 0) && Date.now() < until)
+            {
+                await turn();
+                await cork.translatePending();
+            }
+            const back = starts.filter(at=>cork.entryOf(at, 0) >= 0);
             cork.runHoled();
+            back.forEach(at=>cork.noteHot(at, 0, 64));
             while (starts.some(at=>cork.entryOf(at, 0) < 0) && Date.now() < until)
             {
                 await turn();
@@ -1879,7 +1888,7 @@ test('a read in a space of one run finds what was written, and faults at the nul
     }
 });
 
-test('a stored module\'s functions are compiled on the translator before a program meets them',
+test('a stored module is compiled off the engine\'s thread, and runs the same',
     async()=>{
         /** @type {Map<string, Uint8Array>} */
         const records = new Map();
@@ -1914,9 +1923,8 @@ test('a stored module\'s functions are compiled on the translator before a progr
         };
         const first = await run(0x20000, 0x20800);
         assert.equal(first.compiledApart, 0, 'nothing stored yet');
-        const { cacheHits, compiledApart, compiledAhead } = await run(0x20000);
-        assert.deepEqual({ cacheHits, compiledApart, compiledAhead },
-            { cacheHits: 1, compiledApart: 1, compiledAhead: 1 });
+        const { cacheHits, compiledApart } = await run(0x20000);
+        assert.deepEqual({ cacheHits, compiledApart }, { cacheHits: 1, compiledApart: 1 });
     });
 
 test('a short file is read as it is mapped into a space\'s run, a long one as it is touched',

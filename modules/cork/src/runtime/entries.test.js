@@ -456,6 +456,21 @@ test('entries that lie together in the code do in the hash: 8 KB of it in three 
     assert.equal(slotOf(0xfffffff0, 22) < 1024, true, 'the smallest hash is one block of slots');
 });
 
+test('a hash past its share of live slots says so once, and what has no room is found by the'
+    + ' host', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    /** @type {number[][]} */
+    const said = [];
+    const entries = createEntries({ memory, hashBase: 0, shift: 22,
+        full: (live, slots)=>said.push([live, slots]) });
+    const added = Array.from({ length: 768 }, (_, i)=>entries.add(0x1000 + i * 8, fn, 0, 8, i));
+    assert.deepEqual(said, [], 'three quarters fit');
+    added.push(...[0x9000, 0x9010].map((eip, i)=>entries.add(eip, fn, 0, 8, 768 + i)));
+    assert.deepEqual(said, [[768, 1024]]);
+    assert.deepEqual([767, 768].map(i=>entries.at(added[i]).slot >= 0), [true, false]);
+    assert.equal(entries.entryOf(0x9000), added[768]);
+});
+
 test('a block of code with more entries than slots spills over others, and no search is long', ()=>{
     // Entries two bytes apart: four for each slot their blocks have.
     const memory = new WebAssembly.Memory({

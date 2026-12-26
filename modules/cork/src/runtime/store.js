@@ -487,7 +487,15 @@ export function createStore(state){
      * @param {import('./cache.js').StoredRegion | null} [beside]  the record at `besideKey`
      * @returns {import('./cache.js').StoredRegion | null}
      */
-    const accepted = (one, cached, beside = null)=>{
+    const accepted = (one, cached, beside = null)=>rt.withTables(
+        ()=>acceptedNow(one, cached, beside), ()=>{
+            one.noTables = true;
+            return null;
+        });
+    /** @type {(one: any, cached: import('./cache.js').StoredRegion | null,
+     *     beside: import('./cache.js').StoredRegion | null)
+     *     => import('./cache.js').StoredRegion | null} */
+    const acceptedNow = (one, cached, beside)=>{
         const stood = one.region.summary === undefined ? null : one.region;
         for (let i = 0; i < REFUSALS.length; i++)
         {
@@ -1069,7 +1077,7 @@ export function createStore(state){
         const ask = ()=>rt.makeStored(store, { name: store.nameOf(key), names: [...names],
             spent: spentOn(key) });
         /** @type {import('./state.js').Compiling} */
-        const making = { length: 0, ahead: true, start: async()=>{
+        const making = { length: 0, start: async()=>{
             let made = await ask();
             if (made === null && await store.warm(key))
             {
@@ -1086,7 +1094,6 @@ export function createStore(state){
                 cut.key = here instanceof Cut ? undefined : key;
                 const bytes = here instanceof Cut ? here.bytes : here;
                 making.length = bytes.length;
-                making.ahead = false;
                 return turning(WebAssembly.compile(
                     /** @type {Uint8Array<ArrayBuffer>} */ (bytes)));
             }
