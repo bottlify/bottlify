@@ -193,7 +193,7 @@ export function commandRefusals(report){
  * @property {boolean} [arrays]  an OpenGL draw by the arrays (`commandCode`)
  * @property {{ count: number, type: number, indices: number, most: number }} [elements]
  *     and by indices, copied when no element buffer is bound (`commandCode`)
- * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
+ * @property {import('../seam/routines/assemble.js').Mirror} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
  * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
  * @property {import('../seam/routines/repeat.js').Repeat} [repeats]  the parameter it writes, for a
@@ -505,8 +505,9 @@ export function commandSet(slots, table){
      * @param {number} [to]  and where it ends
      * @param {Uint8Array | null} [passed]  the calls not made here (`leftOut`), 2 for one the
      *     next with a 2 undoes, made only before a call that is made; null makes all
-     * @param {{ take: (slot: number, words: Int32Array, at: number, length: number) => boolean,
-     *     settle: () => boolean } | null} [owed]  takes the records of states of a device that
+     * @param {{ take: (slot: number, words: Int32Array, at: number, length: number,
+     *     run: { objects: readonly any[], next: number }) => boolean, settle: () => boolean,
+     *     endRun: () => void } | null} [owed]  takes the records of states of a device that
      *     only records (`owed-states.js`): true for one whose call is not to be made
      * @returns {number} how many calls were made
      */
@@ -527,6 +528,7 @@ export function commandSet(slots, table){
         }
         finally
         {
+            owed?.endRun();
             running--;
             counts?.end();
             // Nothing is kept of the records past the run, nor of its objects.
@@ -660,7 +662,7 @@ export function commandSet(slots, table){
             }
             // A traced run shows each call as it is made.
             if (owed !== null && (traced.limit === 0
-                ? owed.take(slot, own, args, length - ARGS) : owed.settle()))
+                ? owed.take(slot, own, args, length - ARGS, run) : owed.settle()))
             {
                 made++;
                 at = (at + length) | 0;

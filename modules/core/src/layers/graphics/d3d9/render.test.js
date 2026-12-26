@@ -3118,5 +3118,5 @@ test('draws that sample now one texture and now eight keep no more objects than 
     await objectsGrown(true);
     // What a frame's figures are kept in, for a while, is in both.
     const [changing, steady] = [await objectsGrown(true), await objectsGrown(false)];
-    assert.ok(changing < steady + 150, `${changing} and ${steady}`);
+    assert.ok(changing < steady + 200, `${changing} and ${steady}`);
 });

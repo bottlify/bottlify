@@ -35,7 +35,9 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { GL_BLOCK, GL_DOUBT, GL_RECORD_BYTES as MOST, SHADOW } from '../seam/block.js';
+import { FLAG_SLOW_PATH, GL_BLOCK, GL_DOUBT, GL_RECORD_BYTES as MOST, SHADOW }
+    from '../seam/block.js';
+import { pointThread } from '../seam/shadow.js';
 import { commandCode } from '../seam/routines/command.js';
 import { isDraw, whyLeft } from './draws-left.js';
 import { GL_COMMANDS } from './commands.js';
@@ -44,7 +46,7 @@ import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
-import { portThrough } from '../../memory/pointers.fixture.js';
+import { portOver, portThrough } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 
 const PROGRAM = 0x8000;
@@ -68,6 +70,9 @@ const FORMAT = 9;
 /** What the callee keeps for its caller, each with a value the routine must give back. */
 const KEPT = /** @type {const} */ ([['ebx', 0x0b0b0b0b], ['esi', 0x05050505],
     ['edi', 0x0d0d0d0d], ['ebp', 0x0e0e0e0e]]);
+
+/** The calls a routine knows for no error by its block, the first time as any other. */
+const KNOWN_GOOD = new Set(['glActiveTexture', 'glActiveTextureARB']);
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
@@ -495,7 +500,7 @@ function once(processor, name, one){
     {
         // Seen, and proved by the answer: made again it is in no doubt.
         const again = processor.run(name, values, 0) === null && doubt(processor);
-        if (doubted === 0 || again !== 0)
+        if ((doubted === 0 && !KNOWN_GOOD.has(name)) || again !== 0)
         {
             wrong.push(`${where}: in doubt ${doubted !== 0} the first time, ${again !== 0} again`);
         }
@@ -1628,8 +1633,9 @@ function sequence(steps){
                 processor.host.writePhysical(OUT[index], new Uint8Array(out));
                 const kept = index === 1 && on === 0 ? drawWords(processor) : null;
                 const answer = side.table[host].handler(values);
-                if (kept && host === 'glGetError' && answer === GL.NO_ERROR
-                    && !compiling && !equal(kept, drawWords(processor)))
+                // glGetError may leave the ring unread, and the words with it; glFinish reads it.
+                if (kept && (host === 'glFinish' || host === 'glGetError'
+                    && answer === GL.NO_ERROR) && !compiling && !equal(kept, drawWords(processor)))
                 {
                     wrong.push(`${where}: the routines kept ${JSON.stringify(kept)} for a draw`
                         + ` to check, the host ${JSON.stringify(drawWords(processor))}`);
@@ -1960,6 +1966,59 @@ test('seeded programs of arrays, bindings and draws leave the contexts and their
         'glClientActiveTextureARB', 'glBindBufferARB', 'glBufferSubDataARB'])
     {
         assert.ok(taken.has(name), `the routine of ${name} took some of its calls`);
+    }
+});
+
+/** Each pointer call as a program makes it, and the same with one word of it other: a good one, or
+ * one that is an error. The address is the last. @type {[string, number[], number[][]][]} */
+const POINTED = [
+    ['glVertexPointer', [3, GL.FLOAT, 0, 16], [[4, GL.FLOAT, 0, 16], [1, GL.FLOAT, 0, 16],
+        [3, GL.DOUBLE, 0, 16], [3, BAD, 0, 16], [3, GL.FLOAT, 12, 16], [3, GL.FLOAT, -4, 16]]],
+    ['glColorPointer', [4, GL.UNSIGNED_BYTE, 0, 16], [[3, GL.UNSIGNED_BYTE, 0, 16],
+        [2, GL.UNSIGNED_BYTE, 0, 16], [4, BAD, 0, 16], [4, GL.UNSIGNED_BYTE, -4, 16]]],
+    ['glNormalPointer', [GL.FLOAT, 12, 16], [[GL.UNSIGNED_BYTE, 12, 16], [GL.FLOAT, -1, 16],
+        [GL.SHORT, 12, 16]]],
+    ['glTexCoordPointer', [2, GL.FLOAT, 0, 16], [[5, GL.FLOAT, 0, 16], [2, BAD, 0, 16],
+        [2, GL.FLOAT, -8, 16], [4, GL.FLOAT, 0, 16]]],
+    ['glVertexAttribPointerARB', [6, 2, GL.FLOAT, 0, 0, 16], [[16, 2, GL.FLOAT, 0, 0, 16],
+        [7, 2, GL.FLOAT, 0, 0, 16], [6, 5, GL.FLOAT, 0, 0, 16], [6, 2, BAD, 0, 0, 16],
+        [6, 2, GL.FLOAT, 1, 0, 16], [6, 2, GL.FLOAT, 0, -4, 16]]],
+];
+
+test('a pointer call like the array\'s last but for one word is taken, refused and kept as one'
+    + ' made at once', ()=>{
+    for (const [name, good, others] of POINTED)
+    {
+        // A place that holds nothing is no pointer of zeroes.
+        const steps = [atHost('glGetError'), step(name, ...good.map(()=>0)), atHost('glGetError')];
+        for (const other of others)
+        {
+            steps.push(step(name, ...good), step(name, ...other), step('glDepthFunc', GL.LESS),
+                atHost('glGetError'), step(name, ...good), step(name, ...good),
+                atHost('glGetError'));
+        }
+        const { wrong, answers } = sequence(steps);
+        assert.deepEqual(wrong, [], name);
+        assert.ok(answers.some(answer=>answer !== GL.NO_ERROR), `${name}: some are errors`);
+    }
+});
+
+test('a pointer set again over another buffer, or over the program\'s memory, is of that', ()=>{
+    for (const [name, good] of POINTED)
+    {
+        /** @type {Step[]} */
+        const steps = [];
+        for (const from of [0, 1, 2])
+        {
+            for (const to of [0, 1, 2])
+            {
+                steps.push(step('glBindBufferARB', GL.ARRAY_BUFFER, from), step(name, ...good),
+                    step('glBindBufferARB', GL.ARRAY_BUFFER, to), step(name, ...good),
+                    atHost('glFinish'));
+            }
+        }
+        // What the routines kept is held against the context at each glFinish.
+        assert.deepEqual(sequence(steps).wrong, [], name);
     }
 });
 
@@ -2622,9 +2681,17 @@ test('an error nobody asked for leaves the runs after it in no doubt, and is the
         assert.deepEqual(answers.slice(-2), [GL.INVALID_ENUM, GL.NO_ERROR]);
         // The first frame, the error, and a frame after each of the two.
         assert.ok(doubts.runs.doubtful <= 4, JSON.stringify(doubts));
-        assert.deepEqual(doubts.failed, { 'a run doubted at glEnable 0x500': 1,
-            'glHint 0x500': 1 });
+        assert.deepEqual(doubts.failed, { 'glEnable 0x500': 1, 'glHint 0x500': 1 });
     });
+
+test('an error is told by the call that raised it, not by the first its run was in doubt of', ()=>{
+    const { wrong, answers, doubts } = sequence([step('glClearDepth', 0, 0x3ff00000),
+        step('glEnable', GL.SCISSOR_TEST), step('glScissor', 32000, 32000, -63999, -63999),
+        step('glDepthFunc', GL.LESS), atHost('glGetError'), atHost('glGetError')]);
+    assert.deepEqual(wrong, []);
+    assert.deepEqual(answers, [GL.INVALID_VALUE, GL.NO_ERROR]);
+    assert.deepEqual(doubts.failed, { 'glScissor of -63999 by -63999 0x501': 1 });
+});
 
 test('names generated and images given leave in no doubt what they do not decide', ()=>{
     const frame = [step('glEnable', GL.BLEND), step('glBindTexture', GL.TEXTURE_2D, 1),
@@ -2893,3 +2960,70 @@ test('the report says why each draw was left to the host, a ring full too',
                 elements: MOST / 2 + 3 },
             'glDrawElements: an array in the program\'s memory': { calls: 1, elements: 8190 } });
     });
+
+test('a thread is shown no block a routine may not write: one with no ring, or on the host\'s way',
+    ()=>{
+        const block = 0x4000;
+        const teb = 0x100;
+        /** @param {[number, number][]} words  of the block */
+        const shown = words=>{
+            const memory = new Uint8Array(0x8000);
+            const view = new DataView(memory.buffer);
+            words.forEach(([at, value])=>view.setUint32(block + at, value, true));
+            view.setUint32(teb + TEB_GL_CONTEXT, 0xdeadbeef, true);
+            const ready = pointThread(portOver(memory), teb, block);
+            return [ready, view.getUint32(teb + TEB_GL_CONTEXT, true)];
+        };
+        /** @type {[number, number][]} */
+        const whole = [[SHADOW.COMMANDS, 0x5000], [SHADOW.COMMAND_BYTES, 0x1000]];
+        assert.deepEqual(shown(whole), [true, block]);
+        assert.deepEqual(shown([]), [false, 0], 'no ring');
+        assert.deepEqual(shown(whole.slice(1)), [false, 0], 'a ring nowhere');
+        assert.deepEqual(shown(whole.slice(0, 1)), [false, 0], 'a ring of no bytes');
+        assert.deepEqual(shown([...whole, [SHADOW.FLAGS, FLAG_SLOW_PATH]]), [false, 0]);
+    });
+
+test('a context another thread has cannot be deleted under it; deleted by its own, it is shown to'
+    + ' none, and nothing is written where its block was', ()=>{
+    const processor = machine();
+    const { ring, calling, handles } = pair(processor);
+    const word = (/** @type {number} */ at)=>new DataView(processor.host.readPhysical(at, 4)
+        .slice().buffer).getUint32(0, true);
+    const block = word(TEBS[0] + TEB_GL_CONTEXT);
+    assert.notEqual(block, 0);
+    assert.equal(processor.run('glDepthMask', [1], 0), null, 'the routine takes the call');
+    calling.thread = 1;
+    assert.equal(ring.gl('wglDeleteContext', handles[1]), 0, 'refused, as on Windows');
+    assert.equal(word(TEBS[0] + TEB_GL_CONTEXT), block, 'the thread still has it');
+    assert.equal(processor.run('glDepthMask', [0], 0), null, 'with its ring');
+    calling.thread = 0;
+    assert.equal(ring.gl('wglDeleteContext', handles[1]), 1);
+    assert.deepEqual(TEBS.map(teb=>word(teb + TEB_GL_CONTEXT)), [0, 0]);
+    // Whatever lies there now is another's.
+    const before = processor.host.readPhysical(block, 0x4000).slice();
+    for (const thread of [0, 1])
+    {
+        for (const [name, args] of /** @type {[string, number[]][]} */ ([['glDepthMask', [0]],
+            ['glActiveTextureARB', [GL.TEXTURE0]], ['glVertexPointer', [3, GL.FLOAT, 0, DATA]],
+            ['glProgramEnvParameter4fvARB', [GL.VERTEX_PROGRAM_ARB, 0, DATA]]]))
+        {
+            assert.deepEqual(processor.run(name, args, thread), args, `${name} is the host's`);
+        }
+    }
+    assert.deepEqual(processor.host.readPhysical(block, 0x4000).slice(), before);
+});
+
+test('a context made current by another thread, or none by its own, is shown to no two', ()=>{
+    const processor = machine();
+    const { ring, calling, handles } = pair(processor);
+    const shown = ()=>TEBS.map(teb=>new DataView(processor.host.readPhysical(
+        teb + TEB_GL_CONTEXT, 4).slice().buffer).getUint32(0, true));
+    const [block] = shown();
+    ring.gl('wglMakeCurrent', 0, 0);
+    assert.deepEqual(shown(), [0, 0]);
+    calling.thread = 1;
+    assert.equal(ring.gl('wglMakeCurrent', HDC, handles[1]), 1);
+    assert.deepEqual(shown(), [0, block]);
+    assert.equal(ring.gl('wglDeleteContext', handles[1]), 1);
+    assert.deepEqual(shown(), [0, 0]);
+});

@@ -5,14 +5,13 @@
  */
 
 /**
- * The states a device that only records takes from its command ring without making the calls: the
- * device that draws makes them from the same ring, and here they are asked for seldom, by a
- * getter, a state block, a reset. Each record's words are laid where the last ones of the same
- * state lie, in the ring's order, and `settle` makes the calls owed, one a state, before anything
- * that may read them.
+ * The states a device that only records takes from its command ring without making the calls,
+ * which are asked for here seldom: by a getter, a state block, a reset. A record's words are laid
+ * over the last ones of the same state, and `settle` makes the calls owed, one a state, before
+ * anything that may read them. What a draw reads here (a clear's scissor) is made at once.
  *
- * What a draw reads here (`reportProcessorReads`, a clear's scissor) is made at once, or every
- * draw would settle.
+ * Textures are owed to the end of the run alone: a device keeps a texture bound alive past the
+ * program's last Release, and none comes within a run (`HeldBindings`).
  */
 
 import { keptNumber } from '../../../system/kept-numbers.js';
@@ -33,12 +32,16 @@ const STATE = 1;
 const PAIR = 2;
 const TRANSFORM = 3;
 const CONSTANTS = 4;
+const TEXTURE = 5;
+
+/** The stages a texture is laid for; the displacement map's and the vertex samplers' are made. */
+const STAGES = 16;
 
 /**
  * Commands made with nothing settled before them: none reads a state laid here, or sets one.
  * One not named settles, which is only slower.
  */
-const ASIDE = Object.freeze(['SetTexture', 'SetStreamSource', 'SetIndices', 'SetStreamSourceFreq',
+const ASIDE = Object.freeze(['SetStreamSource', 'SetIndices', 'SetStreamSourceFreq',
     'SetVertexDeclaration', 'SetPixelShader', 'SetFVF', 'BeginScene', 'EndScene', 'Clear',
     'DrawPrimitive', 'DrawIndexedPrimitive', 'DrawPrimitiveUP', 'DrawIndexedPrimitiveUP',
     'SetMaterial', 'SetLight', 'LightEnable', 'SetClipPlane', 'SetViewport', 'SetScissorRect',
@@ -85,6 +88,7 @@ export function createOwedStates(set, device, constants, refused, besides = []){
     {
         area(name, CONSTANTS, registers, 1, words, kind);
     }
+    area('SetTexture', TEXTURE, 0, 0, 0);
     const values = new Int32Array(from);
     const unsigned = new Uint32Array(values.buffer);
     /** A mark a state owed. */
@@ -106,6 +110,21 @@ export function createOwedStates(set, device, constants, refused, besides = []){
         laid[set.commandSlot(one.name)] = one;
     }
     let owing = false;
+    /** The textures owed to the run's end, by stage, and a bit for each stage of one. */
+    const textures = /** @type {any[]} */ (new Array(STAGES).fill(null));
+    let bound = 0;
+    const settleTextures = ()=>{
+        for (let stage = 0; bound !== 0; stage++)
+        {
+            if ((bound & 1 << stage) !== 0)
+            {
+                bound &= ~(1 << stage);
+                const texture = textures[stage];
+                textures[stage] = null;
+                tell('SetTexture', device.SetTexture(stage, texture));
+            }
+        }
+    };
 
     /** @param {Area} one @param {number} state  its number in the area */
     const settleOne = ({ name, how, second, words, from: start, kind }, state)=>{
@@ -148,6 +167,7 @@ export function createOwedStates(set, device, constants, refused, besides = []){
 
     /** Makes the calls owed. Answers false, for `take`. */
     const settle = ()=>{
+        settleTextures();
         if (!owing)
         {
             return false;
@@ -182,8 +202,9 @@ export function createOwedStates(set, device, constants, refused, besides = []){
      *
      * @param {number} slot  the command's @param {Int32Array} w @param {number} at  its arguments
      * @param {number} length  the words of them and of what was copied after
+     * @param {{ objects: readonly any[], next: number }} run  the objects the run's records name
      */
-    const take = (slot, w, at, length)=>{
+    const take = (slot, w, at, length, run)=>{
         const one = laid[slot];
         if (one === undefined)
         {
@@ -221,6 +242,14 @@ export function createOwedStates(set, device, constants, refused, besides = []){
                 // Past the type and the pointer it was copied from.
                 source = at + 2;
                 break;
+            case TEXTURE:
+                if (state >>> 0 >= STAGES)
+                {
+                    return false;
+                }
+                textures[state] = run.objects[run.next++];
+                bound |= 1 << state;
+                return true;
             default:
                 count = w[at + 2];
                 source = at + 3;
@@ -248,7 +277,7 @@ export function createOwedStates(set, device, constants, refused, besides = []){
         owing = true;
         return true;
     };
-    return { take, settle };
+    return { take, settle, endRun: settleTextures };
 }
 
 /** Methods of a device that read no state laid: a reference counted, what a frame came to. */

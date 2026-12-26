@@ -68,8 +68,7 @@ import { compressedDigest, compressedDigests, imageDigests, imageTimes, keptImag
     pixelDigests } from './texel-digests.js';
 import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
-import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
-import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
+import { createCommandReader, placeCommandRing, pointThread } from '../seam/shadow.js';
 import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
     GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS, SHADOW
 } from '../seam/block.js';
@@ -923,6 +922,7 @@ export function createOpengl(services){
             unsure: false, wrong: true, failed: 0,
             pointers: new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS) };
         guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
+        guest.set32(block + GL_REPEATS.STAMP, GL_REPEATS.NONE);
         rings.set(context, entry);
         return entry;
     };
@@ -968,7 +968,8 @@ export function createOpengl(services){
             }
             if (own)
             {
-                doubts.settle(own, context.takeError(), ringCalls !== calls);
+                doubts.settle(own, context.takeError(), ringCalls !== calls,
+                    context.errorCause());
                 if (services.verifyBlock && !own.wrong && !context.listOpen)
                 {
                     verifyWords(guest, own.block, context,
@@ -981,13 +982,12 @@ export function createOpengl(services){
      * An error on the context taken over by its ring's doubts, so that a later one is seen.
      *
      * @param {import('./doubts.js').Doubted} ring @param {any} context
-     * @param {string} [name]  the call that raised it
      */
-    const takeError = (ring, context, name = 'the host')=>{
+    const takeError = (ring, context)=>{
         const error = context.takeError();
         if (error !== GL.NO_ERROR)
         {
-            doubts.failure(ring, error, name);
+            doubts.failure(ring, error, context.errorCause());
         }
     };
     /**
@@ -1092,7 +1092,7 @@ export function createOpengl(services){
      * calling thread's context as the context holds it, after each entry into
      * the host: the routines keep it only for the calls they take.
      */
-    const publishSources = (stand = false, name = 'the host')=>{
+    const publishSources = (stand = false)=>{
         const context = current();
         const ring = context ? rings.get(context) : undefined;
         if (ring !== undefined)
@@ -1110,7 +1110,7 @@ export function createOpengl(services){
             }
             stampRepeats(ring, context);
             ring.wrong = false;
-            takeError(ring, context, name);
+            takeError(ring, context);
         }
     };
     /**
@@ -1130,7 +1130,7 @@ export function createOpengl(services){
             ring.stamp++;
             repeatsForgotten++;
         }
-        STAMP[0] = context.listOpen ? 0 : ring.stamp;
+        STAMP[0] = context.listOpen ? GL_REPEATS.NONE : ring.stamp;
         writeChanged(ring, GL_REPEATS.STAMP, STAMP);
     };
     /**
@@ -1153,7 +1153,11 @@ export function createOpengl(services){
             }
         }
         const ring = context ? ringOf(context) : null;
-        guest.set32(teb + TEB_GL_CONTEXT, ring?.block ?? 0);
+        if (!pointThread(guest, teb, ring?.block ?? 0))
+        {
+            services.divergence?.('OpenGL', 'a context\'s block has no command ring for its'
+                + ' thread\'s routines: each of its calls enters the engine');
+        }
         if (context && ring)
         {
             tebsOf.set(context, teb);
@@ -1174,7 +1178,7 @@ export function createOpengl(services){
             if (ring && guest.u32(ring.block + GL_DOUBT.SHARED) !== shared)
             {
                 // What another wrote of a program both have is not in this one's table.
-                guest.set32(ring.block + GL_REPEATS.STAMP, 0);
+                guest.set32(ring.block + GL_REPEATS.STAMP, GL_REPEATS.NONE);
                 ring.wrong = true;
                 guest.set32(ring.block + GL_DOUBT.SHARED, shared);
                 ring.proved = true;
@@ -2034,7 +2038,7 @@ export function createOpengl(services){
             const teb = tebsOf.get(context);
             if (teb !== undefined)
             {
-                guest.set32(teb + TEB_GL_CONTEXT, 0);
+                pointThread(guest, teb, 0);
                 tebsOf.delete(context);
                 noteShared();
             }
@@ -3077,7 +3081,7 @@ export function createOpengl(services){
                 }
                 finally
                 {
-                    publishSources(stand, name);
+                    publishSources(stand);
                 }
             }
             untilTimed = TIMED_EVERY;
@@ -3090,7 +3094,7 @@ export function createOpengl(services){
             }
             finally
             {
-                publishSources(stand, name);
+                publishSources(stand);
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
