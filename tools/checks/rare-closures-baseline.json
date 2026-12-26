@@ -79,7 +79,6 @@
   "an empty default of wavFile"
  ],
  "modules/core/src/layers/audio/dsound/buffer-rows.js": [
-  "a list to set variables from",
   "an empty default of asked",
   "inGuest"
  ],
@@ -2259,10 +2258,8 @@
  ],
  "modules/core/src/system/signature.js": [
   "(anonymous)",
-  "(anonymous)",
   "an empty default of declarationOf",
   "an empty default of pointersOf",
-  "declarationOf",
   "isDeclared"
  ],
  "modules/core/src/system/slot-rows.js": [
