@@ -23,6 +23,8 @@ const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4],
 const ROUTINES = new Map([...routineKinds(RUNTIME_HELPERS).keys()].map((kind, at)=>[kind, at]));
 /** @type {number[][]} */
 const NO_ROUTINES = [];
+/** Those that test a word the runtime set. */
+const NEED_WORD = new Set(['gscookie', 'gscookie64', 'ftol2sse']);
 
 /** The calls of a block made as runtime routines (`helperInstructions`), five words each: the
  * address, which, its word, and the slot and the target of one an import led to; null where one
@@ -46,7 +48,7 @@ function routinesOf(instructions){
         const { crt, crtPrecise, crtWord = 0, crtSlot = 0, crtTarget = 0 } =
             instructions.slice(k, end + 1).find(({ op })=>op === 'crt') ?? {};
         const kind = ROUTINES.get(kindOfRoutine(crt ?? helper.name, crtPrecise));
-        if (kind === undefined || (crt === 'gscookie' || crt === 'ftol2sse') && crtWord === 0)
+        if (kind === undefined || NEED_WORD.has(String(crt)) && crtWord === 0)
         {
             return null;
         }

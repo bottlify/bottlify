@@ -17,6 +17,7 @@ import { beginRustModule } from './emit-rust-module.js';
 import { loadRustEmitter } from './emit-rust-file.js';
 import { rustEmitter } from './emit-rust-told.js';
 import { PLACE_BYTES } from './emit-rust.js';
+import { addFirstCall, noFirstCalls } from './runtime/first-calls.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { ModuleFunctions } from './runtime/module-functions.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
@@ -63,8 +64,7 @@ function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()
     {
         return null;
     }
-    /** @type {{ name: string, bytes: number }[]} */
-    const bodies = [];
+    const firstCalls = noFirstCalls();
     jobs.forEach((job, index)=>{
         if (job === null)
         {
@@ -85,13 +85,13 @@ function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()
             copies = made.copiesIndex;
         }
         m.region(index, job.region.entry, own, copies);
-        bodies.push({ name: `r${index}`, bytes: m.ownBytes });
+        addFirstCall(firstCalls, m.ownBytes);
         if (copies >= 0)
         {
-            bodies.push({ name: `r${index}-copies`, bytes: m.copiesBytes });
+            addFirstCall(firstCalls, m.copiesBytes);
         }
     });
-    return { module: Buffer.from(m.end()), bodies };
+    return { module: Buffer.from(m.end()), firstCalls };
 }
 
 /** The first byte two modules differ at, and where. @param {Uint8Array} one @param {Buffer} other */
@@ -118,7 +118,7 @@ function gate(room, every, moves = false){
         }
         made++;
         assert.ok(got.module.equals(wanted.module), `${name}: ${apart(wanted.module, got.module)}`);
-        assert.deepEqual(got.bodies, wanted.bodies, name);
+        assert.deepEqual(got.firstCalls, wanted.firstCalls, name);
     }
     return { made, left };
 }
@@ -177,7 +177,7 @@ test('in a room that does not grow: what fits is a module, the rest is left for 
                 rows.taken++;
             }
             catch (e){
-                assert.match(String(e), /room$/);
+                assert.match(String(e), /too short$/);
                 assert.equal(m.nextFunction, had);
                 rows.left++;
             }
@@ -190,6 +190,30 @@ test('in a room that does not grow: what fits is a module, the rest is left for 
         part += Number(rows.left > 0 && rows.taken > 0);
     }
     assert.ok(whole > 20 && part > 10, `${whole} whole, ${part} in part`);
+});
+
+test('of long mode, every function from a stored module: all around them is the same', t=>{
+    const emitting = rustEmitter(memory, AT, MODULE);
+    let made = 0, left = 0;
+    for (const { name, jobs, ...under } of batchesOf(64))
+    {
+        const batch = { ...under, jobs: jobs() };
+        const wanted = emitBatch(batch.jobs, batch.layout, batch.features, batch.options);
+        const stored = new ModuleFunctions();
+        stored.open(wanted.module);
+        const got = moduleOf(emitting, batch, ROOM, (index, m)=>
+            (m.context.hash ? stored.put(/** @type {any} */ (m), index) : -1));
+        // One with no entry hash is never stored, and the Rust emits no region of long mode yet.
+        if (got === null || !batch.options.hash || !batch.features.tailCalls)
+        {
+            left++;
+            continue;
+        }
+        made++;
+        assert.ok(got.module.equals(wanted.module), `${name}: ${apart(wanted.module, got.module)}`);
+    }
+    t.diagnostic(`${made} modules, ${left} left to the JavaScript`);
+    assert.ok(made > 100, `${made} made, ${left} left`);
 });
 
 test('functions taken from a stored module among those emitted: the same', ()=>{

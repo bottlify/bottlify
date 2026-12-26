@@ -19,7 +19,7 @@ use crate::ANSWER;
 
 /// What a module is told beside its regions' configuration, in the order `emit-rust-module.js`
 /// writes it.
-pub const WORDS: usize = 7;
+pub const WORDS: usize = 6;
 
 /// Where the functions begin: past the room of the record's header (`RECORD_ROOM`) and most
 /// modules' own sections.
@@ -46,6 +46,18 @@ const NOBODY: u32 = u32::MAX;
 
 type Signature = (&'static [u8], &'static [u8]);
 const REGION: Signature = (&[I32; 6], &[I32]);
+/// Long mode's, its registers and its record's operands quadwords.
+const LONG_REGION: Signature = (&[I32, I32, I64, I64, I64, I64], &[I32]);
+const LONG_MATERIALISE: Signature = (&[I32, I64, I64, I64, I32, I32], &[I32]);
+/// By name, the helpers a guest's address is given to whole in a space past 4 GiB.
+const OF_SPACE: [(&str, Signature); 4] = [("codeHit", (&[I64], &[I32])),
+    ("spanHit", (&[I64, I64], &[I32])), ("windowHit", (&[I64, I32, I32, I32], &[I32])),
+    ("frameEntry", (&[I64, I32, I32], &[I32]))];
+/// And those a memory64's place is given to.
+const OF_MEMORY64: [(&str, Signature); 5] = [("f80ToF64", (&[I64], &[F64])),
+    ("f64ToF80", (&[F64, I64], &[])), ("f64ToBcd", (&[F64, I64], &[])),
+    ("x87Invalid", (&[F64, F64, I64, I32], &[I32])),
+    ("frameEntry", (&[I64, I32, I64], &[I64]))];
 const TIER: Signature = (&[I32], &[I32]);
 const CHECK: Signature = (&[I32, I32, I32, I32, I32, I64], &[]);
 const UNARY: Signature = (&[F64], &[F64]);
@@ -92,8 +104,6 @@ pub struct Shape {
     most: u32,
     /// How many places of the host's table its jobs are given, or 0.
     pub place: u32,
-    /// A copies' function of so many bytes is exported, to be compiled ahead of its first call.
-    first_call: u32,
     pub hash: u32,
     pub hash_shift: u32,
     pub region_type: u32,
@@ -173,8 +183,8 @@ impl Batch {
         let mut shape = Shape {
             shared_memory: flag(0), hashed: flag(1), trap: flag(2), check: flag(3),
             resume: flag(4), call_return: flag(5), profile: flag(6), cross_tail_calls: flag(7),
-            least: told[1], most: told[2], place: told[3], first_call: told[4], hash: told[5],
-            hash_shift: told[6], region_type: 0, tier_type: 0, resume_index: 0, base: 0,
+            least: told[1], most: told[2], place: told[3], hash: told[4],
+            hash_shift: told[5], region_type: 0, tier_type: 0, resume_index: 0, base: 0,
         };
         let layout = Config::of(words);
         let mut types = Types { list: arena.list(IMPORTS_MOST) };
@@ -186,10 +196,21 @@ impl Batch {
             imported - 1
         };
         words[TRAP] = if shape.trap { import(&mut types, "trap", TIER) } else { NOBODY };
+        let long = layout.width.bits == 64;
+        let region = if long { LONG_REGION } else { REGION };
         for (name, signature, word) in IMPORTS {
+            // A region's type comes before its helpers'.
+            let of_memory64 = OF_MEMORY64.iter().find(|one| one.0 == name && layout.memory64);
+            let of_space = OF_SPACE.iter().find(|one| one.0 == name && layout.space_bits > 32);
+            let signature = if name == "materialise" && long {
+                types.of(region);
+                LONG_MATERIALISE
+            } else {
+                of_memory64.or(of_space).map_or(signature, |one| one.1)
+            };
             words[word] = import(&mut types, name, signature);
         }
-        shape.region_type = types.of(REGION);
+        shape.region_type = types.of(region);
         words[CHECK_HOOK] = if shape.check { import(&mut types, "checkTransfer", CHECK) } else { 0 };
         shape.tier_type = types.of(TIER);
         let mut globals = layout.placed as u32;
@@ -509,7 +530,8 @@ impl Batch {
         b.u32(1 + globals + shape.hashed as u32 + places[self.imported as usize]);
         let bounded = shape.most != NOBODY;
         text(text(b, "env"), "memory").byte(2)
-            .byte(bounded as u8 | (shape.shared_memory as u8) << 1).u32(shape.least);
+            .byte(bounded as u8 | (shape.shared_memory as u8) << 1 | (cfg.memory64 as u8) << 2)
+            .u32(shape.least);
         if bounded {
             b.u32(shape.most);
         }
@@ -517,7 +539,8 @@ impl Batch {
             ("tablesBase", cfg.shared)]
         {
             if has {
-                text(text(b, "env"), name).byte(3).byte(I32).byte(0);
+                let wide = name == "rangeAt" && cfg.memory64;
+                text(text(b, "env"), name).byte(3).byte(if wide { I64 } else { I32 }).byte(0);
             }
         }
         if shape.hashed {
@@ -549,15 +572,10 @@ impl Batch {
         }
     }
 
-    /// Whether a function of copies is exported.
-    fn exported(&self, record: u32) -> bool {
-        *self.room.word(record, WHAT) == COPIES && self.code_length(record) >= self.shape.first_call
-    }
-
     fn exports(&self, b: &mut Body, placed: &dyn Fn(u32) -> u32) {
         let arms = self.shape.place > 0;
-        let regions = self.records().filter(|&record| *self.room.word(record, WHAT) == OWN
-            || self.exported(record)).count() as u32;
+        let regions = self.records().filter(|&record| *self.room.word(record, WHAT) == OWN)
+            .count() as u32;
         b.u32(1 + 4 * arms as u32 + regions);
         text(b, "entered").byte(3).u32(self.cfg.entered);
         if arms {
@@ -565,25 +583,10 @@ impl Batch {
                 text(b, name).byte(3).u32(self.shape.base + k as u32);
             }
         }
-        // A job's own before its copies', whichever was put in first.
         let mut index = self.imported + self.own;
-        let mut waits = None;
         for record in self.records() {
-            let what = *self.room.word(record, WHAT);
-            let job = *self.room.word(record, JOB);
-            if what == OWN {
-                exported_as(b, job, false).byte(0).u32(placed(index));
-                if let Some((of, copies)) = waits.take_if(|(of, _)| *of == job) {
-                    exported_as(b, of, true).byte(0).u32(placed(copies));
-                }
-            } else if self.exported(record) {
-                let after = *self.room.word(record, NEXT);
-                let before_own = after != 0 && *self.room.word(after, JOB) == job;
-                if before_own {
-                    waits = Some((job, index));
-                } else {
-                    exported_as(b, job, true).byte(0).u32(placed(index));
-                }
+            if *self.room.word(record, WHAT) == OWN {
+                exported_as(b, *self.room.word(record, JOB)).byte(0).u32(placed(index));
             }
             index += 1;
         }
@@ -645,13 +648,10 @@ impl Batch {
 /// A body reads where the process's range lies: the last bit of its calls' count.
 const RANGED: u32 = 1 << 31;
 
-/// `r` and the job's number, its copies' after that (`copiesOf`).
-fn exported_as(b: &mut Body, job: u32, copies: bool) -> &mut Body {
+/// `r` and the job's number.
+fn exported_as(b: &mut Body, job: u32) -> &mut Body {
     let digits = job.checked_ilog10().unwrap_or(0) + 1;
-    b.u32(1 + digits + if copies { 7 } else { 0 }).byte(b'r');
+    b.u32(1 + digits).byte(b'r');
     (0..digits).rev().for_each(|k| { b.byte(b'0' + (job / 10u32.pow(k) % 10) as u8); });
-    if copies {
-        b.raw(b"-copies");
-    }
     b
 }

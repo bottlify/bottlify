@@ -85,10 +85,21 @@ impl Operand {
         Operand { value, upper: (value as i32 >> 31) as u32, ..*self }
     }
 
+    /// By as many bits of address as registers have, `word` bytes, and not from the instruction's
+    /// own place.
+    pub fn reaches_whole(&self, word: u8) -> bool {
+        self.way & (SHORT | RIP) == 0 && (word == 4 || self.way & LONG != 0)
+    }
+
     /// By sixteen bits of address, or by 64; and its value the address itself, taken from the end
     /// of the instruction.
     pub fn short(&self) -> bool {
         self.way & SHORT != 0
+    }
+
+    /// By fewer bits than a register of `word` bytes has.
+    pub fn shortened(&self, word: u8) -> bool {
+        if word == 8 { !self.long() } else { self.short() }
     }
 
     pub fn long(&self) -> bool {
@@ -242,7 +253,8 @@ impl Ins {
             return -2;
         }
         let count = &self.ops[self.n as usize - 1];
-        if count.kind != IMM { -1 } else { (count.value & 31) as i32 }
+        let most = if self.size == 8 { 63 } else { 31 };
+        if count.kind != IMM { -1 } else { (count.value & most) as i32 }
     }
 }
 
@@ -402,6 +414,12 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
 
 /// The same of long mode's code, where `long`: `eip` is its place in its 4 GiB.
 pub fn decode_by<R: FnMut(u32) -> u8>(read: &mut R, eip: u32, long: bool) -> Decoded {
+    if long { decode_as::<R, true>(read, eip) } else { decode_as::<R, false>(read, eip) }
+}
+
+/// Each width has a decoder of its own: asked as it ran, the width cost 32-bit code a sixth more.
+fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> Decoded {
+    let long = WIDE;
     let mut c = Cursor { read, from: eip, at: eip, over: false, modrm: -1, held: None,
         reach: Reach::Word, rex: 0 };
     let (mut lock, mut rep, mut repne, mut narrow, mut near) = (false, false, false, false, false);

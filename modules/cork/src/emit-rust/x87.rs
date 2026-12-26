@@ -197,6 +197,14 @@ pub struct X87State {
 }
 
 impl X87State {
+    pub fn register(&self, k: u32) -> u32 {
+        self.base + k
+    }
+
+    pub fn has_marks(&self) -> bool {
+        self.marks >= 0
+    }
+
     /// Of a region planned so, no function of it begun.
     pub fn of(plan: Option<Analysis>) -> Self {
         X87State {
@@ -1966,13 +1974,7 @@ impl Emitter<'_> {
         let branch = live && cx.clear && self.branch_reads();
         let alone = branch && self.live_out(self.block_index) & ARITH_FLAGS == 0;
         if live && cx.clear && !alone {
-            for (from, low, high) in [(a, local::OP1, local::RES), (c, local::OP2, local::CIN)] {
-                self.b.get(from).op(f64s::BITS).op(op::WRAP).set(low);
-                self.b.get(from).op(f64s::BITS).i64(32).op(i64s::SHR_U).op(op::WRAP).set(high);
-            }
-            let record = Record { kind: flags::FCMP, width: 3 };
-            self.b.i32(record.code()).set(local::KIND);
-            self.pending = Some(record);
+            self.record_compare(a, c, true);
         }
         if branch {
             let [mine, theirs] = [3, 4].map(|k| self.x87.scratch(k));

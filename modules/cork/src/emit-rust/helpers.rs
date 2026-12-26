@@ -52,10 +52,28 @@ struct Look {
 }
 
 const HEAD: usize = 16;
+const FNV: u32 = 0x01000193;
 const LOOKS: usize = 24;
 const WHOLE: u8 = 255;
 /// Of those told by their whole code from its first byte on, which one pass tells at once.
 const PLAIN: usize = 32;
+
+/// Where one of those ends, which of them it is, and its hash.
+#[derive(Clone, Copy)]
+struct Plain {
+    length: u32,
+    nth: u8,
+    hash: [u32; 2],
+}
+
+/// The words of the bits a head's hash is looked for in.
+const KNOWN: usize = 128;
+
+/// The word and the bit of a head's hash.
+fn known(fnv: u32) -> (usize, u32) {
+    let at = fnv ^ fnv >> 16;
+    ((at >> 5) as usize % KNOWN, 1 << (at & 31))
+}
 
 struct List {
     all: T<Helper>,
@@ -63,14 +81,20 @@ struct List {
     count: usize,
     /// The bytes of a head the looks take, a bit each.
     head: u16,
-    /// The longest of those told by their whole code.
-    plain: i32,
+    /// Those told by their whole code, the shortest first.
+    plain: [Plain; PLAIN],
+    plains: usize,
+    /// By a head's hash, a bit for each a helper may have: most targets are none.
+    known: [u32; KNOWN],
+    /// Some are told by all of their code, no head of theirs hashed apart.
+    whole: bool,
     /// Whether calls are looked at at all.
     any: bool,
 }
 
 static mut LIST: List = List { all: T::none(), looks: [Look { length: 0, masks: 0 }; LOOKS],
-    count: 0, head: 0, plain: 0, any: false };
+    count: 0, head: 0, plain: [Plain { length: 0, nth: 0, hash: [0; 2] }; PLAIN], plains: 0,
+    known: [0; KNOWN], whole: false, any: false };
 
 /// Whether the calls of a region are looked at.
 pub fn any() -> bool {
@@ -118,9 +142,11 @@ impl Print {
 /// than there is room for. `any` false: a call is a call.
 pub fn take(words: T<u32>, all: T<Helper>, any: bool) -> bool {
     let list = unsafe { &mut *core::ptr::addr_of_mut!(LIST) };
-    *list = List { all, looks: list.looks, count: 0, head: 0, plain: 0, any };
+    (list.all, list.any) = (all, any);
+    (list.count, list.head, list.plains) = (0, 0, 0);
+    list.known.fill(0);
+    list.whole = false;
     let mut words = Words { all: words, at: 0 };
-    let mut plain = 0;
     for one in list.all.items_mut() {
         let (kind, word) = (words.next() as u8, words.next() as i32);
         let (first, end) = (words.next() as i32, words.next() as i32);
@@ -128,7 +154,9 @@ pub fn take(words: T<u32>, all: T<Helper>, any: bool) -> bool {
         let via = (words.next() != 0)
             .then(|| (words.next() as i32, words.next() as i32, words.print()));
         let mut look = WHOLE;
-        if print.quick.is_some() {
+        if let Some([_, fnv]) = print.quick {
+            let (word, bit) = known(fnv);
+            list.known[word] |= bit;
             let length = print.head();
             let masks = print.masks.items().iter().filter(|&&mask| mask < length as i32)
                 .fold(0, |all, mask| all | 1 << mask);
@@ -144,16 +172,22 @@ pub fn take(words: T<u32>, all: T<Helper>, any: bool) -> bool {
                 list.head |= (((1u32 << length) - 1) as u16) & !masks;
             }
         }
-        if let Some(length) = print.plain() {
-            list.plain = list.plain.max(length);
-            plain += 1;
+        if let Some(length) = print.plain().filter(|_| via.is_none()) {
+            if list.plains == PLAIN {
+                return false;
+            }
+            list.plain[list.plains] =
+                Plain { length: length as u32, nth: list.plains as u8, hash: print.hash };
+            list.plains += 1;
         }
+        list.whole |= look == WHOLE;
         *one = Helper { kind, first, end, word: (word >= 0).then_some(word), print, via, look };
         if kind as usize >= ROUTINES.len() {
             return false;
         }
     }
-    plain <= PLAIN
+    list.plain[..list.plains].sort_unstable_by_key(|one| one.length);
+    true
 }
 
 /// The lanes a print is taken in, the position's first (`maskedHash`).
@@ -168,8 +202,8 @@ impl Lanes {
     const START: Lanes = Lanes { position: 0x050c5d1f, fnv: 0x811c9dc5, at: 0 };
 
     fn step(&mut self, byte: u8) {
-        self.fnv = (self.fnv ^ byte as u32).wrapping_mul(0x01000193);
-        self.position = (self.position ^ byte as u32 ^ self.at & 0xff).wrapping_mul(0x01000193);
+        self.fnv = (self.fnv ^ byte as u32).wrapping_mul(FNV);
+        self.position = (self.position ^ byte as u32 ^ self.at & 0xff).wrapping_mul(FNV);
         self.at += 1;
     }
 
@@ -233,11 +267,19 @@ pub fn helper_at(bytes: &mut impl Bytes, target: u32) -> Option<Helper> {
     for (at, byte) in head.iter_mut().enumerate().filter(|(at, _)| list.head >> at & 1 != 0) {
         *byte = bytes.read(target.wrapping_add(at as u32));
     }
+    let looks = &list.looks[..list.count];
+    let byte = |look: &Look, at: usize| if look.masks >> at & 1 != 0 { 0 } else { head[at] };
+    if !list.whole && !looks.iter().any(|look| {
+        let (word, bit) = known((0..look.length as usize).fold(Lanes::START.fnv, |fnv, at| {
+            (fnv ^ byte(look, at) as u32).wrapping_mul(FNV)
+        }));
+        list.known[word] & bit != 0
+    }) {
+        return None;
+    }
     let mut seen = [Lanes::START; LOOKS];
-    for (look, lanes) in list.looks[..list.count].iter().zip(&mut seen) {
-        (0..look.length as usize).for_each(|at| {
-            lanes.step(if look.masks >> at & 1 != 0 { 0 } else { head[at] });
-        });
+    for (look, lanes) in looks.iter().zip(&mut seen) {
+        (0..look.length as usize).for_each(|at| lanes.step(byte(look, at)));
     }
     // Those told by their whole code, all by one pass over it, made as the first is come to.
     let mut plain: Option<[bool; PLAIN]> = None;
@@ -265,16 +307,13 @@ pub fn helper_at(bytes: &mut impl Bytes, target: u32) -> Option<Helper> {
 impl List {
     fn plain_at(&self, bytes: &impl Bytes, target: u32) -> [bool; PLAIN] {
         let mut is = [false; PLAIN];
-        let plain = || self.all.items().iter().filter(|one| one.via.is_none())
-            .filter_map(|one| Some((one.print.plain()?, one.print.hash))).enumerate();
         let mut lanes = Lanes::START;
-        loop {
-            plain().filter(|(_, (length, _))| *length as u32 == lanes.at)
-                .for_each(|(nth, (_, hash))| is[nth] = lanes.are(hash));
-            if lanes.at as i32 == self.plain {
-                return is;
+        for one in &self.plain[..self.plains] {
+            while lanes.at < one.length {
+                lanes.step(bytes.glance(target.wrapping_add(lanes.at)));
             }
-            lanes.step(bytes.glance(target.wrapping_add(lanes.at)));
+            is[one.nth as usize] = lanes.are(one.hash);
         }
+        is
     }
 }

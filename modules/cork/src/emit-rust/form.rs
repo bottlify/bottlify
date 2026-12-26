@@ -110,18 +110,21 @@ pub struct Asked {
     /// value each, which a switch's table may lie by.
     pub long: bool,
     bases: T<[u32; 2]>,
+    /// A call through an import's slot is no runtime's routine: long mode's check of the slot does
+    /// not take an address past 4 GiB, which a space's may be.
+    slots_shut: bool,
 }
 
 impl Asked {
     pub fn plain() -> Self {
         Asked { blocks: REGION_BLOCKS, bytes: REGION_BYTES, stops: T::none(), shut: T::none(),
             ran: None, seen: T::none(), first: false, live: false, held: None, once: false,
-            long: false, bases: T::none() }
+            long: false, bases: T::none(), slots_shut: false }
     }
 
     pub fn of(words: T<u32>) -> Self {
         let told = words;
-        // By bits: the first forming, `once`, `live`, `long`; then where the held tables are told, 0 for none.
+        // By bits: the first forming, `once`, `live`, `long`, `slots_shut`; then where the held tables are told, 0 for none.
         let (how, held) = (told[0], told[1] as usize as *mut u32);
         let words = told.part(2, told.len() - 2);
         let stops = words[4] as usize;
@@ -140,6 +143,7 @@ impl Asked {
             shut: words.part(shut, words[5 + stops] as usize),
             long,
             bases,
+            slots_shut: how & 16 != 0,
             seen: words.part(seen, words.len() - seen),
             first: how & 1 != 0,
             once: how & 2 != 0,
@@ -825,6 +829,9 @@ impl Former {
         if let Some(helper) = self.helper_at(target, call.eip) {
             return self.as_routine(&call, helper, target, 0, None);
         }
+        if self.asked.slots_shut {
+            return Callee::Itself(call);
+        }
         let Decoded::One(jump) = self.decode(target) else { return Callee::Itself(call) };
         let slot = jump.ops[0];
         if jump.op != JMP || jump.narrow || !is_slot(&slot, long) {
@@ -894,6 +901,9 @@ impl Former {
     /// The function an import's slot holds, where it is a runtime's with an operation of its own:
     /// it, and where it lies.
     fn helper_by_slot(&mut self, slot: u32, eip: u32) -> Option<(Helper, u32)> {
+        if self.asked.slots_shut {
+            return None;
+        }
         let Some(target) = self.slot(slot) else { return None };
         if !self.translatable(target) {
             return None;

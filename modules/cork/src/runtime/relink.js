@@ -201,6 +201,9 @@ export function createRelink(state){
     // A partial adoption leaves batches holding functions that moved. A later lookup
     // can miss while we wait for the claim, but those batches still need a relink.
     let adoptionLeft = false;
+    /** Whether a region published goes to a module relinked here: one another runtime relinked is
+     * known by its key and stored nowhere. @param {{ store: any, key?: string } | undefined} to */
+    const ownRelink = to=>to !== undefined && (to.store !== null || to.key === undefined);
     /** Whether a region of a relink is with a translator, or back and not published: asked at
      * every batch published. */
     const relinkOut = ()=>{
@@ -216,19 +219,15 @@ export function createRelink(state){
             const { waiting } = rt.toPublish[i];
             for (let k = 0; k < waiting.length; k++)
             {
-                if ((waiting[k].relink?.store ?? null) !== null)
+                if (ownRelink(waiting[k].relink))
                 {
                     return true;
                 }
             }
         }
-        if (rt.uncompiled.size === 0)
+        for (const { relink } of rt.compiling)
         {
-            return false;
-        }
-        for (const one of rt.uncompiled)
-        {
-            if ((one.relink?.store ?? null) !== null)
+            if (relink !== undefined)
             {
                 return true;
             }
@@ -523,12 +522,17 @@ export function createRelink(state){
         {
             return nextPortion(store);
         }
-        if (adopting !== null || relinkQueue !== null || stored === storedSeen || store === null)
+        if (adopting !== null || relinkQueue !== null || stored === storedSeen)
         {
             return adopting !== null;
         }
         storedSeen = stored;
         quietElsewhere = true;
+        if (store === null)
+        {
+            // Its modules are kept nowhere to be taken: only that the program is quiet is known.
+            return false;
+        }
         const waiting = [...regions].filter(record=>!record.linked);
         if (waiting.length === 0)
         {
@@ -594,7 +598,7 @@ export function createRelink(state){
      * @returns {boolean} whether there is a queue: not where another's modules are taken first
      */
     const relinkBegins = store=>{
-        if (store !== null && !settings.relinkUnrun)
+        if (!settings.relinkUnrun)
         {
             const unentered = [...regions].filter(({ linked, entry })=>!linked
                 && !rt.entered.ever(entry) && !rt.cameTo.has(entry));
@@ -632,7 +636,7 @@ export function createRelink(state){
      * of translated code, the running regions go in chunks of `relinkRegions` to be
      * formed again and emitted into one module each -- on the worker if there is one.
      * One executor of a process relinks at a time (`claimRelink`), each first taking
-     * what the others relinked (`relinkedElsewhere`).
+     * what the others relinked (`relinkedElsewhere`), where a store keeps it.
      *
      * @param {any} store @returns {boolean} whether a chunk was taken this call
      */
@@ -668,7 +672,7 @@ export function createRelink(state){
             // shortcut: an executor whose thread went while relinking keeps the claim, and
             // the others relink no more, though a pool lends each a translator for it now and
             // then (`relinkDue`); a claim with an age, if a run shows it.
-            if (codeShared !== null && store !== null)
+            if (codeShared !== null)
             {
                 if (!codeShared.claimRelink())
                 {
@@ -1630,10 +1634,7 @@ export function createRelink(state){
         if (translator !== null)
         {
             const pending = { id: ++rt.workerRequest, relink: chunk, store, at: performance.now(),
-                alone: true,
-                // What a program runs now is compiled there; the rest as it is next called.
-                ahead: chunk.flatMap(({ entry }, at)=>(rt.entered.lately(entry) ? [`r${at}`]
-                    : [])) };
+                alone: true };
             rt.postBatch(translator, pending, relink, transfer);
             rt.stretches?.event(`chunk out, ${chunk.length} regions`);
             return true;

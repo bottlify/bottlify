@@ -974,7 +974,7 @@ export function createStore(state){
         const ask = ()=>rt.makeStored(store, { name: store.nameOf(key), names: [...names],
             spent: spentOn(key) });
         /** @type {import('./state.js').Compiling} */
-        const making = { length: 0, ahead: true, start: async()=>{
+        const making = { length: 0, start: async()=>{
             let made = await ask();
             if (made === null && await store.warm(key))
             {
@@ -991,7 +991,6 @@ export function createStore(state){
                 cut.key = here instanceof Cut ? undefined : key;
                 const bytes = here instanceof Cut ? here.bytes : here;
                 making.length = bytes.length;
-                making.ahead = false;
                 return turning(WebAssembly.compile(
                     /** @type {Uint8Array<ArrayBuffer>} */ (bytes)));
             }

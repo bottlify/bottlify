@@ -8,10 +8,10 @@
 //! (`emit/crt.js`). What it cannot do here it does not start: the block leaves before the call,
 //! nothing written, and the function's own body does it.
 
-use crate::body::{op, EMPTY, LOAD, LOAD_8U, LOAD_F64, LOAD_I64, STORE_F64};
+use crate::body::{op, Access, EMPTY, LOAD, LOAD_8U, LOAD_F64, LOAD_I64, STORE_F64};
 use crate::decode::Ins;
 use crate::memory::STORE_FLAGS;
-use crate::region::{exit, lazy, local, name, Emitter, MADE};
+use crate::region::{exit, lazy, local, name, Emitter, Refused, MADE};
 use crate::tables::{does, ROUTINES};
 
 /// The most bytes one operation copies, fills or reads.
@@ -23,6 +23,10 @@ const ECX: i8 = 1;
 const EDX: i8 = 2;
 const EBX: i8 = 3;
 const ESP: i8 = 4;
+/// The registers long mode's arguments come in.
+const ARGUMENTS: [i8; 3] = [ECX, EDX, 8];
+/// The thread block's word for how far down its stack reaches.
+const STACK_LIMIT: i32 = 0x10;
 
 mod f64s {
     pub const EQ: u8 = 0x61;
@@ -37,14 +41,29 @@ mod f64s {
 type Push<'a> = &'a dyn Fn(&mut Emitter);
 
 impl Emitter<'_> {
+    /// A call made as the runtime's routine, whose operands lie below 4 GiB.
     pub fn routine(&mut self, one: &Ins) {
+        self.below_four(|e| e.routine_below(one));
+    }
+
+    fn routine_below(&mut self, one: &Ins) {
         let call = one.routine();
         let what = ROUTINES[call.kind as usize].does;
+        let whole = matches!(what, does::MEMMOVE | does::MEMSET | does::STRLEN | does::MEMCMP
+            | does::STRCMP | does::MEMCHR | does::STRCHR | does::GSCOOKIE64 | does::CHKSTK64);
+        // Code past 4 GiB has words no address of 32 bits is of.
+        if self.is_long() && (!whole || self.cfg.code_block != 0) {
+            return self.refuse(Refused::NoLowering);
+        }
         if call.slot != 0 {
             // Through an import's slot: another function written there since is called.
             self.b.i32(call.slot as i32);
-            self.load_guest(LOAD, self.cfg.ram_base);
-            self.b.i32(call.target as i32).op(op::NE);
+            self.load_guest(self.word(), self.cfg.ram_base);
+            if self.is_long() {
+                self.b.long(call.target as i64).op(op::NE_64);
+            } else {
+                self.b.i32(call.target as i32).op(op::NE);
+            }
             self.leave_call_if(one);
         }
         match what {
@@ -80,6 +99,17 @@ impl Emitter<'_> {
                 self.test_global(call.word, &|e| { e.b.get(value).op(op::EQ); });
                 self.leave_call_unless(one);
             }
+            does::GSCOOKIE64 => {
+                let value = self.register(ECX);
+                self.test_global(call.word, &|e| {
+                    e.b.get(value).op(op::EQ_64);
+                    e.b.get(value).i64(48).op(op::SHR_U_64).op(op::EQZ_64).op(op::AND);
+                });
+                self.leave_call_unless(one);
+                // It tests the high sixteen bits turned down, and returns so.
+                self.b.get(value).i64(16).op(op::ROTL_64).set(value);
+            }
+            does::CHKSTK64 => self.check_stack_limit(one),
             does::FTOL2SSE => {
                 self.test_global(call.word, &|e| { e.b.i32(0).op(op::NE); });
                 self.leave_call_unless(one);
@@ -125,7 +155,29 @@ impl Emitter<'_> {
         self.b.when(EMPTY).i32(-1).set(local::ADDR).end();
     }
 
+    /// An access of the guest's word.
+    fn word(&self) -> Access {
+        if self.is_long() { LOAD_I64 } else { LOAD }
+    }
+
+    /// The low half of an argument whose rest says nothing: an int, a character.
+    fn low_argument(&mut self, index: u32, to: u32) {
+        if self.is_long() {
+            self.push_register(ARGUMENTS[index as usize]);
+            self.b.set(to);
+        } else {
+            self.argument(index, to);
+        }
+    }
+
+    /// The stack's, or a register's: one past 4 GiB leaves the call as it was.
     fn argument(&mut self, index: u32, to: u32) {
+        if self.is_long() {
+            let whole = self.register(ARGUMENTS[index as usize]);
+            self.b.get(whole).op(op::WRAP).set(to).get(whole).i64(32).op(op::SHR_U_64).op(op::WRAP);
+            self.give_up();
+            return;
+        }
         let esp = self.register(ESP);
         self.b.get(esp);
         self.load_guest(LOAD, self.cfg.ram_base + 4 * index);
@@ -144,6 +196,9 @@ impl Emitter<'_> {
 
     fn answer(&mut self) {
         let eax = self.register(EAX);
+        if self.is_long() {
+            self.b.op(op::EXTEND_U);
+        }
         self.b.set(eax);
     }
 
@@ -231,9 +286,13 @@ impl Emitter<'_> {
     fn copy_or_fill(&mut self, one: &Ins, what: u8) {
         let (to, from) = (local::T0, local::T1);
         self.b.i32(0).set(local::ADDR);
-        for (index, argument) in [to, from, local::T2].into_iter().enumerate() {
-            self.argument(index as u32, argument);
+        self.argument(0, to);
+        if what == does::MEMSET {
+            self.low_argument(1, from);
+        } else {
+            self.argument(1, from);
         }
+        self.argument(2, local::T2);
         self.b.get(local::T2).i32(LIMIT).op(op::GT_U);
         self.give_up();
         if what != does::MEMSET {
@@ -246,8 +305,17 @@ impl Emitter<'_> {
         // Pages of the destination with code or a watch: tested to the granule.
         self.b.get(local::ADDR).i32(-1).op(op::NE).get(local::PFLAGS).i32(STORE_FLAGS)
             .op(op::AND).i32(0).op(op::NE).op(op::AND).when(EMPTY);
-        self.b.get(to).get(to).get(local::T2).op(op::ADD).i32(1).op(op::SUB)
-            .call(self.cfg.span_hit);
+        // The helper takes a space's addresses whole: these lie below 4 GiB.
+        let space = self.cfg.space_bits > 32;
+        self.b.get(to);
+        if space {
+            self.b.op(op::EXTEND_U);
+        }
+        self.b.get(to).get(local::T2).op(op::ADD).i32(1).op(op::SUB);
+        if space {
+            self.b.op(op::EXTEND_U);
+        }
+        self.b.call(self.cfg.span_hit);
         self.give_up();
         self.b.end();
         self.leave_call_unless(one);
@@ -256,11 +324,11 @@ impl Emitter<'_> {
         self.b.get(local::T2).when(EMPTY).get(to);
         self.placed_in(to);
         if what == does::MEMSET {
-            self.b.get(local::T1).get(local::T2).raw(&[0xfc, 0x0b, 0]);
+            self.b.get(local::T1).get(local::T2).fill_bytes();
         } else {
             self.b.get(from);
             self.placed_in(from);
-            self.b.get(local::T2).raw(&[0xfc, 0x0a, 0, 0]);
+            self.b.get(local::T2).copy_bytes();
         }
         self.b.end().get(to);
         self.answer();
@@ -295,7 +363,7 @@ impl Emitter<'_> {
         let at = local::T0;
         self.b.i32(0).set(local::ADDR);
         self.argument(0, at);
-        self.argument(1, local::T1);
+        self.low_argument(1, local::T1);
         self.b.get(local::T1).i32(0xff).op(op::AND).set(local::T1);
         let size = sized.then(|| self.size_argument(one));
         self.b.i32(0).set(local::PFLAGS);
@@ -316,16 +384,22 @@ impl Emitter<'_> {
     /// frame not away, and passes `test`; else -1.
     fn test_global(&mut self, address: u32, test: Push) {
         self.b.i32(-1).set(local::ADDR);
-        let end = if self.cfg.flat { self.cfg.ram_size as u64 } else { 1 << 32 };
-        if address as u64 + 4 > end || address & 0xfff > 4096 - 4 {
+        let end = if self.cfg.flat { self.cfg.ram_size } else { 1 << 32 };
+        let bytes = self.cfg.width.slot;
+        if address as u64 + bytes as u64 > end || address & 0xfff > 4096 - bytes {
             return;
         }
         self.b.i32(address as i32).set(local::T0);
+        self.test_word(test);
+    }
+
+    /// The same of the word at the address in T0; the address local is as it was where it fails.
+    fn test_word(&mut self, test: Push) {
         self.closed_at(local::T0);
         self.b.op(op::EQZ).when(EMPTY);
         self.arm_pointer(local::T0);
         self.b.get(local::T0);
-        self.load_guest(LOAD, self.cfg.ram_base);
+        self.load_guest(self.word(), self.cfg.ram_base);
         self.armed = -1;
         test(self);
         self.b.when(EMPTY).i32(0).set(local::ADDR).end().end();
@@ -418,6 +492,25 @@ impl Emitter<'_> {
         self.span_open(local::T0, false);
         self.leave_call_unless(one);
         self.b.get(local::T0).set(esp).i32(one.next() as i32).set(eax);
+    }
+
+    /// Long mode's: nothing to do where the stack rax bytes down is the thread's already, not below
+    /// the limit its block has.
+    fn check_stack_limit(&mut self, one: &Ins) {
+        let (rax, rsp) = (self.register(EAX), self.register(ESP));
+        self.b.i32(-1).set(local::ADDR);
+        // The limit's place: below 4 GiB, on one page.
+        let block = self.cfg.state + self.cfg.at().gs_base;
+        self.push_state().at(LOAD_I64, block);
+        self.b.i64(STACK_LIMIT).op(op::ADD_64).tee(local::T64).i64(32).op(op::SHR_U_64)
+            .op(op::EQZ_64).get(local::T64).op(op::WRAP).tee(local::T0).i32(4095).op(op::AND)
+            .i32(4096 - 8).op(op::LE_U).op(op::AND).when(EMPTY);
+        self.test_word(&|e| {
+            e.b.set(local::T64).i64(0).get(rsp).get(rax).op(op::SUB_64);
+            e.b.get(rax).get(rsp).op(op::GT_U_64).op(op::SELECT).get(local::T64).op(op::GE_U_64);
+        });
+        self.b.end();
+        self.leave_call_unless(one);
     }
 
     // --- The transcendentals.

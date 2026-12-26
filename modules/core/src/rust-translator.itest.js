@@ -50,7 +50,7 @@ for (const emitRust of /** @type {const} */ ([true, 'alone']))
             t.diagnostic(JSON.stringify(emitters));
         });
     for (const [name, checks] of /** @type {const} */ ([['cxxeh', 1], ['textforms', 1],
-        ['vcthreads', 23]]))
+        ['vcthreads', 23], ['cxxeh64', 1], ['textforms64', 1], ['vcthreads64', 23]]))
     {
         test(`${name}: does what it does with what the Rust forms (${emitRust})`,
             { timeout: 120_000 }, async t=>{
@@ -68,24 +68,27 @@ for (const emitRust of /** @type {const} */ ([true, 'alone']))
     }
 }
 
-test('by the Rust alone three executors run it with no store between them', { timeout: 120_000 },
-    async t=>{
-        const app = await createApp({ executable: new Uint8Array(await readFile(
-            new URL('../test/fixtures/vcthreads.exe', import.meta.url))), windows: 'winxp',
-        cpu: { cores: 3 },
-        cork: { config: { emitRust: 'alone', hotThreshold: 2, worker: true } } });
-        t.after(()=>app.dispose());
-        /** @type {string[]} */
-        const output = [];
-        app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
-            output.push(text));
-        assert.equal(await app.run({ timeoutMs: 100_000 }), 0, output.join(''));
-        const { metrics } = (await app.diagnostics()).find(
-            (/** @type {{ name: string }} */ layer)=>layer.name === 'cpu');
-        assert.ok(metrics.cork.emitters.taken.regions > 0, 'none was emitted by the Rust');
-        assert.deepEqual([metrics.cork.cacheHits, metrics.cork.cacheMisses], [0, 0],
-            'a store was asked');
-    });
+for (const name of ['vcthreads', 'vcthreads64'])
+{
+    test(`by the Rust alone three executors run ${name} with no store between them`,
+        { timeout: 120_000 }, async t=>{
+            const app = await createApp({ executable: new Uint8Array(await readFile(
+                new URL(`../test/fixtures/${name}.exe`, import.meta.url))), windows: 'winxp',
+            cpu: { cores: 3 },
+            cork: { config: { emitRust: 'alone', hotThreshold: 2, worker: true } } });
+            t.after(()=>app.dispose());
+            /** @type {string[]} */
+            const output = [];
+            app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
+                output.push(text));
+            assert.equal(await app.run({ timeoutMs: 100_000 }), 0, output.join(''));
+            const { metrics } = (await app.diagnostics()).find(
+                (/** @type {{ name: string }} */ layer)=>layer.name === 'cpu');
+            assert.ok(metrics.cork.emitters.taken.regions > 0, 'none was emitted by the Rust');
+            assert.deepEqual([metrics.cork.cacheHits, metrics.cork.cacheMisses], [0, 0],
+                'a store was asked');
+        });
+}
 
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];

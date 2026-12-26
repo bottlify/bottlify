@@ -10,12 +10,13 @@
 
 use crate::arena::{Arena, Vek};
 use crate::batch::Shape;
-use crate::body::{op, Access, Body, EMPTY, I32, I64, LOAD, LOAD_16U, LOAD_8U, LOAD_I64, STORE};
+use crate::body::{op, Access, Body, RangeAt, Wide, EMPTY, I32, I64, LOAD, LOAD_16U, LOAD_8U, LOAD_I64,
+    STORE, STORE_I64};
 use crate::config::Config;
 use crate::memory::FRAME_ENTRY_BITS;
 use crate::module::Function;
-use crate::region::{call_stack, exit, local, PARAMS,
-    RANGE};
+use crate::region::{call_stack, exit, local, PARAMS, RANGE};
+use crate::roster::{Roster, SCRATCHES};
 
 /// A region's address goes to the slot of its 8 KiB, then to one near it (`runtime/layout.js`).
 const HASH_BLOCK: i32 = 13;
@@ -48,6 +49,7 @@ struct Own<'a> {
     shape: &'a Shape,
     /// The process's range comes in a parameter, as a region's does; else by its global.
     ranged: bool,
+    roster: Roster,
 }
 
 /// The module's own functions, in the order of their indices. `arms`: each job's function, or 0.
@@ -61,25 +63,30 @@ pub fn functions(arena: &mut Arena, cfg: &Config, shape: &Shape, arms: &[u32]) -
     for (k, _) in arms.iter().enumerate().filter(|(_, &function)| function != 0) {
         depths[k] = k as i32;
     }
-    let mut own = |arena: &mut Arena, ranged: bool, room: usize, locals: &[u8],
+    let mut own = |arena: &mut Arena, ranged: bool, params: u32, room: usize, locals: &[u8],
         write: &dyn Fn(&mut Own)|
     {
-        let b = Body::new(arena, room, 64 + arms.len());
-        let mut one = Own { b, cfg, shape, ranged };
+        let mut b = Body::new(arena, room, 64 + arms.len());
+        // Long mode's registers take the parameters.
+        let ranged = ranged && cfg.width.bits == 32;
+        let mut roster = Roster::new(arena, params, locals.len() + SCRATCHES);
+        locals.iter().for_each(|&kind| { roster.push(kind); });
+        b.wide = cfg.memory64.then_some(Wide { roster,
+            range: cfg.placed.then_some(RangeAt::Global(0)) });
+        let mut one = Own { b, cfg, shape, ranged, roster };
         write(&mut one);
-        let made = Function::of(arena, locals, one.b);
+        let made = Function::of(arena, roster.kinds().items(), one.b);
         out.push(made);
     };
-    let checked = shape.check;
-    own(arena, cfg.placed, 4096 + 24 * arms.len(), &[I32, I32, I32, I32, I32, I64][..5 + checked as usize],
+    own(arena, cfg.placed, PARAMS, 4096 + 24 * arms.len(), &[I32; 5],
         &|e| e.transfer(arms, depths.items()));
     if shape.resume {
-        own(arena, false, 1024, &[I32, I32], &|e| e.resume());
+        own(arena, false, 1, 1024, &[I32, I32], &|e| e.resume());
     }
     if shape.call_return {
         for sampled in [false, true] {
             if !sampled || shape.profile {
-                own(arena, cfg.placed, 2048, &[I32, I32, I64], &|e| e.guest_call(sampled));
+                own(arena, cfg.placed, PARAMS, 2048, &[I32, I32, I64], &|e| e.guest_call(sampled));
             }
         }
     }
@@ -90,7 +97,11 @@ impl Own<'_> {
     // --- The state and the tables, wherever the process's lie.
 
     fn range(&mut self) {
-        if self.ranged {
+        if self.cfg.memory64 {
+            // The code's addresses are offsets from the range, which each access adds: a zero in its
+            // place, never one with a constant stored before it.
+            self.b.byte(0x41).byte(0);
+        } else if self.ranged {
             self.b.get(RANGE);
         } else {
             self.b.ranged = true;
@@ -128,16 +139,29 @@ impl Own<'_> {
         self.b.at(STORE, self.cfg.state + offset)
     }
 
+    fn is_long(&self) -> bool {
+        self.cfg.width.bits == 64
+    }
+
+    /// The same of a register's width.
+    fn store_register(&mut self, offset: u32) {
+        self.b.at(if self.is_long() { STORE_I64 } else { STORE }, self.cfg.state + offset);
+    }
+
+    fn load_register(&mut self, offset: u32) {
+        self.load_state(if self.is_long() { LOAD_I64 } else { LOAD }, offset);
+    }
+
     /// Adds where the state or the tables begin to the distance on the stack.
     fn into(&mut self, global: u32) {
-        if self.cfg.moved || self.cfg.shared {
+        if self.cfg.shared || self.cfg.moved && !self.cfg.memory64 {
             self.base(global).op(op::ADD);
         }
     }
 
     /// Loads from a table of the process's, the distance into it on the stack.
     fn load_ranged(&mut self, access: Access, table: u32) {
-        if self.cfg.placed {
+        if self.cfg.placed && !self.cfg.memory64 {
             self.range();
             self.b.op(op::ADD);
         }
@@ -150,9 +174,10 @@ impl Own<'_> {
 
     /// The registers the parameters carry, into the state.
     fn store_registers(&mut self) {
+        let slot = self.cfg.width.slot;
         for (k, &r) in self.cfg.width.carried.iter().enumerate() {
             self.state().get(2 + k as u32);
-            self.store_state(self.cfg.width.slot * r as u32);
+            self.store_register(slot * r as u32);
         }
     }
 
@@ -161,7 +186,13 @@ impl Own<'_> {
         self.store_registers();
         for offset in [self.cfg.at().eip, self.cfg.at().previous_ip] {
             self.state().get(eip);
-            self.store_state(offset);
+            if self.is_long() {
+                self.b.op(op::EXTEND_U);
+                if self.cfg.code_block != 0 {
+                    self.b.long((self.cfg.code_block as i64) << 32).op(op::OR_64);
+                }
+            }
+            self.store_register(offset);
         }
         self.state();
         self.load_state(LOAD, self.cfg.at().counter);
@@ -201,7 +232,7 @@ impl Own<'_> {
     /// place, has in the hash. A miss leaves as the region would have.
     fn transfer(&mut self, arms: &[u32], depths: &[i32]) {
         let (eip, index, slot_at) = (local::LABEL, PARAMS, PARAMS + 1);
-        let (key, looks, word) = (PARAMS + 2, PARAMS + 3, PARAMS + 5);
+        let (key, looks) = (PARAMS + 2, PARAMS + 3);
         let placed = self.shape.place > 0;
         if self.shape.call_return {
             self.back_to_call(eip, index);
@@ -237,9 +268,12 @@ impl Own<'_> {
                 self.b.end();
             }
         }
-        if self.shape.call_return {
+        // Long mode's empty functions are entered as any other: their `ret` pops a quadword.
+        if self.shape.call_return && !self.is_long() {
             self.empty_return(slot_at, key);
         }
+        // Past what a memory64's stores so far park their values in.
+        let word = if self.shape.check { self.roster.push(I64) } else { 0 };
         if self.shape.check {
             // Goes by the very index and label the check saw.
             self.b.get(slot_at).at(SLOT_WORD, SLOT_INDEX).set(word);
@@ -461,9 +495,10 @@ impl Own<'_> {
         self.load_state(LOAD, self.cfg.at().record[0]).tee(code).when(EMPTY);
         // The record folded into the word the tier reads.
         self.state().get(code);
-        for k in 1..5 {
-            self.load_state(LOAD, self.cfg.at().record[k]);
+        for k in 1..4 {
+            self.load_register(self.cfg.at().record[k]);
         }
+        self.load_state(LOAD, self.cfg.at().record[4]);
         self.load_state(LOAD, self.cfg.at().eflags);
         self.b.call(self.cfg.materialise);
         self.store_state(self.cfg.at().eflags);
@@ -480,16 +515,26 @@ impl Own<'_> {
             self.load_state(LOAD, self.esp_at());
             self.load_state(LOAD, self.cfg.at().stack_lo).op(op::SUB);
             self.load_state(LOAD, self.cfg.at().stack_hi);
-            self.load_state(LOAD, self.cfg.at().stack_lo).op(op::SUB).op(op::GT_U).op(op::EQZ).op(op::AND);
+            self.load_state(LOAD, self.cfg.at().stack_lo).op(op::SUB).op(op::GT_U);
+            if self.is_long() {
+                self.load_state(LOAD, self.esp_at() + 4).op(op::OR);
+            }
+            self.b.op(op::EQZ).op(op::AND);
+        }
+        if self.cfg.space_bits > 32 {
+            // An entry in the other of a space's code blocks is its own runtime's.
+            self.load_register(self.cfg.at().eip);
+            self.b.i64(32).op(op::SHR_U_64).long(self.cfg.code_block as i64).op(op::EQ_64)
+                .op(op::AND);
         }
         self.b.when(EMPTY);
         self.state().get(left);
         self.store_state(self.cfg.at().origin);
         self.load_state(LOAD, self.cfg.at().eip).get(left);
         for &r in self.cfg.width.carried {
-            self.load_state(LOAD, self.cfg.width.slot * r as u32);
+            self.load_register(self.cfg.width.slot * r as u32);
         }
-        if self.cfg.placed {
+        if self.cfg.placed && !self.is_long() {
             self.range();
         }
         self.b.return_call(self.cfg.transfer).end();

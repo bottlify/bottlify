@@ -14,8 +14,10 @@ import { mathImports } from '../emit/math-imports.js';
 import { random } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
 import { readAnswer, readRequest, writeAnswer, writeRequest } from './batch-record.js';
+import { emitRegion } from '../emit/region.js';
+import { beginModule } from './built-module.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
-import { relinkPages } from './emit-jobs.js';
+import { emitBatchBy, relinkPages } from './emit-jobs.js';
 import { relinkJob } from './relink-job.js';
 import { frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, placedLayout,
     sharedLayout, tablesSize } from './layout.js';
@@ -448,4 +450,21 @@ test('a batch says the options its functions were emitted under: alike for the s
         said({ precise: true }), said({ atomic: true }), said({ hash: false }),
         said({ leaveOut: ['x'] }), said({}, { tailCalls: false })];
     assert.equal(new Set([own, ...others]).size, others.length + 1);
+});
+
+test('a region the emitter fails on after putting functions in leaves none of them', ()=>{
+    const jobs = [0x40, 0x41, 0x42].map(op=>({ entryTop: 0,
+        region: formRegion(at=>[op, 0xf4][at - 0x1000] ?? 0xf4, 0x1000, {}) }));
+    /** @type {typeof emitRegion} */
+    const failing = (context, region, told)=>{
+        const made = emitRegion(context, region, told);
+        if (region === jobs[1].region)
+        {
+            throw new Error('cut');
+        }
+        return made;
+    };
+    const { module } = emitBatchBy({ emitRegion: failing, beginModule }, jobs, layout, FEATURES,
+        OPTIONS);
+    assert.deepEqual(module, emitBatch([jobs[0], null, jobs[2]], layout, FEATURES, OPTIONS).module);
 });

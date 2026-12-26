@@ -11,9 +11,8 @@
  * bytes as `prepareModule` and `ModuleBuilder` make.
  */
 
-import { FIRST_CALL_BYTES } from './runtime/compiled-ahead.js';
 import { Tables } from './runtime/layout.js';
-import { ROOM } from './runtime/emitters.js';
+import { NO_STRETCH, ROOM } from './runtime/emitters.js';
 import { leftFor } from './emit-rust-regions.js';
 import { moduleUnder } from './emit/module-options.js';
 
@@ -24,7 +23,8 @@ const INDICES = Object.freeze({ materialise: 11, codeHit: 12, spanHit: 13, windo
 const MATH = Object.freeze({ sin: 28, cos: 29, tan: 30, atan2: 31, exp2m1: 32, log2: 33, log1p: 34,
     libm: 43 });
 const STATE_GLOBAL = 9, TABLES_GLOBAL = 10, CHECK_HOOK = 41, CHECK_CALLER = 42;
-const NO_ROOM = `its batch's module has no ${ROOM}`;
+/** Its end is laid out in the emitter's own room, which is to be longer then. */
+const NO_ROOM = `a module's end has no ${ROOM}`;
 /** `module_short`'s answer where no longer room would do. */
 const NEVER = 0xffffffff;
 /** A memory's most pages where none is said. */
@@ -57,17 +57,16 @@ export function beginRustModule(emitting, room, layout, features, options, jobs)
         ...options, place, leaveOut: new Set(options.leaveOut ?? []) });
     const why = leftFor(context);
     return why ?? new RustModule(emitting, room, context, limits, { place, jobs,
-        resume: options.resume === true && context.hash === true,
-        firstCall: options.firstCallBytes ?? FIRST_CALL_BYTES });
+        resume: options.resume === true && context.hash === true });
 }
 
 export class RustModule {
     /**
      * @param {Emitting} emitting @param {ModuleRoom} room @param {any} context
      * @param {{ min: number, max?: number, shared: boolean }} limits
-     * @param {{ place: number, jobs: number, resume: boolean, firstCall: number }} shape
+     * @param {{ place: number, jobs: number, resume: boolean }} shape
      */
-    constructor({ rust, configure }, room, context, limits, { place, jobs, resume, firstCall }){
+    constructor({ rust, configure }, room, context, limits, { place, jobs, resume }){
         const { exports, bytes } = rust;
         this.rust = rust;
         this.exports = exports;
@@ -98,7 +97,7 @@ export class RustModule {
             | (context.trapPort !== undefined ? 4 : 0) | (check ? 8 : 0) | (resume ? 16 : 0)
             | (context.callReturn === true ? 32 : 0) | (context.profileCalls === true ? 64 : 0)
             | (context.crossTailCalls === false ? 0 : 128),
-        limits.min, limits.max ?? NO_MOST, placed, firstCall, layout.tables + Tables.HASH,
+        limits.min, limits.max ?? NO_MOST, placed, layout.tables + Tables.HASH,
         layout.hashShift ?? 16], exports.module_at() >>> 2);
         this.nextFunction = exports.module_begin(room.at, room.bytes);
         const words = exports.config_at() >>> 2;
@@ -147,10 +146,9 @@ export class RustModule {
         {
             return true;
         }
-        // What the emitter's own room does not hold, a longer one here would not help.
-        const whole = short === NEVER ? 0 : Math.ceil(short / 4) * 4;
-        const bytes = this.room.grow?.(whole) ?? 0;
-        if (short === NEVER || bytes < this.room.bytes + whole)
+        const whole = Math.ceil(short / 4) * 4;
+        const bytes = short === NEVER ? 0 : this.room.grow?.(whole) ?? 0;
+        if (bytes < this.room.bytes + whole)
         {
             return false;
         }
@@ -170,9 +168,10 @@ export class RustModule {
 
     /** Takes the functions of the region the Rust emitted last: the first one's index. */
     emitted(){
-        if (!this.#holds(this.exports.module_short_of() >>> 0))
+        const short = this.exports.module_short_of() >>> 0;
+        if (!this.#holds(short))
         {
-            throw new Error(NO_ROOM);
+            throw new Error(short === NEVER ? NO_ROOM : NO_STRETCH);
         }
         this.nextFunction += this.rust.words[14];
         return this.exports.module_add(0, 0);
