@@ -179,6 +179,28 @@ function toy(sides){
                 };
                 return D3D_OK;
             },
+            /** Two of one count, as a texture and a level of it. @param {{ thing?: any }} out */
+            CreateWhole(out){
+                const count = createReferenceCount();
+                const shared = { counter: count, addRef: ()=>count.addRef(),
+                    release: ()=>count.release(), get refCount(){
+                        return count.value;
+                    }, get destroyed(){
+                        return count.destroyed;
+                    } };
+                const thing = Object.create(shared);
+                const part = Object.create(shared);
+                part.container = thing;
+                /** @param {{ part?: any }} handed */
+                thing.GetPart = handed=>{
+                    count.addRef();
+                    handed.part = part;
+                    return D3D_OK;
+                };
+                side.counted.push(new WeakRef(thing), new WeakRef(part));
+                out.thing = thing;
+                return D3D_OK;
+            },
             /** One with no count, which a call of its own ends, as an OpenGL context is. */
             CreateUncounted(/** @type {{ thing?: any }} */ out){
                 let destroyed = false;
@@ -425,6 +447,33 @@ test('a played object the program no longer counts is not held by the player', a
     owned.thing.addRef();
     play();
     assert.deepEqual(alive.map((/** @type {WeakRef<any>} */ one)=>one.deref().value), [2, 1], 'and calls still reach them');
+});
+
+test('a texture and its level are let go of by the player together, whichever goes last', async()=>{
+    // The call that ends the count names one of them, and none names the other again: every
+    // texture whose level a program took stayed on the graphics thread for the rest of the run.
+    const { root, played, play } = await toyAcross();
+    for (let made = 0; made < 32; made++)
+    {
+        /** @type {{ thing?: any }} */
+        const out = {};
+        /** @type {{ part?: any }} */
+        const handed = {};
+        root.CreateWhole(out);
+        out.thing.GetPart(handed);
+        const [first, last] = made % 2 ? [out.thing, handed.part] : [handed.part, out.thing];
+        assert.equal(first.release(), 1);
+        assert.equal(last.release(), 0);
+    }
+    // The reader holds the last call's arguments.
+    root.CreateCounted({});
+    play();
+    played.counted.pop();
+    await new Promise(resolve=>setImmediate(resolve));
+    v8.setFlagsFromString('--expose-gc');
+    /** @type {() => void} */ (vm.runInNewContext('gc'))();
+    assert.equal(played.counted.length, 64);
+    assert.equal(played.counted.filter((/** @type {WeakRef<object>} */ one)=>one.deref()).length, 0);
 });
 
 test('a frame\'s look at the objects at a count of zero takes up a slice of them, the next '
