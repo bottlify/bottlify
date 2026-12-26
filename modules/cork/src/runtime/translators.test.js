@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
+import { fakeTranslator } from '../testing/fake-translator.fixture.js';
 import { relinkBatch } from './emit-built.js';
 import { tablesSize } from './layout.js';
 import { growElsewhere } from '../../../core/src/system/memory-reach.fixture.js';
@@ -124,38 +125,6 @@ test('a module a translator answers is stored under what its bytes hash to, pack
             await m.runtime.flush();
         }
     });
-
-/**
- * A translator a test answers for: the batches posted to it, and the word it sends back.
- * @param {Int32Array} [progress]
- * @returns {{ adapter: import('./translator.js').WorkerAdapter, batches: any[],
- *     say: (data: any) => void, terminated: () => boolean }}
- */
-function fakeTranslator(progress = undefined){
-    /** @type {(data: any) => void} */
-    let heard = ()=>{};
-    /** @type {any[]} */
-    const batches = [];
-    let terminated = false;
-    return {
-        batches,
-        say: data=>heard(data),
-        terminated: ()=>terminated,
-        adapter: {
-            post(message, transfer){
-                if (message.ready === true)
-                {
-                    setTimeout(()=>heard({ ready: true, indexed: !!progress, progress }), 0);
-                    return;
-                }
-                batches.push({ ...message, transfer });
-            },
-            onMessage(listener){ heard = listener; },
-            onLost(){},
-            terminate(){ terminated = true; },
-        },
-    };
-}
 
 /** @param {number} ms */
 const later = ms=>new Promise(resolve=>setTimeout(resolve, ms));

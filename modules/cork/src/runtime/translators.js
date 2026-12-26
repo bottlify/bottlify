@@ -524,8 +524,15 @@ export function createTranslators(state){
             }, (/** @type {unknown} */ e)=>{
                 refused.batch = (refused.batch ?? 0) + 1;
                 refused[`batch: ${String(e).slice(0, 120)}`] = 1;
-                metas.forEach(askAgain);
-                uncoverKeys(covers);
+                const part = workerClosed ? null
+                    : rt.withoutRefused(batch, e, pending.relink ?? metas);
+                if (part === null)
+                {
+                    metas.forEach(askAgain);
+                    uncoverKeys(covers);
+                    return;
+                }
+                publishAnswer(pending, null, { ...answer, batch: part });
             })
             .catch(e=>{
                 // Said as a forming that failed is, its code left interpreted: what is covered

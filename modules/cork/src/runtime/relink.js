@@ -609,7 +609,7 @@ export function createRelink(state){
             counts.unrunLetGo += unentered.length;
         }
         // A single visit during load should not pin code to a busy loop.
-        const waiting = [...regions].filter(record=>!record.linked);
+        const waiting = [...regions].filter(record=>!record.linked && record.staysPut !== true);
         foldHeat(waiting, false);
         const hot = waiting.filter(record=>(record.heat ?? 0) > 1);
         const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);
