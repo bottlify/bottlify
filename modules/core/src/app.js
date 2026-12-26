@@ -435,7 +435,19 @@ export function virtualPacing({ macrotask, clock }){
         yield: pending=>(coming.length > 0 && coming[0].due <= clock.now() ? landed()
             : paced.yield(pending)),
         resumed: paced.resumed,
-        async wait({ deadlineMs }){
+        async wait({ deadlineMs, wakes }){
+            // A call let look as the turn ended may have its answer already, on its way
+            // through promises: it ends this wait before it began, as it does a sleep.
+            let woken = false;
+            const wake = ()=>{
+                woken = true;
+            };
+            wakes.forEach(one=>one.then(wake, wake));
+            await macrotask();
+            if (woken)
+            {
+                return;
+            }
             const at = clock.now();
             const fetch = coming.length > 0 ? Math.max(0, coming[0].due - at) : Infinity;
             clock.leap(Math.min(deadlineMs ?? IDLE_LOOK_MS, IDLE_LOOK_MS, fetch));
