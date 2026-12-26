@@ -3033,3 +3033,18 @@ test('a light enabled between two draws lights the second, before a pixel shader
         assert.equal(new Set(modules).size, 3, `none, a directional one, a point: ${
             pipelines.length} pipelines set`);
     });
+
+test('UpdateTexture sends each level of a new texture once', async()=>{
+    const h = harness({ width: 8, height: 8 });
+    const { device, gpu } = h;
+    const [from, to] = [D3DPOOL.SYSTEMMEM, D3DPOOL.DEFAULT].map(pool=>{
+        /** @type {{ texture?: any }} */
+        const made = {};
+        assert.equal(device.CreateTexture(8, 8, 4, 0, D3DFMT.A8R8G8B8, pool, made), D3D_OK);
+        return made.texture;
+    });
+    assert.equal(device.UpdateTexture(from, to), D3D_OK);
+    await h.present();
+    assert.deepEqual(gpu.of('writeTexture').map((/** @type {any} */ { destination })=>
+        destination.mipLevel), [0, 1, 2, 3]);
+});
