@@ -14,7 +14,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isMain } from './common.mjs';
 
 /** @typedef {{ count: number, asked: number, past: number, spare: number, spares: number }} Kind */
 
@@ -86,7 +86,7 @@ export function describeKinds(kinds, before){
         MB(row.past)} ${MB(row.spare)} (${row.spares})  ${row.name}`)];
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (isMain(import.meta.url))
 {
     const [first, second] = process.argv.slice(2);
     if (!first)
