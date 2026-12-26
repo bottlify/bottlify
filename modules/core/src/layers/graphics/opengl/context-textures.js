@@ -903,8 +903,10 @@ export function installTextureCalls(context, kernel){
                 unit.genEnabled = [...was.genEnabled];
                 if (mask & GL.TEXTURE_BIT)
                 {
-                    was.bindings.forEach((/** @type {number} */ name,
-                        /** @type {number} */ target)=>unit.bindings.set(target, name));
+                    for (let k = 0; k < BIND_TARGETS.length; k++)
+                    {
+                        unit.bindings.set(BIND_TARGETS[k], was.bindings.get(BIND_TARGETS[k]) ?? 0);
+                    }
                     unit.env = was.env;
                     unit.genModes = [...was.genModes];
                     unit.objectPlanes = was.objectPlanes.map((/** @type {number[]} */ p)=>[...p]);

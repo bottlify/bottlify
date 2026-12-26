@@ -3934,6 +3934,63 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * One texture of `sampledBy` put in its place, and the list of swizzles gone on with.
+     *
+     * @param {string} list @param {number} index
+     * @param {import('./objects.js').TextureObject | null} texture
+     */
+    const takeSampled = (list, index, texture)=>{
+        const held = sampledBy.textures;
+        while (held.length <= index)
+        {
+            held.push(null);
+        }
+        held[index] = texture;
+        const code = texture ? knownOf(texture).swizzle : '';
+        return code ? `${list}${list ? ',' : ''}${index}:${code}` : list;
+    };
+
+    /**
+     * `texturesSampled` where something is another.
+     *
+     * @param {import('./pipeline.js').Scene} scene @param {any} program
+     * @param {readonly any[]} asked  its samplers
+     */
+    const findTextures = (scene, program, asked)=>{
+        const { fragment, glsl } = scene.programs;
+        sampledCounts.found++;
+        sampledBy.scene = scene;
+        sampledBy.program = program;
+        sampledBy.bound = scene.texturesBound ?? 0;
+        sampledBy.textures.fill(null);
+        sampledBy.stands = services.keepDraws !== false;
+        let list = '';
+        if (glsl)
+        {
+            for (let k = 0; k < asked.length; k++)
+            {
+                sampledBy.units[k] = glsl.ints[asked[k].leaf.offset + asked[k].element];
+                list = takeSampled(list, k, boundToSampler(scene, glsl, k));
+                // A buffer's texels are read out of it at each draw (`bufferTextureAt`).
+                sampledBy.stands &&= boundTargetOf(asked[k]) !== 'buffer';
+            }
+        }
+        else if (fragment)
+        {
+            const samples = samplesOf(fragment.ir);
+            for (let k = 0; k < samples.length; k++)
+            {
+                list = takeSampled(list, samples[k].unit, boundToUnit(scene, samples[k]));
+            }
+        }
+        // Last: a texture asked for the first time may count as an edit.
+        sampledBy.edits = textureEdits;
+        sampledBy.swizzles = list;
+        sampledBy.number = textNumber(list);
+        return sampledBy;
+    };
+
+    /**
      * `sampledBy` for a draw's program, a GLSL one or an assembly fragment program: its textures'
      * swizzles (3.3) for the draw's key, `index:code` apart by commas, empty when every one
      * reads its components as they are.
@@ -3952,46 +4009,7 @@ export function createGpuRenderer(services){
             sampledCounts.kept++;
             return sampledBy;
         }
-        sampledCounts.found++;
-        sampledBy.scene = scene;
-        sampledBy.program = program;
-        sampledBy.bound = scene.texturesBound ?? 0;
-        sampledBy.textures.fill(null);
-        sampledBy.stands = services.keepDraws !== false;
-        let list = '';
-        /** @param {number} index @param {import('./objects.js').TextureObject | null} texture */
-        const take = (index, texture)=>{
-            while (sampledBy.textures.length <= index)
-            {
-                sampledBy.textures.push(null);
-            }
-            sampledBy.textures[index] = texture;
-            const code = texture ? knownOf(texture).swizzle : '';
-            list += code ? `${list ? ',' : ''}${index}:${code}` : '';
-        };
-        if (glsl)
-        {
-            for (let k = 0; k < asked.length; k++)
-            {
-                sampledBy.units[k] = glsl.ints[asked[k].leaf.offset + asked[k].element];
-                take(k, boundToSampler(scene, glsl, k));
-                // A buffer's texels are read out of it at each draw (`bufferTextureAt`).
-                sampledBy.stands &&= boundTargetOf(asked[k]) !== 'buffer';
-            }
-        }
-        else if (fragment)
-        {
-            const samples = samplesOf(fragment.ir);
-            for (let k = 0; k < samples.length; k++)
-            {
-                take(samples[k].unit, boundToUnit(scene, samples[k]));
-            }
-        }
-        // Last: a texture asked for the first time may count as an edit.
-        sampledBy.edits = textureEdits;
-        sampledBy.swizzles = list;
-        sampledBy.number = textNumber(list);
-        return sampledBy;
+        return findTextures(scene, program, asked);
     };
 
     /** What each ARB fragment program samples. @type {WeakMap<object, readonly any[]>} */
