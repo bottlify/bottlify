@@ -830,6 +830,10 @@ impl Emitter<'_> {
             self.b.get(r).get(bytes).op(op::ADD).set(r);
         }
         self.b.get(local::BUDGET).get(charge).op(op::SUB).set(local::BUDGET);
+        if self.cfg.counts != 0 {
+            self.b.get(bytes).i32(shift).op(op::SHR_U).set(left);
+            self.count_block(block.start, Some(left));
+        }
         // The flags as the last turn's compare leaves them.
         self.emit_apart(block, index, 1);
         self.branch(name::SELF_DONE + index as u32);
@@ -896,6 +900,7 @@ impl Emitter<'_> {
             self.b.get(index).i64(copy.step).op(op::SUB_64).set(held);
         }
         self.b.get(local::BUDGET).get(charge).op(op::SUB).set(local::BUDGET);
+        self.count_block(block.start, Some(turns));
         self.emit_apart(block, at, code.len() - 2);
         self.branch(name::SELF_DONE + at as u32);
         self.close();
