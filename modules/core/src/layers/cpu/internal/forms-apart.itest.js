@@ -104,6 +104,7 @@ for (const name of ['load-x87', 'crc-x87', 'patch-x87', 'vm-x87', 'game-x87',
                 assert.deepEqual(ran.losses, [], what);
                 assert.deepEqual(ran.sums, expected.sums, what);
                 assert.ok(ran.did.regions > 0, `${what}: translated`);
+                assert.equal(ran.did.refused?.batch ?? 0, 0, `${what}: no module refused`);
             }
             assert.ok(cold.did.firstsApart > 0, 'formed on the translator');
             assert.ok(warm.did.takenUnformed > 0, 'taken from the store by its record');

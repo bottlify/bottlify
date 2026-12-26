@@ -59,6 +59,9 @@ const countedRoutines = instructions=>{
     return calls.length === 0 ? [] : [calls.length, ...calls.flat()];
 };
 
+/** Why a call's callee stayed out of its region, by the number told of it (`Apart`). */
+const REASONS = ['', 'blocks', 'bytes', 'shape', 'nested', 'unpredicted', 'translated'];
+
 /** A region as the words of `told.rs`, by the format's description and not by the writer's code.
  * @param {import('../region.js').Region} region @param {32 | 64} bits */
 const wordsOf = (region, bits)=>{
@@ -66,11 +69,12 @@ const wordsOf = (region, bits)=>{
         : [to >>> 0, Math.floor(to / 2 ** 32) >>> 0]);
     return [region.entry, region.blocks.length, ...region.blocks.flatMap(
         ({ start, end, exit, instructions })=>{
-            const { kind, predicted, quiet, targets, cold, next, table } = exit;
+            const { kind, predicted, quiet, targets, cold, apart = '', next, table } = exit;
             const stub = stubOf(instructions.at(-1)), routines = countedRoutines(instructions);
             return [start, end, KINDS.indexOf(kind) | (predicted ? 0x100 : 0) | (quiet ? 0x200 : 0)
                 | (stub.length > 0 ? 0x400 : 0) | (routines.length > 0 ? 0x800 : 0)
-                | targets.reduce((all, to, k)=>all | (cold?.includes(to) ? 1 << 16 + k : 0), 0),
+                | targets.reduce((all, to, k)=>all | (cold?.includes(to) ? 1 << 16 + k : 0), 0)
+                | REASONS.indexOf(apart) << 24,
             ...address(next), ...routines, ...stub, targets.length, ...targets.flatMap(address),
             table?.entries.length ?? 0, ...table === undefined ? [] : [table.index, table.address,
                 ...bits === 32 ? [] : [table.entrySize ?? 4, (table.before ?? -1) + 1],

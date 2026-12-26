@@ -84,6 +84,7 @@ for (const [name, engine, cork] of /** @type {const} */ ([['forms regions', usua
             const did = host.corkDiagnostics();
             t.diagnostic(`${interpreted} of ${6 * ROUNDS} interpreted; own windows`
                 + ` ${did.windowsOwn}, held ${did.heldEntries}`);
+            assert.equal(did.refused?.batch ?? 0, 0, 'no module refused');
             assert.ok(interpreted <= 100, `${interpreted} still interpreted`);
             await host.cork().flush();
             host.cork().dispose?.();

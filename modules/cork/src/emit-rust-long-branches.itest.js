@@ -60,12 +60,14 @@ function branches(seed){
     return { name: `branches${seed}`, code: bytes, at: BASE, entry: BASE };
 }
 
-/** Between calls: `add rax, rcx`, `dec rdx`, `test eax, eax`. */
-const PLAIN = [[0x48, 0x01, 0xc8], [0x48, 0xff, 0xca], [0x85, 0xc0]];
+/** Between calls: `add rax, rcx`, `rdtsc`, `test eax, eax`, `out dx, eax` to the host's port or
+ * another, `faddp`. */
+const PLAIN = [[0x48, 0x01, 0xc8], [0x0f, 0x31], [0x85, 0xc0], [0xef], [0xde, 0xc1]];
 
 /**
  * Functions that call one another, by address, through a register or memory, and return with and
- * without a count; each indirect call is told up to twelve callees, or none.
+ * without a count; each indirect call is told up to twelve callees, or none, and a function in
+ * eight is another region's already.
  * @param {number} seed
  */
 function callsOf(seed){
@@ -84,12 +86,12 @@ function callsOf(seed){
         starts.push(BASE + code.length);
         for (let more = 1 + next() % 4; more > 0; more--)
         {
-            const how = next() % 6;
-            if (how < 3)
+            const how = next() % (PLAIN.length + 3);
+            if (how < PLAIN.length)
             {
                 code.push(...PLAIN[how]);
             }
-            else if (how === 3)
+            else if (how === PLAIN.length)
             {
                 code.push(0xe8, 0, 0, 0, 0);
                 calls.push([code.length, next() % count]);
@@ -98,7 +100,7 @@ function callsOf(seed){
             {
                 indirect.push(BASE + code.length);
                 // call rdx, or [rbx + 8]
-                code.push(...how === 4 ? [0xff, 0xd2] : [0xff, 0x53, 8]);
+                code.push(...how === PLAIN.length + 1 ? [0xff, 0xd2] : [0xff, 0x53, 8]);
             }
         }
         // ret, ret 8, jmp rax
@@ -112,15 +114,14 @@ function callsOf(seed){
     const callTargets = new Map(indirect.filter(()=>next() % 4 > 0).map(at=>
         /** @type {const} */ ([at, Array.from({ length: 1 + next() % 12 },
             ()=>starts[next() % count])])));
-    return { name: `calls${seed}`, code: bytes, at: BASE, entry: BASE, callTargets };
+    return { name: `calls${seed}`, code: bytes, at: BASE, entry: BASE,
+        formed: { callTargets, stops: starts.slice(1).filter(()=>next() % 8 === 0) } };
 }
 
-/** The reasons the Rust left regions for since `had`, but a profile's, which it has no code
- * for. @param {[string, number][]} had */
+/** The reasons the Rust left regions for since `had`. @param {[string, number][]} had */
 function leftSince(had){
     const earlier = new Map(had);
-    return [...left()].filter(([why, times])=>times > (earlier.get(why) ?? 0)
-        && why !== 'blockProfile').map(([why])=>why);
+    return [...left()].filter(([why, times])=>times > (earlier.get(why) ?? 0)).map(([why])=>why);
 }
 
 for (const [what, program] of /** @type {const} */ ([['only branch', branches],
@@ -134,8 +135,8 @@ for (const [what, program] of /** @type {const} */ ([['only branch', branches],
 
 test('an indirect call is formed with the callees it is told of', ()=>{
     const told = Array.from({ length: 400 }, (_, seed)=>callsOf(seed + 1)).filter(
-        ({ code, callTargets })=>formRegion(address=>code[address - BASE] ?? 0xf4, BASE,
-            { mode: MODE_64, callTargets }).blocks.some(({ exit })=>exit.predicted
+        ({ code, formed })=>formRegion(address=>code[address - BASE] ?? 0xf4, BASE,
+            { mode: MODE_64, ...formed }).blocks.some(({ exit })=>exit.predicted
                 && exit.targets.length > 8));
     assert.ok(told.length > 5, `${told.length} with more callees than one chain compares`);
 });
@@ -162,5 +163,5 @@ function compared(t, programs){
     t.diagnostic(`${own} of ${regions} regions`);
     assert.equal(differ, 0, differences.join('\n'));
     assert.deepEqual(leftSince(had), []);
-    assert.ok(own > regions / 2, `${own} of ${regions}`);
+    assert.equal(own, regions);
 }

@@ -13,6 +13,7 @@ use crate::batch::Shape;
 use crate::body::{op, Access, Body, RangeAt, Wide, EMPTY, I32, I64, LOAD, LOAD_16U, LOAD_8U, LOAD_I64,
     STORE, STORE_I64};
 use crate::config::Config;
+use crate::counts::{self, mechanism};
 use crate::memory::FRAME_ENTRY_BITS;
 use crate::module::Function;
 use crate::region::{call_stack, exit, local, PARAMS, RANGE};
@@ -254,6 +255,17 @@ impl Own<'_> {
             .op(op::AND).set(index);
         self.probe(1);
         self.b.br(0).end().end();
+        if self.cfg.counts != 0 {
+            // And where to, by the target's slot, whose address another may write over.
+            self.count(mechanism::TRANSFER, 1);
+            let at = self.cfg.counts + counts::TARGETS;
+            self.b.get(eip).i32(counts::SLOT_FACTOR).op(op::MUL).i32(counts::SLOT_SHIFT)
+                .op(op::SHR_U).i32(counts::TARGET_SLOT).op(op::MUL);
+            self.into(self.cfg.tables_global);
+            self.b.tee(key).get(eip).at(STORE, at).get(key).get(key).at(LOAD, at + 4).i32(1)
+                .op(op::ADD).at(STORE, at + 4);
+        }
+        self.count_transfer();
         if !self.shape.cross_tail_calls {
             // HACK until iOS ships https://github.com/WebKit/WebKit/pull/76671: a tail call into
             // another instance faults, so the host's loop enters a region of another module.
@@ -363,10 +375,40 @@ impl Own<'_> {
         self.load_state(LOAD, call_stack::DEPTH).tee(depth).when(EMPTY);
         self.load_waiting(depth);
         self.b.get(target).op(op::EQ).when(EMPTY);
+        self.count_answer();
         self.begin_answer(depth);
         self.b.get(local::BUDGET);
         self.finish_answer();
         self.b.end().end();
+    }
+
+    /// One more, or `by`, of what a profiling run counts.
+    fn count(&mut self, mechanism: u32, by: i32) {
+        if self.cfg.counts != 0 {
+            let at = self.cfg.counts + counts::place_of(mechanism);
+            self.base(self.cfg.tables_global);
+            self.base(self.cfg.tables_global).at(LOAD_I64, at).i64(by).op(op::ADD_64)
+                .at(STORE_I64, at);
+        }
+    }
+
+    fn count_transfer(&mut self) {
+        if self.cfg.transfers != 0 {
+            let at = self.cfg.transfers;
+            self.base(self.cfg.tables_global);
+            self.base(self.cfg.tables_global).at(LOAD, at).i32(1).op(op::ADD).at(STORE, at);
+        }
+    }
+
+    /// Counts a `ret` that answered a call, no longer as one that left.
+    fn count_answer(&mut self) {
+        self.count(mechanism::RET_TO_CALL, 1);
+        if self.cfg.counts != 0 {
+            self.load_state(LOAD, call_stack::COUNTED).when(EMPTY);
+            self.count(mechanism::RET_LEFT, -1);
+            self.state().i32(0);
+            self.store_state(call_stack::COUNTED).end();
+        }
     }
 
     /// Pushes the address the innermost call waits at.
@@ -413,6 +455,7 @@ impl Own<'_> {
         if self.shape.check {
             self.check_slot(EMPTY_CODE, local::LABEL, slot_at, None);
         }
+        self.count(mechanism::EMPTY_RETURN, 1);
         // The low six bits are the dwords popped and one, the rest the instructions run.
         self.state().get(esp).get(code).i32(63).op(op::AND).i32(2).op(op::SHL).op(op::ADD);
         self.store_state(self.esp_at());
@@ -453,6 +496,8 @@ impl Own<'_> {
             if self.shape.check {
                 self.check_slot(LINKED, target, slot, Some(word));
             }
+            self.count(mechanism::CALL_LINKED, 1);
+            self.count_transfer();
             self.b.get(word).i64(32).op(op::SHR_U_64).op(op::WRAP).i32(0xffff).op(op::AND);
             self.pass(1);
             self.b.get(word).op(op::WRAP);

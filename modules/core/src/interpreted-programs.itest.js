@@ -34,7 +34,7 @@ async function run(name, config){
         const { metrics } = (await app.diagnostics()).find((/** @type {any} */ layer)=>
             layer.name === 'cpu');
         return { code, said: said.join(''), losses, left: metrics.leftInstructions,
-            regions: metrics.cork.regions };
+            regions: metrics.cork.regions, refused: metrics.cork.refused?.batch ?? 0 };
     }
     finally
     {
@@ -52,6 +52,6 @@ for (const name of ['textforms', 'textforms64', 'crtdata', 'crt64', 'fpuenv', 'f
         assert.ok(interpreted.said.length > 0, 'it says something');
         assert.deepEqual(interpreted.losses, []);
         assert.deepEqual([interpreted.left, translated.left], [[], []]);
-        assert.equal(interpreted.regions, 0);
+        assert.deepEqual([interpreted.regions, translated.refused], [0, 0], 'no module refused');
     });
 }
