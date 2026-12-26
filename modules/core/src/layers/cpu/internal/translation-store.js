@@ -1150,6 +1150,15 @@ export function createMemoryDirectory(){
 }
 
 /**
+ * Where a run keeps its translations: as its configuration says, and unsaid `'local'` - or
+ * nowhere where the Rust alone translates, to which a region made again costs less than its record.
+ *
+ * @param {{ store?: any, emitRust?: unknown } | undefined} config  the translator's
+ */
+export const storeSpecOf = config=>(config?.store !== undefined ? config.store
+    : config?.emitRust === 'alone' ? null : 'local');
+
+/**
  * The run's translation store as asked for: `'local'`, the run's cache's
  * (`home`, none without one), holding the bundle's lock while it is open so a
  * page asking says the bundle is busy and does not clear it from under the run

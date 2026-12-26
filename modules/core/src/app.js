@@ -62,7 +62,8 @@ import {
 import { createPageFile } from './layers/filesystem/internal/page-file.js';
 import { hasOriginRoot, openRunFolder, originRoot } from './layers/filesystem/internal/run-folder.js';
 import { keepOriginStorageWithin } from './storage-budget.js';
-import { resolveTranslationStore } from './layers/cpu/internal/translation-store.js';
+import { recordsPrefixOf, resolveTranslationStore, storeSpecOf }
+    from './layers/cpu/internal/translation-store.js';
 import { createClassTable } from './layers/win32/ole32/remote.js';
 import { remoteClassTable } from './com-link.js';
 import { createCallRepeats } from './call-repeats.js';
@@ -2255,8 +2256,7 @@ async function buildApp(options){
     // The translator's cache goes with the bundle's blocks: local by default,
     // the bundle's name its namespace, resolved here in the engine's own
     // thread as the block store is. Held here as well, for the bundle's seed.
-    const storeSpec = options.cork?.config?.store === undefined ? 'local'
-        : options.cork.config.store;
+    const storeSpec = storeSpecOf(options.cork?.config);
     const translationStore = await resolveTranslationStore(storeSpec,
         options.bundle?.id ?? options.id ?? 'bundle', /** @type {any} */ (options.cache)?.home,
         ()=>recordFramesOf(options.cork), detail=>reportDivergence('cork', detail, 'loss'));
@@ -4272,6 +4272,9 @@ async function startApp(options, onFailure){
         memory: run.arena,
         pages: run.pages,
         store: await storeRootOf(options),
+        // What an earlier run kept of the bundle's translations goes where this one keeps none.
+        forget: storeSpecOf(options.cork?.config) === null
+            ? [recordsPrefixOf(options.bundle?.id ?? options.id ?? 'bundle')] : [],
         // Opened only where the origin's store is not the cache's disk.
         runFolder: ()=>openRunFolderOf(options, events),
         account: options.memoryBudget?.machine,
@@ -4381,8 +4384,7 @@ async function startApp(options, onFailure){
     // beside its paused parent's, and a second store opened on the same
     // directory cannot write while the first holds its records file's
     // synchronous handle -- the child stopped at its first append.
-    const runStoreSpec = options.cork?.config?.store === undefined ? 'local'
-        : options.cork.config.store;
+    const runStoreSpec = storeSpecOf(options.cork?.config);
     // Its records are bodies of the run's cache, kept for later runs in its store.
     const openedStore = await resolveTranslationStore(runStoreSpec,
         options.bundle?.id ?? options.id ?? 'bundle', runCache,
