@@ -8699,10 +8699,10 @@ export function createGpuRenderer(services){
                 else
                 {
                     let used = bindEntry(0, 0, own);
-                    const { entries } = command.set;
-                    for (let k = 0; k < entries.length; k++)
+                    const { resources, words } = command.set;
+                    for (let k = 0; k < resources.length; k++)
                     {
-                        groupEntries[used++] = entries[k];
+                        used = bindEntry(used, words[k * 2], resources[k]);
                     }
                     if (ofVertices)
                     {
