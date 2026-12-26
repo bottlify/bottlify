@@ -1046,21 +1046,50 @@ export function createStore(state){
      * What a step takes of a stored batch no instance of which runs here: its regions cut out
      * (`cutWorth`), or all of it.
      * @template {Uint8Array | WebAssembly.Module} M
-     * @param {string} key @param {M | null} module  compiled: on this thread already, and taken
+     * @param {any} store @param {string} key
+     * @param {M | null} module  compiled: on this thread already, and taken
      * @param {(import('./cache.js').StoredRegion | null)[]} wanted  the step's hits in it
      * @param {(module: M) => import('./state.js').StoredModule | null} [keep]
      * @returns {import('./state.js').StoredModule | Cut | null}  null for no module
      */
-    const takeModule = (key, module, wanted, keep = kept=>kept)=>{
+    const takeModule = (store, key, module, wanted, keep = kept=>kept)=>{
         if (module === null || module instanceof WebAssembly.Module)
         {
             return module && keep(module);
         }
         const names = namesOf(wanted);
-        const cut = cutWorth(module, names, spentOn(key));
+        let cut;
+        try
+        {
+            cut = cutWorth(module, names, spentOn(key));
+        }
+        catch (e){
+            spoiled(store, key, e);
+            return null;
+        }
         noteCut(key, names.size, cut?.length ?? null, module.length);
-        return cut === null ? keep(module) : new Cut(cut);
+        return cut === null ? keep(module) : new Cut(cut, key);
     };
+    /**
+     * A stored module whose bytes are none goes: it is a miss as one not there is, its regions
+     * are made again, and it would be met at every run. Said as a loss, by its name.
+     * @param {any} store @param {string} key @param {unknown} why
+     */
+    const spoiled = (store, key, why)=>{
+        if (spoiledKeys.has(key))
+        {
+            return;
+        }
+        spoiledKeys.add(key);
+        settings.onLoss?.(`the stored translation ${key} does not read, it is made again: ${why}`);
+        // Past the read it was found in.
+        queueMicrotask(()=>store.forget?.(key));
+    };
+    /** The modules a translator was to make and the store had no more, till next asked for.
+     * @type {Set<string>} */
+    const absent = new Set();
+    /** Those let go so, each said once. @type {Set<string>} */
+    const spoiledKeys = new Set();
     /** @param {(import('./cache.js').StoredRegion | null)[]} wanted */
     const namesOf = wanted=>new Set(wanted.map(one=>one?.exportName ?? 'r0'));
     /**
@@ -1086,9 +1115,10 @@ export function createStore(state){
             if (made === null)
             {
                 const here = await store.withRecord(key, (/** @type {Uint8Array} */ record)=>
-                    takeModule(key, moduleIn(record), wanted, bytes=>bytes.slice()));
+                    takeModule(store, key, moduleIn(record), wanted, bytes=>bytes.slice()));
                 if (here === null)
                 {
+                    absent.add(key);
                     throw new Error('the store let the module go before it was compiled');
                 }
                 cut.key = here instanceof Cut ? undefined : key;
@@ -1103,7 +1133,7 @@ export function createStore(state){
             making.length = made.length;
             return made.module;
         } };
-        const cut = new Cut(making);
+        const cut = new Cut(making, key);
         return cut;
     };
     /**
@@ -1139,6 +1169,7 @@ export function createStore(state){
             return compiled;
         }
         catch (e){
+            spoiled(store, key, e);
             refused.batch = (refused.batch ?? 0) + 1;
             refused[`batch: ${String(e).slice(0, 120)}`] = 1;
             return null;
@@ -1159,21 +1190,23 @@ export function createStore(state){
         const compiled = sharedModule(key);
         if (compiled !== undefined)
         {
-            return takeModule(key, compiled, wanted);
+            return takeModule(store, key, compiled, wanted);
         }
-        if (rt.holding() && rt.makesStored(store))
+        // One found gone is looked for first: a hit without its module is a miss.
+        if (rt.holding() && rt.makesStored(store) && !absent.delete(key))
         {
             return madeApart(store, key, wanted);
         }
         if (typeof store.withRecord === 'function')
         {
             return store.withRecord(key, (/** @type {Uint8Array} */ record)=>takeModule(
-                key, moduleIn(record), wanted, module=>compileStored(store, key, module)));
+                store, key, moduleIn(record), wanted, module=>compileStored(store, key, module)));
         }
         const answer = bytes(key);
         return answer instanceof Promise
-            ? answer.then(got=>takeModule(key, moduleIn(got), wanted))
-            : answer === undefined ? undefined : takeModule(key, moduleIn(answer), wanted);
+            ? answer.then(got=>takeModule(store, key, moduleIn(got), wanted))
+            : answer === undefined ? undefined
+                : takeModule(store, key, moduleIn(answer), wanted);
     };
     // Current region records name their modules by key. Decode them inside
     // the Cellar read. An older record with inline wasm needs an owned read
@@ -1688,6 +1721,7 @@ export function createStore(state){
         }).then(answered, answered);
     };
     return {
+        spoiled,
         regionKey,
         storeKey,
         besideKey,

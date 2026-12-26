@@ -617,6 +617,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
                 // A frame that does not read is no record: gone, and made again.
                 counts.unreadable++;
                 counts.misses++;
+                said(`the stored translation ${key} does not read, it is made again`);
                 reader.drop(recordAt);
                 return null;
             }

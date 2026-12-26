@@ -27,7 +27,7 @@ import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
 import { RELAXED_READS, REFUSALS, UNSUPPORTED, addCounted, anyOk, relaxedX87Reads, rowAt,
     okCount, refuseRow, rowMessage, rowOk } from './batch-rows.js';
-import { packWords } from './cache.js';
+import { UNREADABLE, packWords } from './cache.js';
 import { NamedModules } from './named-modules.js';
 import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportOf, listHas, placeOf }
     from './record-words.js';
@@ -888,6 +888,11 @@ export function createPublish(state, onPublished){
         for (let i = 0; i < records.length && batch.how !== undefined; i++)
         {
             tally(counts.relinkHow, batch.how[i]);
+            const { moduleKey: from } = records[i];
+            if (batch.how[i].endsWith(UNREADABLE) && from !== undefined && store)
+            {
+                rt.spoiled(store, from, 'a relink could take no function of it');
+            }
         }
         ({ batch, compiled } = compiledHere(batch, compiled, records));
         const { rows } = batch;
@@ -1145,6 +1150,13 @@ export function createPublish(state, onPublished){
                         share(key, module, bytes.length);
                     }
                 }, (/** @type {unknown} */ e)=>{
+                    const key = source instanceof Cut ? source.from : source;
+                    const store = rt.storeHere();
+                    if (e instanceof WebAssembly.CompileError && typeof key === 'string'
+                        && store !== null)
+                    {
+                        rt.spoiled(store, key, e);
+                    }
                     refused.batch = (refused.batch ?? 0) + 1;
                     refused[`batch: ${String(e).slice(0, 120)}`] = 1;
                     batch.compiled.set(source, null);
@@ -1239,6 +1251,11 @@ export function createPublish(state, onPublished){
                 if (instance !== null)
                 {
                     published += place(one, words, at, instance, relink);
+                }
+                else if (relink === undefined)
+                {
+                    // Its module was none, or the engine would not take it: made without.
+                    askAgain(one);
                 }
             }
             uncoverKeys(batch.covers);
