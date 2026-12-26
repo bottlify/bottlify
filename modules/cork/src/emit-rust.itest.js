@@ -13,18 +13,21 @@
 
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { corpus, HOST } from '../../../tools/lib/emit-corpus.mjs';
 import { digestOf, tablesOf } from '../scripts/build-emit-rust.mjs';
 import { emitRegion } from './emit/region.js';
 import { finishModule, prepareModule } from './emit/module.js';
-import { Answer, compileRustEmitter, createRustEmitter, PLACE_BYTES } from './emit-rust.js';
-import { SOURCE_SHA256 } from './emit-rust.bytes.js';
+import { Answer, PLACE_BYTES, createRustEmitter, loadRustEmitter } from './emit-rust.js';
+import { SOURCE_SHA256, WASM_SHA256 } from './emit-rust.built.js';
 import { formRegion } from './region.js';
 import { ownLayout } from './runtime/layout.js';
 import { integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 import { ModuleBuilder } from './wasm/encoder.js';
+
+const MODULE = await loadRustEmitter();
 
 const RAM = 16 << 20;
 /** The corpus regions of integer and SSE instructions alone, at least so many of which it takes. */
@@ -108,7 +111,7 @@ function answered(rust){
 /** @param {Iterable<{ name: string, code: Uint8Array, at: number, entry: number }>} regions */
 function compare(regions){
     const memory = guestMemory();
-    const rust = createRustEmitter(memory, EMITTER_AT);
+    const rust = createRustEmitter(memory, EMITTER_AT, MODULE);
     let loaded = null;
     let taken = 0;
     /** @type {{ name: string, why: string }[]} */
@@ -138,7 +141,9 @@ test('the module is built from the sources beside it, its tables from the decode
     assert.equal(readFileSync(new URL('./emit-rust/tables.rs', import.meta.url), 'utf8'),
         tablesOf().text, 'decode/table.js or helpers.js changed: run build-emit-rust.mjs');
     assert.equal(SOURCE_SHA256, digestOf(), 'emit-rust/ changed: run build-emit-rust.mjs');
-    assert.ok(WebAssembly.Module.imports(compileRustEmitter()).every(({ kind })=>
+    assert.equal(createHash('sha256').update(readFileSync(new URL('./emit-rust.wasm',
+        import.meta.url))).digest('hex'), WASM_SHA256, 'emit-rust.wasm is another build\'s');
+    assert.ok(WebAssembly.Module.imports(MODULE).every(({ kind })=>
         kind !== 'function'), 'it calls nothing outside');
 });
 

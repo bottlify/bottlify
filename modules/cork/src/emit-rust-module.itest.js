@@ -14,11 +14,13 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { batchesOf } from '../../../tools/lib/two-emitters.mjs';
 import { beginRustModule } from './emit-rust-module.js';
-import { rustEmitter } from './emit-rust-told.js';
+import { loadRustEmitter, rustEmitter } from './emit-rust-told.js';
 import { PLACE_BYTES } from './emit-rust.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { ModuleFunctions } from './runtime/module-functions.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
+
+const MODULE = await loadRustEmitter();
 
 const PAGE = 65536;
 const ROOM = 16 << 20;
@@ -87,7 +89,7 @@ const apart = (one, other)=>{
 
 /** @param {number} room @param {number} every */
 function gate(room, every){
-    const emitting = rustEmitter(memory, AT);
+    const emitting = rustEmitter(memory, AT, MODULE);
     let made = 0, left = 0;
     for (const { name, jobs, ...under } of [...batchesOf(32)].filter((_, k)=>k % every === 0))
     {
@@ -117,7 +119,7 @@ test('in a room too small, grown as it is met', ()=>{
 });
 
 test('functions taken from a stored module among those emitted: the same', ()=>{
-    const emitting = rustEmitter(memory, AT);
+    const emitting = rustEmitter(memory, AT, MODULE);
     let taken = 0;
     for (const { name, jobs, ...under } of [...batchesOf(32)].filter((_, k)=>k % 5 === 0))
     {

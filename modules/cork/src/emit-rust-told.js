@@ -10,6 +10,7 @@
  */
 
 import { rustEmitterBy } from './emit-rust-regions.js';
+export { loadRustEmitter } from './emit-rust.js';
 import { RUNTIME_HELPERS, kindOfRoutine, routineKinds } from './helpers.js';
 
 /** @typedef {import('./region.js').Region} Region */
@@ -146,7 +147,7 @@ export function tellRegion(region, exports, view, bytes){
 }
 
 /** `rustEmitterBy` of regions formed here too.
- * @param {WebAssembly.Memory} memory @param {number} place
- * @param {Parameters<typeof rustEmitterBy>[3]} [options] */
-export const rustEmitter = (memory, place, options)=>
-    rustEmitterBy(tellRegion, memory, place, options);
+ * @param {WebAssembly.Memory} memory @param {number} place @param {WebAssembly.Module} module
+ * @param {Parameters<typeof rustEmitterBy>[4]} [options] */
+export const rustEmitter = (memory, place, module, options)=>
+    rustEmitterBy(tellRegion, memory, place, module, options);

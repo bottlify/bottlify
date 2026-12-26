@@ -14,7 +14,7 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { imageEntries, images, IMAGE_BASE, RUN_OPTIONS } from '../../../tools/lib/emit-corpus.mjs';
-import { rustEmitter } from './emit-rust-told.js';
+import { loadRustEmitter, rustEmitter } from './emit-rust-told.js';
 import { emitFirstBy } from './emit/region.js';
 import { formRegion, formedWith } from './region.js';
 import { relinkBatch } from './runtime/emit-built.js';
@@ -25,6 +25,8 @@ import { ALONE, batchOptions, LEAST, memory } from './testing/emit-rust.fixture.
 import { HOST_PORT, hostedProgram } from './testing/integer-programs.js';
 import { random } from './testing/sequences.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
+
+const MODULE = await loadRustEmitter();
 
 /** A page of the guest's. */
 const FRAME = 4096;
@@ -106,7 +108,7 @@ const calling = ()=>Array.from({ length: HOSTED }, (_, seed)=>{
                 const wanted = relinkBatch(asked.relink, layout, features, under);
                 const rows = structuredClone(wanted.rows);
                 const module = Buffer.from(wanted.module);
-                const { emitter, told } = rustEmitter(memory, 1024);
+                const { emitter, told } = rustEmitter(memory, 1024, MODULE);
                 emitFirstBy(emitter);
                 const got = relinkBatch(asked.relink, layout, features, under);
                 emitFirstBy(null);

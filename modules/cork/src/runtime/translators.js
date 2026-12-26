@@ -638,6 +638,11 @@ export function createTranslators(state){
                     translator.words = batchWords(workspace);
                     translator.progress = data.progress ?? current;
                 }
+                if (data.noRust !== undefined)
+                {
+                    refused[`emitter in Rust: ${data.noRust}`] = 1;
+                    settings.onLoss?.(`the emitter in Rust did not load: ${data.noRust}`);
+                }
                 translator.ready = true;
                 // What waited for it goes now.
                 rt.sendNext();

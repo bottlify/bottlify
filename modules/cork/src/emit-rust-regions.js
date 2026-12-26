@@ -156,13 +156,13 @@ class Made {
  * The Rust as the emitter a thread asks first (`emitFirstBy`), and what came of it.
  * @param {typeof import('./emit-rust-told.js').tellRegion | null} tell  for one formed here
  * @param {WebAssembly.Memory} memory  a shared one @param {number} place  where it lies in it
- * @param {{ room?: number, module?: WebAssembly.Module, counts?: boolean,
- *     layers?: boolean, guest?: boolean }} [options]
+ * @param {WebAssembly.Module} module  `loadRustEmitter`'s
+ * @param {{ room?: number, counts?: boolean, layers?: boolean, guest?: boolean }} [options]
  *     room: the bytes there, `PLACE_BYTES` by default; counts: takes nothing, the JavaScript's
  *     time counted the same way; layers: what each region left needs is counted, in garbage;
  *     guest: the memory is the program's own, whose code it forms where it lies
  */
-export function rustEmitterBy(tell, memory, place, { room, module, counts = false, layers = false,
+export function rustEmitterBy(tell, memory, place, module, { room, counts = false, layers = false,
     guest = false } = {})
 {
     const rust = createRustEmitter(memory, place, module, room);

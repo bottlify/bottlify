@@ -8,11 +8,11 @@
  * with the Rust asked first, the plain JavaScript again once it returns. */
 
 import { emitFirstBy } from '../emit/region.js';
-import { rustEmitter } from '../emit-rust-told.js';
+import { loadRustEmitter, rustEmitter } from '../emit-rust-told.js';
 import * as built from '../runtime/emit-built.js';
 import { memory } from './emit-rust.fixture.js';
 
-const { emitter, told } = rustEmitter(memory, 1024);
+const { emitter, told } = rustEmitter(memory, 1024, await loadRustEmitter());
 
 /** How many regions the Rust emitted so far. */
 export const taken = ()=>told.taken.regions;

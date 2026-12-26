@@ -1575,7 +1575,7 @@
   "cork/src/emit-rust-opcodes.js",
   "cork/src/emit-rust-regions.js",
   "cork/src/emit-rust-told.js",
-  "cork/src/emit-rust.bytes.js",
+  "cork/src/emit-rust.built.js",
   "cork/src/emit-rust.js",
   "cork/src/emit/bases.js",
   "cork/src/emit/calls.js",
@@ -1648,7 +1648,6 @@
   "cork/src/scan.js",
   "cork/src/wasm/calls.js",
   "cork/src/wasm/encoder.js",
-  "cork/src/wasm/shared-import.js",
   "cork/src/whole.js"
  ]
 }

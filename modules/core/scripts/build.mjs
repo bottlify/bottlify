@@ -52,8 +52,8 @@ const VENDOR_ARTIFACTS = [
 /** Files that must travel with the package, copied from the repository root. */
 const LEGAL = ['LICENSE', 'THIRD-PARTY-NOTICES.md'];
 
-/** The chunks the entries are split into (`chunkNames` below). */
-const CHUNK = /^(?:core|cork)-.+-[A-Z0-9]{8}\.js$/;
+/** The chunks the entries are split into (`chunkNames` below), and the emitter in Rust. */
+const CHUNK = /^(?:core|cork)-.+-[A-Z0-9]{8}\.(?:js|wasm)$/;
 
 /**
  * Removes the last build's chunks, whose names carry their contents' hash.
@@ -271,16 +271,23 @@ await rename(join(DIST, 'index.js'), join(DIST, 'core.js'));
 // the same define. Node's worker and zlib are for a test process, never a page.
 await mkdir(join(DIST, 'cork'), { recursive: true });
 await removeChunks(join(DIST, 'cork'));
+// The emitter in Rust, compiled as it is fetched: named as a chunk is, so that no cache answers
+// a translator with another build's.
+const rustEmitter = await readFile(join(CORK_SRC, 'emit-rust.wasm'));
+const rustFile = `cork-emit-rust-${createHash('sha256').update(rustEmitter).digest('hex')
+    .slice(0, 8).toUpperCase()}.wasm`;
+await writeFile(join(DIST, 'cork', rustFile), rustEmitter);
 await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     bundle: true,
     format: 'esm',
     platform: 'browser',
     target: ['es2022'],
-    external: ['node:worker_threads', 'node:zlib'],
+    external: ['node:worker_threads', 'node:zlib', 'node:fs/promises'],
     minify: !readable,
     sourcemap: false,
     inject: [HOST_GLOBALS],
-    define: DIAGNOSTICS_OFF,
+    define: { ...DIAGNOSTICS_OFF,
+        'import.meta.BOTTLIFY_EMIT_RUST': JSON.stringify(`./${rustFile}`) },
 }, { 'cork-engine': { page: ['index.js'] },
     'cork-translator': { worker: ['runtime/translator.worker.js'] },
     'cork-translator-rust': { worker: ['runtime/translator-rust.worker.js'] } });

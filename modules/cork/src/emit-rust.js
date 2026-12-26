@@ -11,9 +11,8 @@
  */
 
 import { tellHelpers } from './emit-rust-helpers.js';
-import { MODULE_BASE64, STATICS, TABLE } from './emit-rust.bytes.js';
+import { STATICS, TABLE } from './emit-rust.built.js';
 import { bufferReaching } from '@bottlify/cellar';
-import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** Why a region is not its own, by the answer's first word (`Why` of `emit-rust/lib.rs`). */
 export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room',
@@ -38,29 +37,45 @@ export const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
 /** The bytes an instance is placed in, 16 bytes aligned. */
 export const PLACE_BYTES = BEFORE + TABLES;
 
-/** The module's bytes, no object made of each. */
-function moduleBytes(){
-    const text = atob(MODULE_BASE64);
-    const bytes = new Uint8Array(text.length);
-    for (let at = 0; at < bytes.length; at++)
+/** The module's file, beside this one; a package's build gives it a name with its digest. */
+const FILE = /** @type {{ BOTTLIFY_EMIT_RUST?: string }} */ (import.meta).BOTTLIFY_EMIT_RUST
+    ?? './emit-rust.wasm';
+
+/** @param {URL} url @returns {Promise<WebAssembly.Module>} */
+export async function compileFrom(url){
+    if (url.protocol === 'file:')
     {
-        bytes[at] = text.charCodeAt(at);
+        const { readFile } = await import('node:fs/promises');
+        return WebAssembly.compile(await readFile(url));
     }
-    return bytes;
+    const answer = await fetch(url);
+    if (!answer.ok)
+    {
+        throw new Error(`${url.href}: ${answer.status}`);
+    }
+    // Compiled as it comes, its bytes never in the heap; a server that names the file another
+    // type is not taken for that.
+    return answer.headers.get('content-type') === 'application/wasm'
+        ? WebAssembly.compileStreaming(answer) : WebAssembly.compile(await answer.arrayBuffer());
 }
 
-/** The emitter's module, compiled. */
-export const compileRustEmitter = ()=>new WebAssembly.Module(
-    /** @type {Uint8Array<ArrayBuffer>} */ (withSharedMemoryImport(moduleBytes())));
+/** @type {Promise<WebAssembly.Module> | null} */
+let compiling = null;
+/** The emitter's module, compiled once a thread; a failure is not kept, so it is tried again. */
+export const loadRustEmitter = ()=>compiling ??= compileFrom(new URL(FILE, import.meta.url))
+    .catch(e=>{
+        compiling = null;
+        throw e;
+    });
 
 /**
  * An instance in the memory the guest's code lies in: one thread's, `room` bytes from `at` its
  * own. A region whose tables pass that room is left (`WHY`).
  *
  * @param {WebAssembly.Memory} memory  shared @param {number} at
- * @param {WebAssembly.Module} [module] @param {number} [room]
+ * @param {WebAssembly.Module} module  `loadRustEmitter`'s @param {number} [room]
  */
-export function createRustEmitter(memory, at, module = compileRustEmitter(), room = PLACE_BYTES){
+export function createRustEmitter(memory, at, module, room = PLACE_BYTES){
     const buffer = bufferReaching(memory, at + room);
     const stack = at + BEFORE - STACK;
     // Its statics that begin as zeros are not in the module: the room may be another's old one.

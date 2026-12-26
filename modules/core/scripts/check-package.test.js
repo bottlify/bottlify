@@ -35,6 +35,7 @@ const core = [
     { path: 'dist/cork/index.js', size: 4096 },
     { path: 'dist/cork/translator.worker.js', size: 4096 },
     { path: 'dist/cork/translator-rust.worker.js', size: 4096 },
+    { path: 'dist/cork/cork-emit-rust-0123ABCD.wasm', size: 900 * 1024 },
     { path: 'package.json', size: 64 },
     { path: 'LICENSE', size: 64 },
     { path: 'THIRD-PARTY-NOTICES.md', size: 64 },
@@ -42,6 +43,16 @@ const core = [
 
 test('a dist without the optional binaries passes', ()=>{
     assert.deepEqual(packageProblems(core, manifest), []);
+});
+
+test('a dist without the emitter in Rust, or with a stub of it, fails', ()=>{
+    const name = 'dist/cork/cork-emit-rust-0123ABCD.wasm';
+    const others = core.filter(({ path })=>path !== name);
+    for (const files of [others, [...others, { path: name, size: 1024 }]])
+    {
+        assert.deepEqual(packageProblems(files, manifest),
+            ['dist/cork/cork-emit-rust-*.wasm: not in the tarball, or too small']);
+    }
 });
 
 test('a binary present is held to the size floor', ()=>{
@@ -100,17 +111,24 @@ test('a chunk a built module names is packed, and one nothing names is an old bu
         'dist/core-chunk-AAAAAAAA.js': 'var a=()=>import("./core-inguest.x86-BBBBBBBB.js");',
         'dist/core-inguest.x86-BBBBBBBB.js': '',
         'dist/cork/index.js': 'import"./cork-chunk-CCCCCCCC.js";',
-        'dist/cork/cork-chunk-CCCCCCCC.js': '',
+        'dist/cork/cork-chunk-CCCCCCCC.js': 'new URL("./cork-emit-rust-EEEEEEEE.wasm",u)',
+        'dist/cork/cork-emit-rust-EEEEEEEE.wasm': '',
     };
     /** @param {string} path */
     const read = path=>/** @type {Record<string, string>} */ (built)[path] ?? '';
     const files = Object.keys(built).map(path=>({ path }));
     assert.deepEqual(chunkProblems(files, read), []);
-    assert.deepEqual(chunkProblems(files.filter(({ path })=>!/BBBB|CCCC/.test(path)), read), [
+    assert.deepEqual(chunkProblems(files.filter(({ path })=>!/BBBB|CCCC|EEEE/.test(path)), read), [
         'dist/core-inguest.x86-BBBBBBBB.js: named by dist/core-chunk-AAAAAAAA.js, '
             + 'not in the tarball',
         'dist/cork/cork-chunk-CCCCCCCC.js: named by dist/cork/index.js, not in the tarball',
     ]);
     assert.deepEqual(chunkProblems([...files, { path: 'dist/core-chunk-DDDDDDDD.js' }], read),
         ['dist/core-chunk-DDDDDDDD.js: a chunk no built module names']);
+    assert.deepEqual(chunkProblems(files.filter(({ path })=>!/EEEE/.test(path)), read),
+        ['dist/cork/cork-emit-rust-EEEEEEEE.wasm: named by dist/cork/cork-chunk-CCCCCCCC.js, '
+            + 'not in the tarball']);
+    assert.deepEqual(chunkProblems([...files,
+        { path: 'dist/cork/cork-emit-rust-FFFFFFFF.wasm' }], read),
+    ['dist/cork/cork-emit-rust-FFFFFFFF.wasm: a chunk no built module names']);
 });

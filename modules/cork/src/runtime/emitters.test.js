@@ -87,7 +87,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
             /^the emitter in Rust has no code for it: room/));
         const nowhere = await answerOf(null, 'alone');
         assert.deepEqual(nowhere.failed,
-            CODE.map(()=>'the run has no room for the emitter in Rust'));
+            CODE.map(()=>'the emitter in Rust is not here: no room for it, or not loaded'));
         const sum = noEmitters();
         addEmitters(sum, counted.emitters);
         addEmitters(sum, asked.emitters);

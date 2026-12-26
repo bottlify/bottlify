@@ -10,7 +10,7 @@
  * reason, and the interpreter's to run. What it does not form is formed here as elsewhere.
  */
 
-import { rustEmitter } from '../emit-rust-told.js';
+import { loadRustEmitter, rustEmitter } from '../emit-rust-told.js';
 import { FORMING } from './first-forming.js';
 import { relinkForming } from './relink-forming.js';
 import { createScanJobs } from './scan-job.js';
@@ -23,14 +23,14 @@ await translate({
     relinkForming,
     firstForming: FORMING,
     scanJobs: createScanJobs,
-    load: async()=>({ rustEmitter }),
+    load: async()=>({ loadRustEmitter, rustEmitter }),
     first(emitter){
         rust = emitter;
     },
     emitRegion(context, region, options){
         if (rust === null)
         {
-            throw new Error('the run has no room for the emitter in Rust');
+            throw new Error('the emitter in Rust is not here: no room for it, or not loaded');
         }
         const made = rust.ask(context, region, options);
         if (made === null)
