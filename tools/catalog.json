@@ -2568,6 +2568,17 @@
    ]
   },
   {
+   "path": "tools/lib/guest-code.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Core's own guest code and its call stubs as programs for a translator's gates, at either width",
+   "command": "",
+   "tests": [
+    "modules/cork/src/emit-rust-guest.itest.js"
+   ]
+  },
+  {
    "path": "tools/lib/two-emitters.mjs",
    "category": "lib",
    "kind": "library",

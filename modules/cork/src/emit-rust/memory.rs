@@ -183,6 +183,11 @@ impl Emitter<'_> {
         }
     }
 
+    /// Pushes no place, for a helper that takes one and is given none.
+    pub fn no_place(&mut self) {
+        if self.cfg.memory64 { self.b.i64(0) } else { self.b.i32(0) };
+    }
+
     /// The address on the stack as its frame's place in the table.
     pub fn frame_slot(&mut self) {
         self.b.i32(16).op(op::SHR_U);
