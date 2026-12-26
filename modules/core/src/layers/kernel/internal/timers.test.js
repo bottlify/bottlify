@@ -288,3 +288,44 @@ test('a periodic timer first due between two milliseconds comes due at whole one
     assert.deepEqual(woke, [1000.97, 1016, 1032, 1048]);
 });
 
+test('a call the host holds has its deadline among the machine\'s, until it is answered', ()=>{
+    const h = harness();
+    const a = h.thread('a');
+    const b = h.thread('b');
+    h.sched.block(b, 'an event', { deadline: 500, result: 1 });
+    h.sched.parkUntil(a, 30);
+    a.awaitingHost = true;
+    assert.equal(h.sched.nextDeadline(), 30, 'the sooner of the two');
+    // A call made inside it says its own, and the outer one its own again.
+    h.sched.parkUntil(a, 20);
+    assert.equal(h.sched.nextDeadline(), 20);
+    h.sched.parkUntil(a, Infinity);
+    assert.equal(h.sched.nextDeadline(), 500, 'one that waits for ever has none');
+    h.sched.parkUntil(a, 40);
+    a.awaitingHost = false;
+    assert.equal(h.sched.nextDeadline(), 500, 'answered, it has none');
+});
+
+test('a held call\'s deadline come ends the machine\'s wait and is not the thread\'s answer', ()=>{
+    const h = harness();
+    const a = h.thread('a');
+    h.sched.parkUntil(a, 30);
+    a.awaitingHost = true;
+    const { ran } = h.sched.runOnce();
+    assert.equal(h.now(), 30);
+    assert.equal(ran, null, 'the call has not answered');
+    assert.equal(a.state, 'ready');
+    assert.equal(h.sched.nextDeadline(), null, 'passed once');
+});
+
+test('a block a held call\'s answer makes keeps its own deadline', ()=>{
+    const h = harness();
+    const a = h.thread('a');
+    h.sched.parkUntil(a, 30);
+    a.awaitingHost = true;
+    h.sched.block(a, 'an event', { deadline: 70, result: 1 });
+    a.awaitingHost = false;
+    assert.equal(h.sched.nextDeadline(), 70);
+    h.sched.parkUntil(a, 10);
+    assert.equal(h.sched.nextDeadline(), 70, 'and nothing parks a thread that is blocked');
+});
