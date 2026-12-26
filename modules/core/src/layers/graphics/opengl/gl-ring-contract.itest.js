@@ -35,7 +35,7 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { GL_BLOCK, GL_DOUBT, GL_RECORD_BYTES as MOST, SHADOW } from '../seam/block.js';
+import { GL_BLOCK, GL_RINGS, GL_DOUBT, GL_RECORD_BYTES as MOST, SHADOW } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
 import { isDraw, whyLeft } from './draws-left.js';
 import { GL_COMMANDS, routineShape } from './commands.js';
@@ -65,6 +65,9 @@ const HDC = 0x900d;
  * count of those. */
 const [RINGS, RUNG, RINGS_AT] = [0x7100, 0x7200, 7];
 let rang = 0;
+/** The marks passed with nobody to ring for, and what says at each call which it is. */
+let still = 0;
+let turns = 1;
 const SIDE = 8;
 /** A double-buffered format with depth and stencil, so a clear of either has a buffer to reach. */
 const FORMAT = 9;
@@ -165,6 +168,11 @@ const machine = ()=>{
         const context = read(TEBS[thread] + TEB_GL_CONTEXT);
         const head = ()=>(context === 0 ? 0 : read(context + SHADOW.COMMAND_HEAD));
         const [rung, from] = [read(RUNG), head()];
+        // A second executor comes and goes between any two calls: rung for only while it is there.
+        turns = Math.imul(turns, 0x41c64e6d) + 12345 | 0;
+        const beside = context !== 0 && (turns >> 16 & 1) === 1;
+        context !== 0 && host.writePhysical(context + GL_RINGS,
+            new Uint8Array(u32(beside ? 0xffffffff : 0)));
         /** @type {number[]} */
         const code = [];
         for (const value of [...args].reverse())
@@ -182,9 +190,11 @@ const machine = ()=>{
         host.writeReg32('esp', STACK);
         runToHalt(host);
         const to = head();
-        const rings = routineShape(name).ringsAt > 0 && from >>> RINGS_AT !== to >>> RINGS_AT;
-        assert.equal(read(RUNG) - rung, rings ? 1 : 0, `${name} from ${from} to ${to}`);
-        rang += rings ? 1 : 0;
+        const passed = routineShape(name).ringsAt > 0 && from >>> RINGS_AT !== to >>> RINGS_AT;
+        assert.equal(read(RUNG) - rung, passed && beside ? 1 : 0,
+            `${name} from ${from} to ${to}, ${beside ? 'one beside' : 'alone'}`);
+        rang += passed && beside ? 1 : 0;
+        still += passed && !beside ? 1 : 0;
         for (const [register, value] of KEPT)
         {
             assert.equal(host.readReg32(register) >>> 0, value, `${name} keeps ${register}`);
@@ -2743,6 +2753,24 @@ test('a matrix stack is in no doubt until it is full or empty, each its own', ()
     }
 });
 
+test('the engine\'s turns say in each context\'s block whether a thread may run beside them',
+    ()=>{
+        const processor = machine();
+        const { ring } = pair(processor);
+        const said = ()=>{
+            const word = (/** @type {number} */ at)=>new Uint32Array(
+                processor.host.readPhysical(at, 4).slice().buffer)[0];
+            return word(word(TEBS[0] + TEB_GL_CONTEXT) + GL_RINGS);
+        };
+        ring.gl('glGetError');
+        assert.equal(said(), 0, 'none until a turn says so');
+        for (const beside of [false, true, true, false, true])
+        {
+            ring.opengl.drainRings(1 << 14, beside);
+            assert.equal(said(), beside ? 0xffffffff : 0);
+        }
+    });
+
 test('a ring played while its thread stands inside a routine settles no doubt', ()=>{
     const processor = machine();
     const { ring } = pair(processor);
@@ -2917,5 +2945,5 @@ test('the report says why each draw was left to the host, a ring full too',
 
 test('the draws of these programs took the ring past its marks, or their rings were never held to'
     + ' anything', ()=>{
-    assert.ok(rang > 20, `${rang} rings`);
+    assert.ok(rang > 20 && still > 20, `${rang} rings, ${still} marks passed with nobody beside`);
 });

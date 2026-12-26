@@ -2032,8 +2032,10 @@ export function createGraphicsModule(){
                 /**
                  * The Direct3D 8 and 9 and OpenGL command rings played where they hold
                  * `RING_DRAIN_BYTES` or more: called between the engine's turns.
+                 *
+                 * @param {boolean} beside  whether the program's threads may run beside this one
                  */
-                drainRings: ()=>state.seam?.drainRings?.(RING_DRAIN_BYTES),
+                drainRings: beside=>state.seam?.drainRings?.(RING_DRAIN_BYTES, beside),
 
                 gdiDrawing: guarded('gdiDrawing', ()=>gdi),
             };

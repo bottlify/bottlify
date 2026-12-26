@@ -51,7 +51,7 @@ const NO_OPENGL = Object.freeze({
  *                       entry: (name: string) => ((args: number[]) => number) | null },
  *             diagnostics: () => any,
  *             figures: () => import('../figures.js').FrameFigures | null,
- *             drainRings: (least: number) => number,
+ *             drainRings: (least: number, beside: boolean) => number,
  *             shadow: () => any, screenHeld: () => number,
  *             presentedWindow: () => { window: number, fullscreen: boolean } | null,
  *             shownIn: import('./present-window.js').ShownIn, windowRepainted: () => void }}
@@ -110,8 +110,8 @@ export function createGraphicsLibraries(deps){
          *
          * @param {number} least
          */
-        drainRings: least=>(parts.direct3d.made()?.drainRings(least) ?? 0)
-            + (parts.opengl.made()?.drainRings(least) ?? 0),
+        drainRings: (least, beside)=>(parts.direct3d.made()?.drainRings(least) ?? 0)
+            + (parts.opengl.made()?.drainRings(least, beside) ?? 0),
 
         diagnostics(){
             const direct3d = parts.direct3d.made();

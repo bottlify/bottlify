@@ -428,7 +428,7 @@ export function processController(deps){
                     if (drainRings)
                     {
                         journal.begin('ring-drain', journal.PhaseKind.HOST);
-                        drainRings();
+                        drainRings(cpu.executors().length > 0);
                         journal.end('ring-drain');
                     }
 

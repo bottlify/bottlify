@@ -526,7 +526,7 @@ export function machine(version, guestCode, options = {}){
          *
          * @param {number} least
          */
-        drain: least=>libraries.drainRings(least),
+        drain: least=>libraries.drainRings(least, true),
         /** A pointer's bytes: where a structure's pointer field or the next out-parameter is. */
         word,
         /**
