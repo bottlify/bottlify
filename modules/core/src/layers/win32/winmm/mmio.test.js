@@ -1164,6 +1164,68 @@ test('a RIFF written through the program\'s procedure reaches it with its sizes'
     assert.equal(messages.at(-1), MMIOM_CLOSE);
 });
 
+test('a 64-bit program\'s MMIOINFO is where mmsystem.h has its fields, its addresses whole',
+    async()=>{
+        const base = 2 ** 32 + 0x10000;
+        const [record, got, block, into] = [base, base + 0x100, base + 0x200, base + 0x400];
+        const guest = guestOver(new Uint8Array(0x4000), 8, [], 0, base);
+        const image = riffImage().subarray(0, 0x100);
+        let next = base + 0x1000;
+        /** @type {{ record: number, message: number, first: number, second: number }[]} */
+        const calls = [];
+        const PROC = 2 ** 32 + 0x401000;
+        const files = fakeVolume({});
+        const fns = /** @type {any} */ (createMmioFunctions({ guest, files,
+            allocate: size=>(next += 0x400, assert.ok(size <= 0x400), next - 0x400),
+            free: ()=>{},
+            callerThread: ()=>null,
+            call: async(entry, [own, message, first, second])=>{
+                assert.equal(entry, PROC);
+                calls.push({ record: own, message, first, second });
+                if (message === MMIOM_READ)
+                {
+                    const at = guest.u32(own + 68); // lDiskOffset
+                    const bytes = image.subarray(at, at + second);
+                    guest.setBytes(first, bytes);
+                    guest.set32(own + 68, at + bytes.length);
+                    return bytes.length;
+                }
+                return 0;
+            } }));
+
+        // A memory file over the caller's block.
+        guest.setBytes(block, image);
+        guest.set32(record + 4, fourcc('MEM '));
+        guest.set32(record + 28, image.length); // cchBuffer
+        guest.setPtr(record + 32, block); // pchBuffer
+        const memory = fns.mmioOpenW.handler([0, record, MMIO_READ]);
+        assert.notEqual(memory, 0);
+        assert.equal(fns.mmioSeek.handler([memory, 8, SEEK_SET]), 8);
+        guest.fill(got, 0xff, 104);
+        assert.equal(fns.mmioGetInfo.handler([memory, got, 0]), 0);
+        assert.deepEqual([8, 32, 40, 48, 56, 92].map(at=>guest.ptr(got + at)), [0, block, block + 8,
+            block + image.length, block + image.length, memory],
+        'pIOProc, pchBuffer, pchNext, pchEndRead, pchEndWrite, hmmio');
+        assert.equal(guest.u32(got + 28), image.length, 'cchBuffer');
+        assert.equal(guest.u32(got + 100), 0xffffffff, 'a hundred bytes and no more');
+        guest.setPtr(got + 40, block + 12);
+        assert.equal(fns.mmioSetInfo.handler([memory, got, 0]), 0);
+        assert.equal(fns.mmioSeek.handler([memory, 0, SEEK_CUR]), 12, 'where the program stands');
+
+        // A file through the program's own procedure, handed in pIOProc.
+        guest.fill(record, 0, 100);
+        guest.setPtr(record + 8, PROC);
+        guest.setText(into, 'C:\\a.xyz', true);
+        const own = await fns.mmioOpenW.handler([into, record, MMIO_READ]);
+        assert.notEqual(own, 0);
+        assert.equal(calls[0].message, MMIOM_OPEN);
+        assert.ok(calls[0].record > 2 ** 32 && calls[0].first > 2 ** 32, 'its record and its name');
+        assert.equal(guest.ptr(calls[0].record + 8), PROC);
+        assert.equal(await fns.mmioRead.handler([own, into, 8]), 8);
+        assert.equal(calls.at(-1)?.first, into, 'the buffer it reads into');
+        assert.equal(guest.u32(into), fourcc('RIFF'));
+    });
+
 test('mmioFlush, and a close with bytes still in the buffer, send MMIOM_WRITEFLUSH', async()=>{
     const { memory, fns, state } = withProcedure(new Uint8Array(0));
     const record = memory.allocate(INFO.size);

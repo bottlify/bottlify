@@ -7,9 +7,9 @@
 /*
  * A program that fills its bottle with as many MiB as its command line says, then reads a file
  * through in pieces of 1 MiB. Meanwhile a neighbour writes the bytes on both sides of the buffer
- * and walks all the rest, so the buffer's own memory goes out while the read waits; and a reader
- * is ended in the middle of a read, its file closed. It prints a line a check, and ends with how
- * many failed.
+ * and walks all the rest, so the buffer's own memory goes out while the read waits; and, where
+ * the command line has a "!", a reader is ended in the middle of a read, its file closed. It
+ * prints a line a check, and ends with how many failed.
  */
 #include "rt.h"
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *, __SIZE_TYPE__, unsigned, unsigned);
@@ -90,7 +90,8 @@ int mainCRTStartup(void)
 {
     const char *line = GetCommandLineA();
     unsigned wanted = 0;
-    while (*line) { line++; }
+    int ends = 0;
+    while (*line) { ends |= *line++ == '!'; }
     while (line[-1] >= '0' && line[-1] <= '9') { line--; }
     while (*line) { wanted = wanted * 10 + (unsigned)(*line++ - '0'); }
     beside = VirtualAlloc(0, PIECE + 2 * ASIDE, 0x3000, 4);
@@ -101,14 +102,17 @@ int mainCRTStartup(void)
     }
     check("the bottle is filled", beside != 0 && count == wanted);
 
-    void *half = opened();
-    void *reader = CreateThread(0, 0, ended, half, 0, 0);
-    /* Not while it starts, which the loader's lock is held for. */
-    while (!reading) { Sleep(0); }
-    Sleep(1);
-    TerminateThread(reader, 0);
-    CloseHandle(half);
-    check("a thread ended in a read is ended", WaitForSingleObject(reader, 10000) == 0);
+    if (ends)
+    {
+        void *half = opened();
+        void *reader = CreateThread(0, 0, ended, half, 0, 0);
+        /* Not while it starts, which the loader's lock is held for. */
+        while (!reading) { Sleep(0); }
+        Sleep(1);
+        TerminateThread(reader, 0);
+        CloseHandle(half);
+        check("a thread ended in a read is ended", WaitForSingleObject(reader, 10000) == 0);
+    }
 
     void *beating = CreateThread(0, 0, neighbour, 0, 0, 0);
     void *file = opened();
@@ -127,7 +131,10 @@ int mainCRTStartup(void)
     wrong = 0;
     for (unsigned one = 1; one < count; one++)
     {
-        for (unsigned at = 0; at < MIB; at += 4096) { wrong += *(unsigned *)(blocks[one] + at) != one; }
+        for (unsigned at = 0; at < MIB; at += 4096)
+        {
+            wrong += *(unsigned *)(blocks[one] + at) != one;
+        }
     }
     check("the rest is as it was written", wrong == 0);
     ExitProcess(failures);

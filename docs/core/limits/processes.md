@@ -21,10 +21,6 @@
 - HeapLock and HeapUnlock check the handle and exclude nothing: other threads' heap calls go on
   meanwhile, each one whole, so a HeapWalk between them can meet a block another thread allocated
   or freed.
-- Two programs that nearly fill one bottle: only the first has its memory at places of its own,
-  which code finds without a table. A second that took much memory before the first grew holds some
-  of those places, and the first is slower there until the second ends (300 and 120 MiB in a
-  bottle of 512: 256 of the first's 4,846 frames of 64 KiB).
 - A thread made with no stack size of its own has what the image's header reserves, 1 MiB at least
   and 4 MiB at most, and the first thread 16 MiB at most, where Windows gives the whole: a stack is
   charged to the program's RAM as it is made. One asked for by its size (`CreateThread`) has that.

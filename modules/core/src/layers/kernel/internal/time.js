@@ -62,6 +62,8 @@ export function createHostClock(virtualNow){
 /** How far the guest's date may be off the host's, and how much guest time goes between looks. */
 const DATE_OFF_MS = 1000;
 const DATE_LOOK_MS = 100;
+/** The most of a millisecond a date carries: a number as large as one rounds more to the next. */
+const MOST_OF_A_TICK = 0.9995;
 
 /**
  * @param {Object} [options]
@@ -79,8 +81,9 @@ export function createClock({
 } = {})
 {
     const startedAt = now();
-    /** The date at guest time 0, and the guest time it was last held to the host's at. */
-    const dated = new Float64Array([startedAt, -Infinity]);
+    /** The date at guest time 0, whole, so that both move at the same ticks, which the end of a
+     * wait is at too; and the guest time it was last held to the host's at. */
+    const dated = new Float64Array([Math.floor(startedAt), -Infinity]);
     const [EPOCH, HELD] = [0, 1];
     // A move and its host reading go to every mirror together.
     const ms = new Float64Array(5);
@@ -104,10 +107,11 @@ export function createClock({
             const off = date() - (dated[EPOCH] + at);
             if (Math.abs(off) > DATE_OFF_MS)
             {
-                dated[EPOCH] += off;
+                dated[EPOCH] += Math.round(off);
             }
         }
-        ms[SYSTEM_MS] = dated[EPOCH] + at;
+        const whole = Math.floor(at);
+        ms[SYSTEM_MS] = dated[EPOCH] + whole + Math.min(at - whole, MOST_OF_A_TICK);
         return ms;
     };
     /** @type {((times: ClockReading) => void)[]} */
