@@ -479,9 +479,15 @@ export function createBackend(options){
     /** Each dynamic buffer's owner, whose frames its backings are numbered by.
      * @type {Map<any, any>} */
     const dynamicBuffers = new Map();
-    /** Buffers and textures let go of, each destroyed once its owner's cut `at` is submitted.
-     * @type {{ gpu: any, at: number, owner: any }[]} */
+    /** Buffers and textures let go of, the first `dyingCount`, each destroyed once its owner's
+     * cut `at` is submitted. @type {{ gpu: any, at: number, owner?: any }[]} */
     const dying = [];
+    let dyingCount = 0;
+    /** @param {{ gpu: any, at: number, owner?: any }} one @param {any} owner */
+    const dies = (one, owner)=>{
+        one.owner = owner;
+        dying[dyingCount++] = one;
+    };
     /** The copies of the renames made before the frame open now (`sendUploads`): they go with its
      * submit, or before it where a buffer is written or destroyed first. @type {any} */
     let carriedFirst = null;
@@ -512,15 +518,17 @@ export function createBackend(options){
     };
     /** Destroys what is let go of and no frame still to come reads. */
     const sweep = ()=>{
-        for (let i = dying.length - 1; i >= 0; i--)
+        for (let i = dyingCount - 1; i >= 0; i--)
         {
-            if (dying[i].at < dying[i].owner.frames.submits)
+            const { gpu, at, owner } = dying[i];
+            if (at < owner.frames.submits)
             {
-                forgetCarries(dying[i].gpu);
-                uploads.wrote(dying[i].gpu);
-                onScreen?.overwriting(dying[i].gpu);
-                dying[i].gpu.destroy();
-                dying.splice(i, 1);
+                dying[i] = dying[--dyingCount];
+                dying[dyingCount] = /** @type {any} */ (null);
+                forgetCarries(gpu);
+                uploads.wrote(gpu);
+                onScreen?.overwriting(gpu);
+                gpu.destroy();
             }
         }
     };
@@ -1434,14 +1442,15 @@ export function createBackend(options){
     };
 
     /**
-     * A buffer's backings, the buffer no longer counted; none where it was let go of before.
+     * A buffer's backings to `take`, the buffer no longer counted; none where it was let go of
+     * before.
      *
-     * @param {any} buffer @returns {{ gpu: any, at: number }[]}
+     * @param {any} buffer @param {(backing: { gpu: any, at: number }) => void} take
      */
-    const letGoOf = buffer=>{
+    const letGoOf = (buffer, take)=>{
         if (!dynamicBuffers.delete(buffer))
         {
-            return [];
+            return;
         }
         if (buffer.touched)
         {
@@ -1451,7 +1460,16 @@ export function createBackend(options){
             touchedBuffers[--touchedCount] = null;
         }
         profiler.count('buffersReleased');
-        return buffer.release();
+        buffer.release(take);
+    };
+    /** Whose backings die now (`releaseDynamicBuffer`). @type {any} */
+    let dyingOwner;
+    /** @param {{ gpu: any, at: number }} backing */
+    const backingDies = backing=>dies(backing, dyingOwner);
+    /** @param {{ gpu: any }} backing */
+    const backingGone = ({ gpu })=>{
+        forgetCarries(gpu);
+        gpu.destroy();
     };
 
     // The open frame's own: there is one at a time, and an object with its twenty calls made
@@ -2207,10 +2225,9 @@ export function createBackend(options){
          */
         releaseDynamicBuffer(buffer){
             const owner = dynamicBuffers.get(buffer);
-            for (const { gpu, at } of letGoOf(buffer))
-            {
-                dying.push({ gpu, at, owner });
-            }
+            dyingOwner = owner;
+            letGoOf(buffer, backingDies);
+            dyingOwner = undefined;
             if (owner !== undefined)
             {
                 owner.frames.aside += buffer.size;
@@ -2219,10 +2236,7 @@ export function createBackend(options){
 
         /** The same, now: for an owner that knows no frame to come reads it. @param {any} buffer */
         destroyDynamicBuffer(buffer){
-            letGoOf(buffer).forEach(({ gpu })=>{
-                forgetCarries(gpu);
-                gpu.destroy();
-            });
+            letGoOf(buffer, backingGone);
         },
         /**
          * A surface its owner is done with - a texture the program deleted: its
@@ -2232,7 +2246,7 @@ export function createBackend(options){
          * @param {any} surface @param {any} owner  the scope that let go of it
          */
         releaseSurface(surface, owner){
-            dying.push({ gpu: surface.texture, at: owner.frames.presents, owner });
+            dies({ gpu: surface.texture, at: owner.frames.presents }, owner);
             owner.frames.aside += surface.width ? textureBytes({ format: surface.format,
                 size: [surface.width, surface.height, surface.layers],
                 mipLevelCount: surface.mipLevelCount }) : 0;
@@ -2249,8 +2263,9 @@ export function createBackend(options){
         ownerEnded(owner){
             owner.frames.abandon();
             uploads.flush();
-            for (const entry of dying)
+            for (let i = 0; i < dyingCount; i++)
             {
+                const entry = dying[i];
                 if (owner === entry.owner
                     || Object.prototype.isPrototypeOf.call(owner, entry.owner))
                 {
@@ -2525,8 +2540,8 @@ export function createBackend(options){
             uniforms.release();
             // What its owners did not give back; no frame comes to give back the rest.
             whole.giveBack();
-            dying.forEach(({ gpu })=>gpu.destroy());
-            dying.length = 0;
+            dying.forEach(one=>one?.gpu.destroy());
+            dying.length = dyingCount = 0;
             touchedBuffers.fill(null, 0, touchedCount);
             touchedCount = 0;
             // Staged between frames but never encoded: their buffers are not on

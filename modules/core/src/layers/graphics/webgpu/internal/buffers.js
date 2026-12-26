@@ -1006,17 +1006,18 @@ class DynamicBuffer {
     }
 
     /**
-     * A recorded draw may still need each backing through its last frame.
-     * @returns {{ gpu: any, at: number }[]}
+     * Each backing to `take`: a recorded draw may still need it through its last frame, `at`.
+     *
+     * @param {(backing: Backing) => void} take
      */
-    release(){
+    release(take){
         this.flush();
         this.#options.room?.release();
         this.#shadow = EMPTY;
         this.#live.at = this.#frames.presents;
-        const backings = [this.#live, ...this.#retired];
+        take(this.#live);
+        this.#retired.forEach(take);
         this.#retired.length = 0;
-        return backings;
     }
 
     /** A frame was submitted; the backings its draws read are free now. */
