@@ -88,6 +88,13 @@ async function leaves(seed, cork, program = undefined, most = Infinity, bits = 3
                 ? host.readReg32(name) >>> 0 : host.readReg64(name))),
             Buffer.from(host.readPhysical(IMAGE + DATA, 0x1000)).toString('hex'));
         }
+        // What is compiled ahead is by a worker opened for it.
+        for (let looks = 0; looks < 2000 && Number(cork.firstCallBytes) === 1
+            && !(host.corkDiagnostics?.()?.compiledAhead > 0); looks++)
+        {
+            await host.cork().translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
         // A worker with a batch out lies where that needs it to.
         const roomsNow = ()=>host.corkDiagnostics?.()?.rustRooms ?? [];
         for (let looks = most < Infinity ? 0 : 2000; looks < 2000

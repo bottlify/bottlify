@@ -22,6 +22,7 @@ import { AGAINS } from './queue.js';
 import { RUST_BYTES, addEmitters, lacksRoom } from './emitters.js';
 import { AGAIN_MS } from './table-room.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
+import { createAheadCompiler } from './ahead-compiler.js';
 import { openTranslationWorker } from './translator.js';
 import { giveRustEmitter } from '../emit-rust-file.js';
 import { startAt, startsOf } from './standing-region.js';
@@ -49,6 +50,10 @@ export function translatorWorkerUrl(emitRust = undefined){
         return null;
     }
 }
+
+/** The worker that compiles functions ahead, beside this file too, opened; null where it cannot. */
+const openAheadWorker = async()=>openTranslationWorker(
+    new URL('./ahead.worker.js', import.meta.url).href);
 
 /** How often in a row a region that did not come of its batch is asked for again. */
 const AGAIN_MOST = 4;
@@ -422,25 +427,10 @@ export function createTranslators(state){
                 ownAround: memory === runOfWorkspace?.memory }), transfer);
     };
 
-    /** What a worker says of the functions it compiled ahead (`compileFunctions`).
-     * @param {{ compiledAhead?: number, aheadError?: string,
-     *     firstCalls?: import('./compiled-ahead.js').FirstCalls }} said */
-    const noteAhead = ({ compiledAhead: compiled = 0, aheadError, firstCalls })=>{
-        counts.compiledAhead += compiled;
-        if (firstCalls !== undefined)
-        {
-            addFirstCalls(counts.firstCalls, firstCalls);
-        }
-        if (aheadError !== undefined)
-        {
-            refused[`worker functions: ${aheadError}`] = 1;
-        }
-    };
-
     /** A matching answer returns the workspace before publication can dispatch again.
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-jobs.js').BuiltBatch | null,
-     *     compiledAhead?: number, aheadError?: string, message?: string,
+     *     message?: string,
      *     emitters?: import('./emitters.js').EmittersTold,
      *     firstCalls?: import('./compiled-ahead.js').FirstCalls, large?: string[],
      *     busyMs?: number, packMs?: number, made?: { needed: number,
@@ -489,7 +479,10 @@ export function createTranslators(state){
         {
             addEmitters(counts.emitters, data.emitters);
         }
-        noteAhead(data);
+        if (data.firstCalls !== undefined)
+        {
+            addFirstCalls(counts.firstCalls, data.firstCalls);
+        }
         if (settings.timings === true)
         {
             for (const one of pending.metas ?? [])
@@ -652,44 +645,39 @@ export function createTranslators(state){
         }
     };
 
+    /** What compiles functions ahead, or null where none is to: its workers are no translators,
+     * and end (`ahead-compiler.js`). */
+    const aheadCompiler = workerUrl === null || !sharedMemory || emitLayout.placed !== true
+        || settings.firstCallBytes === Infinity ? null
+        : createAheadCompiler(settings.openAhead ?? openAheadWorker,
+            { memory, layout: emitLayout, doorbell: settings.doorbell ?? null },
+            { silentMs: settings.inFlightMs });
     /**
-     * `module` once the functions exported as `ahead` are compiled on a worker
-     * (`compileFunctions`), so none is at its first call here; at once where no worker is
-     * ready, or where it goes meanwhile. Nor is one waited for that has a relink's chunk: the
-     * code is wanted now, that is not. The worker has the module then until it collects: where
-     * the engine compiles nothing at a first call none is handed one.
+     * `module` once the functions exported as `ahead` are compiled on a worker, so none is at its
+     * first call here; as it is where no worker compiles them, or one goes meanwhile. Where the
+     * engine compiles nothing at a first call no worker is handed one.
      *
      * @param {WebAssembly.Module} module @param {string[]} ahead
      * @returns {Promise<WebAssembly.Module>}
      */
-    const compiledAhead = (module, ahead)=>new Promise(resolve=>{
+    const compiledAhead = async(module, ahead)=>{
         if (ahead.length === 0 || settings.firstCallBytes === Infinity)
         {
-            resolve(module);
-            return;
+            return module;
         }
-        const translator = emitLayout.placed !== true ? null
-            : freeTranslator()
-            ?? translators.find(one=>one.ready && !one.leaving && one.pending?.alone !== true);
-        if (!translator || translator.workspace === null)
+        const compiled = await aheadCompiler?.compile(module, ahead) ?? null;
+        if (compiled === null)
         {
             counts.leftToCall += ahead.length;
-            resolve(module);
-            return;
+            return module;
         }
-        const id = ++rt.workerRequest;
-        // One that goes silent keeps no code from running: its first call compiles it.
-        const silent = setTimeout(()=>{
-            counts.leftToCall += ahead.length;
-            translator.asked.delete(id);
-            resolve(module);
-        }, settings.inFlightMs);
-        translator.asked.set(id, ()=>{
-            clearTimeout(silent);
-            resolve(module);
-        });
-        translator.adapter.post({ compile: id, module, ahead }, []);
-    });
+        counts.compiledAhead += compiled.compiledAhead;
+        if (compiled.aheadError !== '')
+        {
+            refused[`worker functions: ${compiled.aheadError}`] = 1;
+        }
+        return module;
+    };
     /** A translator that reads `store` itself, or none. @param {any} store */
     const readerOf = store=>{
         const able = translators.filter(one=>one.ready && !one.leaving && one.workspace !== null
@@ -838,7 +826,6 @@ export function createTranslators(state){
             }
             if (typeof data?.compile === 'number')
             {
-                noteAhead(data);
                 translator.asked.get(data.compile)?.(data);
                 translator.asked.delete(data.compile);
                 return;
@@ -930,6 +917,7 @@ export function createTranslators(state){
      * ended and any batch it still owes dropped. */
     const closeTranslators = ()=>{
         workerClosed = true;
+        aheadCompiler?.close();
         for (const translator of [...translators])
         {
             dropTranslator(translator);
@@ -940,6 +928,7 @@ export function createTranslators(state){
         translators,
         compiling,
         compiledAhead,
+        aheadWorkers: ()=>aheadCompiler?.workers() ?? { opened: 0, now: 0 },
         makesStored,
         makeStored,
         get awaitingLend(){ return awaitingLend; },

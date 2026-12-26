@@ -48,6 +48,11 @@ export const SETTINGS = {
             + ' thread.' },
     workerUrl: { kind: 'host', value: undefined, shown: 'beside the runtime',
         doc: 'Where `translator.worker.js` is, when a bundler moves it.' },
+    openAhead: { kind: 'test',
+        value: /** @type {(() => Promise<import('./translator.js').WorkerAdapter | null>) | undefined} */ (
+            undefined),
+        shown: '`ahead.worker.js`',
+        doc: 'Opens the worker that compiles functions ahead (`ahead-compiler.js`).' },
     // Translation workers the runtime opens itself, each with a batch of its
     // own out: a loading phase keeps one busy most of the time with work
     // queued behind its batch. 0 with a worker: none opened here, a host's

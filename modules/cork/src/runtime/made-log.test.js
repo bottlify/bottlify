@@ -137,6 +137,22 @@ test('the wasm made is told by minute and what died by why; one in no module wei
             againBytes: 0 } } });
 });
 
+test('a module is gone with the last of its regions, by what that one died of', ()=>{
+    let now = 0;
+    const log = createMadeLog(()=>now);
+    const pair = { bytes: 300, functions: 2 }, alone = { bytes: 100, functions: 1 };
+    log.placed({ held: pair, entry: 0x1000 });
+    log.placed({ held: pair, entry: 0x2000 });
+    log.placed({ held: alone, entry: 0x3000 });
+    now = 61_000;
+    log.died({ held: pair, entry: 0x1000 }, 'written');
+    assert.deepEqual([log.report().modules.gone, log.report().modules.why], [0, {}]);
+    log.died({ held: pair, entry: 0x2000 }, 'moved');
+    assert.deepEqual(log.report().modules, { made: 2, gone: 1, why: { moved: { modules: 1,
+        bytes: 300, regions: 2, single: 0, mixed: 1, seconds: 61 } },
+    minutes: { 0: { made: 2, gone: 0 }, 1: { made: 0, gone: 1 } } });
+});
+
 test('a runtime tells what its regions died of, and made less dead is what it holds', async()=>{
     const m = machine({ madeLog: true, relinkAfter: 0 });
     for (const seed of [7, 9])
@@ -153,5 +169,8 @@ test('a runtime tells what its regions died of, and made less dead is what it ho
     assert.equal(deaths.written.regions, 1);
     assert.ok(dead > 0 && made > dead);
     assert.equal(Math.round(made - dead), told.heldBytes);
+    const { modules } = told.madeLog;
+    assert.deepEqual([modules.made - modules.gone, modules.why.written.modules],
+        [told.heldModules, 1]);
     await m.runtime.flush();
 });

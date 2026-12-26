@@ -55,6 +55,7 @@ export function packageProblems(files, manifest){
         'dist/cork/index-rust.js',
         'dist/cork/translator.worker.js',
         'dist/cork/translator-rust.worker.js',
+        'dist/cork/ahead.worker.js',
         'LICENSE',
         'THIRD-PARTY-NOTICES.md',
     ];
