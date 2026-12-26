@@ -559,11 +559,13 @@ export const FLAG_STALE = 2;
 export const FLAG_DRAW_STALE = 4;
 
 /**
- * The command ring's size, and how near its end the host starts it over:
- * more than the longest record a routine writes, so that a routine that
- * found no room is always followed by a start over.
+ * The command ring's size: twice the longest record a routine writes and more, so that
+ * a routine that found no room finds it once the host has read what is there.
  */
 export const COMMAND_RING_BYTES = 64 * 1024;
+/** Its longest record at most, but an OpenGL context's (`GL_RECORD_BYTES`): what it copies and
+ * its words. */
+export const COMMAND_LONGEST = 20 * 1024;
 /**
  * A Direct3D 8 or 9 device's, and an OpenGL context's: it holds a frame. A
  * ring that fills sends its next call to the host, and a frame of Call of
@@ -580,7 +582,6 @@ export const DEVICE_RING_BYTES = 1024 * 1024;
  * its record and clears the lock, whoever holds it by then.
  */
 export const HELD_WAIT_MS = 200;
-export const COMMAND_SLACK = 20 * 1024;
 /**
  * The most of the program's bytes a record of an OpenGL context's ring copies: a buffer's data
  * or a draw's indices, past which the host reads them where they lie. Doom 3 draws from lists of

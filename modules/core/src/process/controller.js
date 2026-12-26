@@ -22,6 +22,7 @@ import {
 } from './run-waits.js';
 import { HOST_MS, hostNow, readHost } from '../system/host-clock.js';
 import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
+import { createRingLooks } from './ring-looks.js';
 
 /** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
 export const runStopped = ()=>Object.assign(new Error('the run was stopped'),
@@ -80,6 +81,7 @@ export function processController(deps){
     /** The graphics layer's rings played between turns, where the build has the layer. */
     const drainRings = core.modules.some((/** @type {{ name: string }} */ module)=>
         module.name === 'graphics') ? core.api('graphics').drainRings ?? null : null;
+    const ringLooks = drainRings && createRingLooks(drainRings);
     /**
      * The volume as the embedder sees it from outside: through no process's
      * view of it (a 32-bit process's file system redirection on a 64-bit
@@ -425,10 +427,10 @@ export function processController(deps){
                     // And a device's command ring holding much is played now, as
                     // a host call would play it, so a frame reaches the graphics
                     // worker in parts as the program draws it.
-                    if (drainRings)
+                    if (ringLooks)
                     {
                         journal.begin('ring-drain', journal.PhaseKind.HOST);
-                        drainRings();
+                        ringLooks.play();
                         journal.end('ring-drain');
                     }
 
@@ -598,7 +600,7 @@ export function processController(deps){
                         // time is the guest actually executing -- which is the
                         // number every question about speed starts from.
                         journal.begin('guest', journal.PhaseKind.GUEST);
-                        step = kernel.runOnce();
+                        step = kernel.runOnce(ringLooks?.soon());
                         // Where the guest stood when its slice ran out. Sampled
                         // here because this is the only boundary the host owns: a
                         // program that decides something inside its own code makes
