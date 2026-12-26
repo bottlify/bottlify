@@ -17,8 +17,7 @@ import { RUST_MOST } from './runtime/emitters.js';
 
 /** Why a region is not its own, by the answer's first word (`Why` of `emit-rust/lib.rs`). */
 export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room',
-    'ways out', ...['integers', 'accesses', 'functions', 'x87 and vectors'].map(what=>
-        `long mode: ${what}`), 'depth of its stack']);
+    'ways out', 'depth of its stack']);
 
 /** The answer's words, past why and what. */
 export const Answer = Object.freeze({

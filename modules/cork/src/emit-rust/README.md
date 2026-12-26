@@ -34,6 +34,7 @@ and the JavaScript emits it.
 | `compares.rs` | SSE4.2's string compares |
 | `simd.rs`, `packed.rs` | SSE: the vectors and the low lanes held apart, the floats and the conversions; the packed integers and the shuffles |
 | `locked.rs` | those no other executor may come between, as the host's atomics |
+| `locked_long.rs` | the same of long mode, every value a quadword, and `cmpxchg16b` |
 | `crt.rs` | a call to a runtime routine the dictionary knows, as the operation it is |
 
 ## Adding a layer
@@ -62,6 +63,7 @@ are committed: after a merge, `node tools/checks/after-merge.mjs` builds them ag
 - `emit-rust.itest.js`: whole modules, the corpus and seeded integer programs.
 - `emit-rust-forming.itest.js`: forming alone, the corpus and seeded programs, whatever the
   operations: blocks, ways out, tables, hash, pages and the bytes read.
+- `emit-rust-long.itest.js`: long mode's instructions one at a time, over the decoder's tables.
 - `emit-rust-regions.itest.js`: batches as a translator emits them, under each option set, and
   every form of the decoder's tables under each prefix, whose refusals must be `LEFT`'s;
   `emit-rust-relinks.itest.js`: regions formed there again, with calls predicted and hosted.

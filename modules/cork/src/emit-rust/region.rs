@@ -10,7 +10,7 @@
 
 use crate::arena::{Arena, Vek, T};
 use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Body, Locals, EMPTY,
-    F32, F64, I32, I64, LOAD, LOAD_8U, STORE, STORE_8, V128};
+    F32, F64, I32, I64, LOAD, LOAD_8U, STORE, STORE_8, V128, LOAD_I64, STORE_I64};
 use crate::config::Config;
 use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, ZF, Operand};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
@@ -24,9 +24,10 @@ use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed,
     Selected, Sources, Values, WindowPlan, looks_at_budget, moves_stack,
     reaches_host};
 use crate::shape::{guest_of, Block, Kind, Region, SITE};
-use crate::simd::SimdState;
+use crate::simd::{Aligned, SimdState};
 use crate::strings::{repeats_compare, StringLocals};
 use crate::tables::*;
+use crate::width::{LONG_SCRATCH, LONG_WIDE};
 use crate::x87::{self, X87State};
 use crate::form::Text;
 use crate::{form, sites, told, Why};
@@ -96,7 +97,13 @@ pub mod lazy {
     pub const SECOND_I64: usize = 19;
     /// A routine's size, as it was given.
     pub const CRT_SIZE: usize = 20;
-    pub const COUNT: usize = 21;
+    /// Long mode's address whole, in a space past 4 GiB.
+    pub const WHOLE: usize = 21;
+    /// A switch's index, where its register is written over before the jump.
+    pub const SWITCH_INDEX: usize = 22;
+    /// Where the process's range lies, read once in long mode.
+    pub const RANGE_BASE: usize = 23;
+    pub const COUNT: usize = 24;
 }
 
 /// The return stack, in the state page.
@@ -188,12 +195,12 @@ pub fn close_all() {
 const STACK_SLACK: i32 = 0x10000;
 const NULL_RANGE: i64 = 0x10000;
 
-/// The stack pointer's local.
-const ESP: u32 = 6;
 const WIDEST: i64 = 16;
 pub const PARAMS: u32 = 6;
 /// The parameter a placed function takes its process's range in.
 pub const RANGE: u32 = 5;
+/// The module's global that says the same.
+const RANGE_GLOBAL: u32 = 0;
 /// The record's locals, as the state has its words (`State`).
 const RECORD: [u32; 5] = [local::KIND, local::RES, local::OP1, local::OP2, local::CIN];
 
@@ -203,6 +210,8 @@ const FIXED_FRAME_MISS: u32 = 8;
 const RECORD_ABSENT: i32 = 44;
 /// A stack put far from where it was.
 pub const RARE: u32 = 6;
+/// The first of a space's 4 GiB blocks, left for from code of another.
+const FAR: u32 = 9;
 /// The vector of a call left to be made as it was.
 pub const MADE: u32 = 5;
 
@@ -230,6 +239,8 @@ pub enum Pushed {
     Held(u8),
     /// The vector in a local.
     Vector(u32),
+    /// The 4 GiB block of the address in an i64 local.
+    Far(u32),
 }
 
 /// Whose test an instruction's access goes by.
@@ -289,6 +300,8 @@ struct Site {
     after: T<Locals>,
     reloads: Locals,
     previous: i32,
+    /// Nothing reads a flag after it before one is written: the record is emptied, not loaded.
+    emptied: bool,
 }
 
 /// Code with one way in: a block's, its entry's tests, or what follows a call.
@@ -483,7 +496,7 @@ pub struct Emitter<'a> {
     // Where the emitter is.
     pub block_index: usize,
     pub block_retired: i32,
-    block_carried: i32,
+    pub block_carried: i32,
     block_depth: usize,
     pub at: usize,
     pub current: u32,
@@ -516,11 +529,15 @@ pub struct Emitter<'a> {
     pub streams: LoopPlan,
     pub x87: X87State,
     pub simd: SimdState,
+    pub aligned: Aligned,
     pub strings: StringLocals,
     pub mmx: Mmx,
     /// A call out of the region is a wasm call it goes on after: under the entry hash, and with
     /// no MMX state to carry across one.
     pub comes_back: bool,
+    /// Each way out stores what a way to it wrote, and a call that came back loads what is read
+    /// after it (`plan_paths`): 32-bit code's calls that come back. Long mode stores it all.
+    by_path: bool,
 
     // The summary.
     instructions: u32,
@@ -607,9 +624,6 @@ pub fn translate_kept(arena: &mut Arena, config: Config, formed: &Region, copies
 fn emit_region(arena: &mut Arena, config: Config, formed: &Region, copies: bool,
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
-    if config.width.bits == 64 {
-        return (Why::LongFunction, formed.entry);
-    }
     let (mut e, function, copies) = match emit_formed(arena, formed, config, copies) {
         Ok(made) => made,
         Err(why) => return why,
@@ -1023,12 +1037,13 @@ impl<'a> Emitter<'a> {
         // Their locals are in the order of the code as it was formed.
         let simd = SimdState::of(&sited);
         let x87 = X87State::of(x87::plan_of(arena, &region, &cfg, comes_back));
-        let sources = describe_accesses(arena, &region);
+        let sources = describe_accesses(arena, &region, cfg.width.slot as u8);
         let heads = if layout.looped { layout.loops } else { T::none() };
         let plan = plan_windows(arena, &region,
-            Asked { regs: cfg.width.regs, sources, edges: Some(&layout.edges), heads,
+            Asked { regs: cfg.width.regs, code: (cfg.code_block as i64) << 32, sources, edges: Some(&layout.edges), heads,
                 check_reads: cfg.check_reads, alone: cfg.watch_writes || cfg.own_windows });
-        let owed_in = owed_into(arena, &region, &layout.edges);
+        let owed_in = if cfg.width.bits == 64 { T::none() }
+            else { owed_into(arena, &region, &layout.edges) };
         let (live_in, live_after) = plan_flags(arena, &region, &layout.edges, &sources, cfg.precise);
         // Flat over a run, addresses of the code's own are looked at at once where it reads many.
         let fixed = |from: usize| region.blocks.items().iter().flat_map(|block| region.code(block))
@@ -1040,6 +1055,7 @@ impl<'a> Emitter<'a> {
         Emitter {
             module: Module::new(arena),
             why: (Why::Emitted, 0),
+            aligned: Aligned::new(cfg.width.regs),
             cfg,
             loose: false,
             region,
@@ -1132,13 +1148,14 @@ impl<'a> Emitter<'a> {
             mem_plan: MemPlan::None,
             slot: 0,
             access_used: false,
-            streams: LoopPlan { slots: T::none(), streams: Vek::none(), turns: 0,
+            streams: LoopPlan { slots: T::none(), streams: Vek::none(), ranges: Vek::none(), turns: 0,
                 forward: false },
             x87,
             simd,
             strings: StringLocals::NONE,
             mmx,
             comes_back,
+            by_path: comes_back && cfg.width.bits == 32,
             instructions: 0,
             loops: 0,
             folds: 0,
@@ -1263,7 +1280,9 @@ impl<'a> Emitter<'a> {
     pub fn lazy(&mut self, which: usize) -> u32 {
         if self.lazy[which] < 0 {
             self.lazy[which] = self.new_local(match which {
-                lazy::SCRATCH_I64 | lazy::SECOND_I64 => I64,
+                lazy::SCRATCH_I64 | lazy::SECOND_I64 | lazy::WHOLE => I64,
+                lazy::RUN_TOP | lazy::STACK_FROM | lazy::STACK_SPAN | lazy::STACK_WAS =>
+                    self.cfg.width.register,
                 lazy::SCRATCH_F32 => F32,
                 lazy::SCRATCH_F64 => F64,
                 lazy::SCRATCH_V128 => V128,
@@ -1498,12 +1517,12 @@ impl<'a> Emitter<'a> {
             self.b.bytes[dispatch] = 0x02;
         }
         self.close();
-        self.clear_record();
+        self.clear_record(|_| true);
         self.close();
         self.defer(Fix::Tails);
         if self.cfg.hash {
             self.store_wide(-1);
-            let chained = self.comes_back;
+            let chained = self.by_path;
             self.defer(Fix::Store { regs: Regs::Uncarried, chained, site: -1, point: -1 });
             self.transfer(function);
             self.defer(Fix::Store { regs: Regs::All, chained: true, site: -1, point: -1 });
@@ -1564,7 +1583,12 @@ impl<'a> Emitter<'a> {
             if self.x87.active { self.b.get(local::X87_TOP) } else { self.b.i32(-1) };
         } else {
             let top = self.x87_current_top();
-            self.b.get(local::COUNT).i32(top);
+            if self.is_long() {
+                self.b.get(LONG_WIDE).op(op::WRAP);
+            } else {
+                self.b.get(local::COUNT);
+            }
+            self.b.i32(top);
         }
         self.b.i32(address as u32 as i32).long(label).call(self.cfg.check);
     }
@@ -1579,7 +1603,8 @@ impl<'a> Emitter<'a> {
 
     /// Leaves by a `ret`: through the hash without coming back to the function's own way out.
     pub fn return_out(&mut self) {
-        if !self.cfg.hash {
+        // Long mode's goes by the shared way out: its stores in line cost a hot loop its registers.
+        if !self.cfg.hash || self.is_long() {
             self.exit_dynamic(exit::UNTRANSLATED);
             return;
         }
@@ -1587,7 +1612,7 @@ impl<'a> Emitter<'a> {
         self.x87_normalise();
         self.store_wide(-1);
         self.b.place();
-        let point = if self.comes_back { self.note_point(Stores::Return, false) } else { -1 };
+        let point = if self.by_path { self.note_point(Stores::Return, false) } else { -1 };
         self.defer(Fix::Store { regs: Regs::Uncarried, chained: false, site: -1, point });
         self.pass_on();
     }
@@ -1614,9 +1639,11 @@ impl<'a> Emitter<'a> {
             Some(segment) => self.exposed_of(&segment),
             None => T::none(),
         };
+        let emptied = !self.by_path && self.flags_live_at(next) & ARITH_FLAGS == 0;
         let site = self.sites.push(Site {
-            block, written: self.b.written[0], must: self.b.must, exposed,
-            after: self.arena.table(1, 0), reloads: 0, previous: self.last_site[block],
+            block, written: self.b.written[0], must: if self.by_path { self.b.must } else { 0 },
+            exposed, after: self.arena.table(1, 0), emptied,
+            reloads: if self.by_path { 0 } else { Locals::MAX }, previous: self.last_site[block],
         }) as i32;
         self.last_site[block] = site;
         self.store_wide(site);
@@ -1726,12 +1753,23 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// Pushes how a call's target compares with a callee, long mode's the whole quadwords.
+    fn push_callee(&mut self, callee: u64, narrow: u8, whole: u8) {
+        if self.is_long() {
+            self.b.get(LONG_WIDE);
+            self.code_address(callee as u32);
+            self.b.op(whole);
+        } else {
+            self.b.get(local::COUNT).i32(callee as u32 as i32).op(narrow);
+        }
+    }
+
     fn compare_callees(&mut self, callees: Vek<u64>, from: usize, to: usize) {
         /// The most compared one after another; more are halved first.
         const CHAIN: usize = 8;
         if to - from > CHAIN {
             let middle = (from + to) / 2;
-            self.b.get(local::COUNT).i32(callees[middle] as u32 as i32).op(op::LT_U);
+            self.push_callee(callees[middle], op::LT_U, op::LT_U_64);
             self.open_if(name::ANY, EMPTY);
             self.compare_callees(callees, from, middle);
             self.b.otherwise();
@@ -1740,7 +1778,7 @@ impl<'a> Emitter<'a> {
             return;
         }
         for k in (from..to).rev() {
-            self.b.get(local::COUNT).i32(callees[k] as u32 as i32).op(op::EQ);
+            self.push_callee(callees[k], op::EQ, op::EQ_64);
             self.open_if(name::ANY, EMPTY);
             if self.cfg.check != 0 {
                 let label = self.entry_label(self.layout.edges.get(callees[k]) as usize);
@@ -1785,10 +1823,21 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// Pushes where the process's range lies: a parameter, in long mode the module's global, whose
+    /// registers take the parameters.
+    pub fn push_range(&mut self) {
+        self.b.ranged = true;
+        if self.is_long() {
+            self.push_base(RANGE_GLOBAL, lazy::RANGE_BASE);
+        } else {
+            self.b.get(RANGE);
+        }
+    }
+
     /// Pushes where the state begins.
     pub fn push_state(&mut self) -> &mut Body {
         if self.cfg.moved {
-            self.b.get(RANGE);
+            self.push_range();
         } else if self.cfg.shared {
             self.push_base(self.cfg.state_global, lazy::STATE_BASE);
         } else {
@@ -1800,7 +1849,7 @@ impl<'a> Emitter<'a> {
     /// Pushes where the tables begin.
     pub fn at_tables(&mut self) -> &mut Body {
         if self.cfg.moved {
-            self.b.get(RANGE);
+            self.push_range();
         } else if self.cfg.shared {
             self.push_base(self.cfg.tables_global, lazy::TABLES_BASE);
         } else {
@@ -1830,10 +1879,57 @@ impl<'a> Emitter<'a> {
         self.b.at(LOAD, offset)
     }
 
+    pub fn is_long(&self) -> bool {
+        self.cfg.width.bits == 64
+    }
+
+    /// Whether a local with a place in the state holds a quadword: long mode's registers and its
+    /// record's result and operands.
+    fn is_wide(&self, local: u32) -> bool {
+        self.is_long() && (matches!(local, local::RES | local::OP1 | local::OP2)
+            || self.cfg.width.locals_of.contains(&(local as u8)))
+    }
+
     /// Stores a local to the state block.
     fn store_state(&mut self, local: u32, offset: u32) {
+        let access = if self.is_wide(local) { STORE_I64 } else { STORE };
         let offset = self.cfg.state + offset;
-        self.push_state().get(local).at(STORE, offset);
+        self.push_state().get(local).at(access, offset);
+    }
+
+    /// Loads one from there.
+    fn load_local(&mut self, local: u32, offset: u32) {
+        let access = if self.is_wide(local) { LOAD_I64 } else { LOAD };
+        let offset = self.cfg.state + offset;
+        self.push_state().at(access, offset).set(local);
+    }
+
+    /// Makes the quadword on the stack a doubleword where registers are quadwords, and back.
+    pub fn narrow(&mut self) {
+        if self.is_long() {
+            self.b.op(op::WRAP);
+        }
+    }
+
+    fn widen(&mut self) {
+        if self.is_long() {
+            self.b.op(op::EXTEND_U);
+        }
+    }
+
+    /// Pushes the stack pointer's low half.
+    fn push_stack_low(&mut self) {
+        let esp = self.cfg.register(4);
+        self.b.get(esp);
+        self.narrow();
+    }
+
+    /// Adds to what says the pointer may not be on its stack: one past 4 GiB is on none.
+    fn or_stack_high(&mut self) {
+        if self.is_long() {
+            let esp = self.cfg.register(4);
+            self.b.get(esp).i64(32).op(op::SHR_U_64).op(op::WRAP).op(op::OR);
+        }
     }
 
     pub fn defer(&mut self, fix: Fix) {
@@ -1862,15 +1958,18 @@ impl<'a> Emitter<'a> {
     fn prologue(&mut self) {
         let used = self.cfg.used + (self.region.entry.wrapping_mul(0x9e3779b1) >> 14);
         let placed = self.cfg.placed;
-        self.b.ranged |= placed;
         let offset = if placed { used } else { 0 };
-        let base = |b: &mut Body| {
-            if placed { b.get(RANGE) } else { b.i32(used as i32) };
+        let base = |e: &mut Self| {
+            if placed {
+                e.push_range();
+            } else {
+                e.b.i32(used as i32);
+            }
         };
-        base(&mut self.b);
+        base(self);
         self.b.at(LOAD_8U, offset).i32(1).op(op::AND).op(op::EQZ).when(EMPTY);
-        base(&mut self.b);
-        base(&mut self.b);
+        base(self);
+        base(self);
         self.b.at(LOAD_8U, offset).i32(1).op(op::OR).at(STORE_8, offset).end();
         self.b.i32(1).global_set(self.cfg.entered);
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
@@ -1971,7 +2070,16 @@ impl<'a> Emitter<'a> {
 
     fn store_ip(&mut self) {
         for offset in [self.cfg.at().eip, self.cfg.at().previous_ip] {
-            self.store_state(local::EIP, offset);
+            if self.is_long() {
+                let offset = self.cfg.state + offset;
+                self.push_state().get(local::EIP).op(op::EXTEND_U);
+                if self.cfg.code_block != 0 {
+                    self.b.long((self.cfg.code_block as i64) << 32).op(op::OR_64);
+                }
+                self.b.at(STORE_I64, offset);
+            } else {
+                self.store_state(local::EIP, offset);
+            }
         }
         self.push_state();
         self.at_state(self.cfg.at().counter);
@@ -1983,8 +2091,8 @@ impl<'a> Emitter<'a> {
 
     fn fill_deferred(&mut self) {
         let mut main = self.b;
-        let on_entry = if self.comes_back { self.written_on_entry() } else { T::none() };
-        let kinds = if self.comes_back { self.plan_paths(&main, on_entry) } else { Vek::none() };
+        let on_entry = if self.by_path || self.sites.n > 0 { self.written_on_entry() } else { T::none() };
+        let kinds = if self.by_path { self.plan_paths(&main, on_entry) } else { Vek::none() };
         let tails = self.exit_tails();
         let shared = if tails.n > 0 { tails.n as u32 + 1 } else { 0 };
         let windows = self.plan_fixup_locals();
@@ -2008,9 +2116,9 @@ impl<'a> Emitter<'a> {
                     continue;
                 }
                 if let Some(code) = out.code {
-                    self.exit_code(code, out.emptied && self.comes_back);
+                    self.exit_code(code, out.emptied && self.by_path);
                 }
-                self.b.br(if !self.comes_back && out.emptied { out.depth - 1 }
+                self.b.br(if !self.by_path && out.emptied { out.depth - 1 }
                     else if out.entry == 0 { out.depth }
                     else { out.depth + shared + out.entry as u32 });
                 continue;
@@ -2040,7 +2148,9 @@ impl<'a> Emitter<'a> {
                 Fix::Open => {
                     if self.lazy[lazy::RUN_TOP] >= 0 {
                         let top = self.lazy[lazy::RUN_TOP] as u32;
-                        self.at_state(self.cfg.run_top).set(top);
+                        self.at_state(self.cfg.run_top);
+                        self.widen();
+                        self.b.set(top);
                     }
                     let kinds = if kinds.n > 1 { kinds.n as u32 } else { 0 };
                     (0..kinds + shared).for_each(|_| { self.b.byte(0x02).byte(EMPTY); });
@@ -2115,7 +2225,7 @@ impl<'a> Emitter<'a> {
 
     fn fill_bases(&mut self) {
         self.bases_held = true;
-        for (which, global) in [(lazy::STATE_BASE, self.cfg.state_global),
+        for (which, global) in [(lazy::RANGE_BASE, RANGE_GLOBAL), (lazy::STATE_BASE, self.cfg.state_global),
             (lazy::TABLES_BASE, self.cfg.tables_global)] {
             if self.lazy[which] >= 0 {
                 self.b.global_get(global).set(self.lazy[which] as u32);
@@ -2131,13 +2241,13 @@ impl<'a> Emitter<'a> {
         }
         self.b.get(local::KIND).i32(RECORD_ABSENT).op(op::EQ).unlikely().when(EMPTY);
         for (k, local) in RECORD.into_iter().enumerate() {
-            self.at_state(self.cfg.at().record[k]).set(local);
+            self.load_local(local, self.cfg.at().record[k]);
         }
         self.b.end();
     }
 
     fn record_here(&mut self) {
-        if self.comes_back {
+        if self.by_path {
             self.b.touch(local::KIND, 1);
             self.defer(Fix::Record);
         }
@@ -2153,7 +2263,7 @@ impl<'a> Emitter<'a> {
             let due = if self.cfg.carried(r) { regs == Regs::All && reloads & bit(local) != 0 }
                 else { regs != Regs::None && wanted(local) };
             if due {
-                self.at_state(self.cfg.width.slot * r).set(local);
+                self.load_local(local, self.cfg.width.slot * r);
             }
         }
         if regs != Regs::None {
@@ -2162,14 +2272,16 @@ impl<'a> Emitter<'a> {
         if !record {
             return;
         }
-        if self.comes_back && !self.record_mixed {
+        if self.by_path && !self.record_mixed {
             if RECORD.iter().any(|&local| wanted(local)) {
                 self.b.i32(RECORD_ABSENT).set(local::KIND);
             }
+        } else if site >= 0 && self.sites[site].emptied {
+            self.clear_record(|local| main.uses(local));
         } else {
             for (k, local) in RECORD.into_iter().enumerate() {
                 if wanted(local) {
-                    self.at_state(self.cfg.at().record[k]).set(local);
+                    self.load_local(local, self.cfg.at().record[k]);
                 }
             }
         }
@@ -2222,7 +2334,8 @@ impl<'a> Emitter<'a> {
             return;
         }
         let delta = self.stack_delta();
-        self.b.get(ESP).i32(1).op(op::SUB).i32(16).op(op::SHR_U).i32(2).op(op::SHL);
+        self.push_stack_low();
+        self.b.i32(1).op(op::SUB).i32(16).op(op::SHR_U).i32(2).op(op::SHL);
         self.load_mmu();
         self.b.i32(!0xffff).op(op::AND).set(delta);
     }
@@ -2324,7 +2437,7 @@ impl<'a> Emitter<'a> {
         let reach = windows.map_or(low.max(high), |windows| windows.reach);
         let quick = reach <= STACK_SLACK;
         if quick {
-            self.b.get(ESP);
+            self.push_stack_low();
             self.at_state(self.cfg.at().stack_safe).op(op::SUB);
             self.at_state(self.cfg.at().stack_room).op(op::GT_U).when(I32);
         }
@@ -2332,6 +2445,7 @@ impl<'a> Emitter<'a> {
         if quick {
             self.b.otherwise().i32(0).end();
         }
+        self.or_stack_high();
     }
 
     fn stack_bounds(&mut self, windows: Option<&Windows>, low: i32, high: i32) {
@@ -2361,14 +2475,25 @@ impl<'a> Emitter<'a> {
         self.at_state(self.cfg.at().stack_hi);
         self.at_state(self.cfg.at().stack_lo).op(op::SUB)
             .i32(below.wrapping_add(above)).op(op::SUB).tee(limit).i32(0).op(op::LT_S);
-        self.b.get(ESP).i32(below).op(op::SUB);
+        self.push_stack_low();
+        self.b.i32(below).op(op::SUB);
         self.at_state(self.cfg.at().stack_lo).op(op::SUB).get(limit).op(op::GT_U).op(op::OR);
     }
 
     /// Where a callee came back with the pointer: at the distance the block expects.
     fn fill_return_check(&mut self, offset: i32) {
         let (from, span) = (self.lazy(lazy::STACK_FROM), self.lazy(lazy::STACK_SPAN));
-        self.b.get(ESP).get(from).op(op::SUB);
+        let esp = self.cfg.register(4);
+        // The whole of the pointer, so that one past 4 GiB is out too.
+        if self.is_long() {
+            self.b.get(esp).get(from).op(op::SUB_64);
+            if offset != 0 {
+                self.b.i64(offset).op(op::SUB_64);
+            }
+            self.b.get(span).op(op::GT_U_64);
+            return;
+        }
+        self.b.get(esp).get(from).op(op::SUB);
         if offset != 0 {
             self.b.i32(offset).op(op::SUB);
         }
@@ -2378,10 +2503,12 @@ impl<'a> Emitter<'a> {
     fn hold_stack_bounds(&mut self) {
         let (low, span) = (-self.stack_low, self.stack_high - self.stack_low);
         self.at_state(self.cfg.at().stack_lo).i32(low).op(op::ADD);
+        self.widen();
         let from = self.lazy(lazy::STACK_FROM);
         self.b.set(from);
         self.at_state(self.cfg.at().stack_hi);
         self.at_state(self.cfg.at().stack_lo).op(op::SUB).i32(span).op(op::SUB);
+        self.widen();
         let room = self.lazy(lazy::STACK_SPAN);
         self.b.set(room);
     }
@@ -2389,15 +2516,21 @@ impl<'a> Emitter<'a> {
     /// Pushes whether the stack pointer left the thread's stack.
     fn off_stack(&mut self, frame_gone: bool) {
         let esp = self.register(4);
-        self.b.get(esp);
         if frame_gone {
             let was = self.lazy(lazy::STACK_WAS);
-            self.b.get(was).op(op::SUB).i32(NULL_RANGE as i32).op(op::GE_U);
+            self.b.get(esp).get(was);
+            if self.is_long() {
+                self.b.op(op::SUB_64).i64(NULL_RANGE as i32).op(op::GE_U_64);
+            } else {
+                self.b.op(op::SUB).i32(NULL_RANGE as i32).op(op::GE_U);
+            }
             return;
         }
+        self.push_stack_low();
         self.at_state(self.cfg.at().stack_lo).op(op::SUB);
         self.at_state(self.cfg.at().stack_hi);
         self.at_state(self.cfg.at().stack_lo).op(op::SUB).op(op::GT_U);
+        self.or_stack_high();
     }
 
     // --- What each way out stores.
@@ -2410,7 +2543,7 @@ impl<'a> Emitter<'a> {
     /// Begins code with one way in: a block's, its entry's tests (`entry`), or what follows the
     /// call `after`.
     fn open_segment(&mut self, block: usize, after: i32, entry: bool) {
-        if !self.comes_back {
+        if !self.by_path {
             return;
         }
         self.close_segment();
@@ -2671,6 +2804,10 @@ impl<'a> Emitter<'a> {
     /// Groups the ways out by their code: one that enough of them share is written once, after
     /// the function's body.
     fn exit_tails(&mut self) -> Vek<Tail> {
+        let returns = |block: &Block| self.region.code(block).last().is_some_and(|one| one.op == RET);
+        if self.cfg.hash && self.is_long() && self.region.blocks.items().iter().any(returns) {
+            return Vek::none();
+        }
         let mut groups: Vek<Tail> = self.arena.list(self.exits.n);
         for row in 0..self.exits.n {
             let Out { code, emptied, entry, .. } = self.exits[row];
@@ -2851,7 +2988,7 @@ impl<'a> Emitter<'a> {
 
     fn carry_from(&mut self, record: Record) {
         self.b.get(local::FLAGS).i32(!(CF as i32)).op(op::AND);
-        emit_flag(&mut self.b, record, CF);
+        emit_flag(&mut self.b, record, CF, self.cfg.width.bits == 64);
         self.b.op(op::OR).set(local::FLAGS);
     }
 
@@ -2882,22 +3019,30 @@ impl<'a> Emitter<'a> {
         self.b.i32(CARRY_IN_WORD).get(T2).op(op::SHR_U).i32(1).op(op::AND).op(op::EQZ);
         self.open_if(name::ANY, EMPTY);
         self.b.get(T2).i32(flags::FCMP as i32)
-            .op(if self.comes_back { op::GE_U } else { op::EQ });
+            .op(if self.by_path { op::GE_U } else { op::EQ });
         self.open_if(name::ANY, EMPTY);
         self.record_here();
         self.push_record();
         self.b.otherwise();
+        let (less, same) = if self.is_long() { (op::LT_U_64, op::EQ_64) } else { (op::LT_U, op::EQ) };
+        let long = self.is_long();
         let b = &mut self.b;
         b.get(local::FLAGS).i32(!(CF as i32)).op(op::AND);
         for (kind, a, c, with) in [(flags::SUB, OP1, OP2, flags::SBB),
             (flags::ADD, RES, OP1, flags::ADC)] {
             b.get(T2).i32(kind as i32).op(op::SUB).i32(2).op(op::LT_U);
-            b.get(a).get(c).op(op::LT_U).get(a).get(c).op(op::EQ).get(CIN).op(op::AND)
+            b.get(a).get(c).op(less).get(a).get(c).op(same).get(CIN).op(op::AND)
                 .get(T2).i32(with as i32).op(op::EQ).op(op::AND);
             b.op(op::OR).op(op::AND);
         }
         b.op(op::OR).get(T2).i32(flags::NEG as i32).op(op::EQ);
-        b.get(OP2).i32(0).op(op::NE).op(op::AND).op(op::OR).op(op::OR).set(local::FLAGS);
+        b.get(OP2);
+        if long {
+            b.i64(0).op(op::NE_64);
+        } else {
+            b.i32(0).op(op::NE);
+        }
+        b.op(op::AND).op(op::OR).op(op::OR).set(local::FLAGS);
         self.close();
         self.close();
     }
@@ -2925,7 +3070,20 @@ impl<'a> Emitter<'a> {
     pub fn push_condition(&mut self, cc: u32) {
         if self.result_owed.is_some() && cc >> 1 == 2
             && self.pending.is_some_and(|record| record.kind == flags::SUB) {
-            self.b.get(local::OP1).get(local::OP2).op(if cc & 1 == 0 { op::EQ } else { op::NE });
+            // Narrower operands of long mode as the i32s they were.
+            let whole = self.is_long() && self.result_owed == Some(8);
+            for operand in [local::OP1, local::OP2] {
+                self.b.get(operand);
+                if !whole {
+                    self.narrow();
+                }
+            }
+            self.b.op(match (whole, cc & 1 == 0) {
+                (true, true) => op::EQ_64,
+                (true, false) => op::NE_64,
+                (false, true) => op::EQ,
+                (false, false) => op::NE,
+            });
             return;
         }
         if self.carry_bit >= 0 {
@@ -2945,33 +3103,46 @@ impl<'a> Emitter<'a> {
 
     fn push_read(&mut self, what: u32, condition: bool) {
         let read = if condition { emit_condition } else { emit_flag };
+        let long = self.is_long();
         if self.pending.is_none() {
             if let Some(hint) = self.block_hint() {
                 self.b.get(local::KIND).i32(hint.code()).op(op::EQ);
                 self.open_if(name::ANY, I32);
-                read(&mut self.b, hint, what);
+                read(&mut self.b, hint, what, long);
                 self.b.otherwise();
                 self.record_here();
                 self.push_record();
-                read(&mut self.b, Record::EAGER, what);
+                read(&mut self.b, Record::EAGER, what, long);
                 self.close();
                 return;
             }
             self.materialise();
         }
         let record = self.pending.unwrap_or(Record::EAGER);
-        read(&mut self.b, record, what);
+        read(&mut self.b, record, what, long);
     }
 
     pub fn record(&mut self, kind: u8, size: u8) {
         let record = Record::new(kind, size);
-        self.b.tee(local::RES).i32(record.code()).set(local::KIND);
+        if self.is_long() && size < 8 {
+            // A narrower result goes on as the i32 it is.
+            self.b.tee(LONG_SCRATCH).get(LONG_SCRATCH).op(op::EXTEND_U).set(local::RES);
+        } else {
+            self.b.tee(local::RES);
+        }
+        self.b.i32(record.code()).set(local::KIND);
         self.pending = Some(record);
     }
 
-    fn clear_record(&mut self) {
-        for local in RECORD {
-            self.b.i32(0).set(local);
+    /// Empties the record's locals that `used` answers for: by type, so that each zero after the
+    /// first is the one before teed.
+    fn clear_record(&mut self, used: impl Fn(u32) -> bool) {
+        for wide in [false, true] {
+            for local in RECORD {
+                if self.is_wide(local) == wide && used(local) {
+                    if wide { self.b.i64(0) } else { self.b.i32(0) }.set(local);
+                }
+            }
         }
     }
 
@@ -2992,8 +3163,17 @@ impl<'a> Emitter<'a> {
 
     fn pay_result(&mut self) {
         if let Some(size) = self.result_owed {
-            self.b.get(local::OP1).get(local::OP2).op(op::SUB);
+            if self.is_long() && size == 8 {
+                self.b.get(local::OP1).get(local::OP2).op(op::SUB_64).set(local::RES);
+                return;
+            }
+            for operand in [local::OP1, local::OP2] {
+                self.b.get(operand);
+                self.narrow();
+            }
+            self.b.op(op::SUB);
             self.mask(size);
+            self.widen();
             self.b.set(local::RES);
         }
     }
@@ -3442,11 +3622,12 @@ impl<'a> Emitter<'a> {
             let region = self.region;
             let code = region.code(&block);
             let planned = if self.x87.active || self.cfg.watch_writes { None } else {
-                plan_loop(self.arena, code, self.sources.part(index), self.cfg.width.regs)
+                plan_loop(self.arena, code, self.sources.part(index), self.cfg.width.regs,
+                    (self.cfg.code_block as i64) << 32)
             };
             if let Some(streams) = planned {
                 let stores = stores_any(&streams);
-                if !stores && !self.cfg.check_reads && self.cfg.interrupt == 0
+                if !stores && !self.is_long() && !self.cfg.check_reads && self.cfg.interrupt == 0
                     && reads_alone(code) {
                     self.streams = streams;
                     self.emit_read_loop(&block, index);
@@ -3484,8 +3665,8 @@ impl<'a> Emitter<'a> {
         start_of[1] = descriptors.len() as i32;
         let sources = Sources { start_of, descriptors, longest: descriptors.len() };
         self.plans[CHECKED_PLAN] = plan_windows(self.arena, &region,
-            Asked { regs: self.cfg.width.regs, sources, edges: None, heads: T::none(),
-                check_reads: self.cfg.check_reads, alone: self.cfg.own_windows });
+            Asked { regs: self.cfg.width.regs, code: (self.cfg.code_block as i64) << 32, sources, edges: None, heads: T::none(),
+                check_reads: self.cfg.check_reads, alone: self.cfg.own_windows || self.is_long() });
     }
 
     /// Opens a turn's way back: the budget is looked at, the result owed is paid.
@@ -3545,6 +3726,12 @@ impl<'a> Emitter<'a> {
         let counted = self.instructions;
         self.emit_instructions(block, index, MemPlan::Loop);
         let turn = self.block_retired;
+        if turn != block.count as i32 {
+            // An access that always faults left on the way: charged less than its bound was made
+            // for, a turn would run past the pages the test cleared.
+            self.nope(Why::Shape, block.start as u32);
+            return;
+        }
         if paired {
             self.push_branch_condition(block);
             self.open_if(name::ANY, EMPTY);
@@ -3721,6 +3908,9 @@ impl<'a> Emitter<'a> {
         }
         self.stack_run = None;
         self.forget_lows();
+        if self.is_long() {
+            self.aligned = Aligned::new(self.cfg.width.regs);
+        }
         self.start_bytes(index);
         if self.stack_proofs[index] && !self.stack_rebased {
             self.load_stack_delta();
@@ -3756,12 +3946,13 @@ impl<'a> Emitter<'a> {
                 }
                 _ => self.slot = self.streams.slots[i],
             }
-            self.owing = (self.owed_bytes | self.held_bytes != 0 || writes_low(&one))
+            self.owing = !self.is_long() && (self.owed_bytes | self.held_bytes != 0 || writes_low(&one))
                 && owes_bytes(&one);
             if !self.owing && self.owed_bytes != 0 {
                 self.pay_bytes();
                 self.owed_bytes = 0;
             }
+            self.keep_switch_index(&one);
             let loose_move = self.cfg.flat && self.loose && moves_stack_anywhere(&one);
             let frame_gone = loose_move && lets_frame_go(&one);
             if frame_gone {
@@ -3806,6 +3997,14 @@ impl<'a> Emitter<'a> {
             }
             if loose_move {
                 self.off_stack(frame_gone);
+                self.open_guard(name::ANY);
+                self.exit_at(one.eip as u64 + one.length as u64, exit::UNTRANSLATED, RARE);
+                self.close();
+            } else if self.cfg.space_bits > 32 && self.loose && moves_stack_anywhere(&one) {
+                // Accesses through rsp go untested only while the stack is below 4 GiB: one moved
+                // past it leaves, and the runtime tests stacks from then on.
+                let esp = self.register(4);
+                self.b.get(esp).i64(32).op(op::SHR_U_64).op(op::WRAP);
                 self.open_guard(name::ANY);
                 self.exit_at(one.eip as u64 + one.length as u64, exit::UNTRANSLATED, RARE);
                 self.close();
@@ -3924,7 +4123,7 @@ impl<'a> Emitter<'a> {
         const ABOVE: u8 = 7;
         let next = &self.region.blocks[falls];
         let code = self.region.code(block);
-        if self.x87.active || self.cfg.check_reads || next.exit.table == 0 || next.count != 1 || code.len() < 2 {
+        if self.is_long() || self.x87.active || self.cfg.check_reads || next.exit.table == 0 || next.count != 1 || code.len() < 2 {
             return false;
         }
         let table = self.region.tables[next.exit.table - 1];
@@ -4004,14 +4203,22 @@ impl<'a> Emitter<'a> {
         // By ecx, or cx; a `loop` counted it down as it ran.
         let ecx = self.register(1);
         self.b.get(ecx);
-        if last.near {
+        // Long mode's by the whole of rcx, or by ecx.
+        let whole = self.is_long() && !last.near;
+        if last.near && self.is_long() {
+            self.b.op(op::WRAP);
+        } else if last.near {
             self.b.i32(0xffff).op(op::AND);
         }
         if last.op == JECXZ {
-            self.b.op(op::EQZ);
+            self.b.op(if whole { op::EQZ_64 } else { op::EQZ });
             return;
         }
-        self.b.i32(0).op(op::NE);
+        if whole {
+            self.b.op(op::EQZ_64).op(op::EQZ);
+        } else {
+            self.b.i32(0).op(op::NE);
+        }
         if last.op != LOOP {
             self.push_flag(ZF);
             if last.op == LOOPNE {
@@ -4160,7 +4367,7 @@ impl<'a> Emitter<'a> {
         self.exit_with_kind(kind, vector, live, Pushed::Nothing);
     }
 
-    fn no_way_in(&mut self, block: i32) {
+    pub fn no_way_in(&mut self, block: i32) {
         if !self.leaving.items().contains(&block) {
             self.leaving.push(block);
         }
@@ -4192,7 +4399,7 @@ impl<'a> Emitter<'a> {
         self.charge();
         self.b.i32(next as i32).set(local::EIP);
         self.x87_normalise();
-        let point = if self.comes_back { self.note_point(Stores::Full, false) } else { -1 };
+        let point = if self.by_path { self.note_point(Stores::Full, false) } else { -1 };
         self.defer(Fix::Store { regs: Regs::All, chained: false, site: -1, point });
         self.store_ip();
         self.store_wide(-1);
@@ -4334,14 +4541,14 @@ impl<'a> Emitter<'a> {
         }
         let code = kind | vector << 8;
         let known = !self.stale_check && pushed == Pushed::Nothing;
-        if emptied && self.comes_back && !known {
-            self.clear_record();
+        if emptied && self.by_path && !known {
+            self.clear_record(|_| true);
         }
         // The block's way on still owes them.
         self.settle_lows(false);
         self.pay_bytes();
         if known {
-            if emptied && self.comes_back {
+            if emptied && self.by_path {
                 RECORD.iter().for_each(|&local| self.b.touch(local, 3));
             }
             self.b.touch(local::T0, 3);
@@ -4356,6 +4563,10 @@ impl<'a> Emitter<'a> {
             Pushed::Vector(from) => {
                 self.b.get(from).i32(8).op(op::SHL).i32(exit::UNTRANSLATED as i32).op(op::OR);
             }
+            Pushed::Far(target) => {
+                self.b.get(target).i64(32).op(op::SHR_U_64).op(op::WRAP).i32(FAR as i32).op(op::ADD)
+                    .i32(8).op(op::SHL).i32(exit::UNTRANSLATED as i32).op(op::OR);
+            }
         }
         if self.stale_check {
             if pushed != Pushed::Nothing {
@@ -4365,7 +4576,7 @@ impl<'a> Emitter<'a> {
             self.b.get(local::STALE).op(op::SELECT);
         }
         self.b.set(local::T0);
-        if self.comes_back {
+        if self.by_path {
             self.note_exit(None, emptied);
             return;
         }
@@ -4374,7 +4585,7 @@ impl<'a> Emitter<'a> {
 
     /// Puts off a way out till it is known what its code and its stores are shared with.
     fn note_exit(&mut self, code: Option<u32>, emptied: bool) {
-        let point = if self.comes_back { self.note_point(Stores::Way, emptied) } else { -1 };
+        let point = if self.by_path { self.note_point(Stores::Way, emptied) } else { -1 };
         let at = self.b.place() as u32;
         let depth = self.depth_of(name::OUT);
         if self.exits.n == EXITS_MOST {
@@ -4386,7 +4597,7 @@ impl<'a> Emitter<'a> {
 
     fn exit_code(&mut self, code: u32, emptied: bool) {
         if emptied {
-            self.clear_record();
+            self.clear_record(|_| true);
         }
         self.b.i32(code as i32).set(local::T0);
     }

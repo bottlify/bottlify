@@ -46,6 +46,13 @@ const NOBODY: u32 = u32::MAX;
 
 type Signature = (&'static [u8], &'static [u8]);
 const REGION: Signature = (&[I32; 6], &[I32]);
+/// Long mode's, its registers and its record's operands quadwords.
+const LONG_REGION: Signature = (&[I32, I32, I64, I64, I64, I64], &[I32]);
+const LONG_MATERIALISE: Signature = (&[I32, I64, I64, I64, I32, I32], &[I32]);
+/// By name, the helpers a guest's address is given to whole in a space past 4 GiB.
+const OF_SPACE: [(&str, Signature); 4] = [("codeHit", (&[I64], &[I32])),
+    ("spanHit", (&[I64, I64], &[I32])), ("windowHit", (&[I64, I32, I32, I32], &[I32])),
+    ("frameEntry", (&[I64, I32, I32], &[I32]))];
 const TIER: Signature = (&[I32], &[I32]);
 const CHECK: Signature = (&[I32, I32, I32, I32, I32, I64], &[]);
 const UNARY: Signature = (&[F64], &[F64]);
@@ -186,10 +193,20 @@ impl Batch {
             imported - 1
         };
         words[TRAP] = if shape.trap { import(&mut types, "trap", TIER) } else { NOBODY };
+        let long = layout.width.bits == 64;
+        let region = if long { LONG_REGION } else { REGION };
         for (name, signature, word) in IMPORTS {
+            // A region's type comes before its helpers'.
+            let of_space = OF_SPACE.iter().find(|one| one.0 == name && layout.space_bits > 32);
+            let signature = if name == "materialise" && long {
+                types.of(region);
+                LONG_MATERIALISE
+            } else {
+                of_space.map_or(signature, |one| one.1)
+            };
             words[word] = import(&mut types, name, signature);
         }
-        shape.region_type = types.of(REGION);
+        shape.region_type = types.of(region);
         words[CHECK_HOOK] = if shape.check { import(&mut types, "checkTransfer", CHECK) } else { 0 };
         shape.tier_type = types.of(TIER);
         let mut globals = layout.placed as u32;

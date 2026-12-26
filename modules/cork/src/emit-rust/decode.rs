@@ -85,10 +85,21 @@ impl Operand {
         Operand { value, upper: (value as i32 >> 31) as u32, ..*self }
     }
 
+    /// By as many bits of address as registers have, `word` bytes, and not from the instruction's
+    /// own place.
+    pub fn reaches_whole(&self, word: u8) -> bool {
+        self.way & (SHORT | RIP) == 0 && (word == 4 || self.way & LONG != 0)
+    }
+
     /// By sixteen bits of address, or by 64; and its value the address itself, taken from the end
     /// of the instruction.
     pub fn short(&self) -> bool {
         self.way & SHORT != 0
+    }
+
+    /// By fewer bits than a register of `word` bytes has.
+    pub fn shortened(&self, word: u8) -> bool {
+        if word == 8 { !self.long() } else { self.short() }
     }
 
     pub fn long(&self) -> bool {
@@ -242,7 +253,8 @@ impl Ins {
             return -2;
         }
         let count = &self.ops[self.n as usize - 1];
-        if count.kind != IMM { -1 } else { (count.value & 31) as i32 }
+        let most = if self.size == 8 { 63 } else { 31 };
+        if count.kind != IMM { -1 } else { (count.value & most) as i32 }
     }
 }
 

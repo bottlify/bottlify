@@ -177,7 +177,7 @@ test('in a room that does not grow: what fits is a module, the rest is left for 
                 rows.taken++;
             }
             catch (e){
-                assert.match(String(e), /room$/);
+                assert.match(String(e), /too short$/);
                 assert.equal(m.nextFunction, had);
                 rows.left++;
             }
@@ -190,6 +190,30 @@ test('in a room that does not grow: what fits is a module, the rest is left for 
         part += Number(rows.left > 0 && rows.taken > 0);
     }
     assert.ok(whole > 20 && part > 10, `${whole} whole, ${part} in part`);
+});
+
+test('of long mode, every function from a stored module: all around them is the same', t=>{
+    const emitting = rustEmitter(memory, AT, MODULE);
+    let made = 0, left = 0;
+    for (const { name, jobs, ...under } of batchesOf(64))
+    {
+        const batch = { ...under, jobs: jobs() };
+        const wanted = emitBatch(batch.jobs, batch.layout, batch.features, batch.options);
+        const stored = new ModuleFunctions();
+        stored.open(wanted.module);
+        const got = moduleOf(emitting, batch, ROOM, (index, m)=>
+            (m.context.hash ? stored.put(/** @type {any} */ (m), index) : -1));
+        // One with no entry hash is never stored, and the Rust emits no region of long mode yet.
+        if (got === null || !batch.options.hash || !batch.features.tailCalls)
+        {
+            left++;
+            continue;
+        }
+        made++;
+        assert.ok(got.module.equals(wanted.module), `${name}: ${apart(wanted.module, got.module)}`);
+    }
+    t.diagnostic(`${made} modules, ${left} left to the JavaScript`);
+    assert.ok(made > 100, `${made} made, ${left} left`);
 });
 
 test('functions taken from a stored module among those emitted: the same', ()=>{

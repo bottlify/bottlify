@@ -10,7 +10,7 @@
 
 use crate::arena::{Arena, Vek};
 use crate::batch::Shape;
-use crate::body::{op, Access, Body, EMPTY, I32, I64, LOAD, LOAD_16U, LOAD_8U, LOAD_I64, STORE};
+use crate::body::{op, Access, Body, EMPTY, I32, I64, LOAD, LOAD_16U, LOAD_8U, LOAD_I64, STORE, STORE_I64};
 use crate::config::Config;
 use crate::memory::FRAME_ENTRY_BITS;
 use crate::module::Function;
@@ -65,7 +65,8 @@ pub fn functions(arena: &mut Arena, cfg: &Config, shape: &Shape, arms: &[u32]) -
         write: &dyn Fn(&mut Own)|
     {
         let b = Body::new(arena, room, 64 + arms.len());
-        let mut one = Own { b, cfg, shape, ranged };
+        // Long mode's registers take the parameters.
+        let mut one = Own { b, cfg, shape, ranged: ranged && cfg.width.bits == 32 };
         write(&mut one);
         let made = Function::of(arena, locals, one.b);
         out.push(made);
@@ -128,6 +129,19 @@ impl Own<'_> {
         self.b.at(STORE, self.cfg.state + offset)
     }
 
+    fn is_long(&self) -> bool {
+        self.cfg.width.bits == 64
+    }
+
+    /// The same of a register's width.
+    fn store_register(&mut self, offset: u32) {
+        self.b.at(if self.is_long() { STORE_I64 } else { STORE }, self.cfg.state + offset);
+    }
+
+    fn load_register(&mut self, offset: u32) {
+        self.load_state(if self.is_long() { LOAD_I64 } else { LOAD }, offset);
+    }
+
     /// Adds where the state or the tables begin to the distance on the stack.
     fn into(&mut self, global: u32) {
         if self.cfg.moved || self.cfg.shared {
@@ -150,9 +164,10 @@ impl Own<'_> {
 
     /// The registers the parameters carry, into the state.
     fn store_registers(&mut self) {
+        let slot = self.cfg.width.slot;
         for (k, &r) in self.cfg.width.carried.iter().enumerate() {
             self.state().get(2 + k as u32);
-            self.store_state(self.cfg.width.slot * r as u32);
+            self.store_register(slot * r as u32);
         }
     }
 
@@ -161,7 +176,13 @@ impl Own<'_> {
         self.store_registers();
         for offset in [self.cfg.at().eip, self.cfg.at().previous_ip] {
             self.state().get(eip);
-            self.store_state(offset);
+            if self.is_long() {
+                self.b.op(op::EXTEND_U);
+                if self.cfg.code_block != 0 {
+                    self.b.long((self.cfg.code_block as i64) << 32).op(op::OR_64);
+                }
+            }
+            self.store_register(offset);
         }
         self.state();
         self.load_state(LOAD, self.cfg.at().counter);
@@ -237,7 +258,8 @@ impl Own<'_> {
                 self.b.end();
             }
         }
-        if self.shape.call_return {
+        // Long mode's empty functions are entered as any other: their `ret` pops a quadword.
+        if self.shape.call_return && !self.is_long() {
             self.empty_return(slot_at, key);
         }
         if self.shape.check {
@@ -461,9 +483,10 @@ impl Own<'_> {
         self.load_state(LOAD, self.cfg.at().record[0]).tee(code).when(EMPTY);
         // The record folded into the word the tier reads.
         self.state().get(code);
-        for k in 1..5 {
-            self.load_state(LOAD, self.cfg.at().record[k]);
+        for k in 1..4 {
+            self.load_register(self.cfg.at().record[k]);
         }
+        self.load_state(LOAD, self.cfg.at().record[4]);
         self.load_state(LOAD, self.cfg.at().eflags);
         self.b.call(self.cfg.materialise);
         self.store_state(self.cfg.at().eflags);
@@ -480,16 +503,26 @@ impl Own<'_> {
             self.load_state(LOAD, self.esp_at());
             self.load_state(LOAD, self.cfg.at().stack_lo).op(op::SUB);
             self.load_state(LOAD, self.cfg.at().stack_hi);
-            self.load_state(LOAD, self.cfg.at().stack_lo).op(op::SUB).op(op::GT_U).op(op::EQZ).op(op::AND);
+            self.load_state(LOAD, self.cfg.at().stack_lo).op(op::SUB).op(op::GT_U);
+            if self.is_long() {
+                self.load_state(LOAD, self.esp_at() + 4).op(op::OR);
+            }
+            self.b.op(op::EQZ).op(op::AND);
+        }
+        if self.cfg.space_bits > 32 {
+            // An entry in the other of a space's code blocks is its own runtime's.
+            self.load_register(self.cfg.at().eip);
+            self.b.i64(32).op(op::SHR_U_64).long(self.cfg.code_block as i64).op(op::EQ_64)
+                .op(op::AND);
         }
         self.b.when(EMPTY);
         self.state().get(left);
         self.store_state(self.cfg.at().origin);
         self.load_state(LOAD, self.cfg.at().eip).get(left);
         for &r in self.cfg.width.carried {
-            self.load_state(LOAD, self.cfg.width.slot * r as u32);
+            self.load_register(self.cfg.width.slot * r as u32);
         }
-        if self.cfg.placed {
+        if self.cfg.placed && !self.is_long() {
             self.range();
         }
         self.b.return_call(self.cfg.transfer).end();

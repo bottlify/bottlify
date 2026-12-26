@@ -33,6 +33,9 @@ mod helpers;
 mod live;
 mod integer;
 mod locked;
+mod far;
+mod locked_long;
+mod long;
 mod memory;
 mod mmx;
 mod module;
@@ -106,14 +109,8 @@ pub enum Why {
     Room = 5,
     /// More ways out of a function than are noted (`EXITS_MOST`).
     Ways = 6,
-    /// Of long mode, what no piece has brought yet: its integers, its accesses, its functions and
-    /// module, its x87 and vectors. Each takes its own away as it comes.
-    LongIntegers = 7,
-    LongMemory = 8,
-    LongFunction = 9,
-    LongVectors = 10,
     /// A walk that goes into itself past the stack, which no longer room for the tables mends.
-    Depth = 11,
+    Depth = 7,
 }
 
 /// The answer's words, which JavaScript reads: why, the place it was refused

@@ -18,7 +18,7 @@ import { SUMMARY_PARTS } from './runtime/summary-words.js';
 import { mmuAt, pageFlagsAt } from './runtime/layout.js';
 
 /** The bits of `Asked`'s first word (`form.rs`). */
-const FIRST = 1, SWITCH_ONCE = 2, LIVE = 4, LONG = 8;
+const FIRST = 1, SWITCH_ONCE = 2, LIVE = 4, LONG = 8, SLOTS_SHUT = 16;
 /** Of the count of pages told: they are all that code is formed on (`Live::of`). */
 const ONLY = 0x80000000;
 /** The stacks told as bits. */
@@ -36,9 +36,8 @@ const ROOM = 5;
 /** What a region formed is besides its words (`form_region` of `lib.rs`). */
 const MOVED = 4, STOPS = 5, SUMMARY = 7, UNRUN = 9, HELD = 10, EMPTY = 11, REFUSED = 12,
     APART = 14, BASES = 31;
-/** The widths of the processes it forms for: those whose regions are emitted in Rust too, as one
- * formed here and emitted by the JavaScript is formed twice. */
-const WIDTHS = [32];
+/** The widths of the processes it forms for. */
+const WIDTHS = [32, 64];
 
 /** Whether the Rust forms as these options say, their width and helpers apart.
  * @param {any} form  `formOptionsOf` */
@@ -46,7 +45,7 @@ const formsAs = ({ maxBlocks = REGION_BLOCKS, leafCalls = true, leafBytes = LEAF
     formDepth = FORM_DEPTH, coldReach = COLD_REACH, ...rest })=>
     maxBlocks <= REGION_BLOCKS && leafCalls && leafBytes === LEAF_BYTES && formDepth === FORM_DEPTH
         && coldReach === COLD_REACH && Object.keys(rest).every(name=>name === 'helpers'
-            || name === 'mode');
+            || name === 'mode' || name === 'slotHelpers');
 
 /** A list of pages in the emitter's room, as a `PageSet` is read. */
 class PagesThere {
@@ -98,7 +97,8 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
         some = false;
         holds &&= times < TIMES;
     };
-    let long = false;
+    /** The bits of long mode, 0 for a process of 32. */
+    let width = 0;
     let how = 0, marksAt = 0, marksMask = 0, blocks = REGION_BLOCKS;
     /** @type {number[]} */
     const asked = [];
@@ -171,7 +171,8 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
     const begin = (ram, form)=>{
         blocks = form.maxBlocks ?? REGION_BLOCKS;
         around.length = 0;
-        long = form.mode?.bits === 64;
+        // At 32 bits a slot is looked through whatever the option says (`formRegion`).
+        width = form.mode?.bits !== 64 ? 0 : LONG | (form.slotHelpers === false ? SLOTS_SHUT : 0);
         // The tables from where the code's 4 GiB begin.
         around.push(ram.ramBase, mmuAt(ram) + ram.codeBase / 0x10000 * 4,
             pageFlagsAt(ram) + ram.codeBase / 4096, ram.buffer.byteLength / 65536);
@@ -258,9 +259,9 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
      * @param {[number, number][] | undefined} bases  of long mode's switches */
     const askAsSaid = (asks, stops, targets, bases)=>{
         asked.length = 0;
-        asked.push(asks | (long ? LONG : 0), 0, blocks, REGION_BYTES, 0, 0, stops?.length ?? 0,
+        asked.push(asks | width, 0, blocks, REGION_BYTES, 0, 0, stops?.length ?? 0,
             ...stops ?? [], 0);
-        long && asked.push(bases?.length ?? 0, ...(bases ?? []).flat());
+        width !== 0 && asked.push(bases?.length ?? 0, ...(bases ?? []).flat());
         targets?.forEach(([site, to])=>asked.push(site, to.length, ...to));
     };
 
@@ -285,7 +286,7 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
             stacks === null ? around.push(0) : 'at' in stacks ? around.push(AS_BITS, stacks.at)
                 : around.push(stacks.runs.length, ...stacks.runs);
             codeWords = around.length;
-            how = FIRST | LIVE | (switchOnce ? SWITCH_ONCE : 0) | (long ? LONG : 0);
+            how = FIRST | LIVE | (switchOnce ? SWITCH_ONCE : 0) | width;
             marksAt = seen?.at ?? 0;
             marksMask = seen?.mask ?? 0;
             if (held !== null)
@@ -304,7 +305,7 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
             asked.push(how, 0, blocks, REGION_BYTES, marksAt, marksMask);
             seam === undefined ? asked.push(0) : asked.push(1, seam);
             asked.push(0);
-            if (long)
+            if (width !== 0)
             {
                 const from = asked.push(0);
                 registers.forEach((value, reg)=>value !== null && asked.push(reg, value));
