@@ -26,7 +26,7 @@ import {
     WSAEWOULDBLOCK,
     WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSA_IO_PENDING, WS2_32_ORDINALS, WSOCK32_ORDINALS,
 } from './constants.js';
-import { SOCKADDR_IN_SIZE, writeSockaddr } from './sockaddr.js';
+import { SOCKADDR_IN_SIZE, readSockaddr, writeSockaddr } from './sockaddr.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -1964,6 +1964,37 @@ for (const spelling of ['A', 'W'])
             assert.equal(fx.dword(OVERLAPPED), 0xc0000120, 'STATUS_CANCELLED');
             assert.equal(packets.length, 1);
         });
+}
+
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`getsockopt answers an option that is a structure, ${pointerSize * 8} bits`, ()=>{
+        const { fx, guest, connection } = polling(pointerSize);
+        const [value, length] = [0x700, 0xa00];
+        const ask = (/** @type {number} */ socket, /** @type {number} */ option, room = 0x300)=>{
+            guest.set32(length, room);
+            return [fx.call('getsockopt', [socket, 0xffff, option, value, length]),
+                guest.u32(length)];
+        };
+        const { client } = connection();
+        assert.deepEqual(ask(client, 0x2004), [0, 372], 'SO_PROTOCOL_INFOA');
+        assert.deepEqual([76, 88, 92].map(at=>guest.u32(value + at)), [AF_INET, SOCK_STREAM, 6]);
+        assert.deepEqual(ask(client, 0x2005), [0, 628], 'SO_PROTOCOL_INFOW');
+        assert.deepEqual(ask(client, 0x2005, 627), [SOCKET_ERROR, 628], 'too little room');
+
+        // CSADDR_INFO: two SOCKET_ADDRESSes, the type and the protocol.
+        const [remote, type] = pointerSize === 8 ? [16, 32] : [8, 16];
+        assert.equal(ask(client, 0x1009)[0], 0, 'SO_BSP_STATE');
+        const [near, far] = [0, remote].map(at=>guest.ptr(value + at));
+        assert.deepEqual([0, remote].map(at=>guest.u32(value + at + pointerSize)), [16, 16]);
+        assert.equal(guest.u16(near), AF_INET);
+        assert.equal(readSockaddr(guest, far)?.port, PORT);
+        assert.deepEqual([guest.u32(value + type), guest.u32(value + type + 4)], [SOCK_STREAM, 6]);
+        const fresh = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        assert.equal(ask(fresh, 0x1009)[0], 0);
+        assert.deepEqual([0, remote].flatMap(at=>[guest.ptr(value + at),
+            guest.u32(value + at + pointerSize)]), [0, 0, 0, 0], 'no name yet, none told');
+    });
 }
 
 test('select answers with the number it was asked by, whichever of a socket\'s', ()=>{

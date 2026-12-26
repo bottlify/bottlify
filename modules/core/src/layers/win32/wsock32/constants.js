@@ -142,6 +142,10 @@ export const WSAMSG = struct([['name', 'ptr'], ['namelen', 'i32'], ['lpBuffers',
 /** SOCKET_ADDRESS: where a sockaddr of either family lies, and its bytes. */
 export const SOCKET_ADDRESS = struct([['lpSockaddr', 'ptr'], ['iSockaddrLength', 'i32']]);
 
+/** CSADDR_INFO, which SO_BSP_STATE answers; the two addresses follow it in the buffer. */
+export const CSADDR_INFO = struct([['LocalAddr', SOCKET_ADDRESS], ['RemoteAddr', SOCKET_ADDRESS],
+    ['iSocketType', 'i32'], ['iProtocol', 'i32']]);
+
 /** SOCKET_ADDRESS_LIST, as far as its one address goes. */
 export const SOCKET_ADDRESS_LIST = struct([['iAddressCount', 'i32'], [null, SOCKET_ADDRESS]]);
 
@@ -210,6 +214,9 @@ export const SO_SNDBUF = 0x1001;
 export const SO_RCVBUF = 0x1002;
 export const SO_ERROR = 0x1007;
 export const SO_TYPE = 0x1008;
+export const SO_BSP_STATE = 0x1009;
+export const SO_PROTOCOL_INFOA = 0x2004;
+export const SO_PROTOCOL_INFOW = 0x2005;
 export const TCP_NODELAY = 0x0001;
 
 /** WSAStartup's WSADATA: winsock2.h puts the texts last at 64 bits, before the limits at 32. */

@@ -32,13 +32,14 @@
  */
 
 import {
-    ADDRINFO, AF_INET, AF_UNSPEC, AI_CANONNAME, AI_NUMERICHOST, AI_PASSIVE,
+    ADDRINFO, AF_INET, AF_UNSPEC, AI_CANONNAME, AI_NUMERICHOST, AI_PASSIVE, CSADDR_INFO,
     FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_MAX_EVENTS, FD_READ, FD_WRITE, FIONBIO, FIONREAD,
     FROM_PROTOCOL_INFO, HOSTENT, INADDR_ANY, INADDR_LOOPBACK, INADDR_NONE, INVALID_SOCKET,
     NI_DGRAM, NI_NAMEREQD, NI_NUMERICHOST, NI_NUMERICSERV, POLLERR, POLLHUP, POLLNVAL,
     POLLRDBAND, POLLRDNORM, POLLWRNORM, PROTOENT, SD_BOTH,
     SOCKET_ERROR, SOCK_DGRAM, SOCK_RAW, SOCK_RDM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
-    SOCKET_ADDRESS_LIST, SO_TYPE, WSABUF, WSADESCRIPTION, WSAMSG, WSAPOLLFD, WSAPROTOCOL_INFO,
+    SOCKET_ADDRESS, SOCKET_ADDRESS_LIST, SO_BSP_STATE, SO_PROTOCOL_INFOA, SO_PROTOCOL_INFOW,
+    SO_TYPE, WSABUF, WSADESCRIPTION, WSAMSG, WSAPOLLFD, WSAPROTOCOL_INFO,
     WSASYSSTATUS,
     WSAEAFNOSUPPORT, WSAEFAULT, WSAEINVAL, WSAENOTSOCK, WSAEMSGSIZE, WSAEOPNOTSUPP,
     WSAESOCKTNOSUPPORT, WSAEWOULDBLOCK, WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSANO_DATA,
@@ -1643,12 +1644,12 @@ export function createWinsockFunctions(host){
     };
 
     /**
-     * A protocol's WSAPROTOCOL_INFO, into `at`.
+     * A protocol's WSAPROTOCOL_INFO.
      *
-     * @param {number} at @param {typeof BASE_PROTOCOLS[number]} entry @param {boolean} wideNames
+     * @param {typeof BASE_PROTOCOLS[number]} entry @param {boolean} wideNames
      * @param {number} number  A socket's, in the description of a duplicate; 0 in the catalogue.
      */
-    const describe = (at, entry, wideNames, number)=>{
+    const describe = (entry, wideNames, number)=>{
         const layout = WSAPROTOCOL_INFO.at(POINTER, wideNames ? 2 : 1);
         const record = new Uint8Array(layout.SIZE);
         const view = new DataView(record.buffer);
@@ -1668,7 +1669,46 @@ export function createWinsockFunctions(host){
         view.setUint32(layout.dwMessageSize, entry.messageSize, true);
         record.set(wideNames ? wide(entry.name) : sz(entry.name), layout.szProtocol);
         view.setUint32(layout.dwProviderReserved, number, true);
-        guest.setBytes(at, record);
+        return record;
+    };
+
+    /** The catalogue's entry of a socket's protocol. @param {any} socket */
+    const protocolOf = socket=>/** @type {typeof BASE_PROTOCOLS[number]} */ (
+        BASE_PROTOCOLS.find(protocol=>protocol.type === socket.type));
+
+    /**
+     * An option whose value is a structure, as it lies at `at`; null for one that is a number.
+     *
+     * @param {any} socket @param {number} option @param {number} at
+     */
+    const optionRecord = (socket, option, at)=>{
+        if (option === SO_PROTOCOL_INFOA || option === SO_PROTOCOL_INFOW)
+        {
+            return describe(protocolOf(socket), option === SO_PROTOCOL_INFOW, 0);
+        }
+        if (option !== SO_BSP_STATE)
+        {
+            return null;
+        }
+        const layout = CSADDR_INFO.at(POINTER);
+        const address = SOCKET_ADDRESS.at(POINTER);
+        const record = new Uint8Array(layout.SIZE + 2 * SOCKADDR_IN_SIZE);
+        const fields = bufferPort(record, POINTER);
+        // A name the socket does not have yet is a null address of no length.
+        const local = socket.bound || socket.connected ? socket.local : null;
+        [[layout.LocalAddr, local], [layout.RemoteAddr, socket.remote]]
+            .forEach(([field, known], index)=>{
+                if (known)
+                {
+                    const place = layout.SIZE + index * SOCKADDR_IN_SIZE;
+                    fields.setPtr(field + address.lpSockaddr, at + place);
+                    fields.set32(field + address.iSockaddrLength, SOCKADDR_IN_SIZE);
+                    writeSockaddr(fields, place, known);
+                }
+            });
+        fields.set32(layout.iSocketType, socket.type);
+        fields.set32(layout.iProtocol, protocolOf(socket).protocol);
+        return record;
     };
 
     /**
@@ -1708,7 +1748,7 @@ export function createWinsockFunctions(host){
             return refuseWith(WSAENOBUFS);
         }
         chosen.forEach((entry, index)=>{
-            describe(buffer + index * size, entry, wideNames, 0);
+            guest.setBytes(buffer + index * size, describe(entry, wideNames, 0));
         });
         return chosen.length;
     };
@@ -1741,9 +1781,8 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT);
                 }
-                const entry = /** @type {typeof BASE_PROTOCOLS[number]} */ (
-                    BASE_PROTOCOLS.find(protocol=>protocol.type === socket.type));
-                describe(info, entry, text.wide, registry.duplicate(socket).value);
+                guest.setBytes(info, describe(protocolOf(socket), text.wide,
+                    registry.duplicate(socket).value));
                 return ok(0);
             },
         },
@@ -2089,6 +2128,20 @@ export function createWinsockFunctions(host){
                 if (value === 0)
                 {
                     return fail(WSAEFAULT);
+                }
+                const record = level === SOL_SOCKET ? optionRecord(socket, option, value) : null;
+                if (record !== null)
+                {
+                    const room = lengthPointer === 0 ? 0 : guest.u32(lengthPointer);
+                    if (room >= record.length)
+                    {
+                        guest.setBytes(value, record);
+                    }
+                    if (lengthPointer !== 0)
+                    {
+                        guest.set32(lengthPointer, record.length);
+                    }
+                    return room >= record.length ? ok(0) : fail(WSAEFAULT);
                 }
                 const answer = level === SOL_SOCKET && option === SO_TYPE
                     ? socket.type
