@@ -11,7 +11,7 @@
  */
 
 import { PAGE, executorBytes, executorLayout, ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
-import { createCorkRuntime } from '../runtime/runtime.js';
+import { createCorkRuntime } from '../runtime/cork-runtime.js';
 import { sharedCodeBytes } from '../runtime/shared-code.js';
 
 export const PAGES = 3;

@@ -50,8 +50,9 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 /**
  * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`);
  * `how`: of a relink, whence each job's function came: `taken`, or `emitted: ` and why;
- * `roomGrew`: a region failed for want of room, which its translator has now (`growRust`).
- * @typedef {BuiltModule & { options: string, how?: string[], roomGrew?: boolean }} BuiltBatch
+ * `rustBytes`: the room the emitter in Rust had, which a region failed for want of may have more of
+ * (`wantsRoom`).
+ * @typedef {BuiltModule & { options: string, how?: string[], rustBytes?: number }} BuiltBatch
  */
 
 /**

@@ -19,7 +19,6 @@ import { heldDigests, heldRows } from './held-rows.js';
 import { createTransferChecks } from './transfer-checks.js';
 import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
-import { emitBatch } from './emit-built.js';
 import { noEmitters } from './emitters.js';
 import { ANY_TOP } from './entries.js';
 import { COUNT } from './met-rows.js';
@@ -30,7 +29,7 @@ import { Tables, frameRuns, hashSlotsOf } from './layout.js';
 import { blockCounts, mechanismCounts, reachRows, stopRows, topBlocks, transferTargets }
     from './block-profile.js';
 import { profileForms } from './profile-forms.js';
-import { NanRecord } from '../emit/x87.js';
+import { NanRecord } from './nan-record.js';
 
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').Runtime} Runtime */
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').ExitKind} ExitKind */
@@ -511,9 +510,16 @@ export function createDiagnostics(state){
      * to take on every look at the diagnostics, so the answer stands for
      * `FORMS_EVERY_MS`.
      *
+     * Null where this thread has no emitter: not measured.
+     *
      * @param {[number, number, number, number][]} blocks  `blockCounts`
      */
     const hotForms = blocks=>{
+        const { emitter } = rt;
+        if (emitter === null)
+        {
+            return null;
+        }
         const now = performance.now();
         if (formsTaken !== null && now - formsTaken.at < FORMS_EVERY_MS)
         {
@@ -564,8 +570,8 @@ export function createDiagnostics(state){
             copies: record.copies === true, ...rt.precisionJob(record) });
         }
         const forms = { ...profileForms(jobs.map(job=>job.region), executions,
-            note=>emitBatch(jobs, emitLayout, found, { ...rt.emitOptions(), blockProfile: false,
-                countTransfers: false, timings: false, expansion: note })),
+            note=>emitter.emitBatch(jobs, emitLayout, found, { ...rt.emitOptions(),
+                blockProfile: false, countTransfers: false, timings: false, expansion: note })),
         held: total > 0 ? held / total : 0 };
         // Asked before anything ran, the answer costs nothing and is not one to keep.
         formsTaken = total > 0 ? { at: now, forms } : null;

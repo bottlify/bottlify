@@ -18,7 +18,7 @@ import { MODE_64 } from '../decode/decoder.js';
 import { formRegion, formShared, formedWith } from '../region.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { observedBytes } from './live-bytes.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 import { sharedCodeBytes } from './shared-code.js';
 
 const CODE = 0x2000, CALLEE = 0x2100, TABLE = 0x3000, CASES = 0x2200, STACK = 0x80000;
