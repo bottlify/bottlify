@@ -790,6 +790,8 @@ test('Win32 disposal leaves pending AcceptEx and WSARecv memory untouched', asyn
         const receiver = ws.socket.handler([2, 2, 0]);
         assert.equal(ws.listen.handler([listener, 1]), 0);
         assert.equal(ms.AcceptEx.handler([listener, target, 0x500, 0, 32, 32, 0, accept]), 0);
+        view.setUint16(0x140, 2, true); // AF_INET, any port of any address
+        assert.equal(ws.bind.handler([receiver, 0x140, 16]), 0);
         view.setUint32(0x100, 8, true);
         view.setUint32(0x104, 0x200, true);
         assert.equal(ws.WSARecv.handler([receiver, 0x100, 1, 0, 0x120, receive, 0]),
