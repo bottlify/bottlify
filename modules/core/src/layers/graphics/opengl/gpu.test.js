@@ -4406,6 +4406,18 @@ test('indices handed as a part of a source reach the GPU from where the part beg
                 new ByteWindow(records, 6, 6));
             context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 6);
         }, [2, 0, 1]],
+        // A driver reads them wherever they lie.
+        ['a store at a place inside an index', ()=>{
+            context.glBufferSubDataARB(GL.ELEMENT_ARRAY_BUFFER, 7, 6,
+                new ByteWindow(records, 6, 6));
+            context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 7);
+        }, [2, 0, 1]],
+        ['a store of words at a place inside one', ()=>{
+            context.glBufferDataARB(GL.ELEMENT_ARRAY_BUFFER, 20, 0, GL.STATIC_DRAW);
+            context.glBufferSubDataARB(GL.ELEMENT_ARRAY_BUFFER, 5, 12,
+                Uint8Array.of(2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0));
+            context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 5);
+        }, [2, 0, 1]],
     ];
     for (const [name, draw, expected] of draws)
     {

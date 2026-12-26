@@ -349,6 +349,15 @@ test('a draw reads the indices it was given, wherever the buffer is bound from',
     }
 });
 
+test('indices that begin inside an index are refused, and none is read from before them', ()=>{
+    const { gpu, backend } = harness();
+    const pass = backend.beginFrame().beginPass({ target: target(backend) });
+    const buffer = gpu.device.createBuffer({ size: 64, usage: 0x10 });
+    assert.throws(()=>pass.setIndexBuffer(buffer, 'uint16', 3), /uint16 at byte 3/);
+    assert.throws(()=>pass.setIndexBuffer(buffer, 'uint32', 6), /uint32 at byte 6/);
+    pass.setIndexBuffer(buffer, 'uint16', 6);
+});
+
 test('the binding cache survives a pass boundary and a frame boundary', ()=>{
     // A group names a layout, a view, a sampler and the uniform ring: nothing
     // that changes per draw, so the one made in the first pass is the one
