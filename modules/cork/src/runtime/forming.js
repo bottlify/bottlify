@@ -624,6 +624,9 @@ export function createForming(state){
     const blockAt = (region, start)=>region.blocks.find((/** @type {any} */ block)=>
         block.start === start);
 
+    /** Read anew at each look: a region formed meanwhile may ask for its callees.
+     * @param {Forming} step */
+    const isAsking = step=>step.asking === true;
     /**
      * Forms the batch `forming` holds from where it stopped, until it is whole
      * or the call has taken the credit, and then sends it on. A candidate is
@@ -651,9 +654,7 @@ export function createForming(state){
         // before they are formed, and the step goes on when they are back.
         const asks = store !== null && settings.summaries !== false
             && typeof store.getManyNow !== 'function' && typeof store.getNow !== 'function';
-        // Read anew at each look: a region formed below may ask for its callees.
-        const asking = ()=>step.asking === true;
-        if (asking())
+        if (isAsking(step))
         {
             return 0;
         }
@@ -683,7 +684,8 @@ export function createForming(state){
         let together = null;
         for (; step.next < batch.length; step.next++)
         {
-            if (step.next > first && (performance.now() >= until || waitedFor()) || asking())
+            if (step.next > first && (performance.now() >= until || waitedFor())
+                || isAsking(step))
             {
                 break;
             }

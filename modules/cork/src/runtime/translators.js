@@ -13,7 +13,8 @@ import { bufferReaching } from '@bottlify/cellar';
 import { turning } from '@bottlify/cellar/advanced';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms, namedRanges, noStretch, rangesNamed } from './batch-rooms.js';
-import { batchOf, batchWords, isBatch, readAnswer, writeRequest } from './batch-record.js';
+import { answerRead, batchOf, batchWords, isBatch, readAnswer, writeRequest }
+    from './batch-record.js';
 import { anyOk } from './batch-rows.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
@@ -835,6 +836,7 @@ export function createTranslators(state){
                 {
                     onWorkerResults(translator, readAnswer(translator.words, data,
                         runOfWorkspace?.memory));
+                    answerRead();
                     rt.sendNext();
                 }
                 return;
