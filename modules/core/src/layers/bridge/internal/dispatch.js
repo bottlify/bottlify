@@ -2364,8 +2364,10 @@ class Dispatcher {
      * (`byFunction`) it is the way there and back, this thread's turn waited for in it.
      *
      * @param {{ id: number, calls: number, ms: number, longestMs: number }[]} rows
+     * @param {number | null} [sentinel]  the trap a guest routine the host ran returns by, which
+     *     the bridge answers itself
      */
-    awaited(rows){
+    awaited(rows, sentinel = null){
         /** @type {Map<number, { calls: number, ms: number, longestMs: number }>} */
         const byId = new Map();
         for (const { id, calls, ms, longestMs } of rows)
@@ -2375,7 +2377,8 @@ class Dispatcher {
                 longestMs: Math.max(one.longestMs, longestMs) });
         }
         return [...byId].sort(([, a], [, b])=>b.ms - a.ms).map(([id, { calls, ms, longestMs }])=>
-            `${this.namedBy(id) ?? `call ${id}`} ${calls} calls ${
+            `${id === sentinel ? 'a guest routine\'s return to the host'
+                : this.namedBy(id) ?? `call ${id}`} ${calls} calls ${
                 ms.toFixed(1)}ms, the longest ${longestMs.toFixed(2)}ms`);
     }
 

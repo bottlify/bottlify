@@ -1448,7 +1448,8 @@ export function createBridgeModule(){
                 },
                 whole: ()=>({
                     ...instance.dispatcher.diagnostics(),
-                    awaited: instance.dispatcher.awaited(instance.awaitedCalls()),
+                    awaited: instance.dispatcher.awaited(instance.awaitedCalls(),
+                        instance.callbacks.sentinel()),
                     recentDetailed: instance.dispatcher.detailed(DETAILED_IN_TABLE),
                     // The order calls arrived in, not just how many of each.
                     // A program stuck between two functions, or one that took
