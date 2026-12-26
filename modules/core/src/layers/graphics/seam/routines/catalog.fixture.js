@@ -30,7 +30,7 @@ import {
 import { COMMANDS as D3D9_COMMANDS, commandSlot as d3d9Slot } from '../../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../../d3d8/commands.js';
 import { D3D7_COMMANDS } from '../../d3d7/commands.js';
-import { GL_COMMANDS } from '../../opengl/commands.js';
+import { GL_COMMANDS, routineShape } from '../../opengl/commands.js';
 
 /** Where every routine is built, and the trap its slow way jumps to. */
 export const ROUTINE_AT = 0x20000;
@@ -107,7 +107,8 @@ function allFor(width){
     // x86-64; last, so a 64-bit list lines up with the 32-bit one entry by entry.
     if (width.bits === 32)
     {
-        commands('OpenGL', GL_COMMANDS.COMMANDS, GL_COMMANDS.commandSlot, { thread: true });
+        commands('OpenGL', Object.fromEntries(Object.keys(GL_COMMANDS.COMMANDS)
+            .map(name=>[name, routineShape(name)])), GL_COMMANDS.commandSlot);
     }
     return routines;
 }

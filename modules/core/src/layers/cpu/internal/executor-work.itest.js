@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
 import { createBell, createRemoteExecutor } from './executor.js';
-import { Word } from './executor-channel.js';
+import { FILL_TRAPS, Word, ringsBell } from './executor-channel.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
 
@@ -84,3 +84,56 @@ test('an executor\'s modules, interpreted steps, time translating and exits are 
             await remote.close();
         }
     });
+
+test('a trap that only rings is answered where it is made: the process\'s bell rung and counted,'
+    + ' zero in EAX, and the process never asked', async()=>{
+    const process = createCorkHost({ ...CONFIG, engine });
+    /** @type {number[]} */
+    const asked = [];
+    process.onTrap((/** @type {number} */ id)=>asked.push(id));
+    const bell = createBell(testRun);
+    bell.fillsBy(11);
+    const remote = await createRemoteExecutor({
+        storeFailed: (/** @type {string} */ detail)=>assert.fail(detail), run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+        config: CONFIG, bell });
+    try
+    {
+        // mov ebx, 7; mov ecx, 50; L: mov dx, 0xb077; mov eax, 11; out dx, eax; add ebx, eax;
+        // dec ecx; jnz L; then trap 9
+        const ring = [0x66, 0xba, 0x77, 0xb0, 0xb8, 11, 0, 0, 0, 0xef, 0x01, 0xc3];
+        process.writePhysical(CODE, Uint8Array.of(0xbb, 7, 0, 0, 0, 0xb9, 50, 0, 0, 0,
+            ...ring, 0x49, 0x75, 0x100 - ring.length - 3, 0xb8, 9, 0, 0, 0, 0xef, 0xf4));
+        remote.onBlock(()=>{
+            process.writeReg32('esp', STACK);
+            process.writeReg32('eip', CODE);
+        });
+        const rung = bell.rung();
+        remote.start(10_000);
+        for (let turn = 0; turn < 100_000 && !remote.step()?.halted; turn++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 0));
+        }
+        assert.deepEqual(asked, [9], 'the other trap alone');
+        assert.equal(bell.filled(), 50);
+        assert.ok(bell.rung() - rung >= 50, 'the slices\' ends ring it a few times more');
+        remote.onBlock(()=>assert.equal(process.readReg32('ebx'), 7, 'zero answered each time'));
+    }
+    finally
+    {
+        await remote.close();
+    }
+});
+
+test('no trap rings by a number of none, and more of them than there is room for are refused', ()=>{
+    const bell = createBell(testRun);
+    assert.equal(ringsBell(bell.words, 0), false);
+    for (let id = 1; id <= FILL_TRAPS; id++)
+    {
+        assert.equal(ringsBell(bell.words, id), false);
+        bell.fillsBy(id);
+        assert.equal(ringsBell(bell.words, id), true);
+    }
+    assert.equal(ringsBell(bell.words, 0), false);
+    assert.throws(()=>bell.fillsBy(99), /only ring/);
+});

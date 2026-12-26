@@ -685,6 +685,20 @@ const NAMES = /** @type {[string, number][]} */ (Object.keys(TABLE).map(name=>[n
 
 export const GL_COMMANDS = commandSet(NAMES, TABLE);
 
+/**
+ * What a call's routine is made of (`commandCode`). A draw's has the engine's thread woken to
+ * play the ring as its head goes past a multiple of 1 << 14, the bytes it is played from
+ * between turns (`drainRings`): that thread sleeps while the program runs beside it, and Doom 3
+ * writes the whole ring within such a sleep.
+ *
+ * @param {string} name
+ */
+export const routineShape = name=>{
+    const shape = GL_COMMANDS.COMMANDS[name];
+    return { ...shape, slot: GL_COMMANDS.commandSlot(name), thread: true,
+        ringsAt: shape.arrays || shape.elements ? 14 : 0 };
+};
+
 /** The elements draws by their record's slot: an array, read for every record played. */
 const ELEMENTS = /** @type {(import('../d3d8/commands.js').CommandEntry | undefined)[]} */ ([]);
 function indexElements(){

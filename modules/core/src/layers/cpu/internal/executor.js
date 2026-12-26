@@ -19,8 +19,8 @@
  * stacks need no carrying.
  */
 
-import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, WORK_WORDS, Word, framesPrefix, lookFor,
-    signalStopped, stampUs } from './executor-channel.js';
+import { BELL_WORDS, Bell, FILL_TRAPS, LINK_BYTES, STATE_WORDS, Said, WORK_WORDS, Word,
+    framesPrefix, lookFor, signalStopped, stampUs } from './executor-channel.js';
 import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
@@ -111,6 +111,20 @@ export function createBell(run){
         memory,
         /** The count now: what a wait is from. */
         rung: doorbell.seen,
+        /** How often a program's thread rang to have what it wrote taken. */
+        filled: ()=>words.load(Bell.FILLED),
+        /** Has the trap `id` answered on the executor it is made on, by a ring alone. @param {number} id */
+        fillsBy(id){
+            for (let at = 0; at < FILL_TRAPS; at++)
+            {
+                if (words.load(Bell.FILLS + at) === 0)
+                {
+                    words.store(Bell.FILLS + at, id);
+                    return;
+                }
+            }
+            throw new Error(`cpu: more than ${FILL_TRAPS} traps that only ring`);
+        },
         /**
          * Rings it from the process's side: an executor whose worker is gone
          * rings no more, and the process waiting on its turn would wait for good.

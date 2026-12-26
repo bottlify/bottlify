@@ -127,10 +127,30 @@ const DOORBELL_WORDS = doorbellBytes() / 4;
  * The words of the process's bell, as indices of its Cellar words: a Cellar
  * doorbell (the count of turns rung first), and past its place whether an
  * executor may go on with its thread past a slice (`goOn`, `hold` in
- * `executor.js`), and the executors with a slice out (`lookFor`).
+ * `executor.js`), the executors with a slice out (`lookFor`), how often a program's thread rang
+ * to have what it wrote taken (`FILLED`), and the traps it rings by, 0 for none (`FILLS`).
  */
-export const Bell = Object.freeze({ RUNG: 0, GO_ON: DOORBELL_WORDS, RUNNING: DOORBELL_WORDS + 1 });
-export const BELL_WORDS = DOORBELL_WORDS + 2;
+export const Bell = Object.freeze({ RUNG: 0, GO_ON: DOORBELL_WORDS, RUNNING: DOORBELL_WORDS + 1,
+    FILLED: DOORBELL_WORDS + 2, FILLS: DOORBELL_WORDS + 3 });
+export const FILL_TRAPS = 8;
+export const BELL_WORDS = DOORBELL_WORDS + 3 + FILL_TRAPS;
+
+/**
+ * Whether a trap only rings the process's bell: an executor answers it where it stands.
+ *
+ * @param {import('@bottlify/cellar').Words} bell @param {number} id
+ */
+export const ringsBell = (bell, id)=>{
+    for (let at = 0; at < FILL_TRAPS; at++)
+    {
+        const trap = bell.load(Bell.FILLS + at);
+        if (trap === 0 || trap === id)
+        {
+            return trap !== 0;
+        }
+    }
+    return false;
+};
 
 /**
  * How long a wait looks before it sleeps, asked as each wait begins:

@@ -294,6 +294,9 @@ export const RECT_BYTES = 16;
  *     and by indices: copied after the arguments, `count` of the width the `type`
  *     argument names, at most `most` bytes, when no element buffer is bound, and the
  *     arguments recorded as the program passed them - with one bound, nothing copied
+ * @property {number} [ringsAt]  a routine whose record takes the ring's head past a multiple
+ *     of `1 << ringsAt` bytes returns by a trap of its caller's (the jump before the last), for
+ *     the host to be told that the ring is worth reading; 0 for none
  * @property {boolean} [thread]  a function rather than a method: no `this`, and
  *     the block is the calling thread's (`threadPrologue`)
  * @property {import('./repeat.js').Repeat} [repeats]  of such a one: the parameter it
@@ -545,7 +548,7 @@ export function commandCode(at, trap, shape, width = I386){
     const { slot, args, pointer = -1, second = -1, bytes = 0, count, choose, vertices, mirror = [],
         indexedVertices: indexed, elements, arrays = elements !== undefined,
         draws = false, thread = false, self = false, stale = false, staleDraws = false,
-        nullable = false, fresh = false, rects = [] } = shape;
+        nullable = false, fresh = false, rects = [], ringsAt = 0 } = shape;
     if (rects.length > 0 && (pointer >= 0 || self || thread))
     {
         throw new Error('shadow: a record copies rectangles or what one pointer points at');
@@ -990,6 +993,16 @@ export function commandCode(at, trap, shape, width = I386){
     // The length last, with `xchg`: an atomic store on several executors, so a
     // host that reads it with an atomic load finds the record's words, and the
     // bytes the program wrote before the call, there with it.
+    if (ringsAt > 0)
+    {
+        // ECX = the parts of the ring its head went over, before the host may take the record.
+        parts.push(
+            [0x89, 0xf8],                                        // mov eax, edi
+            [0x2b, 0x83, ...imm32(SHADOW.COMMANDS)],             // sub eax, [ebx+disp]
+            [0x8d, 0x0c, 0x30],                                  // lea ecx, [eax+esi]
+            [0x31, 0xc1],                                        // xor ecx, eax
+            [0xc1, 0xe9, ringsAt]);                              // shr ecx, ringsAt
+    }
     parts.push([0x87, 0x77, COMMAND.BYTES]);                     // xchg [edi+4], esi
     if (draws)
     {
@@ -1014,6 +1027,8 @@ export function commandCode(at, trap, shape, width = I386){
     parts.push(
         ...(thread ? [] : [letHeldGo(EBX)]),                     // mov dword [ebx+HELD], 0
         restoreOf([EDI, ESI, EBX]),                              // pop edi; pop esi; pop ebx
+        ...(ringsAt > 0 ? [[0x85, 0xc9],                         // test ecx, ecx
+            { jcc: 0x75, to: 'rings', near: true }] : []),       // jnz rings
         [0x31, 0xc0],                                            // xor eax, eax
         retOf(first + popped),                                   // ret 4*args (+4 for this)
         { label: 'full' },
@@ -1021,7 +1036,7 @@ export function commandCode(at, trap, shape, width = I386){
             countLeft(EBX, SHADOW.LEFT_FULL)]),                  // lock inc dword [ebx+LEFT_FULL]
         restoreOf([EDI, ESI, EBX]),                              // pop edi; pop esi; pop ebx
         { jcc: 0xeb, to: 'slow', near: true });                  // jmp slow
-    return routine(at, trap, parts, {}, width);
+    return routine(at, trap, parts, ringsAt > 0 ? { rings: at } : {}, width);
 }
 
 /**

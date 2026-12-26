@@ -567,7 +567,7 @@ export function createCpuModule(){
              *          bell: ReturnType<typeof createBell> | null,
              *          contexts: ReturnType<typeof contextStore>,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
-             *          unbroken: ReturnType<typeof unbrokenTable> | null,
+             *          unbroken: ReturnType<typeof unbrokenTable> | null, ringTraps: number[],
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          afterTrap: (() => void) | null,
              *          awaited: (() => boolean) | null,
@@ -631,6 +631,7 @@ export function createCpuModule(){
                 // The routines no slice ends inside, as every other executor reads them:
                 // placed once the process has others.
                 unbroken: null,
+                ringTraps: [],
                 beforeTrap: null,
                 afterTrap: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
@@ -1343,6 +1344,7 @@ export function createCpuModule(){
                         }
                         const bell = createBell(forLife);
                         state.bell = bell;
+                        state.ringTraps.forEach((/** @type {number} */ id)=>bell.fillsBy(id));
                         const host = state.host;
                         const openOne = (/** @type {number} */ index)=>createRemoteExecutor({ host, index,
                             engineUrl: settings.engineUrl, bell, run: settings.run,
@@ -2051,6 +2053,17 @@ export function createCpuModule(){
                     ? state.host.lockHeld(work) : work()),
                 /** The word their turns ring: one wait for all of them. */
                 executorBell: ()=>state.bell,
+
+                /**
+                 * Has a trap answered by whichever executor it is made on, with a ring of the
+                 * process's bell alone (`Bell.FILLED`): the process looks at what it is told of.
+                 *
+                 * @param {number} id
+                 */
+                ringsBy(id){
+                    state.ringTraps.push(id);
+                    state.bell?.fillsBy(id);
+                },
                 /**
                  * Each other executor's count of its runs of guest code
                  * (`Word.EPOCH`), odd while one is on: every change of it is a
