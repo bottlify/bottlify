@@ -11,15 +11,15 @@
  * how one is entered (`enterRegion`).
  */
 
-import { atan2 } from '../host-math.js';
-import { ModuleBuilder, ValType, Body, EMPTY } from '../wasm/encoder.js';
+import { MATH_IMPORTS } from './math-imports.js';
+import { moduleUnder } from './module-options.js';
+import { ModuleBuilder, Body, EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { importBases, helperMemory, intoTables, atState, atTables, pageFlagsAt, intoState, mmuAt }
     from './bases.js';
 import { importHelpers } from './helper-imports.js';
-import { flatLayout, mmuAt as mmuFrom, Tables, tablesSize, mechanismAt, Mechanism,
-    transferTargetAt } from '../runtime/layout.js';
-import { widthOf, WIDTH_32 } from './width.js';
-import { shutTo } from '../runtime/pages.js';
+import { Tables, mechanismAt, Mechanism, transferTargetAt } from '../runtime/layout.js';
+import { WIDTH_32 } from './width.js';
 import { addUndoHelper } from './undo-helper.js';
 import { addGuestCall, backToCall, CallStack, beginAnswer, finishAnswer } from './calls.js';
 import { I32, I64, recordOffsets } from './flags.js';
@@ -35,14 +35,6 @@ const I64_ADD = 0x7c;
 const I64_EXTEND_U = 0xad;
 const I64_EQ = 0x51;
 const I64_SHR_U = 0x88;
-
-/**
- * The host functions a module imports for the transcendentals, by name; an
- * instantiation supplies each (`mathImports()`), from `Math`.
- */
-const MATH_IMPORTS = Object.freeze([
-    'sin', 'cos', 'tan', 'atan2', 'exp2m1', 'log2', 'log1p', 'libm',
-]);
 
 /**
  * Enters a region function from the host: the registers a transfer between
@@ -98,64 +90,6 @@ export const regionMark = entry=>((entry ^ entry >>> 15) & 0x7fff) || 1;
 
 /** Where the mark begins. */
 export const MARK_SHIFT = 16;
-
-/** The import object entries for `MATH_IMPORTS`. */
-export function mathImports(){
-    return {
-        sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2,
-        /** @param {number} x */
-        exp2m1: x=>Math.expm1(x * Math.LN2),
-        log2: Math.log2, log1p: Math.log1p, libm: libm(),
-    };
-}
-
-/** `Math`'s functions `libm` calls, in `LIBM`'s order. */
-const LIBM_MATHS = ['sin', 'cos', 'tan', 'atan', 'asin', 'acos', 'log', 'log10', 'exp', 'pow'];
-
-/** This thread's `libm`, made when first asked for. @type {WebAssembly.ExportValue | null} */
-let libmHere = null;
-
-/**
- * The C runtime's transcendentals a call to one is formed as (`emit/crt.js`): one import
- * for them all, `(kind, x, y)`, as every module imports each. A wasm function that calls
- * `Math`'s own: a JS one had each double boxed on its way in and out, 48 bytes a call
- * and four times its time (Node 24.22.3).
- */
-function libm(){
-    if (libmHere === null)
-    {
-        const m = new ModuleBuilder();
-        const f64 = ValType.f64;
-        const imports = LIBM_MATHS.map(name=>m.importFunction('Math', name,
-            m.type({ params: name === 'pow' ? [f64, f64] : [f64], results: [f64] })));
-        const b = new Body();
-        for (let kind = 0; kind <= imports.length; kind++)
-        {
-            b.block(EMPTY);
-        }
-        b.localGet(0).brTable(imports.map((_, kind)=>kind), imports.length);
-        for (let kind = 0; kind < imports.length; kind++)
-        {
-            b.end();
-            if (LIBM_MATHS[kind] === 'pow')
-            {
-                b.localGet(2);
-            }
-            b.localGet(1).call(imports[kind]).return();
-        }
-        b.end().unreachable();
-        m.function(m.type({ params: [ValType.i32, f64, f64], results: [f64] }), [], b,
-            { exportAs: 'libm' });
-        libmHere = new WebAssembly.Instance(new WebAssembly.Module(
-            /** @type {Uint8Array<ArrayBuffer>} */ (m.toBytes())),
-        { Math: /** @type {any} */ (Math) }).exports.libm;
-    }
-    return libmHere;
-}
-
-/** `libm`'s kinds: the `crt` operations, in order; pow's base is `y`. */
-export const LIBM = Object.freeze(['cisin', 'cicos', 'citan', 'ciatan', 'ciasin', 'ciacos',
-    'cilog', 'cilog10', 'ciexp', 'cipow']);
 
 /** How a run of translated code came back, as the low byte of the result. */
 export const Exit = Object.freeze({
@@ -399,136 +333,6 @@ export function prepareModule(m, given, features, memory = {}, options = {}){
         }
     }
     return context;
-}
-
-/**
- * What a module's regions are emitted under but for where in the module things are, which
- * whoever builds it adds (`prepareModule`, `emit-rust-module.js`); and its memory's bounds.
- *
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} given
- * @param {Parameters<typeof prepareModule>[2]} features
- * @param {{ shared?: boolean, maxPages?: number }} memory
- * @param {NonNullable<Parameters<typeof prepareModule>[4]>} options
- */
-export function moduleUnder(given, features, memory,
-    { undoLog = false, hash = false, trapPort, leaveOut = new Set(), countTransfers = false,
-        wide = false, narrow = false, blockProfile = false, precise = false,
-        profileCalls = false, callReturn = false, looseStacks = false, atomic = false,
-        checkReads = false, watchWrites = false, flat = false, expansion = null,
-        markBlocks = false, crossTailCalls = true, checkTransfers = false })
-{
-    const layout = flat ? flatLayout(given) : given;
-    const width = widthOf(layout, features);
-    // A region keeps the record between regions and takes the registers a
-    // transfer carries as parameters: a layout with no place for the record
-    // has none of the state a region leaves in the block.
-    if ((layout.flagRecord ?? -1) < 0)
-    {
-        throw new Error('emit: a layout needs a flag record');
-    }
-    // Long mode's emitter keeps the vector scratch before its upper registers.
-    if (width.bits === 64 && !features.simd)
-    {
-        throw new Error('emit: a 64-bit layout needs SIMD');
-    }
-    // At least the guest's RAM (a growing layout's floor), which every memory a
-    // module is given holds: the host's compiler then knows a constant address
-    // inside it in bounds, and compares a word there in place, where with one
-    // page it loaded the word as well (a switch's table entry, x64).
-    const ramPages = layout.space !== undefined ? 1
-        : Math.ceil(((layout.ramBase ?? 0) + (layout.ramFloor ?? layout.ramSize)) / 65536);
-    // No more than the tables' end where they lie inside the RAM (`stateAt`): such a
-    // memory grows with the frames given, and holds only its tables when a module is
-    // made. Elsewhere the RAM is the bound (a growing memory's floor).
-    const tablesEnd = layout.shared === true ? mmuFrom(layout) + Tables.MMU_SIZE
-        : layout.tables + tablesSize(layout);
-    const heldPages = layout.ramFloor !== undefined ? ramPages
-        : Math.min(ramPages, Math.ceil(tablesEnd / 65536));
-    const max = memory.maxPages;
-    const min = Math.max(1, Math.min(heldPages, max ?? heldPages));
-    const shared = memory.shared ?? false;
-    const hashed = hash && features.tailCalls;
-    /** @type {Omit<ModuleContext, 'm' | 'regionType' | 'entered' | 'math' | 'rdtsc'
-     *     | keyof ReturnType<typeof importHelpers>> & { checkTransfers?: boolean }} */
-    const context = { shut: shutTo(layout, flat), given, width, layout, features, hash: hashed,
-        leaveOut };
-    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && hashed && checkTransfers)
-    {
-        context.checkTransfers = true;
-    }
-    if (trapPort !== undefined)
-    {
-        context.trapPort = trapPort;
-    }
-    // A production bundle emits no diagnostic count, whatever it is asked.
-    if (callReturn && hashed && !undoLog)
-    {
-        context.callReturn = true;
-    }
-    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && countTransfers)
-    {
-        context.countTransfers = true;
-    }
-    if (wide)
-    {
-        context.wide = true;
-    }
-    else if (narrow)
-    {
-        context.narrow = true;
-    }
-    if (precise)
-    {
-        context.precise = true;
-    }
-    // A loose stack's access takes rsp's low half for its address and, in a space
-    // past 4 GiB, rsp's high half with it (`stackLow`).
-    else if (looseStacks && undoLog !== true)
-    {
-        context.looseStacks = true;
-    }
-    if (watchWrites)
-    {
-        context.watchWrites = true;
-    }
-    if (checkReads)
-    {
-        context.checkReads = true;
-    }
-    if (flat)
-    {
-        if (layout.address === 'i64' || layout.space !== undefined && layout.runBase === undefined)
-        {
-            throw new Error('emit: flat addressing over a memory64 or a space, whose table is'
-                + ' never the identity');
-        }
-        context.flat = true;
-    }
-    if (atomic)
-    {
-        context.atomic = true;
-    }
-    if (profileCalls && (layout.callProfile ?? -1) >= 0)
-    {
-        context.profileCalls = true;
-    }
-    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && blockProfile)
-    {
-        context.blockProfile = true;
-    }
-    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && expansion !== null)
-    {
-        context.expansion = expansion;
-    }
-    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && markBlocks)
-    {
-        context.markBlocks = true;
-    }
-    if (hashed && !crossTailCalls)
-    {
-        context.crossTailCalls = false;
-    }
-    return { context, limits: { min, max, shared } };
 }
 
 /**
@@ -1015,13 +819,6 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
         .i32const(Exit.INTERPRETED).op(I32.or);
     return m.function(tierType, locals, b);
 }
-
-/**
- * What a region may no longer take for granted of the frames, one bit each: the stack in one
- * run of them, the frames its code addresses fixed, its memory in the space's one run
- * (`inRun`), whose region reads the frame table, or no closed page in a frame it reads there.
- */
-export const FrameFallback = Object.freeze({ STACK: 1, FIXED: 2, TABLE: 4, CLOSED: 8 });
 
 /**
  * Whether accesses through esp are plain ones in a space's one run (`flatLayout`): esp is held

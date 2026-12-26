@@ -9,7 +9,7 @@
  * apart: a thread that has another emitter has no use for those.
  */
 
-import { ValType } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 
 /** @typedef {import('../wasm/encoder.js').ModuleBuilder} ModuleBuilder */
 

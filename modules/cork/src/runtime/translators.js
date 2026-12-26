@@ -227,12 +227,14 @@ export function createTranslators(state){
     const askAgain = one=>{
         candidates.land(one.region.entry, one.entryTop);
         // Code written all the while is left to the host's counts.
-        if (met.countOf(one.region.entry, one.entryTop, AGAINS) < AGAIN_MOST)
+        if (met.countOf(one.region.entry, one.entryTop, AGAINS) >= AGAIN_MOST)
         {
-            met.add(one.region.entry, one.entryTop, AGAINS);
-            again.push(one);
-            noteAgain();
+            return false;
         }
+        met.add(one.region.entry, one.entryTop, AGAINS);
+        again.push(one);
+        noteAgain();
+        return true;
     };
     /** Whether a region formed and not published will have an entry at an address and top.
      * @param {number} eip @param {number} top */
@@ -388,8 +390,10 @@ export function createTranslators(state){
             imageScans.formed(region.entry);
         }
         const version = rt.storeVersionFor(store);
-        const room = pending.room = borrows(store)
-            ? batchRooms.forBatch(relink.jobs.length + (first?.request.count ?? 0))
+        // The Rust makes a module nowhere else; for a store that keeps its bytes they are copied.
+        const whole = settings.emitRust === 'alone', keeps = !borrows(store);
+        const room = pending.room = whole || !keeps
+            ? batchRooms.forBatch(relink.jobs.length + (first?.request.count ?? 0), whole)
             : null;
         if (translator.progress)
         {
@@ -399,10 +403,10 @@ export function createTranslators(state){
             : imageScans.cache();
         translator.toldCache ||= cache !== undefined;
         translator.adapter.post(translator.words === undefined
-            ? { id, relink, layout: emitLayout, features: found, room, ahead: pending.ahead,
+            ? { id, relink, layout: emitLayout, features: found, room, keeps, ahead: pending.ahead,
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                ...first === undefined ? {} : { first: first.request, cache }, room,
+                ...first === undefined ? {} : { first: first.request, cache }, room, keeps,
                 ...translator.rustMoved ? { rust: translator.rust } : {},
                 ahead: pending.ahead, ...version }, transfer);
         translator.rustMoved = false;
@@ -431,7 +435,7 @@ export function createTranslators(state){
      *     emitters?: import('./emitters.js').EmittersTold,
      *     firstCalls?: import('./compiled-ahead.js').FirstCalls, large?: string[],
      *     busyMs?: number, compileMs?: number, packMs?: number, made?: { needed: number,
-     *     own: number }, formed?: Parameters<typeof rt.formedApart>[4] }} data
+     *     own: number, short?: boolean }, formed?: Parameters<typeof rt.formedApart>[4] }} data
      */
     const onWorkerResults = (translator, data)=>{
         const pending = translator.pending;
@@ -450,9 +454,17 @@ export function createTranslators(state){
         }
         if (!data.batch)
         {
-            (pending.metas ?? []).forEach(askAgain);
+            const why = data.message ?? 'the worker failed';
+            refused[`emit: ${why}`] = 1;
+            for (const one of pending.metas ?? [])
+            {
+                if (!askAgain(one) && settings.emitRust === 'alone')
+                {
+                    settings.onLoss?.(`the code at 0x${one.region.entry.toString(16)} is left`
+                        + ` to the interpreter: ${why}`);
+                }
+            }
             uncoverKeys(covers);
-            refused[`emit: ${data.message ?? 'the worker failed'}`] = 1;
             return;
         }
         counts.workerMs += data.batch.emitMs + data.batch.encodeMs;
@@ -460,6 +472,7 @@ export function createTranslators(state){
         {
             addEmitters(counts.emitters, data.emitters);
             data.batch.rustBytes = translator.rust?.bytes;
+            data.batch.moduleShort = data.made?.short;
             // Beside the JavaScript nothing is asked for again: what comes next has more.
             if (settings.emitRust !== 'alone' && translator.rust !== null
                 && data.emitters.why.some(([why])=>why.endsWith(ROOM)))

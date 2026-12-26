@@ -26,9 +26,11 @@
  * it, faults included.
  */
 
-import { EMPTY, ValType } from '../wasm/encoder.js';
+import { EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { I32, I64 } from './flags.js';
-import { Exit, LIBM, Local } from './module.js';
+import { Exit, Local } from './module.js';
+import { LIBM } from './math-imports.js';
 import { belowFourGiB, fixedEnd, inFrame, placedIn, takeFrame, takeFrames } from './memory.js';
 import { MADE } from './exit-vectors.js';
 import { registerLocal } from './width.js';

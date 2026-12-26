@@ -34,7 +34,8 @@
  */
 
 import { AF, CF, OF, PF, SF, ZF } from '../decode/flag-bits.js';
-import { Body, ModuleBuilder, ValType } from '../wasm/encoder.js';
+import { Body, ModuleBuilder } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 
 /** The operation kinds, before the width is folded in. */
 export const Kind = Object.freeze({

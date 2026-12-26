@@ -20,7 +20,7 @@
  *   - the flag record's result and operands are i64 (`FlagLocals.wide`).
  */
 
-import { ValType } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 
 /**
  * @typedef {Object} Width

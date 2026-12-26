@@ -11,7 +11,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Body, ModuleBuilder, ValType } from '../wasm/encoder.js';
+import { Body, ModuleBuilder } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { firstSlot, stepSlot } from './hash-slot.js';
 import { nextSlot, slotOf } from '../runtime/entries.js';
 import { HASH_NEAR, HASH_WITHIN } from '../runtime/layout.js';

@@ -18,7 +18,7 @@ import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { createCorkHost } from './cork-host.js';
 import { keptIn } from './kept-frame.fixture.js';
-import { FrameFallback } from '../../../../../cork/src/emit/module.js';
+import { FrameFallback } from '../../../../../cork/src/emit/module-options.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { random } from '../../../../../cork/src/testing/frame-programs.js';
 import { testAccount } from '../testing.fixture.js';

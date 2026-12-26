@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Body, ModuleBuilder, ValType } from '../wasm/encoder.js';
+import { Body, ModuleBuilder } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { Kind, addMaterialiseHelper, emitCondition, emitFlag, kindOf } from './flags.js';
 import { addFlags, condition, logicFlags, subFlags } from '../ir.js';
 import { CF, OF, PF, SF, ZF, AF } from '../decode/flag-bits.js';
