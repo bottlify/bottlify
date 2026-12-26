@@ -11,9 +11,10 @@ use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, LOAD_I64, STORE, STORE_16,
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, NONE, OF, REG, REL, SEG};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
 use crate::shape::Block;
-use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
-use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed, Refused};
+use crate::memory::{Held, PLAIN, STORE_ONLY, THROUGH};
+use crate::region::{call_stack, exit, lazy, local, name, Emitter, MemPlan, Pushed, Refused};
 use crate::tables::*;
+use crate::width::LONG_WIDE;
 
 /// Pushes or pops in a row: where the first is among the block's, how many, and the local their
 /// addresses are from.
@@ -43,12 +44,14 @@ pub struct Ops {
     pub shl: u8,
     pub shr_s: u8,
     pub shr_u: u8,
+    pub eqz: u8,
 }
 
 const NARROW: Ops = Ops { add: op::ADD, sub: op::SUB, and: op::AND, or: op::OR, xor: op::XOR,
-    shl: op::SHL, shr_s: op::SHR_S, shr_u: op::SHR_U };
+    shl: op::SHL, shr_s: op::SHR_S, shr_u: op::SHR_U, eqz: op::EQZ };
 const WHOLE: Ops = Ops { add: op::ADD_64, sub: op::SUB_64, and: op::AND_64, or: op::OR_64,
-    xor: op::XOR_64, shl: op::SHL_64, shr_s: op::SHR_S_64, shr_u: op::SHR_U_64 };
+    xor: op::XOR_64, shl: op::SHL_64, shr_s: op::SHR_S_64, shr_u: op::SHR_U_64,
+    eqz: op::EQZ_64 };
 
 pub fn ops_of(size: u8) -> &'static Ops {
     if size == 8 { &WHOLE } else { &NARROW }
@@ -154,17 +157,17 @@ impl Emitter<'_> {
                     let esp = self.register(4);
                     self.b.get(esp);
                     self.load_guest(LOAD, self.cfg.ram_base + run.offset);
-                    self.b.set(local::T1);
+                    self.b.set(held(dst.size));
                     if run.last {
                         self.add_stack(run.moves);
                     }
-                    self.b.get(local::T1);
+                    self.b.get(held(dst.size));
                     self.finish_write(dst, 0, false);
                     return;
                 }
                 self.b.get(local::ADDR);
                 self.load_guest(load_of(dst.size), self.cfg.ram_base);
-                self.b.set(local::T1);
+                self.b.set(held(dst.size));
                 if dst.kind == MEM {
                     // By the pointer as it is after the pop, which moves only once the store is
                     // known to be let through.
@@ -172,13 +175,13 @@ impl Emitter<'_> {
                     let to = dst.at(dst.value.wrapping_add(up));
                     self.prepare(&to, STORE_ONLY);
                     let offset = self.begin_write(&to);
-                    self.b.get(local::T1);
+                    self.b.get(held(dst.size));
                     self.finish_write(&to, offset, false);
                     self.add_stack(dst.size as i32);
                     return;
                 }
                 self.add_stack(dst.size as i32);
-                self.b.get(local::T1);
+                self.b.get(held(dst.size));
                 self.finish_write(dst, 0, false);
             }
             CALL => self.call(&one),
@@ -272,18 +275,31 @@ impl Emitter<'_> {
         if dst.kind == REL {
             return;
         }
-        let by_entry = self.cases_by_entry();
+        let by_entry = !self.is_long() && self.cases_by_entry();
         self.prepare(dst, THROUGH);
         self.read_op(dst);
-        self.b.set(local::EIP);
-        if !by_entry {
+        if self.is_long() && self.region.blocks[self.block_index].exit.table != 0 {
+            // A target that names a case is near: only a jump out pays the test.
+            self.b.set(LONG_WIDE);
             self.switch_cases();
+            self.b.get(LONG_WIDE);
+            self.near_target();
+            self.b.set(local::EIP);
+        } else {
+            self.near_target();
+            self.b.set(local::EIP);
+            if !by_entry {
+                self.switch_cases();
+            }
         }
         self.exit_dynamic(exit::UNTRANSLATED);
         self.dead = true;
     }
 
     fn ret(&mut self, dst: &Operand) {
+        if self.is_long() {
+            return self.return_long(dst);
+        }
         self.stack_access(4);
         self.b.get(local::ADDR);
         self.load_guest(LOAD, self.cfg.ram_base);
@@ -294,7 +310,7 @@ impl Emitter<'_> {
         let own = self.region.blocks[self.block_index].start;
         let mut row = self.returns.first(self.layout.edges.original.get(own));
         if self.cfg.hash && row >= 0 {
-            self.return_to_call();
+            self.return_to_call(0);
         }
         while row >= 0 {
             let (at, next) = self.returns.row(row);
@@ -308,13 +324,27 @@ impl Emitter<'_> {
         self.dead = true;
     }
 
-    /// Goes back to the call waiting on the return stack, where the address is its own.
-    fn return_to_call(&mut self) {
+    /// Goes back to the call waiting on the return stack, where the address is its own; `popped`,
+    /// what the stack pointer moves by on this way alone.
+    pub fn return_to_call(&mut self, popped: i32) {
         self.at_state(call_stack::DEPTH).tee(local::T1);
         self.open_if(name::ANY, EMPTY);
         self.b.get(local::T1).i32(2).op(op::SHL);
-        self.into_state(call_stack::STACK - 4).get(local::EIP).op(op::EQ);
+        self.into_state(call_stack::STACK - 4);
+        if self.is_long() {
+            self.b.op(op::EXTEND_U);
+            if self.cfg.code_block != 0 {
+                self.code_address(0);
+                self.b.op(op::OR_64);
+            }
+            self.b.get(local::T64B).op(op::EQ_64);
+        } else {
+            self.b.get(local::EIP).op(op::EQ);
+        }
         self.open_if(name::ANY, EMPTY);
+        if popped > 0 {
+            self.add_stack(popped);
+        }
         self.return_out();
         self.close();
         self.close();
@@ -325,12 +355,20 @@ impl Emitter<'_> {
         if dst.kind != REL {
             self.prepare(dst, THROUGH);
             self.read_op(dst);
-            self.b.set(local::COUNT);
+            self.call_target();
         }
-        self.b.i32(one.next() as i32);
-        self.push(4);
+        if self.is_long() {
+            self.code_address(one.next());
+            self.push(8);
+        } else {
+            self.b.i32(one.next() as i32);
+            self.push(4);
+        }
         if one.stub {
             self.block_retired += 1;
+        }
+        if dst.kind != REL {
+            self.leave_pushed_call();
         }
         if dst.kind == REL {
             if dst.value == one.next() && !one.narrow {
@@ -357,6 +395,9 @@ impl Emitter<'_> {
             self.exit_at(dst.value as u64, exit::UNTRANSLATED, 0);
         } else {
             self.go_to_predicted();
+            if self.far_past_prediction() {
+                self.leave_far_call();
+            }
             self.sample(one.eip, None);
             self.b.get(local::COUNT).set(local::EIP);
             self.exit_dynamic(exit::UNTRANSLATED);
@@ -438,6 +479,30 @@ impl Emitter<'_> {
         if !operand.long() {
             self.b.long(0xffff_ffff).op(op::AND_64);
         }
+        if operand.segmented() {
+            let base = if operand.fs() { self.cfg.at().fs_base } else { self.cfg.at().gs_base };
+            let offset = self.cfg.state + base;
+            self.push_state().at(LOAD_I64, offset).op(op::ADD_64);
+        }
+    }
+
+    /// A push of long mode's.
+    fn push_long(&mut self, size: u8) {
+        let value = if size == 8 { local::T64B } else { local::T2 };
+        self.b.set(value);
+        if self.loose {
+            self.stack_low(size);
+            self.loose_access(true);
+        } else {
+            let rsp = self.register(4);
+            self.b.get(rsp).i64(size as i32).op(op::SUB_64);
+            self.keep_whole();
+            self.check_held(size, true, Held::Window);
+            self.note_store(size);
+        }
+        self.b.get(local::ADDR).get(value);
+        self.store_guest(store_of(size), self.cfg.ram_base);
+        self.add_stack(-(size as i32));
     }
 
     /// Pushes an operand's address.
@@ -468,6 +533,8 @@ impl Emitter<'_> {
         }
         if operand.fs() {
             self.at_state(self.cfg.at().fs_base).op(op::ADD);
+        } else if self.is_long() && operand.segmented() {
+            self.at_state(self.cfg.at().gs_base).op(op::ADD);
         }
     }
 
@@ -617,6 +684,9 @@ impl Emitter<'_> {
 
     /// Pushes the value on wasm's stack to the guest's.
     pub fn push(&mut self, size: u8) {
+        if self.is_long() {
+            return self.push_long(size);
+        }
         self.b.set(local::T2);
         if let Some(run) = self.stack_run(true) {
             self.loose_access(true);
@@ -997,6 +1067,25 @@ impl Emitter<'_> {
         true
     }
 
+    /// Pushes the register a switch's table is indexed by, its low half: it only picks the case
+    /// the target is compared with.
+    fn push_switch_index(&mut self, table: u8) {
+        let index = self.register(self.region.tables[table - 1].index as i8);
+        self.b.get(index);
+        self.narrow();
+    }
+
+    /// Keeps a switch's index before the instruction that reads its table, which may write the
+    /// index's register over.
+    pub fn keep_switch_index(&mut self, one: &Ins) {
+        let table = self.region.blocks[self.block_index].exit.table;
+        if table != 0 && self.region.tables[table - 1].before == one.eip.wrapping_add(1) {
+            self.push_switch_index(table);
+            let kept = self.lazy(lazy::SWITCH_INDEX);
+            self.b.set(kept);
+        }
+    }
+
     /// The same once the target is read: the index picks the case it is compared with.
     fn switch_cases(&mut self) {
         let table = self.region.blocks[self.block_index].exit.table;
@@ -1024,12 +1113,23 @@ impl Emitter<'_> {
             let own = cases.items().iter().position(|&case| case == entry);
             depths[i] = self.depth_of(own.map_or(name::SWITCH_OUT, |k| name::ENTRY + k as u32)) as i32;
         }
-        let index = self.register(region.tables[table - 1].index as i8);
+        if region.tables[table - 1].before == 0 {
+            self.push_switch_index(table);
+        } else {
+            let kept = self.lazy(lazy::SWITCH_INDEX);
+            self.b.get(kept);
+        }
         let out = self.depth_of(name::SWITCH_OUT);
-        self.b.get(index).br_table(depths.items(), out as i32);
+        self.b.br_table(depths.items(), out as i32);
         for k in 0..cases.n {
             self.close();
-            self.b.get(local::EIP).i32(cases[k] as i32).op(op::EQ);
+            if self.is_long() {
+                self.b.get(LONG_WIDE);
+                self.code_address(cases[k]);
+                self.b.op(op::EQ_64);
+            } else {
+                self.b.get(local::EIP).i32(cases[k] as i32).op(op::EQ);
+            }
             self.open_if(name::ANY, EMPTY);
             self.jump_to(cases[k] as u64);
             self.close();

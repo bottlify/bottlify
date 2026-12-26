@@ -33,6 +33,7 @@ mod helpers;
 mod live;
 mod integer;
 mod locked;
+mod far;
 mod long;
 mod memory;
 mod mmx;
@@ -107,11 +108,8 @@ pub enum Why {
     Room = 5,
     /// More ways out of a function than are noted (`EXITS_MOST`).
     Ways = 6,
-    /// Of long mode, what no piece has brought yet: its far ways out, its accesses, its x87 and vectors.
-    /// Each takes its own away as it comes.
-    LongFunction = 7,
-    LongMemory = 8,
-    LongVectors = 9,
+    /// Of long mode, what no piece has brought yet: its x87 and vectors.
+    LongVectors = 7,
 }
 
 /// The answer's words, which JavaScript reads: why, the place it was refused

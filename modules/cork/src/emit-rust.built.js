@@ -8,13 +8,13 @@
 // changing the sources, never edit this file.
 
 /** The SHA-256 of the sources this module was built from. */
-export const SOURCE_SHA256 = '9bb1c80e85e0d02943982a8e9437c54d0224c814ef1843b904a5afa364cf62d0';
+export const SOURCE_SHA256 = '333fc4f2ed0ed20cb9cba05c070a233846323148ebe6b96ddced878a3b3d0581';
 
 /** The SHA-256 of `emit-rust.wasm`. */
-export const WASM_SHA256 = 'd67c317938d522155843a8609c3d9093db8e6d23a78b700158bdd47920c654d5';
+export const WASM_SHA256 = '1a872e755842063d684a999df6bbcbcb09ee92ba98b85fcc1cdbda0049f1faf8';
 
 /** The compiler that built it. */
 export const COMPILER = 'rustc 1.100.1 (20ddd0171 2026-11-25)';
 
 /** The bytes its statics take, and the places its functions take in a table. */
-export const STATICS = 77656, TABLE = 38;
+export const STATICS = 77964, TABLE = 38;

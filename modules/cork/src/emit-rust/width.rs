@@ -30,7 +30,6 @@ pub struct State {
     pub mxcsr: u32,
     pub fs_base: u32,
     /// Long mode's alone.
-    #[expect(dead_code, reason = "the accesses of long mode")]
     pub gs_base: u32,
     pub counter: u32,
     pub origin: u32,

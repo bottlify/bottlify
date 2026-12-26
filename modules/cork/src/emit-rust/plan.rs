@@ -26,6 +26,9 @@ const REGS: usize = 16;
 pub struct Values {
     pub sym: [i32; REGS],
     pub delta: [i64; REGS],
+    /// Another symbol, times a scale, that a long mode's loop adds, or -1.
+    index: [i32; REGS],
+    scale: [u8; REGS],
     next: i32,
     /// How many the width has.
     regs: usize,
@@ -55,7 +58,8 @@ impl Kept {
 
 impl Values {
     pub fn new(regs: usize) -> Self {
-        let mut out = Values { sym: [0; REGS], delta: [0; REGS], next: 0, regs };
+        let mut out = Values { sym: [0; REGS], delta: [0; REGS], index: [-1; REGS], scale: [1; REGS],
+            next: 0, regs };
         out.fresh();
         out
     }
@@ -70,11 +74,91 @@ impl Values {
         self.sym[r as usize] = self.next;
         self.next += 1;
         self.delta[r as usize] = 0;
+        self.index[r as usize] = -1;
     }
 
     fn copy(&mut self, r: i8, from: i8, by: i64) {
         self.sym[r as usize] = self.sym[from as usize];
         self.delta[r as usize] = self.delta[from as usize] + by;
+        self.index[r as usize] = self.index[from as usize];
+        self.scale[r as usize] = self.scale[from as usize];
+    }
+
+    /// Whether a register holds what it held at the start, moved by a known amount at most.
+    fn fixed(&self, r: i32) -> bool {
+        r < 0 || self.sym[r as usize] == r && self.index[r as usize] < 0
+    }
+
+    fn moved(&self, r: i32) -> i64 {
+        if r < 0 { 0 } else { self.delta[r as usize] }
+    }
+
+    /// A register's value cut to 32 bits: the loop's test sees to it that nothing is lost.
+    fn cut(&self, r: i8, cuts: &mut Vek<Range>) {
+        let r = r as usize;
+        let (base, index) = (self.sym[r], self.index[r]);
+        if base >= self.regs as i32 || index >= self.regs as i32 {
+            return;
+        }
+        let scale = if index < 0 { 1 } else { self.scale[r] as i64 };
+        let at = self.delta[r];
+        for i in 0..cuts.n {
+            let range = &mut cuts[i];
+            if range.base == base && range.index == index && range.scale == scale {
+                range.low = range.low.min(at);
+                range.high = range.high.max(at);
+                return;
+            }
+        }
+        cuts.push(Range { base, index, scale, low: at, high: at, stride: 0 });
+    }
+
+    /// A doubleword written in long mode, or an address taken, as a loop's turn may follow it: whether
+    /// it was one of those.
+    fn write_cut(&mut self, one: &Ins, cuts: &mut Vek<Range>) -> bool {
+        let (dst, src) = (&one.ops[0], &one.ops[1]);
+        if dst.kind != REG || dst.size != 4 && !(dst.size == 8 && one.op == LEA) {
+            return false;
+        }
+        let r = dst.reg;
+        match one.op {
+            INC | DEC | ADD | SUB if matches!(one.op, INC | DEC) || src.kind == IMM => {
+                self.cut(r, cuts);
+                self.delta[r as usize] += match one.op {
+                    INC => 1,
+                    DEC => -1,
+                    ADD => src.value as i64,
+                    _ => -(src.value as i64),
+                };
+                self.cut(r, cuts);
+            }
+            MOV if src.kind == REG && src.size == 4 => {
+                self.cut(src.reg, cuts);
+                self.copy(r, src.reg, 0);
+            }
+            LEA if src.long() && !src.rip() => {
+                let (base, index) = (src.base, src.index);
+                if base >= 0 && index < 0 || base < 0 && index >= 0 && src.scale == 1 {
+                    self.copy(r, base.max(index), src.disp());
+                } else if base >= 0 && index >= 0 && self.index[base as usize] < 0
+                    && self.index[index as usize] < 0 {
+                    let (from, by) = (base as usize, index as usize);
+                    let at = self.delta[from] + self.delta[by] * src.scale as i64 + src.disp();
+                    let (first, second) = (self.sym[from], self.sym[by]);
+                    let r = r as usize;
+                    (self.sym[r], self.delta[r]) = (first, at);
+                    (self.index[r], self.scale[r]) = (second, src.scale as u8);
+                } else {
+                    self.bump(r);
+                    return true;
+                }
+                if dst.size == 4 {
+                    self.cut(r, cuts);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// What an instruction does to them.
@@ -165,6 +249,8 @@ impl Values {
                 let (a, b) = (dst.reg as usize, src.reg as usize);
                 (self.sym[a], self.sym[b]) = (self.sym[b], self.sym[a]);
                 (self.delta[a], self.delta[b]) = (self.delta[b], self.delta[a]);
+                (self.index[a], self.index[b]) = (self.index[b], self.index[a]);
+                (self.scale[a], self.scale[b]) = (self.scale[b], self.scale[a]);
                 return;
             }
             CDQ | CWDE => {
@@ -234,21 +320,22 @@ fn access_count(descriptor: u8) -> usize {
     if descriptor == 0 { 0 } else { 1 + (descriptor >> 7) as usize }
 }
 
-fn access_of(one: &Ins) -> u8 {
+/// `word`: a register's bytes, a push's and a pop's.
+fn access_of(one: &Ins, word: u8) -> u8 {
     let (op, dst) = (one.op, &one.ops[0]);
     match op {
         CALL | RET if one.narrow => return 0,
         CALL if dst.kind == REL || dst.kind == REG => return STACK | STORE,
         RET => return STACK,
         LEAVE => return if one.narrow { 0 } else { SAVED },
-        PUSH if one.size == 4 && (dst.kind == IMM || dst.is_reg(4)) => return STACK | STORE,
-        POP if dst.is_reg(4) => return STACK,
+        PUSH if one.size == word && (dst.kind == IMM || dst.is_reg(word)) => return STACK | STORE,
+        POP if dst.is_reg(word) => return STACK,
         _ => {}
     }
     let Some(at) = one.ops[..one.n as usize].iter().position(|operand| operand.kind == MEM) else {
         return 0;
     };
-    if one.repeats() || one.lock || one.ops[at].segmented() || one.ops[at].short()
+    if one.repeats() || one.lock || one.ops[at].segmented() || one.ops[at].shortened(word)
         || one.ops[..one.n as usize].iter().any(|operand| operand.kind == SEG) {
         return 0;
     }
@@ -268,34 +355,39 @@ fn access_of(one: &Ins) -> u8 {
             _ => 0,
         };
     }
-    let reads = matches!(op, MOV | MOVZX | MOVSX | ADD | SUB | ADC | SBB | AND | OR | XOR | CMP
+    let reads = matches!(op, MOV | MOVZX | MOVSX | MOVSXD | ADD | SUB | ADC | SBB | AND | OR | XOR | CMP
         | TEST | IMUL | BSF | BSR | CMOVCC);
     if at == 1 && reads { source } else { 0 }
 }
 
 /// Whether an instruction's accesses only read.
 pub fn reads_only(one: &Ins) -> bool {
-    let descriptor = access_of(one);
+    let descriptor = access_of(one, 4);
     descriptor != 0 && descriptor & STORE == 0
         || matches!(one.op, JMP | CALL | PUSH) && one.ops[0].kind == MEM
 }
 
-fn group_accesses_of(one: &Ins) -> u8 {
+fn group_accesses_of(one: &Ins, word: u8) -> u8 {
     if !one.memory && !matches!(one.op, PUSH | POP | CALL | RET | LEAVE) {
         return 0;
     }
-    if matches!(one.op, PUSH | CALL | JMP) && one.ops[0].kind == MEM && one.ops[0].size == 4
-        && !one.narrow && !one.ops[0].segmented() && !one.ops[0].short() {
+    if matches!(one.op, PUSH | CALL | JMP) && one.ops[0].kind == MEM && one.ops[0].size == word
+        && !one.narrow && !one.ops[0].segmented() && !one.ops[0].shortened(word) {
         return if one.op == JMP { OPERAND } else { OPERAND | PUSH_AFTER };
     }
-    access_of(one)
+    access_of(one, word)
 }
 
 /// The operand an access is by, or none for the stack's own.
-fn operand_of(one: &Ins, descriptor: u8, k: usize) -> Option<&Operand> {
+fn operand_of(one: &Ins, descriptor: u8, word: u8, k: usize) -> Option<Operand> {
     let source = descriptor & (STORE - 1);
-    const FRAME: Operand = Operand { kind: MEM, size: 4, base: 5, ..NONE };
-    if k > 0 || source == STACK { None } else if source == SAVED { Some(&FRAME) } else { Some(&one.ops[(source - OPERAND) as usize]) }
+    if k > 0 || source == STACK {
+        None
+    } else if source == SAVED {
+        Some(Operand { kind: MEM, size: word, base: 5, ..NONE })
+    } else {
+        Some(one.ops[(source - OPERAND) as usize])
+    }
 }
 
 struct Where {
@@ -307,19 +399,25 @@ struct Where {
     disp: i64,
 }
 
-fn place_of(one: &Ins, descriptor: u8, k: usize) -> Where {
+/// `code`: where the 4 GiB block its code lies in begins.
+fn place_of(one: &Ins, descriptor: u8, word: u8, k: usize, code: i64) -> Where {
     let store = k > 0 || descriptor & STORE != 0;
-    match operand_of(one, descriptor, k) {
-        None => Where { base: 4, index: -1, scale: 1, store, size: 4,
-            disp: if store { -4 } else { 0 } },
-        Some(operand) => Where {
-            base: operand.base,
-            index: operand.index,
-            scale: if operand.index < 0 { 1 } else { operand.scale as i64 },
-            store,
-            size: operand.size as i64,
-            disp: operand.disp(),
-        },
+    match operand_of(one, descriptor, word, k) {
+        None => Where { base: 4, index: -1, scale: 1, store, size: word as i64,
+            disp: if store { -(word as i64) } else { 0 } },
+        Some(operand) => {
+            // Past 2^53, where no access is let through, as the JavaScript's numbers round both ends.
+            let rounded = |at: i64| at as f64 as i64;
+            let disp = rounded(operand.disp() + if operand.rip() { code } else { 0 });
+            Where {
+                base: operand.base,
+                index: operand.index,
+                scale: if operand.index < 0 { 1 } else { operand.scale as i64 },
+                store,
+                size: rounded(disp + operand.size as i64) - disp,
+                disp,
+            }
+        }
     }
 }
 
@@ -343,7 +441,7 @@ impl Sources {
     }
 }
 
-pub fn describe_accesses(arena: &mut Arena, region: &Region) -> Sources {
+pub fn describe_accesses(arena: &mut Arena, region: &Region, word: u8) -> Sources {
     let count = region.blocks.len();
     let mut out = Sources { start_of: arena.table(count + 1, 0), ..Sources::none() };
     for s in 0..count {
@@ -355,7 +453,7 @@ pub fn describe_accesses(arena: &mut Arena, region: &Region) -> Sources {
     let mut n = 0;
     for block in region.blocks.items() {
         for one in region.code(block) {
-            out.descriptors[n] = group_accesses_of(one);
+            out.descriptors[n] = group_accesses_of(one, word);
             n += 1;
         }
     }
@@ -659,6 +757,8 @@ impl Selected {
 pub struct Asked<'a> {
     /// The width's registers.
     pub regs: usize,
+    /// Where the 4 GiB block of the code begins.
+    pub code: i64,
     pub sources: Sources,
     /// None for a block planned alone.
     pub edges: Option<&'a Edges>,
@@ -707,6 +807,8 @@ struct Planner<'a> {
     /// Reads of the region are left to their frames' tests: only a store has its pages tested. A
     /// block planned alone tests them all.
     masked: bool,
+    /// Where the 4 GiB block of its code begins.
+    code: i64,
     plan: WindowPlan,
     values: Values,
     child: T<i32>,
@@ -732,6 +834,10 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
+    fn word(&self) -> u8 {
+        self.values.regs as u8 / 2
+    }
+
     fn bucket(&self, base: i32, index: i32, scale: i32) -> usize {
         base.wrapping_mul(31).wrapping_add(index.wrapping_mul(7)).wrapping_add(scale) as usize
             & (self.buckets.len() - 1)
@@ -814,7 +920,7 @@ impl Planner<'_> {
             let descriptor = self.descriptors[n];
             for k in 0..access_count(descriptor) {
                 let at = if k > 0 { a += 1; !(a - 1) } else { n };
-                self.group(t, &place_of(&one, descriptor, k), at);
+                self.group(t, &place_of(&one, descriptor, self.word(), k, self.code), at);
             }
             self.values.effect(&one);
             while self.groups.n > mark {
@@ -1012,7 +1118,7 @@ impl Planner<'_> {
                 if g == 0 || self.depth[self.plan.row(g).next] >= self.depth[self.s] {
                     continue;
                 }
-                let w = place_of(&one, descriptor, k);
+                let w = place_of(&one, descriptor, self.word(), k, self.code);
                 let from = if w.base < 0 { -1 }
                     else { self.values.sym[w.base as usize] - self.initial };
                 let by = if w.index < 0 { -1 }
@@ -1273,8 +1379,8 @@ impl Planner<'_> {
                     }
                 }
                 if all {
-                    flags |= operand_of(&one, descriptor, 0)
-                        .map_or(4, |operand| operand.size as u32) << SIZE;
+                    flags |= operand_of(&one, descriptor, self.word(), 0)
+                        .map_or(self.word() as u32, |operand| operand.size as u32) << SIZE;
                     if same && !moves_stack(&one) {
                         flags |= DELTA;
                         check = group;
@@ -1306,8 +1412,9 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
         region: *region,
         descriptors: asked.sources.descriptors,
         masked: asked.edges.is_some() && !asked.check_reads,
+        code: asked.code,
         plan,
-        values: Values { sym: [0; REGS], delta: [0; REGS], next: 0, regs: asked.regs },
+        values: Values::new(asked.regs),
         child: arena.aside_table(count, -1),
         sibling: arena.aside_table(count, -1),
         depth: arena.aside_table(count, 0),
@@ -1440,8 +1547,20 @@ pub struct Stream {
     pub local: i32,
 }
 
+/// The values a long mode's turn cuts to 32 bits, off registers as it found them.
+#[derive(Clone, Copy)]
+pub struct Range {
+    pub base: i32,
+    pub index: i32,
+    pub scale: i64,
+    pub low: i64,
+    pub high: i64,
+    pub stride: i64,
+}
+
 #[derive(Clone, Copy)]
 pub struct LoopPlan {
+    pub ranges: Vek<Range>,
     pub slots: T<u32>,
     pub streams: Vek<Stream>,
     /// The turns one test answers for.
@@ -1451,11 +1570,13 @@ pub struct LoopPlan {
 }
 
 /// A loop's streams, or none where no access has a form of its own over the turns.
-pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usize)
+pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usize, code_block: i64)
     -> Option<LoopPlan>
 {
     let mut slots: T<u32> = arena.table(code.len(), 0);
     let mut met: Vek<Stream> = arena.list(2 * code.len());
+    // At most two an instruction.
+    let mut cuts: Vek<Range> = arena.list(2 * code.len());
     let mut values = Values::new(regs);
     let forward = code.iter().all(|one| one.w as u32 & DF == 0);
     for (i, one) in code.iter().enumerate() {
@@ -1470,18 +1591,23 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
             let w = match string.get(k) {
                 Some(&(base, store)) => Where { base, index: -1, scale: 1, store,
                     size: one.size as i64, disp: 0 },
-                None => place_of(one, descriptor, k),
+                None => place_of(one, descriptor, regs as u8 / 2, k, code_block),
             };
+            let extra = if w.base < 0 { -1 } else { values.index[w.base as usize] };
+            if w.index >= 0 && (extra >= 0 || values.index[w.index as usize] >= 0) {
+                continue;
+            }
             let root = if w.base < 0 { -1 } else { values.sym[w.base as usize] };
-            let by = if w.index < 0 { -1 } else { values.sym[w.index as usize] };
+            let by = if w.index < 0 { extra } else { values.sym[w.index as usize] };
             if root >= regs as i32 || by >= regs as i32 {
                 continue;
             }
+            let scale = if extra < 0 { w.scale } else { values.scale[w.base as usize] as i64 };
             let off = w.disp + if w.base < 0 { 0 } else { values.delta[w.base as usize] }
                 + if w.index < 0 { 0 } else { values.delta[w.index as usize] * w.scale };
             let id = met.items().iter().position(|stream| stream.base == root
-                && stream.index == by && stream.scale == w.scale).unwrap_or_else(|| {
-                    met.push(Stream { base: root, index: by, scale: w.scale, low: off,
+                && stream.index == by && stream.scale == scale).unwrap_or_else(|| {
+                    met.push(Stream { base: root, index: by, scale, low: off,
                         high: off + w.size, stride: 0, store: false, tested: false, id: 0,
                         local: -1 })
                 });
@@ -1497,18 +1623,18 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
         if found == made {
             slots[i] = ids << 8 | flags;
         }
-        values.effect_of(one, forward);
+        if regs == 8 || !values.write_cut(one, &mut cuts) {
+            values.effect_of(one, forward);
+        }
     }
-    let fixed = |r: i32| r < 0 || values.sym[r as usize] == r;
-    let moved = |r: i32| if r < 0 { 0 } else { values.delta[r as usize] };
     let mut widest = 0;
     let mut streams: Vek<Stream> = arena.list(met.n);
     for i in 0..met.n {
         let stream = &mut met[i];
-        if !fixed(stream.base) || !fixed(stream.index) {
+        if !values.fixed(stream.base) || !values.fixed(stream.index) {
             continue;
         }
-        let stride = moved(stream.base) + moved(stream.index) * stream.scale;
+        let stride = values.moved(stream.base) + values.moved(stream.index) * stream.scale;
         if stream.high - stream.low <= 4096 && stride.abs() <= 4096 {
             stream.stride = stride;
             widest = widest.max(stride.abs());
@@ -1536,5 +1662,16 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
     }
     let turns = if widest == 0 { 1 << 16 } else { 1 + 4096 / widest };
     let strings = code.iter().any(|one| STRINGS.contains(&one.op));
-    Some(LoopPlan { slots, streams, turns, forward: forward && strings })
+    // One of a value no register held at the start says nothing of the streams.
+    let mut ranges = 0;
+    for i in 0..cuts.n {
+        let range = cuts[i];
+        if values.fixed(range.base) && values.fixed(range.index) {
+            cuts[ranges] = Range { stride: values.moved(range.base)
+                + values.moved(range.index) * range.scale, ..range };
+            ranges += 1;
+        }
+    }
+    cuts.n = ranges;
+    Some(LoopPlan { ranges: cuts, slots, streams, turns, forward: forward && strings })
 }

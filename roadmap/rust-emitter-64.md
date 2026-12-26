@@ -1,13 +1,13 @@
 # 64 bits in the Rust emitter
 
 Status: a plan, 2026-12-26. Done: piece 0; of piece A the decoder (`decode.rs`, `told.rs`; judged by
-`emit-rust-decode.itest.js` on random bytes at both widths); piece B between registers
-(`emit-rust-long.itest.js`); of piece D the module around the regions but for a memory64, branches and
-halts (`emit-rust-long-branches.itest.js`): each the JavaScript's byte for byte. Numbers marked (guess)
-were not measured.
+`emit-rust-decode.itest.js` on random bytes at both widths); pieces B and C, judged by
+`emit-rust-long.itest.js`: every form of the decoder's tables, accesses, strings and loops; piece D
+but for a memory64 (`emit-rust-long-branches.itest.js`, `emit-rust-module.itest.js`). Whole programs
+wait for E's vectors alone. Numbers marked (guess) were not measured.
 
 The product's translator is to be wasm alone at both widths, with the JavaScript kept as the tests'
-reference. The Rust refuses every 64-bit region today, by the name of the piece it lacks
+reference. What the Rust has no code for yet it refuses by the name of the piece it lacks
 (`Why` in [`lib.rs`](../modules/cork/src/emit-rust/lib.rs), `long mode: ...`).
 
 ## What is shared, what is not

@@ -28,7 +28,7 @@ use crate::shape::{guest_of, Block, Kind, Region, SITE};
 use crate::simd::SimdState;
 use crate::strings::{repeats_compare, StringLocals};
 use crate::tables::*;
-use crate::width::LONG_SCRATCH;
+use crate::width::{LONG_SCRATCH, LONG_WIDE};
 use crate::x87::{self, X87State};
 use crate::form::Text;
 use crate::{form, sites, told, Why};
@@ -98,7 +98,11 @@ pub mod lazy {
     pub const SECOND_I64: usize = 19;
     /// A routine's size, as it was given.
     pub const CRT_SIZE: usize = 20;
-    pub const COUNT: usize = 21;
+    /// Long mode's address whole, in a space past 4 GiB.
+    pub const WHOLE: usize = 21;
+    /// A switch's index, where its register is written over before the jump.
+    pub const SWITCH_INDEX: usize = 22;
+    pub const COUNT: usize = 23;
 }
 
 /// The return stack, in the state page.
@@ -203,6 +207,8 @@ const FIXED_FRAME_MISS: u32 = 8;
 const RECORD_ABSENT: i32 = 44;
 /// A stack put far from where it was.
 pub const RARE: u32 = 6;
+/// The first of a space's 4 GiB blocks, left for from code of another.
+const FAR: u32 = 9;
 /// The vector of a call left to be made as it was.
 pub const MADE: u32 = 5;
 
@@ -230,6 +236,8 @@ pub enum Pushed {
     Held(u8),
     /// The vector in a local.
     Vector(u32),
+    /// The 4 GiB block of the address in an i64 local.
+    Far(u32),
 }
 
 /// Whose test an instruction's access goes by.
@@ -485,7 +493,7 @@ pub struct Emitter<'a> {
     // Where the emitter is.
     pub block_index: usize,
     pub block_retired: i32,
-    block_carried: i32,
+    pub block_carried: i32,
     block_depth: usize,
     pub at: usize,
     pub current: u32,
@@ -1033,10 +1041,10 @@ impl<'a> Emitter<'a> {
         // Their locals are in the order of the code as it was formed.
         let simd = SimdState::of(&sited);
         let x87 = X87State::of(x87::plan_of(arena, &region, &cfg, comes_back));
-        let sources = describe_accesses(arena, &region);
+        let sources = describe_accesses(arena, &region, cfg.width.slot as u8);
         let heads = if layout.looped { layout.loops } else { T::none() };
         let plan = plan_windows(arena, &region,
-            Asked { regs: cfg.width.regs, sources, edges: Some(&layout.edges), heads,
+            Asked { regs: cfg.width.regs, code: (cfg.code_block as i64) << 32, sources, edges: Some(&layout.edges), heads,
                 check_reads: cfg.check_reads, alone: cfg.watch_writes || cfg.own_windows });
         let owed_in = if cfg.width.bits == 64 { T::none() }
             else { owed_into(arena, &region, &layout.edges) };
@@ -1143,7 +1151,7 @@ impl<'a> Emitter<'a> {
             mem_plan: MemPlan::None,
             slot: 0,
             access_used: false,
-            streams: LoopPlan { slots: T::none(), streams: Vek::none(), turns: 0,
+            streams: LoopPlan { slots: T::none(), streams: Vek::none(), ranges: Vek::none(), turns: 0,
                 forward: false },
             x87,
             simd,
@@ -1275,7 +1283,7 @@ impl<'a> Emitter<'a> {
     pub fn lazy(&mut self, which: usize) -> u32 {
         if self.lazy[which] < 0 {
             self.lazy[which] = self.new_local(match which {
-                lazy::SCRATCH_I64 | lazy::SECOND_I64 => I64,
+                lazy::SCRATCH_I64 | lazy::SECOND_I64 | lazy::WHOLE => I64,
                 lazy::RUN_TOP | lazy::STACK_FROM | lazy::STACK_SPAN | lazy::STACK_WAS =>
                     self.cfg.width.register,
                 lazy::SCRATCH_F32 => F32,
@@ -1578,7 +1586,12 @@ impl<'a> Emitter<'a> {
             if self.x87.active { self.b.get(local::X87_TOP) } else { self.b.i32(-1) };
         } else {
             let top = self.x87_current_top();
-            self.b.get(local::COUNT).i32(top);
+            if self.is_long() {
+                self.b.get(LONG_WIDE).op(op::WRAP);
+            } else {
+                self.b.get(local::COUNT);
+            }
+            self.b.i32(top);
         }
         self.b.i32(address as u32 as i32).long(label).call(self.cfg.check);
     }
@@ -1743,12 +1756,23 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// Pushes how a call's target compares with a callee, long mode's the whole quadwords.
+    fn push_callee(&mut self, callee: u64, narrow: u8, whole: u8) {
+        if self.is_long() {
+            self.b.get(LONG_WIDE);
+            self.code_address(callee as u32);
+            self.b.op(whole);
+        } else {
+            self.b.get(local::COUNT).i32(callee as u32 as i32).op(narrow);
+        }
+    }
+
     fn compare_callees(&mut self, callees: Vek<u64>, from: usize, to: usize) {
         /// The most compared one after another; more are halved first.
         const CHAIN: usize = 8;
         if to - from > CHAIN {
             let middle = (from + to) / 2;
-            self.b.get(local::COUNT).i32(callees[middle] as u32 as i32).op(op::LT_U);
+            self.push_callee(callees[middle], op::LT_U, op::LT_U_64);
             self.open_if(name::ANY, EMPTY);
             self.compare_callees(callees, from, middle);
             self.b.otherwise();
@@ -1757,7 +1781,7 @@ impl<'a> Emitter<'a> {
             return;
         }
         for k in (from..to).rev() {
-            self.b.get(local::COUNT).i32(callees[k] as u32 as i32).op(op::EQ);
+            self.push_callee(callees[k], op::EQ, op::EQ_64);
             self.open_if(name::ANY, EMPTY);
             if self.cfg.check != 0 {
                 let label = self.entry_label(self.layout.edges.get(callees[k]) as usize);
@@ -1873,7 +1897,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Makes the quadword on the stack a doubleword where registers are quadwords, and back.
-    fn narrow(&mut self) {
+    pub fn narrow(&mut self) {
         if self.is_long() {
             self.b.op(op::WRAP);
         }
@@ -3587,7 +3611,8 @@ impl<'a> Emitter<'a> {
             let region = self.region;
             let code = region.code(&block);
             let planned = if self.x87.active || self.cfg.watch_writes { None } else {
-                plan_loop(self.arena, code, self.sources.part(index), self.cfg.width.regs)
+                plan_loop(self.arena, code, self.sources.part(index), self.cfg.width.regs,
+                    (self.cfg.code_block as i64) << 32)
             };
             if let Some(streams) = planned {
                 let stores = stores_any(&streams);
@@ -3629,7 +3654,7 @@ impl<'a> Emitter<'a> {
         start_of[1] = descriptors.len() as i32;
         let sources = Sources { start_of, descriptors, longest: descriptors.len() };
         self.plans[CHECKED_PLAN] = plan_windows(self.arena, &region,
-            Asked { regs: self.cfg.width.regs, sources, edges: None, heads: T::none(),
+            Asked { regs: self.cfg.width.regs, code: (self.cfg.code_block as i64) << 32, sources, edges: None, heads: T::none(),
                 check_reads: self.cfg.check_reads, alone: self.cfg.own_windows || self.is_long() });
     }
 
@@ -3907,6 +3932,7 @@ impl<'a> Emitter<'a> {
                 self.pay_bytes();
                 self.owed_bytes = 0;
             }
+            self.keep_switch_index(&one);
             let loose_move = self.cfg.flat && self.loose && moves_stack_anywhere(&one);
             let frame_gone = loose_move && lets_frame_go(&one);
             if frame_gone {
@@ -4321,7 +4347,7 @@ impl<'a> Emitter<'a> {
         self.exit_with_kind(kind, vector, live, Pushed::Nothing);
     }
 
-    fn no_way_in(&mut self, block: i32) {
+    pub fn no_way_in(&mut self, block: i32) {
         if !self.leaving.items().contains(&block) {
             self.leaving.push(block);
         }
@@ -4516,6 +4542,10 @@ impl<'a> Emitter<'a> {
             Pushed::Held(size) => self.push_held(size),
             Pushed::Vector(from) => {
                 self.b.get(from).i32(8).op(op::SHL).i32(exit::UNTRANSLATED as i32).op(op::OR);
+            }
+            Pushed::Far(target) => {
+                self.b.get(target).i64(32).op(op::SHR_U_64).op(op::WRAP).i32(FAR as i32).op(op::ADD)
+                    .i32(8).op(op::SHL).i32(exit::UNTRANSLATED as i32).op(op::OR);
             }
         }
         if self.stale_check {

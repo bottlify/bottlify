@@ -97,6 +97,11 @@ impl Operand {
         self.way & SHORT != 0
     }
 
+    /// By fewer bits than a register of `word` bytes has.
+    pub fn shortened(&self, word: u8) -> bool {
+        if word == 8 { !self.long() } else { self.short() }
+    }
+
     pub fn long(&self) -> bool {
         self.way & LONG != 0
     }
