@@ -7,6 +7,7 @@
 //! config - what a module is emitted under (`prepareModule` of `emit/region.js`): how it reaches
 //! the guest's memory and the state, and the functions it calls. JavaScript writes the words.
 
+use crate::body::{I32, I64};
 use crate::decode::{Ins, MM, XMM};
 use crate::module::IMPORTED;
 use crate::x87::math;
@@ -25,7 +26,6 @@ pub struct Config {
     pub stale_span: u32,
     pub code_block: u32,
     /// The memory is a memory64: its addresses i64, a frame's entry 8 bytes.
-    #[expect(dead_code, reason = "the accesses of long mode")]
     pub memory64: bool,
     /// Flat code over one run of frames; else each access goes by the frame table.
     pub flat: bool,
@@ -201,9 +201,19 @@ impl Config {
         ((1u64 << (self.space_bits - 12)) - 1) as i32
     }
 
-    /// The same of a frame's place in the table, four bytes each.
+    /// A frame's entry: four bytes, a memory64's eight.
+    pub fn entry_bytes(&self) -> u64 {
+        if self.memory64 { 8 } else { 4 }
+    }
+
+    /// The type of a frame's delta.
+    pub fn delta_type(&self) -> u8 {
+        if self.memory64 { I64 } else { I32 }
+    }
+
+    /// The same of a frame's place in the table.
     pub fn frames_mask(&self) -> i32 {
-        (((1u64 << (self.space_bits - 16)) - 1) * 4) as i32
+        (((1u64 << (self.space_bits - 16)) - 1) * self.entry_bytes()) as i32
     }
 
     /// Whether an instruction is of a class the run leaves out, the first it is of: x87, MMX, SSE.

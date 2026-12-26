@@ -64,6 +64,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
+import { describeDraws, drawsOf } from '../lib/draw-repeats.mjs';
 import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
@@ -157,7 +158,8 @@ const REPO_ROOT = resolve(TOOL_ROOT, '..', '..');
  * @param {{ shot: () => Promise<string | null>, frames: (count: number) => Promise<string>,
  *     evaluate: (expression: string) => Promise<any>,
  *     snapshots: () => Promise<{ url: string, path: string }[] | string>,
- *     memory: () => Promise<{ path: string, lines: string[] }> }} page
+ *     memory: () => Promise<{ path: string, lines: string[] }>,
+ *     draws: (seconds: number) => Promise<string[]> }} page
  */
 function serveControl(port, page){
     /** @param {any} event */
@@ -193,6 +195,7 @@ function serveControl(port, page){
         stop: ()=>page.evaluate('window.__bottlify__.stop()'),
         snapshot: ()=>page.snapshots(),
         memory: ()=>page.memory(),
+        draws: query=>page.draws(Number(query.get('seconds') ?? 10)),
     };
     const server = createServer((request, response)=>{
         const url = new URL(request.url ?? '/', 'http://localhost');
@@ -211,7 +214,7 @@ function serveControl(port, page){
     });
     server.listen(port, '127.0.0.1');
     console.log(`  control: http://127.0.0.1:${port}/ (shot frames click move key eval stop`
-        + ' snapshot memory)');
+        + ' snapshot memory draws)');
     return server;
 }
 const PACKAGE_DIR = join(REPO_ROOT, 'modules', 'core');
@@ -1047,8 +1050,6 @@ function describeCork(cork, say){
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
-        // Of a relink's or the store's, those a program was about to come to (`compiled-ahead.js`).
-        + (cork.compiledAhead ? `, ${cork.compiledAhead} functions compiled ahead` : '')
         + (cork.adopted ? `, ${cork.adopted} regions moved to modules another executor relinked`
             + ` (${cork.adoptions ?? 0} times between its own relinks)` : '')
         // Why a relink due by its count was not begun: each look that waited.
@@ -1067,11 +1068,10 @@ function describeCork(cork, say){
     }
     if (cork.firstCalls)
     {
-        const { functions, bytes, largest, left } = cork.firstCalls;
+        const { functions, bytes, largest } = cork.firstCalls;
         say(`    left to a first call on the engine's thread, whether it comes or not: ${functions}`
             + ` functions of ${(bytes / 1024).toFixed(0)} KB, the largest ${
-                (largest / 1024).toFixed(1)} KB, and ${left} no translator was there for; ahead`
-            + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
+                (largest / 1024).toFixed(1)} KB`);
     }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeEntryHash(cork)}`);
@@ -1371,8 +1371,8 @@ function describeCork(cork, say){
         // The translation worker's own: all it was held for, by part.
         const ms = (/** @type {number | undefined} */ value)=>value?.toFixed(1) ?? 'not measured';
         say(`    worker busy ms: ${ms(cork.workerBusyMs)} (emit ${ms(cork.workerEmitMs)}`
-            + ` encode ${ms(cork.workerEncodeMs)} compile ${ms(cork.workerCompileMs)}`
-            + ` pack ${ms(cork.workerPackMs)}) for ${cork.regions ?? 'not measured'} regions`);
+            + ` encode ${ms(cork.workerEncodeMs)} pack ${ms(cork.workerPackMs)}), its modules`
+            + ` compiled in ${ms(cork.compileMs)}, for ${cork.regions ?? 'not measured'} regions`);
     }
     const refused = Object.entries(cork.refused ?? {});
     if (refused.length > 0)
@@ -3359,6 +3359,8 @@ export async function game(options){
                         returnByValue: true, awaitPromise: true }, sessionId);
                     return answer?.result?.value ?? answer?.exceptionDetails?.text ?? null;
                 },
+                draws: async(/** @type {number} */ seconds)=>
+                    describeDraws(await drawsOf(browser.browserWs, pageUrl, seconds)),
                 memory: async()=>{
                     const path = memoryTrace();
                     return { path, lines: memoryLines(await dumpMemory(cdp, path, page)) };

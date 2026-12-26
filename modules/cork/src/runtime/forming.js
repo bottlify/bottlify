@@ -372,11 +372,12 @@ export function createForming(state){
         // length.
         const keeps = leaveOut.size > 0 || profiling
             ? null : (settings.store ?? null);
-        // The steps that take over running regions go out alone: only with no
-        // batch out, and nothing goes beside them until they are back. What they
-        // take over runs meanwhile, so they wait for a translator that may come, and for a
-        // region that waits itself, which may be to take its place.
-        const quiet = !batchesOut() && toPublish.length === 0 && rt.uncompiled.size === 0;
+        // The steps that take over running regions go one at a time, whose regions may be the
+        // same. A batch of new code may be out beside them: none of its regions runs yet, and
+        // one that takes in a region a step has out takes it from the run, which drops it there
+        // (`relinkOne`). What they take over runs meanwhile, so they wait for a translator that
+        // may come.
+        const quiet = !rt.takingOver();
         if (quiet && freeTranslator() === null && (translatorComes() || rt.emitter === null))
         {
             if (!hasHot() && rt.takeRelinked(keeps))
@@ -465,7 +466,7 @@ export function createForming(state){
         const beside = !batchMayGo() || holding() && freeTranslator() === null;
         for (const one of formed)
         {
-            if (one.cached === null && beside)
+            if (one.cached === null && (beside || one.noTables === true))
             {
                 releaseBlocks(one.region);
                 continue;
@@ -682,8 +683,18 @@ export function createForming(state){
                 covered.add(key);
                 continue;
             }
-            const region = regionOfRecord(record, eip) ?? (record === null
-                ? formNew(eip, entryTop, together) : formAt(eip, record.shape, together));
+            const region = rt.withTables(()=>{
+                const made = regionOfRecord(record, eip) ?? (record === null
+                    ? formNew(eip, entryTop, together) : formAt(eip, record.shape, together));
+                // Its summary is made here too, by tables of its own; kept, it is asked again.
+                summaryOf(made, entryTop);
+                return made;
+            }, ()=>null);
+            if (region === null)
+            {
+                stays || rt.askWithRoom(eip, entryTop);
+                continue;
+            }
             const { seen } = rt;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
                 && record === null)

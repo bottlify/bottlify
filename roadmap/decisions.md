@@ -1784,6 +1784,13 @@ translator, since a divide error's handler usually goes on elsewhere. Keeping ev
 up to every access that may fault would undo most of what the analysis saves. The long-mode gate
 compares the arithmetic flags at a divide error only. *2026-10-26.*
 
+**Temporary: 32-bit code's 16-byte SSE operand off its boundary does not fault.** A processor answers
+`movaps`, `movapd`, `movdqa`, `movntps` and the memory operand of a legacy SSE instruction at an
+address that is no multiple of 16 with #GP. Long mode tests it (`prepareAddress` of `emit/simd.js`,
+once for the operands off one pointer), 32-bit code nowhere: such a program goes on. It stands in for
+the same test at 32 bits, whose cost is not measured. The test is made if it takes up to 1 % of the
+guest's time on recordings dense in SSE; if more, this entry says how much and stays. *2026-12-26.*
+
 **An SSE operation on a NaN gives the NaN the host's engine gives.** Both translators compute
 float lanes in wasm and do not put the processor's choice of NaN back by hand: on an x86 host the
 engine's instruction is the processor's, which keeps the destination's NaN quietened, else the

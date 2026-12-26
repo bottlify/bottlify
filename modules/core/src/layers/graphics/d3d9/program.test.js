@@ -2784,7 +2784,7 @@ test('draws of one state over more textures than a level has materials make noth
             assert.equal(entries[0].resource, views[draw % 24][0].resource);
             assert.deepEqual(entries.map((/** @type {any} */ entry)=>entry.binding), [0, 1]);
         });
-        const named = ['boundBindings', 'bindingListOf', 'keptBindings', 'samplerEntriesOf',
+        const named = ['boundBindings', 'bindingListOf', 'keptBindings', 'bindingSetOf',
             'replayProgram', 'preparedThrough', ...fixed ? [] : ['samplerBindingsOf']];
         assert.equal(await bytesMadeIn('/d3d8/render.js', frame, { named }), 0,
             fixed ? 'the fixed stage' : 'a shader');

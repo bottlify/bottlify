@@ -83,6 +83,33 @@ const first = (kind, length)=>{
     return /** @type {any} */ (firsts[kind][length] ??= all.subarray(0, length));
 };
 
+/** Where `argAt` reads a record's word unsigned. */
+const wide = new Int32Array(1);
+const unsigned = new Uint32Array(wide.buffer);
+/**
+ * An argument of a call made of its record's words (`play`), a dword as `arg` answers it.
+ *
+ * @param {Int32Array} w @param {number} at
+ */
+export const argAt = (w, at)=>{
+    wide[0] = w[at];
+    return keptNumber(unsigned, 0);
+};
+/**
+ * `count` words of a record into the scratch, answered as that kind (`first`).
+ *
+ * @template {keyof typeof kinds} K
+ * @param {Int32Array} w @param {number} at @param {K} kind @param {number} count
+ */
+export const vectorAt = (w, at, kind, count)=>{
+    // A record that says more than any call takes is the device's to refuse.
+    for (let k = 0; k < count && k < ints.length; k++)
+    {
+        ints[k] = w[at + k];
+    }
+    return first(kind, count);
+};
+
 /**
  * The guest was told D3D_OK as it made the record. A refusal here means
  * the checks on the two sides disagree.
@@ -812,11 +839,13 @@ const drawChecks = (type, count)=>({
  * @type {Record<string, CommandEntry>}
  */
 export const SHARED_COMMANDS = {
-    SetRenderState: { args: 2, make: (d, c)=>d.SetRenderState(c.arg(0), c.arg(1)) },
+    SetRenderState: { args: 2, play: (d, w, at)=>d.SetRenderState(argAt(w, at),
+        argAt(w, at + 1)) },
     SetTransform: { args: 2, pointer: 1, bytes: 64,
-        make: (d, c)=>d.SetTransform(c.arg(0), c.first('floats', 16)) },
+        play: (d, w, at)=>d.SetTransform(argAt(w, at), vectorAt(w, at + 2, 'floats', 16)) },
     SetTextureStageState: { args: 3,
-        make: (d, c)=>d.SetTextureStageState(c.arg(0), c.arg(1), c.arg(2)) },
+        play: (d, w, at)=>d.SetTextureStageState(argAt(w, at), argAt(w, at + 1),
+            argAt(w, at + 2)) },
     SetMaterial: { args: 1, pointer: 0, bytes: 68,
         make: (d, c)=>d.SetMaterial(materialOf(c.floats, MATERIAL)) },
     SetViewport: { args: 1, pointer: 0, bytes: 24,

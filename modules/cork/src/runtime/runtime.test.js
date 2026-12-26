@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import { FRAME_SEAM } from '@bottlify/cellar';
+import { placeWorkspaceIn, releaseWorkspace } from '../emit/workspace.js';
+import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 import assert from 'node:assert/strict';
 import { Tables, mmuAt, ownLayout, pagesFor, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';
@@ -5838,52 +5840,75 @@ test('an empty feed shares its answer but still checks for hot starts', async()=
     assert.ok(m.runtime.entryOf(CODE) >= 0);
 });
 
-test('a hot window across separated frames runs up to the change of frame', async()=>{
-    const { memoryTranslationStore } = await import('./cache.js');
-    const m = machine({ store: memoryTranslationStore(), bundleId: 'frames', coldMs: 0 });
-    const translate = async()=>{
-        await m.runtime.translatePending();
-        await new Promise(resolve=>setTimeout(resolve, 0));
-    };
-    // fld [eax+4], fadd [eax+8], fstp [ebx], hlt. Neither float straddles the seam.
-    m.write(CODE, [0xd9, 0x40, 4, 0xd8, 0x40, 8, 0xd9, 0x1b, 0xf4]);
-    const view = new DataView(m.memory.buffer);
-    const table = new Uint32Array(m.memory.buffer, mmuAt(m.layout), 64);
-    table[1] = FRAME_SEAM;
-    table[2] = 0x10000;
-    m.runtime.framesWritten?.(1, 3);
-    view.setFloat32(m.layout.ramBase + 0x1fffc, 1.5, true);
-    view.setFloat32(m.layout.ramBase + 0x30000, 2.25, true);
-    m.setReg(0, 0x1fff8);
-    m.setReg(3, 0x40000);
-    m.setReg(4, 0x80000);
-    for (let i = 0; i < 128; i++)
-    {
-        if (m.runtime.entryOf(CODE) < 0)
+for (const roomless of [false, true])
+{
+    test('a hot window across separated frames runs up to the change of frame'
+        + (roomless ? ', looked for once there is room for the tables' : ''), async t=>{
+        const { memoryTranslationStore } = await import('./cache.js');
+        const m = machine({ store: memoryTranslationStore(), bundleId: 'frames', coldMs: 0 });
+        const translate = async()=>{
+            await m.runtime.translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 0));
+        };
+        // fld [eax+4], fadd [eax+8], fstp [ebx], hlt. Neither float straddles the seam.
+        m.write(CODE, [0xd9, 0x40, 4, 0xd8, 0x40, 8, 0xd9, 0x1b, 0xf4]);
+        const view = new DataView(m.memory.buffer);
+        const table = new Uint32Array(m.memory.buffer, mmuAt(m.layout), 64);
+        table[1] = FRAME_SEAM;
+        table[2] = 0x10000;
+        m.runtime.framesWritten?.(1, 3);
+        view.setFloat32(m.layout.ramBase + 0x1fffc, 1.5, true);
+        view.setFloat32(m.layout.ramBase + 0x30000, 2.25, true);
+        m.setReg(0, 0x1fff8);
+        m.setReg(3, 0x40000);
+        m.setReg(4, 0x80000);
+        const looked = roomless ? 128 : 64;
+        for (let i = 0; i < 2 * looked; i++)
         {
-            if (i === 0)
+            if (roomless && i === 1)
             {
-                m.runtime.noteHot(CODE);
+                t.after(async()=>{
+                    releaseWorkspace();
+                    await placeTestWorkspace();
+                });
+                releaseWorkspace();
+                placeWorkspaceIn(/** @type {any} */ ({ place: ()=>{
+                    throw Object.assign(new RangeError('no room'), { name: 'RoomRefused' });
+                } }));
             }
-            await translate();
+            else if (roomless && i === 65)
+            {
+                assert.ok(/** @type {any} */ (m.runtime.diagnostics()).noTables > 0, 'refused');
+                releaseWorkspace();
+                await placeTestWorkspace();
+                await new Promise(resolve=>setTimeout(resolve, 60));
+            }
+            if (m.runtime.entryOf(CODE) < 0)
+            {
+                if (i === 0)
+                {
+                    m.runtime.noteHot(CODE);
+                }
+                await translate();
+            }
+            const exit = m.runtime.run(m.runtime.entryOf(CODE), 100);
+            if (exit.retired > 0)
+            {
+                assert.equal(i, looked);
+                assert.equal(exit.retired, 1);
+                assert.equal(m.eip(), CODE + 3);
+                m.runtime.noteHot(CODE + 3, 7);
+                await translate();
+                assert.equal(m.runtime.run(m.runtime.entryOf(CODE + 3, 7), 100).kind, 'halt');
+                assert.equal(view.getFloat32(m.layout.ramBase + 0x40000, true), 3.75);
+                return;
+            }
+            assert.equal(exit.vector, 1);
+            assert.equal(m.eip(), CODE);
         }
-        const exit = m.runtime.run(m.runtime.entryOf(CODE), 100);
-        if (exit.retired > 0)
-        {
-            assert.equal(i, 64);
-            assert.equal(exit.retired, 1);
-            assert.equal(m.eip(), CODE + 3);
-            m.runtime.noteHot(CODE + 3, 7);
-            await translate();
-            assert.equal(m.runtime.run(m.runtime.entryOf(CODE + 3, 7), 100).kind, 'halt');
-            assert.equal(view.getFloat32(m.layout.ramBase + 0x40000, true), 3.75);
-            return;
-        }
-        assert.equal(exit.vector, 1);
-        assert.equal(m.eip(), CODE);
-    }
-    assert.fail('every entry still leaves held with nothing retired');
-});
+        assert.fail('every entry still leaves held with nothing retired');
+    });
+}
 
 for (const late of [false, true])
 {
