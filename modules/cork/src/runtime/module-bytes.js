@@ -36,6 +36,10 @@ export class Bytes {
         for (let scale = 1; ; scale *= 128)
         {
             const byte = this.bytes[this.at++];
+            if (byte === undefined)
+            {
+                throw new RangeError('cork: a module that ends early');
+            }
             value += (byte & 127) * scale;
             if (byte < 128)
             {
