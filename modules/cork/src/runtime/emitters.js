@@ -24,6 +24,9 @@ export const ROOM = 'room';
 /** Why a region it emitted is left: the stretch its batch's module lies in is too short for it. The
  * next batch has one as long (`batch-rooms.js`). */
 export const NO_STRETCH = 'the stretch its batch\'s module lies in is too short';
+/** Whether what a region or its whole batch was left for passes, once the run has room.
+ * @param {string} why */
+export const lacksRoom = why=>why === NO_STRETCH || why.endsWith(ROOM);
 
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;
