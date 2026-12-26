@@ -12,7 +12,8 @@ import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { commandWord, recordWords, wordBase } from '../d3d8/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import {
-    HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, syncedMethods, wordsInPlace,
+    HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, settledAfter, syncedMethods,
+    wordsInPlace,
 } from './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
@@ -2009,4 +2010,49 @@ test('a resource unbound while the ring is taken is forgotten when that is over'
     m.shadow.sync();
     assert.deepEqual(during, [1], 'a record after may still read its block');
     assert.equal(m.shadow.diagnostics().buffers, 0);
+});
+
+test('answers still to come are each met with their own, however they overlap', async()=>{
+    // What meets them is kept and used again: the oldest answered last, one refused, and one whose
+    // meeting calls again and waits.
+    let state = 7;
+    const below = (/** @type {number} */ n)=>(state = Math.imul(state, 1664525) + 1013904223 >>> 0)
+        % n;
+    /** @type {string[]} */
+    const said = [];
+    /** @type {string[]} */
+    const due = [];
+    /** @type {{ answer: () => void, promise: Promise<any> }[]} */
+    const open = [];
+    /** @param {number} call @param {boolean} [again] */
+    const ask = (call, again = false)=>{
+        const refused = !again && below(5) === 0;
+        const promise = /** @type {Promise<any>} */ (settledAfter({ sync(){}, settled(){
+            said.push(`${call} settled`);
+        } }, ()=>new Promise((resolve, reject)=>{
+            open.push({ promise: Promise.resolve(), answer: ()=>
+                (refused ? reject(new Error(`${call}`)) : resolve(call * 10)) });
+        }), null, [call], (value, args)=>{
+            said.push(`${call} told ${value} of ${args}`);
+            if (!again && below(4) === 0)
+            {
+                ask(call + 1000, true);
+            }
+        }));
+        open[open.length - 1].promise = promise.then(value=>assert.equal(value, call * 10),
+            error=>assert.equal(error.message, `${call}`));
+        refused || due.push(`${call} settled`, `${call} told ${call * 10} of ${call}`);
+    };
+    for (let call = 1; call <= 300 || open.length > 0; call++)
+    {
+        call <= 300 && ask(call);
+        while (open.length > (call <= 300 ? below(6) : 0))
+        {
+            const [one] = open.splice(below(open.length), 1);
+            one.answer();
+            await one.promise;
+        }
+    }
+    assert.deepEqual([...said].sort(), [...due].sort());
+    assert.ok(due.length > 400);
 });

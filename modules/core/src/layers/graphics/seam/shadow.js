@@ -628,6 +628,35 @@ export function createCommandReader(deps){
 const UNNAMED = 'another host call';
 
 /**
+ * What an answer still to come is met with, kept for the next: a frame's present is one, and a
+ * closure made for each was most of what it left.
+ *
+ * @typedef {{ shadow: { settled: () => void } | null | undefined, args: number[] | undefined,
+ *     report: ((value: any, args: number[]) => void) | undefined, met: (value: any) => any
+ *     }} Meeting
+ */
+/** @type {Meeting[]} */
+const meetings = [];
+/** @returns {Meeting} */
+const newMeeting = ()=>{
+    /** @type {Meeting} */
+    const one = { shadow: null, args: undefined, report: undefined, met(value){
+        const { shadow, args, report } = one;
+        one.shadow = null;
+        one.args = undefined;
+        one.report = undefined;
+        meetings.push(one);
+        shadow?.settled();
+        if (report && args)
+        {
+            report(value, args);
+        }
+        return value;
+    } };
+    return one;
+};
+
+/**
  * `settledAfter` for an answer still to come. Apart from it, as the function that waits
  * holds its caller's arguments on the heap, and a call answered at once made them too.
  *
@@ -635,14 +664,13 @@ const UNNAMED = 'another host call';
  * @param {{ settled: () => void } | null | undefined} shadow
  * @param {number[]} [args] @param {(value: any, args: number[]) => void} [report]
  */
-const settledLater = (answer, shadow, args, report)=>answer.then(value=>{
-    shadow?.settled();
-    if (report && args)
-    {
-        report(value, args);
-    }
-    return value;
-});
+const settledLater = (answer, shadow, args, report)=>{
+    const one = meetings.pop() ?? newMeeting();
+    one.shadow = shadow;
+    one.args = args;
+    one.report = report;
+    return answer.then(one.met);
+};
 
 /**
  * Plays the guest's commands, then the host call; its answer refreshes the mirror first.
