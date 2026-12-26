@@ -39,6 +39,9 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { callPastSlots } from './slot-runs.fixture.js';
+import { constantPixelShader } from '../remote/played-fixtures.js';
+import { colouredVertexShader } from '../d3d10/shader-fixtures.js';
+import { reusingHeap } from './heap.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 
 /** @param {readonly [string, number, string?][]} slots @param {string} name */
@@ -73,6 +76,7 @@ function seamed(options = {}){
         next += (size + 16) & ~15;
         return at;
     };
+    const heap = reusingHeap(allocate);
     const memory = withPointers({ run: stagingRun,
         /** @param {number} address @param {number} length */
         readBytes: (address, length)=>bytes.slice(address, address + length),
@@ -98,7 +102,7 @@ function seamed(options = {}){
             registered.set(id, { name, fn });
             return id;
         },
-        heap: { allocate },
+        heap,
         ...options.long ? { long: ()=>true } : {},
     });
     const publisher = createPublisher({
@@ -134,7 +138,7 @@ function seamed(options = {}){
                 divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
                     divergences.push(`${api}: ${detail}`),
             };
-            const guest = { allocate, free: ()=>{}, memory: memory.guest };
+            const guest = { ...heap, memory: memory.guest };
             const shared = options.elsewhere;
             // A lending of its own for every root, as each root has.
             const own = shared?.another();
@@ -216,7 +220,7 @@ function seamed(options = {}){
         };
     };
     return { memory, place, placeGuid, call, answer, query, create, divergences, seam, registered,
-        bytes, allocate, copiedFrom };
+        bytes, allocate, copiedFrom, publisher, used: ()=>next };
 }
 
 test('D3D11CreateDevice answers S_FALSE asked for nothing, and makes a device of level 11.0'
@@ -833,3 +837,147 @@ test('constant buffers bound in part: each stage\'s windows set, read back and d
     });
     assert.deepEqual(s.divergences, []);
 });
+
+test('a shader never drawn with is let go of without its bytes being read', ()=>{
+    // A shader's `container` is what its bytes hold, read when it is first drawn with; a level's
+    // is its texture, and whoever looked for that at a last Release found the bytes gone.
+    const s = seamed();
+    const { device } = s.create();
+    const bytes = constantPixelShader();
+    const at = s.allocate(bytes.length);
+    s.bytes.set(bytes, at);
+    const out = s.place([0]);
+    assert.equal(s.call(device, slot(ID3D11DEVICE_SLOTS, 'CreatePixelShader'),
+        [at, bytes.length, 0, out]), S_OK);
+    const published = s.publisher.count();
+    assert.equal(s.call(s.memory.readU32(out), RELEASE), 0);
+    assert.equal(s.publisher.count(), published - 1);
+    assert.deepEqual(s.divergences, []);
+});
+
+test('ten thousand buffers and textures made and let go of leave as much as a hundred', ()=>{
+    const s = seamed({ ring: true });
+    const { device, context } = s.create();
+    const out = s.place([0]);
+    const named = s.place([0]);
+    const strides = s.place([16]);
+    const offsets = s.place([0]);
+    const descs = [
+        [64, D3D10_USAGE.DYNAMIC, D3D10_BIND.VERTEX_BUFFER, 0x10000, 0, 0],
+        [64, D3D10_USAGE.DEFAULT, D3D10_BIND.VERTEX_BUFFER, 0, 0, 0],
+    ].map(s.place);
+    const texture = s.place([4, 4, 1, 1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT,
+        D3D10_BIND.SHADER_RESOURCE, 0, 0]);
+    /** The host's path of a context's method. @param {string} name @param {number[]} args */
+    const host = (name, args)=>{
+        const entry = [...s.registered.values()].find(one=>one.name.endsWith(`}::${name}`)
+            && one.name.includes(IID.ID3D11DeviceContext));
+        assert.ok(entry, name);
+        entry.fn.handler([context, ...args]);
+    };
+    /** @param {string} name @param {number[]} args */
+    const made = (name, args)=>{
+        assert.equal(s.call(device, slot(ID3D11DEVICE_SLOTS, name), [...args, out]), S_OK);
+        return s.memory.readU32(out);
+    };
+    /** @param {number} turn */
+    const madeAndGone = turn=>{
+        const buffers = descs.map(desc=>made('CreateBuffer', [desc, 0]));
+        s.memory.writeU32(named, buffers[turn % 2]);
+        host('IASetVertexBuffers', [0, 1, named, strides, offsets]);
+        buffers.forEach(buffer=>assert.equal(s.call(buffer, RELEASE), 0));
+        const picture = made('CreateTexture2D', [texture, 0]);
+        const view = made('CreateShaderResourceView', [picture, 0]);
+        s.call(picture, RELEASE);
+        s.memory.writeU32(named, view);
+        host('PSSetShaderResources', [0, 1, named]);
+        assert.equal(s.call(view, RELEASE), 0);
+    };
+    const left = ()=>({ used: s.used(), published: s.publisher.count() });
+    for (let turn = 0; turn < 26; turn++)
+    {
+        madeAndGone(turn);
+    }
+    const few = left();
+    for (let turn = 26; turn < 2500; turn++)
+    {
+        madeAndGone(turn);
+    }
+    assert.deepEqual(left(), few);
+});
+
+for (const elsewhere of [false, true])
+{
+    test(`Direct3D 11 objects let go of undrawn end with whichever of them goes last, ${
+        elsewhere ? 'played elsewhere' : 'made here'}`, async()=>{
+        const s = seamed({ elsewhere: elsewhere ? await sharedGuest({
+            ramBytes: 4 << 20, more: 4 }) : undefined });
+        const { device, context } = s.create();
+        const out = s.place([0]);
+        const named = s.place([0]);
+        /** @param {Uint8Array} bytes */
+        const placed = bytes=>{
+            const at = s.allocate(bytes.length);
+            s.bytes.set(bytes, at);
+            return [at, bytes.length];
+        };
+        /** @param {string} name @param {number[]} args */
+        const made = (name, args)=>{
+            const hr = s.call(device, slot(ID3D11DEVICE_SLOTS, name), [...args, out]);
+            assert.equal(hr, S_OK, name);
+            return s.memory.readU32(out);
+        };
+        /** @param {number} pointer @param {number} [left] */
+        const gone = (pointer, left = 0)=>assert.equal(s.call(pointer, RELEASE), left);
+        const vertexBytes = placed(colouredVertexShader());
+        const pixelBytes = placed(constantPixelShader());
+        const [semantic] = placed(new TextEncoder().encode('POSITION\0'));
+        const [colour] = placed(new TextEncoder().encode('COLOR\0'));
+        const elements = s.place([semantic, 0, DXGI_FORMAT.R32G32B32A32_FLOAT, 0, 0, 0, 0,
+            colour, 0, DXGI_FORMAT.R32G32B32A32_FLOAT, 0, 16, 0, 0]);
+        const texture = s.place([4, 4, 1, 1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT,
+            D3D10_BIND.SHADER_RESOURCE | D3D10_BIND.RENDER_TARGET, 0, 0]);
+        const rasterizer = s.place([3, 3, 0, 0, 0, 0, 1, 0, 0, 0]);
+        const depth = s.place([0, 0, 8, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8]);
+        const sampler = s.place([0, 3, 3, 3, 0, 1, 8, 0, 0, 0, 0, 0, 0]);
+        const counted = s.place([1, 0]);
+        const turnOver = (/** @type {number} */ turn)=>{
+            [made('CreateVertexShader', [...vertexBytes, 0]),
+                made('CreatePixelShader', [...pixelBytes, 0]),
+                made('CreateInputLayout', [elements, 2, ...vertexBytes]),
+                made('CreateRasterizerState', [rasterizer]),
+                made('CreateDepthStencilState', [depth]), made('CreateSamplerState', [sampler]),
+                made('CreateQuery', [counted])].forEach(one=>gone(one));
+            // A texture with three views: the views hold it past its own last Release.
+            const resource = made('CreateTexture2D', [texture, 0]);
+            const views = [made('CreateShaderResourceView', [resource, 0]),
+                made('CreateRenderTargetView', [resource, 0]),
+                made('CreateShaderResourceView', [resource, 0])];
+            gone(resource);
+            if (turn % 2)
+            {
+                s.memory.writeU32(named, views[0]);
+                s.call(context, slot(ID3D11DEVICECONTEXT_SLOTS, 'PSSetShaderResources'),
+                    [0, 1, named]);
+            }
+            views.slice(turn % 3).concat(views.slice(0, turn % 3)).forEach(view=>gone(view));
+        };
+        const left = ()=>{
+            // Unbound, and the end that waits for a Release had one.
+            s.memory.writeU32(named, 0);
+            s.call(context, slot(ID3D11DEVICECONTEXT_SLOTS, 'PSSetShaderResources'),
+                [0, 1, named]);
+            gone(made('CreateQuery', [counted]));
+            return s.publisher.count();
+        };
+        const before = left();
+        for (let turn = 0; turn < 12; turn++)
+        {
+            turnOver(turn);
+        }
+        assert.equal(left(), before, 'every interface given back');
+        assert.deepEqual(s.divergences, []);
+        s.call(context, RELEASE);
+        gone(device);
+    });
+}
