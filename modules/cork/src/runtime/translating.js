@@ -10,7 +10,8 @@
  * its entry's: `translator.worker.js`, `translator-rust.worker.js`.
  */
 
-import { bufferReaching, openDoorbell, openWords } from '@bottlify/cellar';
+import { bufferReaching, openWords } from '@bottlify/cellar';
+import { answerBell } from './answer-bell.js';
 import { piecesOf } from './batch-rooms.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
@@ -22,7 +23,7 @@ import { framing } from './record-frame.js';
 import { relinkBatchBy } from './emit-jobs.js';
 import { formBatchBy } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
-import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
+import { FIRST_CALL_BYTES, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 
 /**
@@ -34,23 +35,6 @@ import { cutWorth } from './cut-module.js';
  */
 const WORKED = 0, REGIONS = 1, BEGAN = 2, STATE = 3, JOB = 4;
 const SERVING = 1, FORGET = 0, RETURNED = -1;
-
-/**
- * How many of a module's functions were compiled here (`compileFunctions`), or why they were
- * not: the engine thread then compiles each as it meets it, and the reason is counted.
- *
- * @param {Parameters<typeof compileFunctions>} of
- * @returns {{ compiledAhead?: number, aheadError?: string }}
- */
-function aheadHere(...of){
-    try
-    {
-        return { compiledAhead: compileFunctions(...of) };
-    }
-    catch (e){
-        return { aheadError: String(e).slice(0, 160) };
-    }
-}
 
 /**
  * What an engine's thread wants of a stored batch: its record's name, the exports of the
@@ -129,23 +113,11 @@ function connection(emitting, send, loan = null){
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
-    /** @type {{ posted: Int32Array, postedAt: number,
-     *     bell: import('@bottlify/cellar').Doorbell } | null} */
-    let doorbell = null;
-    /**
-     * Rings the engine's doorbell (Cellar's, whose layout is its own), after the answer
-     * is posted, and counts the message in the host's `posted` word.
-     */
-    const ring = ()=>{
-        if (doorbell)
-        {
-            Atomics.add(doorbell.posted, doorbell.postedAt, 1);
-            doorbell.bell.ring();
-        }
-    };
+    /** After an answer is posted. */
+    let ring = ()=>{};
     /** @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
+     *     doorbell?: any, compile?: number, ahead?: string[],
      *     from?: StoredWanted,
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null, keeps?: boolean,
@@ -156,7 +128,6 @@ function connection(emitting, send, loan = null){
     return data=>{
         if (data?.ready === true)
         {
-            const given = data.doorbell;
             // The range of the run's memory its runtime took for this worker's
             // translations: placed at each of its batches, as a lent worker serves others.
             workspace = data.workspace ?? null;
@@ -165,10 +136,7 @@ function connection(emitting, send, loan = null){
             job = progress ?? data.current;
             interval = Math.min(250, (setup?.inFlightMs ?? 1000) / 4);
             stored = data.stored ? storedIn(data.stored) : undefined;
-            doorbell = given ? {
-                posted: new Int32Array(given.posted.buffer), postedAt: given.posted.index,
-                bell: openDoorbell(given.bell),
-            } : null;
+            ring = answerBell(data.doorbell);
             // Loaded: the runtime sends batches from here on.
             /** @param {string} [noRust]  why the emitter asked for did not come */
             const loaded = noRust=>{
@@ -204,14 +172,6 @@ function connection(emitting, send, loan = null){
                 : storedHere(stored, data.from, piecesOf(data.room).take);
             send({ compile: data.compile, ...answer },
                 answer.made === undefined ? [] : transferOf(answer.made));
-            ring();
-            return;
-        }
-        if (data.module !== undefined)
-        {
-            // A stored module, compiled on the engine's side of the store's read.
-            send({ compile: data.compile, ...workspace === null ? {}
-                : aheadHere(data.module, workspace.memory, layout, data.ahead ?? []) }, []);
             ring();
             return;
         }

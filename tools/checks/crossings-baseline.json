@@ -508,6 +508,13 @@
     "reason": "brand string leaves built for the CPUID table"
    }
   },
+  "cork/src/runtime/ahead.worker.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 2,
+    "reason": "the answer to a module handed over to be compiled ahead (a browser's or node's): how many functions; the module itself only a message carries"
+   }
+  },
   "cork/src/runtime/emit-jobs.js": {
    "JSON.stringify": {
     "count": 1,

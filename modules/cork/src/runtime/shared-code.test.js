@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { storesOnCode } from './code-granules.js';
 import { SharedSwitch, createSharedCode, sharedCodeBytes } from './shared-code.js';
+import { fakeCompiler } from '../testing/fake-translator.fixture.js';
 import { random } from '../testing/sequences.js';
 import { PAGE, Tables, frameTableOf, inRun, nullFrameOf, ownLayout, pageFlagsAt, pagesFor,
     tablesSize } from './layout.js';
@@ -1307,8 +1308,9 @@ test('a region left to another executor is asked for again with no word from the
 
 test('a relink is the executor\'s till its last region has moved, one that waits for its large'
     + ' function too', async()=>{
+    const compiler = fakeCompiler();
     const { a, at, ram, place } = executorPair(32,
-        [{ worker: true, translators: 0 }, {}], true);
+        [{ worker: true, translators: 0, openAhead: compiler.open }, {}], true);
     const other = createSharedCode(ram, at, 1);
     /** @type {any[]} */
     const posts = [];
@@ -1321,8 +1323,6 @@ test('a relink is the executor\'s till its last region has moved, one that waits
     answer({ ready: true });
     const entries = [0x100000, 0x100040, 0x100080];
     entries.forEach(place);
-    /** @type {any} */
-    let asked = null;
     /** Turns until `done`, each batch answered; of a relink, its first region is large.
      * @param {() => boolean} done */
     const turnsUntil = async done=>{
@@ -1331,13 +1331,8 @@ test('a relink is the executor\'s till its last region has moved, one that waits
             entries.filter(entry=>a.entryOf(entry) < 0).forEach(entry=>a.noteHot(entry, 0, 64));
             await a.translatePending();
             await new Promise(resolve=>setTimeout(resolve, 1));
-            for (const { id, compile, relink, layout, features, options, ahead } of posts.splice(0))
+            for (const { id, relink, layout, features, options, ahead } of posts.splice(0))
             {
-                if (compile !== undefined)
-                {
-                    asked = compile;
-                    continue;
-                }
                 const batch = relink && relinkBatch(relink, layout, features, options);
                 relink && answer({ id, batch, large: ahead === undefined ? [] : ['r0'] });
             }
@@ -1345,13 +1340,13 @@ test('a relink is the executor\'s till its last region has moved, one that waits
         assert.ok(done());
     };
     const relinked = ()=>a.diagnostics().relinked ?? 0;
-    await turnsUntil(()=>asked !== null && relinked() === entries.length - 1);
+    await turnsUntil(()=>compiler.asked.length > 0 && relinked() === entries.length - 1);
     await a.translatePending();
     assert.equal(other.claimRelink(), false, 'one has not moved yet');
     // A relink is let in over minutes, and the runtime is asked every turn meanwhile.
     const idle = a.translatePending();
     assert.equal(a.translatePending(), idle, 'no promise made while there is nothing to end');
-    answer({ compile: asked, compiledAhead: 1 });
+    compiler.asked[0].say(1);
     await turnsUntil(()=>relinked() === entries.length);
     await a.translatePending();
     assert.equal(other.claimRelink(), true);
