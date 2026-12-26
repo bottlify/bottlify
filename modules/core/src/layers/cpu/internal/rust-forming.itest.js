@@ -24,8 +24,9 @@ const END = [0x9c, 0x5e, 0xf4];
 
 /** @param {number} seed @param {Record<string, unknown>} cork
  * @param {{ code: ArrayLike<number>, data: ArrayLike<number> }} [program]
- * @param {number[]} [entries]  it goes on till each has one, some hundreds of turns at most */
-async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END), entries = []){
+ * @param {number} [most]  it goes on till a turn interprets no more instructions than so many,
+ * some hundreds of turns at most */
+async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END), most = Infinity){
     const run = await createMemory({ memory: { hot: 2 ** 28 } });
     const host = /** @type {any} */ (createCorkHost({ memoryBudget: testAccount(), engine,
         memorySize: 2 ** 28, space: 2 ** 31, run, trapPort: 0xb077, entryVector: 0x7000,
@@ -47,9 +48,10 @@ async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END
         }
         /** @type {unknown[]} */
         const seen = [];
-        const entered = (/** @type {number} */ at)=>host.cork().entryOf(at, 0) >= 0;
-        for (let turn = 0; turn < TURNS || turn < 600 && !entries.every(entered); turn++)
+        let interpreted = Infinity;
+        for (let turn = 0; turn < TURNS || turn < 600 && interpreted > most; turn++)
         {
+            const before = host.interpretedSteps();
             NAMES.forEach((name, k)=>host.writeReg32(name, k === 4 ? STACK : seed * 7919 + k));
             host.writeReg32('eip', IMAGE + CODE);
             host.wake();
@@ -58,6 +60,7 @@ async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END
                 assert.ok(slices < 100_000, 'it ends');
                 host.runSlice(20_000);
             }
+            interpreted = host.interpretedSteps() - before;
             await host.cork()?.translatePending();
             await new Promise(resolve=>setTimeout(resolve, 2));
             turn < TURNS && seen.push(NAMES.map(name=>host.readReg32(name) >>> 0),
@@ -65,14 +68,14 @@ async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END
         }
         // A worker with a batch out lies where that needs it to.
         const roomsNow = ()=>host.corkDiagnostics?.()?.rustRooms ?? [];
-        for (let looks = 0; looks < 2000 && entries.length > 0
+        for (let looks = most < Infinity ? 0 : 2000; looks < 2000
             && roomsNow().some((/** @type {number} */ bytes)=>bytes > 1 << 20); looks++)
         {
             await host.cork().translatePending();
             await new Promise(resolve=>setTimeout(resolve, 5));
         }
         return { seen, emitters: host.corkDiagnostics?.()?.emitters,
-            left: entries.filter(at=>!entered(at)),
+            interpreted,
             rooms: roomsNow() };
     }
     finally
@@ -118,12 +121,14 @@ test('regions past the room their workers have are all taken in the end, on thre
     /** @type {string[]} */
     const losses = [];
     const model = await leaves(1, { translate: false, wasmInterpreter: false }, program);
-    const loops = [0, 1, 2].map(k=>IMAGE + CODE + k * loop.length + 5);
-    const { seen, emitters, left, rooms } = await leaves(1, { worker: true, translators: 3,
-        emitRust: 'alone', onLoss: (/** @type {string} */ loss)=>losses.push(loss) }, program, loops);
+    const { seen, emitters, interpreted, rooms } = await leaves(1, { worker: true, translators: 3,
+        emitRust: 'alone', onLoss: (/** @type {string} */ loss)=>losses.push(loss) }, program,
+    2 * loop.length);
     assert.deepEqual(seen, model.seen);
     assert.deepEqual(losses, [], 'none left to the interpreter');
-    assert.deepEqual(left, [], JSON.stringify(emitters));
+    // Two passes of the nine at most: a loop met by falling into it is interpreted once round, and
+    // three of one with no code. Its head may have no entry, a region entered further on having it.
+    assert.ok(interpreted <= 2 * loop.length, `${interpreted}: ${JSON.stringify(emitters)}`);
     // What one took of the program's memory for such a region it gave back.
     assert.deepEqual(rooms.filter((/** @type {number} */ bytes)=>bytes !== 1 << 20), []);
 });
