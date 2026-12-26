@@ -1238,6 +1238,9 @@ export function createBridgeModule(){
 
                 /** The host call `thread` is in, by name. @param {any} thread */
                 hostCallOf: thread=>live() ? state.callbacks.hostCallOf(thread) : '',
+                /** Whether the call `thread` waits in may be answered in microtasks.
+                 * @param {any} thread */
+                answeredSoon: thread=>live() && state.callbacks.answeredSoon(thread),
                 /**
                  * Whether `call` was last answered from outside this thread, by another, and
                  * not in microtasks as one that runs guest code is.
