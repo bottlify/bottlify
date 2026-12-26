@@ -46,6 +46,7 @@ import { createLeftInstructions } from './left-instructions.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
+import { outsideSections, sectionOf } from '../../../system/thread-sections.js';
 import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
 
 /**
@@ -302,128 +303,6 @@ const UNMAPPED = -(2 ** 30);
  */
 
 /** @typedef {import('../../../system/laid-image.js').MappedFile} MappedFile */
-
-/**
- * Hosts on this thread share one Cellar reader slot per space; only the outer trap may
- * relinquish it during a transfer, as a nested slice can still hold a translation. A wait
- * runs outside every section of the thread, so that frames can go: another process's too,
- * in whose host call this slice runs, or two threads so crossed hold the pages from each
- * other.
- */
-
-/**
- * @typedef {{ quiet: import('@bottlify/cellar').Quiet, enter: () => void,
- *     single: () => boolean, leave: () => void, aside: () => void, back: () => void,
- *     outside: <T>(work: () => T) => T, close: () => void, holdTurn: () => void,
- *     endTurn: () => void, turnHeld: () => boolean }} Section
- */
-
-/** This thread's sections, by quiet's memory and place. @type {WeakMap<object, Map<number, Section & { users: number }>>} */
-const sections = new WeakMap();
-
-/** @param {Section} one */
-const asideOf = one=>one.aside();
-/** @param {Section} one */
-const backOf = one=>one.back();
-
-/**
- * This thread's section of the quiet at `at` of `memory`, opened at its first use.
- *
- * @param {WebAssembly.Memory} memory @param {number} at
- * @param {(at: number) => import('@bottlify/cellar').Quiet} open
- * @returns {Section}
- */
-function sectionOf(memory, at, open){
-    const byAt = sections.get(memory) ?? new Map();
-    sections.set(memory, byAt);
-    const known = byAt.get(at);
-    if (known !== undefined)
-    {
-        known.users++;
-        return known;
-    }
-    const quiet = open(at);
-    const slot = quiet.join();
-    let depth = 0;
-    /** Whether the section stands for this turn of the event loop alone (`holdTurn`). */
-    let turn = false;
-    const endTurn = ()=>{
-        if (turn)
-        {
-            turn = false;
-            section.leave();
-        }
-    };
-    /** How deep the thread was in it at each `outside` under way. @type {number[]} */
-    const asides = [];
-    /** @type {Section & { users: number }} */
-    const section = {
-        quiet,
-        users: 1,
-        single: ()=>depth === 1,
-        // The host's own code outside a call of the program - a control painted after an await -
-        // is in no section: one that uses a view on is, till its turn ends.
-        holdTurn: ()=>{
-            if (depth === 0)
-            {
-                turn = true;
-                section.enter();
-                queueMicrotask(endTurn);
-            }
-        },
-        endTurn,
-        turnHeld: ()=>turn,
-        enter: ()=>{
-            if (depth++ === 0)
-            {
-                quiet.enter(slot);
-            }
-        },
-        leave: ()=>{
-            if (--depth === 0)
-            {
-                quiet.leave(slot);
-            }
-        },
-        aside: ()=>{
-            asides.push(depth);
-            if (depth > 0)
-            {
-                depth = 0;
-                quiet.leave(slot);
-            }
-        },
-        back: ()=>{
-            const held = asides.pop() ?? 0;
-            if (held > 0)
-            {
-                quiet.enter(slot);
-                depth = held;
-            }
-        },
-        outside: work=>{
-            byAt.forEach(asideOf);
-            try
-            {
-                return work();
-            }
-            finally
-            {
-                byAt.forEach(backOf);
-            }
-        },
-        close: ()=>{
-            if (--section.users === 0)
-            {
-                endTurn();
-                byAt.delete(at);
-                quiet.close();
-            }
-        },
-    };
-    byAt.set(at, section);
-    return section;
-}
 
 /**
  * `memory`'s buffer as far as `end` at least: a stale one another thread's grow left
@@ -764,12 +643,6 @@ export function createCorkHost(config){
     // How long an interpreted slice may take: a test's own where it names one
     // (`EngineConfig`), so its slices are cut by instructions alone.
     const sliceMs = corkConfig?.sliceMs ?? SLICE_MS;
-    const toldOutside = config.whileOutside ?? null;
-    /** `wait` with `whileOutside` told first. @template T @param {() => T} wait */
-    const toldBefore = wait=>()=>{
-        toldOutside?.({ host, frames, pages: spacePages, memory: framesMemory });
-        return wait();
-    };
     // The clock the host and its translator decide by (`EngineConfig.clock`): the
     // machine's, or the guest's own, the instructions it retired (`virtualNow`).
     const virtualClock = corkConfig?.clock === 'virtual';
@@ -1363,6 +1236,12 @@ export function createCorkHost(config){
         memory: framesMemory, at,
         slots: quietSlots, identity: /** @type {NonNullable<typeof runMemory>} */ (runMemory)
             .identity })) : null;
+    if (section !== null && config.whileOutside)
+    {
+        const { whileOutside } = config;
+        section.told = ()=>whileOutside({ host, frames, pages: spacePages,
+            memory: framesMemory });
+    }
     const frames = !mapped ? null : openFrames({ memory: framesMemory,
         table: entryWords === 2
             ? new BigInt64Array(reaching(framesMemory, mmuWord * 4 + spaceFrames * 8), mmuWord * 4,
@@ -2779,19 +2658,27 @@ export function createCorkHost(config){
      */
     const foldPieces = (address, length, take, seed, inPlace)=>{
         const start = hostAt(address);
-        for (let offset = 0; offset < length;)
+        section && section.borrows++;
+        try
         {
-            const at = long ? start + offset : (start + offset) >>> 0;
-            const size = mmuWord < 0 ? length
-                : Math.min(length - offset, 0x10000 - at % 0x10000);
-            const from = placed(at);
-            const whole = holds(from, size);
-            seed = !inPlace ? take(seed, offset, whole ? ram.subarray(from, from + size)
-                : padded(from, size)) : whole ? take(seed, offset, ram, from, size)
-                : take(seed, offset, padded(from, size), 0, size);
-            offset += size;
+            for (let offset = 0; offset < length;)
+            {
+                const at = long ? start + offset : (start + offset) >>> 0;
+                const size = mmuWord < 0 ? length
+                    : Math.min(length - offset, 0x10000 - at % 0x10000);
+                const from = placed(at);
+                const whole = holds(from, size);
+                seed = !inPlace ? take(seed, offset, whole ? ram.subarray(from, from + size)
+                    : padded(from, size)) : whole ? take(seed, offset, ram, from, size)
+                    : take(seed, offset, padded(from, size), 0, size);
+                offset += size;
+            }
+            return seed;
         }
-        return seed;
+        finally
+        {
+            section && section.borrows--;
+        }
     };
     /**
      * The last destination `readInto` was given, and its first dword in the memory.
@@ -6363,8 +6250,7 @@ export function createCorkHost(config){
          * @param {() => T} wait
          * @returns {T}
          */
-        outsideFrames: wait=>outsideOf(toldOutside === null || section === null ? wait
-            : toldBefore(wait)),
+        outsideFrames: wait=>(section === null ? wait() : outsideSections(framesMemory, wait)),
         /**
          * The bytes the run may still commit to programs: its limit less what they hold and what
          * the run has taken for itself by now - tables, rings, the cache's bodies that stay. Null

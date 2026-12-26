@@ -549,7 +549,8 @@ export function createCacheModule(){
          *     pageFile?: import('@bottlify/cellar').PageFile | null,
          *     bring?: ((space: string, name: string) => string | Promise<void> | null) | null,
          *     need?: ((space: string, names: string[]) => (() => void) | null) | null,
-         *     bringNow?: ((space: string, name: string) => boolean) | null } | null} config
+         *     bringNow?: ((space: string, name: string) => boolean) | null,
+         *     whileAsked?: () => void } | null} config
          *     `join`: how another thread of this process (an executor) is joined to
          *     the run's cache, to read it in place too; `serve`: a channel a worker
          *     that writes the cache calls the keeper through (`channelSpace`);
@@ -609,7 +610,12 @@ export function createCacheModule(){
             };
             scratchOwner = owner('scratch');
             const hold = scratchOwner?.space.hold;
-            const rooms = createScratches(hold ?? null);
+            // A gate's: each ask that may wait for room taken as one that waited.
+            const waited = config?.whileAsked;
+            const rooms = createScratches(!hold ? null : !waited ? hold : (...asked)=>{
+                waited();
+                return hold(...asked);
+            });
             scratches = rooms;
             const join = config?.join ?? null;
             const serve = config?.serve ?? null;
@@ -621,8 +627,10 @@ export function createCacheModule(){
                     // this process, even when two processes on one reader
                     // choose the same key. Scratch keys end in a number.
                     const space = cacheSpace(given, name, options);
-                    space.hold = (key, length, asked)=>
-                        hold?.(`${name.length}/${name}/${key}/held`, length, asked) ?? null;
+                    space.hold = (key, length, asked)=>{
+                        asked?.urgent && waited?.();
+                        return hold?.(`${name.length}/${name}/${key}/held`, length, asked) ?? null;
+                    };
                     return space;
                 },
                 join: ()=>join?.() ?? null,

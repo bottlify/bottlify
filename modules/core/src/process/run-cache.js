@@ -53,6 +53,7 @@ import { BLOCK_DIRECTORY } from '../layers/filesystem/internal/bundle/saved.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers, markGuest } from '../system/buffers.js';
 import { givenPages } from './given-pages.js';
+import { pagesOutside } from '../system/thread-sections.js';
 
 const MIB = 1024 * 1024;
 /** A page of the run's memory, what a space's commit is counted in. */
@@ -407,7 +408,7 @@ export async function openRunCache(opened = {}){
             coolNow: name=>keeper.coolNow(name),
             release: prefix=>keeper.release(prefix),
         },
-        pages,
+        pages: pages && pagesOutside(pages),
     });
     /** @param {ReturnType<typeof serveChannel>} one */
     const answerOne = one=>{
@@ -1127,7 +1128,8 @@ export function remoteCache(joined, link, pages){
         return prefix;
     };
     return {
-        reader: createReader({ shared: joined.shared, keeper: client.keeper, pages }),
+        reader: createReader({ shared: joined.shared, keeper: client.keeper,
+            pages: pages && pagesOutside(pages) }),
         /** Room in the run's account, made by its keeper across the link. */
         room: client.room,
         /**
