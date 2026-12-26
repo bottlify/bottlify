@@ -3454,6 +3454,8 @@ const CLEAR_STRIDE = 20;
  *     writes a count into its query's block in guest memory, as soon as the GPU has it
  * @property {(sent: Promise<void>) => void} [filled]  given the sending of a recording that
  *     held its fill
+ * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]  told of each frame a
+ *     present records, and as it is on the queue
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count has come back
  * @property {((api: string, detail: string, severity?: 'loss')=>void) | null} [divergence]
  *     Where "this call succeeded and did not do all of what it promises" goes;
@@ -7352,11 +7354,12 @@ export function createRenderer(options){
             parked: false,
             /** Replays of it still to come, and whether it goes once they are over. */
             replays: 0, leaving: false,
-            /** As it was cut: its number, what it shows, what of it is read for a report. */
+            /** As it was cut: its number (-1 for one not presented), what it shows, what of it is read for a report. */
             index: 0, surface: /** @type {any} */ (null), shots: /** @type {any} */ (null),
             dump: /** @type {string[]} */ ([]), told: /** @type {any} */ (null),
-            show: ()=>showRecorded(recorded),
-            send: ()=>replay(recorded, null),
+            /** Its ticket (`FrameBound`), 0 for one no present recorded. */
+            ticket: 0,
+            replayed: ()=>replayRecorded(recorded),
         };
         return recorded;
     };
@@ -12087,8 +12090,11 @@ export function createRenderer(options){
             return { state: 'pending', settled: whenSettled(count) };
         },
 
-        /** @returns {Promise<void>} settled when this frame has been submitted */
-        submit(){
+        /**
+         * @param {boolean} [presented]  by a present whose picture nobody sees: a frame as any
+         * @returns {Promise<void>} settled when this frame has been submitted
+         */
+        submit(presented = false){
             const recorded = ensureFrame();
             recording = null;
             recorded.cut = backend.markPresent();
@@ -12099,7 +12105,9 @@ export function createRenderer(options){
             }
             dump = [];
             kept = 0;
-            chain = chain.then(recorded.send).catch(failure);
+            recorded.index = -1;
+            recorded.ticket = presented ? options.frames?.recorded() ?? 0 : 0;
+            chain = chain.then(recorded.replayed);
             return chain;
         },
 
@@ -12778,7 +12786,8 @@ export function createRenderer(options){
             recorded.index = replayed;
             // The caller can acknowledge the batch before encoding it. Doing
             // that work here parks the program behind a frame it need not wait for.
-            chain = chain.then(recorded.show, failure);
+            recorded.ticket = options.frames?.recorded() ?? 0;
+            chain = chain.then(recorded.replayed, failure);
             handOver === null || tellDump(handOver, replayed - 1);
             releasedBuffers.size === 0 || dropBuffers(model);
             released.size === 0 || dropTextures(model);
@@ -13184,26 +13193,33 @@ export function createRenderer(options){
     }
 
     /**
-     * A recorded frame replayed and shown, in its turn.
+     * A recorded frame replayed, and shown where it has a surface, in its turn.
      *
      * @param {ReturnType<typeof blankRecording>} recorded
      */
-    function showRecorded(recorded){
+    function replayRecorded(recorded){
         // Read first: once replayed, it may be another frame's.
-        const { index, shots } = recorded;
+        const { index, shots, ticket } = recorded;
         try
         {
             const wait = replay(recorded, recorded.surface, shots ? surfacesOf(shots) : null);
             if (wait)
             {
-                return submittedAfter(wait, index, shots);
+                return submittedAfter(wait, index, shots, ticket);
             }
-            submittedFrames = index;
+            onQueue(index, ticket);
         }
         catch (e){
+            options.frames?.dropped(ticket);
             failure(e);
         }
         return undefined;
+    }
+
+    /** @param {number} index @param {number} ticket */
+    function onQueue(index, ticket){
+        submittedFrames = index < 0 ? submittedFrames : index;
+        options.frames?.submitted(ticket);
     }
 
     // What a present does only now and then is in functions of its own, as a replay's is.
@@ -13270,15 +13286,16 @@ export function createRenderer(options){
         }).catch(failure);
     }
 
-    /** @param {Promise<any>} wait @param {number} index @param {any} shots */
-    async function submittedAfter(wait, index, shots){
+    /** @param {Promise<any>} wait @param {number} index @param {any} shots @param {number} ticket */
+    async function submittedAfter(wait, index, shots, ticket){
         try
         {
             const pixels = await wait;
-            submittedFrames = index;
+            onQueue(index, ticket);
             handSnapshots(shots, pixels);
         }
         catch (e){
+            options.frames?.dropped(ticket);
             failure(e);
         }
     }

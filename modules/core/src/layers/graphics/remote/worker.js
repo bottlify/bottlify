@@ -1039,7 +1039,7 @@ export function serveGraphics(scope, deps){
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
-                frameQueued,
+                frames: latency.frames,
             });
         }
         else if (api === 'd3d10')
@@ -1103,7 +1103,7 @@ export function serveGraphics(scope, deps){
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
                 onDeviceLost,
-                frameQueued,
+                frames: latency.frames,
                 occlusionCounted,
                 gamma: options.gamma ? { applies: ()=>true, set: ()=>{} } : undefined,
             });
