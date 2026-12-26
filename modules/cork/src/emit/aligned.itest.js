@@ -118,7 +118,7 @@ test('streams of a loop on a boundary and off it, whatever they step by, fault w
     const one = (/** @type {number[]} */ of)=>of[pick(of.length)];
     const cases = Array.from({ length: 1500 }, (_, i)=>{
         const body = Array.from({ length: 1 + pick(5) }, ()=>at(
-            [LOAD, STORE, STORE, DQA, ADDPS, UPS][pick(6)], one(POINTERS),
+            [LOAD, i % 3 === 0 ? LOAD : STORE, DQA, ADDPS, UPS][pick(5)], one(POINTERS),
             one([0, 0, 0x10, 0x20, 0x30, pick(8) === 0 ? 8 : 0x40])));
         // One pointer in eight begins off the boundary, and as many step off it.
         const starts = POINTERS.map(()=>0x20 * pick(8) + (pick(8) === 0 ? one([4, 8, 15]) : 0));
@@ -149,6 +149,8 @@ test('a loop\'s streams are looked at ahead of it, not at every turn', ()=>{
     const body = [at(LOAD, RAX, 0), at(ADDPS, RBX, 0x10), at(STORE, RSI, 0x20)];
     assert.equal(inTurns(loop([0, 0, 0, 0], [16, 16, 16, 0], 9, body), 64), 0);
     assert.ok(inTurns(loop([0, 0, 0, 0], [16, 8, 16, 0], 9, body), 64) > 0, 'one by eight');
+    assert.equal(inTurns(loop([0, 0, 0, 0], [16, 16, 0, 0], 9, body.slice(0, 2)), 64), 0,
+        'reads alone');
     // 32-bit code tests where asked.
     assert.equal(inTurns(loop([0, 0, 0, 0], [16, 16, 16, 0], 9, body, []), 32, true), 0);
     assert.ok(inTurns(loop([0, 0, 0, 0], [16, 8, 16, 0], 9, body, []), 32, true) > 0);

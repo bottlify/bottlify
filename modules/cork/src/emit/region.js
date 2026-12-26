@@ -1210,6 +1210,10 @@ function storesAny(streams){
     return false;
 }
 
+/** Whether a window of the streams asks a boundary of one (`Stream.align`).
+ * @param {import('./memory.js').Stream[]} streams */
+const alignsAny = streams=>streams.some(stream=>stream.align >= 0);
+
 /** Whether instructions are all of those a loop that only reads may have (`readsOnlyLoop`).
  * @param {import('../decode/decoder.js').Instruction[]} instructions */
 function readsAlone(instructions){
@@ -6021,7 +6025,9 @@ export class RegionEmitter extends Reused {
                 descriptors.subarray(startOf[index], startOf[index + 1]), asksBoundary(this))
             : null;
         const reads = planned !== null && this.readsOnlyLoop(block, planned);
+        // One whose vectors are to lie on a boundary pays for both: they are asked it once.
         const streams = planned !== null && (reads || storesAny(planned.streams)
+            || alignsAny(planned.streams)
             || !readsWrapped(this.context)) ? planned : null;
         if (streams !== null && reads)
         {

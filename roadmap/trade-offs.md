@@ -57,3 +57,9 @@ every 15 s for 180 s.
 
 Call of Duty 4: bog_a, 240 s, two executors, two runs an arm, by the session that runs the games;
 browser, GPU, driver and power plan: not recorded here.
+- **2026-12-26, a loop that only reads vectors is hoisted for its boundary test.** Gain: a dot product
+  of 16 turns and more runs 24-28 % faster than with no test at all, where the test at every turn
+  cost 14-17 %; of 8 turns 7-16 % faster. Cost: of 4 turns, 64-bit, 32 % slower than with no test
+  against 16 % with one a turn; 32-bit 5-19 % against 16-26 %. Conditions: hand-written loops over 64 KiB in cache,
+  the count read from memory, the stand's rounds (15 of 30 ms, medians of pairs, noise 1-5 %), Node 24.24,
+  a 2.3 GHz Xeon. No game measured. To settle: how many turns such loops have in a game.

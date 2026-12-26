@@ -1785,7 +1785,9 @@ compares the arithmetic flags at a divide error only. *2026-10-26.*
 address that is no multiple of 16 with #GP. Long mode tests it (`prepareAddress` of `emit/simd.js`,
 once for the operands off one pointer), 32-bit code nowhere: such a program goes on. It stands in for
 the same test at 32 bits, whose cost is not measured. The test is made if it takes up to 1 % of the
-guest's time on recordings dense in SSE; if more, this entry says how much and stays. *2026-12-26.*
+guest's time on recordings dense in SSE; if more, this entry says how much and stays.
+The setting `alignedVectors` makes it. A loop that steps by a multiple of 16 is asked ahead of its
+turns, at 64 bits too: in dense loops 18-34 % came down to 0-5 %; games are not measured. *2026-12-26.*
 
 **cork needs an engine with WebAssembly SIMD, at 32 bits as at 64.** An engine without it is refused
 as the runtime is made, by name, where 32-bit code used to go on with its vectors left to the

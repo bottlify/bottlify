@@ -18,7 +18,7 @@ use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, ZF, Operand};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
     JUMP, RESET, TEST as TESTS};
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
-use crate::memory::{reads_alone, stores_any};
+use crate::memory::{aligns_any, reads_alone, stores_any};
 use crate::integer::StackRun;
 use crate::mmx::Mmx;
 use crate::module::Module;
@@ -3660,7 +3660,7 @@ impl<'a> Emitter<'a> {
                     self.emit_read_loop(&block, index);
                     return;
                 }
-                if stores || self.cfg.check_reads {
+                if stores || self.cfg.check_reads || aligns_any(&streams) {
                     self.streams = streams;
                     self.emit_hoisted_loop(&block, index);
                     return;

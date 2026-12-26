@@ -1436,6 +1436,11 @@ impl Emitter<'_> {
     }
 }
 
+/// Whether a window of the streams asks a boundary of one (`Stream::align`).
+pub fn aligns_any(plan: &LoopPlan) -> bool {
+    plan.streams.items().iter().any(|stream| stream.align >= 0)
+}
+
 /// Whether a loop's streams store.
 pub fn stores_any(plan: &LoopPlan) -> bool {
     plan.streams.items().iter().any(|stream| stream.store)
