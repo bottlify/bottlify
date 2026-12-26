@@ -21,8 +21,8 @@ let open = null;
 export async function loadTranslatorHere(wide = false){
     const [{ emittingByRust }, { connection }] = await Promise.all([
         import('./translating-rust.js'), import('./translating.js'), loadRustEmitter(wide)]);
-    const emitter = { ...emittingByRust(), here: true };
-    open = ()=>connected(connection, emitter);
+    // One each: it holds its run's memory, which goes with the run.
+    open = ()=>connected(connection, { ...emittingByRust(), here: true });
 }
 
 /**
