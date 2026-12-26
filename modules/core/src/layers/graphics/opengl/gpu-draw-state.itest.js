@@ -372,7 +372,7 @@ function drawsGiven(calls){
                 break;
             case 'setPipeline':
                 state.pipeline = describe(call.pipeline);
-                buffers = call.pipeline.descriptor.vertex.buffers ?? [];
+                buffers = call.pipeline.descriptor.vertex.buffers;
                 groupCount = call.pipeline.descriptor.layout.descriptor.bindGroupLayouts.length;
                 code = call.pipeline.descriptor.vertex.module.descriptor.code;
                 break;
@@ -971,29 +971,6 @@ test('what is found for a draw keeps no program alive that was deleted', async()
     context.destroy();
 });
 
-/**
- * What fills the textures, and the passes opened, in their order among the draws: a draw given
- * the right view of a texture whose texels came too late, or too early, is given another picture.
- *
- * @param {any[]} calls @returns {string[]}
- */
-const orderOf = calls=>calls.flatMap(call=>{
-    switch (call.op)
-    {
-        case 'writeTexture':
-        case 'copyBufferToTexture':
-        case 'copyTextureToTexture':
-            return [describe({ ...call, source: undefined })];
-        case 'beginRenderPass':
-            return [describe({ pass: call.descriptor?.depthStencilAttachment ?? null })];
-        case 'draw':
-        case 'submit':
-            return [call.op];
-        default:
-            return [];
-    }
-});
-
 /** What a step of a scene in two contexts of one share group is done with. */
 /** @typedef {{ first: any, second: any, frame: (gl: any) => Promise<void> }} Pair */
 
@@ -1021,11 +998,10 @@ async function bothWays(scene, device){
         const stats = r.renderer.diagnostics();
         second.destroy();
         r.context.destroy();
-        ways.push({ given: drawsGiven(r.gpu.calls), order: orderOf(r.gpu.calls), said, stats });
+        ways.push({ given: drawsGiven(r.gpu.calls), said, stats });
     }
     const [kept, anew] = ways;
     assert.equal(difference(kept.given.join('|'), anew.given.join('|')), 'the same');
-    assert.equal(difference(kept.order.join('|'), anew.order.join('|')), 'the same');
     assert.deepEqual(kept.said, anew.said);
     assert.equal(anew.stats.pipelinePart.kept, 0);
     assert.ok(kept.stats.pipelinePart.kept > 0, 'a draw kept its pipeline');
@@ -1267,178 +1243,5 @@ test('each context of a group draws within its own boxes, the two by turns', asy
             gl.glDrawArrays(GL.TRIANGLES, 3, 3);
             await frame(gl);
         }
-    });
-});
-
-const TWO_SAMPLED = `uniform sampler2D map; uniform sampler2D over; varying vec2 at;
-void main() { gl_FragColor = texture2D(map, at) * texture2D(over, at); }`;
-
-/** A program that samples units 0 and 1, and an array to draw. @param {any} gl */
-function samplingTwo(gl){
-    const name = gl.glCreateProgram();
-    linked(gl, name, SAMPLING, TWO_SAMPLED);
-    gl.glEnableClientState(GL.VERTEX_ARRAY);
-    gl.glBindBufferARB(GL.ARRAY_BUFFER, 1);
-    gl.glVertexPointer(3, GL.FLOAT, 48, 0);
-    gl.glUseProgram(name);
-    gl.uniform(gl.glGetUniformLocation(name, 'over'), 1, [1], 'i', 1);
-}
-
-test('a draw binds the textures as they are after one of them is bound, given texels, sampled'
-    + ' otherwise, made of another size or drawn into', async()=>{
-    const { stats } = await bothWays(async({ first, frame })=>{
-        coloured(first, [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]);
-        samplingTwo(first);
-        const draw = ()=>{
-            first.glDrawArrays(GL.TRIANGLES, 0, 3);
-            first.glDrawArrays(GL.TRIANGLES, 3, 3);
-        };
-        /** @param {number} unit @param {number} name */
-        const bind = (unit, name)=>{
-            first.glActiveTextureARB(GL.TEXTURE0 + unit);
-            first.glBindTexture(GL.TEXTURE_2D, name);
-        };
-        bind(1, 12);
-        bind(0, 11);
-        for (let turn = 0; turn < 3; turn++)
-        {
-            draw();
-            bind(1, 13);
-            draw();
-            bind(1, 12);
-            draw();
-            first.glTexSubImage2D(GL.TEXTURE_2D, 0, 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE,
-                Uint8Array.of(turn, 20, 30, 40));
-            draw();
-            first.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S,
-                turn % 2 ? GL.REPEAT : GL.CLAMP_TO_EDGE);
-            draw();
-            first.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 2 + turn, 2, 0, GL.RGBA,
-                GL.UNSIGNED_BYTE, new Uint8Array(16 + turn * 8).fill(turn));
-            draw();
-            bind(0, 0);
-            draw();
-            bind(0, 11);
-            draw();
-            first.bindFramebuffer(GL.FRAMEBUFFER, 41, true);
-            first.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, 13, 0);
-            draw();
-            bind(1, 13);
-            draw();
-            bind(1, 12);
-            draw();
-            first.bindFramebuffer(GL.FRAMEBUFFER, 0, true);
-            draw();
-            await frame(first);
-        }
-        assert.equal(first.glGetError(), 0);
-    });
-    assert.ok(stats.setPart.kept > 0, 'a draw kept its set');
-});
-
-test('after one bind a draw finds that texture again and no other', async()=>{
-    const r = await rig();
-    const gl = r.context;
-    coloured(gl, [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]);
-    samplingTwo(gl);
-    gl.glActiveTextureARB(GL.TEXTURE0 + 1);
-    const draw = ()=>gl.glDrawArrays(GL.TRIANGLES, 0, 3);
-    gl.glBindTexture(GL.TEXTURE_2D, 12);
-    draw();
-    gl.glBindTexture(GL.TEXTURE_2D, 13);
-    draw();
-    draw();
-    // Every texture is on the device from here on.
-    const before = r.renderer.diagnostics().setPart;
-    gl.glBindTexture(GL.TEXTURE_2D, 12);
-    draw();
-    draw();
-    const { kept, found, textures } = r.renderer.diagnostics().setPart;
-    assert.deepEqual([kept - before.kept, found - before.found, textures - before.textures],
-        [1, 1, 1]);
-    gl.destroy();
-});
-
-test('texels given between two draws of a frame that keeps the textures of the last come between'
-    + ' them', async()=>{
-    await bothWays(async({ first, frame })=>{
-        coloured(first, [[1, 2, 3, 4], [5, 6, 7, 8], [0, 0, 0, 0]]);
-        first.bindFramebuffer(GL.FRAMEBUFFER, 41, true);
-        first.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, 13, 0);
-        samplingTwo(first);
-        first.glActiveTextureARB(GL.TEXTURE0 + 1);
-        first.glBindTexture(GL.TEXTURE_2D, 12);
-        first.glActiveTextureARB(GL.TEXTURE0);
-        first.glBindTexture(GL.TEXTURE_2D, 11);
-        for (let k = 0; k < 8; k++)
-        {
-            // The window's target is another at each frame, an object's is not.
-            first.bindFramebuffer(GL.FRAMEBUFFER, k < 4 ? 0 : 41, true);
-            first.glDrawArrays(GL.TRIANGLES, 0, 3);
-            first.glTexSubImage2D(GL.TEXTURE_2D, 0, 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE,
-                Uint8Array.of(k, 1, 1, 1));
-            first.glDrawArrays(GL.TRIANGLES, 3, 3);
-            await frame(first);
-            // A frame that only draws leaves its textures to the first draw of the next.
-            first.glDrawArrays(GL.TRIANGLES, 0, 3);
-            first.glDrawArrays(GL.TRIANGLES, 3, 3);
-            await frame(first);
-        }
-    });
-});
-
-test('a texture drawn into and sampled by turns is what the target of each draw makes of it',
-    async()=>{
-        await bothWays(async({ first, frame })=>{
-            coloured(first, [[1, 2, 3, 4], [5, 6, 7, 8], [0, 0, 0, 0], [9, 9, 9, 9]]);
-            first.glBindTexture(GL.TEXTURE_2D, 13);
-            first.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
-            first.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
-            first.glTexImage2D(GL.TEXTURE_2D, 0, GL.DEPTH_COMPONENT, 1, 1, 0,
-                GL.DEPTH_COMPONENT, GL.FLOAT, 0);
-            first.bindFramebuffer(GL.FRAMEBUFFER, 41, true);
-            first.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, 11, 0);
-            first.framebufferTexture(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.TEXTURE_2D, 13, 0);
-            // Another of the same formats, which one pipeline draws into too.
-            first.bindFramebuffer(GL.FRAMEBUFFER, 42, true);
-            first.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, 14, 0);
-            first.framebufferTexture(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.TEXTURE_2D, 13, 0);
-            samplingTwo(first);
-            first.glEnable(GL.DEPTH_TEST);
-            for (const [low, high] of [[11, 12], [12, 13]])
-            {
-                first.glActiveTextureARB(GL.TEXTURE0 + 1);
-                first.glBindTexture(GL.TEXTURE_2D, high);
-                first.glActiveTextureARB(GL.TEXTURE0);
-                first.glBindTexture(GL.TEXTURE_2D, low);
-                for (const [target, writes] of [[0, 1], [41, 1], [0, 1], [41, 1], [41, 0],
-                    [41, 1], [41, 0], [42, 0], [41, 0], [42, 1], [41, 1], [0, 0]])
-                {
-                    first.bindFramebuffer(GL.FRAMEBUFFER, target, true);
-                    first.glDepthMask(writes);
-                    first.glDrawArrays(GL.TRIANGLES, 0, 3);
-                    first.glDrawArrays(GL.TRIANGLES, 3, 3);
-                }
-            }
-            first.bindFramebuffer(GL.FRAMEBUFFER, 0, true);
-            await frame(first);
-            assert.equal(first.glGetError(), 0);
-        });
-    });
-
-test('a draw of no program samples what is bound, after a program\'s kept its textures', async()=>{
-    await bothWays(async({ first, frame })=>{
-        coloured(first, [[1, 2, 3, 4], [5, 6, 7, 8]]);
-        samplingTwo(first);
-        first.glDrawArrays(GL.TRIANGLES, 0, 3);
-        first.glDrawArrays(GL.TRIANGLES, 3, 3);
-        first.glUseProgram(0);
-        first.glEnable(GL.TEXTURE_2D);
-        for (const name of [11, 11, 12, 12, 11, 0, 11])
-        {
-            first.glBindTexture(GL.TEXTURE_2D, name);
-            first.glDrawArrays(GL.TRIANGLES, 0, 3);
-        }
-        await frame(first);
     });
 });

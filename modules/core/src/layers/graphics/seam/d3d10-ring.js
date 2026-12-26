@@ -154,6 +154,10 @@ export function createDeviceRing(deps){
     const blocks = new WeakMap();
     /** Blocks are carved out of pages of their own. */
     let pool = { at: 0, left: 0 };
+    /** Those of buffers that went, for the next one's. @type {number[]} */
+    const spare = [];
+    /** Buffers let go of, their blocks given back once the ring is played. @type {any[]} */
+    const leaving = [];
     /** @param {number} address */
     const read = guest.u32;
     const write = guest.set32;
@@ -187,6 +191,16 @@ export function createDeviceRing(deps){
             write(held.block + BUFFER10.FREE, read(held.block + BUFFER10.FREE) | (1 << index));
         }
         held.last = storage;
+    };
+    /** @param {any} buffer */
+    const giveBack = buffer=>{
+        const at = blocks.get(buffer);
+        if (at !== undefined)
+        {
+            spare.push(at);
+            blocks.delete(buffer);
+            buffers.delete(buffer);
+        }
     };
     const unmapSlot = D3D10_COMMANDS.commandSlot('Buffer.Unmap');
     /** @param {number} slot @param {(index: number) => number} arg  a record of a run */
@@ -237,17 +251,21 @@ export function createDeviceRing(deps){
             {
                 return 0;
             }
-            if (pool.left < BUFFER10.SIZE)
+            let at = spare.pop() ?? 0;
+            if (at === 0 && pool.left < BUFFER10.SIZE)
             {
-                const at = pages(PAGE);
-                pool = { at, left: at === 0 ? 0 : PAGE };
-                if (at === 0)
+                const page = pages(PAGE);
+                pool = { at: page, left: page === 0 ? 0 : PAGE };
+                if (page === 0)
                 {
                     return 0;
                 }
             }
-            const at = pool.at;
-            pool = { at: at + BUFFER10.SIZE, left: pool.left - BUFFER10.SIZE };
+            if (at === 0)
+            {
+                at = pool.at;
+                pool = { at: at + BUFFER10.SIZE, left: pool.left - BUFFER10.SIZE };
+            }
             const words = new Uint32Array(BUFFER10.SIZE >>> 2);
             words[BUFFER10.DEVICE >>> 2] = block;
             words[BUFFER10.CURRENT >>> 2] = base;
@@ -263,16 +281,20 @@ export function createDeviceRing(deps){
             return at;
         },
         /**
-         * A buffer the program let go of: its storages go back with it, so
-         * a pointer to it handed out again maps on the host.
+         * A buffer whose last reference went, the program's and the device's: what the ring
+         * holds of it is made, and its block is the next one's.
          *
          * @param {any} buffer
          */
         released(buffer){
-            const at = blocks.get(buffer);
-            if (at !== undefined && !closed)
+            if (closed || !blocks.has(buffer))
             {
-                write(at + BUFFER10.FLAGS, FLAG_SLOW_PATH);
+                return;
+            }
+            leaving.push(buffer);
+            if (!taking)
+            {
+                this.sync();
             }
         },
         /**
@@ -386,6 +408,11 @@ export function createDeviceRing(deps){
             finally
             {
                 taking = !outer;
+                if (outer)
+                {
+                    leaving.forEach(giveBack);
+                    leaving.length = 0;
+                }
                 // A device let go of inside a take is over once that is.
                 closed = over && outer;
                 letGo();

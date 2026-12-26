@@ -503,16 +503,21 @@ export function createSamplings({ sampledAsOf, keeps = true }){
 
 /**
  * What the last shader draw sampled, for the draws after it that sample the same. Its sampling
- * stands (`stands`) while the marks of what it is of do (`DrawMarks.sampled`); the list of what
- * it bound (`boundBy`) while besides its plan is the same and no texture has texels waiting or
- * another level of detail. A bound texture keeps its GPU copy.
+ * stands (`stands`) while no state (`stateVersionBesideTextures`), no texture bound
+ * (`textureVersion`) and neither shader is another; the list of what it bound (`boundBy`) while
+ * besides its plan is the same and no texture, whose own part no version tells, has texels
+ * waiting or another level of detail. A bound texture keeps its GPU copy.
  */
 export class LastSampled {
     /** @param {boolean} keeps  false, nothing stands: a gate's second path */
     constructor(keeps){
         this.keeps = keeps;
-        /** The marks' sum it was asked at. @type {number | undefined} */
-        this.marks = undefined;
+        this.state = -1;
+        this.textures = -1;
+        /** @type {object | null} */
+        this.pixel = null;
+        /** @type {object | null} */
+        this.vertex = null;
         /** @type {Sampling | null} */
         this.sampling = null;
         /** @type {any[] | null} */
@@ -531,23 +536,29 @@ export class LastSampled {
      * Whether the last draw's sampling is this one's; where it is not, what is asked is what
      * `keepSampling` is of.
      *
-     * @param {number | undefined} marks  a sum of marks, none of a device that offers none
+     * @param {{ stateVersionBesideTextures?: number, textureVersion?: number }} model
+     * @param {Shaders} program
      */
-    stands(marks){
-        if (this.sampling !== null && marks === this.marks)
+    stands(model, program){
+        const { stateVersionBesideTextures: state, textureVersion: textures } = model;
+        if (this.sampling !== null && state === this.state && textures === this.textures
+            && program.pixel === this.pixel && program.vertex === this.vertex)
         {
             return true;
         }
         this.sampling = null;
         this.list = null;
-        this.marks = marks;
+        this.state = state ?? -1;
+        this.textures = textures ?? -1;
+        this.pixel = program.pixel;
+        this.vertex = program.vertex;
         return false;
     }
 
     /** @param {Sampling} sampling */
     keepSampling(sampling){
-        // A device that offers no marks is asked at every draw.
-        this.sampling = this.keeps && this.marks !== undefined ? sampling : null;
+        // A device that says no version is asked at every draw.
+        this.sampling = this.keeps && this.state >= 0 && this.textures >= 0 ? sampling : null;
     }
 
     /**

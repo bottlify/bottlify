@@ -6,7 +6,7 @@
 
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
-import { buffersHeldLine, reportedBufferTotals } from './buffer-totals.js';
+import { reportedBufferTotals } from './buffer-totals.js';
 import { createShares } from './internal/sharing.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss, lossOf } from './webgpu/loss.js';
@@ -77,28 +77,11 @@ const subtractRect = (rect, hole)=>{
 /**
  * The windows as a tree: whether each is shown, it and every window it is
  * inside, and the top-level window it is in; the shown top-level windows,
- * bottom to top. Made once of a list that no one can change: the window
- * manager hands out one until a window does, and each present asks.
+ * bottom to top.
  *
  * @param {ListedWindow[]} windows
  */
 function windowTree(windows){
-    const known = trees.get(windows);
-    if (known)
-    {
-        return known;
-    }
-    const tree = treeOf(windows);
-    if (Object.isFrozen(windows))
-    {
-        trees.set(windows, tree);
-    }
-    return tree;
-}
-/** @type {WeakMap<ListedWindow[], ReturnType<typeof treeOf>>} */
-const trees = new WeakMap();
-/** @param {ListedWindow[]} windows */
-function treeOf(windows){
     const byHandle = new Map(windows.map(window=>[window.hwnd, window]));
     /** @param {ListedWindow} window @returns {ListedWindow | null} the one it is inside */
     const parentOf = window=>(window.child && window.parent
@@ -592,14 +575,6 @@ export function createGraphicsModule(){
              * @type {import('./webgpu/internal/latency.js').FrameQueued}
              */
             const frameQueued = submitted=>state.shown?.queued(submitted) ?? null;
-            /** The same by calls, for the devices that replay a frame themselves.
-             * @type {import('./webgpu/internal/latency.js').FrameBound} */
-            const frames = {
-                recorded: ()=>state.shown?.frames.recorded() ?? 0,
-                submitted: ticket=>state.shown?.frames.submitted(ticket),
-                dropped: ticket=>state.shown?.frames.dropped(ticket),
-                held: ()=>state.shown?.frames.held() ?? null,
-            };
 
             /**
              * The graphics worker, when the assembling caller made one: the
@@ -975,7 +950,7 @@ export function createGraphicsModule(){
                     onDeviceLost,
                     // Where a full-screen device's gamma ramp is shown.
                     gamma: displayGamma,
-                    frames,
+                    frameQueued,
                 }),
                 // The same wiring, except that the backend is asked for only when
                 // this build has a GPU: a Direct3D 9 object made in a headless
@@ -1026,7 +1001,7 @@ export function createGraphicsModule(){
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     gamma: displayGamma,
-                    frames,
+                    frameQueued,
                 }),
                 // OpenGL asks for a device only when there is one, so it is the
                 // one API here that a headless build can run to a finished frame.
@@ -1145,7 +1120,6 @@ export function createGraphicsModule(){
                     divergence: config?.divergence,
                     // The answer the other APIs get.
                     compressedTextures: blocksFor(caps).on,
-                    astcTextures: blocksFor(caps).astc,
                     // A timestamp query is read against the program's own timers,
                     // which run on the guest's clock, as the raster does.
                     now: config?.guestNow,
@@ -2161,10 +2135,6 @@ export function createGraphicsModule(){
                         longPass: worker
                             ? worker.gpuMemory?.longPass ?? 'not said: the worker has not answered'
                             : backend?.longPass ?? null,
-                        // The dynamic buffers where they are drawn, by their labels.
-                        buffersHeld: !worker ? buffersHeldLine(backend)
-                            : worker.gpuMemory?.buffersHeld
-                                ?? 'not said: the worker has not answered',
                         // State the program set in the guest, and the calls that never
                         // crossed: the saving is a number here, not a belief.
                         shadow: instance.seam.shadow(),

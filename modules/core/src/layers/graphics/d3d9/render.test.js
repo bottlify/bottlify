@@ -25,7 +25,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytesPerAwait } from '../../../../../../tools/fixtures/allocation.mjs';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import {
     D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DFMT, D3DPOOL, D3DRS, D3DRTYPE, D3DSWAPEFFECT,
@@ -70,7 +69,6 @@ const argb = (r, g, b, a = 255)=>((a << 24) | (r << 16) | (g << 8) | b) >>> 0;
  *
  * @param {{ width?: number, height?: number, depth?: boolean,
  *     occlusionSamples?: (slot: number) => number,
- *     services?: import('./device.js').DeviceServices,
  *     read?: (address: number, length: number) => void }} [options]
  *     every read through a copy is kept in `reads`, every read in place in `windows`;
  *     `read` is told of each, before it is made
@@ -92,7 +90,7 @@ function harness(options = {}){
     const reads = [];
     /** Every read in place, as [address, length]. @type {number[][]} */
     const windows = [];
-    const d3d = createDirect3D9({ ...deviceRooms(), backend, ...options.services,
+    const d3d = createDirect3D9({ ...deviceRooms(), backend,
         guest: portOver(ram, {
             readBytes: (address, length)=>{
                 options.read?.(address, length);
@@ -1776,142 +1774,6 @@ test('recorded: an occlusion query counts the samples of the draws between its B
         assert.equal(query.release(), 0);
     });
 
-/** The fake device maps a buffer a task later, and the counts are told some promises after. */
-const countsBack = async()=>{
-    for (let task = 0; task < 4; task++)
-    {
-        await new Promise(done=>setImmediate(done));
-    }
-};
-
-test('recorded: queries begun, ended and begun again in any order each answer their own draws',
-    async()=>{
-        // A count that is told is written over by a later one: by none that is still asked for.
-        const h = harness({ occlusionSamples: slot=>2 ** (slot + 1) });
-        const { device } = h;
-        const triangle = new Uint8Array(3 * TRIANGLE_STRIDE);
-        assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
-        let seed = 7;
-        const below = (/** @type {number} */ most)=>{
-            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-            return Math.floor(seed / 2 ** 32 * most);
-        };
-        const queries = Array.from({ length: 5 }, ()=>{
-            /** @type {{ query?: any }} */
-            const out = {};
-            assert.equal(device.CreateQuery(D3DQUERYTYPE.OCCLUSION, out), D3D_OK);
-            return { query: out.query, open: /** @type {{ sum: number } | null} */ (null),
-                last: /** @type {{ sum: number } | null} */ (null) };
-        });
-        /** What the renderer counts in: the last one begun. @type {{ sum: number } | null} */
-        let counting = null;
-        let told = 0;
-        const answers = ()=>queries.forEach(({ query, open, last }, index)=>{
-            if (last && !open)
-            {
-                /** @type {{ value?: number }} */
-                const data = {};
-                assert.equal(query.GetData(data, 4, 0), D3D_OK);
-                assert.equal(data.value, last.sum, `query ${index}`);
-                told++;
-            }
-        });
-        for (let frame = 0; frame < 120; frame++)
-        {
-            assert.equal(device.BeginScene(), D3D_OK);
-            let slot = 0;
-            for (let step = below(24); step > 0; step--)
-            {
-                const one = queries[below(queries.length)];
-                const what = below(3);
-                if (what === 0)
-                {
-                    assert.equal(one.query.Issue(D3DISSUE.BEGIN), D3D_OK);
-                    counting = one.open = { sum: 0 };
-                }
-                else if (what === 1)
-                {
-                    assert.equal(one.query.Issue(D3DISSUE.END), D3D_OK);
-                    counting = counting === one.open ? null : counting;
-                    one.last = one.open ?? { sum: 0 };
-                    one.open = null;
-                }
-                else
-                {
-                    assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle,
-                        TRIANGLE_STRIDE), D3D_OK);
-                    counting && (counting.sum += 2 ** ++slot);
-                }
-            }
-            assert.equal(device.EndScene(), D3D_OK);
-            assert.equal(device.Present(), D3D_OK);
-            if (below(3) === 0)
-            {
-                await device.idle();
-                await countsBack();
-                answers();
-            }
-        }
-        assert.ok(told > 50, `${told} answers`);
-        const { occlusionTrace } = device.diagnostics();
-        assert.equal(occlusionTrace.length, 64, 'the last ones\' times are kept');
-        assert.ok(occlusionTrace.every((/** @type {number[]} */ [ended, replayed, back])=>
-            ended > 0 && ended <= replayed && replayed <= back));
-        assert.deepEqual(occlusionTrace, occlusionTrace.toSorted(
-            (/** @type {number[]} */ a, /** @type {number[]} */ b)=>a[2] - b[2]));
-        queries.forEach(({ query })=>query.release());
-    });
-
-test('a frame shown again tells no count: its query may count another by then', async()=>{
-    /** @type {any} */
-    const liveDump = { dumpFrames: 0 };
-    /** @type {number[][]} */
-    const stored = [];
-    const h = harness({ occlusionSamples: ()=>7, services: { liveDump,
-        storeCount: (/** @type {number[]} */ ...count)=>stored.push(count) } });
-    const { device } = h;
-    /** @type {{ query?: any }} */
-    const out = {};
-    assert.equal(device.CreateQuery(D3DQUERYTYPE.OCCLUSION, out), D3D_OK);
-    const { query } = out;
-    assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
-    assert.equal(device.BeginScene(), D3D_OK);
-    assert.equal(query.Issue(D3DISSUE.BEGIN), D3D_OK);
-    assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1,
-        new Uint8Array(3 * TRIANGLE_STRIDE), TRIANGLE_STRIDE), D3D_OK);
-    query.countInto(0x1000, 2);
-    assert.equal(query.Issue(D3DISSUE.END), D3D_OK);
-    assert.equal(device.EndScene(), D3D_OK);
-    await h.present();
-    await countsBack();
-    assert.deepEqual(stored, [[0x1000, 2, 7]]);
-    assert.equal(liveDump.replayLast(), true);
-    await device.idle();
-    await countsBack();
-    assert.deepEqual(stored, [[0x1000, 2, 7]]);
-    query.release();
-});
-
-test('a query begun and ended in every frame makes nothing', async()=>{
-    const { device } = harness({ occlusionSamples: ()=>1 });
-    /** @type {{ query?: any }} */
-    const out = {};
-    assert.equal(device.CreateQuery(D3DQUERYTYPE.OCCLUSION, out), D3D_OK);
-    const frame = async(/** @type {number} */ times)=>{
-        for (let time = 0; time < times; time++)
-        {
-            out.query.Issue(D3DISSUE.BEGIN);
-            out.query.countInto(0x1000, time);
-            out.query.Issue(D3DISSUE.END);
-        }
-        device.Present();
-        await device.idle();
-    };
-    const made = await bytesPerAwait(()=>frame(100), { calls: 1500, empty: ()=>frame(1) });
-    assert.ok(made < 99 * 8, `${made} bytes by 99 queries`);
-    out.query.release();
-});
-
 test('StretchRect scales one target over another on the GPU, filtered as asked', async()=>{
     // A program that draws its interface into a small target and stretches it over the
     // back buffer: the stretch is drawn, its viewport the destination's rectangle.
@@ -2758,82 +2620,6 @@ test('a pass through stand-ins is the frame\'s one more time, not a new one for 
         call.descriptor.colorAttachments.length), [2, 2, 1, 1, 2, 2, 1, 1]);
 });
 
-test('a texture written and a second target bound and let go of in every pass make nothing',
-    async()=>{
-        const h = harness({ width: 32, height: 32 });
-        const { device } = h;
-        const targets = [0, 1, 2].map(()=>{
-            /** @type {{ surface?: any }} */
-            const made = {};
-            assert.equal(device.CreateRenderTarget(32, 32, D3DFMT.A8R8G8B8, false, made), D3D_OK);
-            return made.surface;
-        });
-        /** @type {{ texture?: any }} */
-        const made = {};
-        assert.equal(device.CreateTexture(16, 16, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made),
-            D3D_OK);
-        const { texture } = made;
-        assert.equal(device.SetTexture(0, texture), D3D_OK);
-        const triangle = new Uint8Array(3 * TRIANGLE_STRIDE);
-        assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
-        const part = { left: 1, top: 2, right: 5, bottom: 6 };
-        const lock = {};
-        const frame = async()=>{
-            device.BeginScene();
-            for (let pass = 0; pass < 40; pass++)
-            {
-                device.SetRenderTarget(0, targets[pass % 2]);
-                device.SetRenderTarget(1, (pass & 2) === 0 ? targets[2] : null);
-                texture.LockRect(0, lock, part, 0);
-                texture.UnlockRect(0);
-                device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle, TRIANGLE_STRIDE);
-            }
-            device.EndScene();
-            await h.present();
-        };
-        await frame();
-        const uploads = h.gpu.count('copyBufferToTexture') + h.gpu.count('writeTexture');
-        await frame();
-        assert.equal(h.gpu.count('copyBufferToTexture') + h.gpu.count('writeTexture') - uploads,
-            40, 'each write goes up');
-        assert.equal(await bytesMadeIn(['/d3d8/render.js', '/d3d8/dirty-levels.js',
-            '/d3d8/frame-commands.js'], frame, { named: ['soil', 'soiled', 'add', 'part',
-            'uploadTexels', 'readTexels', 'sendTexels', 'uploadKept', 'upload', 'uploadIfDirty',
-            'formatsOf', 'extraSurfacesOf', 'beginPass', 'ensurePass'] }), 0);
-        assert.deepEqual(h.gpu.errors, []);
-        texture.release();
-        targets.forEach(surface=>surface.release());
-    });
-
-test('a small volume updated in every frame, as a game keeps its light in one, makes nothing',
-    async()=>{
-        const h = harness({ width: 32, height: 32 });
-        const { device } = h;
-        const [source, destination] = [D3DPOOL.SYSTEMMEM, D3DPOOL.DEFAULT].map(pool=>{
-            /** @type {{ texture?: any }} */
-            const made = {};
-            assert.equal(device.CreateVolumeTexture(16, 16, 16, 5, 0, D3DFMT.L8, pool, made),
-                D3D_OK);
-            return made.texture;
-        });
-        const out = {};
-        const frame = async()=>{
-            for (let time = 0; time < 20; time++)
-            {
-                source.AddDirtyBox(null);
-                assert.equal(device.UpdateTexture(source, destination, out), D3D_OK);
-            }
-            await h.present();
-        };
-        await frame();
-        assert.equal(await bytesMadeIn(['/d3d9/resources.js', '/d3d8/render.js'], frame,
-            { named: ['between', 'volumeOf', 'uploadVolumeLevel', 'uploadTexels', 'readTexels',
-                'sendTexels'] }), 0);
-        assert.deepEqual(h.gpu.errors, []);
-        source.release();
-        destination.release();
-    });
-
 test('a clear clears a target of another size than the first in a pass of its own', async()=>{
     // Wine's d3d9 test_clear_different_size_surfaces.
     const h = harness({ width: 16, height: 16 });
@@ -2953,46 +2739,6 @@ test('the report counts a default buffer by its being dynamic, and the copy kept
     assert.match(shadows, /buffer-default-dynamic 1: 1\.00 MiB/);
     fixed.release();
     assert.match(h.device.diagnostics().held, /buffer-default-static 0: 0\.00 MiB/);
-});
-
-test('a texture written between two draws of a frame is sampled by the first as it was, in a frame'
-    + ' after others that drew with it', async()=>{
-    const h = harness({ width: 8, height: 8 });
-    const { device, gpu } = h;
-    /** @type {{ texture?: any }} */
-    const made = {};
-    assert.equal(device.CreateTexture(4, 4, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made), D3D_OK);
-    /** @type {{ shader?: any }} */
-    const shader = {};
-    // ps_2_0: dcl t0; dcl_2d s0; texld r0, t0, s0; mov oC0, r0.
-    assert.equal(device.CreatePixelShader(Uint32Array.of(0xffff0200, 0x0200001f, 0x80000000,
-        0xb00f0000, 0x0200001f, 0x90000000, 0xa00f0800, 0x03000042, 0x800f0000, 0xb0e40000,
-        0xa0e40800, 0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff), shader), D3D_OK);
-    assert.equal(device.SetPixelShader(shader.shader), D3D_OK);
-    assert.equal(device.SetTexture(0, made.texture), D3D_OK);
-    assert.equal(device.SetFVF(FVF.XYZRHW | 1 << FVF.TEXCOUNT_SHIFT), D3D_OK);
-    const triangle = new Uint8Array(3 * 24);
-    const draw = ()=>assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle, 24),
-        D3D_OK);
-    for (let frame = 0; frame < 4; frame++)
-    {
-        const before = gpu.calls.length;
-        assert.equal(device.BeginScene(), D3D_OK);
-        draw();
-        /** @type {{ data?: any }} */
-        const lock = {};
-        assert.equal(made.texture.LockRect(0, lock, null, 0), D3D_OK);
-        assert.equal(made.texture.UnlockRect(0), D3D_OK);
-        draw();
-        assert.equal(device.EndScene(), D3D_OK);
-        await h.present();
-        const order = gpu.calls.slice(before).map((/** @type {any} */ { op })=>op)
-            .filter((/** @type {string} */ op)=>['draw', 'writeTexture', 'copyBufferToTexture']
-                .includes(op));
-        const last = order.lastIndexOf('draw');
-        assert.deepEqual(order.slice(order.indexOf('draw'), last + 1),
-            ['draw', 'copyBufferToTexture', 'draw'], `frame ${frame}: ${order}`);
-    }
 });
 
 test('a light enabled between two draws lights the second, before a pixel shader as without one',

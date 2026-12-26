@@ -774,44 +774,18 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 /**
  * This thread's views of a memory, from its first byte (0) and from others, one each for all who
  * read it: a view of its own for each root kept the buffer that root had last needed, and each
- * buffer is counted at the memory's whole length. One goes with the last borrower that reads
- * through it.
+ * buffer is counted at the memory's whole length.
  *
- * @type {WeakMap<object, Map<number, WholeView>>}
+ * @type {WeakMap<object, Map<number, { view: Uint8Array }>>}
  */
 const wholeOf = new WeakMap();
-/** @typedef {{ view: Uint8Array, readers: number }} WholeView */
-/** @param {object} memory @param {number} from @returns {WholeView} */
+/** @param {{ buffer: ArrayBufferLike } | ArrayBufferLike} memory @param {number} from */
 const wholeFrom = (memory, from)=>{
     const views = wholeOf.get(memory) ?? new Map();
     wholeOf.set(memory, views);
-    const one = views.get(from) ?? { view: new Uint8Array(0), readers: 0 };
+    const one = views.get(from) ?? { view: new Uint8Array(0) };
     views.set(from, one);
-    one.readers++;
     return one;
-};
-/** @param {object} memory @param {number} from  `wholeFrom`'s, read through no more */
-const wholeLeft = (memory, from)=>{
-    const views = wholeOf.get(memory);
-    const one = views?.get(from);
-    if (one && --one.readers === 0)
-    {
-        views?.delete(from);
-    }
-};
-/**
- * The memory has another buffer: the views from other bytes are made on it too, as a process
- * that draws nothing asks for none and would keep the old.
- *
- * @param {object} memory @param {ArrayBufferLike} buffer
- */
-const wholeMoved = (memory, buffer)=>{
-    wholeOf.get(memory)?.forEach((one, from)=>{
-        if (one.view.buffer !== buffer && one.view.byteLength > 0)
-        {
-            one.view = new Uint8Array(buffer, from);
-        }
-    });
 };
 
 /**
@@ -837,31 +811,14 @@ export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
     return {
         lends,
         from,
-        past(end){
-            if (past.view.byteLength < end)
-            {
-                past.view = new Uint8Array(bufferReaching(held, from + end), from);
-                wholeMoved(lending.memory, past.view.buffer);
-            }
-            return past.view;
-        },
+        past: end=>(past.view.byteLength >= end ? past.view
+            : (past.view = new Uint8Array(bufferReaching(held, from + end), from))),
         lost,
         stamps,
         placed,
-        memory(end){
-            const view = viewReaching(whole.view, held, end);
-            if (view !== whole.view)
-            {
-                whole.view = view;
-                wholeMoved(lending.memory, view.buffer);
-            }
-            return view;
-        },
+        memory: end=>(whole.view = viewReaching(whole.view, held, end)),
         close(){
-            // Refused the second time: a view is left once.
             lends.close();
-            wholeLeft(lending.memory, 0);
-            wholeLeft(lending.memory, from);
             stamps.close();
             // The lender closed first (its rings closed after it), so nothing writes here.
             run.give(lending.at);

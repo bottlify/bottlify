@@ -38,9 +38,10 @@ export function reachableArea(viewport, scissor = null){
 /**
  * @param {number} answered  What the GPU's query resolved to.
  * @param {number} area      The pixels the draw could reach.
- * @returns {number}  The samples: other than `answered` where the answer was only that some
- *     sample passed.
+ * @returns {{ samples: number, assumed: boolean }}   `assumed` when the answer was
+ *     only that some sample passed.
  */
 export function passedSamples(answered, area){
-    return answered === 1 && area > 1 ? area : answered;
+    return answered === 1 && area > 1 ? { samples: area, assumed: true }
+        : { samples: answered, assumed: false };
 }

@@ -505,13 +505,10 @@ export function commandSet(slots, table){
      * @param {number} [to]  and where it ends
      * @param {Uint8Array | null} [passed]  the calls not made here (`leftOut`), 2 for one the
      *     next with a 2 undoes, made only before a call that is made; null makes all
-     * @param {{ take: (slot: number, words: Int32Array, at: number, length: number) => boolean,
-     *     settle: () => boolean } | null} [owed]  takes the records of states of a device that
-     *     only records (`owed-states.js`): true for one whose call is not to be made
      * @returns {number} how many calls were made
      */
     const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength,
-        passed = null, owed = null)=>
+        passed = null)=>
     {
         // The run's reader is the set's own, made once: a frame drains its
         // rings many times. A run made from inside another (a call that
@@ -523,7 +520,7 @@ export function commandSet(slots, table){
         running++;
         try
         {
-            return playRun(run, device, records, objects, refused, from, to, passed, owed);
+            return playRun(run, device, records, objects, refused, from, to, passed);
         }
         finally
         {
@@ -597,9 +594,8 @@ export function commandSet(slots, table){
      * @param {any} device @param {ByteSource} records @param {readonly any[]} objects
      * @param {(name: string, hr: number) => void} refused @param {number} from @param {number} to
      * @param {Uint8Array | null} passed
-     * @param {Parameters<typeof runCommands>[7]} owed
      */
-    const playRun = (run, device, records, objects, refused, from, to, passed, owed = null)=>{
+    const playRun = (run, device, records, objects, refused, from, to, passed)=>{
         const end = Math.min(to, records.byteLength);
         // Where the records lie together they are read there; else a record at a time, copied.
         const whole = placedRecords(records, end, run.lie);
@@ -657,14 +653,6 @@ export function commandSet(slots, table){
                 args = 0;
                 near.copy(at + ARGS, entry.kept ? entry.args
                     : Math.min(length - ARGS, own.length), own);
-            }
-            // A traced run shows each call as it is made.
-            if (owed !== null && (traced.limit === 0
-                ? owed.take(slot, own, args, length - ARGS) : owed.settle()))
-            {
-                made++;
-                at = (at + length) | 0;
-                continue;
             }
             /** @type {number | void} */
             let hr = undefined;

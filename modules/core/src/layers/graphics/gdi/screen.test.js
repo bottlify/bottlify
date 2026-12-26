@@ -98,29 +98,3 @@ test('surfaces made before and after the memory grew are composed by words once 
     screen.compose();
     assert.equal(made.views, views, 'and none taken again');
 });
-
-test('contexts of one place on a window draw through one view, made anew where the place, the size'
-    + ' or the memory is another', ()=>{
-    const { allocate, memory } = pixelMemory();
-    const owner = { hwnd: 7, rect: { left: 2, top: 1, right: 12, bottom: 9 } };
-    const screen = createScreen({ size: ()=>({ width: WIDTH, height: HEIGHT }), allocate, memory,
-        surfaceOf: ()=>owner, windows: ()=>[] });
-    const at = (/** @type {any} */ bounds)=>/** @type {any} */ (
-        screen.surfaceFor({ window: 7, bounds }));
-    const client = { left: 3, top: 3, right: 11, bottom: 8 };
-    const first = at({ ...client });
-    assert.ok(at({ ...client }) === first && first.stands());
-    first.write(1, 1, 0x123456);
-    const wider = at({ ...client, right: 12 });
-    assert.ok(wider !== first && wider.width === first.width + 1);
-    assert.equal(wider.read(1, 1), 0x123456);
-    assert.equal(at({ ...client, left: 4 }).read(0, 1), 0x123456);
-    // Moved, the window keeps its pixels and the context its place on it.
-    const before = at({ ...client });
-    owner.rect = { left: 12, top: 1, right: 22, bottom: 9 };
-    assert.ok(at({ left: 13, top: 3, right: 21, bottom: 8 }) === before);
-    owner.rect = { left: 12, top: 1, right: 24, bottom: 9 };
-    const resized = at({ left: 13, top: 3, right: 21, bottom: 8 });
-    assert.ok(resized !== before && !before.stands() && before.bytes.length === 0);
-    assert.equal(resized.read(1, 1), 0x123456);
-});

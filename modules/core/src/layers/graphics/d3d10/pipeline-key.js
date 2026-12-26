@@ -63,8 +63,7 @@ export const createDrawState = ()=>({
 /** @typedef {ReturnType<typeof createDrawState>} DrawState */
 
 /** @param {DrawState} state @returns {DrawState} one the next draw does not write over */
-export const keptState = state=>({ ...state,
-    geometry: state.geometry && { ...state.geometry }, targetFormats: [...state.targetFormats],
+export const keptState = state=>({ ...state, targetFormats: [...state.targetFormats],
     targetWriteMasks: [...state.targetWriteMasks], strides: [...state.strides] });
 
 /** More words than a state has: eight targets, thirty-two strides and some thirty beside. */

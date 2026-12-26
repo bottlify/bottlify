@@ -454,7 +454,7 @@ export function createScratches(hold, reserve = null){
     let looking = null;
     /** The rooms' views on the memory's buffer, once it grew and stood since the last look. */
     const look = ()=>{
-        if (holding.size === 0 && rooms.last === null && spare.rooms === 0)
+        if (holding.size === 0 && rooms.last === null && spares.length === 0)
         {
             clearInterval(/** @type {any} */ (looking));
             looking = null;
@@ -473,12 +473,10 @@ export function createScratches(hold, reserve = null){
             {
                 one.renew(buffer);
             }
-            for (let at = 0; at < spare.rooms; at++)
-            {
-                const one = /** @type {Room} */ (spares[at]);
+            spares.forEach(one=>{
                 one.got.bytes = onNow(one.got.bytes, buffer);
                 one.cut &&= onNow(one.cut, buffer);
-            }
+            });
         }
     };
     /**
@@ -567,19 +565,17 @@ export function createScratches(hold, reserve = null){
     };
     /** Names of the cache's made for holds. */
     let keys = 0;
-    /**
-     * Rooms let go and kept, `spare.rooms` of them, the one let go first ahead: never shortened, as
-     * a list emptied and filled again makes its store anew. @type {(Room | null)[]}
-     */
+    /** Rooms let go and kept, the one let go first ahead. @type {Room[]} */
     const spares = [];
     /** The spare room at `at` no spare any more. @param {number} at */
     const unspare = at=>{
-        const one = /** @type {Room} */ (spares[at]);
-        for (let i = at + 1; i < spare.rooms; i++)
+        const one = spares[at];
+        for (let i = at + 1; i < spares.length; i++)
         {
             spares[i - 1] = spares[i];
         }
-        spares[--spare.rooms] = null;
+        spares.pop();
+        spare.rooms--;
         spare.bytes -= one.size;
         return one;
     };
@@ -600,8 +596,8 @@ export function createScratches(hold, reserve = null){
      * @param {number} now
      */
     const trimSpares = now=>{
-        while (spare.rooms > 0 && (spare.bytes > SPARE_BYTES || spare.rooms > SPARE_MOST
-            || now - /** @type {Room} */ (spares[0]).since > SPARE_MS))
+        while (spares.length > 0 && (spare.bytes > SPARE_BYTES || spares.length > SPARE_MOST
+            || now - spares[0].since > SPARE_MS))
         {
             giveBack(unspare(0));
         }
@@ -614,7 +610,8 @@ export function createScratches(hold, reserve = null){
             return;
         }
         one.since = performance.now();
-        spares[spare.rooms++] = one;
+        spares.push(one);
+        spare.rooms++;
         spare.bytes += one.size;
         trimSpares(one.since);
     };
@@ -627,14 +624,13 @@ export function createScratches(hold, reserve = null){
      */
     const spareFor = (name, size)=>{
         let best = -1;
-        let least = Infinity;
-        for (let at = 0; at < spare.rooms; at++)
+        for (let at = 0; at < spares.length; at++)
         {
-            const one = /** @type {Room} */ (spares[at]);
-            if (one.size >= size && one.size <= size * 2 && one.name === name && one.size < least)
+            const one = spares[at];
+            if (one.size >= size && one.size <= size * 2 && one.name === name
+                && (best < 0 || one.size < spares[best].size))
             {
                 best = at;
-                least = one.size;
             }
         }
         return best < 0 ? null : unspare(best);
@@ -675,7 +671,7 @@ export function createScratches(hold, reserve = null){
         {
             // What this thread can give is given before others are waited for: the wait is up to
             // a second, and what it itself holds never comes of waiting.
-            const kept = spare.rooms > 0;
+            const kept = spares.length > 0;
             trimSpares(Infinity);
             got = kept ? ask(key, size, plain) : null;
             got ??= reserve?.give(size) ? ask(key, size, plain) : null;

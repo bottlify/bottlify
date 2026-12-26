@@ -106,10 +106,8 @@
   "a list to set variables from",
   "an empty default of callGuest",
   "diagnostics",
-  "drive",
   "enter",
-  "holdForFault",
-  "useHeap"
+  "holdForFault"
  ],
  "modules/core/src/layers/bridge/replay.js": [
   "trapFor"
@@ -245,7 +243,8 @@
  ],
  "modules/core/src/layers/graphics/d3d10/geometry.js": [
   "indirectBounds",
-  "pieces"
+  "pieces",
+  "prepare"
  ],
  "modules/core/src/layers/graphics/d3d10/gpuformats.js": [
   "an empty default of gpuRenderable",
@@ -296,7 +295,6 @@
   "prepare"
  ],
  "modules/core/src/layers/graphics/d3d10/tessellator.js": [
-  "minimumPrimitives",
   "quadFactors",
   "triFactors"
  ],
@@ -1152,6 +1150,7 @@
  ],
  "modules/core/src/layers/graphics/webgpu/backend.js": [
   "(anonymous)",
+  "an empty default of (anonymous)",
   "an empty default of beginFrame"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/changed.js": [
@@ -1679,7 +1678,8 @@
   "lengthSet",
   "read",
   "readNamed",
-  "truncateOrFetch"
+  "truncateOrFetch",
+  "whenHere"
  ],
  "modules/core/src/layers/win32/kernel32/wow64-files.js": [
   "(anonymous)"
@@ -2299,7 +2299,6 @@
   "an empty default of prepareModule",
   "an empty default of prepareModule",
   "emitHoistedLoop",
-  "entryBlockKnown",
   "finishModule"
  ],
  "modules/cork/src/emit/width.js": [

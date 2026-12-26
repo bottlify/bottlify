@@ -5,7 +5,6 @@
  */
 
 import { errorText } from '../../../system/error-text.js';
-import { createOcclusionRooms } from './internal/occlusion-rooms.js';
 import { createDeviceAnswers } from './internal/device-answers.js';
 import { textureBytes } from './ledger.js';
 import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
@@ -56,8 +55,6 @@ const BufferUsage = {
     QUERY_RESOLVE: 0x0200,
 };
 
-/** @type {number[]} */
-const NO_COUNTS = [];
 /** The most occlusion queries a frame counts: WebGPU's own limit on one set. */
 const OCCLUSION_CAPACITY = 4096;
 
@@ -169,8 +166,6 @@ export function createBackend(options){
         enabled: import.meta.BOTTLIFY_DIAGNOSTICS !== false });
     const answers = createDeviceAnswers({ device, say: options.late,
         after: options.answersLateAfter });
-    const occlusionRooms = createOcclusionRooms({ device, usage: BufferUsage, answers,
-        most: OCCLUSION_CAPACITY });
     const shaders = createShaderCache({ device, answers });
     /** @param {any} descriptor @returns {Promise<any>} */
     const renderPipeline = descriptor=>answers.of(device.createRenderPipelineAsync(descriptor),
@@ -800,8 +795,6 @@ export function createBackend(options){
         }
         return sizing;
     };
-    /** What a compute pass is begun with, written over for each. */
-    const COMPUTE = { label: '' };
     /** Each location's colour attachment, written over by the next pass. @type {any[]} */
     const passAttachments = [];
     /**
@@ -1528,21 +1521,15 @@ export function createBackend(options){
         }
         between.frames = between.most = 0;
     };
-    /** What it counts occlusion in, `used` slots of it so far; null while no pass of it does. */
-    let occlusion = /** @type {typeof COUNTED | null} */ (null);
-    const COUNTED = { set: /** @type {any} */ (null), used: 0,
-        joined: /** @type {number[] | undefined} */ (undefined) };
-    /** Who asked what they counted, told where it lies at the end.
-     * @type {{ room: import('./internal/occlusion-rooms.js').Room | null,
-     *     joined?: number[] } | null} */
+    /**
+     * Its occlusion queries: one set, made by the first pass that counts, its slots handed out
+     * in order across passes.
+     *
+     * @type {{ set: any, used: number, readback: any, joined?: number[] } | null}
+     */
+    let occlusion = null;
+    /** Who asked what they counted, told the set at the end. @type {{ occlusion: any } | null} */
     let occlusionAsked = null;
-    /** Who is told what they counted once it is read, and with what (`occlusionCounts`).
-     * @type {import('./internal/occlusion-rooms.js').Told | null} */
-    let countsTo = null;
-    /** @type {import('./internal/occlusion-rooms.js').Failed | null} */
-    let countsFailed = null;
-    /** @type {any} */
-    let countsBy = null;
 
     const closeCurrentPass = ()=>{
         if (!currentPass)
@@ -1647,20 +1634,12 @@ export function createBackend(options){
         dispatch(work){
             closeCurrentPass();
             uploads.ran();
-            COMPUTE.label = work.label ?? 'dispatch';
             const pass = /** @type {any} */ (encoder)
-                .beginComputePass(COMPUTE);
+                .beginComputePass({ label: work.label ?? 'dispatch' });
             pass.setPipeline(work.pipeline);
-            for (let slot = 0; slot < (work.groups?.length ?? 0); slot++)
-            {
-                const { layout, entries } = /** @type {NonNullable<typeof work.groups>} */ (
-                    work.groups)[slot];
-                pass.setBindGroup(slot, cache.get(layout, entries, work.label));
-            }
-            if (!work.groups)
-            {
-                pass.setBindGroup(0, cache.get(work.layout, work.entries ?? [], work.label));
-            }
+            (work.groups ?? [{ layout: work.layout, entries: work.entries ?? [] }])
+                .forEach((group, slot)=>pass.setBindGroup(slot,
+                    cache.get(group.layout, group.entries, work.label)));
             if (Array.isArray(work.grid))
             {
                 pass.dispatchWorkgroups(work.grid[0], work.grid[1], work.grid[2]);
@@ -1738,10 +1717,12 @@ export function createBackend(options){
             profiler.phaseBegin('passes');
             if (descriptor.occlusion && !occlusion)
             {
-                occlusion = COUNTED;
-                occlusion.set = occlusionRooms.set();
-                occlusion.used = 0;
-                occlusion.joined = undefined;
+                occlusion = {
+                    set: device.createQuerySet({ label: `occlusion#${frame.index}`,
+                        type: 'occlusion', count: OCCLUSION_CAPACITY }),
+                    used: 0,
+                    readback: null,
+                };
             }
             currentPass = beginPass(encoder, descriptor,
                 descriptor.occlusion ? occlusion : null, timing);
@@ -1750,31 +1731,32 @@ export function createBackend(options){
         },
 
         /**
-         * What every occlusion query of the frame counted, by slot, in a list
-         * the next frame that takes its room writes over: for
+         * What every occlusion query of the frame counted, by slot, for
          * a reader after `end`: the set is resolved and copied out as
          * the frame's last commands.
          *
          * @returns {() => Promise<number[]>}
          */
         occlusionResults(){
-            // Asked of a frame while later ones are recorded: the request keeps the room.
-            const asked = occlusionAsked ??= { room: null };
-            return ()=>new Promise((resolve, reject)=>(asked.room
-                ? occlusionRooms.read(asked.room, asked.joined, resolve, reject) : resolve([])));
-        },
-
-        /**
-         * `occlusionResults` for who reads them at every frame: `told` the counts and `by`, or
-         * `failed`, functions its caller keeps, once this frame's have come back.
-         *
-         * @param {import('./internal/occlusion-rooms.js').Told} told
-         * @param {import('./internal/occlusion-rooms.js').Failed} failed @param {any} by
-         */
-        occlusionCounts(told, failed, by){
-            countsTo = told;
-            countsFailed = failed;
-            countsBy = by;
+            // Asked of a frame while later ones are recorded: the request keeps the set.
+            const asked = occlusionAsked ??= { occlusion: null };
+            return async()=>{
+                const readback = asked.occlusion?.readback;
+                if (!readback)
+                {
+                    return [];
+                }
+                // Given back whatever becomes of the read: a lost device answers none.
+                const counts = await mappedRead(answers, readback.buffer, mapped=>[
+                    ...new BigUint64Array(mapped.buffer, mapped.byteOffset, readback.count)]
+                    .map(Number));
+                const { joined = [] } = asked.occlusion;
+                for (let at = 0; at < joined.length; at += 2)
+                {
+                    counts[joined[at]] += counts[joined[at + 1]];
+                }
+                return counts;
+            };
         },
 
         /**
@@ -2003,13 +1985,19 @@ export function createBackend(options){
             frame.ended = true;
             closeCurrentPass();
 
-            const room = occlusion && occlusion.used > 0 && (occlusionAsked || countsTo)
-                ? occlusionRooms.resolve(encoder, occlusion.used) : null;
-            const joined = occlusion?.joined;
-            if (occlusionAsked)
+            /** @type {any} */
+            let resolved = null;
+            if (occlusion && occlusion.used > 0 && occlusionAsked)
             {
-                occlusionAsked.room = room;
-                occlusionAsked.joined = joined;
+                occlusionAsked.occlusion = occlusion;
+                const size = occlusion.used * 8;
+                resolved = device.createBuffer({ label: 'occlusion-resolve', size,
+                    usage: BufferUsage.QUERY_RESOLVE | BufferUsage.COPY_SRC });
+                const readback = device.createBuffer({ label: 'occlusion', size,
+                    usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST });
+                encoder.resolveQuerySet(occlusion.set, 0, occlusion.used, resolved, 0);
+                encoder.copyBufferToBuffer(resolved, 0, readback, 0, size);
+                occlusion.readback = { buffer: readback, count: occlusion.used };
             }
 
             timing?.resolve(encoder);
@@ -2043,15 +2031,6 @@ export function createBackend(options){
                 list.fill(null);
                 uploads.submitted();
             }
-            if (countsTo)
-            {
-                const told = countsTo;
-                const failed = /** @type {import('./internal/occlusion-rooms.js').Failed} */ (
-                    countsFailed);
-                const by = countsBy;
-                countsTo = countsFailed = countsBy = null;
-                room ? occlusionRooms.read(room, joined, told, failed, by) : told(NO_COUNTS, by);
-            }
             timing?.settle();
             profiler.count('submits');
             profiler.phaseEnd('submit');
@@ -2063,6 +2042,8 @@ export function createBackend(options){
             {
                 stagingBuffers.pop().destroy();
             }
+            resolved?.destroy();
+            occlusion?.set.destroy();
 
             // Counted by the cut and not by the submit: a frame that
             // replays no recording, or one sent ahead of its present,
@@ -2585,7 +2566,6 @@ export function createBackend(options){
             // any frame's list, so dropping the queue without destroying them
             // first would leak one per queued copy.
             uploads.dispose();
-            occlusionRooms.close();
             spareStaging?.buffer.destroy();
             spareStaging = null;
             between.buffer?.destroy();

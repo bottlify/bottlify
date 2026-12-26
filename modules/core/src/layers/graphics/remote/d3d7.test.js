@@ -161,10 +161,10 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
         },
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             refused.push(`${api}: ${detail}`),
-        frames: queued ? { recorded: ()=>queued.push(null), dropped: ()=>{}, held: ()=>null,
-            submitted: (/** @type {number} */ ticket)=>{
-                queued[ticket - 1] = 'on the queue';
-            } } : undefined,
+        frameQueued: queued ? (/** @type {unknown} */ submitted)=>{
+            queued.push(submitted);
+            return null;
+        } : undefined,
     }, shared);
     /** The textures the GPU was asked for and let go of. */
     const textures = { made: 0, gone: 0 };
@@ -692,7 +692,7 @@ test('a Direct3D 7 device drawn elsewhere counts every frame it puts on the queu
     assert.equal(queued.length, 5,
         'every present: three frames, the second showing two surfaces, and one after');
     assert.equal(direct.length, queued.length, 'as many as the device drawn here counts');
-    assert.ok(queued.every(frame=>frame === 'on the queue'), 'each with its submission');
+    assert.ok(queued.every(submitted=>submitted instanceof Promise), 'each with its submission');
 });
 
 test('a texture let go of leaves the GPU, the device drawn here or in a worker', async()=>{

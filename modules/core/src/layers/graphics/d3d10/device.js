@@ -77,9 +77,6 @@ import {
     textureCreateResult,
 } from './validity.js';
 
-/** These calls answer nothing a program reads. */
-const refusedNowhere = ()=>{};
-
 /**
  * @typedef {import('./render.js').SubresourceData} SubresourceData
  * @typedef {import('./render.js').Box} Box
@@ -163,8 +160,6 @@ const PREDICATE_QUERIES = new Set([
  * @property {() => number} [now]  Milliseconds, for a timestamp query.
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *     without it a block-compressed texture is decoded on the processor.
- * @property {boolean} [astcTextures]  Whether it samples ASTC and not BC: BC1 to BC3 are kept as
- *     ASTC's blocks (`webgpu/internal/astc.js`).
  * @property {boolean} [depthClipControl]  Whether the GPU device can leave depth
  *     unclipped, as a rasterizer state with DepthClipEnable FALSE asks.
  * @property {boolean} [formatsTier1]  Whether the GPU has texture-formats-tier1: the
@@ -820,7 +815,6 @@ function createDevice(options = {}){
         divergence: options.divergence,
         occlusionCounted: options.occlusionCounted,
         compressedTextures: textureOptions.compressed,
-        astcTextures: options.astcTextures,
         depthClipControl: options.depthClipControl ?? false,
         formatsTier1: options.formatsTier1,
         rg11b10Renderable: options.rg11b10Renderable,
@@ -1351,7 +1345,8 @@ function createDevice(options = {}){
         indexCount: /** @type {number | undefined} */ (undefined), startIndex: 0, baseVertex: 0,
         instanceCount: /** @type {number | undefined} */ (undefined), startInstance: 0 };
     /**
-     * A direct draw: whoever draws it reads what it asked before it returns.
+     * A direct draw. The passes before one through a tessellator or a geometry shader may read
+     * what it asked after it returns, and are given their own.
      *
      * @param {number} vertexCount @param {number} startVertex
      * @param {number | undefined} indexCount @param {number} startIndex @param {number} baseVertex
@@ -1367,7 +1362,8 @@ function createDevice(options = {}){
         directDraw.baseVertex = baseVertex;
         directDraw.instanceCount = instanceCount;
         directDraw.startInstance = startInstance;
-        draw(directDraw);
+        const { gs, hs, ds } = state.pipeline.stages;
+        draw(gs.shader || hs.shader || ds.shader ? { ...directDraw } : directDraw);
     };
 
     /**
@@ -2728,7 +2724,7 @@ function createDevice(options = {}){
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects, from, to){
-            return D3D10_COMMANDS.runCommands(this, records, objects, refusedNowhere, from, to);
+            return D3D10_COMMANDS.runCommands(this, records, objects, ()=>{}, from, to);
         },
 
         /** @returns {Promise<void>} settled when every presented frame has been submitted */

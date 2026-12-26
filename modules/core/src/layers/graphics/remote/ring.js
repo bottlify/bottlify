@@ -681,9 +681,6 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
  *     give: (at: number) => void, identity?: import('@bottlify/cellar').Identity }} GatherRun
  */
 
-/** What a wait is that a kept function is called after (`readOn`). */
-const GOES_ON = Symbol('goes on');
-
 /** How long a record waits for a place to be gathered in, and how often it is asked for. */
 export const GATHER_ROOM_MS = 10_000;
 export const GATHER_LOOK_MS = 10;
@@ -881,14 +878,12 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
     };
 
     /**
-     * Reads as `serve` does until there is something to wait for: a promise of it, or
-     * `GOES_ON` where `goOn` is called after it, as at nearly every wait; null once the ring is
-     * closed and read to its end.
+     * Reads as `serve` does until there is something to wait for: that, or null once the ring
+     * is closed and read to its end.
      *
-     * @param {() => void} goOn @param {(error: unknown) => void} failed
-     * @returns {Promise<unknown> | typeof GOES_ON | null}
+     * @returns {Promise<unknown> | null}
      */
-    const readOn = (goOn, failed)=>{
+    const readOn = ()=>{
         for (;;)
         {
             if (gone)
@@ -909,8 +904,7 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
             {
                 if (!gone && !held && ring.held() > 0)
                 {
-                    ring.bell.turnThen(goOn);
-                    return GOES_ON;
+                    return ring.bell.turn();
                 }
             }
             else if (refusedAt >= 0)
@@ -927,10 +921,9 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
                     return null;
                 }
             }
-            // Null as it sleeps, and how it ended where it need not.
-            else if (ring.waitBellThen(seen, undefined, goOn, failed) === null)
+            else
             {
-                return GOES_ON;
+                return ring.waitBellAsync(seen);
             }
         }
     };
@@ -977,16 +970,11 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
         serve(){
             serving = true;
             return new Promise((resolve, reject)=>{
-                // One function kept for every wait, called by the doorbell itself: a promise a
-                // wait, and one more over it, was a megabyte a minute of a game standing still.
+                // One function kept for every wait: an `await` makes two of its own at each.
                 const goOn = ()=>{
                     try
                     {
-                        const wait = readOn(goOn, reject);
-                        if (wait === GOES_ON)
-                        {
-                            return;
-                        }
+                        const wait = readOn();
                         if (wait !== null)
                         {
                             wait.then(goOn, reject);

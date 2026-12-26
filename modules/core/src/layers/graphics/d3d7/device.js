@@ -144,9 +144,9 @@ const FILTER_NUMBERING = Object.freeze({
  *     The renderer's (`createRenderer`).
  * @property {import('../internal/texel-store.js').TexelCache | null} [texelCache]  The
  *     renderer's: the root's names in the run's cache, where the texels a frame keeps wait.
- * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]  told of
- *     every frame a present puts on the queue, to count and time it; nothing is waited on
- *     - DirectDraw's flips hold nothing here
+ * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]  told of
+ *     every frame a present puts on the queue, to count and time it; what it answers is
+ *     not waited on - DirectDraw's flips hold nothing here
  * @property {(ddraw: any, services: RenderServices) => any} [remote]
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]  told
  *     of a call the guest made in the command ring that the device refused
@@ -400,7 +400,6 @@ export function createDirect3D7(ddraw, services = {}){
             skipTexture: services.skipTexture ?? null,
             probeTexture: services.probeTexture ?? null,
             liveDump: services.liveDump,
-            frames: services.frames,
             driverRules: services.driverRules,
             scratches: services.scratches,
             holds: services.holds,
@@ -439,7 +438,7 @@ export function createDirect3D7(ddraw, services = {}){
             freed: (/** @type {number} */ _buffer, /** @type {object} */ surface)=>{
                 const adapter = textureAdapters.get(surface);
                 textureAdapters.delete(surface);
-                adapter?.release();
+                adapter?.counter.whenZero?.();
             },
         });
     }
@@ -486,8 +485,8 @@ export function createDirect3D7(ddraw, services = {}){
         const adapter = {
             levels,
             seen: levels.map(()=>-1),
-            /** Its surface is gone. The renderer puts its own over it, and lets the GPU's go. */
-            release: ()=>0,
+            /** Told as its surface goes: the renderer lets the GPU's go. */
+            counter: { whenZero: /** @type {(() => void) | null} */ (null) },
             /** @param {number} level @param {{ surface?: any }} out */
             GetSurfaceLevel(level, out){
                 if (!views[level])
@@ -2293,7 +2292,12 @@ export function createDirect3D7(ddraw, services = {}){
              */
             present(buffer){
                 presenting = buffer;
-                return renderer?.present(model);
+                const submitted = renderer?.present(model);
+                if (submitted)
+                {
+                    services.frameQueued?.(submitted);
+                }
+                return submitted;
             },
 
             // What DirectDraw tells the device of its surfaces, as calls: what

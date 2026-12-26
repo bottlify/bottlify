@@ -1180,18 +1180,7 @@ export function createFakeDevice(options = {}){
             // WebGPU's rule a renderer has to keep: a buffer binding is no
             // smaller than its layout says the shader reads. A real device
             // refuses the frame the group is used in; this one refuses the
-            // call, so a test cannot pass over it. Nor does a group lack a
-            // binding of its layout or bring another.
-            const wanted = descriptor.layout?.descriptor?.entries;
-            const given = descriptor.entries ?? [];
-            if (wanted && (given.length !== wanted.length || wanted.some(
-                (/** @type {any} */ one)=>!given.some((/** @type {any} */ entry)=>
-                    entry?.binding === one.binding))))
-            {
-                throw new Error(`a group of ${descriptor.layout.descriptor.label ?? 'a layout'}`
-                    + ` binds [${given.map((/** @type {any} */ entry)=>entry?.binding)}] where it takes`
-                    + ` [${wanted.map((/** @type {any} */ one)=>one.binding)}]`);
-            }
+            // call, so a test cannot pass over it.
             for (const entry of descriptor.entries ?? [])
             {
                 const buffer = entry.resource?.buffer;

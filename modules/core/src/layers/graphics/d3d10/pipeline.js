@@ -196,24 +196,6 @@ function handedOut(object){
     return alive;
 }
 
-/** @type {readonly any[]} */
-const NO_RECTS = Object.freeze([]);
-/**
- * A pipeline's own rectangles made what a call gives: a program sets them at every pass, and
- * who keeps a pipeline past the call copies them.
- *
- * @param {any[]} own @param {readonly any[]} given
- */
-const writeOver = (own, given)=>{
-    for (let index = 0; index < given.length; index++)
-    {
-        own[index] = Object.assign(own[index] ?? {}, given[index]);
-    }
-    if (own.length !== given.length)
-    {
-        own.length = given.length;
-    }
-};
 /** The six shader stages, by their two-letter prefix. */
 const STAGES = Object.freeze(/** @type {const} */ (['vs', 'hs', 'ds', 'gs', 'ps', 'cs']));
 
@@ -537,9 +519,9 @@ export function createPipelineState(services){
 
     /** Every stage's shader resources over a target, unbound, and said once. */
     const unbindTargetsFromStages = ()=>{
-        for (let index = 0; index < STAGES.length; index++)
+        for (const stage of STAGES)
         {
-            const slots = pipeline.stages[STAGES[index]].shaderResources;
+            const slots = pipeline.stages[stage].shaderResources;
             for (let slot = 0; slot < slots.length; slot++)
             {
                 if (slots[slot] && readsTarget(slots[slot]))
@@ -724,7 +706,7 @@ export function createPipelineState(services){
                 diverge(pastSlots('RSSetViewports'));
                 return;
             }
-            writeOver(pipeline.viewports, viewports ?? NO_RECTS);
+            pipeline.viewports = (viewports ?? []).map(viewport=>({ ...viewport }));
         },
         /** @param {{ count?: number, viewports?: any[] }} out */
         RSGetViewports(out){
@@ -738,7 +720,7 @@ export function createPipelineState(services){
                 diverge(pastSlots('RSSetScissorRects'));
                 return;
             }
-            writeOver(pipeline.scissorRects, rects ?? NO_RECTS);
+            pipeline.scissorRects = (rects ?? []).map(rect=>({ ...rect }));
         },
         /** @param {{ count?: number, rects?: any[] }} out */
         RSGetScissorRects(out){

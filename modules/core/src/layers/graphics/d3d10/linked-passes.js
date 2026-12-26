@@ -72,18 +72,14 @@ const VERTEX_PATCH_ENTRIES = [
  * The renderer's, of the passes before a draw: `diverge` says once what is drawn otherwise than
  * asked, `placeholder` is a storage buffer of zeros for one not bound.
  *
- * @typedef {ComputePipelines & PassReads & { backend: any, BufferUsage: any,
- *     records: import('./draw-records.js').DrawRecords, lose: (detail: string) => void,
- *     diverge?: (detail: string) => void, idOf: (object: any) => number }} PassServices
+ * @typedef {ComputePipelines & { backend: any, BufferUsage: any, lose: (detail: string) => void,
+ *     diverge?: (detail: string) => void, idOf: (object: any) => number,
+ *     translationOf: (shader: any, variant?: string) => any, backingOf: (resource: any) => any,
+ *     placeholder: () => any, bindingsFor: BindingsFor,
+ *     vertexLayouts: VertexLayouts }} PassServices
  */
 /**
- * @typedef {{ translationOf: (shader: any, variant?: string) => any,
- *     backingOf: (resource: any) => any, placeholder: () => any, bindingsFor: BindingsFor,
- *     vertexLayouts: VertexLayouts }} PassReads
- */
-/**
- * @typedef {(stage: any, entries: any[], uavs?: readonly any[],
- *     run?: import('./draw-records.js').BindingRun) => object[]} BindingsFor
+ * @typedef {(stage: any, entries: any[], uavs?: readonly any[]) => object[]} BindingsFor
  * @typedef {(inputLayout: any, program: any, strides: number[]) =>
  *     ({ buffers: any[], slots: number[] } | string)} VertexLayouts
  */
@@ -113,9 +109,8 @@ export function createVertexPasses(services, { key: prefix, label }){
      * @param {VertexPass[]} passes @param {number} vertices @param {readonly number[]} strides
      */
     const passFor = (passes, vertices, strides)=>{
-        for (let index = 0; index < passes.length; index++)
+        for (const pass of passes)
         {
-            const pass = passes[index];
             const { slots } = pass.layout;
             let same = pass.vertices === vertices;
             for (let k = 0; same && k < slots.length; k++)

@@ -16,9 +16,6 @@
  * The hash is a sum of each pair's mix, so it does not depend on the order
  * pairs were set in, and two sums of independent mixes make it 64 bits: two
  * different states share it with a chance far below anything a session sees.
- *
- * Kept from the first time it is read: a device that records what another draws names no state,
- * and hashed every one the program set for nobody.
  */
 
 /**
@@ -45,24 +42,13 @@ export class HashedStates extends Map {
     #hash = new Int32Array(2);
     /** How many writes changed something: what is worked out of the states stands while it does. */
     changes = 0;
-    #hashed = false;
 
-    /**
-     * Writes the hash's two halves among the words of a state. Not answered: a number of 32 bits
-     * handed back is an object made (`mix`), wherever the browser leaves this a call.
-     *
-     * @param {Int32Array} words @param {number} at  of the first
-     */
-    hashInto(words, at){
-        this.#hashed || this.#hashAll();
-        words[at] = this.#hash[0];
-        words[at + 1] = this.#hash[1];
+    get low(){
+        return this.#hash[0];
     }
 
-    /** Apart from `hashInto`: a function with a closure in it makes the closure's room at each call. */
-    #hashAll(){
-        this.#hashed = true;
-        super.forEach((value, key)=>mix(this.#hash, key, value, 1));
+    get high(){
+        return this.#hash[1];
     }
 
     /** @param {number} key @param {number} value */
@@ -72,16 +58,13 @@ export class HashedStates extends Map {
         {
             return this;
         }
+        if (old !== undefined)
+        {
+            mix(this.#hash, key, old, -1);
+        }
         super.set(key, value);
         this.changes++;
-        if (this.#hashed)
-        {
-            if (old !== undefined)
-            {
-                mix(this.#hash, key, old, -1);
-            }
-            mix(this.#hash, key, value, 1);
-        }
+        mix(this.#hash, key, value, 1);
         return this;
     }
 
@@ -90,10 +73,7 @@ export class HashedStates extends Map {
         const old = super.get(key);
         if (old !== undefined)
         {
-            if (this.#hashed)
-            {
-                mix(this.#hash, key, old, -1);
-            }
+            mix(this.#hash, key, old, -1);
             this.changes++;
         }
         return super.delete(key);

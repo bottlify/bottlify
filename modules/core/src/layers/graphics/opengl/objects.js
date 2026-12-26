@@ -32,7 +32,6 @@
  * in the group is alive.
  */
 
-import { Mark } from '../internal/mark.js';
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
@@ -222,11 +221,6 @@ export class Level
 
     set compressed(value){
         const held = this.heldCompressed;
-        // Whether a level has blocks decides its texture's format on the device.
-        if (!held !== !value)
-        {
-            textureEdits++;
-        }
         if (held instanceof LevelBytes)
         {
             held.write(this, value);
@@ -235,6 +229,8 @@ export class Level
         {
             this.heldCompressed = value;
         }
+        // Whether a level has blocks decides its texture's format on the device.
+        textureEdits++;
     }
 }
 
@@ -449,26 +445,6 @@ export class BoundNames extends Map
             this.mark.raise();
         }
         return super.set(target, name);
-    }
-}
-
-/**
- * Raised where what a draw binds of a texture may be another though nothing `textureEdits` counts
- * changed: a level given texels to upload, or the device's copy made anew.
- */
-export const textureCopies = new Mark();
-
-/**
- * The levels whose texels wait to go to the device, each with its rectangles, null for the whole.
- *
- * @extends {Map<number, DirtyRect[] | null>}
- */
-class DirtyLevels extends Map
-{
-    /** @param {number} key @param {DirtyRect[] | null} rects */
-    set(key, rects){
-        textureCopies.raise();
-        return super.set(key, rects);
     }
 }
 
@@ -891,7 +867,7 @@ export function createTextureObject(name, target){
         borderColour: new Float64Array(4),
         levels: new TextureLevels(),
         images: [],
-        dirty: new DirtyLevels(),
+        dirty: new Map(),
         knownAt: -1,
         complete: false,
         baseLevel: 0,

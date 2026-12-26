@@ -1,8 +1,6 @@
 # A draw's parts, and what Direct3D needs of them
 
-Status: a plan, begun. Direct3D 8 and 9 raise marks by kinds (`graphics/d3d8/draw-marks.js`,
-2026-12-26) and a draw through shaders stands whole where none moved; their pieces, groups and
-uniforms are not parts yet, and Direct3D 7, 10 and 11 have no marks.
+Status: plan, no code of Direct3D's; the mark itself is begun (`graphics/internal/mark.js`).
 Date: 2026-12-25. Read in the code of 2b025baf5; only the table at the end is measured.
 
 The form, one for OpenGL and Direct3D 7 to 11: a **mark** is a number on a kind of state or on an
@@ -50,8 +48,15 @@ so a list "filled again in place" would rewrite draws already recorded.
 
 ## What there is, and its kind
 
-- The four versions of 8 and 9 are gone: `DrawMarks` has seven kinds, and a reader the sum of those
-  it reads. A texture's texels and level of detail are one mark of the renderer's (`contents`).
+- drawStateVersion (8, 9): the sum of all but the world matrix. Goes. In 8 the texture counts in it
+  too.
+- stateVersionBesideTextures: raster + fixed stages + samplers + arrays' shape + target + matrices
+  but the world + clip planes, and in 9 without shaders and declaration. The first list lacked the
+  samplers, the matrices and the clip planes.
+- textureVersion -> a mark a unit. In 9 only SetTexture raises it; a block's textures come through
+  the state version. That must become its writer.
+- streamsVersion -> arrays' shape (streams past the first, frequencies). Arrays' place has none
+  today: read at each draw.
 - HashedStates.changes (2b025baf5) -> a stage's; it has two kinds in one map, the sampler's states
   and the combiner's, and TEXTURETRANSFORMFLAGS is read by both a 1.x pixel shader and the fixed
   stage. Two marks a stage.

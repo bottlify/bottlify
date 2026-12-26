@@ -34,18 +34,6 @@ test('one made at every call, one that catches nothing of its function, a factor
     `), []);
 });
 
-test('a closure that catches nothing but the function\'s `this` is found too', ()=>{
-    assert.deepEqual(found(`
-        class Hash {
-            #read(){ if (!this.done) { this.each(one=>this.add(one)); } return this.sum; }
-            deep(){ if (!this.done) { this.each(one=>()=>this.add(one)); } }
-            all(){ this.each(one=>this.add(one)); }
-            theirs(){ if (!this.done) { this.each(function(){ return this.sum; }); } }
-        }
-        const arrow = a=>{ if (a) { a.each(()=>this.b); } };
-    `), ['read', 'deep']);
-});
-
 test('two variables changed over by a list are found, a list taken apart is not', ()=>{
     assert.deepEqual(found('let a = 1; let b = 2; [a, b] = [b, a]; const [c] = [a]; [a] = f(c);'),
         ['a list to change over']);

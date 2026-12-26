@@ -888,9 +888,6 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
             const uploads = sender.gpuMemory()?.uploads;
             assert.match(String(sender.gpuMemory()?.roomsHeld), /webgpu\/uniforms 1: 1\.00 MiB .*; reserve .* \(given up 0 times, 0 waits for nothing\)$/,
                 'the rooms by who asked for them cross with it');
-            assert.match(String(sender.gpuMemory()?.buffersHeld),
-                /^all [1-9]\d*: \d+\.\d\d MiB asked, \d+\.\d\d past it, \d+\.\d\d spare; /,
-                'its buffers by their labels');
             assert.equal(sender.gpuMemory()?.longPass,
                 'not asked: no pass was so long, 0 passes begun again',
                 'and whether its device keeps a long pass (decision A361)');

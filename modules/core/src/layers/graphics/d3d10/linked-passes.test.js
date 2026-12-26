@@ -17,7 +17,6 @@ import { testScratch } from '../../cache/testing.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { parseDxbc } from './dxbc.js';
-import { DrawRecords } from './draw-records.js';
 import { createGeometry } from './geometry.js';
 import {
     passThroughVertexShader, quadDomainShader, quadHullShader, triangleGeometryShader,
@@ -80,7 +79,6 @@ function rig(){
             arrayStride: strides[layout.slot], stepMode: 'vertex',
             attributes: [{ shaderLocation: 0, offset: layout.offset, format: 'float32x4' }] }] }),
         bindingsFor: ()=>[],
-        records: new DrawRecords(),
         backingOf: ()=>null,
         placeholder: ()=>({ gpu: {} }),
     };
@@ -108,9 +106,8 @@ const DRAW = { vertexCount: 6, startVertex: 0 };
 function linkedBy(r, given, draw){
     const before = { ...r.seen };
     const tessellated = given.stages.hs.shader ? r.tessellation.prepare(given, draw) : null;
-    const through = given.stages.gs.shader ? r.geometry.prepare(given, draw, tessellated) : null;
-    const passes = [...tessellated?.commands ?? [],
-        ...through?.commands.slice(0, through.count) ?? []];
+    const passes = [...tessellated?.commands ?? [], ...given.stages.gs.shader
+        ? r.geometry.prepare(given, draw, tessellated)?.commands ?? [] : []];
     assert.deepEqual(r.lost, []);
     assert.ok(passes.length >= 4);
     passes.filter(pass=>pass.kind === 'dispatch').forEach(pass=>

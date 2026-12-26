@@ -12,10 +12,6 @@
  * number past 2^30, and has its own streams, timers and messages.
  *
  *     node tools/checks/garbage-page.mjs <scenario> objects|numbers [times longer] [V8 flags]
- *
- * A scene is small, and V8 builds a small function into its caller, where a number needs no object.
- * In a game's large ones it does not: `numbers --no-turbo-inlining --no-maglev-inlining` shows what
- * they pay for (the hash of the states: nothing with inlining, 25.7 KB a frame without).
  */
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';

@@ -53,43 +53,12 @@ const UNIFORM_SLOT = 256;
 /** A draw's uniforms: the vertex program's (two slots), the shader's, the passes'. */
 const SLOT = Object.freeze({ vertex: 0, geometry: 2, scan: 3, list: 4, out: 5 });
 const SLOTS = 6;
-const SLOT_WORDS = UNIFORM_SLOT / 4;
 /** Where a draw's arguments sit in the arguments buffer: a storage binding's alignment. */
 const ARGS_SLOT = 256;
 /** The stream-output buffers a counter is kept for, at the most. */
 const MOST_COUNTERS = 16384;
 /** The most bytes one buffer between the passes may take. */
 const MOST_BYTES = 1 << 27;
-/** Nothing before the pixel shader writes through views here. @type {readonly any[]} */
-const NO_VIEWS = Object.freeze([]);
-/**
- * The passes before a draw through a geometry shader, and the draw: one, written over by the
- * next, so read before it.
- */
-class Passes {
-    /** The first `count` are this draw's, in their order. @type {any[]} */
-    commands = [];
-    count = 0;
-    /** The pipelines the draw waits for, the first `waiting`. @type {Promise<any>[]} */
-    waits = [];
-    waiting = 0;
-    /** @type {any} */
-    gs = null;
-    /** @type {any} */
-    stage = null;
-    /** What the draw reads, where a stream is rasterized. @type {Passes['list'] | null} */
-    drawn = null;
-    list = { stream: 0, topology: '', vertices: /** @type {any} */ (null), bytes: 0,
-        args: /** @type {any} */ (null), argsAt: 0, indices: /** @type {any} */ (null) };
-
-    /** @param {import('./draw-records.js').DispatchRecord} record */
-    add(record){
-        this.commands[this.count++] = record;
-        return record;
-    }
-}
-const DRAWN_THROUGH = new Passes();
-
 /** After the tessellator nothing is read from the program's streams. */
 const NO_STREAMS = Object.freeze({ buffers: [], slots: [] });
 
@@ -222,7 +191,7 @@ export function streamOutWrites(gs, entries, strides){
 
 /** @param {import('./linked-passes.js').PassServices} services */
 export function createGeometry(services){
-    const { backend, BufferUsage, lose, computeFor, computed, idOf, records } = services;
+    const { backend, BufferUsage, lose, computeFor, computed, idOf } = services;
     const diverge = services.diverge ?? (()=>{});
     const vertexPass = createVertexPasses(services, { key: 'gs-vs', label: 'd3d11:vs-geometry' });
     /** The domain shader as such a pass, by it, its hull shader and the geometry shader.
@@ -296,11 +265,8 @@ export function createGeometry(services){
         return index;
     };
 
-    /** A draw's uniforms as words, `SLOT_WORDS` a slot: written for each, sent whole. */
-    const drawWords = new Uint32Array(SLOTS * SLOT_WORDS);
-    const drawBytes = new Uint8Array(drawWords.buffer);
-    /** `drawWords` in slots of `params` no draw of the frame reads: where they begin there. */
-    const putParams = ()=>{
+    /** @param {(Uint32Array | null)[]} slots by `SLOT` */
+    const paramsFor = slots=>{
         const at = drawn * SLOTS * UNIFORM_SLOT;
         const bytes = SLOTS * UNIFORM_SLOT;
         if (!params || params.size < at + bytes)
@@ -320,14 +286,21 @@ export function createGeometry(services){
         // a load that drew for minutes before a submit kept every one.
         const lock = params.lock(at, bytes, drawn === 0 ? LockFlags.DISCARD
             : LockFlags.NOOVERWRITE);
-        lock.data.set(drawBytes);
+        lock.data.fill(0);
+        slots.forEach((words, slot)=>{
+            if (words)
+            {
+                lock.data.set(new Uint8Array(words.buffer, words.byteOffset, words.byteLength),
+                    slot * UNIFORM_SLOT);
+            }
+        });
         params.unlock(lock);
         params.markRead(at, at + bytes);
         drawn++;
-        return at;
+        return { gpu: params.gpu, at };
     };
 
-    /** Room in `args` for the draw `putParams` was last asked for: where it begins. */
+    /** The arguments buffer, with this frame's next slot. */
     const argsFor = ()=>{
         const bytes = drawn * ARGS_SLOT;
         if (!args || args.size < bytes)
@@ -342,7 +315,7 @@ export function createGeometry(services){
                 keep: false, gpuOnly: true });
         }
         args.markRead();
-        return (drawn - 1) * ARGS_SLOT;
+        return { gpu: args.gpu, at: (drawn - 1) * ARGS_SLOT };
     };
 
     /**
@@ -429,22 +402,17 @@ export function createGeometry(services){
         return passes[at] = { key, entries: linked.entries, vertices: inputVertices };
     };
 
-    /**
-     * A buffer bound as words, or zeros.
-     *
-     * @param {import('./draw-records.js').BindingRun} into @param {number} binding
-     * @param {any} resource
-     */
-    const bindWords = (into, binding, resource)=>{
+    /** @param {any} resource @returns {object} a buffer bound as words, or zeros */
+    const asWords = resource=>{
         const backing = resource ? services.backingOf(resource) : null;
         if (!backing || !backing.gpu || backing.gpu.size < 4)
         {
-            into.putBuffer(binding, services.placeholder().gpu, 0, 16);
-            return;
+            const zeros = services.placeholder();
+            return { buffer: zeros.gpu, offset: 0, size: 16 };
         }
         backing.gpu.markRead();
         const size = backing.gpu.gpu.size ?? Math.ceil(backing.gpu.size / 4) * 4;
-        into.putBuffer(binding, backing.gpu.gpu, 0, size & ~3);
+        return { buffer: backing.gpu.gpu, offset: 0, size: size & ~3 };
     };
 
     /**
@@ -503,7 +471,7 @@ export function createGeometry(services){
      * pieces are drawn one after the other as the one draw was.
      *
      * @param {any} pipeline @param {any} draw
-     * @returns {any[] | null} null where it fits as it is or cannot be cut
+     * @returns {any[]} the draw alone, where it fits or cannot be cut
      */
     const pieces = (pipeline, draw)=>{
         const shader = pipeline.stages.gs?.shader;
@@ -513,17 +481,17 @@ export function createGeometry(services){
         if (!shader || draw.auto || draw.cut || draw.primitiveBase !== undefined || vertices === 0
             || pipeline.stages.hs?.shader || pipeline.stages.ds?.shader)
         {
-            return null;
+            return [draw];
         }
         const { stage } = stageOf(shader, Math.min(3, vertices));
         if (stage.inputVertices !== vertices)
         {
-            return null;
+            return [draw];
         }
         const sized = draw.indirect ? indirectBounds(draw, topology)?.draw : draw;
         if (!sized)
         {
-            return null;
+            return [draw];
         }
         const points = sized.indexCount !== undefined ? sized.indexCount ?? 0
             : sized.vertexCount ?? 0;
@@ -532,7 +500,7 @@ export function createGeometry(services){
         const prims = strip ? Math.max(0, points - vertices + 1) : Math.floor(points / vertices);
         if (prims === 0 || largestOf(stage, instances, points, prims) <= MOST_BYTES)
         {
-            return null;
+            return [draw];
         }
         /** @type {{ instance: number, instances: number, primitive: number,
          *     primitives: number | null }[]} */
@@ -548,7 +516,7 @@ export function createGeometry(services){
         }
         else if (strip)
         {
-            return null;
+            return [draw];
         }
         else
         {
@@ -632,7 +600,10 @@ export function createGeometry(services){
      *     primitiveBase?: number, instanceBase?: number }} draw
      * @param {any} [tessellated]  the tessellator's passes before it (`tessellation.js`'s
      *     `prepare`), whose indices the geometry shader takes in place of the draw's
-     * @returns {Passes | null}  read before the next
+     * @returns {{ commands: any[], waits: Promise<any>[], gs: any,
+     *     stage: import('./wgsl.js').GeometryStage, drawn: null | { stream: number,
+     *     topology: string, group: object[], args: { gpu: any, offset: number },
+     *     indexBuffer: { gpu: any, format: string, offset: number } } } | null}
      */
     const prepare = (pipeline, draw, tessellated = null)=>{
         const shader = pipeline.stages.gs.shader;
@@ -720,43 +691,62 @@ export function createGeometry(services){
         const first = /** @type {LinkedPass} */ (domain ?? vertex);
         const vertexPipeline = computed(first.key);
         const indexBytes = indexed ? pipeline.indexFormat === DXGI_FORMAT.R16_UINT ? 2 : 4 : 0;
-        drawWords.fill(0);
-        const vertexAt = SLOT.vertex * SLOT_WORDS;
-        drawWords[vertexAt] = instances * points;
-        drawWords[vertexAt + 1] = points;
-        drawWords[vertexAt + 2] = indexBytes;
-        drawWords[vertexAt + 3] = pipeline.indexOffset ?? 0;
-        drawWords[vertexAt + 4] = indexed ? draw.startIndex ?? 0 : draw.startVertex;
-        drawWords[vertexAt + 5] = draw.baseVertex ?? 0;
-        drawWords[vertexAt + 6] = draw.startInstance ?? 0;
-        for (let k = 0; k < layout.slots.length; k++)
-        {
-            drawWords[vertexAt + 8 + 4 * k] = pipeline.vertexOffsets[layout.slots[k]] ?? 0;
-            drawWords[vertexAt + 9 + 4 * k] = layout.buffers[k].arrayStride ?? 0;
-        }
-        const geometryAt = SLOT.geometry * SLOT_WORDS;
-        drawWords[geometryAt] = invocations;
-        drawWords[geometryAt + 1] = prims;
-        drawWords[geometryAt + 2] = topology;
-        drawWords[geometryAt + 3] = points;
-        drawWords[geometryAt + 4] = indexBytes;
-        drawWords[geometryAt + 5] = pipeline.indexOffset ?? 0;
-        drawWords[geometryAt + 6] = indexed ? draw.startIndex ?? 0 : 0;
-        drawWords[geometryAt + 7] = draw.primitiveBase ?? 0;
-        drawWords[geometryAt + 8] = draw.instanceBase ?? 0;
-        const scanAt = SLOT.scan * SLOT_WORDS;
-        drawWords[scanAt] = invocations;
-        drawWords[scanAt + 1] = room;
-        drawWords[scanAt + 2] = vpp;
-        const listAt = SLOT.list * SLOT_WORDS;
-        drawWords[listAt] = invocations;
-        drawWords[listAt + 1] = room;
+        const vertexParams = new Uint32Array(8 + 4 * Math.max(1, layout.buffers.length));
+        vertexParams.set([instances * points, points, indexBytes, pipeline.indexOffset ?? 0,
+            indexed ? draw.startIndex ?? 0 : draw.startVertex, (draw.baseVertex ?? 0) >>> 0,
+            draw.startInstance ?? 0, 0]);
+        layout.slots.forEach((slot, k)=>{
+            vertexParams[8 + 4 * k] = pipeline.vertexOffsets[slot] ?? 0;
+            vertexParams[8 + 4 * k + 1] = layout.buffers[k].arrayStride ?? 0;
+        });
+        const geometryParams = new Uint32Array([invocations, prims, topology, points,
+            indexBytes, pipeline.indexOffset ?? 0, indexed ? draw.startIndex ?? 0 : 0,
+            draw.primitiveBase ?? 0, draw.instanceBase ?? 0, 0, 0, 0]);
 
         // Stream output, where the shader declares one.
         const { so } = made;
-        const soBuffers = so ? streamOutOf(pipeline, so, room) : null;
-        const at = putParams();
-        const argsAt = argsFor();
+        const soParams = new Uint32Array(20);
+        /** @type {object[]} */
+        const soBuffers = [];
+        if (so)
+        {
+            for (let slot = 0; slot < 4; slot++)
+            {
+                const buffer = pipeline.streamOutput?.[slot] ?? null;
+                const backing = buffer ? services.backingOf(buffer) : null;
+                const counter = buffer ? counterFor(buffer) : -1;
+                if (buffer && backing?.gpu && counter >= 0)
+                {
+                    backing.gpu.markRead();
+                    backing.gpuDirty = true;
+                    const size = (buffer.desc.ByteWidth ?? backing.gpu.size) & ~3;
+                    soParams.set([counter, size, so.strides[slot], 1], slot * 4);
+                    soBuffers.push({ binding: STREAM_OUT_BINDING.buffers + slot,
+                        resource: { buffer: backing.gpu.gpu, offset: 0,
+                            size: Math.max(4, size) } });
+                }
+                else
+                {
+                    if (buffer && counter < 0)
+                    {
+                        lose('a stream-output buffer past the most this device counts is not'
+                            + ' written');
+                    }
+                    // A buffer of its own: two writable bindings may not share one.
+                    soBuffers.push({ binding: STREAM_OUT_BINDING.buffers + slot,
+                        resource: whole(scratchOf(`unbound-${slot}`, 16), 16) });
+                }
+            }
+            soParams[16] = room;
+        }
+
+        const uniforms = paramsFor([vertexParams, null, geometryParams,
+            new Uint32Array([invocations, room, vpp, 0]), new Uint32Array([invocations, room]),
+            soParams]);
+        /** @param {number} slot @param {number} bytes */
+        const uniform = (slot, bytes)=>({ buffer: uniforms.gpu,
+            offset: uniforms.at + slot * UNIFORM_SLOT, size: Math.ceil(bytes / 16) * 16 });
+        const argSlot = argsFor();
 
         const vsBytes = instances * points * stage.inputRegisters * register;
         const vsOut = scratchOf('vertices', vsBytes);
@@ -768,107 +758,114 @@ export function createGeometry(services){
         const indicesBytes = streams * room * vpp * 4;
         const indices = scratchOf('indices', indicesBytes, BufferUsage.INDEX);
 
-        const passes = DRAWN_THROUGH;
-        passes.count = passes.waiting = 0;
+        const commands = [];
         // The tessellator's first word: the indices it wrote; an indirect
         // draw's count and instances, copied from its arguments.
-        const limitGpu = tessellated ? tessellated.args.gpu : indirect ? indirect.limit.gpu : null;
-        const limitAt = tessellated ? tessellated.args.offset : 0;
+        const limit = tessellated ? { buffer: tessellated.args.gpu, offset: tessellated.args.offset,
+            size: 16 } : indirect ? { buffer: indirect.limit.gpu, offset: 0, size: 16 } : null;
         if (indirect)
         {
-            passes.commands[passes.count++] = indirect.copies[0];
-            passes.commands[passes.count++] = indirect.copies[1];
+            commands.push(...indirect.copies);
         }
-        const before = passes.add(records.takeDispatch());
-        if (domainShader)
+        if (domainShader && limit)
         {
-            before.begin('d3d11:ds-geometry',
-                'a domain shader run before a geometry shader was skipped', vertexPipeline, true,
-                Math.ceil(points / 64));
-            services.bindingsFor(pipeline.stages.ds, first.entries, NO_VIEWS, before.own);
-            const { group } = /** @type {NonNullable<typeof tessellated>} */ (tessellated);
-            before.pass.begin(group.length + 2);
-            for (let k = 0; k < group.length; k++)
-            {
-                before.pass.put(group[k].binding, group[k].resource);
-            }
-            before.pass.putWhole(DOMAIN_POSITION_BINDING.out, vsOut, vsBytes);
-            before.pass.putBuffer(DOMAIN_POSITION_BINDING.count, limitGpu, limitAt, 16);
+            commands.push({
+                kind: 'dispatch', what: 'a domain shader run before a geometry shader was skipped',
+                ids: [], pipeline: vertexPipeline, label: 'd3d11:ds-geometry',
+                groups: [
+                    services.bindingsFor(pipeline.stages.ds, first.entries),
+                    [
+                        ...tessellated.group,
+                        { binding: DOMAIN_POSITION_BINDING.out, resource: whole(vsOut, vsBytes) },
+                        { binding: DOMAIN_POSITION_BINDING.count, resource: limit },
+                    ],
+                ],
+                grid: [Math.ceil(points / 64), 1, 1],
+            });
         }
         else
         {
-            before.begin('d3d11:vs-geometry',
-                'a vertex shader run before a geometry shader was skipped', vertexPipeline, true,
-                Math.ceil((instances * points) / 64));
-            services.bindingsFor(pipeline.stages.vs, first.entries, NO_VIEWS, before.own);
-            before.pass.begin(3 + layout.slots.length);
-            bindWords(before.pass, VERTEX_PATCH_BINDING.indices,
-                indexed ? pipeline.indexBuffer : null);
-            before.pass.putWhole(VERTEX_PATCH_BINDING.out, vsOut, vsBytes);
-            before.pass.putWhole(VERTEX_PATCH_BINDING.params, params,
-                32 + 16 * Math.max(1, layout.buffers.length), at + SLOT.vertex * UNIFORM_SLOT);
-            for (let k = 0; k < layout.slots.length; k++)
-            {
-                bindWords(before.pass, VERTEX_PATCH_BINDING.streams + k,
-                    pipeline.vertexBuffers[layout.slots[k]]);
-            }
+            commands.push({
+                kind: 'dispatch', what: 'a vertex shader run before a geometry shader was skipped',
+                ids: [], pipeline: vertexPipeline, label: 'd3d11:vs-geometry',
+                groups: [
+                    services.bindingsFor(pipeline.stages.vs, first.entries),
+                    [
+                        { binding: VERTEX_PATCH_BINDING.indices,
+                            resource: asWords(indexed ? pipeline.indexBuffer : null) },
+                        { binding: VERTEX_PATCH_BINDING.out, resource: whole(vsOut, vsBytes) },
+                        { binding: VERTEX_PATCH_BINDING.params,
+                            resource: uniform(SLOT.vertex, vertexParams.byteLength) },
+                        ...layout.slots.map((slot, k)=>({ binding: VERTEX_PATCH_BINDING.streams + k,
+                            resource: asWords(pipeline.vertexBuffers[slot]) })),
+                    ],
+                ],
+                grid: [Math.ceil((instances * points) / 64), 1, 1],
+            });
         }
 
         // 2. the geometry shader
-        const linked = linkedStage(shader, made, limitGpu !== null, indirect !== null);
+        const linked = linkedStage(shader, made, limit !== null, indirect !== null);
         const geometryPipeline = computed(linked.key);
-        const run = passes.add(records.takeDispatch()).begin('d3d11:gs',
-            'a geometry shader was skipped', geometryPipeline, true, Math.ceil(invocations / 64));
-        if (shader.passThrough)
-        {
-            run.own.begin(0);
-        }
-        else
-        {
-            services.bindingsFor(pipeline.stages.gs, linked.entries, NO_VIEWS, run.own);
-        }
-        run.pass.begin(limitGpu === null ? 6 : 7);
-        run.pass.putWhole(GEOMETRY_BINDING.inputs, vsOut, vsBytes);
-        bindWords(run.pass, GEOMETRY_BINDING.indices, indexed ? pipeline.indexBuffer : null);
-        run.pass.putWhole(GEOMETRY_BINDING.vertices, places, placesBytes);
-        run.pass.putWhole(GEOMETRY_BINDING.starts, starts, startsBytes);
-        run.pass.putWhole(GEOMETRY_BINDING.counts, counts, invocations * 32);
-        run.pass.putWhole(GEOMETRY_BINDING.params, params, 48, at + SLOT.geometry * UNIFORM_SLOT);
-        if (limitGpu !== null)
-        {
-            run.pass.putBuffer(GEOMETRY_BINDING.limit, limitGpu, limitAt, 16);
-        }
+        commands.push({
+            kind: 'dispatch', what: 'a geometry shader was skipped', ids: [],
+            pipeline: geometryPipeline, label: 'd3d11:gs',
+            groups: [
+                shader.passThrough ? []
+                    : services.bindingsFor(pipeline.stages.gs, linked.entries),
+                [
+                    { binding: GEOMETRY_BINDING.inputs, resource: whole(vsOut, vsBytes) },
+                    { binding: GEOMETRY_BINDING.indices,
+                        resource: asWords(indexed ? pipeline.indexBuffer : null) },
+                    { binding: GEOMETRY_BINDING.vertices, resource: whole(places, placesBytes) },
+                    { binding: GEOMETRY_BINDING.starts, resource: whole(starts, startsBytes) },
+                    { binding: GEOMETRY_BINDING.counts, resource: whole(counts,
+                        invocations * 32) },
+                    { binding: GEOMETRY_BINDING.params, resource: uniform(SLOT.geometry, 48) },
+                    ...(limit ? [{ binding: GEOMETRY_BINDING.limit, resource: limit }] : []),
+                ],
+            ],
+            grid: [Math.ceil(invocations / 64), 1, 1],
+        });
 
         // 3-4. the sums and the lists
-        const argsBytes = 4 * STREAM_ARGS_WORDS * 4;
-        const scan = passes.add(records.takeDispatch()).begin('d3d11:geometry-scan',
-            'a geometry shader\'s sums were skipped', computed('gs-scan') ?? computeFor('gs-scan',
-                GEOMETRY_SCAN_WGSL, 'scanGeometry', [SCAN_ENTRIES], 'd3d11:geometry-scan'), false);
-        scan.pass.begin(4);
-        scan.pass.putWhole(GEOMETRY_SCAN_BINDING.counts, counts, invocations * 32);
-        scan.pass.putWhole(GEOMETRY_SCAN_BINDING.offsets, offsets, invocations * 16);
-        scan.pass.putBuffer(GEOMETRY_SCAN_BINDING.args, args.gpu, argsAt, argsBytes);
-        scan.pass.putWhole(GEOMETRY_SCAN_BINDING.params, params, 16,
-            at + SLOT.scan * UNIFORM_SLOT);
-        const list = passes.add(records.takeDispatch()).begin('d3d11:geometry-list',
-            'a geometry shader\'s lists were skipped', computed(made.list) ?? listing(made), false,
-            Math.ceil(invocations / 64));
-        list.pass.begin(5);
-        list.pass.putWhole(GEOMETRY_INDEX_BINDING.starts, starts, startsBytes);
-        list.pass.putWhole(GEOMETRY_INDEX_BINDING.counts, counts, invocations * 32);
-        list.pass.putWhole(GEOMETRY_INDEX_BINDING.offsets, offsets, invocations * 16);
-        list.pass.putWhole(GEOMETRY_INDEX_BINDING.indices, indices, indicesBytes);
-        list.pass.putWhole(GEOMETRY_INDEX_BINDING.params, params, 16,
-            at + SLOT.list * UNIFORM_SLOT);
+        const argsResource = { buffer: argSlot.gpu, offset: argSlot.at,
+            size: 4 * STREAM_ARGS_WORDS * 4 };
+        commands.push({ kind: 'dispatch', what: 'a geometry shader\'s sums were skipped', ids: [],
+            pipeline: computed('gs-scan') ?? computeFor('gs-scan', GEOMETRY_SCAN_WGSL,
+                'scanGeometry', [SCAN_ENTRIES], 'd3d11:geometry-scan'),
+            label: 'd3d11:geometry-scan',
+            groups: [[
+                { binding: GEOMETRY_SCAN_BINDING.counts, resource: whole(counts,
+                    invocations * 32) },
+                { binding: GEOMETRY_SCAN_BINDING.offsets, resource: whole(offsets,
+                    invocations * 16) },
+                { binding: GEOMETRY_SCAN_BINDING.args, resource: argsResource },
+                { binding: GEOMETRY_SCAN_BINDING.params, resource: uniform(SLOT.scan, 16) },
+            ]],
+            grid: [1, 1, 1] });
+        commands.push({ kind: 'dispatch', what: 'a geometry shader\'s lists were skipped',
+            ids: [],
+            pipeline: computed(made.list) ?? computeFor(made.list, geometryIndexWgsl({ streams,
+                maxOut: stage.maxOut, outputVertices: vpp }), 'listGeometry', [INDEX_ENTRIES],
+            'd3d11:geometry-list'),
+            label: 'd3d11:geometry-list',
+            groups: [[
+                { binding: GEOMETRY_INDEX_BINDING.starts, resource: whole(starts, startsBytes) },
+                { binding: GEOMETRY_INDEX_BINDING.counts, resource: whole(counts,
+                    invocations * 32) },
+                { binding: GEOMETRY_INDEX_BINDING.offsets, resource: whole(offsets,
+                    invocations * 16) },
+                { binding: GEOMETRY_INDEX_BINDING.indices, resource: whole(indices,
+                    indicesBytes) },
+                { binding: GEOMETRY_INDEX_BINDING.params, resource: uniform(SLOT.list, 16) },
+            ]],
+            grid: [Math.ceil(invocations / 64), 1, 1] });
 
-        passes.waits[passes.waiting++] = /** @type {Promise<any>} */ (vertexPipeline);
-        passes.waits[passes.waiting++] = /** @type {Promise<any>} */ (geometryPipeline);
-        for (let k = 0; k < (tessellated?.waits.length ?? 0); k++)
-        {
-            passes.waits[passes.waiting++] = tessellated.waits[k];
-        }
         // 5. stream output
-        if (so && soBuffers && so.writes.length > 0)
+        /** @type {Promise<any>[]} */
+        const waits = [vertexPipeline, geometryPipeline, ...tessellated?.waits ?? []];
+        if (so && so.writes.length > 0)
         {
             const writer = computed(made.out) ?? computeFor(made.out,
                 streamOutWgsl(stage, so.writes), 'streamOut', [STREAM_OUT_ENTRIES],
@@ -876,26 +873,23 @@ export function createGeometry(services){
             const done = computed(made.outDone) ?? computeFor(made.outDone,
                 streamOutWgsl(stage, so.writes), 'streamOutDone', [STREAM_OUT_ENTRIES],
                 `d3d11:stream-out-done#${idOf(shader)}`);
-            const writes = passes.add(records.takeDispatch()).begin('d3d11:stream-out',
-                'stream output was skipped', writer, false, Math.ceil((room * vpp) / 64));
-            const ends = passes.add(records.takeDispatch()).begin('d3d11:stream-out-done',
-                'stream output\'s counts were skipped', done, false);
-            for (const { pass } of [writes, ends])
-            {
-                pass.begin(5 + soBuffers.length);
-                pass.putWhole(STREAM_OUT_BINDING.vertices, places, placesBytes);
-                pass.putWhole(STREAM_OUT_BINDING.indices, indices, indicesBytes);
-                pass.putBuffer(STREAM_OUT_BINDING.args, args.gpu, argsAt, argsBytes);
-                pass.putWhole(STREAM_OUT_BINDING.counters, countersOf(), MOST_COUNTERS * 4);
-                pass.putWhole(STREAM_OUT_BINDING.params, params, 80,
-                    at + SLOT.out * UNIFORM_SLOT);
-                for (const { binding, resource } of soBuffers)
-                {
-                    pass.put(binding, resource);
-                }
-            }
-            passes.waits[passes.waiting++] = writer;
-            passes.waits[passes.waiting++] = done;
+            const group = [[
+                { binding: STREAM_OUT_BINDING.vertices, resource: whole(places, placesBytes) },
+                { binding: STREAM_OUT_BINDING.indices, resource: whole(indices, indicesBytes) },
+                { binding: STREAM_OUT_BINDING.args, resource: argsResource },
+                { binding: STREAM_OUT_BINDING.counters, resource: whole(countersOf(),
+                    MOST_COUNTERS * 4) },
+                { binding: STREAM_OUT_BINDING.params, resource: uniform(SLOT.out,
+                    soParams.byteLength) },
+                ...soBuffers,
+            ]];
+            commands.push({ kind: 'dispatch', what: 'stream output was skipped', ids: [],
+                pipeline: writer, label: 'd3d11:stream-out', groups: group,
+                grid: [Math.ceil((room * vpp) / 64), 1, 1] });
+            commands.push({ kind: 'dispatch', what: 'stream output\'s counts were skipped',
+                ids: [], pipeline: done, label: 'd3d11:stream-out-done', groups: group,
+                grid: [1, 1, 1] });
+            waits.push(writer, done);
             counted.streamedOut++;
         }
         counted.draws++;
@@ -904,65 +898,23 @@ export function createGeometry(services){
         // 6. the draw, of the rasterized stream
         const rasterized = shader.passThrough ? 0 : shader.rasterizedStream ?? 0;
         const slot = stage.streams.indexOf(rasterized);
-        passes.gs = gs;
-        passes.stage = stage;
-        passes.drawn = null;
-        if (rasterized !== SO_NO_RASTERIZED_STREAM && slot >= 0 && !shader.passThrough)
-        {
-            const { list: lists } = passes;
-            lists.stream = rasterized;
-            lists.topology = LIST_TOPOLOGY[vpp];
-            lists.vertices = places;
-            lists.bytes = placesBytes;
-            lists.args = args.gpu;
-            lists.argsAt = argsAt + slot * STREAM_ARGS_WORDS * 4;
-            lists.indices = indices.gpu;
-            passes.drawn = lists;
-        }
-        return passes;
+        const rasterizes = rasterized !== SO_NO_RASTERIZED_STREAM && slot >= 0
+            && !shader.passThrough;
+        return {
+            commands,
+            waits,
+            gs,
+            stage,
+            drawn: rasterizes ? {
+                stream: rasterized,
+                topology: LIST_TOPOLOGY[vpp],
+                group: [{ binding: GEOMETRY_DRAW_BINDING.vertices,
+                    resource: whole(places, placesBytes) }],
+                args: { gpu: argSlot.gpu, offset: argSlot.at + slot * STREAM_ARGS_WORDS * 4 },
+                indexBuffer: { gpu: indices.gpu, format: 'uint32', offset: 0 },
+            } : null,
+        };
     };
-
-    /**
-     * The words the stream-output pass is given, into `drawWords`, and the buffers it writes, as
-     * its group's last bindings.
-     *
-     * @param {any} pipeline @param {StreamOut} so @param {number} room  its vertices, a stream
-     * @returns {{ binding: number, resource: object }[]}
-     */
-    const streamOutOf = (pipeline, so, room)=>{
-        const words = drawWords.subarray(SLOT.out * SLOT_WORDS);
-        const buffers = [];
-        for (let slot = 0; slot < 4; slot++)
-        {
-            const buffer = pipeline.streamOutput?.[slot] ?? null;
-            const backing = buffer ? services.backingOf(buffer) : null;
-            const counter = buffer ? counterFor(buffer) : -1;
-            if (buffer && backing?.gpu && counter >= 0)
-            {
-                backing.gpu.markRead();
-                backing.gpuDirty = true;
-                const size = (buffer.desc.ByteWidth ?? backing.gpu.size) & ~3;
-                words.set([counter, size, so.strides[slot], 1], slot * 4);
-                buffers.push({ binding: STREAM_OUT_BINDING.buffers + slot,
-                    resource: { buffer: backing.gpu.gpu, offset: 0, size: Math.max(4, size) } });
-                continue;
-            }
-            if (buffer && counter < 0)
-            {
-                lose('a stream-output buffer past the most this device counts is not written');
-            }
-            // A buffer of its own: two writable bindings may not share one.
-            buffers.push({ binding: STREAM_OUT_BINDING.buffers + slot,
-                resource: whole(scratchOf(`unbound-${slot}`, 16), 16) });
-        }
-        words[16] = room;
-        return buffers;
-    };
-
-    /** A stage's index lists' pipeline, not built yet. @param {StageMade} made */
-    const listing = ({ stage, list })=>computeFor(list, geometryIndexWgsl({
-        streams: stage.streams.length, maxOut: stage.maxOut, outputVertices: stage.outputVertices,
-    }), 'listGeometry', [INDEX_ENTRIES], 'd3d11:geometry-list');
 
     /**
      * A bind of stream-output buffers: the filled size of each given an
@@ -973,7 +925,7 @@ export function createGeometry(services){
      * @returns {any | null} the command that sets them
      */
     const bind = (buffers, offsets)=>{
-        drawWords.fill(0);
+        const words = new Uint32Array(16);
         let any = false;
         buffers.slice(0, 4).forEach((buffer, slot)=>{
             const offset = offsets[slot] ?? 0;
@@ -982,14 +934,14 @@ export function createGeometry(services){
             {
                 return;
             }
-            drawWords.set([counter, offset >>> 0, 1, 0], slot * 4);
+            words.set([counter, offset >>> 0, 1, 0], slot * 4);
             any = true;
         });
         if (!any)
         {
             return null;
         }
-        const at = putParams();
+        const uniforms = paramsFor([words]);
         const zeros = services.placeholder();
         return {
             kind: 'dispatch', what: 'a stream-output bind\'s offsets were not set', ids: [],
@@ -999,8 +951,8 @@ export function createGeometry(services){
             groups: [[
                 { binding: COUNTER_BINDING.counters, resource: whole(countersOf(),
                     MOST_COUNTERS * 4) },
-                { binding: COUNTER_BINDING.params, resource: { buffer: params.gpu,
-                    offset: at, size: 64 } },
+                { binding: COUNTER_BINDING.params, resource: { buffer: uniforms.gpu,
+                    offset: uniforms.at, size: 64 } },
                 { binding: COUNTER_BINDING.args, resource: { buffer: zeros.gpu, offset: 0,
                     size: 16 } },
             ]],
@@ -1022,10 +974,8 @@ export function createGeometry(services){
         {
             return null;
         }
-        drawWords.fill(0);
-        drawWords.set([counter, stride, offset]);
-        const at = putParams();
-        const argsAt = argsFor();
+        const uniforms = paramsFor([new Uint32Array([counter, stride, offset, 0])]);
+        const argSlot = argsFor();
         counted.autoDraws++;
         return {
             command: {
@@ -1036,14 +986,14 @@ export function createGeometry(services){
                 groups: [[
                     { binding: COUNTER_BINDING.counters, resource: whole(countersOf(),
                         MOST_COUNTERS * 4) },
-                    { binding: COUNTER_BINDING.params, resource: { buffer: params.gpu,
-                        offset: at, size: 64 } },
-                    { binding: COUNTER_BINDING.args, resource: { buffer: args.gpu,
-                        offset: argsAt, size: 16 } },
+                    { binding: COUNTER_BINDING.params, resource: { buffer: uniforms.gpu,
+                        offset: uniforms.at, size: 64 } },
+                    { binding: COUNTER_BINDING.args, resource: { buffer: argSlot.gpu,
+                        offset: argSlot.at, size: 16 } },
                 ]],
                 grid: [1, 1, 1],
             },
-            args: { gpu: args.gpu, offset: argsAt },
+            args: { gpu: argSlot.gpu, offset: argSlot.at },
         };
     };
 

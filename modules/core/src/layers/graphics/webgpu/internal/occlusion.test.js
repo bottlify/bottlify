@@ -20,8 +20,8 @@ test('a draw reaches its viewport, cut to the scissor', ()=>{
 });
 
 test('a 1 from the GPU is every pixel the draw could reach; a count above one stands', ()=>{
-    assert.equal(passedSamples(1, 30), 30);
-    assert.equal(passedSamples(0, 30), 0);
-    assert.equal(passedSamples(17, 30), 17);
-    assert.equal(passedSamples(1, 1), 1, 'a one-pixel draw');
+    assert.deepEqual(passedSamples(1, 30), { samples: 30, assumed: true });
+    assert.deepEqual(passedSamples(0, 30), { samples: 0, assumed: false });
+    assert.deepEqual(passedSamples(17, 30), { samples: 17, assumed: false });
+    assert.deepEqual(passedSamples(1, 1), { samples: 1, assumed: false }, 'a one-pixel draw');
 });

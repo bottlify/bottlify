@@ -6,15 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { HashedStates } from './statehash.js';
 
 /** @param {HashedStates} states */
-const hashOf = states=>{
-    const words = new Int32Array(2);
-    states.hashInto(words, 0);
-    return [...words];
-};
+const hashOf = states=>[states.low, states.high];
 
 test('the hash names the contents, whatever order they were set in', ()=>{
     const a = new HashedStates();
@@ -66,46 +61,4 @@ test('the count of changes moves with each write that changes a state, and with 
         write();
         assert.equal(states.changes - before, moves, `write ${index}`);
     });
-});
-
-test('the hash is the same whenever it was first read: before any write, amid them or after', ()=>{
-    let state = 9;
-    const below = (/** @type {number} */ n)=>{
-        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-        return Math.floor(state / 2 ** 32 * n);
-    };
-    for (let round = 0; round < 50; round++)
-    {
-        const [before, amid, after] = [new HashedStates(), new HashedStates(), new HashedStates()];
-        hashOf(before);
-        const at = below(200);
-        for (let step = 0; step < 200; step++)
-        {
-            const [key, value, how] = [below(12), below(2 ** 32), below(40)];
-            for (const states of [before, amid, after])
-            {
-                how === 0 ? states.clear() : how < 5 ? states.delete(key) : states.set(key, value);
-            }
-            step === at && hashOf(amid);
-        }
-        assert.deepEqual(hashOf(amid), hashOf(before));
-        assert.deepEqual(hashOf(after), hashOf(before));
-        assert.deepEqual([...after], [...before]);
-    }
-});
-
-test('the hash read again makes nothing: a draw reads it of nine maps', async()=>{
-    const states = new HashedStates();
-    states.set(7, 1).set(8, 2);
-    const words = new Int32Array(2);
-    let sum = 0;
-    const made = await bytesPerCall(()=>{
-        for (let time = 0; time < 100; time++)
-        {
-            states.hashInto(words, 0);
-            sum ^= words[0];
-        }
-    }, { calls: 2000 });
-    assert.ok(Number.isInteger(sum));
-    assert.ok(made < 100, `${made} bytes by 100 reads`);
 });

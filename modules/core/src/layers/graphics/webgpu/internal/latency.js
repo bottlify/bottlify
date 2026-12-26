@@ -35,15 +35,6 @@ export const DEFAULT_MAX_FRAME_LATENCY = 3;
  */
 
 /**
- * The same by calls, no promise a frame: `recorded` as a presenting call has queued one answers
- * its ticket, 0 where none are counted; `submitted` as its work is on the queue, `dropped` as
- * its replay failed; `held` is what the call that recorded the last waits on, null for nothing.
- *
- * @typedef {{ recorded: () => number, submitted: (ticket: number) => void,
- *     dropped: (ticket: number) => void, held: () => Promise<void> | null }} FrameBound
- */
-
-/**
  * @param {{ queue?: any, limit?: number, device?: any,
  *     now?: () => number, ends?: () => import('./device-answers.js').Asks | null }} [options]
  *     A `queue` without `onSubmittedWorkDone` (no GPU, a recording double) counts and bounds
@@ -167,75 +158,9 @@ export function createFrameLatency(options = {}){
             done();
         }
     };
-    /**
-     * The frames recorded and not on the queue yet, each at its ticket's place: the ticket, 0 for
-     * none, and when it was recorded. Several devices draw on one queue, so they may reach it
-     * out of their order.
-     */
-    let recordedFrames = new Float64Array(16);
-    /** The place of a ticket, -1 for one that is not there. @param {number} ticket */
-    const placeOf = ticket=>{
-        const at = ticket % (recordedFrames.length / 2) * 2;
-        return ticket > 0 && recordedFrames[at] === ticket ? at : -1;
-    };
-    /** @param {number} ticket @param {number} at */
-    const keepRecorded = (ticket, at)=>{
-        while (recordedFrames[ticket % (recordedFrames.length / 2) * 2] !== 0)
-        {
-            widenRecorded();
-        }
-        const place = ticket % (recordedFrames.length / 2) * 2;
-        recordedFrames[place] = ticket;
-        recordedFrames[place + 1] = at;
-    };
-    const widenRecorded = ()=>{
-        const before = recordedFrames;
-        recordedFrames = new Float64Array(before.length * 2);
-        for (let at = 0; at < before.length; at += 2)
-        {
-            if (before[at] !== 0)
-            {
-                const place = before[at] % before.length * 2;
-                recordedFrames[place] = before[at];
-                recordedFrames[place + 1] = before[at + 1];
-            }
-        }
-    };
-    const recorded = ()=>{
-        if (!open)
-        {
-            return 0;
-        }
-        // The most the device was ever behind, this frame among them:
-        // with a bound, one more than the bound at most.
-        const ticket = ++queued;
-        peak = Math.max(peak, queued - finished);
-        keepRecorded(ticket, now());
-        return ticket;
-    };
-    /** @param {number} ticket */
-    const submitted = ticket=>{
-        const place = placeOf(ticket);
-        if (place >= 0)
-        {
-            recordedFrames[place] = 0;
-            submittedAt(recordedFrames[place + 1]);
-        }
-    };
-    /** @param {number} ticket */
-    const dropped = ticket=>{
-        const place = placeOf(ticket);
-        if (place >= 0)
-        {
-            recordedFrames[place] = 0;
-            done();
-        }
-    };
-    const heldNow = ()=>(!open || limit === 0 || finished >= queued - limit ? null
-        : waitFor(queued));
-    /** @param {PromiseLike<unknown>} replayed @param {number} ticket */
-    const afterReplay = (replayed, ticket)=>{
-        Promise.resolve(replayed).then(()=>submitted(ticket), ()=>dropped(ticket));
+    /** @param {PromiseLike<unknown>} submitted @param {number} queuedAt */
+    const afterReplay = (submitted, queuedAt)=>{
+        Promise.resolve(submitted).then(()=>submittedAt(queuedAt), done);
     };
     /** @param {number} ticket @returns {Promise<void>} */
     const waitFor = ticket=>{
@@ -247,21 +172,29 @@ export function createFrameLatency(options = {}){
 
     return {
         /** @type {FrameQueued} */
-        queued(replayed){
-            const ticket = recorded();
-            if (replayed)
+        queued(submitted){
+            if (!open)
             {
-                afterReplay(replayed, ticket);
+                return null;
+            }
+            // The most the device was ever behind, this frame among them:
+            // with a bound, one more than the bound at most.
+            const ticket = ++queued;
+            peak = Math.max(peak, queued - finished);
+            if (submitted)
+            {
+                afterReplay(submitted, now());
             }
             else
             {
-                submitted(ticket);
+                submittedAt(now());
             }
-            return heldNow();
+            if (limit === 0 || finished >= ticket - limit)
+            {
+                return null;
+            }
+            return waitFor(ticket);
         },
-
-        /** @type {FrameBound} */
-        frames: { recorded, submitted, dropped, held: heldNow },
 
         /**
          * The finished frames' time so far, unrounded: a reader takes the
