@@ -5120,7 +5120,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             for (const { other, rect } of carried)
             {
                 pictures.drew(other);
-                renderer?.takeUp?.(other, rect);
+                renderer?.markDirty(other, rect);
+            }
+            // All its levels at once: by each, a new texture's lower ones went up twice.
+            if (carried.length > 0)
+            {
+                renderer?.takeUp?.(carried[0].other, carried[0].rect);
             }
             return D3D_OK;
         },
