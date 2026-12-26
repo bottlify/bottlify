@@ -43,7 +43,7 @@ const leftOut = classes=>(classes.size === 0 ? 0 : (classes.has('x87') ? 1 << 26
     | (classes.has('mmx') ? 1 << 27 : 0) | (classes.has('sse') ? 1 << 28 : 0));
 
 /** Why the Rust has no code for a context, or null. @param {any} context */
-function leftFor(context){
+export function leftFor(context){
     const { layout, given } = context;
     if (context.width.bits !== 32 || layout.address === 'i64' || layout.space !== undefined)
     {
@@ -174,7 +174,7 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
 
     const answer = new Made(words, view);
     /** The module whose configuration the words are, and whether by the frame table (`tabled`). */
-    let configured = /** @type {any} */ (null), byTable = false;
+    let configured = /** @type {WeakRef<any> | null} */ (null), byTable = false;
     /** The flags of a region's own. */
     let common = 0;
     /** @param {any} context @param {EmitOptions} options */
@@ -182,10 +182,10 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
         const { frameFallback = 0, entryTop = 0, checked, precision = context.wide ? 'wide'
             : context.narrow ? 'narrow' : 'mixed' } = options;
         const tabled = context.flat === true && (frameFallback & FrameFallback.TABLE) !== 0;
-        if (context !== configured || tabled !== byTable)
+        if (configured?.deref() !== context || tabled !== byTable)
         {
             configureModule(context, tabled);
-            configured = context;
+            configured = new WeakRef(context);
             byTable = tabled;
         }
         view[config] = common | (frameFallback & FrameFallback.STACK ? 32 : 0)
@@ -311,9 +311,21 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
         }
         const inHash = context.hash === true;
         const two = words[14] === 2;
-        const functionIndex = two && inHash ? m.reserveFunction(context.regionType) : -1;
-        const copiesIndex = two ? take(context, 0, undefined) : -1;
-        const own = take(context, two ? 1 : 0, functionIndex < 0 ? undefined : functionIndex);
+        let copiesIndex;
+        let own;
+        if (m.emitted !== undefined)
+        {
+            // The module is made in Rust too, and takes the functions from where they lie.
+            const first = m.emitted();
+            copiesIndex = two ? first + Number(inHash) : -1;
+            own = two ? first + Number(!inHash) : first;
+        }
+        else
+        {
+            const functionIndex = two && inHash ? m.reserveFunction(context.regionType) : -1;
+            copiesIndex = two ? take(context, 0, undefined) : -1;
+            own = take(context, two ? 1 : 0, functionIndex < 0 ? undefined : functionIndex);
+        }
         answer.functionIndex = own;
         answer.copiesIndex = copiesIndex;
         answer.entryTop = entryTop;
@@ -361,6 +373,8 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
         },
     };
     return { emitter, told, rust,
+        /** Tells the Rust what a region of the context is emitted under. */
+        configure,
         /** Whether batches are to have it form their regions too. */
         forms: guest && !counts,
         former,

@@ -20,6 +20,7 @@
 #![no_std]
 
 mod arena;
+mod batch;
 mod body;
 mod compares;
 mod config;
@@ -50,6 +51,7 @@ mod summary;
 #[rustfmt::skip]
 mod tables;
 mod told;
+mod transfer;
 mod x87;
 mod x87_plan;
 mod x87_precise;
@@ -122,6 +124,98 @@ static mut CONFIG: [u32; config::WORDS] = [0; config::WORDS];
 #[no_mangle]
 pub extern "C" fn config_at() -> *mut u32 {
     addr_of_mut!(CONFIG) as *mut u32
+}
+
+/// The module being made, what it is told and what it answers.
+static mut BATCH: Option<batch::Batch> = None;
+static mut MODULE: [u32; batch::WORDS] = [0; batch::WORDS];
+static mut MADE: [u32; 3] = [0; 3];
+
+/// Where the words of a batch's module go (`batch.rs`).
+#[no_mangle]
+pub extern "C" fn module_at() -> *mut u32 {
+    addr_of_mut!(MODULE) as *mut u32
+}
+
+/// Where what a call about the module answers besides lies: three words.
+#[no_mangle]
+pub extern "C" fn module_made() -> *const u32 {
+    addr_of!(MADE) as *const u32
+}
+
+/// Begins a batch's module in the `bytes` at `at`, 4 bytes aligned and its own till `module_end`,
+/// as `module_at`'s words and the configuration's say; writes the configuration's indices.
+/// Answers the index of the first region's function.
+#[no_mangle]
+pub extern "C" fn module_begin(at: *mut u8, bytes: usize) -> u32 {
+    let (arena, words) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(CONFIG)) };
+    arena.clear();
+    let made = batch::Batch::begin(at, bytes, unsafe { &*addr_of!(MODULE) }, words, arena);
+    let first = made.next();
+    unsafe { BATCH = Some(made) };
+    first
+}
+
+fn module() -> &'static mut batch::Batch {
+    unsafe { (*addr_of_mut!(BATCH)).as_mut() }.unwrap_or_else(|| unreachable!())
+}
+
+/// The module's room is longer now, from the same place.
+#[no_mangle]
+pub extern "C" fn module_grow(bytes: usize) {
+    module().grow(bytes);
+}
+
+/// Takes the functions of the region emitted last (`emit_formed`, `emit_kept`), a job's of the
+/// region at `entry`: the first one's index, the lengths of its own code and its copies' in
+/// `module_made`; or 0 where the room is short, nothing taken.
+#[no_mangle]
+pub extern "C" fn module_add(job: u32, entry: u32) -> u32 {
+    let (module, out) = (module(), unsafe { &*addr_of!(OUT) });
+    let first = module.add(out);
+    if first != 0 {
+        module_region(job, entry, (out[14] == 2) as u32, module.shape.hashed as u32);
+    }
+    first
+}
+
+/// Room for a function of another's making: its bytes, declarations before the code, its hints
+/// and the places it calls at, counted from its first byte. Answers its index, and in
+/// `module_made` where the three go; or 0 where the room is short.
+#[no_mangle]
+pub extern "C" fn module_put(kind: u32, length: usize, hints: usize, calls: usize) -> u32 {
+    let index = module().put(kind, length, hints, calls);
+    if index != 0 {
+        unsafe { MADE = module().places() };
+    }
+    index
+}
+
+/// Says the last function is a job's, of the region at `entry`; or, `two`, the last two its own
+/// and its copies', `own_first` as they lie. Their codes' lengths are in `module_made`.
+#[no_mangle]
+pub extern "C" fn module_region(job: u32, entry: u32, two: u32, own_first: u32) {
+    let lengths = module().region(job, entry, two != 0, own_first != 0);
+    unsafe { (&mut *addr_of_mut!(MADE))[..2].copy_from_slice(&lengths) };
+}
+
+/// Ends the module of a batch of so many jobs: 0, and where it lies and its length in
+/// `module_made`, room for a record's header before it; or how many bytes the room is short of,
+/// to be grown by and ended again.
+#[no_mangle]
+pub extern "C" fn module_end(jobs: u32) -> usize {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    arena.clear();
+    match module().end(arena, jobs) {
+        Ok([at, length]) => {
+            unsafe {
+                BATCH = None;
+                (&mut *addr_of_mut!(MADE))[..2].copy_from_slice(&[at, length]);
+            }
+            0
+        }
+        Err(short) => short,
+    }
 }
 
 /// Readies the room for a region JavaScript formed: `words` that tell it, then `bytes` of its

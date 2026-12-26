@@ -103,11 +103,14 @@ pub mod lazy {
 pub mod call_stack {
     pub const DEPTH: u32 = 2560;
     pub const BUDGET: u32 = 2564;
+    /// How many calls fewer than `LIMIT` the thread's native stack holds.
+    pub const SHORT: u32 = 2568;
     pub const NEXT: u32 = 2572;
     pub const SITE: u32 = 2576;
     /// The work within instructions, counted apart from them.
     pub const WORK: u32 = 2584;
     pub const STACK: u32 = 2592;
+    pub const LIMIT: i32 = 256;
 }
 
 /// The ways a check of transfers is told of, by `TransferPath`.
@@ -182,15 +185,15 @@ pub fn close_all() {
 }
 
 // The state block's fields, from where it begins.
-const EIP: u32 = 32;
-const PREVIOUS_IP: u32 = 36;
-const EFLAGS: u32 = 40;
-const FLAG_RECORD: u32 = 44;
-const COUNTER: u32 = 344;
+pub const EIP: u32 = 32;
+pub const PREVIOUS_IP: u32 = 36;
+pub const EFLAGS: u32 = 40;
+pub const FLAG_RECORD: u32 = 44;
+pub const COUNTER: u32 = 344;
 pub const FS_BASE: u32 = 340;
 pub const ORIGIN: u32 = 488;
-const STACK_LO: u32 = 492;
-const STACK_HI: u32 = 496;
+pub const STACK_LO: u32 = 492;
+pub const STACK_HI: u32 = 496;
 const STACK_SAFE: u32 = 500;
 const STACK_ROOM: u32 = 504;
 const STACK_SLACK: i32 = 0x10000;
@@ -200,7 +203,7 @@ pub const TSC: u32 = 2064;
 /// The stack pointer's local.
 const ESP: u32 = 6;
 const WIDEST: i64 = 16;
-const PARAMS: u32 = 6;
+pub const PARAMS: u32 = 6;
 /// The parameter a placed function takes its process's range in.
 pub const RANGE: u32 = 5;
 /// The locals after the parameters: the last three hold vectors where the code names them.

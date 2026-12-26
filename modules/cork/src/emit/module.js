@@ -323,13 +323,99 @@ export const regionParams = (layout, width)=>[ValType.i32, ValType.i32,
  *     module (all of them where it is not placed) leaving for the host's loop
  * @returns {ModuleContext}
  */
-export function prepareModule(m, given, features, memory = {},
+export function prepareModule(m, given, features, memory = {}, options = {}){
+    const { undoLog = false, resume = false, place = 0 } = options;
+    const { context: under, limits } = moduleUnder(given, features, memory, options);
+    const { layout, width, hash: hashed } = under;
+    const { min, max, shared } = limits;
+    const hasTrap = under.trapPort !== undefined;
+    const key = `${min}/${max}/${shared}/${hashed}/${hasTrap}/${width.bits}/${width.range}`
+        + `/${layout.placed === true}/${layout.shared === true}/${layout.address === 'i64'}`
+        + `/${layout.space !== undefined}`;
+    let signature = signatures.get(key);
+    if (!signature)
+    {
+        signature = declareImports(layout, width, min, max, shared, hashed, hasTrap);
+        if (signatures.size === 4)
+        {
+            signatures.delete(/** @type {string} */ (signatures.keys().next().value));
+        }
+        signatures.set(key, signature);
+    }
+    m.useImports(signature.prefix);
+    const { bases, trap, rdtsc, math, regionType, helpers } = signature;
+    const { materialise } = helpers;
+    // Whether the module ran since the host last looked, whoever entered it: the
+    // host's loop or a tail call from another module, which the host never sees.
+    const entered = m.global(ValType.i32, true, 0);
+    m.exportGlobal('entered', entered);
+    /** @type {ModuleContext} */
+    const context = { ...under, m, regionType, entered, math, rdtsc, ...bases, ...helpers };
+    if (under.checkTransfers)
+    {
+        const { i32, i64 } = ValType;
+        const hook = m.importFunction('env', 'checkTransfer',
+            m.type({ params: [i32, i32, i32, i32, i32, i64], results: [] }));
+        context.check = { hook, caller: m.global(i32, true, 0) };
+    }
+    if (hasTrap)
+    {
+        context.trap = trap;
+    }
+    if (undoLog)
+    {
+        context.undo = addUndoHelper(m, layout);
+    }
+    if (hashed)
+    {
+        // The transfer's index is taken before any region's, which call it;
+        // its body waits for the module's last region (`finishModule`).
+        context.transfer = m.reserveFunction(regionType);
+        if (resume)
+        {
+            context.resume = addResume(m, layout, bases, materialise, context.transfer, width,
+                looseInRun(context, context.flat !== true));
+        }
+    }
+    if (hashed && place > 0)
+    {
+        // The base starts where no table index minus it lands in the range,
+        // so the module transfers through the table until the host places it.
+        const base = m.global(ValType.i32, true, 0x80000000 | 0);
+        m.exportGlobal('base', base).exportGlobal('arms', m.global(ValType.i32, false, place));
+        // What left the module through the table, for the host to gather a
+        // module and the one it keeps transferring into (the runtime's merges).
+        const crossings = m.global(ValType.i32, true, 0);
+        const crossedTo = m.global(ValType.i32, true, -1);
+        m.exportGlobal('crossings', crossings).exportGlobal('crossedTo', crossedTo);
+        context.placed = { base, arms: place, crossings, crossedTo };
+    }
+    if (context.callReturn)
+    {
+        context.guestCall = addGuestCall(context, false);
+        if (context.profileCalls)
+        {
+            context.sampledCall = addGuestCall(context, true);
+        }
+    }
+    return context;
+}
+
+/**
+ * What a module's regions are emitted under but for where in the module things are, which
+ * whoever builds it adds (`prepareModule`, `emit-rust-module.js`); and its memory's bounds.
+ *
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} given
+ * @param {Parameters<typeof prepareModule>[2]} features
+ * @param {{ shared?: boolean, maxPages?: number }} memory
+ * @param {NonNullable<Parameters<typeof prepareModule>[4]>} options
+ */
+export function moduleUnder(given, features, memory,
     { undoLog = false, hash = false, trapPort, leaveOut = new Set(), countTransfers = false,
         wide = false, narrow = false, blockProfile = false, precise = false,
-        place = 0, profileCalls = false, resume = false, callReturn = false,
-        looseStacks = false, atomic = false,
+        profileCalls = false, callReturn = false, looseStacks = false, atomic = false,
         checkReads = false, watchWrites = false, flat = false, expansion = null,
-        markBlocks = false, crossTailCalls = true, checkTransfers = false } = {})
+        markBlocks = false, crossTailCalls = true, checkTransfers = false })
 {
     const layout = flat ? flatLayout(given) : given;
     const width = widthOf(layout, features);
@@ -362,48 +448,17 @@ export function prepareModule(m, given, features, memory = {},
     const min = Math.max(1, Math.min(heldPages, max ?? heldPages));
     const shared = memory.shared ?? false;
     const hashed = hash && features.tailCalls;
-    const hasTrap = trapPort !== undefined;
-    const key = `${min}/${max}/${shared}/${hashed}/${hasTrap}/${width.bits}/${width.range}`
-        + `/${layout.placed === true}/${layout.shared === true}/${layout.address === 'i64'}`
-        + `/${layout.space !== undefined}`;
-    let signature = signatures.get(key);
-    if (!signature)
-    {
-        signature = declareImports(layout, width, min, max, shared, hashed, hasTrap);
-        if (signatures.size === 4)
-        {
-            signatures.delete(/** @type {string} */ (signatures.keys().next().value));
-        }
-        signatures.set(key, signature);
-    }
-    m.useImports(signature.prefix);
-    const { bases, trap, rdtsc, math, regionType, helpers } = signature;
-    const { materialise } = helpers;
-    // Whether the module ran since the host last looked, whoever entered it: the
-    // host's loop or a tail call from another module, which the host never sees.
-    const entered = m.global(ValType.i32, true, 0);
-    m.exportGlobal('entered', entered);
-    /** @type {ModuleContext} */
-    const context = {
-        shut: shutTo(layout, flat), given,
-        m, width, regionType, entered, layout, features, math, hash: hashed, rdtsc,
-        leaveOut, ...bases, ...helpers,
-    };
+    /** @type {Omit<ModuleContext, 'm' | 'regionType' | 'entered' | 'math' | 'rdtsc'
+     *     | keyof ReturnType<typeof importHelpers>> & { checkTransfers?: boolean }} */
+    const context = { shut: shutTo(layout, flat), given, width, layout, features, hash: hashed,
+        leaveOut };
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && hashed && checkTransfers)
     {
-        const { i32, i64 } = ValType;
-        const hook = m.importFunction('env', 'checkTransfer',
-            m.type({ params: [i32, i32, i32, i32, i32, i64], results: [] }));
-        context.check = { hook, caller: m.global(i32, true, 0) };
+        context.checkTransfers = true;
     }
     if (trapPort !== undefined)
     {
         context.trapPort = trapPort;
-        context.trap = trap;
-    }
-    if (undoLog)
-    {
-        context.undo = addUndoHelper(m, layout);
     }
     // A production bundle emits no diagnostic count, whatever it is asked.
     if (callReturn && hashed && !undoLog)
@@ -469,43 +524,11 @@ export function prepareModule(m, given, features, memory = {},
     {
         context.markBlocks = true;
     }
-    if (hashed)
-    {
-        // The transfer's index is taken before any region's, which call it;
-        // its body waits for the module's last region (`finishModule`).
-        context.transfer = m.reserveFunction(regionType);
-        if (resume)
-        {
-            context.resume = addResume(m, layout, bases, materialise, context.transfer, width,
-                looseInRun(context, !flat));
-        }
-    }
     if (hashed && !crossTailCalls)
     {
         context.crossTailCalls = false;
     }
-    if (hashed && place > 0)
-    {
-        // The base starts where no table index minus it lands in the range,
-        // so the module transfers through the table until the host places it.
-        const base = m.global(ValType.i32, true, 0x80000000 | 0);
-        m.exportGlobal('base', base).exportGlobal('arms', m.global(ValType.i32, false, place));
-        // What left the module through the table, for the host to gather a
-        // module and the one it keeps transferring into (the runtime's merges).
-        const crossings = m.global(ValType.i32, true, 0);
-        const crossedTo = m.global(ValType.i32, true, -1);
-        m.exportGlobal('crossings', crossings).exportGlobal('crossedTo', crossedTo);
-        context.placed = { base, arms: place, crossings, crossedTo };
-    }
-    if (context.callReturn)
-    {
-        context.guestCall = addGuestCall(context, false);
-        if (context.profileCalls)
-        {
-            context.sampledCall = addGuestCall(context, true);
-        }
-    }
-    return context;
+    return { context, limits: { min, max, shared } };
 }
 
 /**
