@@ -6918,7 +6918,6 @@ export class RegionEmitter extends Reused {
         this.blockIndex = index;
         this.startBytes(index);
         this.at = -1;
-        forgetAligned();
         // Until the next block starts, what is written is this block's: its
         // instructions and its ways out.
         this.b.written = this.blockWrites[index] ??= localSet();
@@ -7534,6 +7533,8 @@ export class RegionEmitter extends Reused {
      * @param {import('./memory.js').AccessSlots | null} plan
      */
     emitInstructions(block, index, plan){
+        // By copy of the block: one's tests are not run where another is entered.
+        forgetAligned();
         const windows = plan instanceof WindowPlan ? plan : null;
         windows?.begin(index);
         this.emitting = this.kept.emitting;
