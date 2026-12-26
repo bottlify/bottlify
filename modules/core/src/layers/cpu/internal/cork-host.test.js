@@ -69,6 +69,9 @@ function spaceHost(config = {}){
         cork: { hashSlots: 1 << 16, ...cork } });
 }
 
+/** For a host whose pages are counted one by one: a translator of the Rust's takes its own. */
+const COUNTED = Object.freeze({ emitRust: false });
+
 /** A run's memory of `SPACE_RAM` for a space's frames (Cellar's `createMemory`). */
 const spaceRun = ()=>createMemory({ memory: { hot: SPACE_RAM } });
 
@@ -627,6 +630,11 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
             0x89, 0x8b, 0, 1, 0, 0, 0x8b, 0x83, 0, 1, 0, 0, 0x49, 0x75, 0xf1,
             0xb8, 0x44, 0x33, 0x22, 0x11, 0x89, 0x83, 0xfe, 0xff, 0, 0, 0x8b, 0x93, 0xfe, 0xff,
             0, 0, 0x89, 0x83, 0, 0, 2, 0, 0xf4]);
+        if (tier === 'translated')
+        {
+            h.cork().noteHot(0x2000a, 0);
+            await h.cork().translatePending();
+        }
         // Slices of the scheduler's quantum, as a loader's, until the store faults.
         for (let slice = 0; slice < 100 && h.fault() === null; slice++)
         {
@@ -781,7 +789,7 @@ test('a space larger than the RAM refuses a host write into a frame not backed, 
 // memory is as long as the frames given. Nothing of the engine's is in the guest's space.
 test('a space keeps the engine\'s state in a run of the RAM\'s frames, none of it in the'
     + ' guest\'s space, the memory as long as what was given', async()=>{
-    const h = spaceHost({ executors: 2, run: await spaceRun() });
+    const h = spaceHost({ cork: COUNTED, executors: 2, run: await spaceRun() });
     const layout = h.stateLayout();
     const slot = h.slotAt();
     assert.ok(slot >= 0x10000 && slot % 0x10000 === 0 && layout.regs === slot,
@@ -2451,8 +2459,10 @@ for (const [bits, away] of /** @type {const} */ ([[32, false], [64, false], [32,
         }
         assert.deepEqual([h.fault(), h.readReg32('ebx') >>> 0],
             [null, turns * (turns + 1) / 2 % 2 ** 32]);
-        const { stackLeft, exits } = h.corkDiagnostics();
-        assert.deepEqual([stackLeft, exits.interpreted], [1, 1]);
+        const { stackLeft, exits, emitters } = h.corkDiagnostics();
+        assert.equal(stackLeft, 1);
+        // Where the Rust translates, the cold code is met from its own, and is no way out.
+        assert.equal(exits.interpreted, emitters === undefined ? 1 : 0);
     });
 }
 
@@ -2938,10 +2948,10 @@ test('a run that finds no room is refused, and nothing is lost by it', async()=>
 test('processes in one memory take the RAM\'s frames from one account, never one twice, and'
     + ' one gone gives all of its own back', async()=>{
     const run = await spaceRun();
-    const a = spaceHost({ executors: 2, run });
-    const a1 = spaceHost({ executors: 2, executor: 1, run, ...a.makeRoomFor(1) });
+    const a = spaceHost({ cork: COUNTED, executors: 2, run });
+    const a1 = spaceHost({ cork: COUNTED, executors: 2, executor: 1, run, ...a.makeRoomFor(1) });
     const beforeB = a.framesFree();
-    const b = spaceHost({ run });
+    const b = spaceHost({ cork: COUNTED, run });
     assert.ok(b.slotAt() > a.slotAt(), 'each process its own range of frames');
     const free = a.framesFree();
     for (let k = 0; k < 8; k++)
@@ -2992,12 +3002,12 @@ test('processes made and ended on one memory give their own ranges back, pages a
     + ' memory', async()=>{
     const run = await spaceRun();
     const memoryBudget = testAccount();
-    const first = spaceHost({ run, memoryBudget });
+    const first = spaceHost({ cork: COUNTED, run, memoryBudget });
     const free = first.framesFree();
     const used = first.machineMemory().used;
     for (let k = 0; k < 4; k++)
     {
-        const child = spaceHost({ executors: 2, run, memoryBudget });
+        const child = spaceHost({ cork: COUNTED, executors: 2, run, memoryBudget });
         assert.ok(child.framesFree() < free, 'the child took its range');
         assert.equal(child.back(0x40000000, 0x40010000), true);
         child.giveBackAll();
@@ -3011,9 +3021,9 @@ test('processes made and ended on one memory give their own ranges back, pages a
 test('a process gone with a frame another opening pinned still gives its range back', async()=>{
     const run = await spaceRun();
     const memoryBudget = testAccount();
-    const first = spaceHost({ run, memoryBudget });
+    const first = spaceHost({ cork: COUNTED, run, memoryBudget });
     const free = first.framesFree();
-    const child = spaceHost({ executors: 2, run, memoryBudget });
+    const child = spaceHost({ cork: COUNTED, executors: 2, run, memoryBudget });
     assert.equal(child.back(0x40000000, 0x40010000), true);
     assert.equal(child.frames().pin(0x40000000, 4096), 'ok');
     child.giveBackAll();
@@ -3026,10 +3036,10 @@ test('a process gone with a frame another opening pinned still gives its range b
 test('a process whose space has not ended keeps its range until it has', async t=>{
     const run = await spaceRun();
     const memoryBudget = testAccount();
-    const first = spaceHost({ run, memoryBudget });
+    const first = spaceHost({ cork: COUNTED, run, memoryBudget });
     const free = first.framesFree();
     const used = first.machineMemory().used;
-    const child = spaceHost({ run, memoryBudget });
+    const child = spaceHost({ cork: COUNTED, run, memoryBudget });
     const [from, pages] = [child.slotAt() / 65536, /** @type {any} */ (run).pages];
     assert.equal(child.back(0x10000, 0x20000), true);
     // mov dx, 0x1234; out dx, eax; hlt
@@ -3068,8 +3078,8 @@ test('a process whose space has not ended keeps its range until it has', async t
 // whose memory grew elsewhere reads the frames given there whole, not cut at the old end.
 test('an executor reads frames another one was given past the end its stale buffer says', async()=>{
     const run = await spaceRun();
-    const first = spaceHost({ executors: 2, run });
-    const second = spaceHost({ executors: 2, executor: 1,
+    const first = spaceHost({ cork: COUNTED, executors: 2, run });
+    const second = spaceHost({ cork: COUNTED, executors: 2, executor: 1,
         run: { ...run, memory: seenAsNow(structuredClone(run.memory)) },
         ...first.makeRoomFor(1) });
     for (let k = 0; k < 16; k++)
@@ -4784,7 +4794,7 @@ for (const bits of [32, 64])
             t.after(()=>run.close());
             const taken = (/** @type {any} */ config)=>{
                 const before = run.pages.free();
-                const owner = spaceHost({ run, ...wide, ...config });
+                const owner = spaceHost({ cork: COUNTED, run, ...wide, ...config });
                 return { owner, pages: before - run.pages.free(),
                     used: ()=>owner.machineMemory().used };
             };
@@ -4811,7 +4821,7 @@ for (const bits of [32, 64])
         + ` (${bits}-bit)`, async t=>{
         const run = await spaceRun();
         t.after(()=>run.close());
-        const owner = spaceHost({ run, ...wide, executors: 2 });
+        const owner = spaceHost({ cork: COUNTED, run, ...wide, executors: 2 });
         const image = owner.stateLayout();
         const ours = image.tables + engine.Tables.HASH;
         new Uint8Array(run.memory.buffer)[ours] = 1;
@@ -4820,7 +4830,8 @@ for (const bits of [32, 64])
             const room = owner.makeRoomFor(1);
             const theirs = engine.executorLayout(image, owner.executorBase(1)).tables
                 + engine.Tables.HASH;
-            const peer = spaceHost({ run, ...wide, executors: 2, executor: 1, ...room });
+            const peer = spaceHost({ cork: COUNTED, run, ...wide, executors: 2, executor: 1,
+                ...room });
             const bytes = new Uint8Array(run.memory.buffer);
             assert.equal(peer.stateLayout().regs, room?.executorAt);
             assert.deepEqual([bytes[theirs], bytes[ours]], [0, 1], `${opened}`);
