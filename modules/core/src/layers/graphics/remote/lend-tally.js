@@ -6,10 +6,10 @@
 
 /**
  * How many of the pieces of the program's memory lent to the graphics worker need not have been
- * lent, while asked for (`ringPlay`, a debugging switch on a running program): those that lie in
+ * lent, while asked for (`lendPlay`, a debugging switch on a running program): those that lie in
  * one lent before that the worker has yet to read, and those that begin where the last one ended,
  * which could have been one with it. Off, it costs a look at `on`; on, a walk of the lends out at
- * each lend. One for the thread, whatever roots it lends for.
+ * each lend, some 12 us with 256 of them, so no time is measured beside it. One for the thread, whatever roots it lends for.
  */
 
 /**
