@@ -34,11 +34,115 @@ import { ObjectCache, generationOf } from './object-cache.js';
 const NUMBER = Symbol('resource number');
 let nextIdentity = 1;
 
+/** On a view, the texture it is of; on a texture, the numbers of its views that were bound, one
+ * or a list. */
+const TEXTURE = Symbol('texture of a view');
+const BOUND_VIEWS = Symbol('numbers of the views bound');
+const CREATE_VIEW = Symbol('the createView it had');
+/** What a property out of sight is set by, written over for each. */
+const HIDDEN = { value: /** @type {any} */ (undefined), writable: true };
+/** @param {any} on @param {symbol | string} name @param {any} value */
+const hide = (on, name, value)=>{
+    HIDDEN.value = value;
+    Object.defineProperty(on, name, HIDDEN);
+    HIDDEN.value = undefined;
+};
+
+/** @this {any} @param {any} descriptor */
+function viewOfOwn(descriptor){
+    const view = this[CREATE_VIEW](descriptor);
+    hide(view, TEXTURE, this);
+    return view;
+}
+/** A texture whose views are known for its own, so that what names them goes with it
+ * (`createGoneResources`). @param {any} texture */
+export const ownsItsViews = texture=>{
+    hide(texture, CREATE_VIEW, texture.createView);
+    hide(texture, 'createView', viewOfOwn);
+    return texture;
+};
+
 /** @param {any} resource @returns {number} */
 const numbered = resource=>{
     const id = nextIdentity++;
-    Object.defineProperty(resource, NUMBER, { value: id });
+    hide(resource, NUMBER, id);
+    const texture = resource[TEXTURE];
+    if (texture !== undefined)
+    {
+        const others = texture[BOUND_VIEWS];
+        if (others === undefined)
+        {
+            hide(texture, BOUND_VIEWS, id);
+        }
+        else if (typeof others === 'number')
+        {
+            texture[BOUND_VIEWS] = [others, id];
+        }
+        else
+        {
+            others.push(id);
+        }
+    }
     return id;
+};
+
+/** The fewest resources gone that a look through what names them is made for. */
+const GONE_AT_ONCE = 64;
+
+/**
+ * What was bound and is destroyed: the groups that name it can be bound no more, and each holds
+ * some kilobytes in the GPU's process until its generation turns - a level's, after the next is
+ * loaded. They are looked for once an eighth as many resources are gone as there are groups kept,
+ * so a texture's end costs eight groups' look, however many are kept.
+ *
+ * @param {{ held: () => number, dropNaming: (gone: ReadonlySet<number>) => void }[]} caches
+ */
+export function createGoneResources(caches){
+    /** Their numbers. @type {Set<number>} */
+    const gone = new Set();
+    /** @param {number} id */
+    const add = id=>{
+        gone.add(id);
+    };
+    return {
+        /** @param {any} resource  a texture or a buffer, destroyed now */
+        add(resource){
+            const views = resource[BOUND_VIEWS] ?? resource[NUMBER];
+            if (views === undefined)
+            {
+                return;
+            }
+            typeof views === 'number' ? add(views) : views.forEach(add);
+            let held = 0;
+            for (const cache of caches)
+            {
+                held += cache.held();
+            }
+            if (gone.size >= Math.max(GONE_AT_ONCE, held >> 3))
+            {
+                for (const cache of caches)
+                {
+                    cache.dropNaming(gone);
+                }
+                gone.clear();
+            }
+        },
+    };
+}
+
+/** On a binding's word, that a buffer's three follow: its number, the offset and the size. */
+const OF_BUFFER = 1 << 30;
+
+/** Whether a group's key names one of them. @param {Int32Array} words @param {ReadonlySet<number>} gone */
+const namesGone = (words, gone)=>{
+    for (let at = 1; at < words.length; at += (words[at] & OF_BUFFER) !== 0 ? 4 : 2)
+    {
+        if (gone.has(words[at + 1]))
+        {
+            return true;
+        }
+    }
+    return false;
 };
 
 /**
@@ -221,8 +325,8 @@ export function createBindingCache(options){
         for (let i = 0; i < length; i++)
         {
             const resource = entries[i].resource;
-            words[at++] = entries[i].binding;
             const buffer = resource.buffer;
+            words[at++] = buffer ? entries[i].binding | OF_BUFFER : entries[i].binding;
             if (buffer)
             {
                 // The dynamic offset is not part of the group: it is given at
@@ -305,6 +409,18 @@ export function createBindingCache(options){
         stats(){
             return { ...stats, held: stats.created - stats.letGo, generations: groups.turns,
                 missedFor: { ...stats.missedFor } };
+        },
+
+        held: ()=>stats.created - stats.letGo,
+
+        /** Groups that name what is gone go. @param {ReadonlySet<number>} gone */
+        dropNaming(gone){
+            lastAt.length = 0;
+            groups.cut(one=>{
+                const names = namesGone(one.words, gone);
+                stats.letGo += names ? 1 : 0;
+                return names;
+            });
         },
 
         /** Groups built so far: a number, read around every draw's `get`. */

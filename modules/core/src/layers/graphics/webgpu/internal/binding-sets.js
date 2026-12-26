@@ -195,6 +195,24 @@ export function createBindingSets(options = {}){
             return last;
         },
 
+        held: ()=>sets.young.size + sets.old.size,
+
+        /** Sets that name what is gone go: no draw to come asks for one.
+         * @param {ReadonlySet<number>} gone */
+        dropNaming(gone){
+            last = null;
+            sets.cut(({ words: own })=>{
+                for (let at = 1; at < own.length; at += 2)
+                {
+                    if (gone.has(own[at]))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            });
+        },
+
         clear(){
             last = null;
             sets.clear();
