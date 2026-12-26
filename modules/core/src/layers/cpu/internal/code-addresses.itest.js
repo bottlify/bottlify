@@ -118,7 +118,7 @@ async function run(name, bits, data, cork){
             h.writeReg32(/** @type {'eax'} */ (register), value);
         }
         // A translator of the Rust's forms from the first turn on.
-        while (cork.emitRust !== undefined && h.corkDiagnostics().translatorsReady === 0)
+        while (cork.emitRust === 'alone' && h.corkDiagnostics().translatorsReady === 0)
         {
             await new Promise(resolve=>setTimeout(resolve, 5));
         }
@@ -152,14 +152,15 @@ for (const bits of /** @type {const} */ ([32, 64]))
         {
             test(`${name} ${where}, ${bits} bits: read as interpreted`, async()=>{
                 const wanted = await run(name, bits, data, { translate: false });
-                for (const how of /** @type {const} */ ([{}, { checkReads: true },
+                for (const how of /** @type {const} */ ([{ emitRust: false },
+                    { emitRust: false, checkReads: true },
                     // On a worker, which a clock that stands gets none of.
                     { worker: true, emitRust: 'alone', clock: 'host' }]))
                 {
                     const got = await run(name, bits, data, how);
                     assert.deepEqual(got.left, wanted.left);
                     assert.deepEqual(got.losses, []);
-                    assert.equal((got.emitters?.taken?.regions ?? 0) > 0, 'emitRust' in how);
+                    assert.equal((got.emitters?.taken?.regions ?? 0) > 0, how.emitRust === 'alone');
                     assert.equal((got.crtFormed.strlen ?? 0) > 0,
                         bits === 32 && name.includes('slot'), 'formed as the routine');
                     // A worker's answers come by the clock: less of so short a program.

@@ -3624,7 +3624,7 @@ export function createCorkHost(config){
             ...corkConfig,
             // On the guest's clock the translation is done on this thread: a
             // worker's answers come back when the event loop has them.
-            ...virtualClock ? { worker: false } : {},
+            ...virtualClock && corkConfig?.worker !== 'here' ? { worker: false } : {},
             // The tables are zero as the runtime starts: a memory just made, or
             // frames given zeroed.
             tablesZeroed: true,

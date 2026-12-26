@@ -159,7 +159,7 @@ export function connection(emitting, send, loan = null){
                 throw new Error('cork: no workspace for this translator');
             }
             const { form } = setup;
-            emitting.here === true
+            emitting.here !== undefined
                 || placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
             // Before the first table is taken, which lies where it is written.
             const asked = readRequest(words, sent, form, workspace.memory);
@@ -268,8 +268,9 @@ export function connection(emitting, send, loan = null){
                 return;
             }
             const { memory } = workspace;
-            emitting.load().then(async({ rustEmitter })=>{
-                const module = await loadRustEmitter(asked.wide);
+            /** @param {Awaited<ReturnType<Emitting['load']>>['rustEmitter']} rustEmitter
+             * @param {WebAssembly.Module} module */
+            const place = (rustEmitter, module)=>{
                 const own = asked.bytes - LENT_WORDS_BYTES;
                 ranges = rangesFrom(new Int32Array(bufferReaching(memory, asked.at + asked.bytes),
                     asked.at + own, LENT_WORDS), ask=>{
@@ -278,7 +279,16 @@ export function connection(emitting, send, loan = null){
                 });
                 rust = rustEmitter(memory, asked.at, module, { ...asked, room: own,
                     lend: ranges.lent });
-            }).then(()=>loaded(), e=>loaded(String(e).slice(0, 200)));
+            };
+            if (emitting.here !== undefined)
+            {
+                place(emitting.here.rustEmitter, emitting.here.moduleOf(asked.wide === true));
+                loaded();
+                return;
+            }
+            emitting.load().then(async({ rustEmitter })=>place(rustEmitter,
+                await loadRustEmitter(asked.wide)))
+                .then(()=>loaded(), e=>loaded(String(e).slice(0, 200)));
             return;
         }
         if (data.from !== undefined)
@@ -362,9 +372,11 @@ function scopeHandler(emitting, send){
  * How a translator emits: `emitRegion` and `beginModule`, for its batches; `load`, the emitter in
  * Rust, where its runtime gave it a place, and `first`, told of it and the batch's room; and how
  * it forms what the Rust leaves, at first and again. `here`: on the thread that runs the program,
- * whose own tables it uses (`translator-here.js`).
+ * whose own tables it uses, with what `load` would bring there already (`translator-here.js`).
  */
-/** @typedef {{ here?: boolean, emitRegion: import('./emit-jobs.js').EmitRegion,
+/** @typedef {{ here?: Pick<typeof import('../emit-rust-told.js'), 'rustEmitter'>
+ *         & { moduleOf: (wide: boolean) => WebAssembly.Module },
+ *     emitRegion: import('./emit-jobs.js').EmitRegion,
  *     relinkForming: import('./emit-jobs.js').RelinkForming,
  *     firstForming: import('./first-forming.js').FirstForming | null,
  *     load: () => Promise<Pick<typeof import('../emit-rust-told.js'), 'rustEmitter'>>,
