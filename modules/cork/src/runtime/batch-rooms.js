@@ -12,6 +12,7 @@
  */
 
 import { PAGE_BYTES, bufferReaching } from '@bottlify/cellar';
+import { RECORD_ROOM } from './cache.js';
 import { giveSpare, sharesPages, spareCount, takeSpare } from './spare-pages.js';
 
 /** @typedef {import('../emit/workspace.js').WorkspaceRun} WorkspaceRun */
@@ -24,6 +25,9 @@ const RUNS_MOST = 8;
 
 /** @type {boolean | undefined} */
 let compiles;
+
+/** @param {Uint8Array[]} ranges */
+const longestOf = ranges=>ranges.reduce((most, { length })=>Math.max(most, length), 0);
 
 /** Whether this engine compiles a module where it lies in shared memory: an engine
  * may refuse it, and is asked once, with an empty module in a range just lent.
@@ -45,18 +49,79 @@ function compilesShared(range){
     return compiles;
 }
 
+/** The stretch a module is made in where it is to lie (`RustModule`), out of a batch's pieces.
+ * @implements {Required<import('../emit-rust-module.js').ModuleRoom>} */
+class ModulePlace {
+    /** @param {Uint8Array} range @param {{ needed: number, own: number, short: boolean }} room
+     * @param {Uint8Array[]} rests  where what the module leaves goes
+     * @param {boolean} shares  whether the module is read there, or copied */
+    constructor(range, room, rests, shares){
+        this.at = range.byteOffset;
+        this.bytes = range.length;
+        this.range = range;
+        this.room = room;
+        this.rests = rests;
+        this.shares = shares;
+        this.lacked = 0;
+    }
+
+    /** @param {number} bytes */
+    grow(bytes){
+        this.room.short = true;
+        this.lacked += bytes;
+        return 0;
+    }
+
+    /** @param {Uint8Array} module */
+    ended(module){
+        const { range, room, lacked } = this;
+        const used = Math.ceil((module.byteOffset + module.length - this.at) / 8) * 8;
+        room.needed += lacked === 0 ? used : range.length + lacked;
+        if (this.shares)
+        {
+            this.rests.push(range.subarray(used));
+            return module;
+        }
+        const copy = new Uint8Array(RECORD_ROOM + module.length);
+        copy.set(module, RECORD_ROOM);
+        room.own += copy.length;
+        return copy.subarray(RECORD_ROOM);
+    }
+}
+
 /**
  * Takes pieces of the ranges a worker's batch was lent, each from the smallest rest it fits,
  * so the longest is left for the module, which comes last. `needed` counts all pieces, so
  * the next batch's room holds them; `own`, those that went into arrays of their own.
  *
  * @param {Uint8Array[] | null | undefined} ranges
+ * @param {boolean} [keeps]  the store keeps what it is put: they are read here alone, and what is
+ *     made goes into arrays of its own
  */
-export function piecesOf(ranges){
+export function piecesOf(ranges, keeps = false){
     const rests = [...ranges ?? []];
     const room = {
         needed: 0,
         own: 0,
+        /** A region was left for want of room: the next batch has `needed` at least. */
+        short: false,
+        /** The longest stretch, for a module made where it is to lie (`RustModule`), or null.
+         * @returns {import('../emit-rust-module.js').ModuleRoom | null} */
+        whole(){
+            let longest = 0;
+            for (let i = 1; i < rests.length; i++)
+            {
+                longest = rests[i].length > rests[longest].length ? i : longest;
+            }
+            const [range] = rests.splice(longest, 1);
+            if (range === undefined)
+            {
+                room.short = true;
+                room.needed += PAGE_BYTES;
+                return null;
+            }
+            return new ModulePlace(range, room, rests, !keeps && compilesShared(range));
+        },
         /** @param {number} length @returns {Uint8Array} */
         take(length){
             const whole = Math.ceil(length / 8) * 8;
@@ -70,7 +135,7 @@ export function piecesOf(ranges){
                     best = i;
                 }
             }
-            if (best < 0)
+            if (best < 0 || keeps)
             {
                 room.own += length;
                 return new Uint8Array(length);
@@ -93,11 +158,14 @@ export function piecesOf(ranges){
  */
 export function createBatchRooms(run, refused, clock = ()=>0){
     /** By where each begins: its end, and the puts still reading it.
-     * @type {Map<number, { end: number, reads: Promise<unknown>[] }>} */
+     * `placed`: given back as a place of the run's.
+     * @type {Map<number, { end: number, reads: Promise<unknown>[], placed?: boolean }>} */
     const lent = new Map();
     /** The bytes the last batches needed and their jobs, each batch weighing less than the
      * next. Begun as eight jobs of 32 KiB: the first batch of a run can be its largest. */
     let made = 8 * (32 << 10), making = 8;
+    /** What a short batch would have had to have, until one that was not had as much. */
+    let least = 0;
     /** The pages in a row the last take began with: twice that is where the next begins, as
      * each longer run looked for in vain is a walk of the whole account. */
     let longest = Infinity;
@@ -160,11 +228,42 @@ export function createBatchRooms(run, refused, clock = ()=>0){
         counts.longestMs = Math.max(counts.longestMs, took);
         return ranges;
     };
+    /** Adds a range of `bytes` where none lent is as long. @param {Uint8Array[]} ranges
+     * @param {number} bytes */
+    const lendWhole = (ranges, bytes)=>{
+        const placed = longestOf(ranges) >= bytes ? null : place(bytes);
+        placed !== null && ranges.push(placed);
+    };
     /** @param {Uint8Array} range */
     const giveNow = ({ byteOffset: at })=>{
-        const { end } = /** @type {{ end: number }} */ (lent.get(at));
+        const { end, placed } = /** @type {{ end: number, placed?: boolean }} */ (lent.get(at));
         lent.delete(at);
-        giveSpare(/** @type {WorkspaceRun} */ (run), at, end - at);
+        placed === true ? /** @type {WorkspaceRun} */ (run).give(at)
+            : giveSpare(/** @type {WorkspaceRun} */ (run), at, end - at);
+    };
+    /** A stretch the run makes room for, as its own places are, where none free is so long: half as
+     * much until there is one. @param {number} bytes @returns {Uint8Array | null} */
+    const place = bytes=>{
+        for (let size = Math.ceil(bytes / PAGE_BYTES) * PAGE_BYTES; sharesPages(run)
+            && size >= PAGE_BYTES; size = Math.ceil(size / 2 / PAGE_BYTES) * PAGE_BYTES)
+        {
+            try
+            {
+                const at = run.place(size, { name: 'emit' });
+                lent.set(at, { end: at + size, reads: [], placed: true });
+                counts.ranges++;
+                counts.bytes += size;
+                return new Uint8Array(bufferReaching(run.memory, at + size), at, size);
+            }
+            catch (e){
+                if (/** @type {any} */ (e)?.name !== 'RoomRefused' || size === PAGE_BYTES)
+                {
+                    refused(String(e));
+                    return null;
+                }
+            }
+        }
+        return null;
     };
     /**
      * Gives a range back after this turn, in which its batch is published, and after the
@@ -200,10 +299,13 @@ export function createBatchRooms(run, refused, clock = ()=>0){
         },
         /** Ranges for a worker's batch: twice what the last ones needed a job, as one
          * region can make ten times another's bytes. Null where nothing is free.
-         * @param {number} jobs */
-        forBatch(jobs){
-            const ranges = lend(Math.min(LENT_MOST, Math.ceil(2 * jobs * made / making)),
-                RUNS_MOST);
+         * @param {number} jobs @param {boolean} [whole]  its module lies nowhere else: half of
+         *     that at least is to be in one range, free or not */
+        forBatch(jobs, whole = false){
+            const wanted = Math.min(LENT_MOST, Math.max(least,
+                Math.ceil(2 * jobs * made / making)));
+            const ranges = lend(wanted, RUNS_MOST);
+            whole && lendWhole(ranges, Math.max(least, wanted / 2));
             counts.batches++;
             counts.none += ranges.length === 0 ? 1 : 0;
             return ranges.length === 0 ? null : ranges;
@@ -211,8 +313,16 @@ export function createBatchRooms(run, refused, clock = ()=>0){
         /** The worker's answer is here: what its batch needed in all, and how much of it
          * went into arrays of its own.
          * @param {Uint8Array[] | null | undefined} ranges @param {number} jobs
-         * @param {{ needed: number, own: number } | undefined} used */
+         * @param {{ needed: number, own: number, short?: boolean } | undefined} used */
         answered(ranges, jobs, used){
+            if (used?.short === true)
+            {
+                least = Math.max(least, Math.min(LENT_MOST, used.needed));
+            }
+            else if (longestOf(ranges ?? []) >= least)
+            {
+                least = 0;
+            }
             if (used?.needed)
             {
                 made = made * 0.75 + used.needed;

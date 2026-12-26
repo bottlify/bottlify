@@ -5,38 +5,71 @@
  */
 
 /**
- * translator-rust.worker - a translator that emits by the Rust alone (`emitRust: 'alone'`): the
- * emitter in JavaScript is not loaded. What the Rust has no code for is a failure said with its
- * reason, and the interpreter's to run. What it does not form is formed here as elsewhere.
+ * translator-rust.worker - a translator by the Rust alone (`emitRust: 'alone'`): what forms,
+ * decodes, emits and builds modules in JavaScript is not loaded. What the Rust does not form or has
+ * no code for is a failure said with its reason, and the interpreter's to run.
  */
 
-import { rustEmitter } from '../emit-rust-told.js';
-import { FORMING } from './first-forming.js';
-import { relinkForming } from './relink-forming.js';
-import { createScanJobs } from './scan-job.js';
+import { beginRustModule } from '../emit-rust-module.js';
+import { rustEmitterBy } from '../emit-rust-regions.js';
+import { ROOM } from './emitters.js';
 import { translate } from './translating.js';
 
-/** @type {import('../emit/region.js').Emitter | null} */
+/** @type {ReturnType<typeof rustEmitterBy> | null} */
 let rust = null;
+/** @type {ReturnType<typeof import('./batch-rooms.js').piecesOf> | null} */
+let room = null;
+
+/** What this worker emits the Rust has formed, in the program's memory. */
+const formed = {
+    /** @returns {never} */
+    form(){
+        throw new Error(`the Rust does not form it: ${rust?.emitter.why
+            || 'its code is not in the run\'s memory at 32 bits'}`);
+    },
+    begins(){},
+    end(){},
+};
 
 await translate({
-    relinkForming,
-    firstForming: FORMING,
-    scanJobs: createScanJobs,
-    load: async()=>({ rustEmitter }),
-    first(emitter){
+    relinkForming: ()=>formed,
+    firstForming: null,
+    scanJobs: null,
+    load: async()=>({
+        rustEmitter: (memory, place, options)=>rustEmitterBy(null, memory, place, options),
+    }),
+    first(emitter, pieces){
         rust = emitter;
+        room = pieces;
+    },
+    beginModule(layout, features, options, jobs){
+        if (rust === null)
+        {
+            throw new Error('the run has no room for the emitter in Rust');
+        }
+        const place = room?.whole() ?? null;
+        if (place === null)
+        {
+            throw new Error(`a batch's module has no ${ROOM}`);
+        }
+        const module = beginRustModule(rust, place, layout, features, options, jobs);
+        if (typeof module === 'string')
+        {
+            throw new Error(`the module in Rust is not made so: ${module}`);
+        }
+        return module;
     },
     emitRegion(context, region, options){
         if (rust === null)
         {
             throw new Error('the run has no room for the emitter in Rust');
         }
-        const made = rust.ask(context, region, options);
+        const { emitter } = rust;
+        const made = emitter.ask(context, region, options);
         if (made === null)
         {
-            rust.left(region, 0);
-            throw new Error(`the emitter in Rust has no code for it: ${rust.why}`);
+            emitter.left(region, 0);
+            throw new Error(`the emitter in Rust has no code for it: ${emitter.why}`);
         }
         return made;
     },

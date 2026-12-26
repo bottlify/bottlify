@@ -13,8 +13,9 @@
 
 import { FIRST_CALL_BYTES } from './runtime/compiled-ahead.js';
 import { Tables } from './runtime/layout.js';
+import { ROOM } from './runtime/emitters.js';
 import { leftFor } from './emit-rust-regions.js';
-import { moduleUnder } from './emit/module.js';
+import { moduleUnder } from './emit/module-options.js';
 
 /** By the word of a region's configuration, what of the module's context it has the index of. */
 const INDICES = Object.freeze({ materialise: 11, codeHit: 12, spanHit: 13, windowHit: 14,
@@ -23,13 +24,18 @@ const INDICES = Object.freeze({ materialise: 11, codeHit: 12, spanHit: 13, windo
 const MATH = Object.freeze({ sin: 28, cos: 29, tan: 30, atan2: 31, exp2m1: 32, log2: 33, log1p: 34,
     libm: 43 });
 const STATE_GLOBAL = 9, TABLES_GLOBAL = 10, CHECK_HOOK = 41, CHECK_CALLER = 42;
+const NO_ROOM = `its batch's module has no ${ROOM}`;
+/** `module_short`'s answer where no longer room would do. */
+const NEVER = 0xffffffff;
 /** A memory's most pages where none is said. */
 const NO_MOST = 0xffffffff;
 
 /**
  * Where a module is made: 4 bytes aligned, the emitter's memory. `grow` makes it longer from the
- * same place by so many bytes at least, and says how long it is now; 0 where it cannot.
- * @typedef {{ at: number, bytes: number, grow?: (bytes: number) => number }} ModuleRoom
+ * same place by so many bytes at least, and says how long it is now; 0 where it cannot. `ended` is
+ * told where in it the module lies, and answers where it is to be read.
+ * @typedef {{ at: number, bytes: number, grow?: (bytes: number) => number,
+ *     ended?: (module: Uint8Array) => Uint8Array }} ModuleRoom
  */
 
 /** @typedef {ReturnType<typeof import('./emit-rust-told.js').rustEmitter>} Emitting */
@@ -64,12 +70,17 @@ export class RustModule {
         const { exports, bytes } = rust;
         this.rust = rust;
         this.exports = exports;
-        this.room = { ...room };
+        this.room = room;
         this.jobs = jobs;
+        this.ownBytes = this.copiesBytes = 0;
+        this.bytes = bytes;
         this.view = new Uint32Array(bytes.buffer);
+        this.#reach();
         this.made = exports.module_made() >>> 2;
         const { layout } = context;
         const { view } = this;
+        /** As a batch's module has it (`BatchModule`). */
+        this.m = this;
         /** What its regions are emitted under: a `ModuleContext`, this its module. */
         this.context = context;
         context.m = this;
@@ -112,60 +123,68 @@ export class RustModule {
         this.functionFields = [...context.trapPort === undefined ? [] : ['trap'], ...IMPORTED,
             ...check ? ['checkTransfer'] : []];
         this.importedFunctions = this.functionFields.length;
+        if (exports.module_short(0, 0, 0, 0) >>> 0 === NEVER)
+        {
+            throw new Error(NO_ROOM);
+        }
     }
 
     get functions(){
         return { length: this.nextFunction - this.importedFunctions };
     }
 
-    /** Makes the room longer. @param {number} by  bytes that do */
-    #grow(by){
-        const whole = Math.ceil(by / 4) * 4;
-        const bytes = this.room.grow?.(whole) ?? 0;
-        if (bytes < this.room.bytes + whole)
-        {
-            throw new Error('emit: no room for the batch\'s module');
-        }
-        this.room.bytes = bytes;
-        this.exports.module_grow(bytes);
+    /** The room's bytes and words, whose memory may have grown since. */
+    #reach(){
+        const { at, bytes } = this.room;
+        this.bytes = this.rust.bytesTo(at + bytes);
+        this.view = new Uint32Array(this.bytes.buffer);
     }
 
-    /** What `ask` answers once there is room. @param {() => number} ask  0 where that is short
-     * @param {number} most  bytes that would do */
-    #within(ask, most){
-        const answer = ask();
-        if (answer !== 0)
+    /** Has the room be longer by `short` bytes; whether it is long enough. @param {number} short */
+    #holds(short){
+        if (short === 0)
         {
-            return answer;
+            return true;
         }
-        this.#grow(most);
-        return ask();
+        // What the emitter's own room does not hold, a longer one here would not help.
+        const whole = short === NEVER ? 0 : Math.ceil(short / 4) * 4;
+        const bytes = this.room.grow?.(whole) ?? 0;
+        if (short === NEVER || bytes < this.room.bytes + whole)
+        {
+            return false;
+        }
+        this.room.bytes = bytes;
+        this.#reach();
+        this.exports.module_grow(bytes);
+        return true;
+    }
+
+    /** Whether there is room for functions put in `whole`, and for the end after them.
+     * @param {number} functions @param {number} bytes  their code's
+     * @param {number} hints  how many they have @param {number} calls */
+    holds(functions, bytes, hints, calls){
+        return this.#holds(
+            this.exports.module_short(functions, bytes, hints + calls, hints) >>> 0);
     }
 
     /** Takes the functions of the region the Rust emitted last: the first one's index. */
     emitted(){
-        const { words } = this.rust;
-        let most = 0;
-        for (let k = 0; k < words[14]; k++)
+        if (!this.#holds(this.exports.module_short_of() >>> 0))
         {
-            const own = 16 + 8 * k;
-            most += 64 + words[own + 1] + words[own + 3]
-                + 4 * (words[own + 5] + (words[own + 7] & 0x7fffffff));
+            throw new Error(NO_ROOM);
         }
-        const first = this.#within(()=>this.exports.module_add(0, 0), most);
-        this.nextFunction += words[14];
-        return first;
+        this.nextFunction += this.rust.words[14];
+        return this.exports.module_add(0, 0);
     }
 
     /** A function as another module has it, its locals' declarations and its code in one
-     * (`ModuleBuilder.whole`).
+     * (`ModuleBuilder.whole`), where `holds` said there is room.
      * @param {number} kind  its type @param {Uint8Array} code
      * @param {number[]} hints @param {number[]} calls @param {number} called */
     whole(kind, code, hints, calls, called){
         const { exports, view, made } = this;
-        this.#within(()=>exports.module_put(kind, code.length, hints.length, called),
-            64 + code.length + 4 * (hints.length + called));
-        this.rust.bytes.set(code, view[made]);
+        exports.module_put(kind, code.length, hints.length, called);
+        this.bytes.set(code, view[made]);
         for (let k = 0; k < hints.length; k++)
         {
             view[(view[made + 1] >>> 2) + k] = hints[k];
@@ -178,26 +197,30 @@ export class RustModule {
     }
 
     /**
-     * Says whose the last functions are: the job's, of the region at `entry`. Answers the lengths
-     * of its code and its copies', 0 for none.
+     * Says whose the last functions are: the job's, of the region at `entry`; `ownBytes` and
+     * `copiesBytes` are then the lengths of its code and its copies'.
      * @param {number} job @param {number} entry @param {number} own @param {number} copies
      *     their indices, -1 for no copies
      */
     region(job, entry, own, copies){
         this.exports.module_region(job, entry, Number(copies >= 0), Number(own < copies));
-        return { own: this.view[this.made], copies: this.view[this.made + 1] };
+        this.ownBytes = this.view[this.made];
+        this.copiesBytes = this.view[this.made + 1];
     }
 
     /** The module's bytes where they lie, `RECORD_ROOM` before them free. */
     end(){
-        const short = this.exports.module_end(this.jobs);
+        const { exports, view, made, jobs } = this;
+        // The regions held lie in the room its head is laid out in; each was emitted or let be.
+        exports.let_go();
+        const short = exports.module_end(jobs);
         if (short !== 0)
         {
-            this.#grow(short);
-            this.exports.module_end(this.jobs);
+            // What `module_short` leaves for the end is too little.
+            throw new Error(`emit: a module's end is short of ${short} bytes`);
         }
-        const [at, length] = this.view.subarray(this.made, this.made + 2);
-        return this.rust.bytes.subarray(at, at + length);
+        const bytes = this.bytes.subarray(view[made], view[made] + view[made + 1]);
+        return this.room.ended?.(bytes) ?? bytes;
     }
 }
 

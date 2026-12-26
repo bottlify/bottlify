@@ -23,7 +23,8 @@
  * function of the region module that asks for it.
  */
 
-import { Body, ValType, ModuleBuilder } from '../wasm/encoder.js';
+import { Body, ModuleBuilder } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { helperMemory } from './bases.js';
 import { addMaterialiseHelper } from './flags.js';
 import {

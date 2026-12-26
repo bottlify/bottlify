@@ -21,7 +21,8 @@
  */
 
 import { DF } from '../decode/flag-bits.js';
-import { EMPTY, ValType } from '../wasm/encoder.js';
+import { EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { I32, I64 } from './flags.js';
 import { Local, STATE_PARAMS } from './module.js';
 import { registerLocal } from './width.js';
