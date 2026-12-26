@@ -17,7 +17,8 @@
 import { CallStack } from '../emit/calls.js';
 import { TIER_SLOT } from '../emit/module.js';
 import { features as probeFeatures } from '../wasm/features.js';
-import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
+import { Body, ModuleBuilder, RANGE_IMPORT } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { widthOf } from '../emit/width.js';
 import { SHARED_MAX_PAGES, SHARED_MAX_PAGES_64 } from '../wasm/shared-import.js';
 import { createEntries } from './entries.js';

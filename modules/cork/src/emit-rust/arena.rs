@@ -11,7 +11,7 @@ use core::ops::{Index, IndexMut};
 
 pub struct Arena {
     at: *mut u8,
-    bytes: usize,
+    pub bytes: usize,
     /// What is taken from the start, and where what is taken from the end begins (`aside`).
     used: usize,
     top: usize,

@@ -15,7 +15,8 @@
  * whether it goes where the innermost call waits (`backToCall`).
  */
 
-import { Body, EMPTY, ValType } from '../wasm/encoder.js';
+import { Body, EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { I32, I64 } from './flags.js';
 import { firstSlot } from './hash-slot.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';

@@ -8,6 +8,7 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
+import { bufferReaching } from '@bottlify/cellar';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { formRegion } from '../region.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
@@ -19,6 +20,8 @@ import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 
 before(placeTestWorkspace);
 
+/** The bytes its module is made in. */
+const ROOM = 1 << 20;
 /** `inc eax; ret`, a loop and a string compare. */
 const CODE = [[0x40, 0xc3], [0x49, 0x75, 0xfd, 0xc3], [0x66, 0x0f, 0x3a, 0x63, 0xc0, 0, 0xc3]];
 
@@ -35,6 +38,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         /** @param {{ counts: boolean, layers: boolean, bytes?: number } | null} asked */
         const answerOf = async(asked, emitRust = '')=>{
             const at = run.place(WORKER_WORKSPACE_BYTES);
+            const lent = run.place(ROOM);
             const rust = asked === null ? undefined
                 : { at: run.place(RUST_BYTES), bytes: RUST_BYTES, ...asked };
             if (rust !== undefined)
@@ -51,8 +55,10 @@ test('a worker given the emitter in Rust answers the same module, and what each 
                     features: { simd: true, tailCalls: true } } });
                 await once(worker, 'message');
                 const words = batchWords(workspace);
-                worker.postMessage({ id: 1, options: {}, record: writeRequest(words,
-                    { jobs, form, pages: [[1, page]] }) });
+                const room = [new Uint8Array(bufferReaching(run.memory, lent + ROOM), lent,
+                    ROOM)];
+                worker.postMessage({ id: 1, options: {}, room, keeps: true,
+                    record: writeRequest(words, { jobs, form, pages: [[1, page]] }) });
                 let [reply] = await once(worker, 'message');
                 while (reply.alive !== undefined)
                 {
@@ -67,6 +73,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
             {
                 await worker.terminate();
                 run.give(at);
+                run.give(lent);
                 rust && run.give(rust.at);
             }
         };
@@ -82,12 +89,10 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         const alone = await answerOf({ counts: false, layers: false }, 'alone');
         assert.ok(alone.module.equals(plain.module));
         assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions], [3, 0]);
-        const cramped = await answerOf({ counts: false, layers: false, bytes: 208 << 10 }, 'alone');
-        cramped.failed.forEach(why=>assert.match(String(why),
-            /^the emitter in Rust has no code for it: room/));
-        const nowhere = await answerOf(null, 'alone');
-        assert.deepEqual(nowhere.failed,
-            CODE.map(()=>'the run has no room for the emitter in Rust'));
+        await assert.rejects(answerOf({ counts: false, layers: false, bytes: 208 << 10 }, 'alone'),
+            /its batch's module has no room/);
+        await assert.rejects(answerOf(null, 'alone'),
+            /the run has no room for the emitter in Rust/);
         const sum = noEmitters();
         addEmitters(sum, counted.emitters);
         addEmitters(sum, asked.emitters);

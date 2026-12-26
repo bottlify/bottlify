@@ -648,9 +648,9 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (batch.roomGrew === true && message.endsWith(ROOM))
+            else if (batch.roomGrew === true && message.endsWith(ROOM) && askAgain(metas[i]))
             {
-                askAgain(metas[i]);
+                counts.emitters.again++;
             }
             else if (changed && !unwritten)
             {

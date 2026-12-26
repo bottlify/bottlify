@@ -27,7 +27,7 @@ import { isMain } from '../../../tools/lib/common.mjs';
 import { CPUID_LEAVES, SYSTEM_TABLES } from '../src/cpuid.js';
 import * as table from '../src/decode/table.js';
 import { CRT_EFFECTS, QUICK_BYTES, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
-import { LIBM } from '../src/emit/module.js';
+import { LIBM } from '../src/emit/math-imports.js';
 import { SIMD } from '../src/wasm/simd.js';
 
 const SOURCES = new URL('../src/emit-rust/', import.meta.url);

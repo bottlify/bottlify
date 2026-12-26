@@ -84,6 +84,9 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
         /** The same of the region formed last (`form_region`). */
         formed,
         bytes,
+        /** The memory's bytes, as far as `end` at least: it may have grown.
+         * @param {number} end */
+        bytesTo: end=>(end <= bytes.length ? bytes : new Uint8Array(bufferReaching(memory, end))),
         exports,
         module,
         /** Ready again after a call that did not come back. */

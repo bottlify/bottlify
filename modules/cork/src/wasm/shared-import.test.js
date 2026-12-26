@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Body, ModuleBuilder, ValType } from './encoder.js';
+import { Body, ModuleBuilder } from './encoder.js';
+import { ValType } from './types.js';
 import { SHARED_MAX_PAGES, withSharedMemoryImport } from './shared-import.js';
 
 /**

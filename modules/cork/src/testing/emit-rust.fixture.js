@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { HOST, OPTIONS, RUN_OPTIONS } from '../../../../tools/lib/emit-corpus.mjs';
 import { PLACE_BYTES } from '../emit-rust.js';
-import { FrameFallback } from '../emit/module.js';
+import { FrameFallback } from '../emit/module-options.js';
 import { flatLayout, inRun, ownLayout, PAGE, placedLayout, sharedLayout }
     from '../runtime/layout.js';
 

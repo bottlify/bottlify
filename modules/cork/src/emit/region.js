@@ -45,13 +45,15 @@
  * for an instruction whose flags nothing reads before the next writer.
  */
 
-import { Local, Exit, FrameFallback, STATE_PARAMS, MMX_TOP, storeIp, MMX_HELD, offStack,
-    MMX_WRITTEN_SHIFT, looseInRun } from './module.js';
+import { Local, Exit, STATE_PARAMS, MMX_TOP, storeIp, MMX_HELD, offStack, MMX_WRITTEN_SHIFT,
+    looseInRun } from './module.js';
+import { FrameFallback } from './module-options.js';
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/flag-bits.js';
 import { flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined, flagsWritten }
     from '../decode/flag-word.js';
-import { EMPTY, LocalTypes, RANGE_GLOBAL, ValType, leb128Length, signedLength, tableEnd,
-    tableStart } from '../wasm/encoder.js';
+import { EMPTY, LocalTypes, RANGE_GLOBAL, leb128Length, signedLength, tableEnd, tableStart }
+    from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { localSet } from '../wasm/local-set.js';
 import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,

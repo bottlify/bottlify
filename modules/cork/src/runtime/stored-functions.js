@@ -126,7 +126,7 @@ export function storedFunctions(withBody){
          * A region's functions put into `m` as they were emitted, or why not.
          * @param {StoredAt | undefined} at @param {import('./emit-jobs.js').RelinkJob} job
          * @param {string} options  what the relink emits under (`BuiltBatch.options`)
-         * @param {import('../wasm/encoder.js').ModuleBuilder} m
+         * @param {import('./emit-jobs.js').BatchModule['m']} m
          * @returns {TakenFunction | string}
          */
         take(at, job, options, m){

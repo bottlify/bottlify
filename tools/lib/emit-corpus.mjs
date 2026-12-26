@@ -6,7 +6,7 @@
 
 import { readFileSync, readdirSync } from 'node:fs';
 import { MODE_64 } from '../../modules/cork/src/decode/decoder.js';
-import { FrameFallback } from '../../modules/cork/src/emit/module.js';
+import { FrameFallback } from '../../modules/cork/src/emit/module-options.js';
 import { formRegion } from '../../modules/cork/src/region.js';
 import {
     CODE, POOL, bodyOf, preambleOf, programBytes, random,

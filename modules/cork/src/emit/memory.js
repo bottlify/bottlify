@@ -20,7 +20,8 @@
 
 import { CRT_EFFECTS } from '../helpers.js';
 import { registerLocal, shiftCountMask } from './width.js';
-import { Body, EMPTY, ValType } from '../wasm/encoder.js';
+import { Body, EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { DF } from '../decode/flag-bits.js';
 import { flagsWritten } from '../decode/flag-word.js';
 import { isX87Opcode } from '../decode/decoder.js';

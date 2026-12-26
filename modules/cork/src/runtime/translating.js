@@ -178,7 +178,7 @@ function connection(emitting, send, loan = null){
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
-     *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null,
+     *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null, keeps?: boolean,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     rust?: import('./emitters.js').RustPlace,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
@@ -256,7 +256,7 @@ function connection(emitting, send, loan = null){
         next = job ? started + interval : 0;
         Object.assign(options, data.options);
         options.progress = began;
-        room = piecesOf(data.room);
+        room = piecesOf(data.room, data.keeps);
         options.room = take;
         try
         {
@@ -266,7 +266,7 @@ function connection(emitting, send, loan = null){
             }
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
             data.rust !== undefined && lay?.(data.rust);
-            emitting.first(rust?.emitter ?? null);
+            emitting.first(rust, room);
             const asked = readRequest(words, data.record, setup.form);
             const forms = rust?.forms ? rust : null;
             maps = data.cache === undefined ? maps : createReader({ shared: data.cache,
@@ -323,7 +323,8 @@ function connection(emitting, send, loan = null){
                 packMs, ...formed === null ? {}
                     : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
                 ...rust === null ? {} : { emitters: rust.take() },
-                made: { needed: room.needed, own: room.own } }, transferOf(batch));
+                made: { needed: room.needed, own: room.own, short: room.short } },
+            transferOf(batch));
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));
@@ -403,15 +404,18 @@ function scopeHandler(emitting, send){
 }
 
 /**
- * How a translator emits: `emitRegion`, handed to its batches; `load`, the emitter in Rust, asked
- * for where its runtime gave it a place, and `first`, told of it at each batch, or of none; how it
- * forms what the Rust leaves, for the first time and again; and how it scans images.
- * @typedef {{ emitRegion: import('./emit-jobs.js').EmitRegion,
+ * How a translator emits: `emitRegion` and `beginModule`, for its batches; `load`, the emitter in
+ * Rust, where its runtime gave it a place, and `first`, told of it and the batch's room; how it
+ * forms what the Rust leaves, at first and again; and how it scans images.
+ */
+/** @typedef {{ emitRegion: import('./emit-jobs.js').EmitRegion,
  *     relinkForming: import('./emit-jobs.js').RelinkForming,
  *     firstForming: import('./first-forming.js').FirstForming | null,
  *     scanJobs: typeof import('./scan-job.js').createScanJobs | null,
  *     load: () => Promise<Pick<typeof import('../emit-rust-told.js'), 'rustEmitter'>>,
- *     first: (emitter: import('../emit/region.js').Emitter | null) => void }} Emitting */
+ *     beginModule: import('./emit-jobs.js').BeginModule,
+ *     first: (rust: ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null,
+ *         room: ReturnType<typeof piecesOf>) => void }} Emitting */
 
 /** Serves this thread's runtime, or those a pool lends it to. @param {Emitting} emitting */
 export async function translate(emitting){

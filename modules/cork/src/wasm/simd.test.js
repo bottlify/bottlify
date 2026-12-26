@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Body, EMPTY, ModuleBuilder, ValType, leb128u } from './encoder.js';
+import { Body, EMPTY, ModuleBuilder, leb128u } from './encoder.js';
+import { ValType } from './types.js';
 import { features } from './features.js';
 import { SIMD } from './simd.js';
 

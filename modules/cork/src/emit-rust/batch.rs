@@ -104,6 +104,10 @@ pub struct Shape {
     pub base: u32,
 }
 
+/// The most the head of a module and the functions of its own take, its regions' parts and arms
+/// apart.
+const OWN_MOST: usize = 16 << 10;
+
 struct Types {
     list: Vek<Signature>,
 }
@@ -157,9 +161,6 @@ impl Room {
         T::over(unsafe { self.at.add(from) }, count)
     }
 
-    fn holds(&self, bytes: usize, words: usize) -> bool {
-        self.used + bytes + self.records + 4 * words <= self.bytes
-    }
 }
 
 impl Batch {
@@ -227,18 +228,30 @@ impl Batch {
         self.room.part(bytes - from.records, from.records).put(0, records);
     }
 
+    /// How many bytes the room is short of for so many functions more, of `bytes` in all and records
+    /// of `words`, and for the module's end after them: one that was never short ends in its room.
+    /// `usize::MAX` where the arena, whole, does not hold what the end is laid out in.
+    pub fn short(&self, arena: &Arena, functions: usize, bytes: usize, words: usize, hints: usize)
+        -> usize
+    {
+        let room = &self.room;
+        let end = OWN_MOST + 24 * self.shape.place as usize + 64 * (self.count as usize + functions)
+            + 7 * (self.hints as usize + hints);
+        if 4 * end > arena.bytes {
+            return usize::MAX;
+        }
+        (room.used + bytes + 5 * functions + room.records + 4 * words + end)
+            .saturating_sub(room.bytes)
+    }
+
     /// The index the next function gets.
     pub fn next(&self) -> u32 {
         self.imported + self.own + self.count
     }
 
-    /// Room for one more function of `length` bytes, its length before it, and its record: the
-    /// function's index, or 0 where there is none.
+    /// One more function of `length` bytes, its length before it, and its record: its index.
     pub fn put(&mut self, kind: u32, length: usize, hints: usize, calls: usize) -> u32 {
         let before = leb_length(length as u32);
-        if !self.room.holds(before + length, RECORD + hints + calls) {
-            return 0;
-        }
         self.room.records += 4 * (RECORD + hints + calls);
         let record = self.room.records as u32;
         if self.last != 0 {
@@ -279,20 +292,12 @@ impl Batch {
     }
 
     /// Puts in the functions of the region emitted last (`emit_formed`), in the order of the
-    /// indices they call each other by: the first one's index, or 0 where there is no room.
+    /// indices they call each other by: the first one's index.
     pub fn add(&mut self, out: &[u32; ANSWER]) -> u32 {
         let count = out[14] as usize;
         let told = |k: usize| &out[16 + 8 * k..24 + 8 * k];
         // Under the hash the region's own goes before its copies.
         let order = if count == 2 && self.shape.hashed { [1, 0] } else { [0, 1] };
-        let (mut bytes, mut words) = (0, 0);
-        for one in (0..count).map(told) {
-            bytes += (one[1] + one[3]) as usize + 5;
-            words += RECORD + (one[5] + (one[7] & !RANGED)) as usize;
-        }
-        if !self.room.holds(bytes, words) {
-            return 0;
-        }
         let first = self.next();
         for one in order[..count].iter().map(|&k| told(k)) {
             let (declared, calls) = (one[1], one[7] & !RANGED);
@@ -312,6 +317,19 @@ impl Batch {
             }
         }
         first
+    }
+
+    /// `short` for the functions of the region emitted last.
+    pub fn short_of(&self, arena: &Arena, out: &[u32; ANSWER]) -> usize {
+        let count = out[14] as usize;
+        let (mut bytes, mut words, mut hints) = (0, 0, 0);
+        for k in 0..count {
+            let one = &out[16 + 8 * k..24 + 8 * k];
+            bytes += (one[1] + one[3]) as usize;
+            words += RECORD + (one[5] + (one[7] & !RANGED)) as usize;
+            hints += one[5] as usize;
+        }
+        self.short(arena, count, bytes, words, hints)
     }
 
     /// Says whose the last functions are: a job's, of the region at `entry`, `two` of them with

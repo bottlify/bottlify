@@ -24,8 +24,9 @@ import { features } from '../wasm/features.js';
 import { formRegion } from '../region.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { emitRegion } from './region.js';
-import { Exit, FrameFallback, enterRegion, finishModule, mathImports, prepareModule }
-    from './module.js';
+import { Exit, enterRegion, finishModule, prepareModule } from './module.js';
+import { mathImports } from './math-imports.js';
+import { FrameFallback } from './module-options.js';
 import { createTestMachine } from '../testing/machine.js';
 import { FIXED_FRAME_MISS, HELD, STACK_FRAME_MISS, stackWindow } from './memory.js';
 import { RegisterValues } from './register-values.js';

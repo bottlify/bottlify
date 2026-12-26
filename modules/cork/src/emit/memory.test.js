@@ -18,7 +18,8 @@ import {
     wrappedAddress,
 } from './memory.js';
 import { emitRegion, planStructure } from './region.js';
-import { Exit, enterRegion, mathImports, prepareModule } from './module.js';
+import { Exit, enterRegion, prepareModule } from './module.js';
+import { mathImports } from './math-imports.js';
 import { buildHelpersModule } from './helpers.js';
 import { formRegion, inlineReturns } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
