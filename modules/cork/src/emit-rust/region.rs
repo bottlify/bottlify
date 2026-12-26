@@ -97,7 +97,9 @@ pub mod lazy {
     pub const SECOND_I64: usize = 19;
     /// A routine's size, as it was given.
     pub const CRT_SIZE: usize = 20;
-    pub const COUNT: usize = 21;
+    /// Long mode's address whole, in a space past 4 GiB.
+    pub const WHOLE: usize = 21;
+    pub const COUNT: usize = 22;
 }
 
 /// The return stack, in the state page.
@@ -518,6 +520,8 @@ pub struct Emitter<'a> {
     pub x87: X87State,
     pub simd: SimdState,
     pub aligned: Aligned,
+    /// Every address being written lies below 4 GiB, whatever the space.
+    pub low: bool,
     pub strings: StringLocals,
     pub mmx: Mmx,
     /// A call out of the region is a wasm call it goes on after: under the entry hash, and with
@@ -1025,10 +1029,10 @@ impl<'a> Emitter<'a> {
         // Their locals are in the order of the code as it was formed.
         let simd = SimdState::of(&sited);
         let x87 = X87State::of(x87::plan_of(arena, &region, &cfg, comes_back));
-        let sources = describe_accesses(arena, &region);
+        let sources = describe_accesses(arena, &region, cfg.width.slot as u8);
         let heads = if layout.looped { layout.loops } else { T::none() };
         let plan = plan_windows(arena, &region,
-            Asked { regs: cfg.width.regs, sources, edges: Some(&layout.edges), heads,
+            Asked { regs: cfg.width.regs, code: (cfg.code_block as i64) << 32, sources, edges: Some(&layout.edges), heads,
                 check_reads: cfg.check_reads, alone: cfg.watch_writes || cfg.own_windows });
         let owed_in = if cfg.width.bits == 64 { T::none() }
             else { owed_into(arena, &region, &layout.edges) };
@@ -1043,7 +1047,7 @@ impl<'a> Emitter<'a> {
         Emitter {
             module: Module::new(arena),
             why: (Why::Emitted, 0),
-            aligned: Aligned::new(cfg.width.regs),
+            aligned: Aligned::new(cfg.width.regs), low: false,
             cfg,
             loose: false,
             region,
@@ -1268,7 +1272,7 @@ impl<'a> Emitter<'a> {
     pub fn lazy(&mut self, which: usize) -> u32 {
         if self.lazy[which] < 0 {
             self.lazy[which] = self.new_local(match which {
-                lazy::SCRATCH_I64 | lazy::SECOND_I64 => I64,
+                lazy::SCRATCH_I64 | lazy::SECOND_I64 | lazy::WHOLE => I64,
                 lazy::RUN_TOP | lazy::STACK_FROM | lazy::STACK_SPAN | lazy::STACK_WAS =>
                     self.cfg.width.register,
                 lazy::SCRATCH_F32 => F32,
@@ -3580,7 +3584,8 @@ impl<'a> Emitter<'a> {
             let region = self.region;
             let code = region.code(&block);
             let planned = if self.x87.active || self.cfg.watch_writes { None } else {
-                plan_loop(self.arena, code, self.sources.part(index), self.cfg.width.regs)
+                plan_loop(self.arena, code, self.sources.part(index), self.cfg.width.regs,
+                    (self.cfg.code_block as i64) << 32)
             };
             if let Some(streams) = planned {
                 let stores = stores_any(&streams);
@@ -3622,7 +3627,7 @@ impl<'a> Emitter<'a> {
         start_of[1] = descriptors.len() as i32;
         let sources = Sources { start_of, descriptors, longest: descriptors.len() };
         self.plans[CHECKED_PLAN] = plan_windows(self.arena, &region,
-            Asked { regs: self.cfg.width.regs, sources, edges: None, heads: T::none(),
+            Asked { regs: self.cfg.width.regs, code: (self.cfg.code_block as i64) << 32, sources, edges: None, heads: T::none(),
                 check_reads: self.cfg.check_reads, alone: self.cfg.own_windows || self.is_long() });
     }
 

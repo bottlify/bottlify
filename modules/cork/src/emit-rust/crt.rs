@@ -42,6 +42,13 @@ type Push<'a> = &'a dyn Fn(&mut Emitter);
 
 impl Emitter<'_> {
     pub fn routine(&mut self, one: &Ins) {
+        // Every address a call makes lies below 4 GiB (`argument`).
+        self.low = true;
+        self.make_call(one);
+        self.low = false;
+    }
+
+    fn make_call(&mut self, one: &Ins) {
         let call = one.routine();
         let what = ROUTINES[call.kind as usize].does;
         let whole = matches!(what, does::MEMMOVE | does::MEMSET | does::STRLEN | does::MEMCMP
@@ -300,16 +307,10 @@ impl Emitter<'_> {
         // Pages of the destination with code or a watch: tested to the granule.
         self.b.get(local::ADDR).i32(-1).op(op::NE).get(local::PFLAGS).i32(STORE_FLAGS)
             .op(op::AND).i32(0).op(op::NE).op(op::AND).when(EMPTY);
-        // The helper takes a space's addresses whole: these lie below 4 GiB.
-        let space = self.cfg.space_bits > 32;
         self.b.get(to);
-        if space {
-            self.b.op(op::EXTEND_U);
-        }
+        self.widen_address();
         self.b.get(to).get(local::T2).op(op::ADD).i32(1).op(op::SUB);
-        if space {
-            self.b.op(op::EXTEND_U);
-        }
+        self.widen_address();
         self.b.call(self.cfg.span_hit);
         self.give_up();
         self.b.end();

@@ -59,6 +59,7 @@ impl Emitter<'_> {
                 self.b.op(op::EXTEND16_S);
                 self.write_own(0, 4, false);
             }
+            LEAVE if self.is_long() => self.leave_whole(if size == 2 { 2 } else { 8 }),
             LEAVE => {
                 self.push_register(5);
                 self.b.set(local::ADDR);
@@ -192,7 +193,7 @@ impl Emitter<'_> {
                 self.exit_before(exit::UNTRANSLATED, RARE);
                 self.close();
                 self.b.get(local::ADDR);
-                self.load_guest(load_of(size), self.cfg.ram_base);
+                self.load_guest(if size == 2 { LOAD_16U } else { LOAD }, self.cfg.ram_base);
                 self.b.i32(writable).op(op::AND).get(local::FLAGS).i32(!writable).op(op::AND)
                     .op(op::OR).i32(2).op(op::OR).set(local::FLAGS);
                 self.add_stack(size as i32);

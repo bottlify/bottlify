@@ -197,7 +197,7 @@ impl Emitter<'_> {
             self.b.get(register);
             return;
         }
-        self.prepare(operand, PLAIN);
+        self.prepare_v(operand, PLAIN);
         self.b.get(local::ADDR);
         self.load_guest(LOAD_I64, self.cfg.ram_base);
     }

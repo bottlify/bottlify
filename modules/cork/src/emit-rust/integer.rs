@@ -11,7 +11,7 @@ use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, LOAD_I64, STORE, STORE_16,
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, NONE, OF, REG, REL, SEG};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
 use crate::shape::Block;
-use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
+use crate::memory::{Held, PLAIN, STORE_ONLY, THROUGH};
 use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed, Refused};
 use crate::tables::*;
 
@@ -157,17 +157,17 @@ impl Emitter<'_> {
                     let esp = self.register(4);
                     self.b.get(esp);
                     self.load_guest(LOAD, self.cfg.ram_base + run.offset);
-                    self.b.set(local::T1);
+                    self.b.set(held(dst.size));
                     if run.last {
                         self.add_stack(run.moves);
                     }
-                    self.b.get(local::T1);
+                    self.b.get(held(dst.size));
                     self.finish_write(dst, 0, false);
                     return;
                 }
                 self.b.get(local::ADDR);
                 self.load_guest(load_of(dst.size), self.cfg.ram_base);
-                self.b.set(local::T1);
+                self.b.set(held(dst.size));
                 if dst.kind == MEM {
                     // By the pointer as it is after the pop, which moves only once the store is
                     // known to be let through.
@@ -175,13 +175,13 @@ impl Emitter<'_> {
                     let to = dst.at(dst.value.wrapping_add(up));
                     self.prepare(&to, STORE_ONLY);
                     let offset = self.begin_write(&to);
-                    self.b.get(local::T1);
+                    self.b.get(held(dst.size));
                     self.finish_write(&to, offset, false);
                     self.add_stack(dst.size as i32);
                     return;
                 }
                 self.add_stack(dst.size as i32);
-                self.b.get(local::T1);
+                self.b.get(held(dst.size));
                 self.finish_write(dst, 0, false);
             }
             CALL => self.call(&one),
@@ -430,8 +430,7 @@ impl Emitter<'_> {
             }
             pushed = true;
         }
-        let block = if operand.rip() { self.cfg.code_block as i64 } else { 0 };
-        let disp = operand.disp() + (block << 32);
+        let disp = self.whole_disp(operand);
         if disp != 0 || !pushed {
             self.b.long(disp);
             if pushed {
@@ -441,6 +440,30 @@ impl Emitter<'_> {
         if !operand.long() {
             self.b.long(0xffff_ffff).op(op::AND_64);
         }
+        if operand.segmented() {
+            let base = if operand.fs() { self.cfg.at().fs_base } else { self.cfg.at().gs_base };
+            let offset = self.cfg.state + base;
+            self.push_state().at(LOAD_I64, offset).op(op::ADD_64);
+        }
+    }
+
+    /// A push of long mode's.
+    fn push_long(&mut self, size: u8) {
+        let value = if size == 8 { local::T64B } else { local::T2 };
+        self.b.set(value);
+        if self.loose {
+            self.stack_low(size);
+            self.loose_access(true);
+        } else {
+            let rsp = self.register(4);
+            self.b.get(rsp).i64(size as i32).op(op::SUB_64);
+            self.keep_whole();
+            self.check_held(size, true, Held::Window);
+            self.note_store(size);
+        }
+        self.b.get(local::ADDR).get(value);
+        self.store_guest(store_of(size), self.cfg.ram_base);
+        self.add_stack(-(size as i32));
     }
 
     /// Pushes an operand's address.
@@ -471,6 +494,8 @@ impl Emitter<'_> {
         }
         if operand.fs() {
             self.at_state(self.cfg.at().fs_base).op(op::ADD);
+        } else if self.is_long() && operand.segmented() {
+            self.at_state(self.cfg.at().gs_base).op(op::ADD);
         }
     }
 
@@ -620,6 +645,9 @@ impl Emitter<'_> {
 
     /// Pushes the value on wasm's stack to the guest's.
     pub fn push(&mut self, size: u8) {
+        if self.is_long() {
+            return self.push_long(size);
+        }
         self.b.set(local::T2);
         if let Some(run) = self.stack_run(true) {
             self.loose_access(true);

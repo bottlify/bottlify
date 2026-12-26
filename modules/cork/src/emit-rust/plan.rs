@@ -234,21 +234,22 @@ fn access_count(descriptor: u8) -> usize {
     if descriptor == 0 { 0 } else { 1 + (descriptor >> 7) as usize }
 }
 
-fn access_of(one: &Ins) -> u8 {
+/// `word`: a register's bytes, a push's and a pop's.
+fn access_of(one: &Ins, word: u8) -> u8 {
     let (op, dst) = (one.op, &one.ops[0]);
     match op {
         CALL | RET if one.narrow => return 0,
         CALL if dst.kind == REL || dst.kind == REG => return STACK | STORE,
         RET => return STACK,
         LEAVE => return if one.narrow { 0 } else { SAVED },
-        PUSH if one.size == 4 && (dst.kind == IMM || dst.is_reg(4)) => return STACK | STORE,
-        POP if dst.is_reg(4) => return STACK,
+        PUSH if one.size == word && (dst.kind == IMM || dst.is_reg(word)) => return STACK | STORE,
+        POP if dst.is_reg(word) => return STACK,
         _ => {}
     }
     let Some(at) = one.ops[..one.n as usize].iter().position(|operand| operand.kind == MEM) else {
         return 0;
     };
-    if one.repeats() || one.lock || one.ops[at].segmented() || one.ops[at].short()
+    if one.repeats() || one.lock || one.ops[at].segmented() || one.ops[at].shortened(word)
         || one.ops[..one.n as usize].iter().any(|operand| operand.kind == SEG) {
         return 0;
     }
@@ -268,34 +269,39 @@ fn access_of(one: &Ins) -> u8 {
             _ => 0,
         };
     }
-    let reads = matches!(op, MOV | MOVZX | MOVSX | ADD | SUB | ADC | SBB | AND | OR | XOR | CMP
+    let reads = matches!(op, MOV | MOVZX | MOVSX | MOVSXD | ADD | SUB | ADC | SBB | AND | OR | XOR | CMP
         | TEST | IMUL | BSF | BSR | CMOVCC);
     if at == 1 && reads { source } else { 0 }
 }
 
 /// Whether an instruction's accesses only read.
 pub fn reads_only(one: &Ins) -> bool {
-    let descriptor = access_of(one);
+    let descriptor = access_of(one, 4);
     descriptor != 0 && descriptor & STORE == 0
         || matches!(one.op, JMP | CALL | PUSH) && one.ops[0].kind == MEM
 }
 
-fn group_accesses_of(one: &Ins) -> u8 {
+fn group_accesses_of(one: &Ins, word: u8) -> u8 {
     if !one.memory && !matches!(one.op, PUSH | POP | CALL | RET | LEAVE) {
         return 0;
     }
-    if matches!(one.op, PUSH | CALL | JMP) && one.ops[0].kind == MEM && one.ops[0].size == 4
-        && !one.narrow && !one.ops[0].segmented() && !one.ops[0].short() {
+    if matches!(one.op, PUSH | CALL | JMP) && one.ops[0].kind == MEM && one.ops[0].size == word
+        && !one.narrow && !one.ops[0].segmented() && !one.ops[0].shortened(word) {
         return if one.op == JMP { OPERAND } else { OPERAND | PUSH_AFTER };
     }
-    access_of(one)
+    access_of(one, word)
 }
 
 /// The operand an access is by, or none for the stack's own.
-fn operand_of(one: &Ins, descriptor: u8, k: usize) -> Option<&Operand> {
+fn operand_of(one: &Ins, descriptor: u8, word: u8, k: usize) -> Option<Operand> {
     let source = descriptor & (STORE - 1);
-    const FRAME: Operand = Operand { kind: MEM, size: 4, base: 5, ..NONE };
-    if k > 0 || source == STACK { None } else if source == SAVED { Some(&FRAME) } else { Some(&one.ops[(source - OPERAND) as usize]) }
+    if k > 0 || source == STACK {
+        None
+    } else if source == SAVED {
+        Some(Operand { kind: MEM, size: word, base: 5, ..NONE })
+    } else {
+        Some(one.ops[(source - OPERAND) as usize])
+    }
 }
 
 struct Where {
@@ -307,19 +313,25 @@ struct Where {
     disp: i64,
 }
 
-fn place_of(one: &Ins, descriptor: u8, k: usize) -> Where {
+/// `code`: where the 4 GiB block its code lies in begins.
+fn place_of(one: &Ins, descriptor: u8, word: u8, k: usize, code: i64) -> Where {
     let store = k > 0 || descriptor & STORE != 0;
-    match operand_of(one, descriptor, k) {
-        None => Where { base: 4, index: -1, scale: 1, store, size: 4,
-            disp: if store { -4 } else { 0 } },
-        Some(operand) => Where {
-            base: operand.base,
-            index: operand.index,
-            scale: if operand.index < 0 { 1 } else { operand.scale as i64 },
-            store,
-            size: operand.size as i64,
-            disp: operand.disp(),
-        },
+    match operand_of(one, descriptor, word, k) {
+        None => Where { base: 4, index: -1, scale: 1, store, size: word as i64,
+            disp: if store { -(word as i64) } else { 0 } },
+        Some(operand) => {
+            // Past 2^53, where no access is let through, as the JavaScript's numbers round both ends.
+            let rounded = |at: i64| at as f64 as i64;
+            let disp = rounded(operand.disp() + if operand.rip() { code } else { 0 });
+            Where {
+                base: operand.base,
+                index: operand.index,
+                scale: if operand.index < 0 { 1 } else { operand.scale as i64 },
+                store,
+                size: rounded(disp + operand.size as i64) - disp,
+                disp,
+            }
+        }
     }
 }
 
@@ -343,7 +355,7 @@ impl Sources {
     }
 }
 
-pub fn describe_accesses(arena: &mut Arena, region: &Region) -> Sources {
+pub fn describe_accesses(arena: &mut Arena, region: &Region, word: u8) -> Sources {
     let count = region.blocks.len();
     let mut out = Sources { start_of: arena.table(count + 1, 0), ..Sources::none() };
     for s in 0..count {
@@ -355,7 +367,7 @@ pub fn describe_accesses(arena: &mut Arena, region: &Region) -> Sources {
     let mut n = 0;
     for block in region.blocks.items() {
         for one in region.code(block) {
-            out.descriptors[n] = group_accesses_of(one);
+            out.descriptors[n] = group_accesses_of(one, word);
             n += 1;
         }
     }
@@ -659,6 +671,8 @@ impl Selected {
 pub struct Asked<'a> {
     /// The width's registers.
     pub regs: usize,
+    /// Where the 4 GiB block of the code begins.
+    pub code: i64,
     pub sources: Sources,
     /// None for a block planned alone.
     pub edges: Option<&'a Edges>,
@@ -707,6 +721,8 @@ struct Planner<'a> {
     /// Reads of the region are left to their frames' tests: only a store has its pages tested. A
     /// block planned alone tests them all.
     masked: bool,
+    /// Where the 4 GiB block of its code begins.
+    code: i64,
     plan: WindowPlan,
     values: Values,
     child: T<i32>,
@@ -732,6 +748,10 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
+    fn word(&self) -> u8 {
+        self.values.regs as u8 / 2
+    }
+
     fn bucket(&self, base: i32, index: i32, scale: i32) -> usize {
         base.wrapping_mul(31).wrapping_add(index.wrapping_mul(7)).wrapping_add(scale) as usize
             & (self.buckets.len() - 1)
@@ -814,7 +834,7 @@ impl Planner<'_> {
             let descriptor = self.descriptors[n];
             for k in 0..access_count(descriptor) {
                 let at = if k > 0 { a += 1; !(a - 1) } else { n };
-                self.group(t, &place_of(&one, descriptor, k), at);
+                self.group(t, &place_of(&one, descriptor, self.word(), k, self.code), at);
             }
             self.values.effect(&one);
             while self.groups.n > mark {
@@ -1012,7 +1032,7 @@ impl Planner<'_> {
                 if g == 0 || self.depth[self.plan.row(g).next] >= self.depth[self.s] {
                     continue;
                 }
-                let w = place_of(&one, descriptor, k);
+                let w = place_of(&one, descriptor, self.word(), k, self.code);
                 let from = if w.base < 0 { -1 }
                     else { self.values.sym[w.base as usize] - self.initial };
                 let by = if w.index < 0 { -1 }
@@ -1273,8 +1293,8 @@ impl Planner<'_> {
                     }
                 }
                 if all {
-                    flags |= operand_of(&one, descriptor, 0)
-                        .map_or(4, |operand| operand.size as u32) << SIZE;
+                    flags |= operand_of(&one, descriptor, self.word(), 0)
+                        .map_or(self.word() as u32, |operand| operand.size as u32) << SIZE;
                     if same && !moves_stack(&one) {
                         flags |= DELTA;
                         check = group;
@@ -1306,6 +1326,7 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
         region: *region,
         descriptors: asked.sources.descriptors,
         masked: asked.edges.is_some() && !asked.check_reads,
+        code: asked.code,
         plan,
         values: Values { sym: [0; REGS], delta: [0; REGS], next: 0, regs: asked.regs },
         child: arena.aside_table(count, -1),
@@ -1451,7 +1472,7 @@ pub struct LoopPlan {
 }
 
 /// A loop's streams, or none where no access has a form of its own over the turns.
-pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usize)
+pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usize, code_block: i64)
     -> Option<LoopPlan>
 {
     let mut slots: T<u32> = arena.table(code.len(), 0);
@@ -1470,7 +1491,7 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
             let w = match string.get(k) {
                 Some(&(base, store)) => Where { base, index: -1, scale: 1, store,
                     size: one.size as i64, disp: 0 },
-                None => place_of(one, descriptor, k),
+                None => place_of(one, descriptor, regs as u8 / 2, k, code_block),
             };
             let root = if w.base < 0 { -1 } else { values.sym[w.base as usize] };
             let by = if w.index < 0 { -1 } else { values.sym[w.index as usize] };

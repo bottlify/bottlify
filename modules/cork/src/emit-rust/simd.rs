@@ -408,10 +408,8 @@ impl Emitter<'_> {
     /// of the same registers, moved since by a known amount, was tested in this block. If not, the
     /// test to come is remembered.
     fn aligned_already(&mut self, operand: &Operand) -> bool {
-        let block = if operand.rip() { (self.cfg.code_block as i64) << 32 } else { 0 };
-        let fixed = operand.disp() + block;
-        if operand.base < 0 && operand.index < 0 && !operand.segmented()
-            && (0..1 << 32).contains(&fixed) && fixed % 16 == 0 {
+        let fixed = self.fixed_address(operand);
+        if fixed >= 0 && fixed % 16 == 0 {
             return true;
         }
         let at = (self.block_index, self.at);

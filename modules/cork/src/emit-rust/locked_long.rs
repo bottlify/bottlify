@@ -18,7 +18,6 @@ use crate::region::{exit, local, name, Emitter, Refused};
 use crate::simd::PROTECTION;
 use crate::tables::*;
 use crate::width::LONG_WIDE;
-use crate::Why;
 
 /// Scratch no operand's address or value is made in.
 const OLD: u32 = LONG_WIDE;
@@ -260,12 +259,13 @@ impl Emitter<'_> {
     fn locked_bit_long(&mut self, one: &Ins, live: bool) {
         let (dst, which, size) = (&one.ops[0], &one.ops[1], one.size);
         if which.kind != IMM {
-            // The place of a bit a register names is made with the accesses' own code.
-            return self.nope(Why::LongMemory, one.eip);
+            self.bit_whole(dst, which, size, true);
+            self.note_store(size);
+        } else {
+            self.address_locked(dst, size);
+            self.read_op(which);
+            self.b.i32(size as i32 * 8 - 1).op(op::AND).set(local::COUNT);
         }
-        self.address_locked(dst, size);
-        self.read_op(which);
-        self.b.i32(size as i32 * 8 - 1).op(op::AND).set(local::COUNT);
         self.swap_long(size, OLD, &|e| {
             e.b.get(OLD).i64(1).get(local::COUNT).op(op::EXTEND_U).op(op::SHL_64);
             match one.op {

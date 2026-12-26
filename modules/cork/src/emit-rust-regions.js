@@ -231,7 +231,7 @@ export function rustEmitterBy(here, memory, place, module, { room, counts = fals
             layout.apic !== undefined ? layout.apic - layout.regs
                 : context.stateBase !== undefined ? 0xffffffff : 0,
             spaceBits(layout), (layout.codeBase ?? 0) / 2 ** 32,
-            Math.floor(layout.ramSize / 2 ** 32)],
+            Math.floor(layout.ramSize / 2 ** 32), layout.staleSpan ?? 0],
         config);
     };
 
