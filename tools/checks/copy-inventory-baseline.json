@@ -365,7 +365,7 @@
    "block into a JS array ([...])": 1
   },
   "src/layers/graphics/opengl/gpu.js": {
-   "block into block (.set)": 26,
+   "block into block (.set)": 25,
    "guest -> host (readMemory)": 5,
    "guest read use": 5
   },
@@ -517,6 +517,9 @@
    "block copied (.slice)": 2,
    "guest -> host (readMemory)": 1,
    "guest read use": 1
+  },
+  "src/layers/graphics/webgpu/internal/binding-sets.js": {
+   "block copied (.slice)": 1
   },
   "src/layers/graphics/webgpu/internal/bindings.js": {
    "block copied (.slice)": 1,
