@@ -33,8 +33,9 @@ const SPARE = 0x500000;
 const AREA = 2 * FRAME;
 const FILE = 0x1000000;
 const TURNS = 400;
-/** A trap each so many turns, and the one at which a mode passes to another. */
-const EVERY = 32, PASSES = 5;
+/** A trap each so many turns, the one at which a mode passes to another, and how many on it
+ * does again: far enough for a region to come back flat meanwhile. */
+const EVERY = 32, PASSES = 5, APART = 5;
 
 const LAYOUTS = {
     '32 bits': { bits: 32, code: 0x20000, far: 0x60000000 },
@@ -54,7 +55,7 @@ const MODES = {
     'reads tested from a fault on': { cork: {}, passes: ['faulted'] },
     'by the table from a frame laid elsewhere on': { cork: {}, passes: ['moved'] },
     'to the table and back': { cork: { tableAfter: 1, tableWait: 500 }, comes: true },
-    'to the table and back, both on the way': { cork: { tableAfter: 1, tableWait: 25 },
+    'to the table and back, both on the way': { cork: { tableAfter: 1, tableWait: 100 },
         passes: ['faulted', 'moved'], comes: true },
     'both, one after the other': { cork: {}, passes: ['faulted', 'moved'] },
     'over the run, frames put out': { cork: {}, passes: ['out', 'out'] },
@@ -193,7 +194,7 @@ async function run({ body, table }, { bits, code, far },
     /** @type {string[]} */
     const passed = [];
     h.onTrap(()=>{
-        const pass = passes[(traps++ - PASSES) / 2];
+        const pass = passes[(traps++ - PASSES) / APART];
         if (pass === 'faulted')
         {
             h.cork().readsFaulted();
