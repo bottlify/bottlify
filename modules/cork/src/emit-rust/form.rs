@@ -191,7 +191,52 @@ pub enum Text {
     Read { spans: T<[u32; 2]>, bytes: T<u8> },
 }
 
+/// The instructions met in the forming under way, by their address: a callee's are decoded to see how
+/// small it is, a region's to form it and then for its records, from the same bytes each time.
+struct Met {
+    /// The forming's number, by which an entry is its own.
+    turn: u32,
+    of: [(u32, u32); MET],
+    ins: [Ins; MET],
+}
+
+const MET: usize = 256;
+static mut MET_NOW: Met = unsafe { core::mem::zeroed() };
+
+fn met() -> &'static mut Met {
+    unsafe { &mut *core::ptr::addr_of_mut!(MET_NOW) }
+}
+
+/// Another text's instructions from here on.
+pub fn forget_met() {
+    let met = met();
+    met.turn = met.turn.wrapping_add(1);
+    if met.turn == 0 {
+        met.of.fill((0, 0));
+        met.turn = 1;
+    }
+}
+
 impl Text {
+    /// The instruction at an address, met before or not; `count`: the bytes asked for it, in order.
+    fn decode(&self, eip: u32, long: bool, count: &mut u32) -> Decoded {
+        let met = met();
+        let at = (eip ^ eip >> 9) as usize % MET;
+        if met.of[at] == (met.turn, eip) {
+            *count = met.ins[at].length as u32;
+            return Decoded::One(met.ins[at]);
+        }
+        let one = decode_by(&mut |address| {
+            *count += 1;
+            self.byte(address)
+        }, eip, long);
+        if let Decoded::One(one) = &one {
+            met.of[at] = (met.turn, eip);
+            met.ins[at] = *one;
+        }
+        one
+    }
+
     fn byte(&self, address: u32) -> u8 {
         match *self {
             // Bytes past the code read as `hlt`, so a region never runs off into them.
@@ -225,7 +270,7 @@ impl Text {
     /// The instruction a region has at an address, a call of a stub as that through its slot; one
     /// made as a routine is the call it was.
     fn one(&self, eip: u32, called: &[Called], long: bool) -> Ins {
-        let Decoded::One(one) = decode_by(&mut |address| self.byte(address), eip, long) else {
+        let Decoded::One(one) = self.decode(eip, long, &mut 0) else {
             unreachable!()
         };
         match called.iter().find(|call| call.eip == eip) {
@@ -370,29 +415,37 @@ impl Former {
     }
 
     fn read(&mut self, address: u32) -> u8 {
-        let page = address >> 12;
-        if page != self.last_page {
-            self.last_page = page;
-            add_page(&mut self.reads, page);
-        }
-        let n = self.spans.n;
-        let into = if n == 0 { u32::MAX } else { address.wrapping_sub(self.spans[n - 1][0]) };
-        if n > 0 && address >= self.spans[n - 1][0] && into <= self.spans[n - 1][1] {
-            if into == self.spans[n - 1][1] {
-                self.spans[n - 1][1] += 1;
-            }
-        } else {
-            if n == self.spans.t.len() {
-                merge(&mut self.spans);
-            }
-            self.spans.push([address, 1]);
-        }
+        self.note(address, 1);
         self.source(address)
     }
 
+    /// Notes so many bytes as read, 4096 at most: their pages, and the span they lie in.
+    fn note(&mut self, address: u32, count: u32) {
+        for page in [address >> 12, address.wrapping_add(count - 1) >> 12] {
+            if page != self.last_page {
+                self.last_page = page;
+                add_page(&mut self.reads, page);
+            }
+        }
+        if let Some(&[start, length]) = self.spans.items().last() {
+            let into = address.wrapping_sub(start);
+            if address >= start && into <= length {
+                let last = self.spans.n - 1;
+                self.spans[last][1] = length.max(into + count);
+                return;
+            }
+        }
+        if self.spans.n == self.spans.t.len() {
+            merge(&mut self.spans);
+        }
+        self.spans.push([address, count]);
+    }
+
     fn decode(&mut self, eip: u32) -> Decoded {
-        let long = self.asked.long;
-        decode_by(&mut |address| self.read(address), eip, long)
+        let mut count = 0;
+        let one = self.text.decode(eip, self.asked.long, &mut count);
+        self.note(eip, count);
+        one
     }
 
     fn ran(&self, address: u32) -> bool {
@@ -1567,6 +1620,7 @@ pub fn form_first(arena: &mut Arena, text: Text, entry: u32, top: u32, asked: As
 pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool)
     -> Result<(Region, Left), (Why, u32)>
 {
+    forget_met();
     let mark = arena.aside_mark();
     let mut f = Former {
         alone,

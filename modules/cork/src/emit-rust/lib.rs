@@ -442,6 +442,7 @@ pub extern "C" fn take_held(at: u32) {
     region.targets = form::with_room(arena, region.targets.items());
     let text = form::Text::Read { spans: region.sources.t, bytes: region.source_bytes };
     let count = region.blocks.items().iter().map(|block| block.count as usize).sum();
+    form::forget_met();
     region.decode(arena, text, count);
     unsafe { KEPT = Some((region, arena.mark())) };
 }

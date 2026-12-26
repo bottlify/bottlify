@@ -12,7 +12,7 @@
 
 import assert from 'node:assert/strict';
 import { MODE_64 } from '../decode/decoder.js';
-import { Answer, createRustEmitter, wordAt } from '../emit-rust.js';
+import { Answer, BEFORE, createRustEmitter, wordAt } from '../emit-rust.js';
 import { loadRustEmitter } from '../emit-rust-file.js';
 import { tellHelpers } from '../emit-rust-helpers.js';
 import { opcodeText } from '../emit-rust-opcodes.js';
@@ -28,7 +28,7 @@ const MODULE = await loadRustEmitter();
 export const CODE_AT = 0x1234, EMITTER_AT = (2 << 20) + 0x4560;
 export const MARKS = 1 << 12;
 /** What a translator's thread is given for all of the Rust: forming fits in it. */
-export const ROOM = 1 << 20;
+export const ROOM = BEFORE + (840 << 10);
 /** The bits of `Asked`'s first word that say the code is read where it runs, and is long mode's. */
 export const LIVE = 4;
 const LONG = 8, SLOTS_SHUT = 16;
