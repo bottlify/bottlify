@@ -21,14 +21,11 @@ import { viewsTo } from '@bottlify/cellar/advanced';
 export const ROLES = Object.freeze(['', 'engine', 'executor', 'graphics', 'process', 'keeper']);
 
 /**
- * A thread's slot. PLACE is the word it is asleep on, by its index from the memory's start and
- * one more: 0 awake, -1 a word outside the run's memory. SEEN, what it slept on; SINCE, when it
- * began, through the short sleeps one long wait is made of; LIMIT, the ms that sleep may last,
- * -1 for ever. Of the last sleep over: WOKE when, BY its place, FELL when it began, HOW it ended
- * (`ENDS`). LONG and those after it, the same of the longest sleep over since the page put LONG to
- * 0: how many microseconds, its place, when it ended and how. LOOPS, the waits its event loop has
- * out (`Atomics.waitAsync`), a place, what it saw and since when each, and LOOPED, when the last
- * of them was heard. Times are microseconds in 31 bits of the clock all threads share.
+ * A thread's slot: the sleep it is in, PLACE its word from the memory's start and one more (0
+ * awake, -1 a word of its own), what it SEEN there, SINCE when, through the short sleeps a long
+ * wait is made of, and its LIMIT in ms, -1 for none; the last one over, HOW it ended (`ENDS`);
+ * the longest since the page put LONG to 0; and LOOPS, the waits its event loop has out, a place,
+ * what it saw and since when each, the last heard at LOOPED. Times are microseconds in 31 bits.
  */
 export const SLOT = Object.freeze({ ROLE: 0, INDEX: 1, PLACE: 2, SEEN: 3, SINCE: 4, LIMIT: 5,
     WOKE: 6, BY: 7, FELL: 8, HOW: 9, LONG: 10, LONG_BY: 11, LONG_WOKE: 12,
@@ -73,6 +70,11 @@ const tableOf = (memory, at)=>{
     return new Int32Array(ints.buffer, at, TABLE_WORDS);
 };
 
+/** The word of the run's memory, from its start and one more; -1 for one of the thread's own.
+ * @param {Int32Array} words @param {number} word */
+const placeOf = (words, word)=>(
+    words.buffer.byteLength > OWN_BYTES ? words.byteOffset / 4 + word + 1 : -1);
+
 /**
  * Has this thread say where it sleeps from now on, the places it makes said by name, and every
  * worker it attaches to the run handed the table (`extra.sleeps`).
@@ -82,36 +84,55 @@ const tableOf = (memory, at)=>{
  */
 export function watchSleeps(run, at, role, index = 0){
     const table = tableOf(run.memory, at);
-    const number = ROLES.indexOf(role);
-    let slot = -1;
-    for (let n = 0; n < SLOTS && slot < 0; n++)
+    const slot = slotFor(table, ROLES.indexOf(role), index);
+    if (run.place)
     {
-        const from = HEAD + n * SLOT_WORDS;
-        // A thread of the same kind that is gone has its slot taken over.
-        if ((table[from + SLOT.ROLE] === number && table[from + SLOT.INDEX] === index)
-            || Atomics.compareExchange(table, from + SLOT.ROLE, 0, number) === 0)
+        namePlaces(run, table);
+    }
+    if (run.attach)
+    {
+        handOn(run, at);
+    }
+    if (slot >= 0)
+    {
+        tellWaits(table, slot);
+        if (typeof (/** @type {any} */ (Atomics)).waitAsync === 'function')
         {
-            slot = from;
+            tellLoops(table, slot);
         }
     }
-    namePlaces(run, table);
+}
+
+/** A thread's slot, empty: a free one, or that of a thread of the same name that is gone; -1 for
+ * none. @param {Int32Array} table @param {number} role @param {number} index */
+function slotFor(table, role, index){
+    for (let n = 0; n < SLOTS; n++)
+    {
+        const slot = HEAD + n * SLOT_WORDS;
+        if ((table[slot + SLOT.ROLE] === role && table[slot + SLOT.INDEX] === index)
+            || Atomics.compareExchange(table, slot + SLOT.ROLE, 0, role) === 0)
+        {
+            table.fill(0, slot + SLOT.PLACE, slot + SLOT_WORDS);
+            table[slot + SLOT.INDEX] = index;
+            return slot;
+        }
+    }
+    return -1;
+}
+
+/** @param {Run} run @param {number} at */
+function handOn(run, at){
     const { attach } = run;
-    if (attach)
-    {
-        run.attach = (/** @type {any} */ worker, /** @type {any} */ options = {})=>
-            attach.call(run, worker, { ...options, extra: { ...options.extra, sleeps: at } });
-    }
-    if (slot < 0)
-    {
-        return;
-    }
-    table.fill(0, slot + SLOT.PLACE, slot + SLOT_WORDS);
-    table[slot + SLOT.INDEX] = index;
-    /** The word of the run's memory, from its start and one more; -1 for one of another. */
-    const placeOf = (/** @type {Int32Array} */ words, /** @type {number} */ word)=>(
-        words.buffer.byteLength > OWN_BYTES ? words.byteOffset / 4 + word + 1 : -1);
+    run.attach = (/** @type {any} */ worker, /** @type {any} */ options)=>
+        attach.call(run, worker, { ...options, extra: { ...options?.extra, sleeps: at } });
+}
+
+/** `Atomics.wait` said. @param {Int32Array} table @param {number} slot */
+function tellWaits(table, slot){
     const { wait } = Atomics;
-    let [lastPlace, lastSeen, fell] = [0, 0, 0];
+    let lastPlace = 0;
+    let lastSeen = 0;
+    let fell = 0;
     let goesOn = false;
     /** @type {any} */ (Atomics).wait = (/** @type {Int32Array} */ words,
         /** @type {number} */ word, /** @type {number} */ seen, ms = Infinity)=>
@@ -158,48 +179,45 @@ export function watchSleeps(run, at, role, index = 0){
             Atomics.store(table, slot + SLOT.PLACE, 0);
         }
     };
+}
+
+/** `Atomics.waitAsync` said. @param {Int32Array} table @param {number} slot */
+function tellLoops(table, slot){
     const { waitAsync } = /** @type {any} */ (Atomics);
-    if (typeof waitAsync === 'function')
+    /** The waits out, by their place in the slot. @type {number[]} */
+    const out = new Array(LOOPS).fill(0);
+    let asked = 0;
+    /** @type {any} */ (Atomics).waitAsync = (/** @type {Int32Array} */ words,
+        /** @type {number} */ word, /** @type {number} */ seen, ms = Infinity)=>
     {
-        /** The waits out, by their place in the slot. @type {number[]} */
-        const out = new Array(LOOPS).fill(0);
-        let asked = 0;
-        /** @type {any} */ (Atomics).waitAsync = (/** @type {Int32Array} */ words,
-            /** @type {number} */ word, /** @type {number} */ seen, ms = Infinity)=>
+        const answer = waitAsync(words, word, seen, ms);
+        if (answer?.async === true)
         {
-            const answer = waitAsync(words, word, seen, ms);
-            if (answer?.async === true)
-            {
-                const mine = ++asked;
-                // A free place, or the one of the wait out the longest.
-                const n = out.indexOf(0) >= 0 ? out.indexOf(0) : out.indexOf(Math.min(...out));
-                out[n] = mine;
-                const from = slot + SLOT.LOOPS + n * LOOP_WORDS;
-                table[from + 1] = seen;
-                table[from + 2] = stampNow();
-                Atomics.store(table, from, placeOf(words, word));
-                answer.value.then(()=>{
-                    table[slot + SLOT.LOOPED] = stampNow();
-                    if (out[n] === mine)
-                    {
-                        out[n] = 0;
-                        Atomics.store(table, from, 0);
-                    }
-                });
-            }
-            return answer;
-        };
-    }
+            const mine = ++asked;
+            // A free place, or the one of the wait out the longest.
+            const n = out.indexOf(0) >= 0 ? out.indexOf(0) : out.indexOf(Math.min(...out));
+            out[n] = mine;
+            const from = slot + SLOT.LOOPS + n * LOOP_WORDS;
+            table[from + 1] = seen;
+            table[from + 2] = stampNow();
+            Atomics.store(table, from, placeOf(words, word));
+            answer.value.then(()=>{
+                table[slot + SLOT.LOOPED] = stampNow();
+                if (out[n] === mine)
+                {
+                    out[n] = 0;
+                    Atomics.store(table, from, 0);
+                }
+            });
+        }
+        return answer;
+    };
 }
 
 /** What this thread places in the run said by name and length.
  * @param {Run} run @param {Int32Array} table */
 function namePlaces(run, table){
     const { place } = run;
-    if (!place)
-    {
-        return;
-    }
     run.place = (/** @type {number} */ bytes, /** @type {{ name?: string }} */ options)=>{
         const at = place.call(run, bytes, options);
         const text = String(options?.name ?? '').slice(0, NAME_CHARS).padEnd(NAME_CHARS, '\0');

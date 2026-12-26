@@ -102,15 +102,13 @@ function standing(one, places, now, wordNow){
 }
 
 /**
- * Watches a run's frames from the page.
+ * Watches a run's frames from the page, and answers what ends it. `at`: the table; `shown`: how
+ * many frames were shown; `now` and `every`: the page's clock and its timer.
  *
- * @param {Object} options
- * @param {WebAssembly.Memory} options.memory @param {number} options.at  the table
- * @param {() => number} options.shown  how many frames were shown
- * @param {(line: string) => void} options.say
- * @param {() => number} [options.now]  the page's clock, in ms
- * @param {(look: () => void, ms: number) => () => void} [options.every]
- * @returns {() => void} ends it
+ * @param {{ memory: WebAssembly.Memory, at: number, shown: () => number,
+ *     say: (line: string) => void, now?: () => number,
+ *     every?: (look: () => void, ms: number) => () => void }} options
+ * @returns {() => void}
  */
 export function watchStalls({ memory, at, shown, say, now = ()=>performance.now(),
     every = (look, ms)=>{
