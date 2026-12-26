@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createMemory } from '@bottlify/cellar';
 import * as engine from '../../../../../cork/src/index-rust.js';
+import { RUST_BYTES } from '../../../../../cork/src/runtime/emitters.js';
 import { random } from '../../../../../cork/src/testing/sequences.js';
 import { testAccount } from '../testing.fixture.js';
 import { createCorkHost } from './cork-host.js';
@@ -23,15 +24,19 @@ const IMAGES = new URL('../../../../../cork/bench/micro/images/', import.meta.ur
 const IMAGE_BASE = 0x401000, ENTRY_VECTOR = 0x7000, STACK = 0x800000;
 const CALLS = 6;
 
-/** @param {string} name @param {() => boolean} refuses */
-async function sumsOf(name, refuses){
+/** @param {string} name @param {(what: string, bytes: number) => boolean} refuses  a place
+ * @param {() => boolean} [full]  whether the run has no page free */
+async function sumsOf(name, refuses, full = ()=>false){
     const image = new Uint8Array(readFileSync(new URL(`${name}-x87.bin`, IMAGES)));
     const memory = await createMemory({ memory: { hot: 128 << 20 } });
     let begun = false;
     let refused = 0;
-    const run = /** @type {typeof memory} */ (Object.create(memory, { place: {
-        value: (/** @type {number} */ bytes, /** @type {any} */ options)=>{
-            if (begun && refuses())
+    // A batch takes its room of those free before it asks for a place.
+    const pages = Object.create(memory.pages, { free: {
+        value: ()=>(begun && full() ? 0 : memory.pages.free()) } });
+    const run = /** @type {typeof memory} */ (Object.create(memory, { pages: { value: pages },
+        place: { value: (/** @type {number} */ bytes, /** @type {any} */ options)=>{
+            if (begun && refuses(options?.name, bytes))
             {
                 refused++;
                 throw Object.assign(new RangeError(`no room for ${bytes} bytes`),
@@ -91,4 +96,28 @@ for (const name of ['crc', 'load', 'vcall', 'game'])
                 assert.equal(short.did.refused?.batch ?? 0, 0, 'no module refused');
             });
     }
+}
+
+for (const name of ['game', 'vcall'])
+{
+    test(`${name}, no page free for its batches for a while: translated once there is one`,
+        { timeout: 120_000 }, async t=>{
+            const whole = await sumsOf(name, ()=>false);
+            // The translator has its own places; its batches then find none, more often than any
+            // region is asked for again at once.
+            let placed = false, asked = 0;
+            const full = ()=>placed && asked < 40;
+            const short = await sumsOf(name, (what, bytes)=>{
+                const refused = what === 'emit' && full();
+                placed ||= what === 'emit' && bytes === RUST_BYTES;
+                asked += Number(refused);
+                return refused;
+            }, full);
+            t.diagnostic(`${short.refused} refused, ${short.did.noTables} waited; regions `
+                + `${whole.did.regions}, ${short.did.regions}`);
+            assert.deepEqual(short.sums, whole.sums);
+            assert.deepEqual(short.said, []);
+            assert.ok(short.refused >= 40, 'room was refused');
+            assert.ok(short.did.regions > 0, 'and code was translated');
+        });
 }

@@ -363,7 +363,7 @@ const EMITTED = {
     // Each copy of a loop's body tests its vectors' alignment; a predicted call meets a copy.
     314: 'd9345f0919701747',
     // A jump with an operand-size prefix goes to 16 bits, one short told for it among these.
-    316: '5c2b375135806625',
+    317: '5c2b375135806625',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

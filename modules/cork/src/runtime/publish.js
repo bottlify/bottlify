@@ -21,7 +21,7 @@ import { soundPart } from './refused-module.js';
 import { Cut } from './cut-module.js';
 import { formationOf } from '../region-told.js';
 import { addFirstCalls } from './first-calls.js';
-import { NO_STRETCH, ROOM } from './emitters.js';
+import { NO_STRETCH, lacksRoom } from './emitters.js';
 import { relinkJob } from './relink-job.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
@@ -661,7 +661,7 @@ export function createPublish(state, onPublished){
             {
                 counts.emitters.again++;
             }
-            else if (message === NO_STRETCH || message.endsWith(ROOM))
+            else if (lacksRoom(message))
             {
                 // The run had no range more to lend it (`lendMore`), or was long in saying so.
                 counts.emitters.again++;
