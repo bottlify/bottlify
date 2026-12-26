@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { globSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT } from '../lib/common.mjs';
-import { PACKAGES, asked, filesOf, summaryOf } from './test-stages.mjs';
+import { PACKAGES, asked, filesOf, summaryOf, untriedOf } from './test-stages.mjs';
 
 test('words name stages and packages, none of either is all, and an unknown one is refused', ()=>{
     const all = Object.keys(PACKAGES);
@@ -61,4 +61,15 @@ test('a run over another Cellar than the one needed says so at its end, and one 
     {
         assert.equal(summaryOf({ state, line }, report), `${line}\n${report[0]}`);
     }
+});
+
+test('the files whose hosts the Rust made nothing in are named, with why', ()=>{
+    assert.deepEqual(untriedOf([
+        { file: 'b', regions: 0 }, { file: 'b', regions: 1 },
+        { file: 'a', regions: 0 },
+        { file: 'd', java: ['store', 'leafBytes'] }, { file: 'd', java: ['store'] },
+        { file: 'c', regions: 1 }, { file: 'c', java: ['translateFirst'] }]),
+    ['  a: no code made', '  c: some by the JavaScript (translateFirst)',
+        '  d: by the JavaScript (leafBytes, store)']);
+    assert.deepEqual(untriedOf([]), []);
 });

@@ -24,14 +24,16 @@
  *
  * With `--rust` a program of core's tests that names no translator has the one in Rust, on the
  * thread that runs it (`cork-emitter.js`): a page's run has that one, Node's the reference in
- * JavaScript.
+ * JavaScript. So has a host a test builds itself, and the files whose hosts the Rust made no code
+ * in, or that ask for what the JavaScript alone does, are named at the end: green there, they say
+ * nothing of the Rust.
  *
  * A path runs the tests under it alone, unit and integration, and none there is a failure.
  * Not by `node --test` itself: that keeps every engine a file made until the file ends
  * (file-views.itest.js: 8 GB so, 1.7 here).
  */
 
-import { existsSync, globSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -132,12 +134,40 @@ export function filesOf(name, stage, paths = []){
 export const summaryOf = (cellar, report)=>
     [...cellar.state === 'right' ? [] : [cellar.line], ...report].join('\n');
 
+/** @typedef {{ file: string, regions?: 0 | 1, java?: string[] }} HostTold  a line of the pass's
+ *     (`modules/core/test/rust-pass/cork-host.js`) */
+
+/**
+ * The files whose own hosts were not tried on the Rust, all or some, and why.
+ *
+ * @param {HostTold[]} told @returns {string[]}
+ */
+export function untriedOf(told){
+    const files = Map.groupBy(told, one=>one.file);
+    return [...files].sort(([a], [b])=>(a < b ? -1 : 1)).flatMap(([file, lines])=>{
+        const why = [...new Set(lines.flatMap(one=>one.java ?? []))].sort().join(', ');
+        const made = lines.some(one=>one.regions === 1);
+        return made && why === '' ? [] : [`  ${file}: ${made ? 'some by the JavaScript'
+            : why === '' ? 'no code made' : 'by the JavaScript'}${why && ` (${why})`}`];
+    });
+}
+
+/** @param {string} path @returns {HostTold[]} */
+const hostsTold = path=>(existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean)
+    .map(line=>JSON.parse(line)) : []);
+
 function main(){
     const { stages, packages, paths, byRust, limitMs } = asked(process.argv.slice(2));
     const cellar = cellarStanding({ root: ROOT });
     console.error(cellar.line);
     mkdirSync(REPORTS, { recursive: true });
     const statusFile = join(REPORTS, 'test-progress.txt');
+    const hostsFile = join(REPORTS, 'rust-hosts.jsonl');
+    rmSync(hostsFile, { force: true });
+    if (byRust)
+    {
+        process.env.BOTTLIFY_RUST_PASS = hostsFile;
+    }
     /** @type {string[]} */
     const report = [];
     let failed = false;
@@ -178,6 +208,9 @@ function main(){
                 + ` ${skipped} skipped`, ...failures.map(line=>`  ${line}`));
         }
     }
+    const untried = untriedOf(hostsTold(hostsFile));
+    untried.length > 0
+        && report.push('NOT TRIED ON THE RUST, of the hosts tests build:', ...untried);
     if (report.length === 0)
     {
         failed = true;

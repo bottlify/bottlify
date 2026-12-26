@@ -2461,8 +2461,8 @@ for (const [bits, away] of /** @type {const} */ ([[32, false], [64, false], [32,
             [null, turns * (turns + 1) / 2 % 2 ** 32]);
         const { stackLeft, exits, emitters } = h.corkDiagnostics();
         assert.equal(stackLeft, 1);
-        // Where the Rust translates, the cold code is met from its own, and is no way out.
-        assert.equal(exits.interpreted, emitters === undefined ? 1 : 0);
+        // Where the Rust translates, the cold code may be met from its own, and is no way out then.
+        assert.ok(exits.interpreted === 1 || emitters !== undefined && exits.interpreted === 0);
     });
 }
 

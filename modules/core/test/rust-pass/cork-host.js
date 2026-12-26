@@ -5,19 +5,19 @@
  */
 
 /**
- * cork-host.rust - the host as the tests that build one themselves have it in a pass by the Rust
- * (`tools/run/test-stages.mjs --rust`; `process/rust-here.preload.js` puts it in the host's
+ * cork-host - the host as the tests that build one themselves have it in a pass by the Rust
+ * (`tools/run/test-stages.mjs --rust`; `src/process/rust-here.preload.js` puts it in the host's
  * place): what names no emitter is translated by the Rust, on this thread, and what asks for what
  * the JavaScript alone does is left to it and said by name, not passed off as tried.
  */
 
 import { appendFileSync } from 'node:fs';
-import * as inJavaScript from '../../../../../cork/src/index.js';
-import * as byRust from '../../../../../cork/src/index-rust.js';
-import { JAVASCRIPT_ONLY } from '../../../process/cork-emitter.js';
-import { createCorkHost as create } from './cork-host.js';
+import * as inJavaScript from '../../../cork/src/index.js';
+import * as byRust from '../../../cork/src/index-rust.js';
+import { JAVASCRIPT_ONLY } from '../../src/process/cork-emitter.js';
+import { createCorkHost as create } from '../../src/layers/cpu/internal/cork-host.js';
 
-export * from './cork-host.js';
+export * from '../../src/layers/cpu/internal/cork-host.js';
 
 await byRust.loadTranslatorHere(false);
 await byRust.loadTranslatorHere(true);
@@ -77,6 +77,8 @@ export function createCorkHost(config){
     // The Rust reads the program where a program lies, in the run's memory: a host whose RAM is a
     // memory of its own, as no program's is, it would find no code in.
     config.space === undefined && java.push('RAM outside the run');
+    // The store of translations is the JavaScript's (A363).
+    cork.store && java.push('store');
     if (java.length > 0)
     {
         tell({ java });

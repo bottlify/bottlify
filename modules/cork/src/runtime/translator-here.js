@@ -23,9 +23,11 @@ const modules = new Map();
 /** Loads what such a translator is made of, for the runtimes this thread makes after.
  * @param {boolean} [wide]  for a memory64 */
 export async function loadTranslatorHere(wide = false){
+    // cold: once a thread, before its first run.
     const [{ emittingByRust }, { connection }, module] = await Promise.all([
         import('./translating-rust.js'), import('./translating.js'), loadRustEmitter(wide)]);
     modules.set(wide, module);
+    // cold: with it.
     const { rustEmitter } = await emittingByRust().load();
     const here = { rustEmitter, moduleOf: (/** @type {boolean} */ asked)=>{
         const found = modules.get(asked);
