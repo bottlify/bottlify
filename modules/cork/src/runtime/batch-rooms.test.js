@@ -21,6 +21,8 @@ import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded
 import { createBatchRooms, piecesOf } from './batch-rooms.js';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
 import { emitBatch } from './emit-built.js';
+import { openTranslationWorker } from './translator.js';
+import { translatorWorkerUrl } from './translators.js';
 import { ownLayout } from './layout.js';
 import * as recordFrames from './record-frame.js';
 import { resultsOf } from '../testing/batch-results.fixture.js';
@@ -330,6 +332,61 @@ test('beside a program\'s homes a batch has the cache move nothing and waits for
         assert.ok(ranges >= 8, `${ranges} ranges`);
     }
 });
+
+test('a batch that outgrows the pages it was lent asks for as many more, and goes into no array',
+    { timeout: 120000 }, async()=>{
+        for (const [seed, most] of [[3, 0], [11, 400], [29, 3000]])
+        {
+            const run = await watchedRun();
+            /** @type {Map<string, string>} */
+            const records = new Map();
+            const store = { lent: true, get: async()=>null,
+                /** @param {string} key @param {Uint8Array} bytes
+                 * @param {{ framed?: Uint8Array }} [options] */
+                put: async(key, bytes, options)=>{
+                    // Read late, as a cache's writing is.
+                    await turn();
+                    const record = options?.framed ? recordFrames.unframe(options.framed) : bytes;
+                    records.set(key, hashOf(/** @type {Uint8Array} */ (record)));
+                } };
+            const config = { translators: 0, run, store };
+            const inline = await observe(seed, { worker: false, run });
+            const whole = await observe(seed, { ...config, worker: true, translators: 1 });
+            const kept = new Map(records);
+            records.clear();
+            let asked = 0, own = 0;
+            const short = await observe(seed, { ...config, worker: true }, async m=>{
+                const { post, onMessage, ...rest } = /** @type {any} */ (
+                    await openTranslationWorker(String(translatorWorkerUrl())));
+                m.runtime.attachTranslator?.({ ...rest,
+                    post: (/** @type {any} */ message, /** @type {any[]} */ transfer)=>{
+                        const { room } = message;
+                        post(room ? { ...message, room: room.map((/** @type {Uint8Array} */ one)=>
+                            one.subarray(0, most)) } : message, transfer);
+                    },
+                    onMessage: (/** @type {(data: any) => void} */ heard)=>
+                        onMessage((/** @type {any} */ data)=>{
+                            asked += data.needs === undefined ? 0 : 1;
+                            own += data.made?.own ?? 0;
+                            heard(data);
+                        }) });
+                return 1;
+            });
+            assert.ok(asked > 0, `seed ${seed}: none asked`);
+            assert.equal(own, 0);
+            assert.deepEqual(short.runs, inline.runs);
+            assert.deepEqual(whole.runs, inline.runs);
+            await turn();
+            assert.equal(run.rooms(), 0, 'every range given back');
+            const modules = (/** @type {Map<string, string>} */ of)=>[...of].filter(([key])=>
+                key.includes('/module/')).sort();
+            assert.ok(modules(kept).length > 0);
+            for (const [key, hash] of modules(records))
+            {
+                assert.equal(hash, kept.get(key) ?? hash, 'the record it is stored as');
+            }
+        }
+    });
 
 /** Programs down the translation worker, by what the run gives its batches. */
 for (const none of [false, true])

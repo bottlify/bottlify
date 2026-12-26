@@ -12,6 +12,7 @@
  */
 
 import { PAGE_BYTES, bufferReaching } from '@bottlify/cellar';
+import { atWorkspaceEnd } from '../emit/workspace.js';
 import { giveSpare, sharesPages, spareCount, takeSpare } from './spare-pages.js';
 
 /** @typedef {import('../emit/workspace.js').WorkspaceRun} WorkspaceRun */
@@ -45,18 +46,45 @@ function compilesShared(range){
     return compiles;
 }
 
+/** Where this thread makes what its batch's ranges have no room for, until it is lent more, and
+ * how much of it the batch under way took. */
+let spilt = new Uint8Array(0);
+let spiltTo = 0;
+/** The most of it kept from one batch for the next. */
+const SPILT_KEPT = 1 << 20;
+atWorkspaceEnd(()=>{
+    spilt = new Uint8Array(0);
+});
+
+/** @param {number} length @returns {Uint8Array} */
+function spill(length){
+    if (spiltTo + length > spilt.length)
+    {
+        spilt = new Uint8Array(Math.max(length, 2 * spilt.length, 1 << 16));
+        spiltTo = 0;
+    }
+    const at = spiltTo;
+    spiltTo = Math.ceil((at + length) / 8) * 8;
+    return spilt.subarray(at, at + length);
+}
+
 /**
  * Takes pieces of the ranges a worker's batch was lent, each from the smallest rest it fits,
  * so the longest is left for the module, which comes last. `needed` counts all pieces, so
- * the next batch's room holds them; `own`, those that went into arrays of their own.
+ * the next batch's room holds them; `own`, those that went into arrays of their own. With
+ * `asks`, what no rest holds is made in a room of the thread's, and `spilt` lists it: the worker
+ * asks for as many bytes more once it knows them (`moreFor`).
  *
- * @param {Uint8Array[] | null | undefined} ranges
+ * @param {Uint8Array[] | null | undefined} ranges @param {boolean} [asks]
  */
-export function piecesOf(ranges){
+export function piecesOf(ranges, asks = false){
+    spiltTo = asks ? 0 : spiltTo;
     const rests = [...ranges ?? []];
     const room = {
         needed: 0,
         own: 0,
+        /** @type {Uint8Array[]} */
+        spilt: [],
         /** @param {number} length @returns {Uint8Array} */
         take(length){
             const whole = Math.ceil(length / 8) * 8;
@@ -70,6 +98,12 @@ export function piecesOf(ranges){
                     best = i;
                 }
             }
+            if (best < 0 && asks)
+            {
+                const bytes = spill(length);
+                room.spilt.push(bytes);
+                return bytes;
+            }
             if (best < 0)
             {
                 room.own += length;
@@ -81,6 +115,46 @@ export function piecesOf(ranges){
         },
     };
     return room;
+}
+
+/**
+ * What of a batch goes back and lies in the thread's room, and how many bytes it is.
+ * @param {ReturnType<typeof piecesOf>} room
+ * @param {{ module: Uint8Array, framed?: Uint8Array }} batch
+ */
+export function moreFor({ spilt: made }, { module, framed }){
+    return (made.includes(module) ? Math.ceil(module.length / 8) * 8 : 0)
+        + (framed !== undefined && made.includes(framed) ? framed.length : 0);
+}
+
+/**
+ * Those pieces moved to the room lent for them, or to arrays where none was free. The record made
+ * in the module's place stays behind: it goes back framed (`framed`), or there is none.
+ * @param {ReturnType<typeof piecesOf>} room
+ * @param {{ module: Uint8Array, packed?: Uint8Array, framed?: Uint8Array }} batch
+ * @param {Uint8Array | null} more
+ */
+export function moveSpilt(room, batch, more){
+    let at = 0;
+    /** @param {Uint8Array} bytes */
+    const moved = bytes=>{
+        if (!room.spilt.includes(bytes))
+        {
+            return bytes;
+        }
+        room.own += more === null ? bytes.length : 0;
+        const to = more === null ? new Uint8Array(bytes.length)
+            : more.subarray(at, at + bytes.length);
+        at += Math.ceil(bytes.length / 8) * 8;
+        to.set(bytes);
+        return to;
+    };
+    const { module, framed } = batch;
+    batch.module = moved(module);
+    batch.packed = batch.module === module ? batch.packed : undefined;
+    batch.framed = framed && moved(framed);
+    room.spilt.length = 0;
+    spilt = spilt.length > SPILT_KEPT ? new Uint8Array(0) : spilt;
 }
 
 /**
@@ -208,6 +282,9 @@ export function createBatchRooms(run, refused, clock = ()=>0){
             counts.none += ranges.length === 0 ? 1 : 0;
             return ranges.length === 0 ? null : ranges;
         },
+        /** One more range for a batch whose own were too short; null where none is free.
+         * @param {number} bytes */
+        more: bytes=>lend(bytes, 1)[0] ?? null,
         /** Ranges lent for no batch come back: they say nothing of what the next needs.
          * @param {Uint8Array[] | null} ranges */
         back(ranges){

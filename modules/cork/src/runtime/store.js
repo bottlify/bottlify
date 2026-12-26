@@ -883,8 +883,10 @@ export function createStore(state){
     const storeModule = (store, batch)=>{
         const key = moduleKey(namespace, batch.module, batch.digest);
         const { module, packed, framed } = batch;
-        const put = store.put(key, packed ?? packRegion({ module, labels: [], cut: [], entryTop: 0,
-            instructions: 0 }, cacheVersion, true), framed ? { framed } : undefined)?.catch(()=>{});
+        // Framed, its record as it was packed is not read.
+        const put = store.put(key, packed ?? framed ?? packRegion({ module, labels: [], cut: [],
+            entryTop: 0, instructions: 0 }, cacheVersion, true),
+        framed ? { framed } : undefined)?.catch(()=>{});
         if (put !== undefined)
         {
             rt.batchRooms.readUntil(module, put);

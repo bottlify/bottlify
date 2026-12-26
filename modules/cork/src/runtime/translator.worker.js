@@ -11,7 +11,7 @@
 
 import './last-words.js';
 import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
-import { piecesOf } from './batch-rooms.js';
+import { moreFor, moveSpilt, piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { moduleDigest, packRegion } from './cache.js';
@@ -104,6 +104,12 @@ function connection(send, loan = null){
     let maps = null;
     /** @param {number} length */
     const take = length=>room.take(length);
+    /** A batch made that has no room to go back in, until it is lent some, and what is said of it.
+     * @type {{ batch: import('./emit-built.js').BuiltBatch, said: { id: number } } | null} */
+    let waiting = null;
+    /** @param {import('./emit-built.js').BuiltBatch} batch @param {{ id: number }} said */
+    const sendMade = (batch, said)=>send({ ...said, record: writeAnswer(words, batch),
+        made: { needed: room.needed, own: room.own } }, transferOf(batch));
     /** @type {any} */
     let setup;
     const progress = loan && loan.place.count > JOB ? loan.view.subarray(JOB, JOB + 1) : undefined;
@@ -149,6 +155,7 @@ function connection(send, loan = null){
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
+     *     more?: Uint8Array | null,
      *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null,
@@ -182,6 +189,18 @@ function connection(send, loan = null){
             return;
         }
         const { id, storeVersion, frames } = data;
+        if (data.more !== undefined)
+        {
+            if (waiting?.said.id === id)
+            {
+                const { batch, said } = waiting;
+                waiting = null;
+                moveSpilt(room, batch, data.more);
+                sendMade(batch, said);
+                ring();
+            }
+            return;
+        }
         const { layout, features, options } = setup;
         if (data.from !== undefined)
         {
@@ -213,7 +232,7 @@ function connection(send, loan = null){
         next = job ? started + interval : 0;
         Object.assign(options, data.options);
         options.progress = began;
-        room = piecesOf(data.room);
+        room = piecesOf(data.room, !!data.room);
         options.room = take;
         try
         {
@@ -260,19 +279,27 @@ function connection(send, loan = null){
                     write(batch.framed = take(length));
                 }
             }
-            const record = writeAnswer(words, batch);
             const busyMs = performance.now() - started;
             // The part of `busyMs` the batch does not time itself (its emitting and encoding are
             // `emitMs` and `encodeMs`).
             const packMs = started + busyMs - packAt;
-            send({ id, record, ...waits, busyMs, packMs, ...formed === null ? {}
-                : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
-            made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));
                 loan.add(REGIONS, batch.rows.count);
                 loan.store(BEGAN, 0);
+            }
+            const said = { id, ...waits, busyMs, packMs, ...formed === null ? {}
+                : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } } };
+            const needs = moreFor(room, batch);
+            if (needs === 0)
+            {
+                sendMade(batch, said);
+            }
+            else
+            {
+                waiting = { batch, said };
+                send({ id, needs }, []);
             }
         }
         catch (e){

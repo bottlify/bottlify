@@ -586,7 +586,8 @@ export function engineContractProblem(engineModule, url){
  *     store that lets records go by their last use keeps the two together only as far as a
  *     region read reads its module too, and a region whose module went is a miss
  *     (`missNoModule`). `framed` is the same record framed already (`RecordFrames`), by the
- *     translation worker that made it: a store that keeps records framed takes it as it is.
+ *     translation worker that made it: a store that keeps records framed takes it as it is, and
+ *     reads no `bytes` then, which may be the frame's.
  * @property {boolean} [lent]  Whether `put` only borrows its bytes: it has read them once its
  *     promise settles, so a batch module is put from the run's memory where it was made, and
  *     its range given back then. A store without it is handed an array of its own. Optional.

@@ -691,6 +691,19 @@ export function createTranslators(state){
                 translator.asked.delete(data.compile);
                 return;
             }
+            if (typeof data?.needs === 'number')
+            {
+                // Its batch is made and has no room to go back in (`moreFor`).
+                const { pending } = translator;
+                if (pending !== null && data.id === pending.id)
+                {
+                    pending.heard = performance.now();
+                    const more = batchRooms.more(data.needs);
+                    pending.room = more === null ? pending.room : [...pending.room ?? [], more];
+                    translator.adapter.post({ id: data.id, more }, []);
+                }
+                return;
+            }
             if (typeof data?.alive === 'number')
             {
                 // Its sign of life, and the job it is on (`overdue`'s clock).
