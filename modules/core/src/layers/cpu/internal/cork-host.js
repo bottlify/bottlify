@@ -4722,7 +4722,7 @@ export function createCorkHost(config){
             const entry = exact ? -1 : runtime.entryOf(at, x87Top());
             if (entry >= 0 && astray)
             {
-                const forced = interpretRange(at, 1, true);
+                const forced = interpretRange(at, remaining, true);
                 espAstray += forced;
                 remaining -= forced;
                 ran += forced;
@@ -4892,8 +4892,8 @@ export function createCorkHost(config){
             if (stepped === 0 && eip() === at && !stopped)
             {
                 // A budget of zero, or a first instruction that retired
-                // nothing: force one instruction rather than spinning on it.
-                const forced = interpretRange(at, 1, true);
+                // nothing: forced on rather than spun on.
+                const forced = interpretRange(at, remaining, true);
                 runtime.forcedStep(at, x87Top(), 'interpreter retired nothing');
                 remaining -= forced;
                 ran += forced;
