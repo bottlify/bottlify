@@ -1,32 +1,49 @@
 {
     "kinds": {
         "pointer": "a pointer alone, no structure around it: a call's out pointer, a slot or an array of pointers, read and written by the port at the process's width",
-        "value": "a number alone, no structure around it: a DWORD, an int or a stream's 64-bit place a call answers through a pointer, or a palette's colour, the same at both widths",
+        "value": "a number alone or an array of them, no structure around it: a DWORD, an int or a stream's 64-bit place a call answers through a pointer, or a palette's colours, the same at both widths",
         "pixel": "a byte of a picture's own bits",
-        "template": "a dialog template: packed WORDs and DWORDs of a resource, with no pointer in it and strings of any length between, the same at both widths"
+        "template": "a dialog template: packed WORDs and DWORDs of a resource, with no pointer in it and strings of any length between, the same at both widths",
+        "flat": "a structure with no pointer, handle or other field of the pointer's size in it, the same at both widths: a POINT, a RECT, a BITMAPINFOHEADER and its masks, a RGNDATAHEADER; or the first dword of one",
+        "named": "a field at the offset its declared structure has at the process's width, read with those after it"
     },
     "files": {
-        "dpa.js": {
+        "comctl32/dpa.js": {
             "pointer": 6,
             "value": 4
         },
-        "helpers.js": {
+        "comctl32/helpers.js": {
             "pointer": 2,
             "pixel": 3
         },
-        "imagelist-com.js": {
+        "comctl32/imagelist-com.js": {
             "pointer": 6,
             "value": 5
         },
-        "imagelist-stream.js": {
+        "comctl32/imagelist-stream.js": {
             "value": 2
         },
-        "imagelist.js": {
+        "comctl32/imagelist.js": {
             "value": 1
         },
-        "propsheet.js": {
+        "comctl32/propsheet.js": {
             "template": 9,
             "pointer": 1
+        },
+        "gdi32/drawing.js": {
+            "value": 15,
+            "flat": 28
+        },
+        "gdi32/functions.js": {
+            "named": 5,
+            "pointer": 1,
+            "value": 12,
+            "pixel": 2,
+            "flat": 15
+        },
+        "gdi32/metafiles.js": {
+            "value": 2,
+            "flat": 4
         }
     }
 }

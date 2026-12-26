@@ -16,23 +16,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GL } from './constants.js';
-import { createOpengl } from './exports.js';
-import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
-import { createReceiver, createSender } from '../remote/channel.js';
-import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from '../remote/ring.js';
-import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
-import { roomy, testScratch } from '../../cache/testing.fixture.js';
-import { sharedGuest } from '../remote/lending.fixture.js';
-import { createGpuRenderer } from './gpu.js';
-import { glRun } from './run.fixture.js';
+import { HDC, VERTICES, begin, side } from './two-sides.fixture.js';
 
-const HDC = 0x900d;
 /** Where a call's data is, where answers go, names, and the client arrays. */
 const DATA = 0x1000;
 const OUT = 0x4000;
 const NAMES = 0x7000;
-const VERTICES = 0x8000;
 const BUFFERS = [1, 2, 3];
 const TARGETS = [GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER, GL.PIXEL_UNPACK_BUFFER,
     GL.COPY_READ_BUFFER];
@@ -46,101 +35,7 @@ const seeded = seed=>()=>{
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-/**
- * One side: OPENGL32 over a memory of its own, `remote` with its calls played across rings.
- *
- * @param {boolean} remote
- */
-async function side(remote){
-    const shared = await sharedGuest({ ramBytes: 0x80000 });
-    const gpu = createFakeDevice({ quiet: true, occlusionSamples: ()=>7 });
-    const backend = createBackend({ scratches: testScratch, device: gpu.device,
-        queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
-    /** @type {string[]} */
-    const said = [];
-    const calling = { thread: 0 };
-    /** What the program's own side holds. @type {Map<any, string>} */
-    const held = new Map();
-    /** @type {(() => void)[]} */
-    const ends = [];
-    let next = 0x20000;
-    /** @type {Map<number, number[]>} */
-    const freed = new Map();
-    /** @type {Map<number, number>} */
-    const sizes = new Map();
-    const opengl = createOpengl({
-        run: glRun,
-        guest: shared.guest,
-        holds: roomy.api.hold,
-        scratch: {
-            allocate: bytes=>{
-                const size = bytes + 63 & ~63;
-                const at = freed.get(size)?.pop() ?? (next += size) - size;
-                sizes.set(at, size);
-                assert.ok(next < 0x80000, 'the memory holds the maps');
-                return at;
-            },
-            free: at=>{
-                const size = /** @type {number} */ (sizes.get(at));
-                freed.set(size, [...freed.get(size) ?? [], at]);
-            },
-        },
-        screen: ()=>({ width: 16, height: 16 }),
-        present: ()=>{},
-        backend: ()=>backend,
-        createRenderer: createGpuRenderer,
-        createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-        divergence: (api, detail)=>said.push(detail),
-        currentThread: ()=>calling.thread + 1,
-        remote: !remote ? undefined : (factory, services)=>{
-            const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
-                replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
-            /** @type {ReturnType<typeof createReceiver> | null} */
-            let receiver = null;
-            const played = playedOpengl(factory, { ...services,
-                occlusionCounted: ()=>receiver?.counted(),
-                borrower: /** @type {any} */ (shared).borrower,
-                writeBack: shared.raw.setBytes });
-            receiver = createReceiver({ played: /** @type {any} */ (played), rings });
-            const sender = createSender({ rings, lending: shared.lent });
-            ends.push(()=>{
-                sender.close();
-                receiver?.close();
-            });
-            /** @param {string} name @param {number} length @param {boolean} [whole] */
-            const holds = (name, length, whole)=>{
-                const hold = /** @type {any} */ (/** @type {any} */ (roomy.api.hold)(name,
-                    length, whole));
-                const release = hold.release.bind(hold);
-                hold.release = ()=>{
-                    held.delete(hold);
-                    release();
-                };
-                held.set(hold, name);
-                return hold;
-            };
-            return recordedOpengl(factory, { ...services, holds }, sender, shared.holdPages);
-        },
-    });
-    const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
-        opengl.table);
-    return {
-        opengl, said, held, shared, calling,
-        stores: ()=>[...held.values()].filter(name=>name === 'gl/buffer').length,
-        /** @param {string} name @param {number[]} args */
-        gl: async(name, ...args)=>table[name].handler(args.map(arg=>arg >>> 0)),
-        /** @param {number} at @param {Uint8Array} bytes */
-        write: (at, bytes)=>{
-            shared.writing(at, bytes.length);
-            shared.ram.set(bytes, at);
-        },
-        read: (/** @type {number} */ at, /** @type {number} */ length)=>
-            [...shared.ram.subarray(at, at + length)],
-        end: ()=>ends.forEach(end=>end()),
-    };
-}
-
-/** @typedef {Awaited<ReturnType<typeof side>>} Side */
+/** @typedef {import('./two-sides.fixture.js').Side} Side */
 
 /**
  * A step made on both sides alike: what it answers and writes is compared.
@@ -364,14 +259,6 @@ function program(random, length){
 /** How many stores the program's side asked for. @param {Side} on */
 const fetches = on=>Object.values(on.opengl.diagnostics().storesAsked)
     .reduce((sum, count)=>sum + count, 0);
-
-/** @param {Side} on */
-const begin = async on=>{
-    assert.equal(await on.gl('wglSetPixelFormat', HDC, 9, 0), 1);
-    assert.equal(await on.gl('wglMakeCurrent', HDC, await on.gl('wglCreateContext', HDC)), 1);
-    on.write(VERTICES, new Uint8Array(Float32Array.from({ length: 36 }, (_, i)=>i % 5 / 4 - 0.5)
-        .buffer));
-};
 
 test('buffer objects kept by the side that draws alone answer as those kept here', {
     timeout: 300000 }, async()=>{

@@ -4576,12 +4576,17 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                /** @type {number[][]} */
+                /**
+                 * Four dwords each: a LOGBRUSH's last is its hatch's high half in a 64-bit
+                 * process, and past its end in a 32-bit one.
+                 *
+                 * @type {number[][]}
+                 */
                 const offered = (type | 0) === OBJ_PEN
                     ? STANDARD_COLORS.map(color=>[PS_SOLID, 1, 0, color])
                     : (type | 0) === OBJ_BRUSH
-                        ? [...STANDARD_COLORS.map(color=>[BS_SOLID, color, 0]),
-                            ...HATCHES.map(hatch=>[BS_HATCHED, 0, hatch])]
+                        ? [...STANDARD_COLORS.map(color=>[BS_SOLID, color, 0, 0]),
+                            ...HATCHES.map(hatch=>[BS_HATCHED, 0, hatch, 0])]
                         : [];
                 if (offered.length === 0)
                 {
