@@ -249,7 +249,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
     const before = state.retired;
     state.until = before + maxInstructions;
     const { memory } = state;
-    // A growing memory may have grown since the last run (`fit`).
+    // The memory may have grown since the last run (`fit`).
     /** @type {any} */ (memory).fit?.();
     // Where falling through from the last instruction lands.
     let fallthrough = entered === true ? -1 : state.eip;
@@ -395,13 +395,11 @@ export class BlockMemory {
         this.memory = memory;
         this.layout = layout;
         this.ramBase = layout.ramBase;
-        // A growing layout's wrap word (`ramFloor`), -1 for the constant wrap.
-        this.wrapAt = layout.wrap ?? -1;
         // The views, empty until `fit` takes them over the memory.
         this.view = new DataView(new ArrayBuffer(0));
         /** Whether the memory grows with the frames given: its tables inside its RAM. */
-        this.growsWithFrames = layout.place !== undefined || (layout.ramFloor === undefined
-            && layout.tables < layout.ramBase + layout.ramSize);
+        this.growsWithFrames = layout.place !== undefined
+            || layout.tables < layout.ramBase + layout.ramSize;
         this.ramBytes = new Uint8Array(0);
         /** Where `ramBytes` ends, for a memory that grows with the frames; else past any place. */
         this.seenEnd = 0;
@@ -469,21 +467,16 @@ export class BlockMemory {
 
     /**
      * The views over the memory as it is now: taken at the start and again
-     * once a growing memory (`ramFloor`) has grown, whose old buffer stays
+     * once a memory that grows with the frames given has grown, whose old buffer stays
      * whole but ends where the memory ended then. The RAM's view holds what of
      * the RAM the memory holds; a page past it is closed in the page flags, so
      * nothing reads there through it.
      */
     fit(){
-        // Asked of the views and the wrap word rather than of `memory.buffer`,
-        // whose getter is a crossing into the engine: a memory that grew says
-        // so in its word, and an unshared one detaches the old buffer.
-        // A memory whose tables lie inside its RAM (`stateAt`) grows with the frames
-        // given and has no wrap word: its length says.
-        if (this.bytes8.byteLength !== 0
-            && (this.wrapAt >= 0 ? this.view.getUint32(this.wrapAt, true) === this.fittedMask
-                : !this.growsWithFrames
-                    || this.memory.buffer.byteLength === this.bytes8.byteLength))
+        // `memory.buffer`, whose getter is a crossing into the engine, is asked only of a
+        // memory whose tables lie inside its RAM (`stateAt`), which grows with the frames given.
+        if (this.bytes8.byteLength !== 0 && (!this.growsWithFrames
+            || this.memory.buffer.byteLength === this.bytes8.byteLength))
         {
             return;
         }
@@ -513,18 +506,15 @@ export class BlockMemory {
         this.words16 = new Uint16Array(buffer, 0, Math.floor(buffer.byteLength / 2));
         this.words32 = new Uint32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
         this.words64 = new BigUint64Array(buffer, 0, Math.floor(buffer.byteLength / 8));
-        this.fittedMask = this.wrapAt < 0 ? 0 : this.view.getUint32(this.wrapAt, true);
     }
 
     /**
-     * Where an untested translated read finds `address` (`wrappedAddress`): by
-     * the growing layout's mask as it is now, or the RAM's own size.
+     * Where an untested translated read finds `address` (`wrappedAddress`).
      *
      * @param {number} address
      */
     wrapped(address){
-        return this.wrapAt >= 0 ? (address & this.view.getUint32(this.wrapAt, true)) >>> 0
-            : wrappedAddress(address, this.ramSize);
+        return wrappedAddress(address, this.ramSize);
     }
 
     /**

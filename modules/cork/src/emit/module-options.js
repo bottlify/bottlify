@@ -45,19 +45,17 @@ export function moduleUnder(given, features, memory,
     {
         throw new Error('emit: a 64-bit layout needs SIMD');
     }
-    // At least the guest's RAM (a growing layout's floor), which every memory a
-    // module is given holds: the host's compiler then knows a constant address
-    // inside it in bounds, and compares a word there in place, where with one
-    // page it loaded the word as well (a switch's table entry, x64).
+    // At least the guest's RAM, which every memory a module is given holds: the host's
+    // compiler then knows a constant address inside it in bounds, and compares a word there
+    // in place, where with one page it loaded the word as well (a switch's table entry, x64).
     const ramPages = layout.space !== undefined ? 1
-        : Math.ceil(((layout.ramBase ?? 0) + (layout.ramFloor ?? layout.ramSize)) / 65536);
+        : Math.ceil(((layout.ramBase ?? 0) + layout.ramSize) / 65536);
     // No more than the tables' end where they lie inside the RAM (`stateAt`): such a
     // memory grows with the frames given, and holds only its tables when a module is
-    // made. Elsewhere the RAM is the bound (a growing memory's floor).
+    // made. Elsewhere the RAM is the bound.
     const tablesEnd = layout.shared === true ? mmuFrom(layout) + Tables.MMU_SIZE
         : layout.tables + tablesSize(layout);
-    const heldPages = layout.ramFloor !== undefined ? ramPages
-        : Math.min(ramPages, Math.ceil(tablesEnd / 65536));
+    const heldPages = Math.min(ramPages, Math.ceil(tablesEnd / 65536));
     const max = memory.maxPages;
     const min = Math.max(1, Math.min(heldPages, max ?? heldPages));
     const shared = memory.shared ?? false;

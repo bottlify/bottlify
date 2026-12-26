@@ -856,10 +856,9 @@ class Dispatcher {
     /**
      * The return addresses of the two frames an EBP chain names from `ebp`,
      * into `chainFirst` and `chainSecond`, zero where the chain ends sooner; a
-     * frame outside mapped memory, or in a region nothing may read (the
-     * engine's range of a growing memory, which an EBP a program uses as a
-     * plain register may point into), ends it. Numbers rather than text: a sampled
-     * crossing runs this tens of thousands of times a second, and text made
+     * frame outside mapped memory, or in a region nothing may read (which an EBP
+     * a program uses as a plain register may point into), ends it. Numbers rather
+     * than text: a sampled crossing runs this tens of thousands of times a second, and text made
      * at each was megabytes of garbage a second for a statistic.
      *
      * @param {number} ebp

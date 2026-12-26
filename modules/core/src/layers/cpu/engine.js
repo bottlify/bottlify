@@ -59,10 +59,7 @@ export function engineContractProblem(engineModule, url){
  * @typedef {Object} StateLayout
  * @property {32 | 64} bits        The register width.
  * @property {number} ramBase      Wasm address of guest address 0.
- * @property {number} ramSize      The RAM's whole size: a growing layout's ceiling.
- * @property {number} [ramFloor]   A growing memory's (cork's `ownLayout`): the RAM it always
- *     holds; translated code wraps an untested read by the mask in its `wrap` word.
- * @property {number} [wrap]       Where that mask lies: the RAM the memory holds now, less one.
+ * @property {number} ramSize      The RAM's whole size.
  * @property {number} [space]      Long mode's address space when larger than 4 GiB: a power of
  *     two to 64 GiB, every access through the frame table, a frame's index from the whole address.
  * @property {number} [mmu]  Where the frame table lies, an entry a 64 KiB frame of the space.

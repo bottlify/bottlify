@@ -64,7 +64,7 @@ import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow, forgetAligned,
-    fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables, WindowPlan, ramAlways,
+    fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables, WindowPlan,
     readsWrapped, stackWindow, HOST_OPS, FRAME_REACH, fixedEnd,
 } from './memory.js';
 import { registersChanged } from './register-values.js';
@@ -6378,10 +6378,9 @@ export class RegionEmitter extends Reused {
             widest = Math.max(widest, Math.abs(stride));
             reach = Math.max(reach, hi - lo);
         }
-        // Within the RAM always held: a window past a growing memory's floor is one
-        // its test cannot answer for. Through a frame table, within a frame: its first
+        // Through a frame table, within a frame: its first
         // frame's entry says only whether the next one follows (`streamFrame`).
-        const room = this.frames !== null ? FRAME_REACH : ramAlways(this.layout) / 4;
+        const room = this.frames !== null ? FRAME_REACH : this.layout.ramSize / 4;
         const many = ranged ? Math.max(streams.turns, Math.min(1 << 16, Math.floor(
             (room - reach) / Math.max(1, widest)))) : streams.turns;
         this.loops++;

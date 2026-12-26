@@ -28,7 +28,7 @@ export {
     basesOf, pagesFor, layoutId, Tables,
     LOW_SPACE, SPACES, spaceBits, mmuBytes,
     tablesSize, blockFields, writeStackBounds, mmuAt, nullFrameOf,
-    LOW_STATE, WRAP_SLACK, WRAP_WORD,
+    LOW_STATE,
     STATE_BLOCK_SIZE, STATE_BLOCK_SIZE_64, stateBlockSize, PAGE, apicWord,
 } from './runtime/layout.js';
 export { decode } from './decode/decoder.js';

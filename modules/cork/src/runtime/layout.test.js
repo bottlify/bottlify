@@ -35,8 +35,6 @@ test('a state page where the host puts it: every state field from it, the tables
     assert.throws(()=>ownLayout({ ramSize, ramBase: 0, stateAt: PAGE + 8 }), /not a page/);
     assert.throws(()=>ownLayout({ ramSize, stateAt }), /RAM is at 0/);
     assert.throws(()=>ownLayout({ ramSize, ramBase: 0, bits: 64, stateAt }), /a space's/);
-    assert.throws(()=>ownLayout({ ramSize, ramBase: 0, tablesAt: PAGE * 32, ramFloor: 1 << 27,
-        stateAt }), /does not grow/);
 });
 
 test('4 GiB stays the layout it was', ()=>{

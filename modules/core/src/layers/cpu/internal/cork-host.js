@@ -3772,7 +3772,7 @@ export function createCorkHost(config){
     }
     // The pages read through past a RAM short of them, mapped where they are kept
     // (`mapFramesThrough`).
-    if (layout.wrap === undefined && !mapped)
+    if (!mapped)
     {
         for (const [from, to] of readThrough)
         {

@@ -69,23 +69,12 @@ export function readsWrapped(context){
  * access's page flags loaded and tested, an exit for the fault): a load was 46
  * bytes of wasm. The long-mode emitter wraps its reads the same way.
  *
- * A growing layout (`ramFloor`) wraps by the mask in its `wrap` word, the RAM
- * the memory holds now less one: one load more than the constant `and`, and
- * every executor finds the memory's growth at its next read.
- *
  * @param {import('./region.js').RegionEmitter['b']} b
- * @param {{ ramSize: number, wrap?: number }} layout
+ * @param {{ ramSize: number }} layout
  * @param {number} [addr]  the local, the 32-bit emitter's `Local.addr` unless given
  */
 function wrapIntoRam(b, layout, addr = Local.addr){
     const { ramSize } = layout;
-    if (layout.wrap !== undefined)
-    {
-        b.localGet(addr);
-        wrapMask(b, layout);
-        b.op(I32.and).localSet(addr);
-        return;
-    }
     if ((ramSize & ramSize - 1) === 0)
     {
         b.localGet(addr).i32const(ramSize - 1).op(I32.and).localSet(addr);
@@ -134,25 +123,6 @@ export function pastRun(e, width, at = e.width.bits === 64 ? windowLocal(e) : Lo
     }
     b.op(I32.geU);
 }
-
-/**
- * The growing layout's wrap mask (`wrapIntoRam`) on the stack: its word, an
- * absolute address every executor's code reads alike.
- *
- * @param {import('./region.js').RegionEmitter['b']} b
- * @param {{ wrap?: number }} layout
- */
-export function wrapMask(b, layout){
-    b.i32const(0).loadAt('i32', /** @type {number} */ (layout.wrap));
-}
-
-/**
- * The RAM a static reach may count on being inside the memory: a growing
- * layout's floor, the whole RAM otherwise.
- *
- * @param {{ ramSize: number, ramFloor?: number }} layout
- */
-export const ramAlways = layout=>layout.ramFloor ?? layout.ramSize;
 
 /**
  * The memarg of an access to the guest's RAM at the i32 address on the stack
@@ -277,10 +247,10 @@ export function checkAccess(e, size, options = NO_OPTIONS){
                 e.close();
             }
         }
-        else if (e.frames === null || e.layout.wrap !== undefined)
+        else if (e.frames === null)
         {
             // Under the frame table an address past the RAM maps to the null frame
-            // (`closeFramesPastRam`): nothing to wrap. A growing memory still wraps.
+            // (`closeFramesPastRam`): nothing to wrap.
             wrapIntoRam(b, e.layout);
         }
         if (e.frames !== null && e.frames.armed < 0)
@@ -2685,19 +2655,6 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
                 // The window's high half, left for the flags' test: past 4 GiB it leaves.
                 leaveWindowIf(e, at, shared, 'beyond');
             }
-            if (e.layout.wrap !== undefined)
-            {
-                // A growing memory's reads are wrapped into RAM as untested reads are
-                // (`checkAccess`): so is the window, whose last byte must still follow
-                // its first.
-                const end = e.lazyLocal(ValType.i32, 'runEnd');
-                b.localGet(Local.addr).i32const(width - 1).op(I32.add).localSet(end);
-                wrapIntoRam(b, e.layout);
-                wrapIntoRam(b, e.layout, end);
-                b.localGet(end).localGet(Local.addr).op(I32.sub).i32const(width - 1)
-                    .op(I32.ne);
-                leaveWindowIf(e, at, shared, 'split');
-            }
         }
         if (e.frames !== null)
         {
@@ -3206,14 +3163,13 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
             }
             b.i32const(from | 0).op(I32.add).localSet(Local.addr);
             if (!stream.store && stream.tested !== true && readsWrapped(e.context)
-                && width <= ramAlways(e.layout))
+                && width <= e.layout.ramSize)
             {
                 // A stream that only reads, where reads go untested: its reach in one
                 // run of frames with no page closed is all the unchecked copy needs. With
                 // no frame table, inside RAM, a read there being the one its address
                 // wrapped into RAM makes -- one compare, where the pages' flags were
-                // three loads. A growing layout's RAM is what its wrap word says now: the
-                // mask less the width, plus two.
+                // three loads.
                 if (e.frames !== null)
                 {
                     streamFrame(e, stream, width, 'leave');
@@ -3224,19 +3180,10 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
                     pastRun(e, width);
                     b.op(I32.or);
                 }
-                else if (e.frames === null || e.layout.wrap !== undefined)
+                else if (e.frames === null)
                 {
-                    b.localGet(Local.addr);
-                    if (e.layout.wrap !== undefined)
-                    {
-                        wrapMask(b, e.layout);
-                        b.i32const(width - 2).op(I32.sub);
-                    }
-                    else
-                    {
-                        b.i32const(e.layout.ramSize - width + 1 | 0);
-                    }
-                    b.op(I32.geU).op(I32.or);
+                    b.localGet(Local.addr).i32const(e.layout.ramSize - width + 1 | 0)
+                        .op(I32.geU).op(I32.or);
                 }
                 continue;
             }
@@ -3409,7 +3356,7 @@ export function addressUnasked(e, size, store){
     const tested = store || plan.loose !== true;
     return e.frames === null ? tested
         : (planDelta(e, plan) >= 0 || armsKnown(e, size))
-            && (tested || e.layout.wrap === undefined && wrapsRead(e, store));
+            && (tested || wrapsRead(e, store));
 }
 
 /**
@@ -3708,8 +3655,7 @@ export function placedIn(e, pointer){
  *
  * @param {E} e
  */
-export const fixedEnd = e=>(e.frames !== null && e.layout.wrap === undefined ? 2 ** 32
-    : e.layout.ramSize);
+export const fixedEnd = e=>(e.frames !== null ? 2 ** 32 : e.layout.ramSize);
 
 /** Pushes no place, for a helper handed none: 0, a memory64's i64. @param {E} e */
 export function noPlace(e){
