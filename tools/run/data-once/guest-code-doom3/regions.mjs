@@ -1,0 +1,6 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+const R=process.cwd(), S=(process.env.OUT ?? '.') + '/';
+const { stretchHost } = await import(R+'/tools/lib/stretch-host.mjs'); const { decode } = await import(R+'/modules/cork/src/decode/decoder.js'); const { formOf } = await import(R+'/modules/cork/src/runtime/profile-forms.js');
+const h=await stretchHost(R,S+'st/d3.stretch',{}); h.play({proof:false}); const B=JSON.parse(readFileSync(S+'st/blocks.json')).blockCounts, starts=new Set(B.map(b=>b[0])); const G=new Map();
+for(const [at,c,,r] of B){ let ip=at,n=0,x=0,m=0; for(;;){ let i; try{i=decode(a=>h.host.readPhysical(a,1)[0],ip);}catch{break;} const f=formOf(i); n++; if(/x87|^f/.test(f))x++; if(f.includes('[m'))m++; ip+=i.length; if(/^(j|call|ret|loop|int)/.test(f)||starts.has(ip)||n>400)break; } const o=G.get(r)??{ins:0,x:0,m:0,runs:0,blocks:0}; o.ins+=n*c;o.x+=x*c;o.m+=m*c;o.runs+=c;o.blocks++;G.set(r,o); }
+const T=[...G].filter(x=>x[0]>0&&!(x[0]>=0x3c00000&&x[0]<0x3f00000)).sort((a,b)=>b[1].ins-a[1].ins).slice(0,24); writeFileSync(S+'st/regs.json',JSON.stringify(T)); console.log(T.map(([r])=>`--image r${r.toString(16)}=${r.toString(16)}-${(r+1).toString(16)}`).join(' ')); process.exit(0);

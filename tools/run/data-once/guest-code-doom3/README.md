@@ -54,9 +54,40 @@ transfers through the entry hash.
 | a4870 | 0.9 | 0 | 37 |
 | 75080 | 0.9 | 0 | 76 |
 
-Flat: the first twenty places of the exe hold a third of it. **x87 is not where it goes**: bb9a0 takes some
-1.5 machine instructions a guest one, 47 % of them the float work itself. Short integer blocks with
-calls are the dear ones.
+Flat: the first twenty places of the exe hold a third of it.
+
+## What decides the price: how short the blocks are, not x87
+
+The 24 regions with most instructions, each counted by itself in the same play (`--causes --image`).
+A block two regions hold is given to the first, so a row can be wrong; four that came out under 1.5
+or over 10 are left out (472c2d, 4b9460, 4747ce, 4be0e0).
+
+| Regions, by instructions a block | share | machine instructions a guest one |
+| --- | ---: | ---: |
+| over 20 (4bb9a0, 660670, 4bb850, 650f76, 634e50) | 7.5 % | 2.65 |
+| 7 to 20 (4d1540, 635260, 4b753c, 4bb963, 401410, 6382a2) | 8.9 % | 3.63 |
+| under 7 (601004, 499950, 4be2cf, 4745b0, 46f810, 4a4870, 4bbe21, 4b894a, 4a0f7b) | 16.3 % | 4.56 |
+
+The whole run has 5.96 instructions a block. A straight fit over the 20: 2.0 an instruction and 13
+a block, R2 0.44, so a tendency and no law. Of a block's 13 the most are V8's spills 4.8, compares
+and branches 3.0, arithmetic 2.4, registers moved 2.1 and the state block 1.4.
+
+**x87 by itself**, region 4bb9a0 (91 instructions a block, 94 % x87), a guest instruction:
+
+| the work | spills | registers moved | state | looks and addresses | other | in all |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.87 | 0.11 | 0.06 | 0.08 | 0.05 | 0.07 | 2.23 |
+
+So all that is not the work is 0.36, a sixth, in a region of 3.2 % of the run: taken away whole it
+gives 0.1 % of the run. (The first version of this page said 1.5 for this function; it divided by a wider
+share.) By rule: the precision tested once at an entry (`wideFirst`) saves 5.0 % of the run, the
+stack's shape (`x87Shapes`) 1.3 %, `floatSingles` nothing here. What is left of x87 is in its short
+blocks: 499950 (43 % x87, 5.4 a block) takes 4.36, 1.16 of it spills.
+
+**The three the Mac names that this stretch never met** (4e3af0, 4eaa80, 4ea750): not measured as a
+game runs them. `cork-asm.mjs` has only the frame table's code, not the one run's: with it the loop
+at 4ea767 is 4.6 machine instructions a guest one on x86-64 and 4.8 on arm64, the ten-instruction
+loop at 4e3b50 11.8 and 8.0. Those are of another mode and bound nothing. That tool needs a flat mode.
 
 ## Turned off whole
 
@@ -66,6 +97,8 @@ calls are the dear ones.
 | `callTargets: false` | 5.1265 | +0.1 % |
 | `x87Shapes: false` | 5.1912 | +1.3 % |
 | `leafCalls: false` | 5.4416 | +6.2 % |
+| `floatSingles: false` | 5.1227 | 0 |
+| `wideFirst: false` | 5.3911 | +5.2 % |
 | `looseStacks: false` | 5.5054 | +7.5 % |
 | `formDepth: 2`, `3` | 5.0518, 5.0481 | -1.4, -1.5 % |
 | **`translateOnce: false`** | **4.8536** | **-5.3 %** |
@@ -86,7 +119,7 @@ from 13.4 to 15.6 MB (+17 %). **It is no switch to turn**: on our own programs, 
 
 ## Where 12 to 15 % could come from
 
-1. **Our OpenGL routines**, for every OpenGL program, no change of the translator. 26,468 calls a
+1. **Our OpenGL routines** (handed to the OpenGL session), for every OpenGL program, no change of the translator. 26,468 calls a
    frame. The ten instructions each begins with are 3.0 % of all; one word that says "take the call"
    would do for most of them. glProgramEnvParameter4fvARB is called 10,012 times a frame, 60
    instructions each, and 91 % of the calls set what is set already. All of it is 17 % of the machine
@@ -94,8 +127,12 @@ from 13.4 to 15.6 MB (+17 %). **It is no switch to turn**: on our own programs, 
 2. **The rule of `translateOnce`**: 5.3 % here is what it costs, by cutting a region where control
    then goes through the hash. To find: which cuts, and a rule that spares them and keeps `spread` and
    `entities`.
-3. **Spills**, the largest single thing beside the work, 18 %. V8 for arm64 has twice the registers, so the Mac's
-   share is likely less: to be counted with `--arm64` before anything is built on it.
+3. **What a block costs past its instructions**, the spills first: 18 % of the exe's. It is where x87
+   and integer code alike lose. V8 for arm64 has twice the registers, so the Mac's share is likely
+   less. The count on arm64 was tried and refused: half of the wasm code that ran V8 listed nowhere.
+
+The order asked for (x87, short integer loops, transfers) reads from this as: short blocks and
+the ways between them first, long x87 last.
 
 Not measured: arm64, Safari's engine, milliseconds, Direct3D programs, `functionStarts`.
 `functions.mjs` (from the tree's root, `OUT` a folder with `pk/` the two images and `st/`) makes the table.
