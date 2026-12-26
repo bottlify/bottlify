@@ -6,8 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Body, EMPTY, ModuleBuilder, RANGE_IMPORT, ValType, leb128s32, leb128s64,
-    leb128u, trimBodyBuffers } from './encoder.js';
+import { Body, EMPTY, ModuleBuilder, RANGE_IMPORT, leb128s32, leb128s64, leb128u, trimBodyBuffers }
+    from './encoder.js';
+import { ValType } from './types.js';
 import { ifRoom } from '../testing/memory64.js';
 import { features, memory64 } from './features.js';
 import { random } from '../testing/sequences.js';

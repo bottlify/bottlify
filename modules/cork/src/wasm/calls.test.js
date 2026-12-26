@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { functionReferences } from './calls.js';
-import { Body, ModuleBuilder, ValType } from './encoder.js';
+import { Body, ModuleBuilder } from './encoder.js';
+import { ValType } from './types.js';
 import { BATCHES, batchOf } from '../testing/image-batches.js';
 
 /** A body's bytes with its final `end`. @param {Body} b */

@@ -8,13 +8,14 @@
  * regions (`emit-jobs.js`), and the regions (`own-forming.js`). */
 
 import { emitRegion } from '../emit/region.js';
+import { beginModule } from './built-module.js';
 import { emitBatchBy, relinkBatchBy } from './emit-jobs.js';
 import { relinkForming } from './relink-forming.js';
 
 export { createOwnForming } from './own-forming.js';
 export { summaryOf, usesX87 } from './summary.js';
 
-const HERE = { emitRegion, relinkForming };
+const HERE = { emitRegion, beginModule, relinkForming };
 
 /**
  * What `By` answers told this emitter first.
@@ -25,7 +26,7 @@ const HERE = { emitRegion, relinkForming };
 
 /** @type {Told<typeof emitBatchBy>} */
 export const emitBatch = (jobs, layout, features, options)=>
-    emitBatchBy(emitRegion, jobs, layout, features, options);
+    emitBatchBy(HERE, jobs, layout, features, options);
 
 /** @type {Told<typeof relinkBatchBy>} */
 export const relinkBatch = (request, layout, features, options, stored, over, rust)=>

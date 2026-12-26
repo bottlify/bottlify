@@ -14,9 +14,8 @@
 import { topologyOf } from './cpuid.js';
 import { Answer, WHY, createRustEmitter } from './emit-rust.js';
 import { createRustFormer } from './emit-rust-former.js';
-import { FrameFallback } from './emit/module.js';
-import { NONE_WRITTEN } from './wasm/encoder.js';
-import { Tables, mmuAt, pageFlagsAt, usedAt } from './runtime/layout.js';
+import { FrameFallback } from './emit/module-options.js';
+import { Tables, mmuAt, pageFlagsAt, spaceBits, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
 import { ROOM } from './runtime/emitters.js';
 import { opcodeText } from './emit-rust-opcodes.js';
@@ -28,8 +27,6 @@ const LEFT = Object.freeze(['undo',
 /** The configuration's words of a region's own (`Config::of`): the module's next function, and the
  * x87 top it is entered at. */
 const FIRST = 17, ENTRY_TOP = 22;
-/** What a function's words are, from the answer's sixteenth. */
-const FUNCTIONS = 16, FUNCTION_WORDS = 8;
 /** The last reason, for which a region is tried once more with tables three times over. */
 const ROOMY = 1 << 15;
 const NO_COUNTS = new Map();
@@ -47,13 +44,10 @@ const leftOut = classes=>(classes.size === 0 ? 0 : (classes.has('x87') ? 1 << 26
 /** Why the Rust has no code for a context, or null. @param {any} context */
 export function leftFor(context){
     const { layout, given } = context;
-    if (context.width.bits !== 32 || layout.address === 'i64' || layout.space !== undefined)
-    {
-        return 'width';
-    }
-    if (layout.wrap !== undefined || layout.staleSpan !== undefined
-        || layout.stackSafe === undefined || layout.ramFloor !== undefined
-        || layout.regs + 32 !== layout.eip || layout.nanFirst !== layout.regs + 1024
+    const long = context.width.bits === 64;
+    if (layout.wrap !== undefined || layout.stackSafe === undefined || layout.ramFloor !== undefined
+        || layout.regs + (long ? 128 : 32) !== layout.eip
+        || layout.nanFirst !== layout.regs + 1024
         || given.runBase === undefined && context.flat === true)
     {
         return 'layout';
@@ -69,17 +63,6 @@ export function leftFor(context){
  * @typedef {{ regions: number, bytes: number, ms: number }} Count */
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 
-/** Numbers of the memory as a list: `Array.from` makes an object of each on the way.
- * @param {Uint8Array | Uint32Array} from @param {number} at @param {number} length */
-function listed(from, at, length){
-    const out = new Array(length);
-    for (let k = 0; k < length; k++)
-    {
-        out[k] = from[at + k];
-    }
-    return out;
-}
-
 /** What an instruction is of, in a word: a region left has a routine, or a form beside it.
  * @param {any} instruction */
 function layerOf({ op, operands, prefixes, helper, thunk }){
@@ -89,6 +72,11 @@ function layerOf({ op, operands, prefixes, helper, thunk }){
                 : /^(movs|stos|lods|scas|cmps|rep)/.test(op) && !/^movs[sdx]/.test(op) ? 'string'
                     : prefixes.lock || /^(xchg|xadd|cmpxchg)/.test(op) ? 'locked' : '';
 }
+
+/** `tell`: a region formed in JavaScript to the Rust; `take`: the functions the Rust emitted into a
+ * module the JavaScript builds, their indices the region's own and its copies'.
+ * @typedef {{ tell: typeof import('./emit-rust-told.js').tellRegion,
+ *     take: typeof import('./emit-rust-told.js').takeFunctions }} Here */
 
 /** What the Rust answered of the region it emitted last, read where it lies: one a thread, good
  * until the next is asked for: of a `Translation` what a batch reads (`emit-jobs.js`). */
@@ -154,7 +142,7 @@ class Made {
 
 /**
  * The Rust as the emitter a thread asks first (`emitFirstBy`), and what came of it.
- * @param {typeof import('./emit-rust-told.js').tellRegion | null} tell  for one formed here
+ * @param {Here | null} here  what a thread that forms or builds modules in JavaScript has for it
  * @param {WebAssembly.Memory} memory  a shared one @param {number} place  where it lies in it
  * @param {{ room?: number, module?: WebAssembly.Module, counts?: boolean,
  *     layers?: boolean, guest?: boolean }} [options]
@@ -162,7 +150,7 @@ class Made {
  *     time counted the same way; layers: what each region left needs is counted, in garbage;
  *     guest: the memory is the program's own, whose code it forms where it lies
  */
-export function rustEmitterBy(tell, memory, place, { room, module, counts = false, layers = false,
+export function rustEmitterBy(here, memory, place, { room, module, counts = false, layers = false,
     guest = false } = {})
 {
     const rust = createRustEmitter(memory, place, module, room);
@@ -217,7 +205,8 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
             | (context.watchWrites === true ? 1 << 17 : 0) | (layout.shared === true ? 1 << 18 : 0)
             | (context.features.armHost === true ? 1 << 19 : 0)
             | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0)
-            | leftOut(context.leaveOut) | (context.precise === true ? 1 << 29 : 0);
+            | leftOut(context.leaveOut) | (context.precise === true ? 1 << 29 : 0)
+            | (context.width.bits === 64 ? 1 << 30 : 0) | (layout.address === 'i64' ? 1 << 31 : 0);
         view.set([common,
             layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
             layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
@@ -234,29 +223,10 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
             context.check?.caller ?? 0, math.libm, context.x87Invalid,
             topology.processors | topology.processor << 8,
             layout.apic !== undefined ? layout.apic - layout.regs
-                : context.stateBase !== undefined ? 0xffffffff : 0],
+                : context.stateBase !== undefined ? 0xffffffff : 0,
+            spaceBits(layout), (layout.codeBase ?? 0) / 2 ** 32,
+            Math.floor(layout.ramSize / 2 ** 32)],
         config);
-    };
-
-    /** @param {any} context @param {number} k @param {number | undefined} at */
-    const take = ({ m, regionType }, k, at)=>{
-        const own = FUNCTIONS + FUNCTION_WORDS * k;
-        const body = m.draft(words[own + 3] + 1);
-        body.reserve(words[own + 3]);
-        body.buffer.set(bytes.subarray(words[own + 2], words[own + 2] + words[own + 3]));
-        body.size = words[own + 3] - 1;
-        for (let n = 0; n < words[own + 5]; n++)
-        {
-            body.hint(view[(words[own + 4] >>> 2) + n]);
-        }
-        const calls = words[own + 7] & 0x7fffffff;
-        for (let n = 0; n < calls; n++)
-        {
-            body.noteCall(view[(words[own + 6] >>> 2) + n]);
-        }
-        body.ranged = words[own + 7] >>> 31 !== 0;
-        const declared = listed(bytes, words[own], words[own + 1]);
-        return m.defined(regionType, declared, body, NONE_WRITTEN, at, undefined);
     };
 
     /** Has the Rust emit a region, the one it formed last where none is given: null, or why not.
@@ -267,7 +237,7 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
         configure(context, options);
         view[config] |= more;
         const at = region === null ? null
-            : tell === null ? 'formed elsewhere' : tell(region, exports, view, bytes);
+            : here === null ? 'formed elsewhere' : here.tell(region, exports, view, bytes);
         if (typeof at === 'string')
         {
             return at;
@@ -324,9 +294,7 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
         }
         else
         {
-            const functionIndex = two && inHash ? m.reserveFunction(context.regionType) : -1;
-            copiesIndex = two ? take(context, 0, undefined) : -1;
-            own = take(context, two ? 1 : 0, functionIndex < 0 ? undefined : functionIndex);
+            [own, copiesIndex] = /** @type {Here} */ (here).take(context, rust, view, two);
         }
         answer.functionIndex = own;
         answer.copiesIndex = copiesIndex;

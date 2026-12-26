@@ -11,7 +11,8 @@
  * through the other executor, never a validation error.
  */
 
-import { Body, ModuleBuilder, ValType } from './encoder.js';
+import { Body, ModuleBuilder } from './encoder.js';
+import { ValType } from './types.js';
 
 /** @param {(m: ModuleBuilder) => void} build */
 function validates(build){

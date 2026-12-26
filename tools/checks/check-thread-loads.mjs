@@ -12,7 +12,8 @@
  *
  *     node tools/checks/check-thread-loads.mjs [--write]
  *
- * `--write` writes the lists anew, where a module is there on purpose or is gone.
+ * `--write` writes the lists anew, where a module is there on purpose or is gone; not where a
+ * translator by the Rust would load what it stands in for (`IN_JAVASCRIPT`).
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -42,6 +43,13 @@ const THREADS = Object.freeze({
     'engine-rust': { entry: 'cork/src/index-rust.js', under: 'cork/src/' },
     'translator-rust': { entry: 'cork/src/runtime/translator-rust.worker.js', under: 'cork/src/' },
 });
+
+/** What forms, decodes, emits and encodes in JavaScript: the Rust's reference, never a part of its
+ * translator. The rest of the emitter is reached through these. */
+const IN_JAVASCRIPT = Object.freeze(['region.js', 'decode/decoder.js', 'emit/region.js',
+    'emit/memory.js', 'emit/x87.js', 'emit/module.js', 'wasm/encoder.js', 'scan.js', 'ir.js']
+    .map(path=>`cork/src/${path}`));
+const BY_RUST = 'translator-rust';
 
 /**
  * The modules an entry reaches by static imports, each with the one that led to it.
@@ -101,6 +109,12 @@ if (isMain(import.meta.url))
             .map(imported=>relative(MODULES, imported).replaceAll('\\', '/')));
         const { now, added, gone } = compare(from, lists[thread] ?? [], under);
         held.push(`${thread} ${now.length}`);
+        const reference = thread === BY_RUST ? compare(from, [], '').added
+            .filter(way=>IN_JAVASCRIPT.some(path=>way.endsWith(` > ${path}`))) : [];
+        if (reference.length > 0)
+        {
+            said.push(`${thread}: loads the translator in JavaScript:`, ...reference);
+        }
         if (write)
         {
             lists[thread] = now;

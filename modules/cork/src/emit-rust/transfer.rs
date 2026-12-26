@@ -14,9 +14,8 @@ use crate::body::{op, Access, Body, EMPTY, I32, I64, LOAD, LOAD_16U, LOAD_8U, LO
 use crate::config::Config;
 use crate::memory::FRAME_ENTRY_BITS;
 use crate::module::Function;
-use crate::region::{call_stack, exit, local, COUNTER, EFLAGS, EIP, FLAG_RECORD, ORIGIN, PARAMS,
-    PREVIOUS_IP, RANGE, STACK_HI, STACK_LO};
-use crate::mmx::X87_TOP;
+use crate::region::{call_stack, exit, local, PARAMS,
+    RANGE};
 
 /// A region's address goes to the slot of its 8 KiB, then to one near it (`runtime/layout.js`).
 const HASH_BLOCK: i32 = 13;
@@ -41,8 +40,6 @@ const INTERPRETED: i32 = 6;
 const LINKED: i32 = 0;
 const TAIL: i32 = 1;
 const EMPTY_CODE: i32 = 2;
-/// The guest register that is the stack pointer, in the state.
-const ESP_AT: u32 = 16;
 
 /// A function being written, and how it reaches the state and the tables.
 struct Own<'a> {
@@ -112,6 +109,11 @@ impl Own<'_> {
         &mut self.b
     }
 
+    /// Where the stack pointer lies in the state.
+    fn esp_at(&self) -> u32 {
+        4 * self.cfg.width.slot
+    }
+
     fn state(&mut self) -> &mut Body {
         self.base(self.cfg.state_global)
     }
@@ -148,25 +150,25 @@ impl Own<'_> {
 
     /// The registers the parameters carry, into the state.
     fn store_registers(&mut self) {
-        for r in (0..4).filter(|&r| self.cfg.carried(r)) {
-            self.state().get(2 + r);
-            self.store_state(4 * r);
+        for (k, &r) in self.cfg.width.carried.iter().enumerate() {
+            self.state().get(2 + k as u32);
+            self.store_state(self.cfg.width.slot * r as u32);
         }
     }
 
     /// All a region's parameters carry, as its epilogue leaves it.
     fn write_carried(&mut self, eip: u32) {
         self.store_registers();
-        for offset in [EIP, PREVIOUS_IP] {
+        for offset in [self.cfg.at().eip, self.cfg.at().previous_ip] {
             self.state().get(eip);
             self.store_state(offset);
         }
         self.state();
-        self.load_state(LOAD, COUNTER);
-        self.load_state(LOAD, ORIGIN).op(op::ADD).get(local::BUDGET).op(op::SUB);
-        self.store_state(COUNTER);
+        self.load_state(LOAD, self.cfg.at().counter);
+        self.load_state(LOAD, self.cfg.at().origin).op(op::ADD).get(local::BUDGET).op(op::SUB);
+        self.store_state(self.cfg.at().counter);
         self.state().get(local::BUDGET);
-        self.store_state(ORIGIN);
+        self.store_state(self.cfg.at().origin);
     }
 
     // --- The entry hash.
@@ -284,7 +286,7 @@ impl Own<'_> {
         self.b.get(slot_at).at(LOAD, 0).tee(key).get(eip).op(op::EQ).when(EMPTY);
         self.b.get(slot_at).at(LOAD_8U, SLOT_TOP).tee(key).i32(ANY_TOP).op(op::EQ).when(I32)
             .i32(1).otherwise().get(key);
-        self.load_state(LOAD_8U, X87_TOP).op(op::EQ).end().br_if(depth + 1);
+        self.load_state(LOAD_8U, self.cfg.at().x87_top).op(op::EQ).end().br_if(depth + 1);
         self.b.get(eip).set(key).end().get(key).op(op::EQZ).br_if(depth + 1);
     }
 
@@ -359,7 +361,7 @@ impl Own<'_> {
         let (esp, depth) = (PARAMS + 3, PARAMS + 4);
         self.b.get(slot_at).at(LOAD_8U, SLOT_EMPTY).tee(code).when(EMPTY);
         self.load_state(LOAD, call_stack::DEPTH).tee(depth).when(EMPTY);
-        self.load_state(LOAD, ESP_AT).tee(esp).i32(12).op(op::SHR_U);
+        self.load_state(LOAD, self.esp_at()).tee(esp).i32(12).op(op::SHR_U);
         self.load_ranged(LOAD_8U, self.cfg.page_flags);
         self.b.get(esp).i32(3).op(op::ADD).i32(12).op(op::SHR_U);
         self.load_ranged(LOAD_8U, self.cfg.page_flags);
@@ -379,7 +381,7 @@ impl Own<'_> {
         }
         // The low six bits are the dwords popped and one, the rest the instructions run.
         self.state().get(esp).get(code).i32(63).op(op::AND).i32(2).op(op::SHL).op(op::ADD);
-        self.store_state(ESP_AT);
+        self.store_state(self.esp_at());
         self.begin_answer(depth);
         self.b.get(local::BUDGET).get(code).i32(6).op(op::SHR_U).i32(1).op(op::ADD).op(op::SUB);
         self.finish_answer();
@@ -411,7 +413,7 @@ impl Own<'_> {
             self.b.get(slot).at(SLOT_WORD, SLOT_INDEX).tee(word).i64(48).op(op::SHR_U_64)
                 .op(op::WRAP).i32(ANY_TOP).op(op::NE).when(EMPTY);
             self.b.get(word).i64(48).op(op::SHR_U_64).op(op::WRAP);
-            self.load_state(LOAD_8U, X87_TOP).op(op::NE).br_if(1);
+            self.load_state(LOAD_8U, self.cfg.at().x87_top).op(op::NE).br_if(1);
             // The keys of an empty slot and of a removed one.
             self.b.get(target).i32(1).op(op::ADD).i32(1).op(op::LE_U).br_if(1).end();
             if self.shape.check {
@@ -456,17 +458,17 @@ impl Own<'_> {
     /// tier stops at an address with an entry, the transfer again.
     fn resume(&mut self) {
         let (budget, code, left) = (0, 1, 2);
-        self.load_state(LOAD, FLAG_RECORD).tee(code).when(EMPTY);
+        self.load_state(LOAD, self.cfg.at().record[0]).tee(code).when(EMPTY);
         // The record folded into the word the tier reads.
         self.state().get(code);
-        for field in [4, 8, 12, 16] {
-            self.load_state(LOAD, FLAG_RECORD + field);
+        for k in 1..5 {
+            self.load_state(LOAD, self.cfg.at().record[k]);
         }
-        self.load_state(LOAD, EFLAGS);
+        self.load_state(LOAD, self.cfg.at().eflags);
         self.b.call(self.cfg.materialise);
-        self.store_state(EFLAGS);
+        self.store_state(self.cfg.at().eflags);
         self.state().i32(0);
-        self.store_state(FLAG_RECORD).end();
+        self.store_state(self.cfg.at().record[0]).end();
         self.b.get(budget).i32(TIER_SLOT).byte(0x11).u32(self.shape.tier_type).u32(0).tee(code)
             .op(op::EQZ).when(EMPTY).i32(exit::UNTRANSLATED as i32).leave().end();
         self.b.get(budget).get(code).i32(8).op(op::SHR_U).op(op::SUB).set(left);
@@ -475,17 +477,17 @@ impl Own<'_> {
         if self.cfg.flat && self.cfg.loose {
             // The tier may have moved esp off the thread's stack, where a region's plain stores
             // are not to go.
-            self.load_state(LOAD, ESP_AT);
-            self.load_state(LOAD, STACK_LO).op(op::SUB);
-            self.load_state(LOAD, STACK_HI);
-            self.load_state(LOAD, STACK_LO).op(op::SUB).op(op::GT_U).op(op::EQZ).op(op::AND);
+            self.load_state(LOAD, self.esp_at());
+            self.load_state(LOAD, self.cfg.at().stack_lo).op(op::SUB);
+            self.load_state(LOAD, self.cfg.at().stack_hi);
+            self.load_state(LOAD, self.cfg.at().stack_lo).op(op::SUB).op(op::GT_U).op(op::EQZ).op(op::AND);
         }
         self.b.when(EMPTY);
         self.state().get(left);
-        self.store_state(ORIGIN);
-        self.load_state(LOAD, EIP).get(left);
-        for r in (0..4).filter(|&r| self.cfg.carried(r)) {
-            self.load_state(LOAD, 4 * r);
+        self.store_state(self.cfg.at().origin);
+        self.load_state(LOAD, self.cfg.at().eip).get(left);
+        for &r in self.cfg.width.carried {
+            self.load_state(LOAD, self.cfg.width.slot * r as u32);
         }
         if self.cfg.placed {
             self.range();

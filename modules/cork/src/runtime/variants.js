@@ -17,7 +17,8 @@
 import {
     FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, frameBits,
 } from '@bottlify/cellar';
-import { FrameFallback, regionMark } from '../emit/module.js';
+import { regionMark } from '../emit/module.js';
+import { FrameFallback } from '../emit/module-options.js';
 import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf } from './layout.js';
 import { GUEST_PAGE } from './pages.js';

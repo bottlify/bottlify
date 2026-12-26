@@ -17,7 +17,8 @@ import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** Why a region is not its own, by the answer's first word (`Why` of `emit-rust/lib.rs`). */
 export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room',
-    'ways out']);
+    'ways out', ...['decoding', 'integers', 'accesses', 'functions', 'x87 and vectors'].map(what=>
+        `long mode: ${what}`)]);
 
 /** The answer's words, past why and what. */
 export const Answer = Object.freeze({
@@ -86,6 +87,12 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
         /** The same of the region formed last (`form_region`). */
         formed,
         bytes,
+        /** The bytes of its tables. */
+        room: room - BEFORE,
+        /** The memory's bytes, as far as `end` at least: it may have grown.
+         * @param {number} end */
+        bytesTo: end=>(end <= buffer.byteLength ? bytes
+            : new Uint8Array(bufferReaching(memory, end))),
         exports,
         module,
         /** Ready again after a call that did not come back. */

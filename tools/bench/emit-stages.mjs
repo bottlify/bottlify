@@ -15,7 +15,8 @@ import { REGION_BLOCKS } from '../../modules/cork/src/region-limits.js';
 import { ModuleBuilder } from '../../modules/cork/src/wasm/encoder.js';
 import { buildHelpersModule } from '../../modules/cork/src/emit/helpers.js';
 import { emitRegion } from '../../modules/cork/src/emit/region.js';
-import { finishModule, mathImports, prepareModule } from '../../modules/cork/src/emit/module.js';
+import { finishModule, prepareModule } from '../../modules/cork/src/emit/module.js';
+import { mathImports } from '../../modules/cork/src/emit/math-imports.js';
 import { ownLayout, PAGE } from '../../modules/cork/src/runtime/layout.js';
 import { workspaceRun, WORKER_WORKSPACE_BYTES } from '../../modules/cork/src/emit/workspace.js';
 import { batchWords, readAnswer, readRequest, transferOf, writeAnswer, writeRequest }

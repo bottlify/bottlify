@@ -8,7 +8,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Body, EMPTY, ModuleBuilder, ValType } from '../../modules/cork/src/wasm/encoder.js';
+import { Body, EMPTY, ModuleBuilder } from '../../modules/cork/src/wasm/encoder.js';
+import { ValType } from '../../modules/cork/src/wasm/types.js';
 import { fileNameOf, packSeed }
     from '../../modules/core/src/layers/cpu/internal/translation-store.js';
 import { memoryTranslationStore } from '../../modules/cork/src/runtime/cache.js';

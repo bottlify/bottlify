@@ -34,10 +34,6 @@ const XOR_64: u8 = 0x85;
 
 /// The state block's: the registers sixteen bytes apart, the x87 top and empty mask, the marks of
 /// exact quadwords.
-const REGISTERS: u32 = 64;
-pub const X87_TOP: u32 = 192;
-const X87_EMPTY: u32 = 193;
-const EXACT: u32 = 198;
 
 /// A function's MMX: its registers' locals in the order the region names them, and those it
 /// writes in the order it does.
@@ -105,7 +101,7 @@ impl Emitter<'_> {
     pub fn mmx_load(&mut self) {
         for k in 0..self.mmx.named.n {
             let register = self.mmx.named[k] as u32;
-            let (into, offset) = (self.mmx.locals[register as usize], REGISTERS + 16 * register);
+            let (into, offset) = (self.mmx.locals[register as usize], self.cfg.at().x87 + 16 * register);
             let offset = self.cfg.state + offset;
             self.push_state().at(LOAD_I64, offset).set(into);
         }
@@ -122,7 +118,7 @@ impl Emitter<'_> {
             return;
         }
         self.defer(Fix::Mmx);
-        for (bit, offset) in [(TOP, X87_TOP), (HELD, X87_EMPTY)] {
+        for (bit, offset) in [(TOP, self.cfg.at().x87_top), (HELD, self.cfg.at().x87_empty)] {
             self.b.get(local::MMX_TOUCHED).i32(bit).op(op::AND).when(EMPTY);
             self.state_byte(0, offset);
             self.b.end();
@@ -139,7 +135,7 @@ impl Emitter<'_> {
         for k in 0..self.mmx.written.n {
             let register = self.mmx.written[k] as u32;
             let held = self.mmx.locals[register as usize];
-            let offset = self.cfg.state + REGISTERS + 16 * register;
+            let offset = self.cfg.state + self.cfg.at().x87 + 16 * register;
             self.push_state().get(held).at(STORE_I64, offset);
         }
     }
@@ -155,7 +151,7 @@ impl Emitter<'_> {
             }
             self.b.i32(1 << register).op(op::AND);
             self.open_if(name::ANY, EMPTY);
-            let offset = self.cfg.state + REGISTERS + 16 * register as u32;
+            let offset = self.cfg.state + self.cfg.at().x87 + 16 * register as u32;
             self.push_state().get(held).at(STORE_I64, offset);
             self.close();
         }
@@ -163,7 +159,7 @@ impl Emitter<'_> {
 
     /// Takes the marks of exact quadwords off the registers this run's MMX wrote, and its x87.
     fn drop_marks(&mut self, both: bool) {
-        let offset = self.cfg.state + EXACT;
+        let offset = self.cfg.state + self.cfg.at().x87_exact;
         self.push_state();
         self.push_state().at(LOAD_16U, offset);
         if both {
@@ -386,8 +382,8 @@ impl Emitter<'_> {
             self.b.i32(0xff).set(local::X87_EMPTY).i32(0).set(local::X87_TOP);
             self.x87_top_zero();
         } else {
-            self.state_byte(0xff, X87_EMPTY);
-            self.state_byte(0, X87_TOP);
+            self.state_byte(0xff, self.cfg.at().x87_empty);
+            self.state_byte(0, self.cfg.at().x87_top);
         }
         self.b.get(local::MMX_TOUCHED).i32(!HELD).op(op::AND).set(local::MMX_TOUCHED);
     }
