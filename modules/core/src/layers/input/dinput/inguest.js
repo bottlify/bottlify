@@ -27,11 +27,8 @@ const SIZE_DX8 = 20;
 const SIZE_DX8_LONG = 24;
 
 /**
- * HRESULT GetDeviceData(DWORD cbObjectData, LPDIDEVICEOBJECTDATA rgdod, LPDWORD pdwInOut,
- *                       DWORD dwFlags)
- *
- * A count that is not in the calling thread's own stack, all of which is committed, is the
- * host's: a bad pointer is its to answer.
+ * HRESULT GetDeviceData(DWORD, LPDIDEVICEOBJECTDATA, LPDWORD pdwInOut, DWORD dwFlags): a count
+ * not in the calling thread's own stack, all of which is committed, is the host's, bad or not.
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {ptr} self @param {u32} size @param {ptr} data
