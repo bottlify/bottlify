@@ -352,7 +352,7 @@ function isTransformType(type){
  * @property {() => void} [occlusionCounted]
  *     Told whenever an occlusion count has come back from the GPU: where the
  *     program is told counts across a thread, so they can go to it unasked.
- * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
+ * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]
  *     Told of every frame a present queues; what it answers is what the
  *     present waits on before it answers the program. Absent, a present never
  *     waits.
@@ -489,7 +489,7 @@ export function createDirect3D8(options = {}){
     const {
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
-        probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
+        probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
@@ -502,7 +502,7 @@ export function createDirect3D8(options = {}){
     const services = {
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
-        probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
+        probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
@@ -956,6 +956,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,
+            frames: services.frames,
             filled: identity?.filled,
             compressedTextures: caps.compressedTextures,
             astcTextures: caps.astcTextures,
@@ -1734,11 +1735,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * A present's answer, once its frame is queued: at once, or once the
      * device has finished enough of the frames before it.
      *
-     * @param {Promise<void> | undefined} submitted  settled when the frame is on the queue
      * @returns {number | Promise<number>}
      */
-    const presented = submitted=>{
-        const held = submitted ? services.frameQueued?.(submitted) ?? null : null;
+    const presented = ()=>{
+        const held = renderer ? services.frames?.held() ?? null : null;
         return held ? held.then(()=>D3D_OK) : D3D_OK;
     };
 
@@ -1775,13 +1775,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             return D3DERR_DEVICELOST;
         }
         const own = backBuffer === backBuffers[0];
-        const submitted = !shown ? renderer?.submit()
-            : renderer?.present(own ? model : modelOf(backBuffer));
+        shown ? renderer?.present(own ? model : modelOf(backBuffer)) : renderer?.submit(true);
         if (own)
         {
             flip();
         }
-        return presented(submitted);
+        return presented();
     };
 
     const refusedCommand = commandRefusals(reportOnce);
