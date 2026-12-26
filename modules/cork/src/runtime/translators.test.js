@@ -324,8 +324,9 @@ test('a batch and a relink hand a worker the pages where they lie when the memor
     + ' and a copy of each only when it is not', async()=>{
     for (const shared of [true, false])
     {
-        const m = machine({ worker: true, translators: 0, relinkAfter: 1, relinkQuiet: 0 },
-            { shared });
+        const m = machine({ worker: true, translators: 0, relinkAfter: 1,
+            relinkUnrun: true, relinkQuiet: 0 },
+        { shared });
         const fake = fakeTranslator();
         try
         {

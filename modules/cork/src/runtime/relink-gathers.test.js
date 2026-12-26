@@ -161,3 +161,29 @@ for (const [translators, emitRust] of /** @type {const} */ (
         }
     });
 }
+
+test('with no store too what was never entered goes as a relink begins, and made again as the'
+    + ' program comes to it brings no other', async()=>{
+    const { m, step, comeTo, figures } = program({ store: null });
+    for (let i = 0; i < COUNT; i++)
+    {
+        m.runtime.noteHot(at(i), 0, 9);
+    }
+    await step(80);
+    for (let i = 0; i < COUNT; i += 6)
+    {
+        await comeTo(i);
+    }
+    await step(40);
+    const load = figures();
+    assert.ok(load.relinks > 0 && load.unrunLetGo > 100, `${load.unrunLetGo} let go`);
+    assert.ok(load.regions < COUNT / 2, `${load.regions} regions held of ${COUNT}`);
+    for (let i = 0; i < COUNT; i++)
+    {
+        await comeTo(i);
+        await step(2);
+    }
+    await step(20);
+    assert.equal(figures().relinks, load.relinks, 'a relink for what was made again');
+    await m.runtime.flush();
+});
