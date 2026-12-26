@@ -1837,7 +1837,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-catalog.mjs`](checks/check-catalog.mjs) - Every file under tools/ is in this catalog, in its category, and every instrument has a real sample (`npm run check:boundaries`)
 - [`checks/check-cellar-commit.mjs`](checks/check-cellar-commit.mjs) - Does this tree stand with the commit of Cellar it needs (tools/checks/cellar-commit.json), or were its tests run over another? (`node tools/checks/check-cellar-commit.mjs`)
 - [`checks/check-cork-settings.mjs`](checks/check-cork-settings.mjs) - cork's settings, its docs and the core's EngineConfig are one table (`npm run check:boundaries`)
-- [`checks/check-garbage.mjs`](checks/check-garbage.mjs) - Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8, 9 and 11? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list. `--chrome` (`npm run cdp:garbage`, by hand and before main, 10 minutes): the same in a headless browser, whose V8 boxes every number past 2^30, and whether a site is Chrome's alone (`node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]`)
+- [`checks/check-garbage.mjs`](checks/check-garbage.mjs) - Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8, 9 and 11? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list. `--chrome` (`npm run cdp:garbage`, by hand and before main, 10 minutes): the same in a headless browser, whose V8 boxes every number past 2^30, and whether a site is Chrome's alone (`node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list] [--sleeps] [--before <tree>]`)
 - [`checks/check-live-heap.mjs`](checks/check-live-heap.mjs) - How many bytes of live heap does one held texture (with its levels) and one held shader, drawn with or not, cost the engine's thread and the graphics worker, and is it within the limit? (`node tools/checks/check-live-heap.mjs`)
 
 ### `generators/`
@@ -1891,6 +1891,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/webkit-threads.mjs`](lib/webkit-threads.mjs) - Where each worker of a WebKit page stands when no frame comes: its wait in the kernel and its stack by gdb, nothing put into the page (`webkit.mjs --stands S`)
 - [`lib/heap-sites.mjs`](lib/heap-sites.mjs) - V8's sampling heap profile summed by the JS function that allocated, a built-in's bytes its caller's, over a window or between two readings, as rows and as a report's lines
 - [`lib/jsc-places.mjs`](lib/jsc-places.mjs) - Where JavaScriptCore makes objects in a source, and the source with a counter at every function and block
+- [`lib/thread-kinds.mjs`](lib/thread-kinds.mjs) - What a thread of a node run does, by its name
 - [`lib/node-heaps.mjs`](lib/node-heaps.mjs) - V8's sampling heap profiler on this thread and every worker of a node run, read while they run
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
@@ -1973,6 +1974,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/gl-glsl-program.mjs`](fixtures/gl-glsl-program.mjs) - An OpenGL 2.0 GLSL test program (also triangle.mjs --glsl)
 - [`fixtures/launched.mjs`](fixtures/launched.mjs) - A test's program started by a launcher, in a worker of its own
 - [`fixtures/spawn-program.mjs`](fixtures/spawn-program.mjs) - A parent-process test program
+- [`fixtures/count-sleeps.mjs`](fixtures/count-sleeps.mjs) - How often each thread of a node run slept on its event loop, counted from ahead of its first module
 - [`fixtures/fake-graphics-worker.mjs`](fixtures/fake-graphics-worker.mjs) - A graphics worker over the fake GPU, for tests
 - [`fixtures/cpu-time.mjs`](fixtures/cpu-time.mjs) - A thread's processor time, for tests that bound a cost
 

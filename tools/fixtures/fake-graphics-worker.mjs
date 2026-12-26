@@ -12,8 +12,8 @@
  *
  * Given `look`, lists of bytes, and a `port`, it looks for each in what every submit finds
  * in the device's buffers and textures, and answers a message on the port with which it saw
- * and how many draws were submitted. Given `card`, its adapter has that name and those features;
- * an `empty` one keeps no bytes and no calls, for a run whose memory is counted.
+ * and how many draws were submitted. Given `card`, its adapter has that name and those
+ * features. With `keeps` false its device keeps no bytes and no calls.
  */
 
 import { parentPort, workerData } from 'node:worker_threads';
@@ -21,7 +21,7 @@ import { joinGraphics } from '../../modules/core/src/host/graphics-service.js';
 import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 const DRAWS = new Set(['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect']);
-const gpu = createFakeDevice(workerData?.card?.empty ? { quiet: true, empty: true } : {});
+const gpu = createFakeDevice(workerData?.keeps === false ? { quiet: true, empty: true } : {});
 if (workerData?.look)
 {
     /** @type {Buffer[]} */
