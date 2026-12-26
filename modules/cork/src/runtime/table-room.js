@@ -14,9 +14,11 @@
 import { NoTables } from '../emit/workspace.js';
 import { keyOf } from './entries.js';
 
-/** How soon what found no room is asked for again, and (`SHUT_MS`) how long nothing is tried
- * after a refusal: each may have waited milliseconds for a page. */
+/** How soon what found no room is asked for again, twice as late each time it finds none, and
+ * (`SHUT_MS`) how long nothing is tried after a refusal: each may have waited milliseconds for a
+ * page. */
 export const AGAIN_MS = 100;
+const LATEST_MS = 3200;
 const SHUT_MS = 50;
 /** As how hot it is asked for: a thread may be interpreting it meanwhile. */
 const HOTTEST = 255;
@@ -29,6 +31,8 @@ export function createTableRoom(state, onNoTables){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { candidates, counts, enqueue, entries } = rt;
     let refusedAt = -Infinity;
+    let pause = AGAIN_MS;
+    let refusedBefore = 0;
     /** The addresses that wait, by their keys. @type {Map<number, number>} */
     const waiting = new Map();
     const askAgain = ()=>{
@@ -38,6 +42,8 @@ export function createTableRoom(state, onNoTables){
         }
         const asked = [...waiting];
         waiting.clear();
+        pause = counts.noTables > refusedBefore ? Math.min(2 * pause, LATEST_MS) : AGAIN_MS;
+        refusedBefore = counts.noTables;
         for (const [key, eip] of asked)
         {
             const top = key % 16;
@@ -87,7 +93,7 @@ export function createTableRoom(state, onNoTables){
             candidates.land(eip, top);
             if (waiting.size === 0)
             {
-                setTimeout(askAgain, AGAIN_MS);
+                setTimeout(askAgain, pause);
             }
             waiting.set(keyOf(eip, top), eip);
         },
