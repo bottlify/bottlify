@@ -3993,6 +3993,9 @@ export function createCorkHost(config){
         halted = true;
     };
 
+    /** An access is to be made again, its page back: it retires nothing, so the slice's time is
+     * looked at before it goes on, or a sweep over pages put out would hold the thread. */
+    let retried = false;
     /** An access flat code left to the interpreter, which made it. @param {number} at */
     const noteStray = at=>runtime.runMissed?.(at);
     /**
@@ -4018,6 +4021,7 @@ export function createCorkHost(config){
         runtime.closedReached?.();
         if (reopened(address))
         {
+            retried = true;
             return true;
         }
         // Its frame not back yet: the slice ends here and the access is made
@@ -4070,7 +4074,7 @@ export function createCorkHost(config){
                 halted = true;
                 return false;
             case WasmExit.FAULT:
-                return raiseFault(tier.exitValue(), tier.fault());
+                return raiseFault(tier.exitValue(), tier.fault()) && !sliceOver();
             case WasmExit.UNSUPPORTED:
                 takeUnknown();
                 return false;
@@ -4657,9 +4661,7 @@ export function createCorkHost(config){
         let putOff = false;
         // Each slice's first rdtsc reads the clocks (`readTsc`).
         tscLooks = 0;
-        // Set where an access a tier left at was made here: a fault raised halts instead. It
-        // counts as one, so the slice ends, and no longer than a slice may take.
-        let retried = false;
+        retried = false;
         while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
             // What ran as part of an instruction, a long copy, is of the turn's budget too.

@@ -3173,6 +3173,32 @@ test('a call into code left untranslated runs on the wasm tier in place, not thr
             `${tier.exits.untranslated} + ${tier.exits.interpreted} calls left`);
     });
 
+test('a slice whose every access brings a page back ends by its time', ()=>{
+    // A slice had its time at once: the clock is looked at after each page, or not at all.
+    const h = spaceHost({ cork: { translate: false, sliceMs: 0 } });
+    const FILE = 0x40000000, PAGES = 64;
+    const u32 = (/** @type {number} */ value)=>[0, 8, 16, 24].map(by=>value >>> by & 0xff);
+    let brought = 0;
+    assert.equal(h.source(FILE, FILE + PAGES * 0x10000, { writable: ()=>false, wait: ()=>true,
+        fill: ()=>{
+            brought++;
+            return true;
+        } }), true);
+    assert.ok(h.back(0, 0x20000));
+    // mov esi, FILE; mov ecx, PAGES; L: mov eax, [esi]; add esi, 0x10000; dec ecx; jnz L; hlt
+    load(h, 0x11000, [0xbe, ...u32(FILE), 0xb9, ...u32(PAGES),
+        0x8b, 0x06, 0x81, 0xc6, ...u32(0x10000), 0x49, 0x75, 0xf5, 0xf4]);
+    let most = 0;
+    for (let slices = 0; slices < 1000 && !h.halted(); slices++)
+    {
+        const before = brought;
+        h.runSlice(1_000_000);
+        most = Math.max(most, brought - before);
+    }
+    assert.ok(h.halted() && h.readReg32('ecx') === 0, 'every page was read');
+    assert.ok(brought >= PAGES && most <= 2, `${brought} pages, ${most} in one slice`);
+});
+
 test('code met once raises the x87\'s sticky flags, whatever the engine relaxes in translated code',
     ()=>{
         for (const precise of [false, true])
