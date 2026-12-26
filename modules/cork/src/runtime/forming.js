@@ -131,6 +131,10 @@ export function createForming(state){
      * again. */
     let gaveAt = -Infinity;
     let gathering = false;
+    const gathered = ()=>{
+        gathering = false;
+        rt.workerClosed || runtimeApi?.translatePending().catch(()=>{});
+    };
     /**
      * Whether new code waits for more to go with it: less than a whole batch, sooner after the
      * last than `gatherMs`. A quick translator is free several times a frame, and code comes a
@@ -146,11 +150,11 @@ export function createForming(state){
         if (!gathering)
         {
             gathering = true;
-            setTimeout(()=>{
-                gathering = false;
-                rt.workerClosed || runtimeApi?.translatePending().catch(()=>{});
-            }, wait);
+            setTimeout(gathered, wait);
         }
+        // Whoever takes a batch's answer asks too (`sendNext`): a timer waits for a worker's
+        // messages to be through on one engine, and a program may come to no more new code.
+        owed = Math.max(owed, 1);
         return true;
     };
     /**
