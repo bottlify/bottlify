@@ -91,14 +91,15 @@ function machine(){
         flags.fill(0, at >>> 12, (at + size) >>> 12);
     }
     const table = createPageTable(memory, layout);
-    const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
-        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, trapPort: TRAP_PORT,
-        parkBase: 0x100000, precise: true });
-    assert.ok(tier, 'the tier runs over the 64-bit layout');
     /** The writes to ports other than the trap port. @type {number[][]} */
     const writes = [];
-    const state = blockState64({ memory, layout, ports: { trapPort: TRAP_PORT,
-        read: ()=>0xffffffff, write: (port, size, value)=>writes.push([port, size, value]) } });
+    const ports = { trapPort: TRAP_PORT, read: ()=>0xffffffff,
+        write: (/** @type {number[]} */ ...what)=>void writes.push(what) };
+    const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
+        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, trapPort: TRAP_PORT,
+        parkBase: 0x100000, precise: true, ports });
+    assert.ok(tier, 'the tier runs over the 64-bit layout');
+    const state = blockState64({ memory, layout, ports });
     return { layout, memory, area, table, tier, state, writes, view: new DataView(memory.buffer),
         bytes: new Uint8Array(memory.buffer) };
 }
@@ -999,14 +1000,14 @@ test('a 64-bit layout gets long mode\'s build and a 32-bit one the 32-bit build'
 });
 
 test('an instruction the tier does not run is left at RIP, unexecuted', ()=>{
-    // inc rax; cpuid; hlt
-    const m = directed([0x48, 0xff, 0xc0, 0x0f, 0xa2, 0xf4], { 0: 5n });
+    // inc rax; cli; hlt
+    const m = directed([0x48, 0xff, 0xc0, 0xfa, 0xf4], { 0: 5n });
     assert.equal(m.tier.run(100), WasmExit.UNSUPPORTED);
     assert.equal(m.tier.retired(), 1);
     assert.equal(m.rip(), CODE + 3);
     assert.equal(m.reg(0), 6n);
-    // A string's address-size prefix, enter, a lock on a register, five prefixes.
-    for (const code of [[0x67, 0xf3, 0xa4], [0xc8, 8, 0, 0], [0xf0, 0x48, 0x01, 0xc8],
+    // A string's address-size prefix, a lock on a register, five prefixes.
+    for (const code of [[0x67, 0xf3, 0xa4], [0xf0, 0x48, 0x01, 0xc8],
         [0x66, 0x66, 0x66, 0x66, 0x66, 0x90]])
     {
         const left = directed([...code, 0xf4], { 3: BigInt(DATA) });
@@ -1106,14 +1107,14 @@ test('a jump\'s target is counted, noted hot, and one the entry hash holds leave
     assert.equal(entry.rip(), target);
 });
 
-test('the trap port leaves after the write with the value, another port is left', ()=>{
+test('the trap port leaves after the write with the value, another port is written in place', ()=>{
     // mov eax, 42; mov edx, 0xb077; out dx, eax; out 0x80, al; hlt
     const m = directed([0xb8, 42, 0, 0, 0, 0xba, ...le32(TRAP_PORT), 0xef, 0xe6, 0x80, 0xf4]);
     assert.equal(m.tier.run(100), WasmExit.TRAP);
     assert.equal(m.tier.exitValue(), 42);
     assert.equal(m.rip(), CODE + 11);
-    assert.equal(m.tier.run(100), WasmExit.UNSUPPORTED);
-    assert.equal(m.rip(), CODE + 11);
+    assert.equal(m.tier.run(100), WasmExit.HALT);
+    assert.deepEqual(m.writes, [[0x80, 1, 42]]);
 });
 
 test('the flag record translated long-mode code leaves is folded by the host first', ()=>{

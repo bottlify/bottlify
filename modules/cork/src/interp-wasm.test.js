@@ -473,8 +473,8 @@ test('the module is instantiated at the tier\'s first run, not when the tier is 
 
 test('an instruction the tier does not run is left at eip, unexecuted', ()=>{
     const m = machine();
-    // inc eax; cpuid; hlt
-    reset(m, [0x40, 0x0f, 0xa2, 0xf4], random(1));
+    // inc eax; cli; hlt
+    reset(m, [0x40, 0xfa, 0xf4], random(1));
     m.view.setUint32(m.layout.regs, 5, true);
     assert.equal(m.tier.run(100), WasmExit.UNSUPPORTED);
     assert.equal(m.tier.retired(), 1);
@@ -578,17 +578,23 @@ test('the interpreter finds an entry wherever a search of the hash may have put 
     }
 });
 
-test('the trap port leaves after the write with the value, another port is the JavaScript tier\'s',
-    ()=>{
-        const m = machine();
-        // mov eax, 42; mov dx, 0xb077; out dx, eax; out 0x80, al; hlt
-        reset(m, [0xb8, 42, 0, 0, 0, 0x66, 0xba, 0x77, 0xb0, 0xef, 0xe6, 0x80, 0xf4], random(8));
-        assert.equal(m.tier.run(100), WasmExit.TRAP);
-        assert.equal(m.tier.exitValue(), 42);
-        assert.equal(m.view.getUint32(m.layout.eip, true), CODE + 10);
-        assert.equal(m.tier.run(100), WasmExit.UNSUPPORTED);
-        assert.equal(m.view.getUint32(m.layout.eip, true), CODE + 10);
-    });
+test('the trap port leaves after the write with the value, another port is written in place', ()=>{
+    const m = machine();
+    /** @type {number[][]} */
+    const written = [];
+    const tier = createWasmInterpreter({ memory: m.memory, layout: m.layout, area: m.area,
+        statics: WASM_INTERPRETER_STATICS_AT, hotThreshold: 2, trapPort: TRAP_PORT,
+        parkBase: 0x100000, ports: { read: ()=>7,
+            write: (port, size, value)=>void written.push([port, size, value]) } });
+    assert.ok(tier);
+    // mov eax, 42; mov dx, 0xb077; out dx, eax; out 0x80, al; hlt
+    reset(m, [0xb8, 42, 0, 0, 0, 0x66, 0xba, 0x77, 0xb0, 0xef, 0xe6, 0x80, 0xf4], random(8));
+    assert.equal(tier.run(100), WasmExit.TRAP);
+    assert.equal(tier.exitValue(), 42);
+    assert.equal(m.view.getUint32(m.layout.eip, true), CODE + 10);
+    assert.equal(tier.run(100), WasmExit.HALT);
+    assert.deepEqual(written, [[0x80, 1, 42]]);
+});
 
 test('a flag record a region left is folded before the tier reads the flags', ()=>{
     const m = machine();
@@ -723,7 +729,8 @@ function lateReads(source){
     let accessed = false;
     return source.replace(/\/\*[\s\S]*?\*\//g, all=>all.replace(/[^\n]/g, ' ')).split('\n')
         .filter(line=>{
-            accessed &&= !/^( {0,8}(case|default)\b|static |#define |\})/.test(line);
+            // The cases of an opcode, and those of the two-byte map within one.
+            accessed &&= !/^( {0,12}(case|default)\b|static |#define |\})/.test(line);
             const read = line.search(/\bp\[/);
             const at = line.search(access);
             const late = read >= 0 && (accessed || at >= 0 && at < read);

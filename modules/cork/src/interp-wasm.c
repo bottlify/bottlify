@@ -112,6 +112,32 @@ IMPORT("bring") u32 hostBring(u32 frame, u32 code);
  * translated code tells it. */
 IMPORT("rdtsc") void hostRdtsc(u32 budget);
 static double *tscAt;
+/* `cpuid` of the leaf and subleaf the registers hold, answered into them where they lie. */
+IMPORT("cpuid") void hostCpuid(void);
+/* The host's own randomness. */
+IMPORT("random") u32 hostRandom(void);
+/* A device's port. */
+IMPORT("portIn") u32 hostPortIn(u32 port, u32 size);
+IMPORT("portOut") void hostPortOut(u32 port, u32 size, u32 value);
+/* The selectors the flat segments carry, by segment (SELECTORS in decode/table.js), and what a
+ * program may read of the system's tables (SYSTEM_TABLES in cpuid.js). */
+static const u8 SELECTORS[6] = { 0x10, 0x08, 0x10, 0x10, 0x18, 0x10 };
+#define CODE_SELECTOR 0x08u
+#ifndef LONG
+#define GDT_LIMIT 0x3ffu
+#define GDT_BASE 0x8003f000u
+#define IDT_LIMIT 0x7ffu
+#define IDT_BASE 0x8003f400u
+#define TASK_SELECTOR 0x28u
+#define MACHINE_STATUS 0x3bu
+#endif
+/* One byte into a CRC-32C (the reflected polynomial), as the processor's crc32 takes it. */
+static inline u32 crcByte(u32 crc, u32 byte)
+{
+    crc ^= byte & 0xff;
+    for (u32 bit = 0; bit < 8; bit++) crc = crc >> 1 ^ ((crc & 1) ? 0x82f63b78u : 0);
+    return crc;
+}
 /* A frame paged out or trimmed (Cellar's FRAME_OUT, FRAME_TRIMMED): its bytes are not
  * where its entry points. */
 #define FRAME_AWAY 0x18u
@@ -1343,7 +1369,7 @@ static inline u32 prefixed(const u8 *p, u32 *at, u32 *seg, u32 *key, u32 *lock)
         else if (op == 0xf3) rep = 1;
         else if (op == 0xf2) rep = 2;
         else if (op == 0xf0) *lock = 1;
-        else if (op != 0x26 && op != 0x2e && op != 0x36 && op != 0x3e) break;
+        else if (op != 0x65 && op != 0x26 && op != 0x2e && op != 0x36 && op != 0x3e) break;
     }
     *key = rep == 1 ? 2 : rep == 2 ? 3 : operand;
     *at = len;
@@ -1373,7 +1399,7 @@ static u32 x87(const u8 *p)
 {
     SegmentBase seg;
     u32 len, key, lock, escape = prefixed(p, &len, &seg, &key, &lock);
-    if (key >= 2 || lock) return X_LEAVE;
+    if (lock) return X_LEAVE;
     u32 top = *x87TopAt & 7, empty = *x87EmptyAt, status = *x87StatusAt, control = *x87ControlAt;
     u32 modrm = p[len];
     ga ea = 0;
@@ -3470,7 +3496,7 @@ static inline u32 lockable(u32 op, const u8 *p)
     }
     u32 slot = (p[0] >> 3) & 7;
     if (op < 0x40) return (op & 7) < 2 && (op >> 3) != 7;
-    return ((op == 0x80 || op == 0x81 || op == 0x83) && slot != 7) || op == 0x86 || op == 0x87
+    return (op >= 0x80 && op <= 0x83 && slot != 7) || op == 0x86 || op == 0x87
         || ((op == 0xf6 || op == 0xf7) && (slot == 2 || slot == 3))
         || ((op == 0xfe || op == 0xff) && slot < 2);
 }
@@ -3708,6 +3734,9 @@ static u32 runInteger(u32 budget)
             WRITE_CHECK(_at, width); store(GA(_at), width, _v); regs[4] = _at; } while (0)
 #define POP_AT(out, width) do { u64 _at = regs[4]; \
             READ_CHECK(_at, width); out = load(GA(_at), width); regs[4] = _at + (width); } while (0)
+
+/* A software interrupt: a trap, rip past the instruction, which ran. */
+#define TRAP_TO(vector) do { exitValue = (vector); rip += len; n++; code = W_FAULT; goto done; } while (0)
 
         u64 target = 0, rel = 0, fa = 0, fb = 0;
         u32 jumped = 0, helper, cc = 0;
@@ -4244,6 +4273,86 @@ static u32 runInteger(u32 budget)
             RM_WRITE(size, v);
             break;
         }
+        case 0x8c:
+            MODRM(0);
+            if (ext > 5) LEAVE(W_UNSUPPORTED);
+            if (isReg) setRegOf((u32)ea, operand16 ? 2 : 4, rex, SELECTORS[ext]);
+            else RM_WRITE(2, SELECTORS[ext]);
+            break;
+        case 0x8e:
+        {
+            u64 v;
+            MODRM(0);
+            if (ext > 5 || ext == 1) LEAVE(W_UNSUPPORTED);
+            RM_READ(2, v);
+            (void)v;
+            break;
+        }
+        case 0xc8:
+        {
+            /* enter: every access before rsp and rbp move */
+            u32 frame = *(u16 *)(p + len), level = p[len + 2] & 31;
+            u64 sp = regs[4] - stack, bp = regs[5], made = sp;
+            len += 3;
+            WRITE_CHECK(sp, stack);
+            store(GA(sp), stack, bp);
+            for (u32 i = 1; i <= level; i++)
+            {
+                u64 v = made;
+                bp -= stack;
+                if (i != level) { READ_CHECK(bp, stack); v = load(GA(bp), stack); }
+                sp -= stack;
+                WRITE_CHECK(sp, stack);
+                store(GA(sp), stack, v);
+            }
+            setRegOf(5, stack, 1, made);
+            regs[4] = sp - frame;
+            break;
+        }
+        case 0xcc:
+            TRAP_TO(3);
+        case 0xcd:
+        {
+            u32 vector = p[len];
+            /* A #GP is looked for again by the host at the instruction (`takeTieredFault`). */
+            if (vector == 13) LEAVE(W_UNSUPPORTED);
+            len += 1;
+            TRAP_TO(vector);
+        }
+        case 0xcf:
+        {
+            /* iret to the same privilege: the flat code selector, and no other. In long mode the
+             * stack pointer comes off the stack whatever the privilege. */
+            u64 at = regs[4];
+            u32 w = opsize == 2 ? USER_FLAGS & 0xffff : USER_FLAGS;
+            READ_CHECK(at, 4 * opsize);
+            if ((load(GA(at) + opsize, opsize) & 0xffff) != CODE_SELECTOR) LEAVE(W_UNSUPPORTED);
+            u32 v = (u32)load(GA(at) + 2 * opsize, opsize);
+            if (v & TF) LEAVE(W_UNSUPPORTED);
+            target = load(GA(at), opsize);
+            jumped = 1;
+            FOLD();
+            fl = (fl & ~w) | (v & w) | 2;
+            regs[4] = load(GA(at) + 3 * opsize, opsize);
+            break;
+        }
+        case 0xd7:
+        {
+            u64 at = regs[3] + (regs[0] & 0xff);
+            if (addr32) at = (u32)at;
+            at += seg;
+            READ_CHECK(at, 1);
+            setReg8(0, 1, guest8(GA(at)));
+            break;
+        }
+        case 0xe4: case 0xe5: case 0xec: case 0xed:
+        {
+            u32 port, size = (op & 1) ? operand16 ? 2 : 4 : 1;
+            if (op < 0xec) { port = p[len]; len += 1; }
+            else port = (u32)regs[2] & 0xffff;
+            setRegOf(0, size, 1, hostPortIn(port, size));
+            break;
+        }
         case 0xc9:
         {
             u64 at = regs[5], v;
@@ -4281,8 +4390,13 @@ static u32 runInteger(u32 budget)
             u32 port;
             if (op < 0xee) { port = p[len]; len += 1; }
             else port = (u32)regs[2] & 0xffff;
-            if (port != trapPort) LEAVE(W_UNSUPPORTED);
-            exitValue = (op & 1) ? (u32)regOf(0, opsize, rex) : (u32)regs[0] & 0xff;
+            /* A port is a dword at most. */
+            exitValue = (op & 1) ? (u32)regOf(0, operand16 ? 2 : 4, rex) : (u32)regs[0] & 0xff;
+            if (port != trapPort && trapPort <= 0xffff)
+            {
+                hostPortOut(port, (op & 1) ? operand16 ? 2 : 4 : 1, exitValue);
+                break;
+            }
             rip += len;
             n++;
             code = W_TRAP;
@@ -4510,7 +4624,23 @@ static u32 runInteger(u32 budget)
                 fl = (fl & ~ARITH) | (v == 0 ? ZF : 0);
                 break;
             }
-            if (rep) goto simd;
+            if (op2 == 0x38 && (p[len] & 0xfe) == 0xf0 && rep == 2)
+            {
+                /* crc32: a quadword's leaves the high half clear, as a dword's does. */
+                u32 size = (p[len] & 1) ? opsize : 1, crc;
+                u64 v;
+                len += 1;
+                MODRM(0);
+                RM_READ(size, v);
+                crc = (u32)regs[greg];
+                for (u32 i = 0; i < size; i++) crc = crcByte(crc, (u32)(v >> 8 * i));
+                regs[greg] = crc;
+                break;
+            }
+            /* SSE's, but where a repeat says nothing: the integer cases below. */
+            if (rep && (!((op2 >= 0x18 && op2 <= 0x1f) || (op2 >= 0x40 && op2 <= 0x4f)
+                || (op2 >= 0x80 && op2 <= 0xcf && op2 != 0xc2) || op2 == 0x0b || op2 == 0x0d
+                || op2 == 0x31) || op2 == 0xae)) goto simd;
             if (op2 >= 0x80 && op2 <= 0x8f)
             {
                 IMM(8, rel);
@@ -4538,10 +4668,44 @@ static u32 runInteger(u32 budget)
             }
             switch (op2)
             {
+            case 0x0d: case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x1c: case 0x1d: case 0x1e:
             case 0x1f:
+                /* Hints and nops: nothing is read. */
                 MODRM(0);
                 if (len > 15) LEAVE(W_UNSUPPORTED);
                 break;
+            case 0x0b: case 0xb9:
+                FAULT(6);
+            case 0xa0: case 0xa8:
+                PUSH_AT(SELECTORS[op2 == 0xa0 ? 4 : 5], stack);
+                break;
+            case 0xa1: case 0xa9:
+            {
+                u64 v;
+                POP_AT(v, stack);
+                (void)v;
+                break;
+            }
+            case 0xa2:
+                hostCpuid();
+                break;
+            case 0x38:
+            {
+                /* movbe, a load or a store with its bytes reversed; the rest is SSSE3's and on */
+                u32 op3 = p[len];
+                u64 v;
+                if (op3 != 0xf0 && op3 != 0xf1) goto simd;
+                len += 1;
+                MODRM(0);
+                if (isReg) LEAVE(W_UNSUPPORTED);
+                if (op3 == 0xf0) { RM_READ(opsize, v); }
+                else v = regOf(greg, opsize, rex);
+                v = opsize == 8 ? __builtin_bswap64(v) : opsize == 2 ? __builtin_bswap16((u16)v)
+                    : __builtin_bswap32((u32)v);
+                if (op3 == 0xf0) setRegOf(greg, opsize, rex, v);
+                else RM_WRITE(opsize, v);
+                break;
+            }
             case 0xaf:
                 MODRM(0);
                 fa = regOf(greg, opsize, rex);
@@ -4680,7 +4844,18 @@ static u32 runInteger(u32 budget)
                 u32 half = opsize == 8 ? 8 : 4;
                 u64 low, high;
                 MODRM(0);
-                if (isReg || ext != 1 || operand16) LEAVE(W_UNSUPPORTED);
+                if (ext == 6 && isReg)
+                {
+                    /* rdrand */
+                    u64 v = hostRandom();
+                    if (opsize == 8) v |= (u64)hostRandom() << 32;
+                    FOLD();
+                    setRegOf((u32)ea, opsize, rex, v);
+                    fl = (fl & ~ARITH) | CF;
+                    break;
+                }
+                if (ext == 6) FAULT(6);
+                if (isReg || ext != 1) LEAVE(W_UNSUPPORTED);
                 if (half == 8 && (ea & 15) != 0) FAULT(13);
                 READ_CHECK(ea, half * 2);
                 WRITE_CHECK(ea, half * 2);
@@ -4837,6 +5012,7 @@ done:
 #undef POP
 #undef PUSH_AT
 #undef POP_AT
+#undef TRAP_TO
 #else
 /* The integer interpreter: its loop calls a float helper with nothing of its
  * flags, and leaves at what needs them folded. */
@@ -4890,14 +5066,15 @@ static u32 runInteger(u32 budget)
             op = p[len++];
             if (op == 0x66) opsize = 2;
             else if (op == 0x64) { seg = *fsBaseField; hasSeg = 1; }
-            else if (op == 0x26 || op == 0x2e || op == 0x36 || op == 0x3e) { }
+            /* The rest are flat, gs with them. */
+            else if (op == 0x65 || op == 0x26 || op == 0x2e || op == 0x36 || op == 0x3e) { }
             else if (op == 0xf3) rep = 1;
             else if (op == 0xf2) rep = 2;
             else if (op == 0xf0) lock = 1;
             else break;
             if (len > 4 && !paddedNop(p)) LEAVE(W_UNSUPPORTED);
         }
-        if (op == 0x65 || op == 0x67) LEAVE(W_UNSUPPORTED);
+        if (op == 0x67) LEAVE(W_UNSUPPORTED);
         if (lock && !lockable(op, p + len)) LEAVE(W_UNSUPPORTED);
         /* Whether this one's store is a swap: `xchg` with memory locks by itself. */
         u32 swaps = atomic && (lock || (op & 0xfe) == 0x86);
@@ -4953,8 +5130,14 @@ static u32 runInteger(u32 budget)
             if ((size) == 1) { out = p[len]; len += 1; } \
             else if ((size) == 2) { out = *(u16 *)(p + len); len += 2; } \
             else { out = *(u32 *)(p + len); len += 4; } } while (0)
-#define PUSH(v) do { u32 _v = (v), _at = regs[4] - 4; \
-            WRITE_CHECK(_at, 4); setGuest32(_at, _v); regs[4] = _at; } while (0)
+        /* A stack operation is of the operand's width, a word with the operand-size prefix. */
+#define PUSH_AT(v, width) do { u32 _v = (v), _at = regs[4] - (width); \
+            WRITE_CHECK(_at, width); store(_at, width, _v); regs[4] = _at; } while (0)
+#define PUSH(v) PUSH_AT(v, 4)
+#define POP_AT(out, width) do { u32 _at = regs[4]; \
+            READ_CHECK(_at, width); out = load(_at, width); regs[4] = _at + (width); } while (0)
+/* A software interrupt: a trap, eip past the instruction, which ran. */
+#define TRAP_TO(vector) do { exitValue = (vector); eip += len; n++; code = W_FAULT; goto done; } while (0)
 
         u32 target = 0, jumped = 0, helper;
         /* Shared by the paths that join below: a branch's offset and condition, and a
@@ -4971,7 +5154,7 @@ static u32 runInteger(u32 budget)
         case 0x28: case 0x29: case 0x2a: case 0x2b: case 0x2c: case 0x2d:
         case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35:
         case 0x38: case 0x39: case 0x3a: case 0x3b: case 0x3c: case 0x3d:
-        case 0x80: case 0x81: case 0x83:
+        case 0x80: case 0x81: case 0x82: case 0x83:
         {
             /* The arithmetic block: add or adc sbb and sub xor cmp. `form` 0/1 writes
              * the r/m operand, 2/3 the register, 4/5 the accumulator. */
@@ -4981,7 +5164,7 @@ static u32 runInteger(u32 budget)
                 MODRM();
                 if (lock && isReg) LEAVE(W_UNSUPPORTED);
                 aop = greg;
-                size = op == 0x80 ? 1 : opsize;
+                size = (op & 1) ? opsize : 1;
                 if (op == 0x81) IMM(opsize, b);
                 else { b = (u32)(i32)(i8)p[len]; len += 1; }
                 RMW_READ(size, a);
@@ -5040,45 +5223,201 @@ static u32 runInteger(u32 budget)
             break;
         }
         case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            PUSH(regs[op & 7]);
+            PUSH_AT(regs[op & 7], opsize);
             break;
         case 0x58: case 0x59: case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            u32 at = regs[4];
-            READ_CHECK(at, 4);
-            u32 v = guest32(at);
-            regs[4] = at + 4;
-            regs[op & 7] = v;
+            u32 v;
+            POP_AT(v, opsize);
+            setRegOf(op & 7, opsize, v);
+            break;
+        }
+        case 0x06: case 0x0e: case 0x16: case 0x1e:
+            PUSH_AT(SELECTORS[op >> 3], opsize);
+            break;
+        case 0x07: case 0x17: case 0x1f:
+        {
+            /* The segments are flat whatever is loaded. */
+            u32 v;
+            POP_AT(v, opsize);
+            (void)v;
+            break;
+        }
+        case 0x27: case 0x2f:
+        {
+            /* daa das */
+            FOLD();
+            u32 al = reg8(0), was = fl & CF, carry = was, aux = fl & AF, v = al;
+            if ((al & 0xf) > 9 || aux)
+            {
+                if (op == 0x27) { v += 6; if (v > 0xff) carry = CF; }
+                else { v -= 6; if (al < 6) carry = CF; }
+                aux = AF;
+            }
+            if (al > 0x99 || was)
+            {
+                v += op == 0x27 ? 0x60 : -0x60u;
+                carry = CF;
+            }
+            setReg8(0, v);
+            fl = (fl & ~ARITH) | resultFlags(v & 0xff, 0) | carry | aux;
+            break;
+        }
+        case 0x37: case 0x3f:
+        {
+            /* aaa aas */
+            FOLD();
+            u32 v = reg16(0), adjusted = (v & 0xf) > 9 || (fl & AF);
+            if (adjusted) v = op == 0x37 ? v + 0x106 : v - 0x106;
+            v &= 0xff0f;
+            setReg16(0, v);
+            fl = (fl & ~ARITH) | resultFlags(v & 0xff, 0) | (adjusted ? CF | AF : 0);
+            break;
+        }
+        case 0xd4: case 0xd5:
+        {
+            /* aam aad, by whatever base the byte names */
+            u32 base = p[len], al = reg8(0), v;
+            len += 1;
+            if (op == 0xd4)
+            {
+                if (base == 0) FAULT(0);
+                v = (al / base) << 8 | al % base;
+            }
+            else v = (al + reg8(4) * base) & 0xff;
+            FOLD();
+            setReg16(0, v);
+            fl = (fl & ~ARITH) | resultFlags(v & 0xff, 0);
+            break;
+        }
+        case 0xd6:
+            /* salc */
+            FOLD();
+            setReg8(0, (fl & CF) ? 0xff : 0);
+            break;
+        case 0xd7:
+        {
+            u32 at = regs[3] + reg8(0) + seg;
+            READ_CHECK(at, 1);
+            setReg8(0, guest8(at));
+            break;
+        }
+        case 0x62:
+            /* bound: nothing is raised, as the model has it. */
+            MODRM();
+            break;
+        case 0x63:
+        {
+            /* arpl */
+            u32 a, asked;
+            MODRM();
+            RM_READ(2, a);
+            asked = regs[greg] & 3;
+            FOLD();
+            if ((a & 3) < asked)
+            {
+                RM_WRITE(2, (a & ~3u) | asked);
+                fl |= ZF;
+            }
+            else fl &= ~ZF;
+            break;
+        }
+        case 0x8c:
+            MODRM();
+            if (greg > 5) LEAVE(W_UNSUPPORTED);
+            if (isReg) setRegOf(ea, opsize, SELECTORS[greg]);
+            else RM_WRITE(2, SELECTORS[greg]);
+            break;
+        case 0x8e:
+        {
+            u32 v;
+            MODRM();
+            if (greg > 5 || greg == 1) LEAVE(W_UNSUPPORTED);
+            RM_READ(2, v);
+            (void)v;
+            break;
+        }
+        case 0xc8:
+        {
+            /* enter: every access before esp and ebp move */
+            u32 frame = *(u16 *)(p + len), level = p[len + 2] & 31, sp = regs[4] - opsize, bp = regs[5];
+            len += 3;
+            WRITE_CHECK(sp, opsize);
+            store(sp, opsize, bp);
+            u32 made = sp;
+            for (u32 i = 1; i <= level; i++)
+            {
+                u32 v = made;
+                bp -= opsize;
+                if (i != level) { READ_CHECK(bp, opsize); v = load(bp, opsize); }
+                sp -= opsize;
+                WRITE_CHECK(sp, opsize);
+                store(sp, opsize, v);
+            }
+            setRegOf(5, opsize, made);
+            regs[4] = sp - frame;
+            break;
+        }
+        case 0xcc:
+            TRAP_TO(3);
+        case 0xcd:
+        {
+            u32 vector = p[len];
+            /* A #GP is looked for again by the host at the instruction (`takeTieredFault`). */
+            if (vector == 13) LEAVE(W_UNSUPPORTED);
+            len += 1;
+            TRAP_TO(vector);
+        }
+        case 0xce:
+            FOLD();
+            if (fl & OF) TRAP_TO(4);
+            break;
+        case 0xcf:
+        {
+            /* iret to the same privilege: the flat code selector, and no other */
+            u32 at = regs[4], w = opsize == 2 ? USER_FLAGS & 0xffff : USER_FLAGS;
+            READ_CHECK(at, 3 * opsize);
+            if ((load(at + opsize, opsize) & 0xffff) != CODE_SELECTOR) LEAVE(W_UNSUPPORTED);
+            u32 v = load(at + 2 * opsize, opsize);
+            if (v & TF) LEAVE(W_UNSUPPORTED);
+            target = load(at, opsize);
+            jumped = 1;
+            FOLD();
+            fl = (fl & ~w) | (v & w) | 2;
+            regs[4] = at + 3 * opsize;
+            break;
+        }
+        case 0xe4: case 0xe5: case 0xec: case 0xed:
+        {
+            u32 port, size = (op & 1) ? opsize : 1;
+            if (op < 0xec) { port = p[len]; len += 1; }
+            else port = regs[2] & 0xffff;
+            setRegOf(0, size, hostPortIn(port, size));
             break;
         }
         case 0x60:
         {
             /* pushad: all eight stores tested before any, so a fault leaves the registers. */
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            u32 esp = regs[4], at = esp - 32;
-            if (touches(at, 32, INACCESSIBLE | HAS_CODE | WATCH)) LEAVE(W_UNSUPPORTED);
-            for (u32 i = 0; i < 8; i++) setGuest32Past(esp, -4 * (i + 1), i == 4 ? esp : regs[i]);
+            u32 esp = regs[4], at = esp - 8 * opsize;
+            WRITE_CHECK(at, 8 * opsize);
+            for (u32 i = 0; i < 8; i++) store(esp - opsize * (i + 1), opsize, i == 4 ? esp : regs[i]);
             regs[4] = at;
             break;
         }
         case 0x61:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             u32 at = regs[4];
-            if (touches(at, 32, INACCESSIBLE)) LEAVE(W_UNSUPPORTED);
-            for (u32 i = 0; i < 8; i++) if (i != 3) regs[7 - i] = guest32Past(at, 4 * i);
-            regs[4] = at + 32;
+            READ_CHECK(at, 8 * opsize);
+            for (u32 i = 0; i < 8; i++) if (i != 3) setRegOf(7 - i, opsize, load(at + opsize * i, opsize));
+            regs[4] = at + 8 * opsize;
             break;
         }
         case 0x68: case 0x6a:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             u32 v;
-            if (op == 0x68) IMM(4, v);
+            if (op == 0x68) IMM(opsize, v);
             else { v = (u32)(i32)(i8)p[len]; len += 1; }
-            PUSH(v);
+            PUSH_AT(v, opsize);
             break;
         }
         case 0x69: case 0x6b:
@@ -5107,6 +5446,7 @@ static u32 runInteger(u32 budget)
         }
         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
         case 0x78: case 0x79: case 0x7a: case 0x7b: case 0x7c: case 0x7d: case 0x7e: case 0x7f:
+            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             rel = (u32)(i32)(i8)p[len];
             cc = op & 15;
             len += 1;
@@ -5185,20 +5525,24 @@ static u32 runInteger(u32 budget)
         }
         case 0x8d:
             MODRM();
-            /* lea with fs: adds the base in cork's model; the JavaScript tier has it. */
-            if (isReg || lock || hasSeg) LEAVE(W_UNSUPPORTED);
-            setRegOf(greg, opsize, ea);
+            /* The address alone: a segment has no part in it. */
+            if (isReg || lock) LEAVE(W_UNSUPPORTED);
+            setRegOf(greg, opsize, ea - seg);
             break;
         case 0x8f:
         {
+            u32 at = regs[4], v;
+            /* Memory is addressed with esp moved, and one that faults leaves the pop undone. */
+            regs[4] = at + opsize;
             MODRM();
-            /* pop into memory addresses it after the pop: the JavaScript tier's. */
-            if (greg != 0 || opsize != 4 || !isReg) LEAVE(W_UNSUPPORTED);
-            u32 at = regs[4];
-            READ_CHECK(at, 4);
-            u32 v = guest32(at);
-            regs[4] = at + 4;
-            regs[ea] = v;
+            regs[4] = at;
+            if (greg != 0) LEAVE(W_UNSUPPORTED);
+            READ_CHECK(at, opsize);
+            v = load(at, opsize);
+            if (isReg) { regs[4] = at + opsize; setRegOf(ea, opsize, v); break; }
+            WRITE_CHECK(ea, opsize);
+            store(ea, opsize, v);
+            regs[4] = at + opsize;
             break;
         }
         case 0x90:
@@ -5206,10 +5550,9 @@ static u32 runInteger(u32 budget)
             break;
         case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            u32 t = regs[0];
-            regs[0] = regs[op & 7];
-            regs[op & 7] = t;
+            u32 t = regOf(0, opsize);
+            setRegOf(0, opsize, regOf(op & 7, opsize));
+            setRegOf(op & 7, opsize, t);
             break;
         }
         case 0x98:
@@ -5221,19 +5564,17 @@ static u32 runInteger(u32 budget)
             else setReg16(2, (regs[0] & 0x8000) ? 0xffff : 0);
             break;
         case 0x9c:
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             FOLD();
-            PUSH(fl);
+            PUSH_AT(fl, opsize);
             break;
         case 0x9d:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            u32 at = regs[4];
-            READ_CHECK(at, 4);
-            u32 v = guest32(at), w = USER_FLAGS;
+            u32 at = regs[4], w = opsize == 2 ? USER_FLAGS & 0xffff : USER_FLAGS;
+            READ_CHECK(at, opsize);
+            u32 v = load(at, opsize);
             if (v & TF) LEAVE(W_UNSUPPORTED);
-            regs[4] = at + 4;
-            lk = 0;
+            regs[4] = at + opsize;
+            FOLD();
             fl = (fl & ~w) | (v & w) | 2;
             break;
         }
@@ -5482,17 +5823,18 @@ static u32 runInteger(u32 budget)
         }
         case 0xc9:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            u32 at = regs[5];
-            READ_CHECK(at, 4);
-            u32 v = guest32(at);
-            regs[4] = at + 4;
-            regs[5] = v;
+            /* A word's takes its half of esp from bp. */
+            u32 at = opsize == 4 ? regs[5] : (regs[4] & 0xffff0000) | reg16(5);
+            READ_CHECK(at, opsize);
+            u32 v = load(at, opsize);
+            regs[4] = at + opsize;
+            setRegOf(5, opsize, v);
             break;
         }
         case 0xe0: case 0xe1: case 0xe2: case 0xe3:
         {
             u32 rel = (u32)(i32)(i8)p[len], h;
+            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             len += 1;
             if (op == 0xe3) h = regs[1] == 0;
             else
@@ -5514,8 +5856,12 @@ static u32 runInteger(u32 budget)
             u32 port;
             if (op < 0xee) { port = p[len]; len += 1; }
             else port = regs[2] & 0xffff;
-            if (port != trapPort) LEAVE(W_UNSUPPORTED);
             exitValue = (op & 1) ? regOf(0, opsize) : reg8(0);
+            if (port != trapPort && trapPort <= 0xffff)
+            {
+                hostPortOut(port, (op & 1) ? opsize : 1, exitValue);
+                break;
+            }
             eip += len;
             n++;
             code = W_TRAP;
@@ -5687,13 +6033,15 @@ static u32 runInteger(u32 budget)
                 RECORD(greg == 0 ? L_INC : L_DEC, s, v, a, 1, 0);
                 break;
             }
-            if (op == 0xfe || opsize != 4 || greg == 3 || greg == 5 || greg == 7) LEAVE(W_UNSUPPORTED);
-            RM_READ(4, a);
+            if (op == 0xfe || greg == 3 || greg == 5 || greg == 7) LEAVE(W_UNSUPPORTED);
             if (greg == 6)
             {
-                PUSH(a);
+                RM_READ(opsize, a);
+                PUSH_AT(a, opsize);
                 break;
             }
+            if (opsize != 4) LEAVE(W_UNSUPPORTED);
+            RM_READ(4, a);
             if (greg == 2) PUSH(eip + len);
             target = a;
             jumped = 1;
@@ -5706,7 +6054,38 @@ static u32 runInteger(u32 budget)
              * none the tier has. The SSE helper is reached only where the integer
              * cases leave -- a check ahead of them made the integer paths five to ten
              * per cent slower -- and leaves what is not SSE. */
-            if (rep) goto simd;
+            if (rep)
+            {
+                if (op2 == 0xb8 && rep == 1)
+                {
+                    /* popcnt */
+                    u32 v;
+                    MODRM();
+                    RM_READ(opsize, v);
+                    v = (u32)__builtin_popcount(v);
+                    FOLD();
+                    setRegOf(greg, opsize, v);
+                    fl = (fl & ~ARITH) | (v == 0 ? ZF : 0);
+                    break;
+                }
+                if (op2 == 0x38 && (p[len] & 0xfe) == 0xf0 && rep == 2)
+                {
+                    /* crc32 */
+                    u32 size = (p[len] & 1) ? opsize : 1, v, crc;
+                    len += 1;
+                    MODRM();
+                    RM_READ(size, v);
+                    crc = regs[greg];
+                    for (u32 i = 0; i < size; i++) crc = crcByte(crc, v >> 8 * i);
+                    regs[greg] = crc;
+                    break;
+                }
+                /* SSE's, but where a repeat says nothing: the integer cases below. */
+                if (!((op2 >= 0x18 && op2 <= 0x1f) || (op2 >= 0x40 && op2 <= 0x4f)
+                    || (op2 >= 0x80 && op2 <= 0xb7) || (op2 >= 0xb9 && op2 <= 0xcf && op2 != 0xc2)
+                    || op2 <= 0x01 || op2 == 0x0b || op2 == 0x0d || op2 == 0x31)
+                    || op2 == 0xae) goto simd;
+            }
             if (op2 >= 0x80 && op2 <= 0x8f)
             {
                 if (opsize != 4) LEAVE(W_UNSUPPORTED);
@@ -5735,10 +6114,61 @@ static u32 runInteger(u32 budget)
             }
             switch (op2)
             {
+            case 0x0d: case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x1c: case 0x1d: case 0x1e:
             case 0x1f:
+                /* Hints and nops: nothing is read. */
                 MODRM();
                 if (len > 15) LEAVE(W_UNSUPPORTED);
                 break;
+            case 0x00:
+            {
+                /* sldt str */
+                MODRM();
+                if (greg > 1) LEAVE(W_UNSUPPORTED);
+                RM_WRITE(2, greg == 0 ? 0 : TASK_SELECTOR);
+                break;
+            }
+            case 0x01:
+            {
+                /* sgdt sidt smsw */
+                MODRM();
+                if (greg == 4) { RM_WRITE(2, MACHINE_STATUS); break; }
+                if (greg > 1 || isReg) LEAVE(W_UNSUPPORTED);
+                WRITE_CHECK(ea, 6);
+                setGuest16(ea, greg == 0 ? GDT_LIMIT : IDT_LIMIT);
+                setGuest32Past(ea, 2, greg == 0 ? GDT_BASE : IDT_BASE);
+                break;
+            }
+            case 0x0b: case 0xb9:
+                FAULT(6);
+            case 0xa0: case 0xa8:
+                PUSH_AT(SELECTORS[op2 == 0xa0 ? 4 : 5], opsize);
+                break;
+            case 0xa1: case 0xa9:
+            {
+                u32 v;
+                POP_AT(v, opsize);
+                (void)v;
+                break;
+            }
+            case 0xa2:
+                hostCpuid();
+                break;
+            case 0x38:
+            {
+                /* movbe, a load or a store with its bytes reversed; the rest is SSSE3's and on */
+                u32 op3 = p[len], v;
+                if (op3 != 0xf0 && op3 != 0xf1) goto simd;
+                len += 1;
+                MODRM();
+                if (isReg) LEAVE(W_UNSUPPORTED);
+                if (op3 == 0xf0) { RM_READ(opsize, v); }
+                else v = regOf(greg, opsize);
+                v = opsize == 2 ? __builtin_bswap16((u16)v) : __builtin_bswap32(v);
+                if (op3 == 0xf0) setRegOf(greg, opsize, v);
+                else RM_WRITE(opsize, v);
+                break;
+            }
             case 0xaf:
                 MODRM();
                 fa = regOf(greg, opsize);
@@ -5864,6 +6294,15 @@ static u32 runInteger(u32 budget)
             {
                 /* cmpxchg8b */
                 MODRM();
+                if (greg == 6 && isReg && !lock)
+                {
+                    /* rdrand */
+                    FOLD();
+                    setRegOf(ea, opsize, hostRandom());
+                    fl = (fl & ~ARITH) | CF;
+                    break;
+                }
+                if (greg == 6 && !isReg) FAULT(6);
                 if (isReg || greg != 1) LEAVE(W_UNSUPPORTED);
                 READ_CHECK(ea, 8);
                 u64 old = (u64)regs[2] << 32 | regs[0], v = (u64)regs[1] << 32 | regs[3], was;

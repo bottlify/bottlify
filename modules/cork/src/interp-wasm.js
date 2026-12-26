@@ -37,6 +37,7 @@ import { CallStack } from './emit/calls.js';
 import { eflagsOf } from './emit/flags.js';
 import { atan2 } from './host-math.js';
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runtime/layout.js';
+import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** How a run of the tier ended. `interp-wasm.c` has the same numbers. */
@@ -88,6 +89,9 @@ const HOST_MATH = Object.freeze({
 /** What the process's hosts ran on the JavaScript interpreter before one started the tier: its
  * start is paid once a process, so the stretch that waits for it to pay is the process's too. */
 const stretch = { work: 0 };
+
+/** The word `rdrand` fills. */
+const RANDOM = new Uint32Array(1);
 
 /** The builds, by name, each in a file of its own: a process runs one of them. */
 const BUILDS = {
@@ -196,7 +200,9 @@ function wasmModule(key, shared, build){
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
  *     area: number, statics: number, hotThreshold: number, trapPort?: number,
  *     parkBase: number, precise?: boolean, atomic?: boolean, lowHash?: number,
- *     bring?: (frame: number, code: number) => boolean, rdtsc?: (budget: number) => void }} options
+ *     bring?: (frame: number, code: number) => boolean, rdtsc?: (budget: number) => void,
+ *     ports?: Pick<NonNullable<import('./ir.js').EvalState['ports']>, 'read' | 'write'>,
+ *     playing?: () => number | undefined }} options
  *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; statics: where the
  *     instance's `WASM_INTERPRETER_STATICS` bytes, its data and stack, lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out; precise: the engine's `precise`,
@@ -207,12 +213,14 @@ function wasmModule(key, shared, build){
  *     too; bring: brings back a frame another thread put out between an access's check and
  *     the access, the frame of the code that makes it staying where it is; false where it
  *     cannot, which it says; rdtsc: puts the count at the layout's `tsc`, as the import of
- *     translated code does (`EngineImports.rdtsc`)
+ *     translated code does (`EngineImports.rdtsc`); ports: the devices', but the trap port's:
+ *     all ones read where there are none; playing: the processor `cpuid` names, where it is
+ *     not the layout's own
  * @returns {WasmInterpreter | null}
  */
 export function createWasmInterpreter({ memory, layout, area, statics, hotThreshold,
     trapPort, parkBase, precise = false, atomic = false, lowHash = 0, bring = ()=>false,
-    rdtsc = ()=>{} })
+    rdtsc = ()=>{}, ports, playing = ()=>undefined })
 {
     const long = layout.bits === 64;
     const wide = layout.space !== undefined;
@@ -249,6 +257,18 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
     const build = buildOf(layout);
     const { SOURCE_SHA256: source } = bytesOf(build);
     const key = `${build}${shared ? 's' : ''}`;
+    /** `cpuid` of the leaf in eax and the subleaf in ecx, into the registers where they lie. */
+    const answerCpuid = ()=>{
+        const width = long ? 8 : 4;
+        const at = (/** @type {number} */ r)=>layout.regs + r * width;
+        const { eax, ebx, ecx, edx } = cpuidLeaf(view.getUint32(at(0), true),
+            view.getUint32(at(1), true), topologyOf(layout, playing()));
+        for (const [r, value] of [[0, eax], [1, ecx], [2, edx], [3, ebx]])
+        {
+            view.setUint32(at(r), value, true);
+            long && view.setUint32(at(r) + 4, 0, true);
+        }
+    };
     const instantiate = ()=>{
         const exports = /** @type {any} */ (new WebAssembly.Instance(wasmModule(key, shared, build), {
             env: {
@@ -256,6 +276,12 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
                 bring: (/** @type {number} */ frame, /** @type {number} */ code)=>
                     (bring(frame, code) ? 1 : 0),
                 rdtsc,
+                cpuid: answerCpuid,
+                random: ()=>crypto.getRandomValues(RANDOM)[0],
+                portIn: (/** @type {number} */ port, /** @type {number} */ size)=>
+                    ports?.read(port, size) ?? -1,
+                portOut: (/** @type {number} */ port, /** @type {number} */ size,
+                    /** @type {number} */ value)=>ports?.write(port, size, value >>> 0),
                 __memory_base: pointer(statics),
                 __stack_pointer: pointer(statics + WASM_INTERPRETER_STATICS, true),
                 __table_base: pointer(0),
