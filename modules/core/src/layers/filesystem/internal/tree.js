@@ -1423,9 +1423,10 @@ export function createOverlay({
         /** Room for a write refused as a full disk, where the writable layer can make any.
          * @param {boolean} [urgent]  asked of the programs' frames too */
         makeRoom: urgent=>writable.makeRoom?.(urgent) === true,
-        /** Such a write refused for good. */
+        /** Whether writes left anything in memory for want of room, and that put to the disk. */
         owes: ()=>writable.owes?.() === true,
         putOwed: ()=>writable.putOwed?.(),
+        /** Such a write refused for good. */
         sayFull: ()=>writable.sayFull?.(),
 
         /**

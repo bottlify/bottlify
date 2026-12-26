@@ -26,8 +26,12 @@ const HOT = 128 * MIB;
 const CODE = 0x20000;
 const FROM = 0x10000000;
 
-/** A program's call, its pages past the bottle's. @param {import('node:test').TestContext} t */
-async function called(t){
+/**
+ * A program's call, its pages past the bottle's, on its own executor or another.
+ *
+ * @param {import('node:test').TestContext} t @param {number} [executor]
+ */
+async function called(t, executor = 0){
     const run = await createMemory({ memory: { hot: HOT, limit: 3 * HOT,
         cacheFloor: 2 * MIB } });
     t.after(()=>run.close());
@@ -37,11 +41,11 @@ async function called(t){
     /** The frame a call has a view of. */
     const wanted = { at: -1 };
     /** @type {any} */
-    const host = createCorkHost({ memoryBudget: testAccount(), engine, run,
+    const settings = { memoryBudget: testAccount(), engine, run, executors: 2,
         pageFile: home.pageFile, memorySize: HOT, space: 2 ** 31, trapPort: 0x1234,
         entryVector: 0x7000, initialStack: 0x300000,
         // Whichever may go goes, the one held too, and another writes over its page.
-        whileOutside: ({ frames, pages, memory })=>{
+        whileOutside: (/** @type {any} */ { frames, pages, memory })=>{
             if (wanted.at < 0)
             {
                 return;
@@ -54,7 +58,11 @@ async function called(t){
                 new Uint8Array(memory.buffer, page * FRAME, 16).fill(0xdb);
             }
         },
-        cork: { hashSlots: 1 << 12, sliceMs: Infinity } });
+        cork: { hashSlots: 1 << 12, sliceMs: Infinity } };
+    const owner = createCorkHost(settings);
+    /** @type {any} */
+    const host = executor === 0 ? owner
+        : createCorkHost({ ...settings, executor, ...owner.makeRoomFor(executor) });
     host.back(CODE, CODE + FRAME);
     // mov dx, 0x1234; out dx, eax; hlt
     host.writePhysical(CODE, Uint8Array.of(0x66, 0xba, 0x34, 0x12, 0xef, 0xf4));
@@ -109,36 +117,38 @@ const HELD = {
     'what a fold hands it': (host, at, use)=>host.foldPhysical(at, 16, (/** @type {any} */ _,
         /** @type {number} */ _at, /** @type {Uint8Array} */ bytes)=>use(bytes), null),
 };
-for (const [how, hold] of Object.entries(HELD))
+for (const [how, hold, executor] of Object.entries(HELD)
+    .flatMap(([name, use])=>[0, 1].map(on=>/** @type {const} */ ([name, use, on]))))
 {
-    test(`the program's bytes lie where a call has ${how} through its asks of the cache for room`,
-        async t=>{
-            const { host, reader, inCall, wanted } = await called(t);
-            inCall(()=>{
-                for (let k = 0; k < 40; k++)
-                {
-                    const at = FROM + k * FRAME;
-                    wanted.at = at;
-                    hold(host, at, bytes=>{
-                        try
-                        {
-                            askEight(reader, `${k}`);
-                        }
-                        catch (e){
-                            assert.match(/** @type {Error} */ (e).message, /inside its section/);
-                        }
-                        assert.equal(bytes[0], at >>> 16 & 0xff, 'another\'s now');
-                        bytes[1] = 77;
-                    });
-                    wanted.at = -1;
-                    assert.deepEqual([...host.readPhysical(at, 2)], [at >>> 16 & 0xff, 77]);
-                    for (let n = 0; n < 8; n++)
+    test(`the program's bytes lie where a call on ${executor === 0 ? 'its own' : 'another'}`
+        + ` executor has ${how} through its asks of the cache for room`,
+    async t=>{
+        const { host, reader, inCall, wanted } = await called(t, executor);
+        inCall(()=>{
+            for (let k = 0; k < 40; k++)
+            {
+                const at = FROM + k * FRAME;
+                wanted.at = at;
+                hold(host, at, bytes=>{
+                    try
                     {
-                        reader.abandon(`${k}/${n}`);
+                        askEight(reader, `${k}`);
                     }
+                    catch (e){
+                        assert.match(/** @type {Error} */ (e).message, /inside its section/);
+                    }
+                    assert.equal(bytes[0], at >>> 16 & 0xff, 'another\'s now');
+                    bytes[1] = 77;
+                });
+                wanted.at = -1;
+                assert.deepEqual([...host.readPhysical(at, 2)], [at >>> 16 & 0xff, 77]);
+                for (let n = 0; n < 8; n++)
+                {
+                    reader.abandon(`${k}/${n}`);
                 }
-            });
+            }
         });
+    });
 }
 
 test('a call that says it holds none of them has the room made of their pages', async t=>{

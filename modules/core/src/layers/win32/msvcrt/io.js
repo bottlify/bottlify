@@ -44,11 +44,11 @@ import { cdecl, variadic } from './cdecl.js';
 
 /** `_open` flags, at msvcrt's values (fcntl.h). */
 /** The system error a read or write without the access answers. */
+const ERROR_ACCESS_DENIED = 5;
 /** A frame of the program's memory: bytes of two need not lie next to each other. */
 const FRAME = 0x10000;
 /** How much text is turned at a time: what it makes fits the output's block. */
 const TURNED = 1024;
-const ERROR_ACCESS_DENIED = 5;
 
 const O_WRONLY = 0x0001;
 const O_RDWR = 0x0002;
@@ -812,7 +812,9 @@ export function createDescriptors(host){
         return written;
     };
 
-    /** @type {TextOutput | null} */
+    /** The converter no write is in, kept for the next: calls are answered one at a time, and one
+     * answered inside another's wait for room finds none here and makes its own.
+     * @type {TextOutput | null} */
     let available = null;
     /** @type {Descriptor | null} */
     let translating = null;

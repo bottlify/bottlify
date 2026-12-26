@@ -1366,6 +1366,34 @@ test('_write keeps a split surrogate pair and one CRLF through many bounded bloc
         + text.replace('\n', '\r\n')));
 });
 
+test('text written while another write of text waits for its room goes out whole, and so does the'
+    + ' other', ()=>{
+    const { memory, files, fns, open } = build();
+    const lines = (/** @type {string} */ mark)=>`${mark.repeat(9)}\n`.repeat(900);
+    const outer = open('C:\\game\\outer.txt', O_CREAT | O_WRONLY | O_TEXT);
+    const inner = open('C:\\game\\inner.txt', O_CREAT | O_WRONLY | O_TEXT);
+    const [first, second] = ['a', 'b'].map(mark=>memory.put(lines(mark)));
+    const write = files.write;
+    // One converter is kept from a write before.
+    assert.equal(fns._write.handler([inner, second, 10]), 10);
+    let nested = 0;
+    // The wait answers another executor's thread, whose call is a write of text too.
+    files.write = (node, position, bytes)=>{
+        if (bytes[0] === 97 && nested++ < 2)
+        {
+            assert.equal(fns._write.handler([inner, second, 9000]), 9000);
+        }
+        return write(node, position, bytes);
+    };
+    assert.equal(fns._write.handler([outer, first, 9000]), 9000);
+    assert.ok(nested > 2);
+    const asWritten = (/** @type {string} */ mark)=>[...bytesOf(
+        lines(mark).replaceAll('\n', '\r\n'))];
+    assert.deepEqual([...files.files['C:\\game\\outer.txt']], asWritten('a'));
+    assert.deepEqual([...files.files['C:\\game\\inner.txt']],
+        [...bytesOf('bbbbbbbbb\r\n'), ...asWritten('b'), ...asWritten('b')]);
+});
+
 test('a stream consumes its Cellar window directly and a pending fill cannot outlive close',
     async()=>{
         const memory = fakeMemory();
