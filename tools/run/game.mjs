@@ -98,7 +98,8 @@ import { describeNeed, describeWakes,
     describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeAccounts, describeAwaitedAnswers, describeReadSwitches, liveWriteWatch,
+    describeAccounts, describeAwaitedAnswers, describeEmitters, describeReadSwitches,
+    liveWriteWatch,
     parseWriteWatches } from '../lib/run-report.mjs';
 import { describeMadeTwice } from '../lib/made-twice.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -2555,6 +2556,10 @@ function describe(result, context, calls, symbols){
         {
             say(`  ${line}`);
         }
+        // Whose modules they were: a run of the JavaScript emitter answers nothing of the Rust.
+        const emitted = describeEmitters(result.accounts?.sum);
+        (emitted.length > 0 ? emitted : ['emitted by the JavaScript alone: this engine counts no'
+            + ' other emitter']).forEach(line=>say(`    ${line}`));
     }
     if (result.copies)
     {
