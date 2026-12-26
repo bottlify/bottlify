@@ -15,6 +15,7 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { batchesOf, compareRoom } from '../../../tools/lib/two-emitters.mjs';
+import { BEFORE } from './emit-rust.js';
 import { loadRustEmitter } from './emit-rust-file.js';
 import { rustEmitter } from './emit-rust-told.js';
 import { copyLoopOf } from './emit/copy-loop.js';
@@ -213,7 +214,7 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
             met.push([told.taken.regions, told.why.get('room') ?? 0]);
             assert.ok(![...told.why.keys()].some(why=>why.startsWith('fault')), [...told.why.keys()]
                 .join(', '));
-        }, batch, [240 << 10, 290 << 10, 390 << 10, 600 << 10]);
+        }, batch, [34, 84, 184, 394].map(kib=>BEFORE + (kib << 10)));
         assert.deepEqual(differences, []);
         assert.equal(refused, 0);
     }
@@ -231,7 +232,7 @@ test('lent more room in the middle of a batch the Rust takes every region, the s
         const wanted = emitBatch(jobs(), layout, features, options);
         let from = LENT_AT;
         const own = new WebAssembly.Memory({ initial: LENT_AT >> 16, maximum: 1024, shared: true });
-        const { emitter, told, rust } = rustEmitter(own, 1024, MODULE, { room: 240 << 10,
+        const { emitter, told, rust } = rustEmitter(own, 1024, MODULE, { room: BEFORE + (34 << 10),
             lend(bytes){
                 const at = from;
                 lends++;
