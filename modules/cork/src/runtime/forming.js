@@ -464,7 +464,7 @@ export function createForming(state){
         }
         // A batch can wait for a loading translator. With none coming, bound inline work.
         const inline = !translatorReady();
-        if (!inline && gathers())
+        if (!inline && holding() && gathers())
         {
             return 0;
         }

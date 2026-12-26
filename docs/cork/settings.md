@@ -120,7 +120,7 @@ default is the product's.
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |
 | `batchRegions` | 32 | Regions per wasm module. |
 | `maxBatchRegions` | 256 | The most regions a deep queue's batch takes. |
-| `gatherMs` | 16 | Milliseconds from a translator's batch of new code to the next, for more to come into it; a full one goes at once (0: none waits). |
+| `gatherMs` | 16 | Milliseconds from a translator's batch of new code to the next, for more to come into it; a full one goes at once (0, or no `holdMs`: none waits). |
 | `holdMs` | 4 | The engine thread's time the translator's work may take at a stretch where a worker is wanted (0: a batch formed and published whole in one call). |
 | `inFlightMs` | 10000 | How long a worker may go without reporting progress before its batch is given up. |
 | `formingMarkMs` | 1000 | How long another executor's mark that it forms a region holds: a miss at it waits for that executor's record, interpreted (0: each forms what it misses). |

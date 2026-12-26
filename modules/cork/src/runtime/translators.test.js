@@ -817,7 +817,7 @@ for (const gatherMs of [0, 300])
 {
     test(`new code met after a batch ${gatherMs === 0 ? 'goes at once'
         : 'waits for more, and goes with it on time, nobody asking'}`, async()=>{
-        const m = machine({ worker: true, translators: 0, gatherMs, holdMs: 0 });
+        const m = machine({ worker: true, translators: 0, gatherMs, holdMs: 1000 });
         const fakes = [fakeTranslator(), fakeTranslator(), fakeTranslator()];
         const sent = ()=>fakes.map(({ batches })=>batches.length);
         /** @param {number} at */
@@ -859,7 +859,7 @@ for (const gatherMs of [0, 300])
 
 test('new code that waits goes as a translator answers, though its timer never comes', async()=>{
     const GATHER = 300;
-    const m = machine({ worker: true, translators: 0, gatherMs: GATHER, holdMs: 0 });
+    const m = machine({ worker: true, translators: 0, gatherMs: GATHER, holdMs: 1000 });
     // One with a batch out, one free: what waits, waits for more to go with it alone.
     const fakes = [fakeTranslator(), fakeTranslator()];
     const sent = ()=>fakes.flatMap(({ batches })=>batches);
