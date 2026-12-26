@@ -24,7 +24,6 @@ import { fingerprint, RUNTIME_HELPERS, routineKinds } from './helpers.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { RUST_MOST } from './runtime/emitters.js';
-import { RUST_BYTES } from './runtime/emitters.js';
 import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
 import { LEFT } from '../scripts/build-emit-rust.mjs';
 import { MMX_OPS, PLAIN_FORMS, TABLE_FORMS, VECTOR_OPS, integerProgram }
@@ -93,10 +92,10 @@ SETS.forEach((set, which)=>{
     });
 });
 
-/** What a translator's thread gives the Rust for all of it. */
-const THREAD_ROOM = RUST_BYTES;
+/** What a translator's thread gives the Rust at most. */
+const THREAD_ROOM = RUST_MOST;
 /** Where the guest's code is put, past the emitter. */
-const CODE_AT = RUST_BYTES + (1 << 20);
+const CODE_AT = RUST_MOST + (1 << 20);
 
 /** Ways out few programs have: a write to the host's port, bytes that are no instruction, one
  * that always faults, a `loop`; and a callee of three calls, which each get a copy of it. */
