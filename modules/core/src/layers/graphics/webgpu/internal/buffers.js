@@ -477,12 +477,24 @@ class DynamicBuffer {
     /** @param {number} start @param {number} end */
     #noteRead(start, end){
         const frame = this.#frames.presents;
-        // Draws mostly read ranges at or past the last one, so the search
-        // starts from the end.
+        // The first range that starts past it. Appended draws read at the last one or past it;
+        // a level's draws out of one large buffer read in any order.
         let at = this.#readCount;
-        while (at > 0 && this.#reads[at - 1].start > start)
+        if (at > 0 && this.#reads[at - 1].start > start)
         {
-            at--;
+            let low = 0;
+            for (at--; low < at;)
+            {
+                const middle = (low + at) >>> 1;
+                if (this.#reads[middle].start > start)
+                {
+                    at = middle;
+                }
+                else
+                {
+                    low = middle + 1;
+                }
+            }
         }
         if (at > 0 && this.#reads[at - 1].end >= start)
         {
