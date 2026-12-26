@@ -244,30 +244,15 @@ function leftOf(bits){
  */
 const LEFT = {
     32: {
-        '- 66 f2 f3 fs gs': 'cli fbld fbstp fldenv fnsave fnstenv frstor fxrstor fxsave '
-            + 'iret movdq2q movq2dq popf sti',
-        '- 66 fs gs': 'cvtpd2pi cvtpi2pd cvttpd2pi maskmovdqu',
-        '- fs gs': 'cvtpi2ps cvtps2pi cvttps2pi maskmovq pabsb pabsd pabsw palignr '
-            + 'phaddd phaddsw phaddw phsubd phsubsw phsubw pmaddubsw pmulhrsw '
-            + 'pshufb psignb psignd psignw',
+        '- 66 f2 f3 fs gs': 'cli iret popf sti',
         '66': 'bswap call ja jae jb jbe je jecxz jg jge jl jle jmp jne jno '
             + 'jnp jns jo jp js loop loope loopne',
-        '66 f2 f3': 'clflush emms movnti',
-        'f2 f3': 'ldmxcsr lfence mfence sfence stmxcsr',
         'fs': 'cmps lods movs scas stos',
     },
     64: {
-        '- 66 67 f2 f3 fs gs rex.w': 'cli fbld fbstp fldenv fnsave fnstenv frstor fxrstor fxsave '
-            + 'iret movdq2q movq2dq popf sgdt sidt sldt smsw sti str',
-        '- 66 67 fs gs rex.w': 'cvtpd2pi cvtpi2pd cvttpd2pi maskmovdqu',
-        '- 67 fs gs rex.w': 'cvtpi2ps cvtps2pi cvttps2pi maskmovq pabsb pabsd pabsw palignr '
-            + 'phaddd phaddsw phaddw phsubd phsubsw phsubw pmaddubsw pmulhrsw '
-            + 'pshufb psignb psignd psignw',
+        '- 66 67 f2 f3 fs gs rex.w': 'cli iret popf sgdt sidt sldt smsw sti str',
         '66': 'bswap leave',
-        '66 f2 f3': 'clflush emms movnti',
         '67 fs gs': 'cmps lods movs scas stos',
-        'f2 f3': 'ldmxcsr lfence mfence sfence stmxcsr',
-        'rex.w': 'movd pcmpestri pcmpestrm',
     },
 };
 

@@ -1116,12 +1116,6 @@ function strings(instruction, state){
  */
 function simd(instruction, state){
     const { op, operands } = instruction;
-    if (op === 'emms' || operands.some(operand=>operand.kind === 'mm'))
-    {
-        mmx(instruction, state);
-        return;
-    }
-    const [dst, src] = operands;
     // A 16-byte memory operand of a legacy SSE instruction must be aligned,
     // but for the unaligned moves.
     const wide = operands.find(operand=>operand.kind === 'mem' && operand.size === 16);
@@ -1129,6 +1123,12 @@ function simd(instruction, state){
     {
         throw new Fault(13, instruction.eip);
     }
+    if (op === 'emms' || operands.some(operand=>operand.kind === 'mm'))
+    {
+        mmx(instruction, state);
+        return;
+    }
+    const [dst, src] = operands;
     /** @param {import('./decode/decoder.js').Operand} operand */
     const quadword = operand=>operand.kind !== 'xmm' && operand.size === 8;
     /** @param {import('./decode/decoder.js').Operand} operand */

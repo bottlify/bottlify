@@ -1223,6 +1223,144 @@ static u64 eaWide;
             if (codeHit(_a) || codeHit(_a + (size) - 1)) { xWrite = _a; xWriteSize = (size); } \
         } } while (0)
 
+/* Whether any byte of `size` from `a`, more than a granule of code and less than a page, lies in
+ * translated code. */
+static u32 codeAcross(ga a, u32 size)
+{
+    for (u32 i = 0; i < size; i += 32) if (codeHit(a + i)) return 1;
+    return codeHit(a + size - 1);
+}
+#define X_WRITE_ACROSS(a, size) do { X_WRITE(a, size); \
+        if (xWrite == NOWHERE && codeAcross((a), (size))) { xWrite = (a); xWriteSize = (size); } } while (0)
+
+/* The registers' status word, the top in it. */
+static inline u32 statusWord(void) { return (*x87StatusAt & ~0x3800u) | (*x87TopAt & 7u) << 11; }
+static inline double *x87At(u32 physical) { return (double *)(x87Regs + (physical & 7) * 16); }
+
+/*
+ * fnstenv, fnsave, fldenv and frstor (`form`: the escape's low bits over the modrm's row), on the
+ * state as the block has it. The control word stays after fnstenv, where the processor masks
+ * every exception, as the model's does.
+ */
+static __attribute__((noinline)) u32 x87Image(u32 form, ga ea)
+{
+    u32 code = X_DONE, whole = form >= 050, top;
+    if (form == 016 || form == 056)
+    {
+        u32 tags = 0;
+        X_WRITE_ACROSS(ea, whole ? 108 : 28);
+        for (u32 k = 0; k < 8; k++)
+        {
+            double v = *x87At(k);
+            tags |= ((*x87EmptyAt >> k & 1) ? 3 : v - v != 0 ? 2 : v == 0 ? 1 : 0) << 2 * k;
+        }
+        setGuest32(ea, *x87ControlAt | 0xffff0000);
+        setGuest32Past(ea, 4, statusWord() | 0xffff0000);
+        setGuest32Past(ea, 8, tags | 0xffff0000);
+        for (u32 i = 12; i < 24; i += 4) setGuest32Past(ea, i, 0);
+        setGuest32Past(ea, 24, 0xffff0000);
+        if (!whole) goto done;
+        top = *x87TopAt;
+        for (u32 i = 0; i < 8; i++) writeF80(ea + 28 + 10 * i, *x87At(top + i));
+        *x87TopAt = 0;
+        *x87EmptyAt = 0xff;
+        *x87StatusAt = 0;
+        *x87ControlAt = 0x37f;
+        goto done;
+    }
+    X_READ(ea, whole ? 108 : 28);
+    u32 word = guest16Past(ea, 4), tags = guest16Past(ea, 8), empty = 0;
+    *x87ControlAt = (u16)guest16(ea);
+    *x87StatusAt = (u16)(word & ~0x3800u);
+    *x87TopAt = (u8)(top = (word >> 11) & 7);
+    for (u32 k = 0; k < 8; k++) if ((tags >> 2 * k & 3) == 3) empty |= 1u << k;
+    *x87EmptyAt = (u8)empty;
+    if (whole)
+        for (u32 i = 0; i < 8; i++)
+        {
+            u32 off = 28 + 10 * i;
+            *x87At(top + i) = f80ToF64(guest64Past(ea, off), guest16Past(ea, off + 8));
+        }
+done:
+    return code;
+}
+
+/* fxsave and fxrstor (`restore`): the image is aligned, of as many XMM registers as the mode has. */
+static __attribute__((noinline)) u32 fxImage(u32 restore, ga ea)
+{
+#ifdef LONG
+    enum { XMMS = 16 };
+#else
+    enum { XMMS = 8 };
+#endif
+    u32 code = X_DONE, top = *x87TopAt;
+    if ((ea & 15) != 0) return X_FAULT;
+    if (restore)
+    {
+        X_READ(ea, 512);
+        u32 word = guest16Past(ea, 2);
+        *x87ControlAt = (u16)guest16(ea);
+        *x87StatusAt = (u16)(word & ~0x3800u);
+        *x87TopAt = (u8)(top = (word >> 11) & 7);
+        *x87EmptyAt = (u8)~guest8(ea + 4);
+        *mxcsrAt = guest32Past(ea, 24);
+        exactMarks = 0;
+        for (u32 i = 0; i < 8; i++)
+        {
+            u32 off = 32 + 16 * i;
+            *x87At(top + i) = f80ToF64(guest64Past(ea, off), guest16Past(ea, off + 8));
+        }
+        for (u32 j = 0; j < XMMS * 4; j++) xmmRegs[j] = guest32Past(ea, 160 + 4 * j);
+        return code;
+    }
+    X_WRITE_ACROSS(ea, 512);
+    setGuest16(ea, *x87ControlAt);
+    setGuest16Past(ea, 2, statusWord());
+    setGuest32Past(ea, 4, (u8)~*x87EmptyAt);
+    for (u32 i = 8; i < 24; i += 4) setGuest32Past(ea, i, 0);
+    setGuest32Past(ea, 24, *mxcsrAt);
+    /* MXCSR's bits there are. */
+    setGuest32Past(ea, 28, 0xffbf);
+    for (u32 i = 0; i < 8; i++)
+    {
+        u32 off = 32 + 16 * i;
+        writeF80(ea + off, *x87At(top + i));
+        setGuest16Past(ea, off + 10, 0);
+        setGuest32Past(ea, off + 12, 0);
+    }
+    for (u32 j = 0; j < XMMS * 4; j++) setGuest32Past(ea, 160 + 4 * j, xmmRegs[j]);
+done:
+    return code;
+}
+
+/* The ten bytes at `ea` as eighteen packed decimal digits, the sign the tenth's top bit. */
+static double packedDecimal(ga ea)
+{
+    u64 digits = 0;
+    for (i32 i = 8; i >= 0; i--)
+    {
+        u32 pair = guest8(ea + (u32)i);
+        digits = digits * 100 + (pair >> 4) * 10 + (pair & 15);
+    }
+    return (guest8(ea + 9) & 0x80) ? -(double)digits : (double)digits;
+}
+/* And `v`, rounded, put there so: whether it is one of eighteen digits, the integer indefinite
+ * put where not. */
+static u32 putPackedDecimal(ga ea, double v, u32 control)
+{
+    double size = __builtin_fabs(roundBy(v, control));
+    u32 fits = size < 1e18;
+    u64 rest = fits ? (u64)size : 0;
+    for (u32 i = 0; i < 9; i++)
+    {
+        u32 pair = (u32)(rest % 100);
+        rest /= 100;
+        setGuest8(ea + i, fits ? pair / 10 << 4 | pair % 10 : i == 7 ? 0xc0 : i == 8 ? 0xff : 0);
+    }
+    setGuest8(ea + 9, fits ? (bitsOf(v) >> 63 ? 0x80 : 0) : 0xff);
+    return fits;
+}
+
 #ifdef LONG
 /* The REX byte of the instruction a helper runs, as `prefixed` found it, and
  * whether it has the address-size prefix. */
@@ -1546,6 +1684,34 @@ static u32 x87(const u8 *p)
             setGuest16(ea, (u16)((status & ~0x3800u) | top << 11));
             relaxedReads += !precise;
             break;
+        case 014: case 016: case 054: case 056:
+            code = x87Image(e << 3 | g, ea);
+            top = *x87TopAt;
+            empty = *x87EmptyAt;
+            status = *x87StatusAt;
+            control = *x87ControlAt;
+            xnone = g != 6 || e == 5;
+            break;
+        case 074:
+        {
+            /* fbld */
+            X_READ(ea, 10);
+            double v = packedDecimal(ea);
+            t1 = GUARD(0, 1);
+            PUSH_ST(OR_INDEFINITE(v, t1));
+            xnone = 1;
+            break;
+        }
+        case 076:
+        {
+            /* fbstp */
+            double v = OR_INDEFINITE(ST(0), GUARD(1, 0));
+            X_WRITE(ea, 10);
+            if (!putPackedDecimal(ea, v, control)) status |= S_IE;
+            POP_ST();
+            xnone = 1;
+            break;
+        }
         default:
             code = X_LEAVE;
             break;
@@ -2511,6 +2677,12 @@ static void packedShift(V128 *d, u32 kind, u32 element, u32 amount)
  * JavaScript, one instruction a crossing: a software mixer's loop interpreted
  * while its translation was formed again cost most of a frame.
  */
+/* What an instruction with an mm operand leaves the stack as: the top zero, every register held. */
+static inline void enterMmx(void)
+{
+    *x87TopAt = 0;
+    *x87EmptyAt = 0;
+}
 static inline u64 getMm(u32 r) { return *(u64 *)(x87Regs + (r & 7) * 16); }
 static inline void setMm(u32 r, u64 v)
 {
@@ -2525,6 +2697,7 @@ static inline u32 mmxForm(u32 op2)
     if ((PACKED_INT[op2 >> 5] >> (op2 & 31)) & 1) return 1;
     switch (op2)
     {
+    case 0x38: case 0x3a:
     case 0x6e: case 0x6f: case 0x70: case 0x71: case 0x72: case 0x73: case 0x7e: case 0x7f:
     case 0xc4: case 0xc5: case 0xd1: case 0xd2: case 0xd3: case 0xd7: case 0xe1: case 0xe2:
     case 0xe7: case 0xf1: case 0xf2: case 0xf3:
@@ -2540,7 +2713,7 @@ static inline u32 mmxForm(u32 op2)
  * same; the high unpacks from the high doublewords moved down, the packs from
  * both operands in one register's two quadwords.
  */
-static u32 mmx(u32 op2, u32 reg, u32 rm, u32 mem, ga ea, u32 imm, u32 *len)
+static u32 mmx(u32 op2, u32 op3, u32 reg, u32 rm, u32 mem, ga ea, u32 imm, u32 *len)
 {
     u32 code = X_DONE;
     V128 a, b;
@@ -2635,6 +2808,30 @@ static u32 mmx(u32 op2, u32 reg, u32 rm, u32 mem, ga ea, u32 imm, u32 *len)
         regs[reg] = mask;
         break;
     }
+    case 0x38:
+        /* SSSE3's forms of mm. A pair's sums are the first's and then the second's: of both in one
+         * register, against itself. */
+        if (!(op3 <= 0x0b || (op3 >= 0x1c && op3 <= 0x1e))) { code = X_LEAVE; break; }
+        a.q[0] = getMm(reg);
+        MM_SOURCE(b, 8);
+        if (op3 == 0) b.q[0] &= 0x8787878787878787ull;
+        else if (op3 <= 0x07 && op3 != 0x04)
+        {
+            a.q[1] = b.q[0];
+            b = a;
+        }
+        threeByte38(op3, &a, &b);
+        setMm(reg, a.q[0]);
+        break;
+    case 0x3a:
+        /* palignr */
+        if (op3 != 0x0f) { code = X_LEAVE; break; }
+        MM_SOURCE(b, 8);
+        *len += 1;
+        b.q[1] = getMm(reg);
+        for (u32 i = 0; i < 8; i++) a.b[i] = i + imm < 16 ? b.b[i + imm] : 0;
+        setMm(reg, a.q[0]);
+        break;
     default:
         a.q[0] = getMm(reg);
         MM_SOURCE(b, 8);
@@ -2658,11 +2855,7 @@ static u32 mmx(u32 op2, u32 reg, u32 rm, u32 mem, ga ea, u32 imm, u32 *len)
     }
 #undef MM_SOURCE
 done:
-    if (code == X_DONE)
-    {
-        *x87TopAt = 0;
-        *x87EmptyAt = 0;
-    }
+    if (code == X_DONE) enterMmx();
     return code;
 }
 
@@ -2678,7 +2871,7 @@ static u32 sse(const u8 *p)
     u32 len, key, lock;
     prefixed(p, &len, &seg, &key, &lock);
     if (lock) return X_LEAVE;
-    if (key == 0 && p[len] == 0x77)
+    if (p[len] == 0x77)
     {
         /* emms: every register empty, the top at zero */
         *x87EmptyAt = 0xff;
@@ -2716,11 +2909,20 @@ static u32 sse(const u8 *p)
     if (xRex & 8)
     {
         /* REX.W: a quadword where 32-bit code has a dword general operand, as
-         * ir64.js moves and converts it. MMX's quadword moves are the
-         * JavaScript tier's. */
+         * ir64.js moves and converts it. */
         if ((op2 == 0x6e || op2 == 0x7e) && key == 0)
         {
-            code = X_LEAVE;
+            /* movq mm, r/m64; movq r/m64, mm */
+            u64 v = getMm(reg);
+            if (op2 == 0x7e && mem) { X_WRITE(ea, 8); setGuest64(ea, v); }
+            else if (op2 == 0x7e) regs[rm] = v;
+            else
+            {
+                if (mem) { X_READ(ea, 8); v = guest64(ea); }
+                else v = regs[rm];
+                setMm(reg, v);
+            }
+            enterMmx();
             goto done;
         }
         if (op2 == 0x6e && key == 1)
@@ -2765,7 +2967,7 @@ static u32 sse(const u8 *p)
 #endif
     if (key == 0 && mmxForm(op2))
     {
-        code = mmx(op2, reg, rm, mem, ea, imm, &len);
+        code = mmx(op2, op3, reg, rm, mem, ea, imm, &len);
         goto done;
     }
     switch (op2)
@@ -2934,15 +3136,21 @@ static u32 sse(const u8 *p)
         }
         case 0x60: case 0x61: case 0x62: case 0x63:
         {
-            /* pcmpestrm, pcmpestri, pcmpistrm, pcmpistri: REX.W's whole lengths are the
-             * JavaScript tier's */
+            /* pcmpestrm, pcmpestri, pcmpistrm, pcmpistri */
             u32 given = op3 < 0x62, count = imm & 1 ? 8 : 16;
+            i32 first = (i32)regs[0], second = (i32)regs[2];
 #ifdef LONG
-            if (given && (xRex & 8)) { code = X_LEAVE; break; }
+            /* REX.W takes the lengths whole, more than a register's elements all one. */
+            if (xRex & 8)
+            {
+                i64 f = (i64)regs[0], t = (i64)regs[2];
+                first = f > 16 || f < -16 ? 16 : (i32)f;
+                second = t > 16 || t < -16 ? 16 : (i32)t;
+            }
 #endif
             getXmm(&a, reg);
             LOAD_W(b, 16);
-            u32 result = stringCompare(&a, &b, imm, given, (i32)regs[0], (i32)regs[2]);
+            u32 result = stringCompare(&a, &b, imm, given, first, second);
             if (op3 & 1)
                 regs[1] = result == 0 ? count : imm & 0x40 ? 31 - (u32)__builtin_clz(result) : (u32)__builtin_ctz(result);
             else
@@ -2963,7 +3171,7 @@ static u32 sse(const u8 *p)
         break;
     case 0xc3:
         /* movnti */
-        if (!mem || key != 0) { code = X_LEAVE; break; }
+        if (!mem) { code = X_LEAVE; break; }
 #ifdef LONG
         if (xRex & 8) { X_WRITE(ea, 8); setGuest64(ea, regs[reg]); break; }
 #endif
@@ -3063,8 +3271,21 @@ static u32 sse(const u8 *p)
         break;
     case 0x2a:
     {
+        if (key < 2)
+        {
+            /* cvtpi2ps, cvtpi2pd: from memory the stack is left as it was */
+            if (mem) { X_READ(ea, 8); b.q[0] = guest64(ea); }
+            else { b.q[0] = getMm(rm); enterMmx(); }
+            getXmm(&a, reg);
+            for (u32 i = 0; i < 2; i++)
+            {
+                if (key == 0) a.w[i] = narrow((double)b.sw[i]);
+                else a.q[i] = bitsOf((double)b.sw[i]);
+            }
+            setXmm(reg, &a);
+            break;
+        }
         /* cvtsi2ss, cvtsi2sd */
-        if (key < 2) { code = X_LEAVE; break; }
         i32 v;
         if (mem) { X_READ(ea, 4); v = (i32)guest32(ea); }
         else v = (i32)regs[rm];
@@ -3082,9 +3303,21 @@ static u32 sse(const u8 *p)
         break;
     case 0x2c: case 0x2d:
     {
-        /* cvttss2si, cvtss2si, cvttsd2si, cvtsd2si */
-        if (key < 2) { code = X_LEAVE; break; }
         double v;
+        if (key < 2)
+        {
+            /* cvttps2pi, cvtps2pi, cvttpd2pi, cvtpd2pi */
+            LOAD_W(b, key == 0 ? 8 : 16);
+            for (u32 i = 0; i < 2; i++)
+            {
+                v = key == 0 ? widen(b.w[i]) : fromBits(b.q[i]);
+                a.w[i] = floatToInt(op2 == 0x2d ? byMxcsr(v) : v, key);
+            }
+            setMm(reg, a.q[0]);
+            enterMmx();
+            break;
+        }
+        /* cvttss2si, cvtss2si, cvttsd2si, cvtsd2si */
         if (key == 2) { LOAD_W(b, 4); v = widen(b.w[0]); }
         else { LOAD_W(b, 8); v = fromBits(b.q[0]); }
         if (op2 == 0x2d) v = byMxcsr(v);
@@ -3343,7 +3576,6 @@ static u32 sse(const u8 *p)
         break;
     }
     case 0xae:
-        if (key > 1) { code = X_LEAVE; break; }
         if (!mem)
         {
             /* lfence, mfence, sfence */
@@ -3351,7 +3583,8 @@ static u32 sse(const u8 *p)
             break;
         }
         if (reg == 2) { X_READ(ea, 4); *mxcsrAt = guest32(ea); }
-        else if (reg == 7 && key == 0) break; /* clflush */
+        else if (reg == 7) break; /* clflush */
+        else if (reg <= 1) code = fxImage(reg, ea);
         else if (reg == 3) { X_WRITE(ea, 4); setGuest32(ea, *mxcsrAt); }
         else code = X_LEAVE;
         break;
@@ -3412,6 +3645,14 @@ static u32 sse(const u8 *p)
         break;
     }
     case 0xd6:
+        if (key >= 2 && !mem)
+        {
+            /* movq2dq xmm, mm; movdq2q mm, xmm */
+            if (key == 2) { b.q[0] = getMm(rm); b.q[1] = 0; setXmm(reg, &b); }
+            else { getXmm(&b, rm); setMm(reg, b.q[0]); }
+            enterMmx();
+            break;
+        }
         /* movq xmm/m64, xmm: a register destination's high half zeroed */
         if (key != 1) { code = X_LEAVE; break; }
         getXmm(&b, reg);
@@ -3462,6 +3703,25 @@ static u32 sse(const u8 *p)
         getXmm(&b, reg);
         STORE_M(b, 16);
         break;
+    case 0xf7:
+    {
+        /* maskmovq, maskmovdqu: the bytes whose mask's top bit is set, at the line edi names,
+         * which is stored whole */
+        if (mem || key > 1) { code = X_LEAVE; break; }
+        u32 width = key == 1 ? 16 : 8;
+        if (key == 1) { getXmm(&a, reg); getXmm(&b, rm); }
+        else { a.q[0] = getMm(reg); b.q[0] = getMm(rm); }
+#ifdef LONG
+        eaWide = (xAddr32 ? (u32)regs[7] : regs[7]) + seg;
+        ea = GA(eaWide);
+#else
+        ea = regs[7] + seg;
+#endif
+        X_WRITE(ea, width);
+        for (u32 i = 0; i < width; i++) if (b.b[i] & 0x80) setGuest8(ea + i, a.b[i]);
+        if (key == 0) enterMmx();
+        break;
+    }
     case 0xf0:
         /* lddqu */
         if (key != 3 || !mem) { code = X_LEAVE; break; }
