@@ -4763,6 +4763,23 @@ function ranBulk(e){
 }
 
 /**
+ * eax stored over `t1` bytes from the memory64's place on the stack: an i64, which the address
+ * local does not hold, the bytes left counted in the page-flags local.
+ * @param {E} e @param {number} size
+ */
+function storeWords(e, size){
+    const { b } = e;
+    const to = e.lazyLocal(ValType.i64, 'to');
+    b.localSet(to).localGet(Local.t1).localSet(Local.pflags);
+    e.openLoop('words');
+    b.localGet(to).localGet(registerLocal(e, 0)).store(storeKind(size), { place: true });
+    b.localGet(to).i64const(BigInt(size)).op(I64.add).localSet(to);
+    b.localGet(Local.pflags).i32const(size).op(I32.sub).localTee(Local.pflags);
+    b.brIf(e.depthOf('words'));
+    e.close();
+}
+
+/**
  * A `rep movs` or `rep stos` takes, per turn of its loop, every element that
  * lies wholly on the current page of each pointer the way DF goes (as far as
  * ecx goes) at once: one flag test of those pages --
@@ -4838,17 +4855,24 @@ function bulkString(e, instruction){
         b.localGet(registerLocal(e, 0)).localGet(Local.t1).memoryFill();
         b.else();
         lowest(edi);
-        b.localTee(Local.addr);
-        // The run's end, in the page-flags local: no access is checked
-        // until the loop is done, and the next check sets it afresh.
-        b.localGet(Local.t1).op(I32.add).localSet(Local.pflags);
-        e.openLoop('words');
-        b.localGet(Local.addr).localGet(registerLocal(e, 0));
-        b.storeAt(storeKind(size), 0);
-        b.localGet(Local.addr).i32const(size).op(I32.add).localTee(Local.addr)
-            .localGet(Local.pflags).op(I32.ne);
-        b.brIf(e.depthOf('words'));
-        e.close();
+        if (e.layout.address === 'i64')
+        {
+            storeWords(e, size);
+        }
+        else
+        {
+            b.localTee(Local.addr);
+            // The run's end, in the page-flags local: no access is checked
+            // until the loop is done, and the next check sets it afresh.
+            b.localGet(Local.t1).op(I32.add).localSet(Local.pflags);
+            e.openLoop('words');
+            b.localGet(Local.addr).localGet(registerLocal(e, 0));
+            b.storeAt(storeKind(size), 0);
+            b.localGet(Local.addr).i32const(size).op(I32.add).localTee(Local.addr)
+                .localGet(Local.pflags).op(I32.ne);
+            b.brIf(e.depthOf('words'));
+            e.close();
+        }
         e.close();
     }
     // The pointers move by the elements times the step.
