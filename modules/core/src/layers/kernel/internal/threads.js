@@ -30,6 +30,7 @@ import { UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { HOST_MS, readHost } from '../../../system/host-clock.js';
 import { noteRing } from '../../../system/note-ring.js';
 import { SlotRows, slotLayout } from '../../../system/slot-rows.js';
+import { STILL_LOOK, restAfter } from '../../../system/still-look.js';
 
 /** What a timer's slot holds once it is gone, so its callback is not kept. */
 const NO_FIRE = ()=>{};
@@ -332,12 +333,6 @@ const MAXIMUM_SUSPEND_COUNT = 127;
  */
 const ATOMIC_STEP = 1;
 const ATOMIC_STEPS = 4096;
-
-/** Instructions looked at of a thread that ran its turn out, to tell whether it only waits for
- * another's write (`cpu.standsStill`): a loop round a word is a few. */
-const STILL_LOOK = 64;
-/** The most turns one that computed at the last looks goes unlooked at: doubled at each. */
-const STILL_REST = 16;
 
 /** @param {any} thread */
 const comesBack = thread=>{
@@ -1167,6 +1162,13 @@ export function createScheduler(options){
      * there are any, and how often one did. */
     let someAside = false;
     let stoodAside = 0;
+    /** @param {any} thread */
+    const standsAside = thread=>{
+        thread.aside = someAside = true;
+        thread.stillMissed = 0;
+        thread.stillRest = 0;
+        stoodAside++;
+    };
     /** All of them asked again: another had its turn, which may have written. */
     const noneAside = ()=>{
         if (someAside)
@@ -2728,6 +2730,14 @@ export function createScheduler(options){
                     cpu.remoteFault(ended.fault);
                 }
                 account(on.thread, ended.instructions, on.from, at, quantum, on);
+                if (ended.still === true && isReady(on.thread))
+                {
+                    standsAside(on.thread);
+                }
+                else
+                {
+                    noneAside();
+                }
                 // Called back after little beside what this executor did
                 // meanwhile, or nothing: the two take turns. Called back after
                 // as much, the two ran at once and are to go on doing so.
@@ -3005,14 +3015,11 @@ export function createScheduler(options){
     const lookStill = thread=>{
         if (cpu.standsStill(STILL_LOOK))
         {
-            thread.aside = someAside = true;
-            thread.stillMissed = 0;
-            thread.stillRest = 0;
-            stoodAside++;
+            standsAside(thread);
         }
         else
         {
-            thread.stillMissed = Math.min(STILL_REST, Math.max(1, thread.stillMissed * 2));
+            thread.stillMissed = restAfter(thread.stillMissed);
             thread.stillRest = thread.stillMissed;
         }
         return cpu.stillRan();

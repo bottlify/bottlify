@@ -9,7 +9,9 @@
  * that is to write it (`spins.itest.js`). Its command line's last letter says how it looks:
  *   p plain, a with PAUSE, i through a pointer in memory, x by a cmpxchg that changes nothing,
  *   b in a loop of several blocks, t two such threads, c it computes instead and waits for no one,
- *   r it reads the time-stamp counter as it looks.
+ *   r it reads the time-stamp counter as it looks,
+ *   m plain, both threads on the second processor alone,
+ *   h two equal threads hand a word to each other a thousand times, k both on the second.
  * It ends with 0, and by `c` with what it computed.
  *
  *   i686-w64-mingw32-gcc -O1 -nostdlib -ffreestanding -e _start -o spins.exe spins.c -lkernel32
@@ -26,6 +28,8 @@ IMPORT HANDLE API GetCurrentThread(void);
 IMPORT DWORD API WaitForSingleObject(HANDLE, DWORD);
 IMPORT const char *API GetCommandLineA(void);
 IMPORT void API ExitProcess(DWORD);
+IMPORT __SIZE_TYPE__ API SetThreadAffinityMask(HANDLE, __SIZE_TYPE__);
+IMPORT DWORD API ResumeThread(HANDLE);
 
 static volatile int word = 1;
 static volatile int *volatile place = &word;
@@ -96,6 +100,20 @@ static void look(char how){
     }
 }
 
+/* Turns the word from its own number to the other's, a thousand times. */
+static volatile int turn;
+static DWORD API hands(void *mine){
+    int own = (int)(__SIZE_TYPE__)mine;
+    for (int i = 0; i < 1000; i++)
+    {
+        while (turn != own)
+        {
+        }
+        turn = 1 - own;
+    }
+    return 0;
+}
+
 static DWORD API looks(void *how){
     look((char)(__SIZE_TYPE__)how);
     return 0;
@@ -108,14 +126,32 @@ void start(void){
     {
         how = *line > ' ' ? *line : how;
     }
+    if (how == 'h' || how == 'k')
+    {
+        HANDLE pair[2];
+        for (int i = 0; i < 2; i++)
+        {
+            pair[i] = CreateThread(0, 0, hands, (void *)(__SIZE_TYPE__)i, 4, 0);
+            how == 'k' && SetThreadAffinityMask(pair[i], 2);
+        }
+        ResumeThread(pair[0]);
+        ResumeThread(pair[1]);
+        WaitForSingleObject(pair[0], 0xffffffff);
+        WaitForSingleObject(pair[1], 0xffffffff);
+        ExitProcess(turn);
+    }
     HANDLE below = CreateThread(0, 0, work, 0, 4, 0), beside = 0;
+    if (how == 'm')
+    {
+        SetThreadAffinityMask(below, 2);
+        SetThreadAffinityMask(GetCurrentThread(), 2);
+    }
     SetThreadPriority(GetCurrentThread(), 1);
     if (how == 't')
     {
         beside = CreateThread(0, 0, looks, (void *)(__SIZE_TYPE__)'p', 4, 0);
         SetThreadPriority(beside, 1);
     }
-    extern IMPORT DWORD API ResumeThread(HANDLE);
     ResumeThread(below);
     beside && ResumeThread(beside);
     if (how == 'c')
