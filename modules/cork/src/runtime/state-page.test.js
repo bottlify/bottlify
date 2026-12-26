@@ -22,7 +22,7 @@ import { WASM_INTERPRETER_STATICS_AT } from '../interp-wasm.js';
 
 test('the state page\'s occupants lie apart, the word of a run\'s top past the deepest call', ()=>{
     const layout = inRun(ownLayout({ ramSize: 1 << 30, ramBase: 0, stateAt: 1 << 26,
-        processors: 2 }), { at: 1 << 31, bytes: 1 << 30 });
+        processors: 2 }), { at: 2 ** 31, bytes: 1 << 30 });
     const state = layout.regs;
     assert.equal(/** @type {number} */ (layout.runTop) - state, RUN_TOP_WORD);
     /** @type {[string, number, number][]} */
