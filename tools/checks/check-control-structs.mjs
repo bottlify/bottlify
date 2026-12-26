@@ -5,10 +5,11 @@
  */
 
 /**
- * Fails when a common control reads or writes a structure in guest memory by a number: a
- * `guest.u32(at + 12)` is right at one pointer width only, and eight controls written so read a
- * 64-bit program's items at 32-bit offsets. A control declares its structures in
- * `comctl32/structs.js` and reads a field by its name (`fieldsIn`), at the process's width.
+ * Fails when a common control or gdi32 reads or writes a structure in guest memory by a number:
+ * a `guest.u32(at + 12)` is right at one pointer width only. Eight controls written so read a
+ * 64-bit program's items at 32-bit offsets, and gdi32 a D3DKMT_CREATEDCFROMMEMORY. Each folder
+ * declares its structures in its `structs.js` and reads a field by its name, at the process's
+ * width.
  *
  * What is no structure's field - a pointer alone, a picture's bytes - is in the baseline
  * (`control-structs-baseline.json`): each file's places by kind, and each kind with why it is
@@ -24,7 +25,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../lib/common.mjs';
 
-const CONTROLS = new URL('../../modules/core/src/layers/win32/comctl32/', import.meta.url);
+const WIN32 = new URL('../../modules/core/src/layers/win32/', import.meta.url);
+/** The folders held to it, each with its structures in its `structs.js`. */
+const FOLDERS = ['comctl32', 'gdi32'];
 const BASELINE = new URL('./control-structs-baseline.json', import.meta.url);
 
 /** One number of guest memory read or written at an address the control reckoned. */
@@ -55,7 +58,8 @@ export const unexplained = (found, { kinds, files })=>[
         const was = Object.values(files[name] ?? {}).reduce((sum, count)=>sum + count, 0);
         return now === was ? [] : [now > was
             ? `${name}: ${now} reads and writes by a number, ${was} explained: declare the`
-                + ' structure in comctl32/structs.js and use its fields, or give the place its kind'
+                + ' structure in its folder\'s structs.js and use its fields, or give the place'
+                + ' its kind'
             : `${name}: ${now}, fewer than the ${was} explained: take them off`];
     })];
 
@@ -63,14 +67,16 @@ if (isMain(import.meta.url))
 {
     /** @type {Record<string, number>} */
     const found = {};
-    for (const name of readdirSync(fileURLToPath(CONTROLS)).sort())
+    const names = FOLDERS.flatMap(folder=>readdirSync(fileURLToPath(new URL(folder, WIN32)))
+        .sort().map(file=>`${folder}/${file}`));
+    for (const name of names)
     {
         // structs.js is where the declared reading and writing itself is.
-        if (!name.endsWith('.js') || /^structs\.js$|\.(test|itest|fixture)\.js$/.test(name))
+        if (!name.endsWith('.js') || /\/structs\.js$|\.(test|itest|fixture)\.js$/.test(name))
         {
             continue;
         }
-        const lines = byNumber(readFileSync(new URL(name, CONTROLS), 'utf8'));
+        const lines = byNumber(readFileSync(new URL(name, WIN32), 'utf8'));
         if (lines.length > 0)
         {
             found[name] = lines.length;
