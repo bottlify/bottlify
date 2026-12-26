@@ -29,7 +29,7 @@
  */
 
 import { NoRoom, zero } from '@bottlify/cellar';
-import { putAt } from '../../../system/put.js';
+import { putAt, putPart } from '../../../system/put.js';
 import { ErrorCode, fsError } from './errors.js';
 import { PIECE_SIZE, SMALLEST_PIECE, readFromInto, zeroes } from './memory-store.js';
 import { URGENT } from './urgent.js';
@@ -485,7 +485,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     const read = (piece, within, length, put)=>{
         if (piece.bytes)
         {
-            put(piece.bytes.subarray(within, within + length), 0);
+            putPart(put, piece.bytes, within, length, 0);
             return;
         }
         if (piece.from)
@@ -569,7 +569,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
      */
     const readKept = (piece, within, length, put)=>{
         const part = (/** @type {Uint8Array} */ body)=>{
-            put(body.subarray(within, within + length), 0);
+            putPart(put, body, within, length, 0);
             return true;
         };
         if (!bringBack(piece, part))
