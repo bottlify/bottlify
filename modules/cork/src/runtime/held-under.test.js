@@ -12,7 +12,7 @@ import { HeldUnder, UNDER } from './held-under.js';
 import { ownLayout } from './layout.js';
 
 /** What a batch alone is asked with, and what no batch is (a tool's module). */
-const OWN = ['progress', 'room', 'timings', 'markBlocks'];
+const OWN = ['progress', 'room', 'kept', 'timings', 'markBlocks'];
 
 test('every option a module or its key is made by is one it is told apart by', ()=>{
     const read = new Set();

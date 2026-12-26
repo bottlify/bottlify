@@ -58,10 +58,13 @@ const NO_MOST = 0xffffffff;
  * @returns {RustModule | string}
  */
 export function beginRustModule(emitting, room, layout, features, options, jobs){
-    emitting.modules ??= new HeldUnder((...under)=>moduleOf(emitting, ...under));
-    const module = emitting.modules.of(layout, features, options);
+    const module = (emitting.modules ?? modulesOf(emitting)).of(layout, features, options);
     return typeof module === 'string' ? module : module.begin(room, jobs);
 }
+
+/** @param {Emitting} emitting */
+const modulesOf = emitting=>emitting.modules = new HeldUnder(
+    (...under)=>moduleOf(emitting, ...under));
 
 /** @param {Emitting} emitting @param {Parameters<typeof beginRustModule>[2]} layout
  * @param {Parameters<typeof beginRustModule>[3]} features

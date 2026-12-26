@@ -12,6 +12,7 @@
 
 import { Answer, WHY, WHY_APART, wordAt } from './emit-rust.js';
 import { hexOf } from './hash.js';
+import { ListsByLength } from './kept-list.js';
 import { tellHelpers } from './emit-rust-helpers.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES } from './region-limits.js';
 import { opcodeText } from './emit-rust-opcodes.js';
@@ -121,10 +122,11 @@ const pageAt = at=>(at < 0 ? at : wordAt(at));
  * @param {ReturnType<typeof import('./emit-rust.js').createRustEmitter>} rust
  * @param {{ regions: number, bytes: number, ms: number }} counted  what it formed
  * @param {(why: string) => void} note  told why a region was not formed here
+ * @param {() => number} clock  0 where nothing is timed
  * @param {readonly number[]} [widths]
  */
 export function createRustFormer({ exports, formed, words, bytes, looks, room, again, widen },
-    counted, note, widths = WIDTHS)
+    counted, note, clock, widths = WIDTHS)
 {
     let view = new Uint32Array(bytes.buffer);
     /** What every job of the batch is told after its own words: where its code is read, then the
@@ -149,8 +151,12 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
     looks.push(longer=>{
         reads.view = formable.view = view = new Uint32Array(longer.buffer);
     });
+    /** Room for its stops. @type {ListsByLength<number>} */
+    const lists = new ListsByLength();
     /** The region formed last, good until the next is. */
-    const region = { hash: '', bytes: 0, x87: false, empty: false,
+    const region = { high: 0, low: 0, bytes: 0,
+        /** A text of its two words, made where it is asked for. */
+        get hash(){ return hexOf(this.high, this.low); }, x87: false, empty: false,
         /** Not formed, as all of the room does not do for it. */
         roomless: false, unrun: 0, held: 0,
         /** @type {number[] | undefined} */
@@ -260,7 +266,7 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
     /** Has it form the region at `entry`, its own words in `asked`; answers whether it did.
      * @param {number} entry @param {number} entryTop */
     const run = (entry, entryTop)=>{
-        const began = performance.now();
+        const began = clock();
         let why = ask(entry, entryTop);
         while (why === ROOM && widen())
         {
@@ -279,21 +285,23 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
             return false;
         }
         const count = formed[STOPS + 1];
-        region.hash = hexOf(formed[Answer.HASH], formed[Answer.HASH + 1]);
+        region.high = formed[Answer.HASH] | 0;
+        region.low = formed[Answer.HASH + 1] | 0;
         region.bytes = formed[Answer.BYTES];
         region.empty = formed[EMPTY] !== 0;
         region.unrun = formed[UNRUN];
         region.held = formed[HELD];
-        region.stops = count === 0 ? undefined : new Array(count);
+        const stops = lists.sized(count);
         for (let i = 0; i < count; i++)
         {
-            /** @type {number[]} */ (region.stops)[i] = view[formed[STOPS] + i];
+            stops[i] = view[formed[STOPS] + i];
         }
+        region.stops = count === 0 ? undefined : stops;
         region.bases = formed[BASES + 1] === 0 ? undefined : basesNow();
         region.refused = formed[REFUSED + 1] === 0 ? undefined : refusedOf();
         counted.regions++;
         counted.bytes += region.bytes;
-        counted.ms += performance.now() - began;
+        counted.ms += clock() - began;
         reads.lie(formed[Answer.READS], formed[Answer.READS_LENGTH]);
         formable.lie(formed[Answer.GRANTED], formed[Answer.GRANTED_LENGTH]);
         return true;
@@ -337,9 +345,17 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
 
     return {
         region,
-        /** Its summary, in words of its own. */
-        summary: ()=>view.slice(formed[SUMMARY], formed[SUMMARY]
-            + formed[SUMMARY + 1]),
+        /** Its summary, in `into` where that has the room, else in one that does.
+         * @param {Uint32Array} into */
+        summary(into){
+            const from = formed[SUMMARY], length = formed[SUMMARY + 1];
+            const summary = into.length >= length ? into : new Uint32Array(length);
+            for (let i = 0; i < length; i++)
+            {
+                summary[i] = view[from + i];
+            }
+            return summary;
+        },
         /** Readied for a batch's first forming; whether it forms them at all.
          * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form
          * @param {import('./runtime/first-batch.js').Around} from */

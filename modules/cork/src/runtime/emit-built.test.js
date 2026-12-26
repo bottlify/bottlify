@@ -455,6 +455,35 @@ test('a batch says the options its functions were emitted under: alike for the s
     assert.equal(new Set([own, ...others]).size, others.length + 1);
 });
 
+test('an answer that is the next batch\'s too says what one of its own does', ()=>{
+    const all = [relinkOf('calls4096-order-x87', 24), relinkOf('crc-x87', 12)];
+    const next = random(0x6e);
+    /** @type {{ stands: any, was: any }[]} */
+    const own = [];
+    let changed = 0, longer = 0;
+    for (let round = 0; round < 24; round++)
+    {
+        const { jobs, ...rest } = all[round % 2];
+        const from = Math.floor(next() * jobs.length);
+        // Longer and shorter, some of bytes that changed, their rows with a text.
+        const asked = { ...rest, jobs: jobs.slice(from, from + 1 + Math.floor(next() * 12))
+            .map(job=>(next() < 0.2 ? { ...job, hash: '0123456789abcdef' } : job)) };
+        const wanted = relinkBatch(asked, layout, FEATURES, OPTIONS);
+        const got = relinkBatch(asked, layout, FEATURES, { ...OPTIONS, kept: true });
+        assert.deepEqual(resultsOf(got), resultsOf(wanted), `round ${round}`);
+        assert.ok(Buffer.from(got.module).equals(wanted.module), `round ${round}: the module`);
+        const bodies = (/** @type {typeof got} */ of)=>of.bodies?.items.slice(0, of.bodies.length);
+        assert.deepEqual(bodies(got), bodies(wanted));
+        assert.deepEqual([got.options, got.how], [wanted.options, wanted.how]);
+        changed += resultsOf(wanted).filter(one=>!one.ok).length;
+        longer += Number(got.rows.words.length > (got.rows.length ?? 0));
+        own.push({ stands: wanted, was: structuredClone(wanted) });
+    }
+    assert.ok(changed > 10 && longer > 10, `${changed} changed, ${longer} in longer words`);
+    // One of its own is nobody else's, whatever was asked since.
+    own.forEach(({ stands, was })=>assert.deepEqual(structuredClone(stands), was));
+});
+
 test('a region the emitter fails on after putting functions in leaves none of them', ()=>{
     const jobs = [0x40, 0x41, 0x42].map(op=>({ entryTop: 0,
         region: formRegion(at=>[op, 0xf4][at - 0x1000] ?? 0xf4, 0x1000, {}) }));

@@ -10,6 +10,8 @@
  * translator's garbage.
  */
 
+import { identityOf } from '../identity.js';
+
 /** Every option something of a module follows from: `held-under.test.js` fails on one that is read
  * and not here. */
 export const UNDER = Object.freeze(['hash', 'trapPort', 'leaveOut', 'countTransfers', 'wide',
@@ -37,11 +39,8 @@ export class HeldUnder {
     /** @param {(layout: any, features: any, options: any) => Made} make */
     constructor(make){
         this.make = make;
-        /** Not kept alive: one emits for runtimes that come and go.
-         * @type {WeakRef<any> | null} */
-        this.layout = null;
-        /** @type {WeakRef<any> | null} */
-        this.features = null;
+        /** Told by their numbers, not kept alive: one emits for runtimes that come and go. */
+        this.layout = this.features = 0;
         /** Copied: a batch's own may be written over for the next, and holds what is of it alone.
          * @type {any} */
         this.options = null;
@@ -52,14 +51,14 @@ export class HeldUnder {
     /** What was made under the same, or it made anew.
      * @param {any} layout @param {any} features @param {any} options @returns {Made} */
     of(layout, features, options){
-        if (this.made === undefined || layout !== this.layout?.deref()
-            || features !== this.features?.deref()
+        if (this.made === undefined || identityOf(layout) !== this.layout
+            || identityOf(features) !== this.features
             || !same(options, this.options))
         {
             this.made = undefined;
             this.made = this.make(layout, features, options);
-            this.layout = new WeakRef(layout);
-            this.features = new WeakRef(features);
+            this.layout = identityOf(layout);
+            this.features = identityOf(features);
             this.options = copied(options);
         }
         return this.made;

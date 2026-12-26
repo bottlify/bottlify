@@ -15,17 +15,21 @@
  * the bytes there when the answer comes, and the rest chooses how much one region holds.
  */
 
+import { hexOf, hexWord } from '../hash.js';
 import { KeptList, ListsByLength } from '../kept-list.js';
 import { createClaims } from './claims.js';
 import { NO_FACTS } from './region-facts.js';
+import { KeptView, bytesAt, wordsAt } from './kept-view.js';
+import { atWorkspaceEnd } from '../emit/workspace.js';
 import { KeySet } from './key-set.js';
 import { keyOf, ANY_TOP } from './entries.js';
 import { createHeldReader } from './held-reader.js';
 import { pageFlagsAt } from './layout.js';
 import { inRuns } from './page-runs.js';
 import { GUEST_PAGE, PageFlag } from './pages.js';
-import { SUMMARY_PARTS, eachCall, hasX87 } from './summary-words.js';
-import { BLOCKS, WIDTHS } from './region-words.js';
+import { eachCall, hasX87 } from './summary-words.js';
+import { BLOCKS } from './region-words.js';
+import { BatchStarts, startAt } from './batch-starts.js';
 
 /** A page code is never formed on. */
 const SHUT = PageFlag.VOLATILE | PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE;
@@ -64,11 +68,11 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 /** By call, the callees a region formed again could not take, with why (`formAgain`).
  * @typedef {[number, number[], string][]} Missed */
 /**
- * What came of one: the region's summary, or why there is none, `covered` by another of the
- * batch, or of another not published yet, `nothing` to translate there, or `unformed` where
- * no callee it was to be formed again with could be.
- * @typedef {{ entry: number, entryTop: number, hash: string, x87: boolean, missed?: Missed,
- *     summary: import('./summary.js').RegionSummary, stops?: number[],
+ * What came of one: the region's summary and its hash's two words, or why there is none,
+ * `covered` by another of the batch, or of another not published yet, `nothing` to translate
+ * there, or `unformed` where no callee it was to be formed again with could be.
+ * @typedef {{ entry: number, entryTop: number, high: number, low: number, x87: boolean,
+ *     missed?: Missed, summary: import('./summary.js').RegionSummary, stops?: number[],
  *     bases?: [number, number][], refused: [string, number][] }
  *     | { entry: number, entryTop: number, missed?: Missed,
  *         none: 'covered' | 'nothing' | 'unformed' | 'room' }} First
@@ -93,7 +97,7 @@ export const eachKey = ({ summary, entryTop, x87 }, each)=>
 function eachStart(summary, top, each){
     for (let i = 0; i < summary[BLOCKS]; i++)
     {
-        each(keyOf(summary[SUMMARY_PARTS + WIDTHS[BLOCKS] * i], top));
+        each(keyOf(startAt(summary, i), top));
     }
 }
 
@@ -112,7 +116,7 @@ function eachStart(summary, top, each){
 export function formBatchBy(forming, request, progress = undefined){
     const { claimed } = request.around;
     const claims = claimed === null ? null
-        : createClaims(new Int32Array(claimed.buffer, claimed.at, claimed.length));
+        : claimsOf(CLAIMED.of(claimed.buffer, claimed.at, claimed.length));
     try
     {
         BATCH.begin(forming, request, claims);
@@ -127,15 +131,10 @@ export function formBatchBy(forming, request, progress = undefined){
 
 /**
  * What the regions of a batch will have entries at, what it was asked for, the pages it read and
- * those of stubs, the starts of the one being formed and those it takes over (`absorb`): a thread
- * forms one batch at a time, and each takes the last one's room.
+ * those of stubs: a thread forms one batch at a time, and each takes the last one's room.
  */
-const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet(),
-    STUBS = new KeySet(), STARTS = new KeySet(), TAKEN = new KeySet();
-/** @param {number} key */
-const START = key=>{
-    STARTS.add(key);
-};
+const COVERED = new BatchStarts(), ASKED = new KeySet(), PAGES = new KeySet(),
+    STUBS = new KeySet();
 /** The entries of the last batch's formed on a stub's page or a stack's. @type {Set<number>} */
 const ALONE = new Set();
 /** @type {[string, number][]} */
@@ -143,24 +142,39 @@ const NO_REFUSED = [];
 
 /** What is told of a region made and the job it is emitted by, in one: a batch's are the next
  * one's too, as a translator writes the first out and emits by the second before it.
- * `others`: its starts one made before it has, null where it may give way to none.
- * @typedef {Extract<First, { hash: string }> & import('./emit-jobs.js').RelinkJob
- *     & { formable: number[], others: number[] | null }} Made */
+ * @typedef {Extract<First, { high: number }> & import('./emit-jobs.js').RelinkJob
+ *     & { formable: number[], room: { formable: ListsByLength<number>,
+ *         stops: ListsByLength<number> } }} Made */
 /** @returns {Made} */
-const newRecord = ()=>({ entry: 0, entryTop: 0, hash: '', x87: false, summary: NO_SUMMARY,
-    refused: NO_REFUSED, copies: false, checked: false, formable: [], frameFallback: undefined,
+const newRecord = ()=>({ entry: 0, entryTop: 0, high: 0, low: 0,
+    get hash(){ return hexOf(this.high, this.low); }, x87: false, summary: NO_SUMMARY,
+    refused: NO_REFUSED, copies: false, checked: false, formable: [],
+    room: { formable: new ListsByLength(), stops: new ListsByLength() }, frameFallback: undefined,
     ownWindows: undefined, precision: undefined, floats: undefined, stops: undefined,
-    bases: undefined, missed: undefined, targets: undefined,
-    others: null });
+    bases: undefined, missed: undefined, targets: undefined });
 const NO_SUMMARY = new Uint32Array(0);
 /** Which of a batch's a region left out is. */
 const LEFT_OUT = -1;
 /** @type {Made[]} */
 const RECORDS = [];
+/** The jobs of callees, by their place in the batch. @type {FirstJob[]} */
+const CALLEES = [];
 
 /** Pages in a row, a `PageSet` or as the Rust has them.
  * @typedef {{ size: number, at(i: number): number }} Pages */
 const NO_BYTES = new Uint8Array(0);
+
+/** What a batch reads the run's memory through. */
+const CODE = new KeptView(bytesAt), MARKS = new KeptView(bytesAt), STACKS = new KeptView(wordsAt),
+    CLAIMED = new KeptView(wordsAt);
+/** Those of the last batch. @type {Claims | null} */
+let lastClaims = null;
+atWorkspaceEnd(()=>{
+    lastClaims = null;
+});
+/** @param {Int32Array} words @returns {Claims} */
+const claimsOf = words=>(lastClaims?.words === words ? lastClaims
+    : lastClaims = createClaims(words));
 
 /** @typedef {Parameters<typeof formBatchBy>[1]} Request */
 /** @typedef {ReturnType<typeof createClaims>} Claims */
@@ -168,7 +182,7 @@ const NO_BYTES = new Uint8Array(0);
 /**
  * The batch a thread forms now: one at a time, so what forming asks (`open`, `translatable`) is
  * made once a thread, not as closures of every batch, which JavaScriptCore compiles anew too.
- * Between batches it holds nothing of the run's memory (`end`).
+ * Between batches it holds no more of the run's memory than its views (`KeptView`).
  */
 export class Batch {
     /** @type {Request | null} */
@@ -214,6 +228,11 @@ export class Batch {
     entry = 0;
     onStubs = false;
     apart = false;
+    /** Good until the next batch's.
+     * @type {Formed & { jobs: import('./emit-jobs.js').RelinkJob[], from: number[],
+     *     pages: number[], over: import('./emit-jobs.js').Over }} */
+    answer = { firsts: [], jobs: [], from: [], pages: [], stops: this.stops,
+        over: { formed: undefined, held: undefined } };
     /** Of each job made, where the Rust holds its region and the bytes of its code: 0 where it is
      * to form it again, nothing where it did not form it. The last batch's stay
      * till the next. @type {(number | undefined)[]} */
@@ -221,11 +240,8 @@ export class Batch {
     /** Asked before the JavaScript, null where it does not form as this batch asks.
      * @type {NonNullable<Helped['former']> | null} */
     former = null;
-    /** Of the region being formed, the starts one made before has: they stay that one's.
-     * @type {number[]} */
-    others = [];
-    /** Of those made, the places of the regions another has whole. @type {number[]} */
-    absorbed = [];
+    /** How many of those made another has whole. */
+    absorbed = 0;
     /** @type {import('./first-forming.js').FirstForming | null} */
     forming = null;
 
@@ -238,14 +254,14 @@ export class Batch {
         this.claims = claims;
         this.former = request.former?.beginFirst(ram, form, around) ? request.former : null;
         this.ticket = around.claimed?.ticket ?? 0;
-        this.bytes = new Uint8Array(ram.buffer);
+        this.bytes = CODE.of(ram.buffer, 0, ram.buffer.byteLength);
         this.flags = pageFlagsAt(ram) + ram.codeBase / GUEST_PAGE;
         this.marks = seen === null ? null
-            : new Uint8Array(around.buffer, seen.at, seen.mask + 1);
+            : MARKS.of(around.buffer, seen.at, seen.mask + 1);
         this.marksMask = seen?.mask ?? 0;
         this.runs = stacks !== null && 'runs' in stacks ? stacks.runs : null;
         this.words = stacks !== null && 'at' in stacks
-            ? new Int32Array(around.buffer, stacks.at, LOW_PAGES / 32) : null;
+            ? STACKS.of(around.buffer, stacks.at, LOW_PAGES / 32) : null;
         this.running = held === null ? null : createHeldReader(held, switchOnce);
         this.forming = forming;
         forming?.begin(this, request);
@@ -256,7 +272,7 @@ export class Batch {
         this.stops.unrun = this.stops.held = 0;
         COVERED.clear();
         ASKED.clear();
-        this.absorbed.length = 0;
+        this.absorbed = 0;
         PAGES.clear();
         STUBS.clear();
         for (let i = 0; i < around.stubs.length; i++)
@@ -336,21 +352,34 @@ export class Batch {
             && !this.askedOrHeld(callee) && this.open(callee) && this.brings(callee))
         {
             ASKED.add(keyOf(callee, top));
-            this.all.push({ ...fresh, entry: callee, entryTop: top });
+            const job = CALLEES[this.all.length] ??= { entry: 0, entryTop: 0 };
+            job.entry = callee;
+            job.entryTop = top;
+            job.checked = fresh.checked;
+            job.precision = fresh.precision;
+            job.floats = fresh.floats;
+            job.frameFallback = fresh.frameFallback;
+            job.ownWindows = fresh.ownWindows;
+            this.all.push(job);
         }
     };
+
+    /** That of the region made next. */
+    record(){
+        return RECORDS[this.made.length] ??= newRecord();
+    }
 
     /**
      * A region the batch makes: what is told of it, the job it is emitted by and its pages.
      * @param {number} index  its job's
      * @param {Pick<import('../region.js').Region, 'hash' | 'stops' | 'bases'>
-     *     & { refused?: Map<string, number> }} region
+     *     & { refused?: Map<string, number>, high?: number, low?: number }} region
      * @param {Pages} reads @param {Pages} formable
      * @param {import('./summary.js').RegionSummary} summary
      * @param {Missed} [missed]
      */
     keep(index, region, reads, formable, summary, missed = undefined){
-        const { hash, stops: given, bases, refused } = region;
+        const { stops: given, bases, refused } = region;
         const job = this.all.items[index];
         const { entry, entryTop } = job;
         const x87 = hasX87(summary);
@@ -360,10 +389,11 @@ export class Batch {
         }
         const at = this.made.length;
         this.held[2 * at] = this.held[2 * at + 1] = undefined;
-        const one = RECORDS[at] ??= newRecord();
+        const one = this.record();
         one.entry = entry;
         one.entryTop = entryTop;
-        one.hash = hash;
+        one.high = region.high ?? hexWord(region.hash, 0);
+        one.low = region.low ?? hexWord(region.hash, 8);
         one.x87 = x87;
         one.summary = summary;
         one.refused = refused === undefined || refused.size === 0 ? NO_REFUSED : [...refused];
@@ -373,17 +403,19 @@ export class Batch {
         one.ownWindows = job.ownWindows;
         one.precision = x87 ? job.precision : undefined;
         one.floats = x87 ? job.floats : undefined;
-        one.stops = given;
+        one.stops = given === undefined ? undefined : one.room.stops.sized(given.length);
+        for (let i = 0; i < (given?.length ?? 0); i++)
+        {
+            /** @type {number[]} */ (one.stops)[i] = /** @type {number[]} */ (given)[i];
+        }
         one.bases = bases;
         one.missed = missed;
         one.targets = job.again?.targets;
-        one.formable.length = formable.size;
+        one.formable = one.room.formable.sized(formable.size);
         for (let i = 0; i < formable.size; i++)
         {
             one.formable[i] = formable.at(i);
         }
-        // One formed again takes the place of itself alone.
-        one.others = job.again === undefined ? [...this.others] : null;
         this.firsts.push(one);
         this.from.push(index);
         this.made.push(one);
@@ -394,40 +426,12 @@ export class Batch {
     covers(entryTop, summary){
         eachCall(summary, entryTop, this.addCallee);
         const top = hasX87(summary) ? entryTop : ANY_TOP;
-        STARTS.clear();
-        eachStart(summary, top, START);
-        TAKEN.clear();
-        this.absorb(top);
-        this.others.length = 0;
-        eachStart(summary, top, this.cover);
-    }
-
-    /**
-     * Marks the regions made before whose every start of their own the one being formed has
-     * (`STARTS`): published, they would give way to it (`heldWhole`, publish.js), and their
-     * functions, as large as its own, stay in the module. A function is asked for by a loop's
-     * head in it before its start where that is the hotter. @param {number} top
-     */
-    absorb(top){
-        const { made, absorbed } = this;
-        for (let at = 0; at < made.length; at++)
+        this.absorbed += COVERED.add(summary, top, this.made.length);
+        const { claims, ticket } = this;
+        const starts = claims === null ? 0 : summary[BLOCKS];
+        for (let i = 0; i < starts; i++)
         {
-            const one = made.items[at];
-            const { others } = one;
-            if (others === null || !STARTS.has(keyOf(one.entry, top)))
-            {
-                continue;
-            }
-            let own = 0;
-            eachKey(one, key=>{
-                own += Number(!STARTS.has(key) && !others.includes(key));
-            });
-            if (own === 0 && !absorbed.includes(at))
-            {
-                absorbed.push(at);
-                // Its own are the new one's from here: whoever has that one whole has them too.
-                eachKey(one, key=>others.includes(key) || TAKEN.add(key));
-            }
+            claims?.claim(keyOf(startAt(summary, i), top), ticket);
         }
     }
 
@@ -459,12 +463,6 @@ export class Batch {
         from.cut(left);
     }
 
-    /** @param {number} key */
-    cover = key=>{
-        COVERED.add(key) || TAKEN.has(key) || this.others.push(key);
-        this.claims?.claim(key, this.ticket);
-    };
-
     /** The region at the place being formed, by the Rust: false where it leaves it.
      * @param {number} index */
     byFormer(index){
@@ -482,7 +480,7 @@ export class Batch {
             this.firsts.push({ entry, entryTop, none: 'nothing' });
             return true;
         }
-        const summary = former.summary();
+        const summary = former.summary(this.record().summary);
         this.covers(entryTop, summary);
         this.keepFormer(index, former, summary);
         return true;
@@ -504,7 +502,7 @@ export class Batch {
             return false;
         }
         const { taken, missed } = made;
-        taken ? this.keepFormer(index, former, former.summary(), missed)
+        taken ? this.keepFormer(index, former, former.summary(this.record().summary), missed)
             : this.firsts.push({ entry, entryTop, none: 'unformed', missed });
         return true;
     }
@@ -522,8 +520,9 @@ export class Batch {
     /** @param {((index: number) => void) | undefined} progress
      * @returns {ReturnType<typeof formBatchBy>} */
     form(progress){
-        const { all, firsts, claims, stops, forming } = this;
-        ALONE.clear();
+        const { all, firsts, claims, forming } = this;
+        // Emptied, a set makes itself a table anew, empty as it was too.
+        ALONE.size > 0 && ALONE.clear();
         for (let index = 0; index < all.length; index++)
         {
             progress?.(index);
@@ -568,21 +567,25 @@ export class Batch {
             }
             forming.first(index);
         }
-        for (let i = 0; i < this.absorbed.length; i++)
+        for (let i = 0; this.absorbed > 0 && i < this.made.length; i++)
         {
-            this.leaveOut(this.absorbed[i]);
+            COVERED.whole[i] === 1 && this.leaveOut(i);
         }
-        this.absorbed.length > 0 && this.closeUp();
-        const before = this.request?.around.claimed?.before ?? [];
-        if (claims !== null && before.length > 0)
+        this.absorbed > 0 && this.closeUp();
+        const before = this.request?.around.claimed?.before;
+        if (claims !== null && before !== undefined && before.length > 0)
         {
             this.giveWay(claims, before);
         }
         const { lists } = this;
-        return { firsts: lists.firsts.of(firsts), jobs: lists.made.of(this.made),
-            from: lists.from.of(this.from), pages: lists.pages.of(this.pages), stops,
-            over: { formed: forming?.over(ALONE),
-                held: this.former === null ? undefined : this.held } };
+        const { answer } = this;
+        answer.firsts = lists.firsts.of(firsts);
+        answer.jobs = lists.made.of(this.made);
+        answer.from = lists.from.of(this.from);
+        answer.pages = lists.pages.of(this.pages);
+        answer.over.formed = forming?.over(ALONE);
+        answer.over.held = this.former === null ? undefined : this.held;
+        return answer;
     }
 
     /** Leaves out the regions whose address a batch before this one has: that one answers for it.
@@ -601,7 +604,11 @@ export class Batch {
             {
                 continue;
             }
-            eachKey(first, key=>claims.release(key, ticket));
+            const { summary } = first, top = first.x87 ? entryTop : ANY_TOP;
+            for (let k = 0; k < summary[BLOCKS]; k++)
+            {
+                claims.release(keyOf(startAt(summary, k), top), ticket);
+            }
             this.leaveOut(i);
         }
         this.closeUp();

@@ -140,6 +140,13 @@ static mut WITHIN: bool = false;
 /// What a module is emitted under, where JavaScript writes it.
 static mut CONFIG: [u32; config::WORDS] = [0; config::WORDS];
 
+/// How long the memory is now, in pages: a thread's JavaScript sees one another grew as it was
+/// before until it asks to grow it itself, and is given a buffer anew each time.
+#[no_mangle]
+pub extern "C" fn memory_pages() -> u32 {
+    arch::memory_size(0) as u32
+}
+
 /// Where the words of a module's configuration go.
 #[no_mangle]
 pub extern "C" fn config_at() -> u32 {
