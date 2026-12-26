@@ -340,6 +340,18 @@ function takeMoves(held){
     return moves;
 }
 
+/** What a call's services answered in it, a list filled again by the next: counted, not cut. */
+class Replies {
+    /** @type {any[]} */
+    items = [];
+    length = 0;
+
+    /** @param {any} answer */
+    push(answer){
+        this.items[this.length++] = answer;
+    }
+}
+
 /** No arguments to look through. */
 const NOTHING = /** @type {readonly unknown[]} */ (Object.freeze([]));
 /** What no object's `type` is. */
@@ -1903,10 +1915,28 @@ export function createRecording(options){
     };
 
     /**
+     * A service's function as a call is given it. Its arguments by name, as `methodOf`'s.
+     *
+     * @param {Record<string, any>} service @param {string} key @param {{ replies: Replies }} holder
+     * @returns {(...args: any[]) => any}
+     */
+    const standInFor = (service, key, holder)=>/** @type {(...args: any[]) => any} */ (
+        function(a0, a1, a2, a3, more){
+            if (more !== undefined)
+            {
+                throw new RangeError(`remote: a service's ${key} given more than four`);
+            }
+            // Read at the call: what the service holds then is what answers.
+            const answer = service[key](a0, a1, a2, a3);
+            holder.replies.push(answer);
+            return answer;
+        });
+
+    /**
      * A service of the caller's as a call is given it: each of its functions
      * the service's own, what it answers kept for the played side.
      *
-     * @param {Record<string, any>} service @param {any[]} replies
+     * @param {Record<string, any>} service @param {Replies} replies
      */
     const serviceOf = (service, replies)=>{
         // One stand-in a service, its answers going to the call being made: a ring's run
@@ -1920,13 +1950,7 @@ export function createRecording(options){
             for (const key of Object.keys(service))
             {
                 const value = service[key];
-                standIn[key] = typeof value === 'function'
-                    ? (/** @type {any[]} */ ...args)=>{
-                        // Read at the call: what the service holds then is what answers.
-                        const answer = service[key].apply(service, args);
-                        holder.replies.push(answer);
-                        return answer;
-                    }
+                standIn[key] = typeof value === 'function' ? standInFor(service, key, holder)
                     : value;
             }
             services.add(standIn);
@@ -1938,7 +1962,7 @@ export function createRecording(options){
     };
     /**
      * Each service's stand-in and where its answers go now (`serviceOf`).
-     * @type {WeakMap<object, { standIn: Record<string, any>, holder: { replies: any[] } }>}
+     * @type {WeakMap<object, { standIn: Record<string, any>, holder: { replies: Replies } }>}
      */
     const standIns = new WeakMap();
 
@@ -2299,7 +2323,7 @@ export function createRecording(options){
             {
                 return countTo(target, number, method, applied);
             }
-            /** @type {any[] | null} */
+            /** @type {Replies | null} */
             let replies = null;
             transport.writing?.();
             placed.clear();
@@ -2328,7 +2352,11 @@ export function createRecording(options){
                 {
                     // A service of the caller's: the device is given one that
                     // keeps what it answers.
-                    replies ??= [];
+                    if (replies === null)
+                    {
+                        replies = replyLists[nested] ??= new Replies();
+                        replies.length = 0;
+                    }
                     args[index] = serviceOf(arg, replies);
                 }
                 applied = unwrapInto(applied, args, index);
@@ -2441,7 +2469,7 @@ export function createRecording(options){
                     writer.u32(replies.length);
                     for (let index = 0; index < replies.length; index++)
                     {
-                        writer.value(replies[index], refOf, 1);
+                        writer.value(replies.items[index], refOf, 1);
                     }
                 }
                 if (lent.length > 0)
@@ -2705,6 +2733,8 @@ export function createRecording(options){
     const argLists = [];
     /** @type {any[][][]} */
     const ownLists = [];
+    /** What the services handed to a call answered in it, by its depth. @type {Replies[]} */
+    const replyLists = [];
     /** The arguments of the call being made, until its list has them. @type {any[]} */
     const GIVEN = new Array(16).fill(undefined);
     let nested = 0;
@@ -3408,9 +3438,9 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
      * device's object is known (`isCounted`): it has no number on the recording side.
      */
     const standIn = new Proxy({}, {
-        get: (_, key)=>(typeof key === 'string' && key !== 'addRef'
-            ? ()=>active?.replies?.[replied++] : undefined),
+        get: (_, key)=>(typeof key === 'string' && key !== 'addRef' ? nextReply : undefined),
     });
+    const nextReply = ()=>active?.replies?.[replied++];
     /** An argument: none where this side has none for it. @param {number} number */
     const argumentAt = number=>{
         const object = objectAt(number);

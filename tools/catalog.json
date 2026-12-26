@@ -1385,6 +1385,18 @@
    ]
   },
   {
+   "path": "tools/gates/kept-textures-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does every draw show the textures bound at it, by its pixels, where one binding, texel or shader changed since the draw before (Direct3D 8 and 9, OpenGL by ARB programs and by GLSL)?",
+   "command": "npm run cdp:kept",
+   "tests": [],
+   "parts": [
+    "tools/gates/kept-textures-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/spirv-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -2999,16 +3011,6 @@
    "command": "",
    "tests": [
     "tools/lib/draw-differences.test.js"
-   ]
-  },
-  {
-   "path": "tools/lib/report-buffers.mjs",
-   "category": "lib",
-   "kind": "library",
-   "browser": false,
-   "question": "Of a run's saved report, or of two of them: which GPU buffers are held, by their labels, how much of it the program asked for, how much is ours past that, and what the spares of renames take (`node tools/lib/report-buffers.mjs <report.json> [<later>]`)",
-   "tests": [
-    "tools/lib/report-buffers.test.js"
    ]
   },
   {

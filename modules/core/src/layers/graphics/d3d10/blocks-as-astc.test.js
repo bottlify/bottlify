@@ -27,6 +27,7 @@ import { assemble, dclOutput, dclResource, dclTemps, l, ld, mov, o, passThroughV
     t } from './shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
 import { BLOCK_BYTES, blocksToAstc } from '../webgpu/internal/astc.js';
+import { decodeAstc } from '../webgpu/internal/astc-decode.fixture.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 
 /** @typedef {import('../webgpu/internal/astc.js').BlockKind} BlockKind */
@@ -110,12 +111,14 @@ const viewOver = (m, resource, format)=>m.make('CreateShaderResourceView', resou
     Format: format, ViewDimension: 5, MostDetailedMip: 0, MipLevels: resource.desc.MipLevels,
     FirstArraySlice: 0, ArraySize: resource.desc.ArraySize }).view;
 
-/** The GPU's texture the last draw read. @param {ReturnType<typeof machine>} m */
-const lastRead = m=>m.gpu.of('setBindGroup')
+/** The GPU's view the last draw read through. @param {ReturnType<typeof machine>} m */
+const lastView = m=>m.gpu.of('setBindGroup')
     .flatMap((/** @type {any} */ call)=>call.group.descriptor.entries)
-    .map((/** @type {any} */ entry)=>entry.resource?.texture)
-    .filter((/** @type {any} */ texture)=>/texture2d:(bc|astc|rgba8)/.test(
-        texture?.descriptor.label ?? '')).at(-1);
+    .map((/** @type {any} */ entry)=>entry.resource)
+    .filter((/** @type {any} */ bound)=>/texture2d:(bc|astc|rgba8)/.test(
+        bound?.texture?.descriptor.label ?? '')).at(-1);
+/** The GPU's texture the last draw read. @param {ReturnType<typeof machine>} m */
+const lastRead = m=>lastView(m)?.texture;
 
 /** @param {Uint8Array} bytes */
 const digest = bytes=>createHash('sha1').update(bytes).digest('hex').slice(0, 12);
@@ -312,6 +315,88 @@ test('gate: BC1 to BC3 read back the same from a device with ASTC and no BC, and
     for (const [kind, count] of Object.entries(compared))
     {
         assert.ok(count > 10, `${kind}: ${count}`);
+    }
+});
+
+/**
+ * Random blocks of any two colours: BC1's of four stops or of three, none with a fourth colour,
+ * the others' of one alpha each, or of eight.
+ *
+ * @param {BlockKind} kind @param {number} count @param {boolean} plain
+ * @param {(below: number) => number} next
+ */
+const colours = (kind, count, plain, next)=>{
+    const size = BLOCK_BYTES[kind];
+    const bytes = Uint8Array.from({ length: count * size }, ()=>next(256));
+    for (let at = 0; at < bytes.length; at += size)
+    {
+        if (kind === 'dxt1')
+        {
+            for (let row = at + 4; row < at + 8; row++)
+            {
+                bytes[row] &= ~((bytes[row] & bytes[row] >> 1 & 0x55) << 1);
+            }
+        }
+        else if (plain)
+        {
+            const alpha = next(256);
+            bytes.fill(kind === 'dxt3' ? alpha % 16 * 17 : 0, at, at + 8);
+            bytes[at] = kind === 'dxt5' ? alpha : bytes[at];
+        }
+    }
+    return bytes;
+};
+
+test('the colours a shader reads of BC1 to BC3 kept as ASTC are within two steps of the program\'s,'
+    + ' and within six where a block has many alphas', async()=>{
+    const [WIDE, HIGH, LEVELS] = [64, 32, 3];
+    const next = random(11);
+    for (const { format, view, kind } of FORMATS)
+    {
+        for (const plain of kind === 'dxt1' ? [true] : [true, false])
+        {
+            const m = machine('astc');
+            const block = BLOCK_BYTES[kind];
+            const own = Array.from({ length: LEVELS }, (_, level)=>
+                colours(kind, (WIDE >> level) * (HIGH >> level) / 16, plain, next));
+            const { resource } = m.make('CreateTexture2D', { ...DEFAULTS, Width: WIDE,
+                Height: HIGH, MipLevels: LEVELS, Format: format }, own.map((pSysMem, level)=>
+                ({ pSysMem, SysMemPitch: (WIDE >> level) / 4 * block, SysMemSlicePitch: 0 })));
+            m.context.PSSetShaderResources(0, [viewOver(m, resource, view)]);
+            m.context.Draw(3, 0);
+            // A rectangle of the top level written over once it was drawn with.
+            const part = colours(kind, 6, plain, next);
+            m.context.UpdateSubresource(resource, 0, { left: 8, top: 4, front: 0, right: 20,
+                bottom: 12, back: 1 }, part, 3 * block, 0);
+            for (let row = 0; row < 2; row++)
+            {
+                own[0].set(part.subarray(row * 3 * block, (row + 1) * 3 * block),
+                    ((1 + row) * WIDE / 4 + 2) * block);
+            }
+            m.context.Draw(3, 0);
+            m.context.Flush();
+            await m.device.idle();
+            const read = lastView(m);
+            const kept = read.texture;
+            const srgb = view === BC1_UNORM_SRGB || view === BC3_UNORM_SRGB;
+            assert.equal(read.viewDescriptor.format ?? kept.format,
+                `astc-4x4-unorm${srgb ? '-srgb' : ''}`);
+            own.forEach((blocks, level)=>{
+                const [wide, high] = [WIDE >> level, HIGH >> level];
+                const got = decodeAstc(kept.blocks.get(`${level}:0`), wide, high);
+                const want = /** @type {Uint8Array} */ (decodeS3tc(blocks, kind, wide, high));
+                const off = [0, 0, 0, 0];
+                want.forEach((value, at)=>{
+                    off[at & 3] = Math.max(off[at & 3], Math.abs(value - got[at]));
+                });
+                const said = `${kind} level ${level}, ${plain ? 'one alpha' : 'many'}: ${off}`;
+                assert.ok(Math.max(...off.slice(0, 3)) <= (plain ? 2 : 6), said);
+                assert.ok(!plain || off[3] === 0, said);
+                // A sixth of the widest span, and the ends' own three steps.
+                assert.ok(off[3] <= 255 / 6 + 4, said);
+            });
+            assert.deepEqual([m.gpu.errors, m.said], [[], []]);
+        }
     }
 });
 
