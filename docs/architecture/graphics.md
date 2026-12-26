@@ -68,7 +68,8 @@ flowchart TB
   hands the graphics thread - an unlock's bytes, a dynamic buffer's pages a draw reads, a draw's
   vertices out of the program's memory, what the recorded device wrote - is lent where it lies
   (`remote/lending.js`, `remote/fence.js` `lendWhole`; one lend a run of 64 KiB frames that
-  lie together in the run's memory), the batch carrying its address, length
+  lie together in the run's memory, and one for the pieces of a buffer a run's draws read one
+  after another, up to 64 KiB, `remote/replay.js` `joinLast`), the batch carrying its address, length
   and slot, and the pages it lies on held from the program's stores until the graphics thread has
   read it. The twin reads the RAM itself (`remote/in-place.js`), through Cellar's borrower, and
   a read takes each byte from the newest lend over it, else the RAM. Every lend is read
