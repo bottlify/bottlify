@@ -48,6 +48,10 @@ const leftOut = classes=>(classes.size === 0 ? 0 : (classes.has('x87') ? 1 << 26
 export function leftFor(context){
     const { layout, given } = context;
     const long = context.width.bits === 64;
+    if (layout.address === 'i64')
+    {
+        return 'long mode: a memory64';
+    }
     if (layout.wrap !== undefined || layout.stackSafe === undefined || layout.ramFloor !== undefined
         || layout.regs + (long ? 128 : 32) !== layout.eip
         || layout.nanFirst !== layout.regs + 1024

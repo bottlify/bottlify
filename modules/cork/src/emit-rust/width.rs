@@ -48,7 +48,6 @@ pub struct Width {
     pub regs: usize,
     pub slot: u32,
     /// A register local's type, and the flag record's result's and operands'.
-    #[expect(dead_code, reason = "the functions of long mode")]
     pub register: u8,
     /// The registers a region's parameters carry, in order from the third.
     pub carried: &'static [u8],
@@ -62,7 +61,6 @@ pub struct Width {
 }
 
 /// Long mode's scratch past its upper registers: an i32, then three i64.
-#[expect(dead_code, reason = "the integers of long mode")]
 pub const LONG_SCRATCH: u32 = 48;
 #[expect(dead_code, reason = "the integers of long mode")]
 pub const LONG_WIDE: u32 = 49;

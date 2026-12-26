@@ -101,31 +101,34 @@ impl Values {
             return;
         }
         let (dst, src) = (&one.ops[0], &one.ops[1]);
-        let whole = one.n > 0 && dst.is_reg(4);
+        // A register's width and the stack's slot: a write of another moves none by a known amount.
+        let word = self.regs as u8 / 2;
+        let slot = word as i64;
+        let whole = one.n > 0 && dst.is_reg(word);
         match one.op {
-            PUSH if dst.kind != SEG => {
+            PUSH if dst.kind != SEG && (one.size == word || one.size == 2) => {
                 self.delta[4] -= one.size as i64;
                 return;
             }
             POP if whole => {
-                self.delta[4] += 4;
+                self.delta[4] += slot;
                 self.bump(dst.reg);
                 return;
             }
             PUSHF if !one.narrow => {
-                self.delta[4] -= 4;
+                self.delta[4] -= slot;
                 return;
             }
             POPF if !one.narrow => {
-                self.delta[4] += 4;
+                self.delta[4] += slot;
                 return;
             }
             CALL if !one.narrow => {
-                self.delta[4] -= 4;
+                self.delta[4] -= slot;
                 return;
             }
             RET if !one.narrow => {
-                self.delta[4] += 4 + if dst.kind == IMM { dst.value as i64 } else { 0 };
+                self.delta[4] += slot + if dst.kind == IMM { dst.value as i64 } else { 0 };
                 return;
             }
             ADD | SUB if whole && src.kind == IMM => {
@@ -137,28 +140,28 @@ impl Values {
                 self.delta[dst.reg as usize] += if one.op == INC { 1 } else { -1 };
                 return;
             }
-            MOV if whole && src.is_reg(4) => {
+            MOV if whole && src.is_reg(word) => {
                 self.copy(dst.reg, src.reg, 0);
                 return;
             }
             LEA if whole => {
-                if src.base >= 0 && src.index < 0 && !src.short() {
+                if src.base >= 0 && src.index < 0 && src.reaches_whole(word) {
                     self.copy(dst.reg, src.base, src.disp());
                 } else {
                     self.bump(dst.reg);
                 }
                 return;
             }
-            POP if dst.kind == REG && dst.size != 4 || matches!(dst.kind, MEM | SEG) => {
+            POP if dst.kind == REG && dst.size != word || matches!(dst.kind, MEM | SEG) => {
                 (0..self.regs as i8).for_each(|r| self.bump(r));
                 return;
             }
-            LEAVE if one.size == 4 => {
-                self.copy(4, 5, 4);
+            LEAVE if !one.narrow => {
+                self.copy(4, 5, slot);
                 self.bump(5);
                 return;
             }
-            XCHG if whole && src.is_reg(4) => {
+            XCHG if whole && src.is_reg(word) => {
                 let (a, b) = (dst.reg as usize, src.reg as usize);
                 (self.sym[a], self.sym[b]) = (self.sym[b], self.sym[a]);
                 (self.delta[a], self.delta[b]) = (self.delta[b], self.delta[a]);
