@@ -37,6 +37,7 @@
     "cdp:words": "node tools/gates/last-words-gate.mjs",
     "cdp:sound": "node tools/gates/sound-gate.mjs",
     "cdp:garbage": "node tools/checks/check-garbage.mjs --chrome",
+    "cdp:bottle": "node tools/gates/large-bottle-gate.mjs",
     "cdp:high": "node tools/gates/high-address-gate.mjs",
     "cdp:lighting": "node tools/gates/gl-lighting-gate.mjs",
     "cdp:stages": "node tools/gates/gl-stages-gate.mjs",
