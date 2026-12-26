@@ -390,10 +390,10 @@ const MOST_MORE = 100;
 /**
  * What is kept on purpose up to a number, and swings below it: held to what it may come to and
  * not to what it grew by. The device's groups of bindings, two generations in each of two lists
- * of the two devices the tests here make, and in as many its pipelines; the names let go of in the run's cache, a thousand
- * in each of its tables, and four thousand of what a reader of Cellar's ended; what draws'
- * states came to, two thousand a table; and the modules and the checked shaders of the
- * pipelines kept.
+ * of the two devices the tests here make, and its pipelines; the names let go of in the run's
+ * cache, a thousand in each of its tables, and four thousand of what a reader of Cellar's ended;
+ * what draws' states came to, two thousand a table; and the modules and the checked shaders of
+ * the pipelines kept.
  */
 const BOUNDED = [
     { at: /webgpu\/internal\/object-cache\.js/,
