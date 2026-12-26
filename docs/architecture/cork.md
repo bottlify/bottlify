@@ -114,10 +114,14 @@ for the access keeps testing one window for several (`closedReached`).
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading. The engine
-  compiles a function as it is first called, on the thread that calls it: half of what a game
-  holds is never entered. The report counts them, and the largest, the longest such pause
-  (`firstCalls`, [`first-calls.js`](../../modules/cork/src/runtime/first-calls.js)). A stored
+  most `relinkCold` per module, so a loop need not keep code used once during loading. A worker compiles
+  the functions a program entered lately before such a module is let in
+  ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
+  compile each at its first call, between two frames of a program already running the code.
+  The others stay so: half of what a game holds is not entered again. A new region with a
+  function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
+  published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
+  and the next do not wait. The report counts what is left to first calls (`firstCalls`). A stored
   batch is read, inflated and cut to the regions wanted by a worker (`makeStored`), which reads
   the store itself, and compiled as any other; the engine's thread cuts it only where none can.
   Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
