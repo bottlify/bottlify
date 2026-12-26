@@ -121,6 +121,35 @@ test('new code that never stops coming puts a relink off no longer than its wait
     }
 });
 
+test('a relink among new code lets go of none the program had no time to come to', async()=>{
+    // Begun by its wait, never quiet: each region is entered some turns after it is there.
+    const { m, comeTo, step, figures } = program({ store: null, relinkQuiet: 1e6,
+        relinkWait: 2e4 });
+    const LATE = 24;
+    let gone = 0;
+    for (let i = 0; i < 2 * COUNT; i++)
+    {
+        for (let turns = 0; turns < 20 && m.runtime.entryOf(at(i)) < 0; turns++)
+        {
+            m.runtime.noteHot(at(i), 0, 64);
+            await step(1);
+        }
+        if (i >= LATE)
+        {
+            gone += Number(m.runtime.entryOf(at(i - LATE)) < 0);
+            await comeTo(i - LATE);
+        }
+        for (let again = 0; again < Math.min(i - LATE, 20); again++)
+        {
+            await comeTo(again);
+        }
+        await step(1);
+    }
+    assert.ok(figures().relinks >= 2, `${figures().relinks} relinks`);
+    assert.equal(gone, 0, 'made, let go of and to be made again');
+    await m.runtime.flush();
+});
+
 for (const [translators, emitRust] of /** @type {const} */ (
     [[1, false], [2, false], [1, true], [2, true]]))
 {

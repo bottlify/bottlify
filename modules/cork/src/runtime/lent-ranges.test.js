@@ -7,13 +7,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PAGE_BYTES } from '@bottlify/cellar';
-import { answerLent, rangesFrom } from './lent-ranges.js';
+import { LENT_WORDS, answerLent, rangesFrom } from './lent-ranges.js';
 
 /** @param {number} page */
 const range = page=>new Uint8Array(new SharedArrayBuffer(8 * PAGE_BYTES), page * PAGE_BYTES);
 
 test('a range asked for is where the answer says, or none', ()=>{
-    const words = new Int32Array(new SharedArrayBuffer(16), 0, 2);
+    const words = new Int32Array(new SharedArrayBuffer(16), 0, LENT_WORDS);
     const answers = [range(3), null, range(5)];
     const { lent } = rangesFrom(words, ({ turn })=>answerLent(words, turn,
         /** @type {Uint8Array | null} */ (answers.shift())));
@@ -21,7 +21,7 @@ test('a range asked for is where the answer says, or none', ()=>{
 });
 
 test('an answer that comes late is no later ask\'s', ()=>{
-    const words = new Int32Array(new SharedArrayBuffer(16), 0, 2);
+    const words = new Int32Array(new SharedArrayBuffer(16), 0, LENT_WORDS);
     /** @type {number[]} */
     const turns = [];
     const { lent } = rangesFrom(words, ({ turn })=>{
