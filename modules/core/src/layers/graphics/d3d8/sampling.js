@@ -522,6 +522,8 @@ export class LastSampled {
         this.sampling = null;
         /** @type {any[] | null} */
         this.list = null;
+        /** The list's set, once a draw asked for it (`setOf`). @type {any} */
+        this.set = null;
         /** The plan the list is of. @type {any[] | null} */
         this.plan = null;
         /** Whether its views were made with sRGB reads done (`srgbHonoured`). */
@@ -584,6 +586,16 @@ export class LastSampled {
     }
 
     /**
+     * What `make` makes of a list a draw binds, made once while it is the one kept here.
+     *
+     * @template T @param {readonly any[]} list @param {(list: readonly any[]) => T} make
+     * @returns {T}
+     */
+    setOf(list, make){
+        return list === this.list ? this.set ??= make(list) : make(list);
+    }
+
+    /**
      * @param {any[]} list @param {any[]} plan @param {boolean} srgb
      * @param {(texture: any) => number} lodOf
      */
@@ -593,6 +605,7 @@ export class LastSampled {
             return;
         }
         this.list = list;
+        this.set = null;
         this.plan = plan;
         this.srgb = srgb;
         for (let index = 0; index < list.length; index++)

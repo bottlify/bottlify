@@ -11,6 +11,7 @@ import { createDeviceAnswers } from './internal/device-answers.js';
 import { textureBytes } from './ledger.js';
 import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
 import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './internal/bindings.js';
+import { BlocksBound, createBindingSets } from './internal/binding-sets.js';
 import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
 import { createGpuTimer } from './internal/gputime.js';
 import { createShaderCache } from './internal/shaders.js';
@@ -284,6 +285,44 @@ export function createBackend(options){
     // same group serves the same draw in every frame. A group per draw per
     // frame was a descriptor churn the device did not always keep up with.
     const cache = createBindingCache({ device, frames: everyone });
+    const sets = createBindingSets({ frames: everyone });
+    /**
+     * A set's group for this layout and these blocks (`Pass.bindSet`), in the order the draws
+     * that list their entries have them.
+     *
+     * @param {number} index @param {any} layout
+     * @param {import('./internal/binding-sets.js').BindingSet} set
+     * @param {any} first @param {number} firstAt @param {any} second @param {number} secondAt
+     */
+    const findSet = (index, layout, set, first, firstAt, second, secondAt)=>{
+        const entries = [];
+        first && entries.push({ binding: firstAt, resource: first });
+        set.entries.forEach(entry=>entries.push(entry));
+        second && entries.push({ binding: secondAt, resource: second });
+        const before = cache.created();
+        set.keep(layout, first, second, cache.get(layout, entries, undefined, index));
+        profiler.countBindGroup(cache.created() > before);
+    };
+    /**
+     * Blocks as the entries of their group, each given its slot in the uniform ring: one list
+     * of each length, written over, as the group is found from them at once.
+     *
+     * @type {{ binding: number, resource: any }[][]}
+     */
+    const blockEntryLists = [];
+    /** @param {readonly any[]} blocks */
+    const blockEntries = blocks=>{
+        const entries = blockEntryLists[blocks.length] ??= blocks.map((_, binding)=>({ binding,
+            resource: { buffer: null, offset: 0, size: 0, dynamicOffset: 0 } }));
+        for (let binding = 0; binding < blocks.length; binding++)
+        {
+            profiler.countUniformBlock();
+            uniforms.allocate(blocks[binding], entries[binding].resource);
+        }
+        return entries;
+    };
+    const ONE_OFFSET = [0];
+    const TWO_OFFSETS = [0, 0];
     /**
      * The dynamic offsets of the group being bound, handed on at once: an
      * array of each count, written over (`dynamicOffsetsOf`).
@@ -825,6 +864,8 @@ export function createBackend(options){
             this.groupsBound = [];
             /** @type {number[][]} */
             this.groupOffsets = [];
+            /** @type {BlocksBound[]} */
+            this.blocksBound = [];
             /** What it was begun in, for `beginAgain`. @type {any} */
             this.encoder = null;
             /** The draws by index since it was begun, or begun again. */
@@ -1102,14 +1143,68 @@ export function createBackend(options){
             const before = cache.created();
             const group = cache.get(layout, entries, label, index);
             profiler.countBindGroup(cache.created() > before);
-            // setBindGroup copies the offsets it is handed.
-            const offsets = dynamicOffsetsOf(entries, bindOffsets);
+            this.putGroup(index, group, dynamicOffsetsOf(entries, bindOffsets));
+            return group;
+        }
+
+        /**
+         * A group of uniform blocks alone, at the bindings from 0 on. The blocks bound there
+         * last cost a look at each: a block's bits are not written again within its frame.
+         *
+         * @param {number} index @param {any} layout
+         * @param {readonly import('./internal/kept-block.js').UniformBlock[]} blocks
+         */
+        bindBlocks(index, layout, blocks){
+            const held = this.blocksBound[index] ??= new BlocksBound();
+            if (held.holds(layout, blocks, this.groupsBound[index]))
+            {
+                return;
+            }
+            held.keep(layout, blocks, this.setBindings(index, layout, blockEntries(blocks)));
+        }
+
+        /**
+         * A kept set of textures and up to two uniform blocks as one group, no texture compared.
+         *
+         * @param {number} index @param {any} layout
+         * @param {import('./internal/binding-sets.js').BindingSet} set
+         * @param {import('./internal/bindings.js').UniformSlot | null} [first]
+         * @param {number} [firstAt]
+         * @param {import('./internal/bindings.js').UniformSlot | null} [second]
+         * @param {number} [secondAt]
+         */
+        bindSet(index, layout, set, first = null, firstAt = 0, second = null, secondAt = 0){
+            if (!set.holds(layout, first, second))
+            {
+                findSet(index, layout, set, first, firstAt, second, secondAt);
+            }
+            let offsets;
+            if (second !== null)
+            {
+                offsets = TWO_OFFSETS;
+                offsets[0] = /** @type {any} */ (first).dynamicOffset;
+                offsets[1] = second.dynamicOffset;
+            }
+            else if (first !== null)
+            {
+                offsets = ONE_OFFSET;
+                offsets[0] = first.dynamicOffset;
+            }
+            this.putGroup(index, set.group, offsets);
+        }
+
+        /**
+         * @param {number} index @param {any} group
+         * @param {number[] | undefined} offsets  copied: setBindGroup keeps none of it
+         */
+        putGroup(index, group, offsets){
             const held = this.groupOffsets[index] ?? NO_OFFSETS;
             if (this.groupsBound[index] === group && sameOffsets(held, offsets))
             {
-                return group;
+                return;
             }
             this.groupsBound[index] = group;
+            this.blocksBound[index]?.forget();
             if (offsets)
             {
                 // The backend's own list of the slot and count, written over: draws that
@@ -1128,7 +1223,6 @@ export function createBackend(options){
                 this.groupOffsets[index] = NO_OFFSETS;
                 this.raw.setBindGroup(index, group);
             }
-            return group;
         }
 
         /**
@@ -2450,6 +2544,15 @@ export function createBackend(options){
             }
             return kinds;
         },
+
+        /**
+         * The set of `count` textures and samplers a draw binds together, for its command to
+         * carry and `Pass.bindSet` to bind: the same one for the same list.
+         *
+         * @param {{ binding: number, resource: any }[]} entries  the caller's to write over
+         * @param {number} [count]
+         */
+        bindingSet: (entries, count)=>sets.of(entries, count),
 
         /** The bind groups made, found again, held and let go of (`createBindingCache`). */
         bindGroups: ()=>cache.stats(),
