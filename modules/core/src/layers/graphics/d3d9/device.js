@@ -81,7 +81,7 @@ import { createDefaultRenderStates } from './renderstates.js';
 import {
     HeldBindings, chainBytes, countedBuffer, createPriority, createReferenceCount, createSurface,
     createTexture, createVideoMemory, createVolumeTexture, packColour, packerOf, rectMoveOf,
-    regionAtLevel, volumeUpdate, writeFrontBuffer, writePixels,
+    regionAtLevel, VolumeUpdate, writeFrontBuffer, writePixels,
 } from './resources.js';
 import {
     SURFACE_TYPE, reportedBackBufferCount, validatePresentParameters, volumeCreateResult,
@@ -1172,6 +1172,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     /** Raised whenever the material changes: it is written over, never replaced. */
     let materialVersion = 0;
     const viewportOf = createViewports();
+    const volumeUpdate = new VolumeUpdate();
     /** @type {Map<number, Float32Array>} */
     let clipPlanes = new Map();
     /** @param {number} index @returns {number} the plane an index names */
@@ -5009,11 +5010,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 // Volumes of other sizes or formats are taken, as Windows takes
                 // them (Wine's test_update_volumetexture, cases 6 and 7): what
                 // overlaps is carried, bytes only between formats of one texel size.
-                const update = source.volume && destination.volume
+                const update = volumeUpdate;
+                const taken = source.volume && destination.volume
                     && source.pool === D3DPOOL.SYSTEMMEM && destination.pool === D3DPOOL.DEFAULT
-                    ? volumeUpdate(source, destination, { bySize: true })
-                    : null;
-                if (!update)
+                    && update.between(source, destination);
+                if (!taken)
                 {
                     return D3DERR_INVALIDCALL;
                 }

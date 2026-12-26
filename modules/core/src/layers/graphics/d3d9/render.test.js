@@ -2804,6 +2804,35 @@ test('a texture written and a second target bound and let go of in every pass ma
         targets.forEach(surface=>surface.release());
     });
 
+test('a small volume updated in every frame, as a game keeps its light in one, makes nothing',
+    async()=>{
+        const h = harness({ width: 32, height: 32 });
+        const { device } = h;
+        const [source, destination] = [D3DPOOL.SYSTEMMEM, D3DPOOL.DEFAULT].map(pool=>{
+            /** @type {{ texture?: any }} */
+            const made = {};
+            assert.equal(device.CreateVolumeTexture(16, 16, 16, 5, 0, D3DFMT.L8, pool, made),
+                D3D_OK);
+            return made.texture;
+        });
+        const out = {};
+        const frame = async()=>{
+            for (let time = 0; time < 20; time++)
+            {
+                source.AddDirtyBox(null);
+                assert.equal(device.UpdateTexture(source, destination, out), D3D_OK);
+            }
+            await h.present();
+        };
+        await frame();
+        assert.equal(await bytesMadeIn(['/d3d9/resources.js', '/d3d8/render.js'], frame,
+            { named: ['between', 'volumeOf', 'uploadVolumeLevel', 'uploadTexels', 'readTexels',
+                'sendTexels'] }), 0);
+        assert.deepEqual(h.gpu.errors, []);
+        source.release();
+        destination.release();
+    });
+
 test('a clear clears a target of another size than the first in a pass of its own', async()=>{
     // Wine's d3d9 test_clear_different_size_surfaces.
     const h = harness({ width: 16, height: 16 });
