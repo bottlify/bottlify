@@ -37,6 +37,10 @@ import { wholeSummary } from './summary.js';
  */
 export const CACHE_VERSION = 315;
 
+/** Why a function was not taken where its module's record is there and does not read: the
+ * engine's thread has it let go (`spoiled`). */
+export const UNREADABLE = 'its module does not read';
+
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';
 
