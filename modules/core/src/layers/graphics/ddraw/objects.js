@@ -586,7 +586,8 @@ function sameRect(a, b){
  *           every surface is in system memory and depth is 16 or 32 bits.
  * @property {boolean} [wide]
  *           A 64-bit process's: Windows' ddraw.dll there ends a row in system memory
- *           at 4 bytes, not 8 (Wine's test_create_surface_pitch).
+ *           at 4 bytes, not 8, and makes no texture for IDirectDraw7 (Wine's
+ *           test_create_surface_pitch).
  * @property {boolean} [hardwareOnly]
  *           Made by DirectDrawCreate(DDCREATE_HARDWAREONLY): no emulation to describe.
  * @property {number} [screenWidth]
@@ -2733,6 +2734,12 @@ export function createDirectDraw(options = {}){
             }
             userMemory = { pointer: /** @type {number} */ (request.surfacePointer),
                 pitch: blockRow ?? given };
+        }
+        // Windows' 64-bit ddraw.dll has no Direct3D 7 to give a texture to, and its IDirectDraw7
+        // says so of one it would make (Wine's ddraw7 test_create_surface_pitch).
+        if (options.wide && version === 7 && (request.caps & DDSCAPS_TEXTURE) !== 0)
+        {
+            return { hr: E_NOINTERFACE, surface: null };
         }
         const owner = OWNING_GENERATIONS.has(generation) ? generation : null;
 
