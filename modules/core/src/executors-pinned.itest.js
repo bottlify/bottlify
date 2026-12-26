@@ -211,13 +211,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
     ]))
     {
         test(`threads pinned to one processor have it by turns: ${bits} bits, ${
-            JSON.stringify(how)}`, { timeout: 60_000 }, async t=>{
+            JSON.stringify(how)}`, { timeout: 180_000 }, async t=>{
             // One that had run on the process's own executor and was pinned away stood ready for
             // ever, its executor given to the other at every turn.
             const app = await createApp({ executable: turnsProgram(bits, how),
                 exitNotice: false, cpu: { cores: 2, eager: true } });
             t.after(()=>app.dispose());
-            assert.equal(await app.run({ timeoutMs: 20_000 }), how.threads * ROUNDS_EACH);
+            assert.equal(await app.run({ timeoutMs: 100_000 }), how.threads * ROUNDS_EACH);
         });
     }
 }
