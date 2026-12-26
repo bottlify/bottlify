@@ -17,3 +17,17 @@ export class Mark {
         this.version = this.version + 1 | 0;
     }
 }
+
+/** A mark of a part, whose raises are the whole's too: a reader of the whole asks it first. */
+export class GroupMark extends Mark {
+    /** @param {Mark} whole */
+    constructor(whole){
+        super();
+        this.whole = whole;
+    }
+
+    raise(){
+        super.raise();
+        this.whole.raise();
+    }
+}

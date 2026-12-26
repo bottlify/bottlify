@@ -25,8 +25,17 @@
  * (`stampUs`).
  */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
-    GIVEN: 5 });
-export const STATE_WORDS = 6;
+    GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9 });
+export const STATE_WORDS = 10;
+
+/**
+ * The words that say what an executor's own interpreters and translator did since it opened, each
+ * running on past 2^32 from zero: instructions interpreted, modules made, microseconds spent
+ * translating on its thread, and its code's leaves for the runtime. A frame's record is told by
+ * them why it was long (`work` in `executor.js`).
+ */
+export const WORK_WORDS = Object.freeze(/** @type {number[]} */ ([Word.INTERPRETED,
+    Word.MODULES, Word.TRANSLATED, Word.EXITS]));
 
 /**
  * Says in word `at` that it is now: microseconds on the clock every thread shares, in 31 bits.

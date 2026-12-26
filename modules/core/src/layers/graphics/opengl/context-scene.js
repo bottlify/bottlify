@@ -15,6 +15,7 @@
  * handful it evaluates.
  */
 
+import { GroupMark } from '../internal/mark.js';
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { colourMaterialTargets, lightVertex, normalMatrix, normalise } from './lighting.js';
@@ -301,69 +302,75 @@ export function createSceneBuilder(kernel){
     const { record } = kernel;
     const side = kernel.side;
     const on = (/** @type {number} */ cap)=>record(cap).values[0] !== 0;
+    /** A group of the records, whose changes raise its mark and the state's. */
+    const group = ()=>new GroupMark(kernel.states);
+    const groups = { stages: group(), fog: group(), clip: group(), boxes: group(), blend: group(),
+        depth: group(), raster: group() };
     /**
      * The records `readState` reads, each one for the context's life: fetched once, their
-     * changes raising the version from here on.
-     * @param {number} query
+     * changes raising their group's mark from here on.
+     * @param {GroupMark} by @param {number} query
      */
-    const read = query=>kernel.states.counted(record(query));
+    const read = (by, query)=>kernel.states.counted(record(query), by);
     const kept = {
-        fogMode: read(GL.FOG_MODE),
-        fogDensity: read(GL.FOG_DENSITY),
-        fogStart: read(GL.FOG_START),
-        fogEnd: read(GL.FOG_END),
-        fogColor: read(GL.FOG_COLOR),
-        fogCoordinateSource: read(GL.FOG_COORDINATE_SOURCE),
-        viewport: read(GL.VIEWPORT),
-        depthRange: read(GL.DEPTH_RANGE),
-        clipOrigin: read(GL.CLIP_ORIGIN),
-        clipDepthMode: read(GL.CLIP_DEPTH_MODE),
-        blendSrc: read(GL.BLEND_SRC),
-        blendDst: read(GL.BLEND_DST),
-        blendSrcAlpha: read(GL.BLEND_SRC_ALPHA),
-        blendDstAlpha: read(GL.BLEND_DST_ALPHA),
-        blendEquationRgb: read(GL.BLEND_EQUATION_RGB),
-        blendEquationAlpha: read(GL.BLEND_EQUATION_ALPHA),
-        blendColor: read(GL.BLEND_COLOR),
-        stencilFunc: read(GL.STENCIL_FUNC),
-        stencilRef: read(GL.STENCIL_REF),
-        stencilValueMask: read(GL.STENCIL_VALUE_MASK),
-        stencilWritemask: read(GL.STENCIL_WRITEMASK),
-        stencilFail: read(GL.STENCIL_FAIL),
-        stencilPassDepthFail: read(GL.STENCIL_PASS_DEPTH_FAIL),
-        stencilPassDepthPass: read(GL.STENCIL_PASS_DEPTH_PASS),
-        polygonOffsetFactor: read(GL.POLYGON_OFFSET_FACTOR),
-        polygonOffsetUnits: read(GL.POLYGON_OFFSET_UNITS),
-        polygonOffsetClamp: read(GL.POLYGON_OFFSET_CLAMP),
-        cullFaceMode: read(GL.CULL_FACE_MODE),
-        frontFace: read(GL.FRONT_FACE),
-        shadeModel: read(GL.SHADE_MODEL),
-        provokingVertex: read(GL.PROVOKING_VERTEX),
-        polygonMode: read(GL.POLYGON_MODE),
-        pointSize: read(GL.POINT_SIZE),
-        alphaTestFunc: read(GL.ALPHA_TEST_FUNC),
-        alphaTestRef: read(GL.ALPHA_TEST_REF),
-        depthFunc: read(GL.DEPTH_FUNC),
-        logicOpMode: read(GL.LOGIC_OP_MODE),
-        colorWritemask: read(GL.COLOR_WRITEMASK),
-        lighting: read(GL.LIGHTING),
-        vertexProgram: read(GL.VERTEX_PROGRAM_ARB),
-        fragmentProgram: read(GL.FRAGMENT_PROGRAM_ARB),
-        colorSum: read(GL.COLOR_SUM),
-        fog: read(GL.FOG),
-        blend: read(GL.BLEND),
-        vertexProgramTwoSide: read(GL.VERTEX_PROGRAM_TWO_SIDE_ARB),
-        stencilTest: read(GL.STENCIL_TEST),
-        stencilTestTwoSide: read(GL.STENCIL_TEST_TWO_SIDE_EXT),
-        polygonOffsetFill: read(GL.POLYGON_OFFSET_FILL),
-        cullFace: read(GL.CULL_FACE),
-        alphaTest: read(GL.ALPHA_TEST),
-        depthTest: read(GL.DEPTH_TEST),
-        depthWritemask: read(GL.DEPTH_WRITEMASK),
-        depthClamp: read(GL.DEPTH_CLAMP),
-        colorLogicOp: read(GL.COLOR_LOGIC_OP),
-        rasterizerDiscard: read(GL.RASTERIZER_DISCARD),
-        planes: Array.from({ length: 6 }, (_, i)=>read(GL.CLIP_PLANE0 + i)),
+        fogMode: read(groups.fog, GL.FOG_MODE),
+        fogDensity: read(groups.fog, GL.FOG_DENSITY),
+        fogStart: read(groups.fog, GL.FOG_START),
+        fogEnd: read(groups.fog, GL.FOG_END),
+        fogColor: read(groups.fog, GL.FOG_COLOR),
+        fogCoordinateSource: read(groups.fog, GL.FOG_COORDINATE_SOURCE),
+        viewport: read(groups.boxes, GL.VIEWPORT),
+        depthRange: read(groups.boxes, GL.DEPTH_RANGE),
+        scissorTest: read(groups.boxes, GL.SCISSOR_TEST),
+        scissorBox: read(groups.boxes, GL.SCISSOR_BOX),
+        clipOrigin: read(groups.clip, GL.CLIP_ORIGIN),
+        clipDepthMode: read(groups.clip, GL.CLIP_DEPTH_MODE),
+        blendSrc: read(groups.blend, GL.BLEND_SRC),
+        blendDst: read(groups.blend, GL.BLEND_DST),
+        blendSrcAlpha: read(groups.blend, GL.BLEND_SRC_ALPHA),
+        blendDstAlpha: read(groups.blend, GL.BLEND_DST_ALPHA),
+        blendEquationRgb: read(groups.blend, GL.BLEND_EQUATION_RGB),
+        blendEquationAlpha: read(groups.blend, GL.BLEND_EQUATION_ALPHA),
+        blendColor: read(groups.blend, GL.BLEND_COLOR),
+        stencilFunc: read(groups.depth, GL.STENCIL_FUNC),
+        stencilRef: read(groups.depth, GL.STENCIL_REF),
+        stencilValueMask: read(groups.depth, GL.STENCIL_VALUE_MASK),
+        stencilWritemask: read(groups.depth, GL.STENCIL_WRITEMASK),
+        stencilFail: read(groups.depth, GL.STENCIL_FAIL),
+        stencilPassDepthFail: read(groups.depth, GL.STENCIL_PASS_DEPTH_FAIL),
+        stencilPassDepthPass: read(groups.depth, GL.STENCIL_PASS_DEPTH_PASS),
+        polygonOffsetFactor: read(groups.raster, GL.POLYGON_OFFSET_FACTOR),
+        polygonOffsetUnits: read(groups.raster, GL.POLYGON_OFFSET_UNITS),
+        polygonOffsetClamp: read(groups.raster, GL.POLYGON_OFFSET_CLAMP),
+        cullFaceMode: read(groups.raster, GL.CULL_FACE_MODE),
+        frontFace: read(groups.raster, GL.FRONT_FACE),
+        shadeModel: read(groups.raster, GL.SHADE_MODEL),
+        provokingVertex: read(groups.raster, GL.PROVOKING_VERTEX),
+        polygonMode: read(groups.raster, GL.POLYGON_MODE),
+        pointSize: read(groups.raster, GL.POINT_SIZE),
+        alphaTestFunc: read(groups.blend, GL.ALPHA_TEST_FUNC),
+        alphaTestRef: read(groups.blend, GL.ALPHA_TEST_REF),
+        depthFunc: read(groups.depth, GL.DEPTH_FUNC),
+        logicOpMode: read(groups.blend, GL.LOGIC_OP_MODE),
+        colorWritemask: read(groups.blend, GL.COLOR_WRITEMASK),
+        lighting: read(groups.stages, GL.LIGHTING),
+        vertexProgram: read(groups.stages, GL.VERTEX_PROGRAM_ARB),
+        fragmentProgram: read(groups.stages, GL.FRAGMENT_PROGRAM_ARB),
+        colorSum: read(groups.stages, GL.COLOR_SUM),
+        fog: read(groups.fog, GL.FOG),
+        blend: read(groups.blend, GL.BLEND),
+        vertexProgramTwoSide: read(groups.stages, GL.VERTEX_PROGRAM_TWO_SIDE_ARB),
+        stencilTest: read(groups.depth, GL.STENCIL_TEST),
+        stencilTestTwoSide: read(groups.depth, GL.STENCIL_TEST_TWO_SIDE_EXT),
+        polygonOffsetFill: read(groups.raster, GL.POLYGON_OFFSET_FILL),
+        cullFace: read(groups.raster, GL.CULL_FACE),
+        alphaTest: read(groups.blend, GL.ALPHA_TEST),
+        depthTest: read(groups.depth, GL.DEPTH_TEST),
+        depthWritemask: read(groups.depth, GL.DEPTH_WRITEMASK),
+        depthClamp: read(groups.depth, GL.DEPTH_CLAMP),
+        colorLogicOp: read(groups.blend, GL.COLOR_LOGIC_OP),
+        rasterizerDiscard: read(groups.raster, GL.RASTERIZER_DISCARD),
+        planes: Array.from({ length: 6 }, (_, i)=>read(groups.clip, GL.CLIP_PLANE0 + i)),
     };
     /** @param {import('./state.js').StateRecord} entry */
     const isOn = entry=>entry.values[0] !== 0;
@@ -511,6 +518,9 @@ export function createSceneBuilder(kernel){
         }
     };
 
+    /** The scene's scissor box, filled again where it is another (`readBoxes`). */
+    const sceneBox = { x0: 0, y0: 0, x1: 0, y1: 0 };
+
     /**
      * The one scene, filled again by every draw where the state it reads has changed
      * (`readState`) or may have: a draw reads it before the state can change,
@@ -519,9 +529,9 @@ export function createSceneBuilder(kernel){
      * @type {import('./pipeline.js').Scene & { lit: (vertex: any, eye: number[]) => number[] }}
      */
     const built = /** @type {any} */ ({
-        version: 0,
+        version: 0, boxes: 0,
         modelview: null, projection: null, matrices: null, viewport: null, depthRange: null,
-        clipControl: { upperLeft: false, zeroToOne: false }, framebuffer: null, scissor: null,
+        clipControl: { upperLeft: false, zeroToOne: false }, framebuffer: null, scissor: sceneBox,
         viewportAt: null, clipPlanes: NO_PLANES, clipNumbers: null,
         lighting: null, fog: null, fogState: null,
         units: NO_UNITS,
@@ -540,8 +550,6 @@ export function createSceneBuilder(kernel){
         lit, unrasterised,
     });
 
-    /** The scene's scissor box, filled again by every draw. */
-    const sceneBox = { x0: 0, y0: 0, x1: 0, y1: 0 };
     /** The scene's lighting, fog and clip planes while on, filled again by every draw. */
     const lightingBox = /** @type {import('./pipeline.js').SceneLighting} */ (/** @type {any} */ ({
         material: null, model: { ambient: null, localViewer: false, separateSpecular: false },
@@ -564,105 +572,168 @@ export function createSceneBuilder(kernel){
     /** Which of the six each of them is. @type {number[]} */
     const planeNumbers = [];
 
-    /** What `readState` read last that a draw makes more of, and the version it read it at. */
+    /** What the scene read last that a draw makes more of, and the version it read it at. */
     const now = { version: -1, lighting: false, fog: false, vertexProgram: false,
         fragmentProgram: false, blendOn: false, colourSum: false };
 
+    /** Each group's part of the scene, which hangs on its records and nothing else. */
+    const readers = {
+        stages(){
+            now.lighting = isOn(kept.lighting);
+            now.vertexProgram = isOn(kept.vertexProgram);
+            now.fragmentProgram = isOn(kept.fragmentProgram);
+            now.colourSum = isOn(kept.colorSum);
+            built.twoSide = isOn(kept.vertexProgramTwoSide);
+        },
+        fog(){
+            now.fog = isOn(kept.fog);
+            // Read with fog off too, by a program (`fogState`).
+            fogBox.mode = kept.fogMode.values[0];
+            fogBox.params.set(kept.fogDensity.values, 0);
+            fogBox.params.set(kept.fogStart.values, 1);
+            fogBox.params.set(kept.fogEnd.values, 2);
+            fogBox.colour.set(kept.fogColor.values);
+            fogBox.fromCoordinate = kept.fogCoordinateSource.values[0] === GL.FOG_COORDINATE;
+        },
+        clip(){
+            planeNumbers.length = 0;
+            for (let i = 0; i < 6; i++)
+            {
+                if (isOn(kept.planes[i]))
+                {
+                    planeNumbers.push(i);
+                }
+            }
+            const clipControl = /** @type {{ upperLeft: boolean, zeroToOne: boolean }} */ (
+                built.clipControl);
+            clipControl.upperLeft = kept.clipOrigin.values[0] === GL.UPPER_LEFT;
+            clipControl.zeroToOne = kept.clipDepthMode.values[0] === GL.ZERO_TO_ONE;
+        },
+        boxes(){
+            built.viewport = kept.viewport.values;
+            built.depthRange = kept.depthRange.values;
+        },
+        blend(){
+            const { operations } = built;
+            const src = kept.blendSrc.values[0];
+            const dst = kept.blendDst.values[0];
+            now.blendOn = isOn(kept.blend);
+            blendBox.src = src;
+            blendBox.dst = dst;
+            blendBox.srcAlpha = kept.blendSrcAlpha.values[0];
+            blendBox.dstAlpha = kept.blendDstAlpha.values[0];
+            blendBox.equation = kept.blendEquationRgb.values[0];
+            blendBox.equationAlpha = kept.blendEquationAlpha.values[0];
+            built.blendColor = kept.blendColor.values;
+            blendSrc = src;
+            blendDst = dst;
+            operations.blend = now.blendOn && !(src === GL.ONE && dst === GL.ZERO) ? blendPixel
+                : null;
+            alphaBox.func = kept.alphaTestFunc.values[0];
+            built.alphaTest = isOn(kept.alphaTest) ? alphaBox : null;
+            if (built.alphaTest === null)
+            {
+                alphaReference[0] = 0;
+            }
+            else
+            {
+                alphaReference.set(kept.alphaTestRef.values);
+            }
+            const logicOp = kept.logicOpMode.values[0];
+            operations.logicOp = isOn(kept.colorLogicOp) ? logicOperation(logicOp) : null;
+            const mask = kept.colorWritemask.values;
+            const colourMask = /** @type {boolean[]} */ (operations.colourMask);
+            for (let k = 0; k < 4; k++)
+            {
+                colourMask[k] = mask[k] !== 0;
+            }
+        },
+        depth(){
+            const { operations } = built;
+            const stencilOn = isOn(kept.stencilTest);
+            frontFace.func = kept.stencilFunc.values[0];
+            frontFace.reference = kept.stencilRef.values[0];
+            frontFace.readMask = kept.stencilValueMask.values[0] & 0xff;
+            frontFace.writeMask = kept.stencilWritemask.values[0] & 0xff;
+            frontFace.fail = kept.stencilFail.values[0];
+            frontFace.zfail = kept.stencilPassDepthFail.values[0];
+            frontFace.zpass = kept.stencilPassDepthPass.values[0];
+            built.stencil = stencilOn ? frontFace : null;
+            built.stencilBack = stencilOn ? stencilBack(isOn(kept.stencilTestTwoSide)) : null;
+            operations.depthTest = isOn(kept.depthTest) ? compare : undefined;
+            operations.depthFunc = kept.depthFunc.values[0];
+            operations.depthWrite = isOn(kept.depthWritemask);
+            operations.depthClamp = isOn(kept.depthClamp);
+        },
+        raster(){
+            offsets.set(kept.polygonOffsetFactor.values, 0);
+            offsets.set(kept.polygonOffsetUnits.values, 1);
+            offsets.set(kept.polygonOffsetClamp.values, 2);
+            built.polygonOffset = isOn(kept.polygonOffsetFill) ? offsetBox : null;
+            cullBox.mode = kept.cullFaceMode.values[0];
+            built.cull = isOn(kept.cullFace) ? cullBox : null;
+            built.frontIsCcw = kept.frontFace.values[0] === GL.CCW;
+            built.flat = kept.shadeModel.values[0] === GL.FLAT;
+            built.lastProvokes = kept.provokingVertex.values[0] === GL.LAST_VERTEX_CONVENTION;
+            built.polygonMode = kept.polygonMode.values;
+            built.pointSize = kept.pointSize.values[0];
+            built.discard = isOn(kept.rasterizerDiscard);
+        },
+    };
+    /** Each group as it was last read. */
+    const groupsRead = Object.keys(readers).map(name=>{
+        const key = /** @type {keyof typeof readers} */ (name);
+        return { mark: groups[key], at: -1, read: readers[key],
+            // Where a draw lands is no part of its pipeline.
+            shapes: key !== 'boxes' };
+    });
+
     /**
-     * The scene's part that hangs on the state's records and nothing else, read again only
-     * where one of those it reads has changed: most draws keep the raster state of the draw
-     * before. What asks the target, the window or an object as well is each draw's own.
+     * The scene's part that hangs on the state's records and nothing else: the groups one of
+     * whose records changed read again. Most draws keep all of the draw before. What asks the
+     * target, the window or an object as well is each draw's own.
      */
     function readState(){
-        now.lighting = isOn(kept.lighting);
-        now.vertexProgram = isOn(kept.vertexProgram);
-        now.fragmentProgram = isOn(kept.fragmentProgram);
-        now.colourSum = isOn(kept.colorSum);
-        now.fog = isOn(kept.fog);
-        // Read with fog off too, by a program (`fogState`).
-        fogBox.mode = kept.fogMode.values[0];
-        fogBox.params.set(kept.fogDensity.values, 0);
-        fogBox.params.set(kept.fogStart.values, 1);
-        fogBox.params.set(kept.fogEnd.values, 2);
-        fogBox.colour.set(kept.fogColor.values);
-        fogBox.fromCoordinate = kept.fogCoordinateSource.values[0] === GL.FOG_COORDINATE;
-        planeNumbers.length = 0;
-        for (let i = 0; i < 6; i++)
+        for (let k = 0; k < groupsRead.length; k++)
         {
-            if (isOn(kept.planes[i]))
+            const one = groupsRead[k];
+            if (one.at === one.mark.version)
             {
-                planeNumbers.push(i);
+                continue;
+            }
+            one.read();
+            // Last: a record read here for the first time counts from now.
+            one.at = one.mark.version;
+            if (one.shapes)
+            {
+                built.version = (built.version ?? 0) + 1 | 0;
             }
         }
+        now.version = kernel.states.version;
+    }
 
-        built.viewport = kept.viewport.values;
-        built.depthRange = kept.depthRange.values;
-        const clipControl = /** @type {{ upperLeft: boolean, zeroToOne: boolean }} */ (
-            built.clipControl);
-        clipControl.upperLeft = kept.clipOrigin.values[0] === GL.UPPER_LEFT;
-        clipControl.zeroToOne = kept.clipDepthMode.values[0] === GL.ZERO_TO_ONE;
-        const src = kept.blendSrc.values[0];
-        const dst = kept.blendDst.values[0];
-        now.blendOn = isOn(kept.blend);
-        blendBox.src = src;
-        blendBox.dst = dst;
-        blendBox.srcAlpha = kept.blendSrcAlpha.values[0];
-        blendBox.dstAlpha = kept.blendDstAlpha.values[0];
-        blendBox.equation = kept.blendEquationRgb.values[0];
-        blendBox.equationAlpha = kept.blendEquationAlpha.values[0];
-        built.blendColor = kept.blendColor.values;
-        built.twoSide = isOn(kept.vertexProgramTwoSide);
-        const stencilOn = isOn(kept.stencilTest);
-        frontFace.func = kept.stencilFunc.values[0];
-        frontFace.reference = kept.stencilRef.values[0];
-        frontFace.readMask = kept.stencilValueMask.values[0] & 0xff;
-        frontFace.writeMask = kept.stencilWritemask.values[0] & 0xff;
-        frontFace.fail = kept.stencilFail.values[0];
-        frontFace.zfail = kept.stencilPassDepthFail.values[0];
-        frontFace.zpass = kept.stencilPassDepthPass.values[0];
-        built.stencil = stencilOn ? frontFace : null;
-        built.stencilBack = stencilOn ? stencilBack(isOn(kept.stencilTestTwoSide)) : null;
-        offsets.set(kept.polygonOffsetFactor.values, 0);
-        offsets.set(kept.polygonOffsetUnits.values, 1);
-        offsets.set(kept.polygonOffsetClamp.values, 2);
-        built.polygonOffset = isOn(kept.polygonOffsetFill) ? offsetBox : null;
-        cullBox.mode = kept.cullFaceMode.values[0];
-        built.cull = isOn(kept.cullFace) ? cullBox : null;
-        built.frontIsCcw = kept.frontFace.values[0] === GL.CCW;
-        built.flat = kept.shadeModel.values[0] === GL.FLAT;
-        built.lastProvokes = kept.provokingVertex.values[0] === GL.LAST_VERTEX_CONVENTION;
-        built.polygonMode = kept.polygonMode.values;
-        built.pointSize = kept.pointSize.values[0];
-        alphaBox.func = kept.alphaTestFunc.values[0];
-        built.alphaTest = isOn(kept.alphaTest) ? alphaBox : null;
-        if (built.alphaTest === null)
+    /** What the scissor box was last made for: the boxes' mark, and the target's size. */
+    const boxed = { at: -1, width: -1, height: -1, window: true };
+    /**
+     * The scene's scissor box, and the number of its boxes: another where a viewport, a depth
+     * range, a scissor or what they are cut to is.
+     *
+     * @param {{ width: number, height: number } | null} target
+     */
+    function readBoxes(target){
+        const { width, height } = target ?? built.framebuffer;
+        const { version } = groups.boxes;
+        if (boxed.at === version && boxed.width === width && boxed.height === height
+            && boxed.window === (target === null))
         {
-            alphaReference[0] = 0;
+            return;
         }
-        else
-        {
-            alphaReference.set(kept.alphaTestRef.values);
-        }
-        const operations = built.operations;
-        operations.depthTest = isOn(kept.depthTest) ? compare : undefined;
-        operations.depthFunc = kept.depthFunc.values[0];
-        operations.depthWrite = isOn(kept.depthWritemask);
-        operations.depthClamp = isOn(kept.depthClamp);
-        blendSrc = src;
-        blendDst = dst;
-        operations.blend = now.blendOn && !(src === GL.ONE && dst === GL.ZERO) ? blendPixel
-            : null;
-        const logicOp = kept.logicOpMode.values[0];
-        operations.logicOp = isOn(kept.colorLogicOp) ? logicOperation(logicOp) : null;
-        const mask = kept.colorWritemask.values;
-        const colourMask = /** @type {boolean[]} */ (operations.colourMask);
-        for (let k = 0; k < 4; k++)
-        {
-            colourMask[k] = mask[k] !== 0;
-        }
-        built.discard = isOn(kept.rasterizerDiscard);
-        // Last: a record read here for the first time counts from now.
-        built.version = now.version = kernel.states.version;
+        boxed.at = version;
+        boxed.width = width;
+        boxed.height = height;
+        boxed.window = target === null;
+        kernel.scissorBox(undefined, undefined, sceneBox);
+        built.boxes = (built.boxes ?? 0) + 1 | 0;
     }
 
     /** @returns {typeof built} */
@@ -727,6 +798,7 @@ export function createSceneBuilder(kernel){
         built.boundTextures = !programmed ? NO_UNITS
             : boundUnits ??= side.units.map((/** @type {any} */ unused, /** @type {number} */ index)=>
                 new BoundUnit(side, index));
+        built.texturesBound = side.texturesBound.version;
         // Read at the draw, which keeps none of it: each value is replaced whole when set.
         built.genericAttribs = programmed && programsSide ? programsSide.attribValues : NO_PLANES;
 
@@ -734,7 +806,6 @@ export function createSceneBuilder(kernel){
         built.projection = matrices.projection.current;
         built.matrices = matrices;
         built.framebuffer = kernel.framebuffer();
-        built.scissor = kernel.scissorBox(undefined, undefined, sceneBox);
         built.viewportAt = kernel.side.viewportAt;
         built.clipPlanes = planeNumbers.length > 0 ? planesBox : NO_PLANES;
         built.clipNumbers = planeNumbers;
@@ -751,6 +822,7 @@ export function createSceneBuilder(kernel){
         built.samplers = side.boundSamplers?.() ?? null;
         // The framebuffer object drawn into, or null for the window.
         built.target = side.drawTarget?.() ?? null;
+        readBoxes(built.target ?? null);
         built.readFramebuffer = side.readFramebuffer?.() ?? null;
         built.polygonStipple = side.polygonStipple?.() ?? null;
         // A vertex program or shader lights for itself: its sum is GL_COLOR_SUM's alone (3.9).
@@ -866,7 +938,8 @@ export function createSceneBuilder(kernel){
      * @param {boolean} twoSide @param {number} query
      */
     function backOf(twoSide, query){
-        return kernel.states.counted(twoSide ? side.extStencilBack.get(query) : record(query))
+        return kernel.states.counted(twoSide ? side.extStencilBack.get(query) : record(query),
+            groups.depth)
             .values[0] | 0;
     }
 

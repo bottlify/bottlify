@@ -147,7 +147,8 @@ const step = (random, setting)=>(random() < 0.06
     : setting());
 
 /** What the scene says, of its own: every value in it, its functions by what they say. */
-const NOT_VALUES = new Set(['matrices', 'framebuffer', 'boundTextures', 'viewportAt', 'version']);
+const NOT_VALUES = new Set(['matrices', 'framebuffer', 'boundTextures', 'viewportAt', 'version',
+    'boxes']);
 /** @param {any} value @param {string} [key] @returns {any} */
 function plain(value, key = ''){
     if (NOT_VALUES.has(key))

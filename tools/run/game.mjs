@@ -1771,6 +1771,12 @@ function describe(result, context, calls, symbols){
     if (graphics)
     {
         say(`  graphics: created=[${graphics.created.join(' ')}]`);
+        const drawsLeft = Object.entries(graphics.openglDrawsLeft ?? {});
+        if (drawsLeft.length > 0)
+        {
+            say(`    OpenGL draws the ring left to the host: ${drawsLeft.map(
+                ([why, left])=>`${why}: ${left.calls} (${left.elements})`).join('; ')}`);
+        }
         if (graphics.openglMs)
         {
             say(`    OpenGL host time, estimated: playing the ring ${graphics.openglMs.ring} ms,`
@@ -2210,6 +2216,16 @@ function describe(result, context, calls, symbols){
     {
         say('  host functions since the start, by host time (name, calls, ms):');
         for (const line of result.bridge.byFunction)
+        {
+            say(`    ${line}`);
+        }
+        say('');
+    }
+
+    if ((result.bridge?.awaited ?? []).length > 0)
+    {
+        say('  calls another executor waited on, asking to answer, the longest in all first:');
+        for (const line of result.bridge.awaited)
         {
             say(`    ${line}`);
         }
