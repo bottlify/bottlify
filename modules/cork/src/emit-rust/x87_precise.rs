@@ -103,11 +103,16 @@ impl Emitter<'_> {
         self.record_word(ASKER, |e| { e.b.i32(eip); });
     }
 
+    /// Pushes the place of an operand that is in none, of the memory's addresses.
+    fn no_place(&mut self) {
+        if self.cfg.memory64 { self.b.i64(0) } else { self.b.i32(0) };
+    }
+
     /// Has the helper note a NaN made of numbers, its flag raised already.
     pub fn note_made(&mut self, a: u32, c: Option<u32>) {
         self.note_asker();
         self.push_operands(a, c);
-        if self.cfg.memory64 { self.b.i64(0) } else { self.b.i32(0) };
+        self.no_place();
         self.b.i32(0).call(self.cfg.x87_invalid).drop();
     }
 
@@ -223,7 +228,8 @@ impl Emitter<'_> {
                     self.b.i32(memory.size as i32);
                 }
                 None => {
-                    self.b.i32(0).i32(0);
+                    self.no_place();
+                    self.b.i32(0);
                 }
             }
             self.b.call(self.cfg.x87_invalid).get(local::X87_STATUS).op(op::OR)

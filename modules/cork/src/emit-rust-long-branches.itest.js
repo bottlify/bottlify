@@ -60,8 +60,9 @@ function branches(seed){
     return { name: `branches${seed}`, code: bytes, at: BASE, entry: BASE };
 }
 
-/** Between calls: `add rax, rcx`, `rdtsc`, `test eax, eax`. */
-const PLAIN = [[0x48, 0x01, 0xc8], [0x0f, 0x31], [0x85, 0xc0]];
+/** Between calls: `add rax, rcx`, `rdtsc`, `test eax, eax`, `out dx, eax` to the host's port or
+ * another, `faddp`. */
+const PLAIN = [[0x48, 0x01, 0xc8], [0x0f, 0x31], [0x85, 0xc0], [0xef], [0xde, 0xc1]];
 
 /**
  * Functions that call one another, by address, through a register or memory, and return with and
@@ -85,12 +86,12 @@ function callsOf(seed){
         starts.push(BASE + code.length);
         for (let more = 1 + next() % 4; more > 0; more--)
         {
-            const how = next() % 6;
-            if (how < 3)
+            const how = next() % (PLAIN.length + 3);
+            if (how < PLAIN.length)
             {
                 code.push(...PLAIN[how]);
             }
-            else if (how === 3)
+            else if (how === PLAIN.length)
             {
                 code.push(0xe8, 0, 0, 0, 0);
                 calls.push([code.length, next() % count]);
@@ -99,7 +100,7 @@ function callsOf(seed){
             {
                 indirect.push(BASE + code.length);
                 // call rdx, or [rbx + 8]
-                code.push(...how === 4 ? [0xff, 0xd2] : [0xff, 0x53, 8]);
+                code.push(...how === PLAIN.length + 1 ? [0xff, 0xd2] : [0xff, 0x53, 8]);
             }
         }
         // ret, ret 8, jmp rax

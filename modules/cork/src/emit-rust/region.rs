@@ -4452,7 +4452,9 @@ impl<'a> Emitter<'a> {
         self.store_state(local::BUDGET, self.cfg.at().origin);
         self.b.i32(0).set(local::MMX_TOUCHED).i32(0).set(local::STALE);
         let eax = self.register(0);
-        self.b.get(eax).call(self.cfg.trap).set(local::T1);
+        self.b.get(eax);
+        self.narrow();
+        self.b.call(self.cfg.trap).set(local::T1);
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
         self.pending = None;
         self.load_vectors();
