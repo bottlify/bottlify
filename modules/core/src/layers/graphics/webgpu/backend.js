@@ -548,6 +548,9 @@ export function createBackend(options){
         }
     };
     const carries = createCarries(device);
+    /** What each dynamic buffer is made with. */
+    const bufferMaker = { device, queue: settledQueue, onUpload: bufferUploaded, carry: carries.add,
+        copied, touched };
     /**
      * The bytes the touched buffers owe the GPU, sent; then the contents renames kept, copied old
      * backing to new, which leave those bytes alone.
@@ -689,6 +692,14 @@ export function createBackend(options){
         return texture;
     };
 
+    /** A surface's texture and view as they are asked for, read at the call and filled again. */
+    const EXTENT = { width: 0, height: 0, depthOrArrayLayers: 1 };
+    const TEXTURE = { label: '', dimension: /** @type {string | undefined} */ (undefined),
+        size: EXTENT, mipLevelCount: 1, format: '', usage: 0,
+        viewFormats: /** @type {readonly string[] | undefined} */ (undefined),
+        asked: /** @type {string | undefined} */ (undefined) };
+    const VIEW = { label: '', format: /** @type {string | undefined} */ (undefined),
+        dimension: /** @type {string | undefined} */ (undefined) };
     /**
      * A surface over a texture there is already, as `createSurface` describes one.
      *
@@ -697,17 +708,27 @@ export function createBackend(options){
      */
     const surfaceOver = (texture, descriptor)=>{
         const { label = 'surface', mipLevelCount = 1 } = descriptor;
-        const dimension = descriptor.dimension === undefined ? {}
-            : { dimension: descriptor.dimension };
+        VIEW.label = label;
+        VIEW.format = undefined;
+        VIEW.dimension = descriptor.dimension;
+        const view = texture.createView(VIEW);
         // The same texels read through their sRGB twin, decoded to linear
         // before filtering: what a sampler asked to read sRGB is given.
-        const srgb = /** @type {string[] | undefined} */ (descriptor.viewFormats)
-            ?.find(format=>format.endsWith('-srgb'));
+        let srgbView;
+        for (let index = 0; index < (descriptor.viewFormats?.length ?? 0); index++)
+        {
+            const format = descriptor.viewFormats[index];
+            if (srgbView === undefined && format.endsWith('-srgb'))
+            {
+                VIEW.label = `${label}-srgb`;
+                VIEW.format = format;
+                srgbView = texture.createView(VIEW);
+            }
+        }
         return {
             texture,
-            view: texture.createView({ label, ...dimension }),
-            ...(srgb ? { srgbView: texture.createView({ label: `${label}-srgb`, format: srgb,
-                ...dimension }) } : {}),
+            view,
+            srgbView,
             width: descriptor.width,
             height: descriptor.height,
             format: descriptor.format,
@@ -722,38 +743,29 @@ export function createBackend(options){
      * @returns {import('./contract.js').Surface}
      */
     const createSurface = descriptor=>{
-        const label = descriptor.label === undefined ? 'surface' : descriptor.label;
-        const mipLevelCount = descriptor.mipLevelCount === undefined ? 1 : descriptor.mipLevelCount;
         // A cube map is six layers of one texture and a view that says so; a
         // sampler given a plain 2D view of it reads one face and the shader
         // that declared a cube fails to bind. A volume is a texture of three
         // dimensions, its depth where the layers would be.
         const volume = descriptor.dimension === '3d';
-        const layers = volume
-            ? descriptor.depth ?? 1
-            : descriptor.layers === undefined ? 1 : descriptor.layers;
-        const texture = createTexture({
-            label,
-            ...(volume ? { dimension: '3d' } : {}),
-            size: {
-                width: descriptor.width,
-                height: descriptor.height,
-                depthOrArrayLayers: layers,
-            },
-            // The whole chain a program supplies, so a sampler can filter
-            // between levels: a far surface sampled from its top level alone
-            // aliases, and aliasing moves with every fraction of a texel the
-            // camera moves.
-            mipLevelCount,
-            format: descriptor.format,
-            usage: descriptor.usage === undefined
-                ? TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING
-                    | TextureUsage.COPY_SRC
-                : descriptor.usage,
-            ...(descriptor.viewFormats?.length ? { viewFormats: descriptor.viewFormats } : {}),
-            // For the ledger alone; WebGPU reads no such member.
-            ...(descriptor.asked ? { asked: descriptor.asked } : {}),
-        });
+        TEXTURE.label = descriptor.label === undefined ? 'surface' : descriptor.label;
+        TEXTURE.dimension = volume ? '3d' : undefined;
+        EXTENT.width = descriptor.width;
+        EXTENT.height = descriptor.height;
+        EXTENT.depthOrArrayLayers = (volume ? descriptor.depth : descriptor.layers) ?? 1;
+        // The whole chain a program supplies, so a sampler can filter
+        // between levels: a far surface sampled from its top level alone
+        // aliases, and aliasing moves with every fraction of a texel the
+        // camera moves.
+        TEXTURE.mipLevelCount = descriptor.mipLevelCount ?? 1;
+        TEXTURE.format = descriptor.format;
+        TEXTURE.usage = descriptor.usage ?? TextureUsage.RENDER_ATTACHMENT
+            | TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_SRC;
+        TEXTURE.viewFormats = descriptor.viewFormats?.length ? descriptor.viewFormats
+            : undefined;
+        // For the ledger alone; WebGPU reads no such member.
+        TEXTURE.asked = descriptor.asked;
+        const texture = createTexture(TEXTURE);
         return surfaceOver(texture, descriptor);
     };
 
@@ -2250,18 +2262,9 @@ export function createBackend(options){
          * @returns {any}
          */
         createDynamicBuffer(descriptor, owner){
-            const buffer = createDynamicBuffer({
-                device,
-                queue: settledQueue,
-                room: descriptor.gpuOnly || descriptor.source ? undefined
-                    : options.scratches?.('webgpu/dynamic-buffer'),
-                ...descriptor,
-                onUpload: bufferUploaded,
-                carry: descriptor.keep === false ? undefined : carries.add,
-                frames: owner.frames,
-                copied,
-                touched,
-            });
+            const buffer = createDynamicBuffer(descriptor, bufferMaker,
+                descriptor.gpuOnly || descriptor.store ? undefined
+                    : options.scratches?.('webgpu/dynamic-buffer'), owner.frames);
             dynamicBuffers.set(buffer, owner);
             return buffer;
         },

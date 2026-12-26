@@ -174,6 +174,19 @@ function sizeRefusal(dimension, size, limits){
 }
 
 /**
+ * A dictionary's members that were given, as WebGPU reads them at the call.
+ *
+ * @param {any} from @returns {any}
+ */
+const members = from=>{
+    if (!from || typeof from !== 'object')
+    {
+        return from;
+    }
+    return Object.fromEntries(Object.entries(from).filter(([, value])=>value !== undefined));
+};
+
+/**
  * Why WebGPU refuses a texture descriptor, or null.
  *
  * @param {any} descriptor @param {Set<string>} features
@@ -434,8 +447,14 @@ export function createFakeDevice(options = {}){
         texture.levels = new Map([['0:0', texture.bytes]]);
     };
 
-    /** @param {any} descriptor */
-    const createTexture = descriptor=>{
+    /** @param {any} asked  the caller's to fill again, as a browser reads it at the call */
+    const createTexture = asked=>{
+        // Quiet, the least a copy may be: what it makes is counted as its caller's.
+        const descriptor = quiet ? { ...asked } : members(asked);
+        if (!Array.isArray(asked.size))
+        {
+            descriptor.size = { ...asked.size };
+        }
         const textureRefused = textureRefusal(descriptor, features, limits);
         if (textureRefused)
         {
@@ -460,7 +479,8 @@ export function createFakeDevice(options = {}){
         {
             keepTexels(texture, extentOf(descriptor.size), kept);
         }
-        texture.createView = (/** @type {any} */ viewDescriptor)=>{
+        texture.createView = (/** @type {any} */ asks)=>{
+            const viewDescriptor = quiet ? asks : members(asks);
             // WebGPU: a view's levels and layers lie within its texture's.
             const levels = (viewDescriptor?.baseMipLevel ?? 0)
                 + (viewDescriptor?.mipLevelCount ?? 1);
@@ -868,23 +888,6 @@ export function createFakeDevice(options = {}){
      * @param {any} given
      */
     const passDictionary = given=>{
-        /** @param {any} from */
-        const members = from=>{
-            if (!from || typeof from !== 'object')
-            {
-                return from;
-            }
-            /** @type {any} */
-            const into = {};
-            for (const [key, value] of Object.entries(from))
-            {
-                if (value !== undefined)
-                {
-                    into[key] = value;
-                }
-            }
-            return into;
-        };
         const descriptor = members(given);
         if (Array.isArray(given.colorAttachments))
         {
@@ -1175,20 +1178,19 @@ export function createFakeDevice(options = {}){
             return querySet;
         },
         createPipelineLayout: recorder('createPipelineLayout'),
-        /** @param {any} descriptor */
-        createBindGroup: descriptor=>{
+        /** @param {any} asked */
+        createBindGroup: asked=>{
+            const descriptor = quiet ? asked : members(asked);
+            descriptor.entries = quiet ? asked.entries : asked.entries?.map(
+                (/** @type {any} */ entry)=>({ ...entry, resource: entry.resource?.buffer
+                    ? { ...entry.resource } : entry.resource }));
             // WebGPU's rule a renderer has to keep: a buffer binding is no
             // smaller than its layout says the shader reads. A real device
             // refuses the frame the group is used in; this one refuses the
             // call, so a test cannot pass over it. Nor does a group lack a
             // binding of its layout or bring another.
             const wanted = descriptor.layout?.descriptor?.entries;
-            // Read now, as a device does: the caller's list is written over for its next group.
-            const given = (descriptor.entries ?? []).map((/** @type {any} */ entry)=>({
-                binding: entry.binding,
-                resource: entry.resource?.buffer ? { ...entry.resource } : entry.resource,
-            }));
-            descriptor = { ...descriptor, entries: given };
+            const given = descriptor.entries ?? [];
             if (wanted && (given.length !== wanted.length || wanted.some(
                 (/** @type {any} */ one)=>!given.some((/** @type {any} */ entry)=>
                     entry?.binding === one.binding))))

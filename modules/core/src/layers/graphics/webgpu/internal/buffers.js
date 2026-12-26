@@ -295,16 +295,16 @@ class Lease {
  * @property {import('../../../cache/scratch.js').Scratch} [room]  Where its
  *     copy on the processor lies, in the run's cache: held at the first lock,
  *     zero; `NoRoom` thrown there where the cache has none. Not needed by a
- *     buffer with a `source` or `gpuOnly`.
+ *     buffer with a `store` or `gpuOnly`.
  * @property {boolean} [gpuOnly]  A buffer with no shadow on the
  *     processor. The GPU writes it, or a full upload replaces its bytes.
- * @property {()=>Uint8Array} [source]  The caller's own whole copy of the
- *     contents (an OpenGL buffer object's store), read where it lies: no
- *     shadow is kept, a lock's `data` is a view on it, and what an unlock names
- *     goes to the queue at once - the caller may change its copy after, and
- *     the queue keeps the bytes as they were at the unlock.
- * @property {() => number} [sourceSize]  The store's length when its room can be
- *     larger. A rename sends only the store, padded through its last word.
+ * @property {{ data: Uint8Array, size: number }} [store]  The caller's own
+ *     whole copy of the contents (an OpenGL buffer object), its bytes read
+ *     where they lie at each use: no shadow is kept, a lock's `data` is a view
+ *     on them, and what an unlock names goes to the queue at once - the caller
+ *     may change its copy after, and the queue keeps the bytes as they were at
+ *     the unlock. `size`: how much of a larger room it is; a rename sends that
+ *     alone, padded through its last word.
  * @property {{ frame: number, sameOver: number, sameOverBytes: number }} [copied]
  *     what a backend counts over its buffers that keep a copy: the bytes written into the
  *     copies this frame, and the writes, with their bytes, over what a draw not submitted
@@ -317,6 +317,10 @@ class Lease {
  *     backing retired: the frame's end then visits it, and not every buffer the
  *     run ever made.
  */
+
+/** @typedef {Pick<DynamicBufferOptions, 'device' | 'onUpload' | 'carry' | 'copied' | 'touched'>
+ *     & { queue: { writeBuffer: (gpu: any, at: number, bytes: any, from: number,
+ *         size: number) => void } }} BufferMaker */
 
 /** Each dynamic buffer's number, which its diagnostics name it by beside a label others share. */
 let nextDynamicId = 1;
@@ -335,53 +339,48 @@ let comparedAt = 0;
 /** @param {Uint8Array} part @param {number} at @param {number} run @param {number} first */
 const place = (part, at, run, first)=>placing?.put(part, at, run, placedAt, first);
 
+/** The most states kept for buffers to come, and the most read ranges one is kept with. */
+const SPARE_STATES = 256;
+const SPARE_READS = 64;
+
 /**
- * A buffer the program writes and draws read. A class, its state in fields: a program has
- * thousands, and as an object of functions each held some thirty of its own.
+ * What a dynamic buffer counts, and the ranges and backings it holds, while it is there: out of
+ * those of buffers let go of, as a program walked through makes and drops buffers all the time.
+ * The buffer itself is never another's, so whoever still names one let go of finds nothing.
  */
-class DynamicBuffer {
-    #options;
-    #alignment;
-    #capacity;
-    // The copy on the processor, held from the first lock to the release.
-    /** @type {Uint8Array} */
-    #shadow = EMPTY;
+class BufferState {
     // The device owns one backing per outstanding version. Renames
     // retire them in frame order, so only the oldest need be checked.
     /** @type {Backing[]} */
-    #retired = [];
-    // A backend's frames when it counts them for all its buffers, else this
-    // buffer's own.
-    #frames;
-    #copied;
-    #generation = 0;
-    #renames = 0;
-    #changes = 0;
+    retired = [];
+    generation = 0;
+    renames = 0;
+    changes = 0;
     // The submits counted at the last rename, and the spares given back.
-    #renamedAt = 0;
-    #sparesFreed = 0;
+    renamedAt = 0;
+    sparesFreed = 0;
     // Count trips to the GPU process separately from the bytes sent.
-    #writes = 0;
-    #written = 0;
-    #discards = 0;
-    #hazards = 0;
+    writes = 0;
+    written = 0;
+    discards = 0;
+    hazards = 0;
     // NOOVERWRITE locks over bytes a draw not yet submitted reads.
-    #overwrites = 0;
-    #lockedBytes = 0;
+    overwrites = 0;
+    lockedBytes = 0;
     // The bytes unlocks and rewrites named, each counted where it fell: against
     // `written`, how much the one span a flush sends adds between them.
-    #marked = 0;
-    #locks = 0;
-    #wholeLocks = 0;
-    #dirtyStart = -1;
-    #dirtyEnd = -1;
+    marked = 0;
+    locks = 0;
+    wholeLocks = 0;
+    dirtyStart = -1;
+    dirtyEnd = -1;
     // The frame (counted in presents) of the last draw recorded to read the
     // live backing. Until that frame is submitted, a lock that would overwrite
     // bytes such a draw still reads has to rename; otherwise the write can go
     // into the backing in place. A frame number and not a flag: the frame a
     // submit ends is not always the one being recorded, which may have read
     // the backing already.
-    #readIn = -1;
+    readIn = -1;
     // The byte ranges of the live backing that draws not yet submitted read,
     // each with the frame of its last reader: sorted, and merged where they
     // touch. NOOVERWRITE promises only that the bytes the GPU still reads are
@@ -390,54 +389,136 @@ class DynamicBuffer {
     // before. A program that wraps its ring with DISCARD, draws bytes it wrote
     // before the wrap and then reaches them again in the same frame relies on
     // that; a lock over such a range renames instead.
-    // The first `#readCount` records are the ranges; the rest wait to be filled again.
+    // The first `readCount` records are the ranges; the rest wait to be filled again.
     /** @type {{ start: number, end: number, frame: number }[]} */
-    #reads = [];
-    #readCount = 0;
+    reads = [];
+    readCount = 0;
     /** The one a draw was noted in last: another may lie there since, so it is looked at. */
-    #readAt = 0;
+    readAt = 0;
     /** @type {any} */
-    #held = null;
+    held = null;
     /** Its one lease (`BufferLock`), filled again by each lock: none before the first.
      * @type {Lease | null} */
-    #lease = null;
+    lease = null;
+    exposed = false;
+    /** Whose copy lies in a room, while it has one: told where it lies now, by one function for
+     * every buffer the state serves. @type {DynamicBuffer | null} */
+    shadowOf = null;
+    renewed = (/** @type {ArrayBufferLike} */ buffer)=>this.shadowOf?.renew(buffer);
+
+    /** As one just made, but for the room of its lists. */
+    renew(){
+        this.generation = this.renames = this.changes = this.renamedAt = this.sparesFreed = 0;
+        this.writes = this.written = this.discards = this.hazards = this.overwrites = 0;
+        this.lockedBytes = this.marked = this.locks = this.wholeLocks = 0;
+        this.dirtyStart = this.dirtyEnd = this.readIn = -1;
+        this.readCount = this.readAt = 0;
+        this.held = this.shadowOf = null;
+        this.lease?.fill(EMPTY, 0, 0, 0, false);
+        this.exposed = false;
+        return this;
+    }
+}
+
+/** The state of a buffer let go of: whatever would write it is refused. */
+const GONE = new BufferState();
+GONE.exposed = true;
+Object.freeze(GONE);
+
+/** The first `spareCount`: not cut, as a list emptied and filled again is made again.
+ * @type {(BufferState | null)[]} */
+const spareStates = [];
+let spareCount = 0;
+const takeState = ()=>{
+    if (spareCount === 0)
+    {
+        return new BufferState();
+    }
+    const state = /** @type {BufferState} */ (spareStates[--spareCount]);
+    spareStates[spareCount] = null;
+    return state;
+};
+/** @param {BufferState} state */
+const giveState = state=>{
+    if (spareCount < SPARE_STATES && state !== GONE && state.reads.length <= SPARE_READS)
+    {
+        spareStates[spareCount++] = state.renew();
+    }
+};
+
+/**
+ * A buffer the program writes and draws read. A class, its state in fields: a program has
+ * thousands, and as an object of functions each held some thirty of its own.
+ */
+class DynamicBuffer {
+    #usage;
+    #store;
+    #keep;
+    #gpuOnly;
+    /** What its backend gives every buffer it makes. */
+    #maker;
+    #carry;
+    #room;
+    /** Whether it counts its frames itself. */
+    #ownFrames;
+    #alignment;
+    #capacity;
+    // The copy on the processor, held from the first lock to the release.
+    /** @type {Uint8Array} */
+    #shadow = EMPTY;
+    // A backend's frames when it counts them for all its buffers, else this
+    // buffer's own.
+    #frames;
+    #copied;
+    /** What it counts and holds while it is there; `GONE` once it is let go of. */
+    #state = takeState();
     /** @type {Backing} */
     #live;
-    #exposed = false;
     #id = nextDynamicId++;
     /** Whether its backend's list of buffers touched this frame holds it (`touched`). */
     touched = false;
-    /** @param {DynamicBufferOptions} options */
-    constructor(options){
-        this.#options = options;
+    /**
+     * @param {DynamicBufferOptions} options
+     * @param {BufferMaker} maker @param {import('../../../cache/scratch.js').Scratch} [room]
+     * @param {DynamicBufferOptions['frames']} [frames]
+     */
+    constructor(options, maker, room, frames){
+        this.#usage = options.usage;
+        this.#store = options.store;
+        this.#keep = options.keep;
+        this.#gpuOnly = options.gpuOnly === true;
+        this.#maker = maker;
+        this.#carry = options.keep === false ? undefined : maker.carry;
+        this.#room = room;
+        this.#ownFrames = frames === undefined;
         this.size = options.size;
         this.label = options.label ?? 'buffer';
         this.#alignment = options.alignment ?? UPLOAD_ALIGNMENT;
         // The shadow copy is padded so an outward-aligned upload of the tail cannot
         // run past the allocation.
         this.#capacity = Math.ceil(options.size / this.#alignment) * this.#alignment;
-        this.#frames = options.frames ?? { presents: 0, submits: 0, aside: 0 };
-        this.#copied = options.room ? options.copied : undefined;
+        this.#frames = frames ?? { presents: 0, submits: 0, aside: 0 };
+        this.#copied = room ? maker.copied : undefined;
         this.#live = this.#allocate();
     }
 
     get #content(){
-        const { source } = this.#options;
-        return source ? source() : this.#shadowed();
+        const store = this.#store;
+        return store ? store.data : this.#shadowed();
     }
 
     #touch(){
-        this.#options.touched?.(this);
+        this.#maker.touched?.(this);
     }
 
     /** @returns {Backing} */
     #allocate(){
-        const { device, usage, carry } = this.#options;
+        const usage = this.#usage;
         return {
-            gpu: device.createBuffer({
-                label: `${this.label}#${this.#generation++}`,
+            gpu: this.#maker.device.createBuffer({
+                label: `${this.label}#${this.#state.generation++}`,
                 size: this.#capacity,
-                usage: carry ? usage | COPY_SRC : usage,
+                usage: this.#carry ? usage | COPY_SRC : usage,
             }),
             at: -1, size: this.#capacity, from: null, next: null, start: 0, end: 0, more: null,
         };
@@ -446,23 +527,21 @@ class DynamicBuffer {
     #shadowed(){
         if (this.#shadow.length === 0 && this.#capacity > 0)
         {
-            if (!this.#options.room)
+            if (!this.#room)
             {
                 throw new TypeError(`"${this.label}" is handed no room in the run cache for its`
                     + ' bytes');
             }
-            this.#shadow = this.#options.room.bytes(this.#capacity, true);
-            this.#options.room.renewed = this.#renewal();
+            this.#shadow = this.#room.bytes(this.#capacity, true);
+            this.#state.shadowOf = this;
+            this.#room.renewed = this.#state.renewed;
         }
         return this.#shadow;
     }
 
-    /** What a room is to tell. Apart, or every look at the copy made what the closure closes over.
-     * @returns {(buffer: ArrayBufferLike) => void} */
-    #renewal(){
-        return buffer=>{
-            this.#shadow = onNow(this.#shadow, buffer);
-        };
+    /** Its copy lies on another buffer of the same memory. @param {ArrayBufferLike} buffer */
+    renew(buffer){
+        this.#shadow = onNow(this.#shadow, buffer);
     }
 
     /**
@@ -471,22 +550,22 @@ class DynamicBuffer {
      * @param {number} from @param {number} to
      */
     #moveRead(from, to){
-        const moved = this.#reads[from];
+        const moved = this.#state.reads[from];
         const step = from < to ? 1 : -1;
         for (let at = from; at !== to; at += step)
         {
-            this.#reads[at] = this.#reads[at + step];
+            this.#state.reads[at] = this.#state.reads[at + step];
         }
-        this.#reads[to] = moved;
+        this.#state.reads[to] = moved;
     }
 
     /** @param {number} start @param {number} end */
     #noteRead(start, end){
         const frame = this.#frames.presents;
         // A draw mostly reads within the range the draw before it did.
-        if (this.#readAt < this.#readCount)
+        if (this.#state.readAt < this.#state.readCount)
         {
-            const last = this.#reads[this.#readAt];
+            const last = this.#state.reads[this.#state.readAt];
             if (last.start <= start && last.end >= end)
             {
                 last.frame = frame;
@@ -495,14 +574,14 @@ class DynamicBuffer {
         }
         // The first range that starts past it. Appended draws read at the last one or past it;
         // a level's draws out of one large buffer read in any order.
-        let at = this.#readCount;
-        if (at > 0 && this.#reads[at - 1].start > start)
+        let at = this.#state.readCount;
+        if (at > 0 && this.#state.reads[at - 1].start > start)
         {
             let low = 0;
             for (at--; low < at;)
             {
                 const middle = (low + at) >>> 1;
-                if (this.#reads[middle].start > start)
+                if (this.#state.reads[middle].start > start)
                 {
                     at = middle;
                 }
@@ -512,39 +591,40 @@ class DynamicBuffer {
                 }
             }
         }
-        if (at > 0 && this.#reads[at - 1].end >= start)
+        if (at > 0 && this.#state.reads[at - 1].end >= start)
         {
             at--;
         }
-        else if (at === this.#readCount || this.#reads[at].start > end)
+        else if (at === this.#state.readCount || this.#state.reads[at].start > end)
         {
             // It touches no range: a record of its own, one let go before where there is one.
-            if (this.#readCount === this.#reads.length)
+            if (this.#state.readCount === this.#state.reads.length)
             {
-                this.#reads.push({ start: 0, end: 0, frame: 0 });
+                this.#state.reads.push({ start: 0, end: 0, frame: 0 });
             }
-            this.#moveRead(this.#readCount++, at);
-            this.#reads[at].start = start;
-            this.#reads[at].end = end;
+            this.#moveRead(this.#state.readCount++, at);
+            this.#state.reads[at].start = start;
+            this.#state.reads[at].end = end;
         }
-        this.#readAt = at;
+        this.#state.readAt = at;
         // Into the first range it touches, in place, the others it reaches with it.
-        const merged = this.#reads[at];
+        const merged = this.#state.reads[at];
         merged.start = Math.min(merged.start, start);
         merged.end = Math.max(merged.end, end);
         merged.frame = frame;
-        while (at + 1 < this.#readCount && this.#reads[at + 1].start <= merged.end)
+        while (at + 1 < this.#state.readCount && this.#state.reads[at + 1].start <= merged.end)
         {
-            merged.end = Math.max(merged.end, this.#reads[at + 1].end);
-            this.#moveRead(at + 1, --this.#readCount);
+            merged.end = Math.max(merged.end, this.#state.reads[at + 1].end);
+            this.#moveRead(at + 1, --this.#state.readCount);
         }
     }
 
     /** @param {number} start @param {number} end */
     #readUnsubmitted(start, end){
-        for (let at = 0; at < this.#readCount && this.#reads[at].start < end; at++)
+        const { reads, readCount } = this.#state;
+        for (let at = 0; at < readCount && reads[at].start < end; at++)
         {
-            if (this.#reads[at].end > start && this.#reads[at].frame >= this.#frames.submits)
+            if (reads[at].end > start && reads[at].frame >= this.#frames.submits)
             {
                 return true;
             }
@@ -562,15 +642,15 @@ class DynamicBuffer {
     #changesRead(offset, bytes, from, length){
         const end = offset + length;
         const past = from - offset;
-        for (let at = 0; at < this.#readCount && this.#reads[at].start < end; at++)
+        for (let at = 0; at < this.#state.readCount && this.#state.reads[at].start < end; at++)
         {
-            if (this.#reads[at].frame < this.#frames.submits)
+            if (this.#state.reads[at].frame < this.#frames.submits)
             {
                 continue;
             }
             const now = this.#content;
-            const to = Math.min(this.#reads[at].end, end);
-            for (let k = Math.max(this.#reads[at].start, offset); k < to; k++)
+            const to = Math.min(this.#state.reads[at].end, end);
+            for (let k = Math.max(this.#state.reads[at].start, offset); k < to; k++)
             {
                 if (now[k] !== bytes[past + k])
                 {
@@ -587,14 +667,15 @@ class DynamicBuffer {
      * @param {number} offset @param {number} length
      */
     #rewritten(offset, length){
-        this.#changes = (this.#changes + 1) | 0;
-        this.#marked += length;
+        this.#state.changes = (this.#state.changes + 1) | 0;
+        this.#state.marked += length;
         if (this.#copied)
         {
             this.#copied.frame += length;
         }
-        this.#dirtyStart = this.#dirtyStart < 0 ? offset : Math.min(this.#dirtyStart, offset);
-        this.#dirtyEnd = Math.max(this.#dirtyEnd, offset + length);
+        const state = this.#state;
+        state.dirtyStart = state.dirtyStart < 0 ? offset : Math.min(state.dirtyStart, offset);
+        state.dirtyEnd = Math.max(state.dirtyEnd, offset + length);
         this.#touch();
     }
 
@@ -604,44 +685,45 @@ class DynamicBuffer {
         this.flush();
         const old = this.#live;
         old.at = this.#frames.presents;
-        this.#retired.push(old);
+        this.#state.retired.push(old);
         this.#frames.aside += this.size;
         this.#touch();
         // A draw recorded before a rename must still see its original
         // backing until its frame has reached the queue.
-        const ready = this.#retired[0].at < this.#frames.submits ? this.#retired.shift() : null;
+        const { retired } = this.#state;
+        const ready = retired[0].at < this.#frames.submits ? retired.shift() : null;
         this.#live = ready ?? this.#allocate();
-        this.#renames++;
-        this.#renamedAt = this.#frames.submits;
+        this.#state.renames++;
+        this.#state.renamedAt = this.#frames.submits;
         // Nothing has read the replacement yet.
-        this.#readIn = -1;
-        this.#readCount = 0;
-        if (this.#options.keep === false)
+        this.#state.readIn = -1;
+        this.#state.readCount = 0;
+        if (this.#keep === false)
         {
             return;
         }
-        if (this.#options.carry)
+        if (this.#carry)
         {
             // Before the first upload both backings read as zero.
             // Once the device has seen one it may have written it itself.
-            if (this.#written === 0 && !this.#exposed)
+            if (this.#state.written === 0 && !this.#state.exposed)
             {
                 return;
             }
             this.#live.from = old.gpu;
             this.#live.start = this.#live.end = 0;
             this.#live.more = this.#live.next = null;
-            this.#options.carry(this.#live);
+            this.#carry(this.#live);
             return;
         }
-        this.#dirtyStart = 0;
-        this.#dirtyEnd = this.#capacity;
+        this.#state.dirtyStart = 0;
+        this.#state.dirtyEnd = this.#capacity;
     }
 
     /** @param {number} offset @param {number} length @param {number} flags */
     #begin(offset, length, flags){
-        const renamesBefore = this.#renames;
-        if (this.#held)
+        const renamesBefore = this.#state.renames;
+        if (this.#state.held)
         {
             throw new Error(`Buffer "${this.label}" is already locked`);
         }
@@ -653,49 +735,50 @@ class DynamicBuffer {
         }
         if (flags & LockFlags.DISCARD)
         {
-            this.#discards++;
+            this.#state.discards++;
             this.#rename();
         }
         else if (flags & LockFlags.RENAME)
         {
             this.#rename();
         }
-        else if (!(flags & LockFlags.NOOVERWRITE) && this.#readIn >= this.#frames.submits)
+        else if (!(flags & LockFlags.NOOVERWRITE) && this.#state.readIn >= this.#frames.submits)
         {
             // The guest may overwrite bytes an unsubmitted draw still reads.
-            this.#hazards++;
+            this.#state.hazards++;
             this.#rename();
         }
-        else if (this.#readCount > 0 && this.#readUnsubmitted(offset, offset + length))
+        else if (this.#state.readCount > 0 && this.#readUnsubmitted(offset, offset + length))
         {
-            this.#overwrites++;
+            this.#state.overwrites++;
             this.#rename();
         }
-        this.#locks++;
+        this.#state.locks++;
         if (offset === 0 && length === this.size)
         {
-            this.#wholeLocks++;
+            this.#state.wholeLocks++;
         }
-        return this.#renames !== renamesBefore;
+        return this.#state.renames !== renamesBefore;
     }
 
     flush(){
-        if (this.#dirtyStart < 0)
+        if (this.#state.dirtyStart < 0)
         {
             return 0;
         }
-        const range = alignOutward(this.#dirtyStart, this.#dirtyEnd, this.#alignment, flushed);
+        const { dirtyStart, dirtyEnd } = this.#state;
+        const range = alignOutward(dirtyStart, dirtyEnd, this.#alignment, flushed);
         let bytes = Math.min(range.end, this.#capacity) - range.start;
         const data = this.#content;
-        // Past a source's last whole word: its partial word from the padded
+        // Past a store's last whole word: its partial word from the padded
         // tail, and nothing beyond it, which no draw of the caller's reads.
         // A shadow still holds the previous draw's bytes when the caller has resized its store.
-        const { source, sourceSize } = this.#options;
-        const length = source && sourceSize ? sourceSize() : data.length;
+        const store = this.#store;
+        const length = store?.size ?? data.length;
         const whole = Math.min(range.start + bytes, length - length % this.#alignment);
         if (whole > range.start)
         {
-            this.#options.queue.writeBuffer(this.#live.gpu, range.start, data, range.start,
+            this.#maker.queue.writeBuffer(this.#live.gpu, range.start, data, range.start,
                 whole - range.start);
         }
         if (whole < range.start + bytes)
@@ -704,21 +787,21 @@ class DynamicBuffer {
             if (length > whole)
             {
                 const padded = paddedTail(data, whole, this.#alignment, length);
-                this.#options.queue.writeBuffer(this.#live.gpu, whole, padded, 0, this.#alignment);
+                this.#maker.queue.writeBuffer(this.#live.gpu, whole, padded, 0, this.#alignment);
                 bytes += this.#alignment;
             }
         }
-        this.#writes++;
-        this.#written += bytes;
+        this.#state.writes++;
+        this.#state.written += bytes;
         if (this.#live.from && bytes > 0)
         {
             wrote(this.#live, range.start, range.start + bytes);
         }
-        this.#dirtyStart = -1;
-        this.#dirtyEnd = -1;
-        if (this.#options.onUpload)
+        this.#state.dirtyStart = -1;
+        this.#state.dirtyEnd = -1;
+        if (this.#maker.onUpload)
         {
-            this.#options.onUpload(this.label, bytes);
+            this.#maker.onUpload(this.label, bytes);
         }
         return bytes;
     }
@@ -730,13 +813,16 @@ class DynamicBuffer {
      * @param {number} base @param {number} first
      */
     put(part, at, run, base, first){
-        this.#options.queue.writeBuffer(this.#live.gpu, base + first * this.#alignment, part, at,
+        this.#maker.queue.writeBuffer(this.#live.gpu, base + first * this.#alignment, part, at,
             run);
-        this.#writes++;
+        this.#state.writes++;
     }
 
     get gpu(){
-        this.#exposed = true;
+        if (!this.#state.exposed)
+        {
+            this.#state.exposed = true;
+        }
         return this.#live.gpu;
     }
 
@@ -746,22 +832,22 @@ class DynamicBuffer {
      * to go back to the GPU.
      */
     get retiring(){
-        return this.#retired.length > 0;
+        return this.#state.retired.length > 0;
     }
 
     /** Another number after every write: whether what was read of its bytes still stands. */
     get changes(){
-        return this.#changes;
+        return this.#state.changes;
     }
 
     get renames(){
-        return this.#renames;
+        return this.#state.renames;
     }
 
     /** What it holds: the live backing's bytes, its copy on the processor, its spares. */
     get held(){
         return { capacity: this.#capacity, shadow: this.#shadow.length,
-            spares: this.#retired.length, sparesFreed: this.#sparesFreed };
+            spares: this.#state.retired.length, sparesFreed: this.#state.sparesFreed };
     }
 
     /**
@@ -772,9 +858,9 @@ class DynamicBuffer {
      */
     lock(offset, length, flags){
         const renamed = this.#begin(offset, length, flags);
-        const lease = this.#lease ??= new Lease();
+        const lease = this.#state.lease ??= new Lease();
         lease.fill(this.#content, offset, length, flags, renamed);
-        this.#held = lease;
+        this.#state.held = lease;
         return lease;
     }
 
@@ -785,10 +871,10 @@ class DynamicBuffer {
      * @param {import('../contract.js').BufferLock} lock
      */
     writeOver(lock){
-        if (lock === this.#held && this.#readCount > 0
+        if (lock === this.#state.held && this.#state.readCount > 0
             && this.#readUnsubmitted(lock.offset, lock.offset + lock.length))
         {
-            this.#overwrites++;
+            this.#state.overwrites++;
             this.#rename();
         }
     }
@@ -825,12 +911,12 @@ class DynamicBuffer {
      * @param {number} [flags]  a lock's: by NOOVERWRITE only draws that read these bytes do
      */
     replace(bytes, from = 0, length = bytes.length - from, at = 0, flags = LockFlags.NONE){
-        if (!this.#options.gpuOnly)
+        if (!this.#gpuOnly)
         {
             throw new Error('Only a GPU-only buffer is replaced');
         }
         const end = at + length;
-        if (at % this.#alignment !== 0 || (this.#options.keep === false ? at !== 0
+        if (at % this.#alignment !== 0 || (this.#keep === false ? at !== 0
             : end % this.#alignment !== 0 && end !== this.size))
         {
             throw new RangeError(`"${this.label}" is written from ${at} to ${end},`
@@ -846,8 +932,8 @@ class DynamicBuffer {
             verifyGuestRange(bytes.guest, bytes.address + from, length);
         }
         this.#begin(at, length, flags);
-        this.#lockedBytes += length;
-        this.#marked += length;
+        this.#state.lockedBytes += length;
+        this.#state.marked += length;
         const whole = length - length % this.#alignment;
         if (whole && bytes instanceof GuestSpan)
         {
@@ -859,23 +945,23 @@ class DynamicBuffer {
         }
         else if (whole && bytes instanceof Uint8Array)
         {
-            this.#options.queue.writeBuffer(this.#live.gpu, at, bytes, from, whole);
-            this.#writes++;
+            this.#maker.queue.writeBuffer(this.#live.gpu, at, bytes, from, whole);
+            this.#state.writes++;
         }
         if (whole < length)
         {
             const padded = paddedTail(bytes, from + whole, this.#alignment, from + length);
-            this.#options.queue.writeBuffer(this.#live.gpu, at + whole, padded, 0, this.#alignment);
-            this.#writes++;
+            this.#maker.queue.writeBuffer(this.#live.gpu, at + whole, padded, 0, this.#alignment);
+            this.#state.writes++;
         }
         const sent = Math.ceil(length / this.#alignment) * this.#alignment;
-        this.#written += sent;
+        this.#state.written += sent;
         if (this.#live.from)
         {
             wrote(this.#live, at, at + sent);
         }
         this.#touch();
-        this.#options.onUpload?.(this.label, sent);
+        this.#maker.onUpload?.(this.label, sent);
     }
 
     /**
@@ -886,9 +972,9 @@ class DynamicBuffer {
      */
     land(at, bytes, length){
         this.flush();
-        this.#options.queue.writeBuffer(this.#live.gpu, at, bytes, 0, length);
-        this.#writes++;
-        this.#written += length;
+        this.#maker.queue.writeBuffer(this.#live.gpu, at, bytes, 0, length);
+        this.#state.writes++;
+        this.#state.written += length;
         if (this.#live.from)
         {
             wrote(this.#live, at, at + length);
@@ -909,21 +995,21 @@ class DynamicBuffer {
      * @param {number} [from] @param {number} [to]  within the lock
      */
     unlock(lock, from = 0, to = lock.length){
-        if (!this.#held || lock !== this.#held)
+        if (!this.#state.held || lock !== this.#state.held)
         {
             throw new Error(`Unlock of "${this.label}" without a matching lock`);
         }
-        const narrowed = !(/** @type {any} */ (lock).renamed && this.#options.keep === false);
+        const narrowed = !(/** @type {any} */ (lock).renamed && this.#keep === false);
         const start = lock.offset + (narrowed ? from : 0);
         const end = lock.offset + (narrowed ? to : lock.length);
-        this.#lockedBytes += lock.length;
+        this.#state.lockedBytes += lock.length;
         if (end > start)
         {
             this.#rewritten(start, end - start);
         }
-        this.#held = null;
+        this.#state.held = null;
         this.#touch();
-        if (this.#options.source)
+        if (this.#store)
         {
             this.flush();
         }
@@ -937,11 +1023,11 @@ class DynamicBuffer {
      * @param {number} offset @param {Uint8Array} bytes
      */
     rewrite(offset, bytes){
-        if (this.#options.source)
+        if (this.#store)
         {
-            throw new Error(`"${this.label}" reads its bytes from its source`);
+            throw new Error(`"${this.label}" reads its bytes from its store`);
         }
-        if (this.#readCount > 0 && this.#readUnsubmitted(offset, offset + bytes.length))
+        if (this.#state.readCount > 0 && this.#readUnsubmitted(offset, offset + bytes.length))
         {
             this.#overRead(this.#changesRead(offset, bytes, 0, bytes.length), bytes.length);
         }
@@ -958,11 +1044,11 @@ class DynamicBuffer {
      * @param {number} address
      */
     takeIn(offset, length, memory, address){
-        if (this.#options.source)
+        if (this.#store)
         {
-            throw new Error(`"${this.label}" reads its bytes from its source`);
+            throw new Error(`"${this.label}" reads its bytes from its store`);
         }
-        if (this.#readCount > 0 && this.#readUnsubmitted(offset, offset + length))
+        if (this.#state.readCount > 0 && this.#readUnsubmitted(offset, offset + length))
         {
             comparing = this;
             comparedAt = offset;
@@ -986,7 +1072,7 @@ class DynamicBuffer {
     #overRead(changed, length){
         if (changed)
         {
-            this.#overwrites++;
+            this.#state.overwrites++;
             this.#rename();
         }
         else if (this.#copied)
@@ -1039,9 +1125,9 @@ class DynamicBuffer {
      * @param {number} [end]
      */
     markRead(start, end){
-        if (this.#readIn !== this.#frames.presents)
+        if (this.#state.readIn !== this.#frames.presents)
         {
-            this.#readIn = this.#frames.presents;
+            this.#state.readIn = this.#frames.presents;
             this.#touch();
         }
         if (start !== undefined && end !== undefined && end > start)
@@ -1052,7 +1138,7 @@ class DynamicBuffer {
 
     /** A rename from here on belongs to the next frame. */
     markPresent(){
-        if (!this.#options.frames)
+        if (this.#ownFrames)
         {
             this.#frames.presents++;
         }
@@ -1065,17 +1151,22 @@ class DynamicBuffer {
      */
     release(take){
         this.flush();
-        this.#options.room?.release();
+        this.#room?.release();
         this.#shadow = EMPTY;
         this.#live.at = this.#frames.presents;
         take(this.#live);
-        this.#retired.forEach(take);
-        this.#retired.length = 0;
+        const state = this.#state;
+        while (state.retired.length > 0)
+        {
+            take(/** @type {Backing} */ (state.retired.shift()));
+        }
+        this.#state = GONE;
+        giveState(state);
     }
 
     /** A frame was submitted; the backings its draws read are free now. */
     endFrame(){
-        if (!this.#options.frames)
+        if (this.#ownFrames)
         {
             this.#frames.submits++;
             // A frame ended with no present marked was a cut all the same.
@@ -1084,22 +1175,22 @@ class DynamicBuffer {
         const submits = this.#frames.submits;
         // Kept in place: a list made again at each buffer's every frame was garbage.
         let kept = 0;
-        for (let index = 0; index < this.#readCount; index++)
+        for (let index = 0; index < this.#state.readCount; index++)
         {
-            if (this.#reads[index].frame >= submits)
+            if (this.#state.reads[index].frame >= submits)
             {
-                const one = this.#reads[index];
-                this.#reads[index] = this.#reads[kept];
-                this.#reads[kept++] = one;
+                const one = this.#state.reads[index];
+                this.#state.reads[index] = this.#state.reads[kept];
+                this.#state.reads[kept++] = one;
             }
         }
-        this.#readCount = kept;
-        if (submits - this.#renamedAt >= SPARE_FRAMES)
+        this.#state.readCount = kept;
+        if (submits - this.#state.renamedAt >= SPARE_FRAMES)
         {
-            while (this.#retired.length && this.#retired[0].at < submits)
+            while (this.#state.retired.length && this.#state.retired[0].at < submits)
             {
-                this.#retired.shift()?.gpu.destroy?.();
-                this.#sparesFreed++;
+                this.#state.retired.shift()?.gpu.destroy?.();
+                this.#state.sparesFreed++;
             }
         }
     }
@@ -1110,24 +1201,32 @@ class DynamicBuffer {
             label: this.label,
             size: this.size,
             // Its owner's bytes: a store may be smaller than the room made for it to grow in.
-            asked: this.#options.sourceSize?.() ?? this.size,
-            renames: this.#renames,
-            writes: this.#writes,
-            written: this.#written,
-            discards: this.#discards,
-            hazards: this.#hazards,
-            overwrites: this.#overwrites,
-            locked: this.#lockedBytes,
-            marked: this.#marked,
-            locks: this.#locks,
-            wholeLocks: this.#wholeLocks,
-            pooled: this.#retired.length,
+            asked: this.#store?.size ?? this.size,
+            renames: this.#state.renames,
+            writes: this.#state.writes,
+            written: this.#state.written,
+            discards: this.#state.discards,
+            hazards: this.#state.hazards,
+            overwrites: this.#state.overwrites,
+            locked: this.#state.lockedBytes,
+            marked: this.#state.marked,
+            locks: this.#state.locks,
+            wholeLocks: this.#state.wholeLocks,
+            pooled: this.#state.retired.length,
             capacity: this.#capacity,
-            sparesFreed: this.#sparesFreed,
-            dirty: this.#dirtyStart < 0 ? 0 : this.#dirtyEnd - this.#dirtyStart,
+            sparesFreed: this.#state.sparesFreed,
+            dirty: this.#state.dirtyStart < 0 ? 0 : this.#state.dirtyEnd - this.#state.dirtyStart,
         };
     }
 }
 
-/** @param {DynamicBufferOptions} options @returns {any} */
-export const createDynamicBuffer = options=>new DynamicBuffer(options);
+/**
+ * @param {DynamicBufferOptions} options  read here, and the caller's to fill again
+ * @param {BufferMaker} [maker]  its backend's, one for all of its buffers; `options` say it for one
+ *     made alone
+ * @param {import('../../../cache/scratch.js').Scratch} [room]
+ * @param {DynamicBufferOptions['frames']} [frames]
+ * @returns {any}
+ */
+export const createDynamicBuffer = (options, maker = /** @type {any} */ (options),
+    room = options.room, frames = options.frames)=>new DynamicBuffer(options, maker, room, frames);

@@ -3408,8 +3408,7 @@ export function createGpuRenderer(services){
                 label: `gl-buffer:${buffer.name}`,
                 // The store is the one copy: a lock's bytes go from it to
                 // the queue, with no shadow beside it.
-                source: ()=>buffer.data,
-                sourceSize: ()=>buffer.size,
+                store: buffer,
             }),
             size: buffer.size,
             reads: createBufferReads(isUnflushed),
