@@ -48,7 +48,7 @@ import { GL, VIEWPORT_COUNT } from './constants.js';
 import { GuestSpan, putBytes, putRows, sourceFields } from '../internal/guest-span.js';
 import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import { ValueMap } from '../../../system/value-key.js';
-import { createBufferReads } from './buffer-reads.js';
+import { BufferReads } from './buffer-reads.js';
 import { IDENTITY, invert, multiply, transpose } from './matrix.js';
 import { writeNormalMatrix } from './lighting.js';
 import { EMPTY_STORE,
@@ -1607,7 +1607,7 @@ export function createGpuRenderer(services){
      * @typedef {Object} BufferRecord
      * @property {any} gpu    the dynamic buffer
      * @property {number} size
-     * @property {ReturnType<typeof createBufferReads>} reads
+     * @property {BufferReads} reads
      * @property {number} writtenIn  the frame it was last written in, or past every (`readsWhole`)
      * @property {number} wholeIn  the recording a draw was last taken to in
      */
@@ -3623,7 +3623,7 @@ export function createGpuRenderer(services){
      */
     const firstBufferRecord = buffer=>{
         /** @type {BufferRecord} */
-        const record = { gpu: null, size: 0, reads: createBufferReads(isUnflushed), writtenIn: 0,
+        const record = { gpu: null, size: 0, reads: new BufferReads(isUnflushed), writtenIn: 0,
             wholeIn: 0 };
         buffers.set(buffer, record);
         return record;

@@ -6,12 +6,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createBufferReads } from './buffer-reads.js';
+import { BufferReads } from './buffer-reads.js';
 
 /** A read set over frames whose flush the test decides. */
 function rig(){
     const unflushed = new Set([1]);
-    const reads = createBufferReads(frame=>unflushed.has(frame));
+    const reads = new BufferReads(frame=>unflushed.has(frame));
     return { unflushed, reads };
 }
 
@@ -90,4 +90,40 @@ test('of two unflushed frames, the one flushed goes and the other stays, a third
     assert.equal(reads.overlaps(100, 104), true, 'frame 2 still reads its range');
     assert.equal(reads.overlaps(200, 204), true);
     assert.equal(reads.stats().ranges, 2);
+});
+
+test('answers as the plain list of what each frame read does, over seeded frames', ()=>{
+    let seed = 7;
+    const below = (/** @type {number} */ most)=>Math.floor(
+        (seed = seed * 48271 % 2147483647) / 2147483647 * most);
+    const unflushed = new Set([1]);
+    const buffers = [0, 1, 2].map(()=>({ reads: new BufferReads(frame=>unflushed.has(frame)),
+        /** @type {[number, number, number][]} */
+        plain: [] }));
+    let frame = 1;
+    for (let step = 0; step < 20_000; step++)
+    {
+        const { reads, plain } = buffers[below(3)];
+        const start = below(40);
+        const end = start + 1 + below(6);
+        switch (below(12)){
+            case 0:
+                unflushed.add(++frame);
+                break;
+            case 1:
+                unflushed.delete([...unflushed][below(unflushed.size)]);
+                unflushed.add(frame);
+                break;
+            case 2:
+                below(4) === 0 && (reads.clear(), plain.length = 0);
+                break;
+            case 3: case 4: case 5:
+                assert.equal(reads.overlaps(start, end), plain.some(([of, from, to])=>
+                    unflushed.has(of) && from < end && start < to), `step ${step}`);
+                break;
+            default:
+                reads.note(frame, start, end);
+                plain.push([frame, start, end]);
+        }
+    }
 });

@@ -21,133 +21,173 @@
  *   its draws -- a vertex cache for one frame's generated vertices -- writes
  *   past everything the frame has read so far, and scanning the frame's ranges
  *   for each such write made a frame cost the square of its draws.
+ *
+ * A buffer no recorded draw reads keeps no record of any: a program has thousands of them.
  */
 
-/**
- * @typedef {Object} FrameReads
- * @property {number} frame
- * @property {number} start  the hull of the frame's ranges
- * @property {number} end
- * @property {number[]} spans  start/end pairs, `used` of its numbers; the last one
- *           extended in place when a draw reads on from where the previous one stopped
- * @property {number} used  kept apart from the list's length, which stays for the next frame
- */
+import { Spares } from '../internal/spares.js';
 
-/**
- * @param {(frame: number) => boolean} unflushed  whether a frame's draws may
- *        still read the buffer's current backing
- */
-export function createBufferReads(unflushed){
+/** What the draws of one frame read of a buffer. One flushed is any buffer's next. */
+class FrameReads
+{
+    constructor(){
+        this.frame = 0;
+        /** The hull of the frame's ranges. */
+        this.start = 0;
+        this.end = 0;
+        /**
+         * Start and end pairs, `used` of its numbers; the last extended in place when a draw
+         * reads on from where the previous one stopped. One range alone, as most buffers have,
+         * is the hull and makes no list; a list made stays for the next.
+         * @type {number[] | null}
+         */
+        this.spans = null;
+        this.used = 0;
+        /** The frame's before it. @type {FrameReads | null} */
+        this.before = null;
+    }
+}
+const spares = new Spares(()=>new FrameReads());
+
+export class BufferReads
+{
     /**
-     * The first `held`, oldest first; past them, `spare` records of frames flushed, for the
-     * next frames' first reads: a buffer drawn every frame made a record and its list each
-     * frame, which a level of models made per model. Counted, not cut to length, so that
-     * the lists keep their room.
-     * @type {FrameReads[]}
+     * @param {(frame: number) => boolean} unflushed  whether a frame's draws may
+     *        still read the buffer's current backing
      */
-    const frames = [];
-    let held = 0;
-    let ranges = 0;
-    let examined = 0;
+    constructor(unflushed){
+        this.unflushed = unflushed;
+        /** The last frame's, and by it those before. @type {FrameReads | null} */
+        this.last = null;
+        /** How many ranges a write has been compared against in all. */
+        this.examined = 0;
+    }
 
-    const prune = ()=>{
-        let kept = 0;
-        for (let i = 0; i < held; i++)
+    /** The flushed frames' ranges dropped. */
+    prune(){
+        /** @type {FrameReads | null} */
+        let later = null;
+        for (let reads = this.last; reads !== null;)
         {
-            const frameReads = frames[i];
-            if (unflushed(frameReads.frame))
+            const { before } = reads;
+            if (this.unflushed(reads.frame))
             {
-                // Swapped, not copied over: the one flushed goes past the held, a spare.
-                frames[i] = frames[kept];
-                frames[kept++] = frameReads;
+                later = reads;
             }
             else
             {
-                ranges -= frameReads.used / 2;
-            }
-        }
-        held = kept;
-    };
-
-    return {
-        /**
-         * A draw of `frame` reads `[start, end)`.
-         *
-         * @param {number} frame @param {number} start @param {number} end
-         */
-        note(frame, start, end){
-            const last = held > 0 ? frames[held - 1] : null;
-            if (last === null || last.frame !== frame)
-            {
-                prune();
-                const made = frames[held];
-                if (made)
+                if (later === null)
                 {
-                    made.frame = frame;
-                    made.start = start;
-                    made.end = end;
-                    made.spans[0] = start;
-                    made.spans[1] = end;
-                    made.used = 2;
+                    this.last = before;
                 }
                 else
                 {
-                    frames[held] = { frame, start, end, spans: [start, end], used: 2 };
+                    later.before = before;
                 }
-                held++;
-                ranges++;
+                reads.before = null;
+                spares.letGo(reads);
+            }
+            reads = before;
+        }
+    }
+
+    /**
+     * A draw of `frame` reads `[start, end)`.
+     *
+     * @param {number} frame @param {number} start @param {number} end
+     */
+    note(frame, start, end){
+        const { last } = this;
+        if (last === null || last.frame !== frame)
+        {
+            this.prune();
+            const made = spares.take();
+            made.frame = frame;
+            made.start = start;
+            made.end = end;
+            made.used = 0;
+            made.before = this.last;
+            this.last = made;
+            return;
+        }
+        if (last.used === 0)
+        {
+            if (start <= last.end && end >= last.start)
+            {
+                last.start = Math.min(last.start, start);
+                last.end = Math.max(last.end, end);
                 return;
             }
-            last.start = Math.min(last.start, start);
-            last.end = Math.max(last.end, end);
-            const spans = last.spans;
-            const at = last.used - 2;
-            if (start <= spans[at + 1] && end >= spans[at])
+            last.spans ??= [];
+            last.spans[0] = last.start;
+            last.spans[1] = last.end;
+            last.used = 2;
+        }
+        last.start = Math.min(last.start, start);
+        last.end = Math.max(last.end, end);
+        const spans = /** @type {number[]} */ (last.spans);
+        const at = last.used - 2;
+        if (start <= spans[at + 1] && end >= spans[at])
+        {
+            spans[at] = Math.min(spans[at], start);
+            spans[at + 1] = Math.max(spans[at + 1], end);
+            return;
+        }
+        spans[last.used++] = start;
+        spans[last.used++] = end;
+    }
+
+    /**
+     * Whether a draw of an unflushed frame read any byte of `[start, end)`.
+     *
+     * @param {number} start @param {number} end
+     * @returns {boolean}
+     */
+    overlaps(start, end){
+        this.prune();
+        for (let reads = this.last; reads !== null; reads = reads.before)
+        {
+            if (reads.start >= end || start >= reads.end)
             {
-                spans[at] = Math.min(spans[at], start);
-                spans[at + 1] = Math.max(spans[at + 1], end);
-                return;
+                continue;
             }
-            spans[last.used++] = start;
-            spans[last.used++] = end;
-            ranges++;
-        },
-
-        /**
-         * Whether a draw of an unflushed frame read any byte of `[start, end)`.
-         *
-         * @param {number} start @param {number} end
-         * @returns {boolean}
-         */
-        overlaps(start, end){
-            prune();
-            for (let k = 0; k < held; k++)
+            if (reads.used === 0)
             {
-                const frameReads = frames[k];
-                if (frameReads.start >= end || start >= frameReads.end)
+                this.examined++;
+                return true;
+            }
+            const spans = /** @type {number[]} */ (reads.spans);
+            for (let k = 0; k < reads.used; k += 2)
+            {
+                this.examined++;
+                if (spans[k] < end && start < spans[k + 1])
                 {
-                    continue;
-                }
-                const spans = frameReads.spans;
-                for (let i = 0; i < frameReads.used; i += 2)
-                {
-                    examined++;
-                    if (spans[i] < end && start < spans[i + 1])
-                    {
-                        return true;
-                    }
+                    return true;
                 }
             }
-            return false;
-        },
+        }
+        return false;
+    }
 
-        /** The backing was renamed: nothing recorded reads the new one. */
-        clear(){
-            held = 0;
-            ranges = 0;
-        },
+    /** Nothing reads the buffer's new backing. */
+    clear(){
+        for (let reads = this.last; reads !== null;)
+        {
+            const { before } = reads;
+            reads.before = null;
+            spares.letGo(reads);
+            reads = before;
+        }
+        this.last = null;
+    }
 
-        /** The ranges held, and how many a write has been compared against in all. */
-        stats: ()=>({ ranges, examined }),
-    };
+    /** The ranges held, and how many a write has been compared against in all. */
+    stats(){
+        let ranges = 0;
+        for (let reads = this.last; reads !== null; reads = reads.before)
+        {
+            ranges += Math.max(1, reads.used / 2);
+        }
+        return { ranges, examined: this.examined };
+    }
 }

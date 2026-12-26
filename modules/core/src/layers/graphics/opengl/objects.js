@@ -818,8 +818,6 @@ const nothing = ()=>{};
  * @property {number} accessFlags  the MAP_*_BIT a map asked for, zero when not mapped
  * @property {number} mapOffset  where the mapped range starts in the store
  * @property {number} mapLength  how many bytes are mapped
- * @property {{ start: number, end: number }[]} flushed  the ranges of an explicitly
- *           flushed map written back so far, relative to the store
  * @property {{ start: number, end: number } | null} written   the bytes the
  *           program has rewritten since a copy kept elsewhere last read them
  *           (`widenWritten`), null once that copy took them
@@ -1362,8 +1360,6 @@ class Buffer
 {
     constructor(){
         this.version = 0;
-        /** @type {BufferObject['flushed']} */
-        this.flushed = [];
         /** @type {BufferObject['writtenRange']} */
         this.writtenRange = undefined;
         this.name = 0;
@@ -1405,7 +1401,6 @@ class Buffer
         this.accessFlags = 0;
         this.mapOffset = 0;
         this.mapLength = 0;
-        this.flushed.length = 0;
         this.written = null;
         this.version++;
         this.away = false;

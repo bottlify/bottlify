@@ -35,10 +35,9 @@ const fieldsOf = object=>Object.fromEntries(Object.entries(object)
 test('a buffer object filled again is a new one, its version higher', ()=>{
     const { buffers } = createShareGroup();
     const first = buffers.make(1);
-    first.flushed.push({ start: 0, end: 4 });
     first.version = 7;
     // The record `written` is filled out of, of nothing while that is null.
-    spoil(first, ['flushed', 'writtenRange']);
+    spoil(first, ['writtenRange']);
     buffers.remove(1);
     buffers.letGo(first);
     const next = buffers.make(2);
