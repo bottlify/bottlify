@@ -345,6 +345,18 @@ test('a device is asked whether it keeps a long pass, and is believed only if it
             /^not measured: Error: lost/);
     });
 
+test('a device that refuses the question is not believed, and no frame is said lost by it',
+    async()=>{
+        // The strict device takes no such pass.
+        const { device, queue } = createFakeDevice();
+        /** @type {string[]} */
+        const heard = [];
+        device.addEventListener('uncapturederror', ({ error })=>heard.push(error.message));
+        assert.match(await keepsLongPass(device, queue, createDeviceAnswers({ device })),
+            /^not measured: refused: More than 510 draws/);
+        assert.deepEqual(heard, []);
+    });
+
 test('passes are short until the device has answered, and as long as they come after', async()=>{
     for (const turns of [0, 511])
     {

@@ -7,7 +7,7 @@
 /**
  * Builds the trial emitter: the Rust of `src/emit-rust/` compiled by rustc for wasm32 into
  * `src/emit-rust.bytes.js`, base64 beside the SHA-256 of the sources it came from. The
- * opcode map and the runtime helpers' fingerprints are not written twice: `tables.rs` is made
+ * opcode map and what a runtime's routines do are not written twice: `tables.rs` is made
  * here from `decode/table.js` and `helpers.js`. `emit-rust.itest.js` fails when a source or
  * a table changed and this was not run again.
  *
@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from '../../../tools/lib/common.mjs';
 import { CPUID_LEAVES, SYSTEM_TABLES } from '../src/cpuid.js';
 import * as table from '../src/decode/table.js';
-import { CRT_EFFECTS, QUICK_BYTES, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
+import { CRT_EFFECTS, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
 import { LIBM } from '../src/emit/module.js';
 import { SIMD } from '../src/wasm/simd.js';
 import { recordOffsets } from '../src/emit/flags.js';
@@ -177,34 +177,6 @@ const needsModrm = entry=>entry.forms.some((/** @type {string} */ form)=>
     /^(E[a-z]?$|G[a-z]$|M[a-z]*$|Q[a-z]$|W[a-z]+$|U[a-z]+$|N[a-z]$|V[a-z]+$|P[a-z]$|Sw$|STi$)/
         .test(form) || /^m\d/.test(form));
 
-/** The runtime helpers' heads as `helperAt` looks them up: a length, its masks, its keys. */
-function helperLooks(){
-    /** @typedef {{ length: number, masks: number[], keys: number[] }} Look */
-    /** @type {Map<string, Look>} */
-    const looks = new Map();
-    for (const helper of /** @type {any[]} */ (RUNTIME_HELPERS))
-    {
-        if ((helper.bits ?? 32) !== 32)
-        {
-            continue;
-        }
-        const { spans, masks = [], quick } = helper;
-        if (spans === undefined || quick === undefined)
-        {
-            throw new Error(`build-emit-rust: ${helper.name} has no quick fingerprint`);
-        }
-        const length = Math.min(QUICK_BYTES, spans[0][1]);
-        const within = masks.filter((/** @type {number} */ mask)=>mask < length);
-        const shape = `${length}:${within}`;
-        /** @type {Look} */
-        const look = looks.get(shape) ?? { length, masks: within, keys: [] };
-        looks.set(shape, look);
-        const high = parseInt(quick.slice(0, 8), 16), low = parseInt(quick.slice(8), 16);
-        look.keys.push((high ^ low >>> 16) & 0x3fffffff);
-    }
-    return [...looks.values()];
-}
-
 /**
  * The runtime routines a call is made as, by the number JavaScript tells a region's by, and what
  * each does: those of the host's own functions first, in `libm`'s order.
@@ -223,7 +195,8 @@ function routineLines(){
         '/// A runtime routine a call is made as: the instructions formed before and after it, the',
         '/// registers it writes as bits, and what it takes off the stack.',
         'pub struct Kind {',
-        '    pub does: u8, pub precise: bool, pub lead: &\'static [u8], pub body: &\'static [u8],',
+        '    pub name: &\'static [u8], pub does: u8, pub precise: bool,',
+        '    pub lead: &\'static [u8], pub body: &\'static [u8],',
         '    pub writes: u8, pub pops: u8,', '}',
         `pub static ROUTINES: [Kind; ${kinds.length}] = [`,
         ...kinds.map(kind=>{
@@ -232,7 +205,8 @@ function routineLines(){
             // One that moves the stack by a count it reads leaves a pointer not known.
             const writes = [...effects.writes, ...effects.esp === null ? [4] : []]
                 .reduce((all, r)=>all | 1 << r, 0);
-            return `    Kind { does: ${kind.does === undefined ? 'does::NONE'
+            const name = kind.does ?? '';
+            return `    Kind { name: b"${name}", does: ${kind.does === undefined ? 'does::NONE'
                 : `does::${kind.does.toUpperCase()}`}, precise: ${kind.precise === true}, lead: ${
                 bytes(kind.lead)}, body: ${bytes(kind.body)}, writes: ${writes}, pops: ${
                 effects.esp ?? 0} },`;
@@ -349,7 +323,6 @@ export function tablesOf(){
     {
         throw new Error(`${unknown.join(', ')}: no operation of the decoder's`);
     }
-    const looks = helperLooks();
     const leaves = Object.entries(CPUID_LEAVES).flatMap(([leaf, entry])=>
         ('eax' in entry ? [[0xffffffff, entry]] : Object.entries(entry)).map(([part, answer])=>{
             const { eax, ebx, ecx, edx } = /** @type {import('../src/cpuid.js').CpuidAnswer} */ (
@@ -401,14 +374,6 @@ export function tablesOf(){
         `pub static ENTRIES: [Entry; ${entries.length}] = [\n${entries.join('\n')}\n];\n`,
         rows('GROUPS', groups, 8), rows('PREFIXED', prefixed, 4), rows('BY_MOD', byMod, 2),
         ...maps,
-        '/// The head of a runtime helper, as long as a look takes, the bytes it leaves out and the',
-        '/// keys of the helpers it may be.',
-        'pub struct Look { pub length: u8, pub masks: &\'static [u8], pub keys: &\'static [u32] }',
-        '',
-        `pub static LOOKS: [Look; ${looks.length}] = [`,
-        ...looks.map(({ length, masks, keys })=>
-            `    Look { length: ${length}, masks: &[${masks}], keys: &[${keys}] },`),
-        '];',
         '',
     ].join('\n');
     return { text };

@@ -11,6 +11,7 @@
  */
 
 import { Answer, WHY } from './emit-rust.js';
+import { tellHelpers } from './emit-rust-helpers.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES } from './region-limits.js';
 import { mmuAt, pageFlagsAt } from './runtime/layout.js';
 
@@ -30,12 +31,13 @@ const ROOM = 5;
 const MOVED = 4, STOPS = 5, SUMMARY = 7, UNRUN = 9, HELD = 10, MARKS = 11;
 const REFUSED = 1, EMPTY = 2;
 
-/** Whether the Rust forms as these options say. @param {any} form  `formOptionsOf` */
+/** Whether the Rust forms as these options say, its helpers apart.
+ * @param {any} form  `formOptionsOf` */
 const formsAs = ({ maxBlocks = REGION_BLOCKS, leafCalls = true, leafBytes = LEAF_BYTES,
-    formDepth = FORM_DEPTH, coldReach = COLD_REACH, mode, helpers = true, ...rest })=>
+    formDepth = FORM_DEPTH, coldReach = COLD_REACH, mode, ...rest })=>
     maxBlocks <= REGION_BLOCKS && leafCalls && leafBytes === LEAF_BYTES && formDepth === FORM_DEPTH
-        && coldReach === COLD_REACH && mode === undefined && typeof helpers === 'boolean'
-        && Object.keys(rest).length === 0;
+        && coldReach === COLD_REACH && mode === undefined
+        && Object.keys(rest).every(name=>name === 'helpers');
 
 /** A list of pages in the emitter's room, as a `PageSet` is read. */
 class PagesThere {
@@ -89,7 +91,21 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
         /** @type {[number, number][] | undefined} */
         bases: undefined };
 
-    /** Whether the code is as a process of 32 bits has it.
+    /** The helpers told last, and whether it forms by them.
+     * @type {boolean | readonly import('./helpers.js').RuntimeHelper[] | undefined} */
+    let helpers;
+    let known = false;
+    /** @param {NonNullable<typeof helpers>} list */
+    const looksFor = list=>{
+        if (list !== helpers)
+        {
+            helpers = list;
+            known = tellHelpers(exports, view, list);
+        }
+        return known;
+    };
+
+    /** Whether the code is as a process of 32 bits has it, and its options those it forms by.
      * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form */
     const reaches = (ram, form)=>{
         if (ram.codeBase !== 0 || (ram.entryBytes ?? 4) !== 4)
@@ -97,7 +113,7 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
             note('forming: not a process of 32 bits');
             return false;
         }
-        if (!formsAs(form))
+        if (!formsAs(form) || !looksFor(form.helpers ?? true))
         {
             note('forming: options it does not form by');
             return false;

@@ -1157,7 +1157,7 @@ export function createDataCaches(context){
                 state.dirty = true;
                 if (takeIt && !('adopted' in read))
                 {
-                    await env.releaseMedium(medium);
+                    await env.releaseMedium(medium, thread);
                 }
                 await viewChanged(state, entry.aspect, thread);
                 return S_OK;
@@ -1237,7 +1237,7 @@ export function createDataCaches(context){
                 {
                     try
                     {
-                        await env.releaseMedium(medium);
+                        await env.releaseMedium(medium, thread);
                     }
                     catch (e){
                         read?.file.dispose();
@@ -1710,16 +1710,17 @@ export function createDataCaches(context){
         { sig: 'HRESULT HandsOffStorage(void)',
             name: 'HandsOffStorage', invoke: async object=>{
                 const state = stateOf(object);
+                const thread = env.callerThread();
                 // What was read stays; nothing more is read.
                 for (const entry of state.entries)
                 {
                     if (!entry.file)
                     {
-                        await ensureData(state, entry, env.callerThread());
+                        await ensureData(state, entry, thread);
                     }
                     entry.stream = -1;
                 }
-                await holdStorage(state, 0, env.callerThread());
+                await holdStorage(state, 0, thread);
                 return S_OK;
             } },
     ];

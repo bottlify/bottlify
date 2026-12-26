@@ -328,7 +328,7 @@ test('the texture environment follows the base format, not the texel', ()=>{
         [1, 0.5, 0.5, 0.5], 'add clamps colour and multiplies alpha');
 
     env.mode = GL.BLEND;
-    env.colour = [0, 0, 1, 1];
+    env.colour = Float64Array.from([0, 0, 1, 1]);
     assert.deepEqual(applyTextureEnvironment(env, GL.RGBA, fragment, texel, primary),
         [0, 0.5, 0.5, 0.25], 'blend mixes towards the environment colour by the texel');
 });
@@ -347,7 +347,7 @@ test('GL_COMBINE evaluates the sources, operands and scale it was given', ()=>{
     env.combine.rgb = GL.INTERPOLATE;
     env.combine.sourceRgb = [GL.TEXTURE, GL.PRIMARY_COLOR, GL.CONSTANT];
     env.combine.operandRgb = [GL.SRC_COLOR, GL.SRC_COLOR, GL.SRC_ALPHA];
-    env.colour = [0, 0, 0, 0.5];
+    env.colour = Float64Array.from([0, 0, 0, 0.5]);
     const interpolated = applyTextureEnvironment(env, GL.RGBA, fragment, texel, primary);
     assert.deepEqual(interpolated.slice(0, 3), [0.625, 0.375, 0.125],
         'texel * 0.5 + primary * 0.5');

@@ -9,7 +9,7 @@
 //! blocks, their ways out, its switches' tables.
 
 use crate::arena::{Vek, T};
-use crate::decode::Ins;
+use crate::decode::{Called, Ins};
 
 /// Past this a block's start names a copy of it: the copy's number times this, and the address.
 pub const SITE: u64 = 1 << 48;
@@ -86,6 +86,8 @@ pub struct Region {
     pub blocks: T<Block>,
     pub ins: Vek<Ins>,
     pub targets: Vek<u64>,
+    /// Its calls formed as something else.
+    pub called: T<Called>,
     pub tables: Vek<Table>,
     pub table_entries: Vek<u32>,
     pub bytes: usize,

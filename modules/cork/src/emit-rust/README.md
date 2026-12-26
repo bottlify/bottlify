@@ -17,6 +17,7 @@ and the JavaScript emits it.
 | `decode.rs`, `tables.rs` | the decoder; its tables, and the state's fields, are generated from the JavaScript's |
 | `shape.rs` | what a region is: its blocks, ways out and tables |
 | `../emit-rust-former.js` | asks the forming for a translator's batches, first and again |
+| `helpers.rs`, `../emit-rust-helpers.js` | the runtime functions a call is made as, told once by their prints |
 | `live.rs` | the code read where it runs, through the frame table, each byte once; the pages code is formed on |
 | `stops.rs` | where a region stops at code that others hold, read from the tables of entries |
 | `summary.rs` | what publishing asks of a region, as the store keeps it |

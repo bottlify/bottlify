@@ -170,9 +170,13 @@ function regionHost(regions, pointerSize = /** @type {4 | 8} */ (4)){
         if (base >= 2 ** 32)
         {
             const high = accessorsOver(new Uint8Array(size), [], base, base);
-            const lower = host.guest.contiguous;
-            host.guest.contiguous = (address, length)=>address >= base && address < base + size
-                ? high.contiguous(address, length) : lower(address, length);
+            const { contiguous, u16, u32 } = host.guest;
+            const above = (/** @type {number} */ address)=>
+                address >= base && address < base + size;
+            host.guest.contiguous = (address, length)=>(above(address)
+                ? high.contiguous(address, length) : contiguous(address, length));
+            host.guest.u16 = at=>(above(at) ? high.readU16(at) : u16(at));
+            host.guest.u32 = at=>(above(at) ? high.readU32(at) : u32(at));
         }
     }
     return {
@@ -3782,6 +3786,19 @@ test('a heap\'s block of frames of its own zeroes the kept frames it takes, and 
     assert.deepEqual(calls, [], 'kept');
     runs.allocator.giveBackKept();
     assert.deepEqual(calls, [[GRANULARITY, 9 * GRANULARITY]], 'the guest heap\'s too, in one call');
+});
+
+test('a block asked for lowest has the lowest hole it fits, the newest any other', ()=>{
+    const allocator = createHeapAllocator({ base: 0x100000, size: 0x1000000 });
+    const ask = { alignment: 0x10000, lowest: true };
+    const [low, , high] = [0, 1, 2, 3].map(()=>allocator.allocate(0x40000));
+    allocator.free(low);
+    allocator.free(high);
+    assert.equal(allocator.allocate(0x40000, ask), low);
+    assert.equal(allocator.allocate(0x40000, ask), high, 'then the next');
+    allocator.free(high);
+    assert.ok(allocator.allocate(0x50000, ask) > high, 'a hole too small is passed over');
+    assert.equal(allocator.allocate(0x2000000, ask), 0, 'none');
 });
 
 test('a 32-bit process\'s whole blocks lie as any others, side by side', ()=>{
