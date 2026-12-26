@@ -1261,6 +1261,11 @@ export function createBackend(options){
 
         /** @param {any} buffer @param {string} format @param {number} [offset] */
         setIndexBuffer(buffer, format, offset = 0){
+            // A draw counts in indices: a place inside one would be cut to the one before.
+            if (offset % (format === 'uint32' ? 4 : 2) !== 0)
+            {
+                throw new RangeError(`indices of ${format} at byte ${offset}, inside an index`);
+            }
             this.indices = buffer.gpu === undefined ? buffer : buffer.gpu;
             this.indicesFormat = format;
             this.indicesOffset = offset;

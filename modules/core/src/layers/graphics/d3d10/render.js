@@ -7540,6 +7540,15 @@ export function createRenderer(services){
             {
                 return;
             }
+            if (draw.indexCount !== undefined && pipeline.indexOffset
+                % (INDEX_FORMAT[pipeline.indexFormat] === 'uint32' ? 4 : 2) !== 0)
+            {
+                // Direct3D's rule, which its debug layer says and the API answers nothing for.
+                lose(`a draw's indices begin at byte ${pipeline.indexOffset}, inside an index of`
+                    + ` ${INDEX_FORMAT[pipeline.indexFormat]}`);
+                counters.skipped.stage++;
+                return;
+            }
             // A draw through a geometry shader whose passes' buffers would not
             // hold it is drawn as pieces that each fit, one after the other.
             if (pipeline.stages.gs?.shader && !pipeline.stages.gs.shader.passThrough)

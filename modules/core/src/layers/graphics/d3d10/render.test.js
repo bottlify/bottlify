@@ -633,6 +633,31 @@ test('a default constant buffer updated between two draws of a frame: each draw 
     assert.equal(h.gpu.of('createBindGroup').length, 2, 'one a stage');
 });
 
+test('a draw whose indices begin inside an index is lost and said, the frame goes on', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @type {{ resource?: any }} */
+    const made = {};
+    assert.equal(device.CreateBuffer({ ByteWidth: 32, Usage: D3D10_USAGE.DEFAULT,
+        BindFlags: D3D10_BIND.INDEX_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
+    { pSysMem: new Uint8Array(32) }, made), S_OK);
+    for (const [format, offset, drawn] of [[DXGI_FORMAT.R16_UINT, 3, 0],
+        [DXGI_FORMAT.R32_UINT, 6, 0], [DXGI_FORMAT.R16_UINT, 6, 1], [DXGI_FORMAT.R32_UINT, 8, 1]])
+    {
+        h.gpu.calls.length = h.divergences.length = 0;
+        device.IASetIndexBuffer(made.resource, format, offset);
+        device.DrawIndexed(3, 0, 0);
+        device.Draw(3, 0);
+        await h.present();
+        assert.equal(h.gpu.count('drawIndexed'), drawn, `byte ${offset}`);
+        assert.equal(h.gpu.count('draw') > 0, true, 'the draw after it is made');
+        assert.equal(h.divergences.filter(said=>/lost: a draw's indices begin at byte/.test(said))
+            .length, 1 - drawn, h.divergences.join());
+    }
+    assert.deepEqual(h.gpu.errors, []);
+});
+
 test('vertices and indices nobody maps, rewritten in part between draws that still wait for their'
     + ' pipeline, reach each draw as they were when it was made', async()=>{
     const h = harness();
