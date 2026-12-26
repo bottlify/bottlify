@@ -22,19 +22,17 @@ const HIGH: u32 = LONG_WIDE + 1;
 const LOW: u32 = LONG_WIDE + 2;
 pub const HALF: i64 = 0xffff_ffff;
 
-impl Emitter<'_> {
-    /// The piece an instruction of long mode waits for, if any.
-    pub fn long_lacks(&self, one: &Ins) -> Option<Why> {
-        if !self.is_long() {
-            return None;
-        }
-        match one.op {
-            CALL | RET => Some(Why::LongFunction),
-            JMP if one.ops[0].kind != REL => Some(Why::LongFunction),
-            _ => None,
-        }
+/// The piece an instruction of long mode waits for, if any, asked of a whole region before anything
+/// is planned.
+pub fn long_lacks(one: &Ins) -> Option<Why> {
+    match one.op {
+        CALL | RET => Some(Why::LongFunction),
+        JMP if one.ops[0].kind != REL => Some(Why::LongFunction),
+        _ => None,
     }
+}
 
+impl Emitter<'_> {
     /// A doubleword turned or shifted by nothing is written all the same, the half above it gone.
     pub fn unmoved(&mut self, dst: &Operand) {
         if self.is_long() && dst.is_reg(4) {

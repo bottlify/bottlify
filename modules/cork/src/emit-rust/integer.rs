@@ -89,9 +89,6 @@ impl Emitter<'_> {
     pub fn emit_instruction(&mut self, live: bool) {
         let one = *self.current();
         let (dst, src) = (&one.ops[0], &one.ops[1]);
-        if let Some(why) = self.long_lacks(&one) {
-            return self.nope(why, one.eip);
-        }
         if one.near && one.memory && !matches!(one.op, LEA | LEAVE) {
             // Sixteen bits of address are met in `lea` alone.
             self.refuse(Refused::NoLowering);

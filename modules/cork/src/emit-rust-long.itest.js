@@ -52,7 +52,10 @@ function compared(programs, { jobs = [{ entryTop: 0, copies: true }], all = fals
     const left = new Map();
     /** @type {Set<string>} */
     const taken = new Set();
-    let same = 0, met = 0;
+    let same = 0;
+    // What each is emitted under is drawn, so that no layout goes with one stack or host alone.
+    const next = random(1);
+    const oneOf = (/** @type {readonly any[]} */ list)=>list[Math.floor(next() * list.length)];
     for (const code of programs)
     {
         const region = formRegion(address=>code[address - CODE_AT] ?? held?.get(address)
@@ -64,14 +67,14 @@ function compared(programs, { jobs = [{ entryTop: 0, copies: true }], all = fals
         {
             continue;
         }
-        const number = met++;
-        const { layout, options } = LAYOUTS[number % LAYOUTS.length];
-        const job = jobs[number % jobs.length];
-        const { features } = HOSTS[Math.floor(number / LAYOUTS.length) % HOSTS.length];
+        const { name: under, layout, options } = oneOf(LAYOUTS);
+        const job = oneOf(jobs);
+        const { features } = oneOf(HOSTS);
+        const looseStacks = oneOf([true, false]);
         const emitted = (/** @type {any} */ by)=>{
             emitFirstBy(by);
             const { module, rows } = emitBatch([{ region, ...job }], layout, features, {
-                ...OPTIONS, looseStacks: number % 2 === 0, ...options,
+                ...OPTIONS, looseStacks, ...options,
                 ...atomic === undefined ? {} : { atomic } });
             emitFirstBy(null);
             return { module: Buffer.from(module), rows: structuredClone(rows) };
@@ -84,7 +87,8 @@ function compared(programs, { jobs = [{ entryTop: 0, copies: true }], all = fals
             continue;
         }
         const wanted = emitted(null);
-        const name = Buffer.from(code).toString('hex');
+        const name = `${Buffer.from(code).toString('hex')}, ${under}, ${JSON.stringify(
+            { ...job, ...features, looseStacks })}`;
         assert.ok(got.module.equals(wanted.module), `${name}: the module`);
         assert.deepEqual(got.rows, wanted.rows, `${name}: the rows`);
         (all ? region.blocks.flatMap(({ instructions })=>instructions) : [first])
@@ -434,9 +438,9 @@ function *everyLoop(){
             {
                 for (const [at, ...past] of [[0x0c], [0x4c, 5]])
                 {
-                    // Once for each layout.
-                    yield *LAYOUTS.map(()=>back([0x0f, 0xb6, at, 0x06, ...past, 0x88, at, 0x07,
-                        ...past, ...kept, ...step, 0x48, 0x39, last]));
+                    const turn = [0x0f, 0xb6, at, 0x06, ...past, 0x88, at, 0x07, ...past, ...kept,
+                        ...step, 0x48, 0x39, last];
+                    yield *Array.from({ length: 6 }, ()=>back(turn));
                 }
             }
         }
@@ -448,6 +452,18 @@ test('loops whose accesses are tested for many turns at once: the same', t=>{
     t.diagnostic(`${same} the same`);
     assert.deepEqual([...left.keys()], []);
     assert.ok(same >= LOOPS, `${same} loops`);
+});
+
+test('a loop that stores where no program reaches is left by both', ()=>{
+    // mov [rdi], eax; mov [0xffffffff80000000], eax; add rdi, 4; cmp rdi, rdx; jne back.
+    const code = [0x89, 0x07, 0x89, 0x04, 0x25, 0, 0, 0, 0x80, 0x48, 0x83, 0xc7, 4, 0x48, 0x39,
+        0xd7, 0x75, 0xee];
+    const { same, left } = compared([code]);
+    assert.deepEqual([same, [...left.keys()]], [0, ['shape']]);
+    const region = formRegion(address=>code[address - CODE_AT] ?? 0xf4, CODE_AT, { mode: MODE_64 });
+    const { rows } = emitBatch([{ region, entryTop: 0, copies: true }], LAYOUTS[0].layout,
+        HOSTS[0].features, OPTIONS);
+    assert.match(rows.text.join(), /unchecked turn charges/);
 });
 
 /** What sets the flags, each way the record keeps them. */

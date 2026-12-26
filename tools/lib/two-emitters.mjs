@@ -58,6 +58,8 @@ export function layoutsOf(bits){
         { name: 'space', layout: ownLayout(space), options: {} },
         { name: 'space in a run', options: flat,
             layout: inRun(ownLayout({ ...space, stateAt: RAM }), RUN) },
+        { name: 'space, code past 4 GiB', options: {},
+            layout: ownLayout({ ...space, codeBase: 2 ** 32 }) },
         { name: 'memory64', options: {}, layout: ownLayout({ ...space, stateAt: RAM,
             address: 'i64', entryBytes: 8 }) },
     ];
@@ -121,11 +123,16 @@ const dirtyRoom = (/** @type {number} */ length)=>
  * The corpus in batches, each region under each option set, layout and host in turn, so that
  * every kind of one meets every kind of the others somewhere.
  *
- * @param {32 | 64} bits @param {{ regions?: number, sequences?: number, size?: number }} [of]
+ * @param {32 | 64} bits
+ * @param {{ regions?: number, sequences?: number, size?: number,
+ *     programs?: Iterable<{ name: string, code: Uint8Array, at: number, entry: number }>
+ * }} [of]  programs: these in the corpus' place
  * @returns {Generator<Batch>}
  */
-export function* batchesOf(bits, { regions, sequences, size = 9 } = {}){
-    const all = [...corpus(bits, regions, sequences)];
+export function* batchesOf(bits, { regions, sequences, size = 9,
+    programs = corpus(bits, regions, sequences) } = {})
+{
+    const all = [...programs];
     const layouts = layoutsOf(bits);
     const form = bits === 64 ? { mode: MODE_64 } : {};
     let turn = 0;
