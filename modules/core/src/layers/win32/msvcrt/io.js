@@ -808,6 +808,7 @@ export function createDescriptors(host){
         const written = writeAt(host.files, descriptor.node, descriptor.position, bytes);
         descriptor.position += written;
         descriptor.ahead = null;
+        written < bytes.length && host.errno?.(ENOSPC);
         return written;
     };
 
@@ -920,11 +921,13 @@ export function createDescriptors(host){
             done += state.taken;
             if (state.short || state.output?.short)
             {
+                state.short && host.errno?.(ENOSPC);
                 break;
             }
             asked = state.full && state.taken === 0 ? asked + 1 : 0;
             if (state.full && !roomAgain(files, file.node, asked))
             {
+                host.errno?.(ENOSPC);
                 break;
             }
         }
@@ -2026,7 +2029,6 @@ export function createIoFunctions(host, descriptors){
                 const stored = descriptors.putGuest(descriptor, guest, from, wanted);
                 if (stored < wanted)
                 {
-                    fail(ENOSPC);
                     return -1;
                 }
                 return wanted;

@@ -7,7 +7,7 @@
 import { formatToString, guestAccess } from './format.js';
 import { cdecl, variadic } from './cdecl.js';
 import { createScanStore, runScan } from './scan.js';
-import { EBADF, EILSEQ, EINVAL, ENOSPC } from './globals.js';
+import { EBADF, EILSEQ, EINVAL } from './globals.js';
 import { createDescriptors, LF, settle } from './io.js';
 import {
     O_U16TEXT, O_U8TEXT, O_WTEXT, textOfUnits, unitsOf, unitsOfText,
@@ -564,6 +564,12 @@ export function createStdioFunctions(host){
         return attempt();
     };
 
+    /** What a stream whose descriptor was closed under it stores: none, EBADF. */
+    const closedUnder = ()=>{
+        fail(EBADF);
+        return 0;
+    };
+
     /**
      * Writes the caller's bytes and answers with how many were stored; a
      * short write is an error the stream keeps.
@@ -572,10 +578,9 @@ export function createStdioFunctions(host){
      */
     const emit = (stream, bytes)=>{
         const descriptor = descriptorOf(stream);
-        const stored = descriptor ? descriptors.put(descriptor, bytes) : 0;
+        const stored = descriptor ? descriptors.put(descriptor, bytes) : closedUnder();
         if (stored < bytes.length)
         {
-            fail(ENOSPC);
             raise(stream, IOERR);
         }
         return stored;
@@ -1136,10 +1141,10 @@ export function createStdioFunctions(host){
                 }
                 const descriptor = descriptorOf(stream);
                 const stored = descriptor
-                    ? descriptors.putGuest(descriptor, guest, wholeAddress(buffer), wanted) : 0;
+                    ? descriptors.putGuest(descriptor, guest, wholeAddress(buffer), wanted)
+                    : closedUnder();
                 if (stored < wanted)
                 {
-                    fail(ENOSPC);
                     raise(stream, IOERR);
                 }
                 return Math.floor(stored / (size >>> 0));

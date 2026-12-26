@@ -72,6 +72,34 @@ test('a stream reads whole elements, tells its position, seeks and closes', ()=>
     assert.equal(fns.ftell.handler([stream]), -1);
 });
 
+test('a short fwrite says why: ENOSPC on a full disk, EBADF where its descriptor was closed under'
+    + ' it', ()=>{
+    const { memory, files } = build();
+    /** @type {number[]} */
+    const errno = [];
+    const host = { guest: memory.guest, allocate: memory.allocate, free: ()=>true, files,
+        iob: ()=>IOB, errno: (/** @type {number} */ code)=>errno.push(code) };
+    const descriptors = createDescriptors(host);
+    const fns = /** @type {any} */ (createStdioFunctions({ ...host, descriptors }));
+    const stream = fns.fopen.handler([memory.put('C:\\out.bin'), memory.put('wb')]);
+    const from = memory.put('abcd');
+    const { write } = files;
+    files.write = ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    };
+    errno.length = 0;
+    assert.equal(fns.fwrite.handler([from, 1, 4, stream]), 0);
+    assert.deepEqual(errno, [28]);
+    files.write = write;
+    fns.clearerr.handler([stream]);
+    // As _close(_fileno(stream)) does.
+    descriptors.close(memory.bytes[stream + 16]);
+    errno.length = 0;
+    assert.equal(fns.fwrite.handler([from, 1, 4, stream]), 0);
+    assert.deepEqual(errno, [9]);
+    assert.notEqual(fns.ferror.handler([stream]), 0);
+});
+
 test('a file that is not there is null to open for reading, and made to open for writing', ()=>{
     const { memory, files, fns } = build();
     const path = memory.put('C:\\new.txt');
