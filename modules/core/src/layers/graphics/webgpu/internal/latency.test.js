@@ -72,6 +72,164 @@ test('three frames in flight answer at once; the fourth waits for the oldest to 
         assert.equal(h.present(), null, 'and with the device caught up nothing waits');
     });
 
+/**
+ * The bound's rules over plain lists, for the two ways of telling it to be held against.
+ * @param {number} limit @param {() => number} now
+ */
+function modelOf(limit, now){
+    const said = { frames: 0, over: 0, peak: 0, held: 0, heldMs: 0, timed: 0, toQueueMs: 0,
+        gpuMs: 0 };
+    /** @type {Map<number, number>} */
+    const recordedAt = new Map();
+    /** @type {{ recorded: number, queued: number }[]} */
+    const onQueue = [];
+    /** @type {{ ticket: number, since: number, state: { settled: boolean } }[]} */
+    const waiting = [];
+    let lastDone = -Infinity;
+    const over = ()=>{
+        said.over++;
+        while (waiting.length > 0 && said.over >= waiting[0].ticket - limit)
+        {
+            const [one] = waiting.splice(0, 1);
+            one.state.settled = true;
+            said.heldMs += now() - one.since;
+        }
+    };
+    return {
+        recorded(){
+            recordedAt.set(++said.frames, now());
+            said.peak = Math.max(said.peak, said.frames - said.over);
+            const state = { settled: false };
+            if (limit > 0 && said.frames - said.over > limit)
+            {
+                said.held++;
+                waiting.push({ ticket: said.frames, since: now(), state });
+            }
+            return state;
+        },
+        /** @param {number} ticket */
+        submitted: ticket=>void onQueue.push({ recorded: Number(recordedAt.get(ticket)),
+            queued: now() }),
+        dropped: over,
+        /** @param {number} count */
+        finish(count){
+            for (const one of onQueue.splice(0, count))
+            {
+                said.timed++;
+                said.toQueueMs += one.queued - one.recorded;
+                said.gpuMs += now() - Math.max(one.queued, lastDone);
+                lastDone = now();
+                over();
+            }
+        },
+        diagnostics: ()=>({ limit, counting: true, inFlight: said.frames - said.over,
+            peak: said.peak, frames: said.frames, held: said.held, heldMs: said.heldMs,
+            waiting: waiting.length, timed: said.timed, toQueueMs: said.toQueueMs,
+            gpuMs: said.gpuMs }),
+    };
+}
+
+for (const how of ['calls', 'promises'])
+{
+    test(`frames told by ${how} are counted, held and let go of by the bound's rules`, async()=>{
+        for (let seed = 1; seed <= 60; seed++)
+        {
+            let state = seed;
+            const next = (/** @type {number} */ below)=>{
+                state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+                return (state >>> 8) % below;
+            };
+            let clock = 0;
+            const now = ()=>clock;
+            const limit = next(4);
+            const model = modelOf(limit, now);
+            const gpu = createFakeDevice({ workDone: true });
+            const latency = createFrameLatency({ queue: gpu.queue, limit, now });
+            const { frames } = latency;
+            /** What is said of a frame recorded, by the way under test. */
+            const record = ()=>{
+                if (how === 'calls')
+                {
+                    const ticket = frames.recorded();
+                    return { held: frames.held(), submit: ()=>frames.submitted(ticket),
+                        drop: ()=>frames.dropped(ticket) };
+                }
+                /** @type {(value?: unknown) => void} */
+                let submit = ()=>{};
+                /** @type {(why?: Error) => void} */
+                let drop = ()=>{};
+                const replayed = new Promise((yes, no)=>{
+                    submit = yes;
+                    drop = no;
+                });
+                return { held: latency.queued(replayed), submit, drop };
+            };
+            /** @type {{ settled: boolean }[]} */
+            const waits = [];
+            /** @type {{ settled: boolean }[]} */
+            const wanted = [];
+            /** Those not on the queue yet. */
+            const replays = /** @type {{ ticket: number, submit: () => void,
+             *     drop: () => void }[]} */ ([]);
+            for (let step = 0; step < 120; step++)
+            {
+                clock += next(5);
+                // In every third a load first: more frames wait for their pipelines than usual.
+                const what = step < 40 && seed % 3 === 0 ? 0 : next(10);
+                if (what < 5)
+                {
+                    const { held, ...told } = record();
+                    wanted.push(model.recorded());
+                    waits.push(watch(held));
+                    replays.push({ ticket: wanted.length, ...told });
+                }
+                else if (what < 9 && replays.length > 0)
+                {
+                    // Several devices draw on one queue: not always the oldest.
+                    const [one] = replays.splice(next(3) === 0 ? next(replays.length) : 0, 1);
+                    if (next(8) === 0)
+                    {
+                        one.drop();
+                        model.dropped();
+                    }
+                    else
+                    {
+                        gpu.queue.submit([]);
+                        one.submit();
+                        model.submitted(one.ticket);
+                    }
+                    // Said again, as by a snapshot that fails after its frame: nothing.
+                    next(4) || one.drop();
+                }
+                else
+                {
+                    const count = next(3);
+                    gpu.finish(count);
+                    model.finish(count);
+                }
+                await drain();
+                assert.deepEqual(waits, wanted, `seed ${seed}, step ${step}`);
+                assert.deepEqual(latency.diagnostics(), model.diagnostics(),
+                    `seed ${seed}, step ${step}`);
+            }
+            assert.ok(waits.length > 30);
+        }
+    });
+}
+
+test('a frame told by calls and not held makes nothing here', async()=>{
+    const queue = { onSubmittedWorkDone: ()=>({ then: (/** @type {() => void} */ done)=>done() }) };
+    const { frames } = createFrameLatency({ queue, now: ()=>0 });
+    assert.equal(await bytesMadeIn('webgpu/internal/latency.js', ()=>{
+        for (let frame = 0; frame < 500; frame++)
+        {
+            const ticket = frames.recorded();
+            assert.equal(frames.held(), null);
+            frames.submitted(ticket);
+        }
+    }), 0);
+});
+
 test('a frame counts from the call until the device finishes the work submitted with it',
     async()=>{
         // A replay reaches the queue after its pipelines exist, so the frames a

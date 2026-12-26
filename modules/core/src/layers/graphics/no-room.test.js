@@ -13,10 +13,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../cache/testing.fixture.js';
+import { D3DERR_TOOMANYVERTICES } from './d3d7/constants.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './d3d9/constants.js';
 import { createDirect3D8 } from './d3d8/device.js';
 import { createDirect3D9 } from './d3d9/device.js';
-import { D3DERR_TOOMANYVERTICES } from './d3d7/constants.js';
 import { createDirect3D7 } from './d3d7/device.js';
 import { createDirectDraw } from './ddraw/objects.js';
 import {
@@ -265,14 +265,17 @@ test('DirectDraw and Direct3D 7: what the heap has no room for is refused, and n
         const buffers = (/** @type {number} */ numVertices)=>
             d3d.createVertexBuffer({ caps: 0, fvf: FVF.XYZ | FVF.DIFFUSE, numVertices });
         refusedAtEach('a vertex buffer', heap, ()=>buffers(100).hr, references);
-        // Past 4 GiB, and the most a description can name: too many, before the heap is asked.
+        // More than an index reaches is refused as that, and the heap is not asked: past 4 GiB,
+        // and the most a description can name (ddraw7 of Wine's asks for 64 GiB).
+        const { asked } = heap;
         for (const count of [2 ** 28 + 1, 2 ** 32 - 1])
         {
             const before = references();
             const { hr, buffer } = buffers(count);
-            assert.deepEqual([hr, buffer], [D3DERR_TOOMANYVERTICES, null], `${count} vertices`);
+            assert.deepEqual([hr, buffer], [D3DERR_TOOMANYVERTICES, null], `${count} of them`);
             assert.equal(references(), before);
         }
+        assert.equal(heap.asked, asked);
         /** @type {{ data?: number, size?: number }} */
         const lock = {};
         assert.equal(buffers(100).buffer.Lock(0, lock), D3D_OK, 'and a smaller one is made');

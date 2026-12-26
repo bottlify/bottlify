@@ -52,6 +52,7 @@ import {
 } from '../d3d9/interfaces.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
+import { lendPlay, lendTally } from '../remote/lend-tally.js';
 import { loopbackDirect3D } from '../remote/loopback.js';
 import { spaceLending } from '../remote/lending.fixture.js';
 import { createMemory } from '@bottlify/cellar';
@@ -82,6 +83,7 @@ const HWND = 0x00010044;
 const UNWRITTEN = 0xcd;
 
 const D3D_OK = 0;
+const D3DERR_DEVICELOST = 0x88760868;
 const D3DFMT_A8R8G8B8 = 21;
 const D3DFMT_X8R8G8B8 = 22;
 const D3DFMT_R5G6B5 = 23;
@@ -269,16 +271,25 @@ function machine(version, options){
     const divergences = [];
     /** @param {string} api @param {string} detail */
     const divergence = (api, detail)=>divergences.push(`${api}: ${detail}`);
+    /** Told of the GPU gone, by each device that asked. @type {(() => void)[]} */
+    const losing = [];
+    /** @param {() => void} watcher */
+    const onDeviceLost = watcher=>{
+        losing.push(watcher);
+        return ()=>{};
+    };
     const libraries = createGraphicsLibraries({
         scratches: testScratch,
         graphics: {
             create: ()=>(space
                 ? loopbackDirect3D(version.factory,
-                    { ...deviceRooms(), divergence, guest: services.guest,
+                    { ...deviceRooms(), divergence, onDeviceLost, guest: services.guest,
+                        // In the program's memory, or nothing could be lent of them.
+                        allocate, free: ()=>{},
                         watchWrites: createWriteClock({ take: host.takeWrites,
                             epochs: ()=>[] }, space).watch },
                     spaceLending(space, host.framesAt(), services.writeMemory))
-                : version.factory({ divergence })),
+                : version.factory({ divergence, onDeviceLost })),
             available: ()=>false,
             card: ()=>videoCard({ vendor: 'nvidia' }),
         },
@@ -441,7 +452,9 @@ function machine(version, options){
     /** @param {number[]} words */
     const put = words=>host.writePhysical(DATA, new Uint8Array(new Uint32Array(words).buffer));
 
-    return { call, release, put, held, divergences, made, fellBack, version };
+    const lose = ()=>losing.forEach(told=>told());
+
+    return { call, release, put, lose, held, divergences, made, fellBack, version };
 }
 
 /** @typedef {ReturnType<typeof machine>} Machine */
@@ -656,6 +669,31 @@ const createTexture = (version, name)=>({
 });
 
 /**
+ * The shader constants of a version: what a call's name ends with, how many registers there are
+ * and the words of each.
+ *
+ * @param {Version} version @returns {[string, number, number][]}
+ */
+const constantsOf = version=>(version.nine
+    ? ['Vertex', 'Pixel'].flatMap(stage=>/** @type {[string, number, number][]} */ ([
+        [`${stage}ShaderConstantF`, stage === 'Vertex' ? 256 : 224, 4],
+        [`${stage}ShaderConstantI`, 16, 4], [`${stage}ShaderConstantB`, 16, 1]]))
+    : [['VertexShaderConstant', 256, 4], ['PixelShaderConstant', 8, 4]]);
+
+/**
+ * Four registers read back, all a process's room for an answer holds.
+ *
+ * @param {string} name @param {number} start @param {number} width  words of one
+ * @param {number} [count] @param {boolean} [none]  with no pointer
+ * @returns {Step}
+ */
+const getConstants = (name, start, width, count = 4, none = false)=>({
+    label: `Get${name}(${hex(start)}, ${none ? 'NULL' : count})`,
+    run: m=>m.call('device', `Get${name}`, [start, none ? 0 : OUT, count],
+        { out: 4 * width * 4 }),
+});
+
+/**
  * Every getter over the whole of its domain, edges included: what the
  * process answers for each.
  *
@@ -682,6 +720,9 @@ const sweep = (version, states)=>{
         ...TEXTURE_NAMES.flatMap(texture=>[...Array.from({ length: 6 }, (unused, level)=>level),
             ...EDGE_LEVELS].map(level=>get.levelDesc(texture, level))),
         ...TEXTURE_NAMES.map(texture=>get.levelDesc(texture, 0, true)),
+        ...constantsOf(version).flatMap(([name, registers, width])=>
+            Array.from({ length: registers / 4 + 1 }, (unused, k)=>
+                getConstants(name, k * 4, width))),
     ];
     return {
         label: 'every getter',
@@ -834,6 +875,24 @@ function randomStep(version, states, rng, skip){
         }],
         ['GetSamplerState', version.nine ? 10 : 0, ()=>get.samplerState(sampler(), samplerType(),
             none())],
+        ['SetConstants', 10, ()=>{
+            const [name, registers, width] = rng.pick(constantsOf(version));
+            const start = rng.chance(0.8) ? rng.int(8) : registers - rng.int(5);
+            const count = rng.int(5);
+            const words = Array.from({ length: Math.max(count * width, 1) }, ()=>value(rng));
+            const how = through('SetConstants');
+            return { label: `Set${name}(${hex(start)}, ${words.map(hex).join(' ')}, ${count})`
+                + `${how.host ? ' host' : ''}`,
+            run: m=>{
+                m.put(words);
+                return m.call('device', `Set${name}`, [start, DATA, count], how);
+            } };
+        }],
+        ['GetConstants', 6, ()=>{
+            const [name, registers, width] = rng.pick(constantsOf(version));
+            return getConstants(name, rng.chance(0.8) ? rng.int(8) : registers - rng.int(5), width,
+                rng.int(5), none());
+        }],
         ['SetViewport', 6, ()=>{
             const words = viewport(rng, skip.has('signalling NaN viewport'));
             const how = through('SetViewport');
@@ -1139,7 +1198,7 @@ function gate(version, options, seeds, length, skip){
 const KNOWN = new Set();
 
 const SEEDS = Array.from({ length: 12 }, (unused, i)=>1 + i);
-const LENGTH = 300;
+const LENGTH = 400;
 
 /**
  * Asserts the gate found nothing, and that it reached what it is for: each
@@ -1180,6 +1239,7 @@ function passed(version, { wrong, split }){
     }
     const setters = ['SetRenderState', 'SetTransform', 'SetTextureStageState', 'SetViewport',
         ...(version.nine ? ['SetSamplerState'] : ['SetVertexShader', 'SetPixelShader'])];
+    setters.push(...constantsOf(version).map(([name])=>`Set${name}`));
     for (const name of setters)
     {
         assert.ok(split('device', name).guest > 10, `${name} taken in the ring`);
@@ -1268,6 +1328,40 @@ const setAndRead = version=>{
         get.stageState(0, D3DTSS_COLOROP),
     ];
 };
+
+test('a lost device keeps its states, set in the ring before it went and after', async()=>{
+    for (const version of [D3D9, D3D8])
+    {
+        const states = answered(version);
+        const rng = random(5);
+        const left = new Set(['Reset', 'SetRenderTarget', 'CreateTexture', 'LockRect', 'acquire']);
+        const some = (/** @type {number} */ count)=>Array.from({ length: count },
+            ()=>randomStep(version, states, rng, left));
+        const cooperative = step('TestCooperativeLevel',
+            m=>m.call('device', 'TestCooperativeLevel', []));
+        for (const recorded of [undefined, await recordedRuns(2)])
+        {
+            const alone = machine(version, { guestCode: true, recorded });
+            setup(version).forEach(one=>one.run(alone));
+            assert.equal(cooperative.run(alone), hex(D3D_OK));
+            alone.lose();
+            assert.equal(cooperative.run(alone), hex(D3DERR_DEVICELOST), 'the loss is one');
+            assert.deepEqual(scripted(version, { guestCode: true, recorded }, [
+                ...some(40), cooperative,
+                step('the GPU gone', m=>{
+                    m.lose();
+                    return [];
+                }),
+                cooperative, sweep(version, states), ...some(40), cooperative,
+                step('Reset', m=>{
+                    m.put(version.present(64, 64));
+                    return m.call('device', 'Reset', [DATA]);
+                }),
+                cooperative, ...some(20), sweep(version, states),
+            ]), [], `${version.dll}${recorded ? ', recorded' : ''}`);
+        }
+    }
+});
 
 test('a setter kept as a trap is one the getters in the guest read', ()=>{
     for (const version of [D3D9, D3D8])
@@ -1378,3 +1472,76 @@ test('a device recorded for a graphics worker hands out its targets in the guest
             `${version.dll}: to the host only for the depth surface's first reference`);
     }
 });
+
+const [POINTS, LINE_STRIP, TRIANGLES, STRIP, FAN] = [1, 3, 4, 5, 6];
+const [D3DRS_FILLMODE, D3DRS_SHADEMODE] = [8, 9];
+
+/**
+ * Draws of a managed buffer's vertices, in the ring or not, each after the states that say what
+ * the processor reads of them (`reportProcessorReads`): points and wireframe are made of the
+ * vertices, a fan's and a flat strip's triangles are laid anew.
+ *
+ * @param {Version} version @param {Random} rng @returns {Step[]}
+ */
+const drawing = (version, rng)=>{
+    /** @param {string} name @param {number[]} args @returns {Step} */
+    const made = (name, args)=>step(`${name}(${args.join(', ')})`,
+        m=>m.call('device', name, args));
+    /** A draw, then a call of the host's: the ring is played, a draw at a time. */
+    const drawn = (/** @type {string} */ name, /** @type {number[]} */ args)=>step(
+        `${name}(${args.join(', ')})`, m=>[m.call('device', name, args),
+            m.call('device', 'GetRenderState', [D3DRS_FILLMODE, OUT], { host: true, out: 4 })]);
+    const draws = Array.from({ length: 60 }, ()=>{
+        const type = rng.pick([POINTS, LINE_STRIP, TRIANGLES, STRIP, FAN]);
+        const [first, count] = [rng.int(8) * 3, 1 + rng.int(6)];
+        const indexed = rng.chance(0.5);
+        return [
+            ...rng.chance(0.6) ? [made('SetRenderState', [D3DRS_FILLMODE, 1 + rng.int(3)])] : [],
+            ...rng.chance(0.4) ? [made('SetRenderState', [D3DRS_SHADEMODE, 1 + rng.int(2)])] : [],
+            drawn(indexed ? 'DrawIndexedPrimitive' : 'DrawPrimitive', indexed
+                ? [type, ...version.nine ? [0] : [], 0, 32, first, count] : [type, first, count]),
+        ];
+    });
+    return [
+        step('CreateVertexBuffer', m=>m.call('device', 'CreateVertexBuffer', [64 * 16, 8, 0x42,
+            D3DPOOL_MANAGED, KEPT, ...version.nine ? [0] : []],
+        { keep: 'vertices', kind: 'texture' })),
+        step('CreateIndexBuffer', m=>m.call('device', 'CreateIndexBuffer', [64 * 2, 8, 101,
+            D3DPOOL_MANAGED, KEPT, ...version.nine ? [0] : []],
+        { keep: 'indices', kind: 'texture' })),
+        made(version.nine ? 'SetFVF' : 'SetVertexShader', [0x42]),
+        step('SetStreamSource', m=>m.call('device', 'SetStreamSource',
+            version.nine ? [0, '@vertices', 0, 16] : [0, '@vertices', 16])),
+        step('SetIndices', m=>m.call('device', 'SetIndices',
+            version.nine ? ['@indices'] : ['@indices', 0])),
+        made('BeginScene', []),
+        ...draws.flat(),
+    ];
+};
+
+test('a draw in the ring lends the graphics worker what one made by the engine at once does',
+    async()=>{
+        // The engine reads the states a draw's reads hang on from its own device. What it did
+        // not lend the worker finds all the same while the program leaves it be, so a picture
+        // says nothing: the pieces lent are compared.
+        for (const version of [D3D9, D3D8])
+        {
+            const runs = await recordedRuns(2);
+            const [ring, trap] = [true, false].map((guestCode, k)=>{
+                const m = machine(version, { guestCode, recorded: [runs[k]] });
+                setup(version).forEach(one=>one.run(m));
+                return drawing(version, random(version.nine ? 9 : 8)).map(one=>{
+                    lendPlay(true);
+                    // Where a buffer was put is the heap's, and each process has its own.
+                    const answer = /^Create/.test(one.label) ? [one.run(m)].slice(1)
+                        : [one.run(m)].flat();
+                    const { lends = 0, bytes = 0 } = lendTally.kinds.other ?? {};
+                    lendPlay(false);
+                    return `${one.label}: ${answer.join(', ')}, ${lends} lent of ${bytes} bytes`;
+                });
+            });
+            assert.deepEqual(ring, trap, version.dll);
+            const lent = ring.filter(line=>/ [1-9]\d* lent/.test(line)).length;
+            assert.ok(lent > 15, `${version.dll}: ${lent} draws lent anything`);
+        }
+    });
