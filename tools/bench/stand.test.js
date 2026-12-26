@@ -23,11 +23,11 @@ import { createCorkHost } from '../../modules/core/src/layers/cpu/internal/cork-
 import { createMemory } from '@bottlify/cellar';
 import { testAccount } from '../../modules/core/src/layers/cpu/testing.fixture.js';
 import * as engine from '../../modules/cork/src/index.js';
-import { quantile, recordFor, sameWork, warmWorkMs, workOf } from './stand.js';
+import { quantile, recordFor, runMemoryOf, sameWork, warmWorkMs, workOf } from './stand.js';
 import { withoutFaultingTailCalls } from '../../modules/core/src/tail-calls.js';
 
 const expected = JSON.parse(readFileSync(new URL('expected.json', import.meta.url), 'utf8'));
-const arm = { createCorkHost, createRunAccount: testAccount, engine };
+const arm = { createCorkHost, createRunAccount: testAccount, engine, run: await runMemoryOf() };
 
 /** @param {string} name */
 const workloadOf = name=>{
@@ -53,14 +53,13 @@ for (const [at, cork] of expected.settings.entries())
 }
 
 for (const [what, other] of /** @type {[string, Record<string, any>][]} */ ([
-    ['a Cellar space', { space: 64 }], ['no predicted callees', { cork: { callTargets: false } }]]))
+    ['a space of 64 GiB', { space: 64 }],
+    ['no predicted callees', { cork: { callTargets: false } }]]))
 {
-    test(`an arm with ${what} computes what the record does`, async t=>{
-        const run = other.space ? await createMemory({ memory: { hot: 256 << 20 } }) : null;
-        t.after(()=>run?.close());
+    test(`an arm with ${what} computes what the record does`, async()=>{
         for (const name of ['vcall-x87', 'vcall-x64'])
         {
-            const { retired, eax } = await workOf({ ...arm, ...other, run }, workloadOf(name),
+            const { retired, eax } = await workOf({ ...arm, ...other }, workloadOf(name),
                 expected.warm);
             const recorded = expected.workloads[name].work[0];
             assert.deepEqual({ retired, eax }, { retired: recorded.retired, eax: recorded.eax },
@@ -109,7 +108,7 @@ test('a workload of many regions is warmed longer, up to a ceiling, never under 
     assert.equal(warmWorkMs(9000, 10), 9000, 'what was asked when it is more');
 });
 
-test('the command runs a flat stand, with no space to place its workspace', ()=>{
+test('the command holds its own workloads to the record', ()=>{
     const { status, stdout, stderr } = spawnSync(process.execPath,
         [fileURLToPath(new URL('./stand.mjs', import.meta.url)), '--work', '--only', 'vcall'],
         { encoding: 'utf8' });

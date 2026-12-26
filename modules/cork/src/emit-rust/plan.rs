@@ -766,9 +766,6 @@ pub struct Asked<'a> {
     pub heads: T<i32>,
     /// A read's pages are tested as a store's are.
     pub check_reads: bool,
-    /// A read costs no test, so it is grouped with others only where a store is: flat memory that
-    /// is the RAM itself, where it is wrapped.
-    pub free_reads: bool,
     /// No access is tested with another.
     pub alone: bool,
 }
@@ -810,7 +807,6 @@ struct Planner<'a> {
     /// Reads of the region are left to their frames' tests: only a store has its pages tested. A
     /// block planned alone tests them all.
     masked: bool,
-    free_reads: bool,
     /// Where the 4 GiB block of its code begins.
     code: i64,
     plan: WindowPlan,
@@ -1034,7 +1030,7 @@ impl Planner<'_> {
         // A frame's delta is held for a fixed address below 4 GiB alone.
         let fixed = b < 0 && j < 0 && (self.word() == 4 || (0..1 << 32).contains(&off))
             && off & 0xffff <= 0x10000 - w.size;
-        let wanted = if self.masked { w.store || !fresh && !fixed && !self.free_reads } else { !fresh };
+        let wanted = if self.masked { w.store || !fresh && !fixed } else { !fresh };
         if id == 0 && wanted {
             let group = self.groups[g];
             id = self.plan.add(self.arena, (group.form & 31) - 1, (group.form >> 5 & 31) - 1,
@@ -1418,7 +1414,6 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
         region: *region,
         descriptors: asked.sources.descriptors,
         masked: asked.edges.is_some() && !asked.check_reads,
-        free_reads: asked.free_reads,
         code: asked.code,
         plan,
         values: Values::new(asked.regs),
@@ -1549,6 +1544,9 @@ pub struct Stream {
     pub stride: i64,
     pub store: bool,
     pub tested: bool,
+    /// Where in sixteen bytes its accesses lie that are to lie on a boundary, `NOWHERE` where none
+    /// is and `APART` where not all can, or not at every turn.
+    pub align: i32,
     id: i32,
     /// The local that holds its frame's delta, or -1.
     pub local: i32,
@@ -1576,9 +1574,18 @@ pub struct LoopPlan {
     pub forward: bool,
 }
 
+const NOWHERE: i32 = -1;
+const APART: i32 = -2;
+
+/// Whether an instruction's 16-byte operand is to lie on its boundary (`onBoundary`).
+pub fn on_boundary(op: u16) -> bool {
+    !matches!(op, MOVUPS | MOVUPD | MOVDQU | LDDQU | PCMPESTRI | PCMPESTRM | PCMPISTRI | PCMPISTRM
+        | CMPXCHG16B)
+}
+
 /// A loop's streams, or none where no access has a form of its own over the turns.
-pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usize, code_block: i64)
-    -> Option<LoopPlan>
+pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usize, code_block: i64,
+    aligned: bool) -> Option<LoopPlan>
 {
     let mut slots: T<u32> = arena.table(code.len(), 0);
     let mut met: Vek<Stream> = arena.list(2 * code.len());
@@ -1615,7 +1622,8 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
             let id = met.items().iter().position(|stream| stream.base == root
                 && stream.index == by && stream.scale == scale).unwrap_or_else(|| {
                     met.push(Stream { base: root, index: by, scale, low: off,
-                        high: off + w.size, stride: 0, store: false, tested: false, id: 0,
+                        high: off + w.size, stride: 0, store: false, tested: false,
+                        align: NOWHERE, id: 0,
                         local: -1 })
                 });
             let stream = &mut met[id];
@@ -1623,6 +1631,10 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
             stream.high = stream.high.max(off + w.size);
             stream.store |= w.store;
             stream.tested |= !reads_only(one);
+            if aligned && w.size == 16 && on_boundary(one.op) {
+                let low = off.rem_euclid(16) as i32;
+                stream.align = if stream.align == NOWHERE || stream.align == low { low } else { APART };
+            }
             ids |= (id as u32 + 1) << (k * 11);
             flags = (w.size as u32) << 1 | if w.store { 1 } else { flags & 1 };
             found += 1;
@@ -1643,6 +1655,9 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
         }
         let stride = values.moved(stream.base) + values.moved(stream.index) * stream.scale;
         if stream.high - stream.low <= 4096 && stride.abs() <= 4096 {
+            if stride % 16 != 0 {
+                stream.align = APART;
+            }
             stream.stride = stride;
             widest = widest.max(stride.abs());
             stream.id = streams.n as i32 + 1;

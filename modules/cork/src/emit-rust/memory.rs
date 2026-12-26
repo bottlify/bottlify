@@ -12,28 +12,22 @@ use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_8U
 use crate::counts::mechanism;
 use crate::decode::{Ins, Operand, MEM, DF};
 use crate::integer::ops_of;
+use crate::places::frame::{self, CHECK as FRAME_CHECK, SEAM as FRAME_SEAM};
+use crate::places::page::{HAS_CODE, WATCH, WRITTEN};
+use crate::places::reach::{NULL_RANGE, WIDEST};
+use crate::places::window::BY_TABLE;
 use crate::plan::{reads_only, LoopPlan, READS_ONLY};
 use crate::region::{exit, lazy, local, name, Emitter, MemPlan, Pushed};
 use crate::Why;
 
 /// The page flags: code there, a write watched for.
 /// The bits that say a frame's bytes are not where its entry points: put out, or trimmed.
-pub const AWAY: i32 = 8 | 16;
-pub const STORE_FLAGS: i32 = 2 | 4;
-const HAS_CODE: i32 = 2;
-const WATCH: i32 = 4;
-const WRITTEN: i32 = 64;
+pub const AWAY: i32 = frame::OUT | frame::TRIMMED;
+pub const STORE_FLAGS: i32 = HAS_CODE | WATCH;
 /// A frame entry's bits under its delta.
-pub const FRAME_ENTRY_BITS: i32 = 0xffff;
-const FRAME_CHECK: i32 = 1;
-const FRAME_SEAM: i32 = 2;
-const NOT_CLOSED: i32 = FRAME_CHECK | 4 | 8 | 16;
-const CLOSED: i32 = FRAME_CHECK | 4;
-/// The window's helper reads the frame table for a page off the run.
-const BY_TABLE: i32 = 4096;
-/// Below it no run begins, and an access this wide needs no more than the run's top.
-const NULL_RANGE: i64 = 0x10000;
-const WIDEST: i64 = 16;
+pub use frame::ENTRY_BITS as FRAME_ENTRY_BITS;
+const NOT_CLOSED: i32 = FRAME_CHECK | frame::CLOSED | AWAY;
+const CLOSED: i32 = FRAME_CHECK | frame::CLOSED;
 /// The bytes whose code is told together.
 const GRANULE: i32 = 32;
 /// An offset of a shared base is at most so far below the address it is of.
@@ -401,21 +395,6 @@ impl Emitter<'_> {
         self.b.at(access, self.cfg.page_flags);
     }
 
-    /// Wraps the address local into the RAM for a read left untested: by a mask where the RAM is a
-    /// power of two; else one past the RAM goes into its top, by no branch.
-    fn wrap_into_ram(&mut self) {
-        let ram = self.cfg.ram_size;
-        self.b.get(local::ADDR);
-        if ram.is_power_of_two() {
-            self.b.i32((ram - 1) as i32).op(op::AND).set(local::ADDR);
-            return;
-        }
-        let below = 1u64 << ram.ilog2();
-        self.b.get(local::ADDR).i32((below - 1) as i32).op(op::AND).i32((ram - below) as i32)
-            .op(op::ADD);
-        self.b.get(local::ADDR).i32(ram as i32).op(op::LT_U).op(op::SELECT).set(local::ADDR);
-    }
-
     fn wraps_read(&self, store: bool) -> bool {
         !store && !self.cfg.check_reads && reads_only(&self.current())
     }
@@ -541,7 +520,7 @@ impl Emitter<'_> {
     /// Whether an access of the run's flat code pushes its base again in place of the address
     /// local, so that accesses by one base are seen to be.
     fn shares_base(&self, operand: &Operand) -> bool {
-        self.cfg.run && self.selected().size() > 0 && operand.size <= 8 && !operand.segmented()
+        self.cfg.flat && self.selected().size() > 0 && operand.size <= 8 && !operand.segmented()
             && (operand.base >= 0 || operand.index >= 0)
             && operand.reaches_whole(self.cfg.width.slot as u8)
             && (operand.base != 4 || operand.index >= 0
@@ -574,7 +553,7 @@ impl Emitter<'_> {
 
     /// Whether an access at an address of its own is looked at as the function is entered.
     pub fn reaches(&mut self, end: i64) -> bool {
-        if !self.has_fixed || !self.cfg.run || end > self.cfg.ram_size as i64 {
+        if !self.has_fixed || !self.cfg.flat || end > self.cfg.ram_size as i64 {
             return false;
         }
         self.fixed_reach = self.fixed_reach.max(end);
@@ -583,7 +562,7 @@ impl Emitter<'_> {
 
     /// A vector as the exit says it: with the region's mark in code flat over a run.
     fn miss_vector(&self, vector: u32) -> u32 {
-        if !self.cfg.run {
+        if !self.cfg.flat {
             return vector;
         }
         let entry = self.region.entry;
@@ -672,15 +651,13 @@ impl Emitter<'_> {
             return;
         }
         if self.wraps_read(store) {
-            if window && !self.cfg.run {
+            if window && !self.cfg.flat {
                 self.window_test(size);
             }
             if !self.cfg.flat {
                 if self.armed < 0 {
                     self.take_frame_entry(size, Pages::Test, held);
                 }
-            } else if !self.cfg.run {
-                self.wrap_into_ram();
             } else if !(stack && self.loose)
                 && !(fixed >= NULL_RANGE && self.reaches(fixed + size as i64)) {
                 self.past_run(size as i64, if window { Held::Window } else { held });
@@ -1032,7 +1009,7 @@ impl Emitter<'_> {
                 continue;
             }
             let own = if self.is_long() { row.start() } else { row.start() as u32 as i64 };
-            if self.cfg.run && reads && row.form & 1023 == 0 && own >= NULL_RANGE
+            if self.cfg.flat && reads && row.form & 1023 == 0 && own >= NULL_RANGE
                 && self.reaches(own + row.width as i64) {
                 continue;
             }
@@ -1280,22 +1257,19 @@ impl Emitter<'_> {
                     .op(op::ADD_64).op(op::OR_64).i64(32).op(op::SHR_U_64);
                 self.past_space();
                 self.b.op(op::OR).get(local::T64).op(op::WRAP).set(local::ADDR);
+                self.stream_aligned(stream.align, from);
                 if self.in_space() {
                     let whole = self.lazy(lazy::WHOLE);
                     self.b.get(local::T64).set(whole);
                 }
             } else {
                 self.b.i32(from as i32).op(op::ADD).set(local::ADDR);
+                self.stream_aligned(stream.align, from);
             }
             let whole = self.is_long() || stream.store || stream.tested || self.cfg.check_reads
                 || width > self.cfg.ram_size as i64;
             if self.cfg.flat && !whole {
-                if self.cfg.run {
-                    self.past_run(width, Held::Low);
-                } else {
-                    let end = self.cfg.ram_size as i64 - width + 1;
-                    self.b.get(local::ADDR).i32(end as i32).op(op::GE_U);
-                }
+                self.past_run(width, Held::Low);
                 self.b.op(op::OR);
                 continue;
             }
@@ -1321,6 +1295,20 @@ impl Emitter<'_> {
                 .op(op::SHR_U_64).op(op::WRAP).op(op::OR);
         }
         self.b.op(op::EQZ);
+    }
+
+    /// Joins to the word on the stack the low bits by which a stream lies off the boundary its accesses
+    /// are to lie on: its window begins at the address local, `from` past its registers.
+    fn stream_aligned(&mut self, align: i32, from: i64) {
+        if align < 0 {
+            return;
+        }
+        let past = (align as i64 - from).rem_euclid(16) as i32;
+        self.b.get(local::ADDR);
+        if past != 0 {
+            self.b.i32(past).op(op::ADD);
+        }
+        self.b.i32(15).op(op::AND).op(op::OR);
     }
 
     /// Pushes a register and another times a scale, as a loop's turn finds them.
@@ -1446,6 +1434,11 @@ impl Emitter<'_> {
         self.exit_at(next, exit::STALE, 0);
         self.close();
     }
+}
+
+/// Whether a window of the streams asks a boundary of one (`Stream::align`).
+pub fn aligns_any(plan: &LoopPlan) -> bool {
+    plan.streams.items().iter().any(|stream| stream.align >= 0)
 }
 
 /// Whether a loop's streams store.

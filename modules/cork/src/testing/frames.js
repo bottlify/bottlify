@@ -36,6 +36,10 @@ export function placeFrames(memory, layout){
     };
 }
 
+/** Where the RAM's first frame lies at its own place: a run's start, or as an address names it.
+ * @param {{ runBase?: number }} layout */
+export const ramAt = layout=>layout.runBase ?? 0;
+
 /**
  * Puts `layout`'s RAM frames in an order made from `seed`; where the RAM does
  * not lie apart from the state (`ramBase` 0) the first frame stays. Each of
@@ -80,7 +84,7 @@ export function scrambleFrames(memory, layout, seed, runs = []){
     {
         for (const from of unit)
         {
-            table[from] = (to++ - from) * FRAME;
+            table[from] = ramAt(layout) + (to++ - from) * FRAME;
         }
     }
     markSeams(table, 0, count - 1);

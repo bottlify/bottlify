@@ -50,41 +50,14 @@ import { atTables, deltaType, fixedAt, offsetPast,
 
 
 /**
- * Whether an instruction that only reads is left untested, its address wrapped
- * into RAM (`wrapIntoRam`): not under `precise`, nor `checkReads`, where a page
+ * Whether an instruction that only reads has no page tested, the run's ends or its frame's entry
+ * answering for it: not under `precise`, nor `checkReads`, where a page
  * the program cannot read faults.
  *
  * @param {{ precise?: boolean, checkReads?: boolean }} context
  */
 export function readsWrapped(context){
     return context.precise !== true && context.checkReads !== true;
-}
-
-/**
- * Wraps the address in the i32 local `addr` into RAM for a read left
- * untested, as `wrappedAddress` says: with RAM a power of two, one `and`; with
- * any other size, an address inside RAM is left as it is and one past RAM
- * taken into its top, without a branch. Both read RAM where the access would
- * have raised #GP. A RAM of 1.5 or 3 GB tested every read before (the
- * access's page flags loaded and tested, an exit for the fault): a load was 46
- * bytes of wasm. The long-mode emitter wraps its reads the same way.
- *
- * @param {import('./region.js').RegionEmitter['b']} b
- * @param {{ ramSize: number }} layout
- * @param {number} [addr]  the local, the 32-bit emitter's `Local.addr` unless given
- */
-function wrapIntoRam(b, layout, addr = Local.addr){
-    const { ramSize } = layout;
-    if ((ramSize & ramSize - 1) === 0)
-    {
-        b.localGet(addr).i32const(ramSize - 1).op(I32.and).localSet(addr);
-        return;
-    }
-    const below = 2 ** Math.floor(Math.log2(ramSize));
-    b.localGet(addr);
-    b.localGet(addr).i32const(below - 1).op(I32.and).i32const(ramSize - below | 0).op(I32.add);
-    b.localGet(addr).i32const(ramSize | 0).op(I32.ltU);
-    b.select().localSet(addr);
 }
 
 /**
@@ -143,13 +116,9 @@ export function ramAt(offset){
 }
 
 /**
- * Whether the current instruction's access goes untested, its address wrapped
- * into RAM. Outside `precise` an instruction that only reads is not tested: the
- * one page flag a read can find is INACCESSIBLE, which only the pages past RAM
- * carry, so its address is wrapped into RAM instead (`wrapIntoRam`), in place of
- * a shift, a load and a branch. A read past the end of guest memory then reads
- * RAM where it raised #GP -- in long mode one past the 4 GiB window too, as a
- * 32-bit address wraps at 4 GiB.
+ * Whether the current instruction's access has no page tested (`readsWrapped`): the one page
+ * flag a read can find is INACCESSIBLE, and flat code compares its address with the run's ends
+ * instead, framed code finds the null frame, in place of a shift, a load and a branch.
  *
  * @param {E} e @param {boolean} store
  */
@@ -229,11 +198,11 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     armKnown(e, stack, fixed, size);
     if (wrapsRead(e, store))
     {
-        if (window && !(e.frames === null && e.layout.runBase !== undefined))
+        if (window && e.frames !== null)
         {
             windowTest(e, size);
         }
-        if (e.layout.runBase !== undefined && e.frames === null)
+        if (e.frames === null)
         {
             // Nothing of the run is away, and past it lies memory of others': the null
             // pointer's range and all outside the run leave, by one compare. A loose
@@ -247,14 +216,9 @@ export function checkAccess(e, size, options = NO_OPTIONS){
                 e.close();
             }
         }
-        else if (e.frames === null)
+        else if (e.frames.armed < 0)
         {
-            // Under the frame table an address past the RAM maps to the null frame
-            // (`closeFramesPastRam`): nothing to wrap.
-            wrapIntoRam(b, e.layout);
-        }
-        if (e.frames !== null && e.frames.armed < 0)
-        {
+            // An address past the RAM maps to the null frame (`closeFramesPastRam`).
             takeFrameEntry(e, size, true, whole);
         }
         return;
@@ -889,9 +853,9 @@ export function describeAccesses(blocks, long, known){
  * @param {import('../region.js').Block[]} blocks  in address order
  * @param {{ entry?: number, heads?: Set<number>,
  *     returns?: Map<number, number[]>, reach?: boolean, masked?: boolean,
- *     long?: boolean, readsTested?: boolean, codeBase?: number,
+ *     long?: boolean, codeBase?: number,
  *     edges?: BlockEdges, sources?: ReturnType<typeof describeAccesses> }} [options]
- *     Heads start new windows. Masked reads are grouped where one costs a test (`readsTested`).
+ *     Heads start new windows.
  * @returns {RegionPlan}
  */
 export function planRegion(blocks, options = {}){
@@ -1377,7 +1341,6 @@ function newPlanner(){
     let members;
     let masked = false;
     let long = false;
-    let readsTested = false;
     let codeBase = 0;
     /** @type {4 | 8} */
     let word = 4;
@@ -1610,7 +1573,7 @@ function newPlanner(){
                 // the function's, checked where it is loaded (`armFixed`).
                 const fixed = b < 0 && j < 0 && (!long || off >= 0 && off < 2 ** 32)
                     && (off & 0xffff) <= 0x10000 - size;
-                if (!id && (masked && store || !fresh && (!masked || readsTested && !fixed)))
+                if (!id && (masked && store || !fresh && (!masked || !fixed)))
                 {
                     const form = get(g, ADDRESS);
                     const row = offsets.items[g >>> 5];
@@ -1871,7 +1834,7 @@ function newPlanner(){
         descriptors = accesses;
         members = answer;
         const { entry = blocks[0]?.start ?? 0, heads, returns, reach = true } = options;
-        ({ masked = false, long = false, readsTested = false, codeBase = 0 } = options);
+        ({ masked = false, long = false, codeBase = 0 } = options);
         word = long ? 8 : 4;
         regs = long ? 16 : 8;
         const count = blocks.length;
@@ -2339,6 +2302,33 @@ const PLANNED = new RegisterValues(), TURNED = new RegisterValues();
 TURNED.wide.isym = new Int32Array(16);
 TURNED.wide.iscale = new Int32Array(16);
 
+/** The instructions whose 16-byte operand may lie anywhere: the SSE ones that say so, and the one
+ * that is no SSE instruction and asks for itself. */
+const ANYWHERE = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'pcmpestri', 'pcmpestrm',
+    'pcmpistri', 'pcmpistrm', 'cmpxchg16b']);
+
+/** Whether an instruction's 16-byte operand is to lie on its boundary. @param {string} op */
+export const onBoundary = op=>!ANYWHERE.has(op);
+
+/** Whether a region tests that it does: long mode's always, a 32-bit one where asked. @param {E} e */
+export const asksBoundary = e=>e.width.bits === 64 || e.context.alignedVectors === true;
+
+/**
+ * Whether the loop's window said of the current access's stream that it lies on its boundary
+ * (`Stream.align`), for every turn it answers for: one test ahead of the loop, not one a turn.
+ *
+ * @param {E} e
+ */
+export function alignedStream(e){
+    const plan = e.memPlan;
+    if (plan === null || plan.streams === undefined)
+    {
+        return false;
+    }
+    const id = plan.slot >>> GROUP;
+    return id > 0 && plan.streams[id - 1].align >= 0;
+}
+
 /** The tests of an address's low bits a block remembers (`alignedAlready`). */
 const ALIGNED_KEPT = 8;
 /** By register, what it holds against the start of the block being emitted, and what of the
@@ -2605,7 +2595,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
                 // (`frameSlot`, `pageIndex`), and past the space rather than past 4 GiB.
                 b.localTee(e.space.whole);
             }
-            if (e.frames === null && readsAlone && e.layout.runBase !== undefined)
+            if (e.frames === null && readsAlone)
             {
                 // One compare of the whole address, its high half with it.
                 b.localSet(windowLocal(e));
@@ -2717,7 +2707,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         e.openGuard('windowPages', EMPTY);
         e.countMechanism(Mechanism.WINDOW_HIT);
         b.localGet(Local.addr).widenGuest()
-            .i32const(width - 1 | (e.context.flat || e.context.given.runBase === undefined ? 0
+            .i32const(width - 1 | (e.frames === null || e.context.given.runBase === undefined ? 0
                 : BY_TABLE));
         if (stores > 0 && !plan.span(stores, 2))
         {
@@ -2826,9 +2816,13 @@ function exitWindow(e, at){
 
 /**
  * @typedef {{ base: number, index: number, scale: number, lo: number, hi: number,
- *     stride: number, store: boolean, tested?: boolean }} Stream
+ *     stride: number, store: boolean, tested?: boolean, align: number }} Stream
  *     tested: some access of it is a read tested where reads go untested (a string
- *     instruction's), which a page's flags fault
+ *     instruction's), which a page's flags fault; align: where in sixteen bytes the accesses
+ *     lie that are to lie on a boundary, below 0 where none is or not all can at every turn
+ */
+
+/**
  * @typedef {{ base: number, index: number, scale: number, lo: number, hi: number,
  *     stride: number }} Range
  *     the values a long-mode loop's dword writes cut (`longWrite`), off a base and an
@@ -2841,10 +2835,11 @@ function exitWindow(e, at){
  * @param {boolean} [long]  long mode's: sixteen registers, quadword pointers
  * @param {number} [codeBase]  the code block's (`placeOf`)
  * @param {Uint8Array} [descriptors]  the block's slice of the region's descriptors
+ * @param {boolean} [aligned]  a 16-byte operand is to lie on its boundary (`asksBoundary`)
  * @returns {{ plan: AccessSlots, streams: Stream[], turns: number,
  *     forward: boolean, ranges: Range[] } | null}
  */
-export function planLoop(instructions, long = false, codeBase = 0, descriptors){
+export function planLoop(instructions, long = false, codeBase = 0, descriptors, aligned = false){
     const word = long ? 8 : 4;
     const slots = wordTable(instructions.length);
     openTables();
@@ -2904,6 +2899,11 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
                 stream.hi = Math.max(stream.hi, off + size);
                 stream.store ||= store;
                 stream.tested ||= !readsOnly(ins) || string !== undefined;
+                if (aligned && size === 16 && onBoundary(ins.op))
+                {
+                    const low = (off % 16 + 16) % 16;
+                    stream.align = stream.align === NOWHERE || stream.align === low ? low : APART;
+                }
                 // At most 17 bases by 17 indices by four scales.
                 ids |= (id + 1) << (k * 11);
                 flags = size << 1 | (store ? 1 : flags & 1);
@@ -2931,6 +2931,11 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
             const stride = (base < 0 ? 0 : delta[base]) + (index < 0 ? 0 : delta[index] * scale);
             if (stream.hi - stream.lo <= 4096 && Math.abs(stride) <= 4096)
             {
+                if (stride % 16 !== 0)
+                {
+                    // Off its boundary at one turn or another, or by turns: each tests its own.
+                    stream.align = APART;
+                }
                 stream.stride = stride;
                 widest = Math.max(widest, Math.abs(stride));
                 stream.id = ++count;
@@ -2982,18 +2987,23 @@ const CUTS = [];
  * @type {(Stream & { id: number })[]} */
 const STREAMS = [];
 
+/** A stream's `align` where nothing of it is to lie on a boundary, and where two accesses are to
+ * and not both can. */
+const NOWHERE = -1, APART = -2;
+
 /** A stream first met, in the record of an earlier walk's that came to nothing where there is one.
  * @param {number} id @param {number} base @param {number} index @param {number} scale
  * @param {number} lo @param {number} hi */
 function beginStream(id, base, index, scale, lo, hi){
     const stream = STREAMS[id] ??= { base, index, scale, lo, hi, stride: 0, store: false,
-        tested: false, id: 0 };
+        tested: false, id: 0, align: NOWHERE };
     stream.base = base;
     stream.index = index;
     stream.scale = scale;
     stream.lo = lo;
     stream.hi = hi;
     stream.stride = stream.id = 0;
+    stream.align = NOWHERE;
     stream.store = stream.tested = false;
 }
 
@@ -3088,6 +3098,28 @@ const reachAt = (k, width)=>(k === 0 ? 0 : k === 1 ? Math.min(4096, width - 1) :
 const REACHES = 3;
 
 /**
+ * Joins to the word on the stack the low bits by which a stream lies off the boundary its accesses
+ * are to lie on (`Stream.align`): its window begins at `addr`, `from` past its registers. Such a
+ * loop goes on in its checked copy, whose access faults.
+ *
+ * @param {E} e @param {Stream} stream @param {number} from
+ */
+function streamAligned(e, stream, from){
+    if (stream.align < 0)
+    {
+        return;
+    }
+    const { b } = e;
+    const past = ((stream.align - from) % 16 + 16) % 16;
+    b.localGet(Local.addr);
+    if (past !== 0)
+    {
+        b.i32const(past).op(I32.add);
+    }
+    b.i32const(15).op(I32.and).op(I32.or);
+}
+
+/**
  * Leaves 1 on the stack when every page the streams reach in the next
  * `turns` turns is accessible, and holds no code where a stream stores; 0
  * otherwise. Each stream's reach is at most 8192 bytes, so its first page,
@@ -3140,6 +3172,7 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
             highBeyond(e);
             b.op(I32.or);
             b.localGet(Local.t64).op(I64.wrap).localSet(Local.addr);
+            streamAligned(e, stream, from);
             if (e.space !== null)
             {
                 // A space's frames and pages are found by the whole address (`frameSlot`).
@@ -3162,28 +3195,22 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
                     .op(I32.add);
             }
             b.i32const(from | 0).op(I32.add).localSet(Local.addr);
+            streamAligned(e, stream, from);
             if (!stream.store && stream.tested !== true && readsWrapped(e.context)
                 && width <= e.layout.ramSize)
             {
                 // A stream that only reads, where reads go untested: its reach in one
-                // run of frames with no page closed is all the unchecked copy needs. With
-                // no frame table, inside RAM, a read there being the one its address
-                // wrapped into RAM makes -- one compare, where the pages' flags were
-                // three loads.
+                // run of frames with no page closed is all the unchecked copy needs; flat, one
+                // compare with the run's ends, where the pages' flags were three loads.
                 if (e.frames !== null)
                 {
                     streamFrame(e, stream, width, 'leave');
                     b.op(I32.or);
                 }
-                if (e.frames === null && e.layout.runBase !== undefined)
+                else
                 {
                     pastRun(e, width);
                     b.op(I32.or);
-                }
-                else if (e.frames === null)
-                {
-                    b.localGet(Local.addr).i32const(e.layout.ramSize - width + 1 | 0)
-                        .op(I32.geU).op(I32.or);
                 }
                 continue;
             }
@@ -3664,7 +3691,7 @@ export const fixedEnd = e=>(e.frames !== null ? 2 ** 32 : e.layout.ramSize);
  *
  * @param {E} e @param {number} end
  */
-export const fixedOpen = (e, end)=>(e.frames === null && e.layout.runBase !== undefined
+export const fixedOpen = (e, end)=>(e.frames === null
     ? e.reaches(end) : end <= fixedEnd(e));
 
 /** Pushes no place, for a helper handed none: 0, a memory64's i64. @param {E} e */
@@ -4031,7 +4058,7 @@ function windowTest(e, size){
  *
  * @param {E} e @param {number} vector
  */
-const missVector = (e, vector)=>(e.context.flat === true && e.layout.runBase !== undefined
+const missVector = (e, vector)=>(e.context.flat === true
     ? vector | regionMark(guestOf(e.region.entry)) << 8 : vector);
 
 /** Leaves with #GP at the current instruction. @param {E} e */

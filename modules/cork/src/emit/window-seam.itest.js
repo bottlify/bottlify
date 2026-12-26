@@ -59,7 +59,7 @@ function rows(from, to, branch, long = false){
 
 /** @param {number[]} code @param {boolean} translate */
 async function run(code, translate){
-    const m = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2, translate } });
+    const m = await createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2, translate } });
     try
     {
         scrambleFrames(m.memory, m.layout, 7, [[STACK - STACK_RUN, STACK + STACK_RUN]]);

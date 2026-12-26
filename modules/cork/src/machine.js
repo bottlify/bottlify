@@ -8,7 +8,7 @@
  * A machine of the translator's alone: flat 32-bit memory, the registers, and
  * the loop that hands the program between the interpreter and translated
  * regions -- for a caller that wants x86 code run in wasm with no operating
- * system under it.
+ * system under it. Its RAM is a run of frames in a run's memory, as a process's is.
  *
  * It is the smallest host the runtime has: the interpreter runs cold code and
  * counts the starts jumps reach, a start reached often enough is handed to the
@@ -19,10 +19,13 @@
  * with Win32 behind it; this one carries none of that.
  */
 
+import { createMemory, mapFrame } from '@bottlify/cellar';
 import { blockState, interpret } from './interp.js';
 import { Fault, Unsupported } from './ir.js';
-import { Tables, apicWord, ownLayout, pagesFor, tablesSize }
+import { PAGE, Tables, apicWord, frameTableOf, inRun, nullFrameOf, ownLayout, tablesSize }
     from './runtime/layout.js';
+import { PageFlag } from './runtime/pages.js';
+import { workspaceRun } from './emit/workspace.js';
 import { createWriteTrace, writeTraceBytes } from './runtime/write-trace.js';
 import { createCorkRuntime } from './runtime/cork-runtime.js';
 import { eflagsOf, setEflags } from './emit/flags.js';
@@ -46,6 +49,9 @@ const REGION_CHUNK = 1 << 24;
  * program run twice was translated two ways.
  */
 const PROGRAM_MS = 1e-6;
+/** What a run opened for one machine has past its RAM and its tables: this thread's workspace, a
+ * translator's with what a batch under way is lent. Memory no one writes is none of the tab's. */
+const TRANSLATING_BYTES = 48 << 20;
 
 /**
  * Why a run ended: the program's `hlt`; an `int n` (eip past it, `vector` n); a
@@ -65,28 +71,52 @@ const PROGRAM_MS = 1e-6;
 /**
  * @param {{ ramSize?: number, config?: import('../../core/src/layers/cpu/engine.js').EngineConfig,
  *     trapPort?: number, features?: import('./wasm/features.js').Features,
- *     now?: () => number }} [options]
+ *     now?: () => number, run?: import('@bottlify/cellar').MemoryHandle }} [options]
  *     `ramSize`: guest memory in bytes, a multiple of 64 KiB (default 16 MiB); `config`: the
  *     translator's (`EngineConfig`); `trapPort`: an I/O port whose `out` stops the run as a
  *     `trap` (default none: every `out` is one); `features`: the host the translator makes
  *     code for, another than this one (an arm64 one's, `armHost`), this one's by default;
  *     `now`: the clock in milliseconds the translator times a page's rewrites by, the
- *     program's own by default (`PROGRAM_MS`)
+ *     program's own by default (`PROGRAM_MS`); `run`: the memory the RAM, the tables and the
+ *     translators' work lie in (Cellar's `createMemory`): by default this thread's
+ *     (`placeWorkspaceIn`), or one
+ *     opened for the machine where it has none
  */
-export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, features,
-    now = undefined } = {})
+export async function createMachine({ ramSize = 16 << 20, config = {}, trapPort, features,
+    now = undefined, run: given = undefined } = {})
 {
-    const layout = ownLayout({ ramSize,
-        ...(config.hashSlots === undefined ? {} : { hashSlots: config.hashSlots }) });
-    const past = tablesSize(layout)
+    const options = { ramSize, ramBase: 0,
+        ...(config.hashSlots === undefined ? {} : { hashSlots: config.hashSlots }) };
+    const past = tablesSize(ownLayout(options))
         + (config.blockProfile === true ? Tables.BLOCK_PROFILE_SIZE : 0);
     const traceSize = config.watchWrites === undefined ? 0
         : writeTraceBytes(config.watchWrites, 2 ** 32);
-    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, past + traceSize) });
+    // The state page, then the tables and what lies past them.
+    const ownBytes = PAGE + Math.ceil((past + traceSize) / PAGE) * PAGE;
+    const lent = given
+        ?? /** @type {import('@bottlify/cellar').MemoryHandle | null} */ (workspaceRun());
+    const held = lent ?? await createMemory({ memory: {
+        hot: ramSize + ownBytes + TRANSLATING_BYTES } });
+    const { memory } = held;
+    const stateAt = held.place(ownBytes, { name: 'tables' });
+    const ramAt = held.place(ramSize, { name: 'ram' });
+    if (lent !== null)
+    {
+        // Another may have had them.
+        new Uint8Array(memory.buffer, stateAt, ownBytes).fill(0);
+        new Uint8Array(memory.buffer, ramAt, ramSize).fill(0);
+    }
+    const layout = inRun(ownLayout({ ...options, stateAt }), { at: ramAt, bytes: ramSize });
     const view = ()=>new DataView(memory.buffer);
     const bytes = ()=>new Uint8Array(memory.buffer);
     // Where each guest address lies, as the frame table says (`testing/frames.js`).
     const place = placeFrames(memory, layout);
+    // The RAM's frames each at its own place in the run, and the rest of the space no one's.
+    const frames = frameTableOf(memory, layout);
+    for (let at = 0; at < ramSize; at += PAGE)
+    {
+        mapFrame(frames, nullFrameOf(layout), at / PAGE, ramAt + at);
+    }
     // A processor as it comes out of reset: every x87 register empty, the
     // default control words.
     view().setUint8(layout.x87Empty, 0xff);
@@ -107,12 +137,29 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
         at: layout.tables + past, ranges: config.watchWrites,
         read: address=>address < ramSize ? bytes()[layout.ramBase + place(address)] : undefined })
         : undefined;
-    const runtime = createCorkRuntime({
+    const giveBack = ()=>{
+        held.give(stateAt);
+        held.give(ramAt);
+        lent ?? held.close();
+    };
+    /** @template T @param {() => T} make @returns {T} */
+    const orGiveBack = make=>{
+        try
+        {
+            return make();
+        }
+        catch (e){
+            giveBack();
+            throw e;
+        }
+    };
+    const runtime = orGiveBack(()=>createCorkRuntime({
         writeWatch: trace?.report,
         memory, layout, ...(features === undefined ? {} : { features }),
         now: now ?? (()=>elapsed * PROGRAM_MS),
         // Formed after every run of the interpreter: there are no frames to pace it.
-        config: { feed: 'slice', ...config, ...(trapPort === undefined ? {} : { trapPort }) },
+        config: { feed: 'slice', run: held, ...config,
+            ...(trapPort === undefined ? {} : { trapPort }) },
         read: address=>bytes()[layout.ramBase + place(address)],
         imports: {
             // A port write from translated code: the run stops past it, the
@@ -123,7 +170,12 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
             },
             rdtsc: ()=>view().setFloat64(layout.tsc, rdtsc(), true),
         },
-    });
+    }));
+    // Open, once the runtime has closed all that no frame is given for.
+    runtime.pages.clearRange(0, ramSize, PageFlag.INACCESSIBLE);
+    // And all of the RAM there, for good: a read is compared with its ends, no page tested.
+    runtime.runWhole?.();
+    runtime.framesWritten?.();
     const state = blockState({
         writeTrace: trace,
         memory, layout, rdtsc,
@@ -287,7 +339,19 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
                 }
                 if (exit.kind === 'fault')
                 {
-                    return ended({ reason: 'fault', vector: exit.vector });
+                    // Left before an access the run of frames may not have: the program's first
+                    // 64 KiB and the RAM's last bytes are left so too. The interpreter makes it,
+                    // or faults, and a region that keeps leaving reads the frame table.
+                    const from = eip();
+                    const { retired: made, stop } = step(1, true);
+                    retired += made;
+                    elapsed += made;
+                    if (stop !== null)
+                    {
+                        return ended(stop);
+                    }
+                    runtime.runMissed?.(from);
+                    continue;
                 }
                 if (exit.kind === 'trap')
                 {
@@ -369,8 +433,13 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
             view().setUint32(layout.regs + index * 4, value >>> 0, true);
         },
         diagnostics: ()=>runtime.diagnostics(),
-        /** Ends the translation workers the runtime opened. */
-        dispose: ()=>runtime.flush(),
+        /** Ends the translation workers the runtime opened, and gives the run's memory back: the
+         * run too where it was made for the machine. */
+        async dispose(){
+            await runtime.flush();
+            runtime.releaseModules?.();
+            giveBack();
+        },
     };
     if (trace)
     {

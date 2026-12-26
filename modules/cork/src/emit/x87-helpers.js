@@ -70,9 +70,9 @@ export function addInvalidHelper(m, layout){
     if (at >= 0)
     {
         // A NaN hunt's record: how many, and the first one's instruction and operands.
-        b.i32const(0).i32const(0).loadAt('i32', at + NanRecord.MADE + 4).i32const(1)
-            .op(I32.add).storeAt('i32', at + NanRecord.MADE + 4);
-        b.i32const(0).loadAt('i32', at + NanRecord.MADE + 4).i32const(1).op(I32.eq);
+        b.i32const(0).i32const(0).loadAt('i32', at + NanRecord.MADE + NanRecord.COUNT).i32const(1)
+            .op(I32.add).storeAt('i32', at + NanRecord.MADE + NanRecord.COUNT);
+        b.i32const(0).loadAt('i32', at + NanRecord.MADE + NanRecord.COUNT).i32const(1).op(I32.eq);
         b.if(EMPTY);
         b.i32const(0).i32const(0).loadAt('i32', at + NanRecord.ASKER)
             .storeAt('i32', at + NanRecord.MADE);

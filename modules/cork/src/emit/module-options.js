@@ -33,6 +33,11 @@ export function moduleUnder(given, features, memory,
         markBlocks = false, crossTailCalls = true, checkTransfers = false,
         alignedVectors = false })
 {
+    if (flat && given.runBase === undefined)
+    {
+        throw new Error('emit: flat code addresses a run of frames (`inRun`), and the layout'
+            + ' names none');
+    }
     const layout = flat ? flatLayout(given) : given;
     const width = widthOf(layout);
     // A region keeps the record between regions and takes the registers a
@@ -111,11 +116,6 @@ export function moduleUnder(given, features, memory,
     }
     if (flat)
     {
-        if (layout.address === 'i64' || layout.space !== undefined && layout.runBase === undefined)
-        {
-            throw new Error('emit: flat addressing over a memory64 or a space, whose table is'
-                + ' never the identity');
-        }
         context.flat = true;
     }
     if (atomic)

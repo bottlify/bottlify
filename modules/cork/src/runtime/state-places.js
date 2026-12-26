@@ -61,6 +61,19 @@ const WIDE_OFFSETS = Object.freeze({ kind: 0, res: 8, op1: 16, op2: 24, cin: 4 }
  */
 export const recordOffsets = layout=>(layout.bits === 64 ? WIDE_OFFSETS : OFFSETS);
 
+/**
+ * The indirect calls' profile (`layout.callProfile`): whether it is asked for, how many calls were
+ * counted, and the pairs of the calls kept, of eight bytes each.
+ */
+export const CallProfile = Object.freeze({ ASKED: 0, COUNT: 4, SITE: 8, TARGET: 12 });
+
+/**
+ * Where in the state page a block's mark is stored (`blockMark`): short of `nanFirst` and in no
+ * field, past the 32-bit state block, in the 64-bit one's unused tail.
+ */
+export const BLOCK_MARK_AT = 1020;
+
 /** All of them, for the identity. */
-export const STATE_PLACES = Object.freeze({ callStack: CallStack, record: OFFSETS,
+export const STATE_PLACES = Object.freeze({ callStack: CallStack, callProfile: CallProfile,
+    BLOCK_MARK_AT, record: OFFSETS,
     wideRecord: WIDE_OFFSETS, nanRecord: NanRecord });

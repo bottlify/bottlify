@@ -18,6 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mapFrame } from '@bottlify/cellar';
 import { createMachine } from '../machine.js';
+import { ramAt } from '../testing/frames.js';
 import { frameTableOf, nullFrameOf } from '../runtime/layout.js';
 
 const CODE = 0x401000;
@@ -47,7 +48,7 @@ const PROGRAM = [...loop(), 0xba, ...le(PORT), 0xef, ...loop(), 0xf4];
 
 /** @param {Record<string, unknown>} config */
 async function run(config){
-    const m = createMachine({ ramSize: 16 << 20, trapPort: PORT,
+    const m = await createMachine({ ramSize: 16 << 20, trapPort: PORT,
         config: { hotThreshold: 2, ...config } });
     try
     {
@@ -60,7 +61,7 @@ async function run(config){
         assert.equal(first.reason, 'trap');
         const flatBefore = m.runtime.diagnostics().framesMapped === false;
         mapFrame(frameTableOf(m.memory, m.layout), nullFrameOf(m.layout), AREA / FRAME,
-            ELSEWHERE);
+            ramAt(m.layout) + ELSEWHERE);
         m.runtime.framesWritten?.(AREA / FRAME - 1, AREA / FRAME + 1);
         const second = await m.run({ maxInstructions: 1_000_000 });
         const { framesMapped, mapSwitches } = m.runtime.diagnostics();

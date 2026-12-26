@@ -15,28 +15,15 @@ use crate::body::{op, Access, Body, RangeAt, Wide, EMPTY, I32, I64, LOAD, LOAD_1
 use crate::config::Config;
 use crate::counts::{self, mechanism};
 use crate::memory::FRAME_ENTRY_BITS;
+use crate::places::{call_profile, entry_hash, entry_slot, sampled, tier, transfer_slot};
 use crate::module::Function;
 use crate::region::{call_stack, exit, local, PARAMS, RANGE};
 use crate::roster::{Roster, SCRATCHES};
 
-/// A region's address goes to the slot of its 8 KiB, then to one near it (`runtime/layout.js`).
-const HASH_BLOCK: i32 = 13;
-const HASH_FACTOR: i32 = 0x9e3779b1u32 as i32;
-const HASH_WITHIN: i32 = 1023;
-const HASH_NEAR: i32 = 16;
-const SLOT_BYTES: i32 = 12;
-/// A slot's words past its key: the table index, the label, the x87 top and the empty code; one
-/// quadword, as two words read are of two entries.
-const SLOT_INDEX: u32 = 4;
-const SLOT_LABEL: u32 = 8;
-const SLOT_TOP: u32 = 10;
-const SLOT_EMPTY: u32 = 11;
+/// A slot's index, label, x87 top and empty code: one quadword, as two words read are of two
+/// entries.
 const SLOT_WORD: Access = Access(LOAD_I64.0, 2);
-/// A slot whose region is compiled for any x87 top.
-const ANY_TOP: i32 = 8;
-/// Where in the table the interpreter's tier is, and what it answers at an address with an entry.
-const TIER_SLOT: i32 = 0;
-const TIER_ENTRY: i32 = 8;
+/// What the interpreter's tier answers of an instruction it did.
 const INTERPRETED: i32 = 6;
 /// The ways a check of transfers is told of.
 const LINKED: i32 = 0;
@@ -208,13 +195,13 @@ impl Own<'_> {
 
     /// The first slot of an address.
     fn first_slot(&mut self, address: u32) -> &mut Body {
-        self.b.get(address).i32(HASH_BLOCK).op(op::SHR_U).i32(HASH_FACTOR).op(op::MUL)
-            .i32(self.shape.hash_shift as i32).op(op::SHR_U).i32(!HASH_WITHIN).op(op::AND)
-            .get(address).i32(HASH_FACTOR).op(op::MUL).i32(22).op(op::SHR_U).op(op::OR)
+        self.b.get(address).i32(entry_hash::BLOCK).op(op::SHR_U).i32(entry_hash::FACTOR).op(op::MUL)
+            .i32(self.shape.hash_shift as i32).op(op::SHR_U).i32(!entry_hash::WITHIN).op(op::AND)
+            .get(address).i32(entry_hash::FACTOR).op(op::MUL).i32(22).op(op::SHR_U).op(op::OR)
     }
 
     fn slot_place(&mut self, to: u32) {
-        self.b.i32(SLOT_BYTES).op(op::MUL).i32(self.shape.hash as i32).op(op::ADD);
+        self.b.i32(entry_slot::BYTES as i32).op(op::MUL).i32(self.shape.hash as i32).op(op::ADD);
         self.into(self.cfg.tables_global);
         self.b.set(to);
     }
@@ -225,7 +212,7 @@ impl Own<'_> {
         self.b.i32(path).global_get(self.cfg.caller).get(eip).i32(-1).get(slot);
         match word {
             Some(word) => self.b.get(word),
-            None => self.b.get(slot).at(SLOT_WORD, SLOT_INDEX),
+            None => self.b.get(slot).at(SLOT_WORD, entry_slot::INDEX),
         };
         self.b.call(self.cfg.check);
     }
@@ -251,8 +238,8 @@ impl Own<'_> {
         self.probe(0);
         self.b.loops();
         let slots = 1u32 << (32 - self.shape.hash_shift);
-        self.b.get(index).i32(1).i32(HASH_WITHIN + 2).get(looks).i32(1).op(op::ADD).tee(looks)
-            .i32(HASH_NEAR).op(op::LT_U).op(op::SELECT).op(op::ADD).i32(slots as i32 - 1)
+        self.b.get(index).i32(1).i32(entry_hash::WITHIN + 2).get(looks).i32(1).op(op::ADD).tee(looks)
+            .i32(entry_hash::NEAR).op(op::LT_U).op(op::SELECT).op(op::ADD).i32(slots as i32 - 1)
             .op(op::AND).set(index);
         self.probe(1);
         self.b.br(0).end().end();
@@ -260,18 +247,19 @@ impl Own<'_> {
             // And where to, by the target's slot, whose address another may write over.
             self.count(mechanism::TRANSFER, 1);
             let at = self.cfg.counts + counts::TARGETS;
-            self.b.get(eip).i32(counts::SLOT_FACTOR).op(op::MUL).i32(counts::SLOT_SHIFT)
-                .op(op::SHR_U).i32(counts::TARGET_SLOT).op(op::MUL);
+            self.b.get(eip).i32(entry_hash::FACTOR).op(op::MUL).i32(entry_hash::BLOCK_SHIFT)
+                .op(op::SHR_U).i32(transfer_slot::BYTES as i32).op(op::MUL);
             self.into(self.cfg.tables_global);
-            self.b.tee(key).get(eip).at(STORE, at).get(key).get(key).at(LOAD, at + 4).i32(1)
-                .op(op::ADD).at(STORE, at + 4);
+            self.b.tee(key).get(eip).at(STORE, at + transfer_slot::TARGET).get(key).get(key)
+                .at(LOAD, at + transfer_slot::COUNT).i32(1)
+                .op(op::ADD).at(STORE, at + transfer_slot::COUNT);
         }
         self.count_transfer();
         if !self.shape.cross_tail_calls {
             // HACK until iOS ships https://github.com/WebKit/WebKit/pull/76671: a tail call into
             // another instance faults, so the host's loop enters a region of another module.
             if placed {
-                self.b.get(slot_at).at(LOAD, SLOT_INDEX).global_get(self.shape.base).op(op::SUB)
+                self.b.get(slot_at).at(LOAD, entry_slot::INDEX).global_get(self.shape.base).op(op::SUB)
                     .i32(self.shape.place as i32).op(op::GE_U).when(EMPTY);
             }
             self.crossed(slot_at);
@@ -289,11 +277,11 @@ impl Own<'_> {
         let word = if self.shape.check { self.roster.push(I64) } else { 0 };
         if self.shape.check {
             // Goes by the very index and label the check saw.
-            self.b.get(slot_at).at(SLOT_WORD, SLOT_INDEX).set(word);
+            self.b.get(slot_at).at(SLOT_WORD, entry_slot::INDEX).set(word);
             self.check_slot(TAIL, eip, slot_at, Some(word));
             self.b.get(word).i64(32).op(op::SHR_U_64).op(op::WRAP).i32(0xffff).op(op::AND);
         } else {
-            self.b.get(slot_at).at(LOAD_16U, SLOT_LABEL);
+            self.b.get(slot_at).at(LOAD_16U, entry_slot::LABEL);
         }
         self.b.set(eip);
         if placed {
@@ -331,7 +319,7 @@ impl Own<'_> {
         self.b.get(index);
         self.slot_place(slot_at);
         self.b.get(slot_at).at(LOAD, 0).tee(key).get(eip).op(op::EQ).when(EMPTY);
-        self.b.get(slot_at).at(LOAD_8U, SLOT_TOP).tee(key).i32(ANY_TOP).op(op::EQ).when(I32)
+        self.b.get(slot_at).at(LOAD_8U, entry_slot::TOP).tee(key).i32(entry_hash::ANY_TOP).op(op::EQ).when(I32)
             .i32(1).otherwise().get(key);
         self.load_state(LOAD_8U, self.cfg.at().x87_top).op(op::EQ).end().br_if(depth + 1);
         self.b.get(eip).set(key).end().get(key).op(op::EQZ).br_if(depth + 1);
@@ -341,7 +329,7 @@ impl Own<'_> {
         if self.shape.check {
             self.b.get(word).op(op::WRAP);
         } else {
-            self.b.get(slot_at).at(LOAD, SLOT_INDEX);
+            self.b.get(slot_at).at(LOAD, entry_slot::INDEX);
         }
     }
 
@@ -365,7 +353,7 @@ impl Own<'_> {
         if self.shape.place > 0 {
             let (crossings, crossed_to) = (self.shape.base + 2, self.shape.base + 3);
             self.b.global_get(crossings).i32(1).op(op::ADD).global_set(crossings)
-                .get(slot_at).at(LOAD, SLOT_INDEX).global_set(crossed_to);
+                .get(slot_at).at(LOAD, entry_slot::INDEX).global_set(crossed_to);
         }
     }
 
@@ -436,7 +424,7 @@ impl Own<'_> {
     /// waits: the address read from the guest's stack, on pages it can read.
     fn empty_return(&mut self, slot_at: u32, code: u32) {
         let (esp, depth) = (PARAMS + 3, PARAMS + 4);
-        self.b.get(slot_at).at(LOAD_8U, SLOT_EMPTY).tee(code).when(EMPTY);
+        self.b.get(slot_at).at(LOAD_8U, entry_slot::EMPTY).tee(code).when(EMPTY);
         self.load_state(LOAD, call_stack::DEPTH).tee(depth).when(EMPTY);
         self.load_state(LOAD, self.esp_at()).tee(esp).i32(12).op(op::SHR_U);
         self.load_ranged(LOAD_8U, self.cfg.page_flags);
@@ -485,7 +473,7 @@ impl Own<'_> {
         }
         self.b.block(EMPTY);
         self.load_state(LOAD, call_stack::DEPTH).tee(depth);
-        self.load_state(LOAD, call_stack::SHORT).op(op::ADD).i32(call_stack::LIMIT)
+        self.load_state(LOAD, call_stack::SHORT).op(op::ADD).i32(call_stack::LIMIT as i32)
             .op(op::GE_U).br_if(0);
         self.b.get(local::BUDGET).i32(0).op(op::LE_S).br_if(0).get(depth).i32(2).op(op::SHL);
         self.into(self.cfg.state_global);
@@ -497,8 +485,8 @@ impl Own<'_> {
             self.first_slot(target);
             self.slot_place(slot);
             self.b.block(EMPTY).get(slot).at(LOAD, 0).get(target).op(op::NE).br_if(0);
-            self.b.get(slot).at(SLOT_WORD, SLOT_INDEX).tee(word).i64(48).op(op::SHR_U_64)
-                .op(op::WRAP).i32(ANY_TOP).op(op::NE).when(EMPTY);
+            self.b.get(slot).at(SLOT_WORD, entry_slot::INDEX).tee(word).i64(48).op(op::SHR_U_64)
+                .op(op::WRAP).i32(entry_hash::ANY_TOP).op(op::NE).when(EMPTY);
             self.b.get(word).i64(48).op(op::SHR_U_64).op(op::WRAP);
             self.load_state(LOAD_8U, self.cfg.at().x87_top).op(op::NE).br_if(1);
             // The keys of an empty slot and of a removed one.
@@ -529,16 +517,16 @@ impl Own<'_> {
     /// The call's address and target into the call profile, one call in 64 (`sampleCall`).
     fn sample(&mut self, scratch: u32, target: u32) {
         let at = self.cfg.profile;
-        self.state().at(LOAD, at).when(EMPTY);
+        self.state().at(LOAD, at + call_profile::ASKED).when(EMPTY);
         self.state();
-        self.state().at(LOAD, at + 4).tee(scratch).i32(1).op(op::ADD).at(STORE, at + 4);
-        self.b.get(scratch).i32(HASH_FACTOR).op(op::MUL).i32(26).op(op::SHR_U).op(op::EQZ)
-            .when(EMPTY).get(scratch).i32(6).op(op::SHR_U).i32(15).op(op::AND).i32(3)
+        self.state().at(LOAD, at + call_profile::COUNT).tee(scratch).i32(1).op(op::ADD).at(STORE, at + call_profile::COUNT);
+        self.b.get(scratch).i32(sampled::HASH).op(op::MUL).i32(32 - sampled::SHIFT).op(op::SHR_U).op(op::EQZ)
+            .when(EMPTY).get(scratch).i32(sampled::SHIFT).op(op::SHR_U).i32(15).op(op::AND).i32(3)
             .op(op::SHL);
         self.into(self.cfg.state_global);
         self.b.tee(scratch);
-        self.load_state(LOAD, call_stack::SITE).at(STORE, at + 8).get(scratch).get(target)
-            .at(STORE, at + 12).end().end();
+        self.load_state(LOAD, call_stack::SITE).at(STORE, at + call_profile::SITE).get(scratch).get(target)
+            .at(STORE, at + call_profile::TARGET).end().end();
     }
 
     // --- A miss of the hash.
@@ -559,12 +547,12 @@ impl Own<'_> {
         self.store_state(self.cfg.at().eflags);
         self.state().i32(0);
         self.store_state(self.cfg.at().record[0]).end();
-        self.b.get(budget).i32(TIER_SLOT).byte(0x11).u32(self.shape.tier_type).u32(0).tee(code)
+        self.b.get(budget).i32(tier::SLOT).byte(0x11).u32(self.shape.tier_type).u32(0).tee(code)
             .op(op::EQZ).when(EMPTY).i32(exit::UNTRANSLATED as i32).leave().end();
         self.b.get(budget).get(code).i32(8).op(op::SHR_U).op(op::SUB).set(left);
-        self.b.get(code).i32(0xff).op(op::AND).i32(TIER_ENTRY).op(op::EQ).get(left).i32(0)
+        self.b.get(code).i32(0xff).op(op::AND).i32(tier::ENTRY).op(op::EQ).get(left).i32(0)
             .op(op::GT_S).op(op::AND);
-        if self.cfg.run && self.cfg.loose {
+        if self.cfg.flat && self.cfg.loose {
             // The tier may have moved esp off the thread's stack, where a region's plain stores
             // are not to go.
             self.load_state(LOAD, self.esp_at());
@@ -572,7 +560,7 @@ impl Own<'_> {
             self.load_state(LOAD, self.cfg.at().stack_hi);
             self.load_state(LOAD, self.cfg.at().stack_lo).op(op::SUB).op(op::GT_U);
             if self.is_long() {
-                self.load_state(LOAD, self.esp_at() + 4).op(op::OR);
+                self.load_state(LOAD, self.esp_at() + self.cfg.width.slot / 2).op(op::OR);
             }
             self.b.op(op::EQZ).op(op::AND);
         }

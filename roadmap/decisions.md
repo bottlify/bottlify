@@ -844,11 +844,7 @@ everywhere, for FMOD's mixer thread, which reads NULL+0x54 before its creator se
 and 3DMark2001 SE's getters on a null object. *2026-11-05, reads faulting 2026-11-20.* Under the
 frame table ([`mmu.md`](mmu.md)) a read past the RAM no longer wraps into it: its frame is the
 null frame with CHECK up, and the read faults; the read folding the wrap allowed went with it.
-*2026-12-03.* While the table is the identity (no space, or no host has mapped a frame
-elsewhere), translated code addresses the RAM flat and a read past it wraps into it again, as
-before the table; a frame with a closed page - the null range's among them - then has every
-read tested from the start, so a read through NULL still faults where the interpreter faults.
-*2026-12-13.* Flat over one run (`flatSpace`), each read is compared with the null range and
+*2026-12-03.* Flat over one run (`flatSpace`), each read is compared with the null range and
 the run's end, so those fault warm or cold, and a page the program closes itself (PAGE_NOACCESS,
 PAGE_GUARD) has every read tested from that call on. The gap left is memory never reserved, not
 committed or given back: the first read of the run to reach some, if already translated, finds
@@ -1789,7 +1785,9 @@ compares the arithmetic flags at a divide error only. *2026-10-26.*
 address that is no multiple of 16 with #GP. Long mode tests it (`prepareAddress` of `emit/simd.js`,
 once for the operands off one pointer), 32-bit code nowhere: such a program goes on. It stands in for
 the same test at 32 bits, whose cost is not measured. The test is made if it takes up to 1 % of the
-guest's time on recordings dense in SSE; if more, this entry says how much and stays. *2026-12-26.*
+guest's time on recordings dense in SSE; if more, this entry says how much and stays.
+The setting `alignedVectors` makes it. A loop that steps by a multiple of 16 is asked ahead of its
+turns, at 64 bits too: in dense loops 18-34 % came down to 0-5 %; games are not measured. *2026-12-26.*
 
 **cork needs an engine with WebAssembly SIMD, at 32 bits as at 64.** An engine without it is refused
 as the runtime is made, by name, where 32-bit code used to go on with its vectors left to the

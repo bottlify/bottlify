@@ -11,7 +11,8 @@
  * bundle carries none of it.
  */
 
-import { MECHANISM_NAMES, Tables, blockProfileAt, mechanismAt, transferTargetAt }
+import { BlockSlot, MECHANISM_NAMES, Tables, TransferSlot, blockProfileAt, mechanismAt,
+    transferTargetAt }
     from './layout.js';
 
 /**
@@ -48,11 +49,11 @@ export function blockCounts(data, layout, regions){
     for (let slot = 0; slot < Tables.BLOCK_SLOTS; slot++)
     {
         const at = base + slot * Tables.BLOCK_SLOT;
-        const count = data.getUint32(at + 4, true);
+        const count = data.getUint32(at + BlockSlot.COUNT, true);
         if (count > 0)
         {
-            const address = data.getUint32(at, true);
-            out.push([address, count, data.getUint32(at + 8, true),
+            const address = data.getUint32(at + BlockSlot.START, true);
+            out.push([address, count, data.getUint32(at + BlockSlot.SHARED, true),
                 regionOf.get(address) ?? -1]);
         }
     }
@@ -64,7 +65,7 @@ export function resetBlockCounts(data, layout){
     const base = layout.tables + blockProfileAt(layout);
     for (let slot = 0; slot < Tables.BLOCK_SLOTS; slot++)
     {
-        data.setUint32(base + slot * Tables.BLOCK_SLOT + 4, 0, true);
+        data.setUint32(base + slot * Tables.BLOCK_SLOT + BlockSlot.COUNT, 0, true);
     }
     for (let mechanism = 0; mechanism < Tables.MECHANISMS; mechanism++)
     {
@@ -72,7 +73,8 @@ export function resetBlockCounts(data, layout){
     }
     for (let slot = 0; slot < Tables.BLOCK_SLOTS; slot++)
     {
-        data.setUint32(layout.tables + transferTargetAt(layout, slot) + 4, 0, true);
+        data.setUint32(layout.tables + transferTargetAt(layout, slot) + TransferSlot.COUNT, 0,
+            true);
     }
 }
 
@@ -132,10 +134,10 @@ export function transferTargets(data, layout, top = 200){
     for (let slot = 0; slot < Tables.BLOCK_SLOTS; slot++)
     {
         const at = layout.tables + transferTargetAt(layout, slot);
-        const count = data.getUint32(at + 4, true);
+        const count = data.getUint32(at + TransferSlot.COUNT, true);
         if (count > 0)
         {
-            out.push([data.getUint32(at, true), count]);
+            out.push([data.getUint32(at + TransferSlot.TARGET, true), count]);
         }
     }
     return out.sort((one, two)=>two[1] - one[1]).slice(0, top);

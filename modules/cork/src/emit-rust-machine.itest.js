@@ -5,8 +5,8 @@
  */
 
 /**
- * The package's own machine (`createMachine`), whose memory is flat and no run's, translated by the
- * Rust emitter: it leaves the JavaScript nothing, and the program ends as by the JavaScript.
+ * The package's own machine (`createMachine`) translated by the Rust: it leaves the JavaScript
+ * nothing, forms by itself where it is alone, and the program ends the same.
  */
 
 import { test } from 'node:test';
@@ -22,9 +22,9 @@ const LOOP = [0xb9, TURNS & 0xff, TURNS >> 8, 0, 0, 0x03, 0x03, 0x89, 0x43, 0x04
     0xf4];
 
 /** The same loop at one place after another, till a translator has come and taken `some`.
- * @param {boolean | 'counted'} emitRust */
+ * @param {boolean | 'counted' | 'alone'} emitRust */
 async function run(emitRust){
-    const m = createMachine({ ramSize: 1 << 20,
+    const m = await createMachine({ ramSize: 1 << 20,
         config: { worker: true, translators: 1, emitRust } });
     m.load(DATA, [3, 0, 0, 0]);
     const ends = [];
@@ -44,13 +44,17 @@ async function run(emitRust){
     return { ends, emitters, refused };
 }
 
-test('a machine of its own memory is translated by the Rust, to the same end', async()=>{
-    const rust = await run(true);
+test('the package\'s machine is translated by the Rust, to the same end', async()=>{
     const script = await run('counted');
-    assert.deepEqual(rust.ends, script.ends);
-    assert.equal(rust.ends[0][1], 1 + 3 * TURNS);
-    assert.ok(rust.emitters.taken.regions > 0, 'the Rust emitted');
-    assert.equal(rust.emitters.left.regions, 0, JSON.stringify(rust.emitters.why));
-    assert.ok(script.emitters.left.regions > 0, 'and the JavaScript in its place');
-    assert.deepEqual(rust.refused, {});
+    assert.ok(script.emitters.left.regions > 0, 'the JavaScript, in its place');
+    for (const emitRust of /** @type {const} */ ([true, 'alone']))
+    {
+        const rust = await run(emitRust);
+        assert.deepEqual(rust.ends, script.ends);
+        assert.ok(rust.emitters.taken.regions > 0, 'the Rust emitted');
+        assert.ok(rust.emitters.formed.regions > 0, 'and formed');
+        assert.equal(rust.emitters.left.regions, 0, JSON.stringify(rust.emitters.why));
+        assert.deepEqual(rust.refused, {});
+    }
+    assert.equal(script.ends[0][1], 1 + 3 * TURNS);
 });

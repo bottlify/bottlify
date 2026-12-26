@@ -59,7 +59,7 @@ From JavaScript:
 ```js
 import { createMachine } from '@bottlify/cork';
 
-const machine = createMachine({ ramSize: 16 << 20 });
+const machine = await createMachine({ ramSize: 16 << 20 });
 // mov ecx, 1000; L: mov eax, ecx; int 0x80; add edi, eax; dec ecx; jnz L; hlt
 machine.load(0x1000, [0xb9, 0xe8, 3, 0, 0, 0x89, 0xc8, 0xcd, 0x80, 0x01, 0xc7, 0x49, 0x75, 0xf7,
     0xf4]);
@@ -81,7 +81,9 @@ for (;;)
 await machine.dispose();
 ```
 
-`createMachine({ ramSize, config, trapPort, now })` gives memory, registers and `run`. `run` goes on
+`await createMachine({ ramSize, config, trapPort, now, run })` gives memory, registers and `run`.
+Its RAM lies in a shared memory of Cellar's (`createMemory`): `run` where one is given, else one
+opened for the machine, which `dispose()` gives back. So the page has to be cross-origin isolated. `run` goes on
 until the program needs something from outside:
 
 | `stop.reason` | What happened | Where `eip` is |
@@ -98,7 +100,8 @@ The machine's clock is its program's, a millisecond a million instructions retir
 translates (a page rewritten too often is left to the interpreter, `volatileWindowMs`) follows the
 program alone, not how busy the host is; `createMachine({ now })` gives it another.
 The machine also has `load`, `read`, `reg` and `setReg` (the eight general registers, `eip`,
-`eflags`), `memory` (the `WebAssembly.Memory`), `layout` (where each register is in it), `runtime`
+`eflags`), `memory` (the `WebAssembly.Memory`), `layout` (where each register is in it, and from
+`layout.runBase` the RAM), `runtime`
 (the translator behind it), `diagnostics()` and `dispose()`. `regionModule({ code, at, entry })`
 does what `cork translate` does, from code.
 

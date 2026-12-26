@@ -196,7 +196,7 @@ const SLICE = 20_000;
  * @param {(diagnostics: any) => void} [told]  the machine's diagnostics once it has run
  */
 async function run(code, config, told){
-    const m = createMachine({ ramSize: 1 << 20, config: { hashSlots: 1 << 12, ...config } });
+    const m = await createMachine({ ramSize: 1 << 20, config: { hashSlots: 1 << 12, ...config } });
     try
     {
         for (const [at, bytes] of code)

@@ -12,7 +12,7 @@ import { SharedSwitch, createSharedCode, sharedCodeBytes } from './shared-code.j
 import { random } from '../testing/sequences.js';
 import { PAGE, Tables, frameTableOf, inRun, nullFrameOf, ownLayout, pageFlagsAt, pagesFor,
     tablesSize } from './layout.js';
-import { mapFrame, markFrameClosed } from '@bottlify/cellar';
+import { mapFrame } from '@bottlify/cellar';
 import { createCodeWrites } from './code-writes.js';
 import { createCorkRuntime } from './cork-runtime.js';
 import { PageFlag, createPageTable, readableFrameOffset } from './pages.js';
@@ -440,43 +440,43 @@ function sharedRuntimes(layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 1
     return { a, b, bytes, ram, layout, at };
 }
 
-test('closing a page under flat addressing replaces old reads on every executor', async()=>{
-    const { a, b, bytes, ram, layout } = sharedRuntimes();
-    const entry = 0x100000;
-    bytes.set([0xa1, 0x00, 0x10, 0x04, 0, 0xf4], entry);
-    const translate = async()=>{
+/** A space of 4 MiB whose first 2 lie in a run at the memory's second page. */
+const RUN = { at: 1 << 16, bytes: 2 << 20 };
+const inRunOf = ()=>inRun(ownLayout({ ramSize: 4 << 20, ramBase: 0, stateAt: 4 << 20,
+    hashSlots: 1 << 16 }), RUN);
+
+test('a frame put elsewhere than its place in the run has every executor read the table',
+    async()=>{
+        const layout = inRunOf();
+        const { a, b, bytes, ram } = sharedRuntimes(layout);
+        const table = frameTableOf(ram, layout);
+        const empty = nullFrameOf(layout);
+        for (let frame = 0; frame < RUN.bytes / PAGE; frame++)
+        {
+            mapFrame(table, empty, frame, RUN.at + frame * PAGE);
+        }
+        a.pages.clearRange(0, RUN.bytes, PageFlag.INACCESSIBLE);
+        a.framesWritten?.();
+        const entry = 0x100000;
+        // mov eax, [0x41000]; hlt
+        bytes.set([0xa1, 0x00, 0x10, 0x04, 0, 0xf4], RUN.at + entry);
         b.noteHot(entry);
         b.noteHot(entry);
         await b.translatePending();
         assert.ok(b.entryOf(entry) >= 0);
-    };
-    assert.ok(a.framesWritten && a.readsChecked && b.readsChecked);
-    await translate();
-    assert.equal(b.readsChecked(), false);
-    const table = frameTableOf(ram, layout);
-    const empty = nullFrameOf(layout);
-    a.pages.markRange(0x41000, 4096, PageFlag.INACCESSIBLE);
-    markFrameClosed(table, empty, 4, true);
-    a.framesWritten(4, 5);
-    b.takeCodeWrites();
-    assert.equal(a.readsChecked(), true);
-    assert.equal(b.readsChecked(), true);
-    assert.equal(b.entryOf(entry), -1);
-    assert.equal(b.diagnostics().framesMapped, false);
-    await translate();
-    b.takeCodeWrites();
-    assert.ok(b.entryOf(entry) >= 0, 'a repeated notification keeps the replacement');
-    mapFrame(table, empty, 7, 0x90000);
-    a.framesWritten(7, 8);
-    b.takeCodeWrites();
-    assert.equal(b.diagnostics().framesMapped, true);
-    assert.equal(b.readsChecked(), false, 'the frame table now checks the closed page');
-    assert.equal(b.entryOf(entry), -1);
-});
+        assert.equal(b.diagnostics().framesMapped, false);
+        a.framesWritten?.(7, 8);
+        b.takeCodeWrites();
+        assert.ok(b.entryOf(entry) >= 0, 'told of a frame at its place, it keeps the region');
+        mapFrame(table, empty, 7, RUN.at + 0x90000);
+        a.framesWritten?.(7, 8);
+        b.takeCodeWrites();
+        assert.equal(b.diagnostics().framesMapped, true);
+        assert.equal(b.entryOf(entry), -1);
+    });
 
 test('a stack that lies elsewhere has every executor test its stores while a page is away', ()=>{
-    const { a, b } = sharedRuntimes(inRun(ownLayout({ ramSize: 4 << 20, ramBase: 0,
-        stateAt: 4 << 20, hashSlots: 1 << 16 }), { at: 1 << 16, bytes: 2 << 20 }));
+    const { a, b } = sharedRuntimes(inRunOf());
     /** @param {{ stacksLoose?: () => boolean }[]} of */
     const loose = (...of)=>of.map(one=>one.stacksLoose?.());
     for (const one of [a, b])

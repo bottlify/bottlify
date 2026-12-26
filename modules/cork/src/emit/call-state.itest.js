@@ -216,7 +216,7 @@ function generate(seed){
  * @param {{ at: number, code: number[] }[]} pieces @param {Record<string, unknown>} config
  */
 async function runProgram(pieces, config){
-    const m = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2, leafCalls: false,
+    const m = await createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2, leafCalls: false,
         ...config } });
     try
     {

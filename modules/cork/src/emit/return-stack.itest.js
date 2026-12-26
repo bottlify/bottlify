@@ -108,7 +108,7 @@ async function run32(seed, translate){
     const table = 0x500000;
     const [low, high] = [0xef0000, 0xf00000];
     const other = 0x680040;
-    const m = createMachine({ ramSize: 16 << 20,
+    const m = await createMachine({ ramSize: 16 << 20,
         config: { hotThreshold: 2, leafCalls: false, translate } });
     try
     {

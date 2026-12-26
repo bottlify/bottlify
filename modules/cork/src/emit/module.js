@@ -18,7 +18,9 @@ import { ValType } from '../wasm/types.js';
 import { importBases, helperMemory, intoTables, atState, atTables, pageFlagsAt, intoState, mmuAt }
     from './bases.js';
 import { importHelpers } from './helper-imports.js';
-import { Tables, mechanismAt, Mechanism, transferTargetAt } from '../runtime/layout.js';
+import { BLOCK_SHIFT, EntrySlot, HASH_FACTOR, Mechanism, Tables, TransferSlot, mechanismAt,
+    transferTargetAt }
+    from '../runtime/layout.js';
 import { WIDTH_32 } from './width.js';
 import { addGuestCall, backToCall, beginAnswer, finishAnswer } from './calls.js';
 import { I32, I64 } from './flags.js';
@@ -340,7 +342,7 @@ export function checkSlot(check, b, path, eip, slot, packed){
     b.i32const(path).globalGet(check.caller).localGet(eip).i32const(-1).localGet(slot);
     if (packed === undefined)
     {
-        b.localGet(slot).load('i64', { offset: 4, align: 2 });
+        b.localGet(slot).load('i64', { offset: EntrySlot.INDEX, align: 2 });
     }
     else
     {
@@ -422,7 +424,7 @@ export function finishModule(context, functions){
         b.localGet(slotAt).load('i32').localTee(key).localGet(eip).op(I32.eq);
         b.if(EMPTY);
         // Compiled for any top, or for the one the machine has.
-        b.localGet(slotAt).loadAt('i32_8u', 10).localTee(key)
+        b.localGet(slotAt).loadAt('i32_8u', EntrySlot.TOP).localTee(key)
             .i32const(ANY_TOP).op(I32.eq);
         b.if(ValType.i32);
         b.i32const(1);
@@ -450,14 +452,16 @@ export function finishModule(context, functions){
             .op(I64_ADD).storeAt('i64', at);
         // And where to, by the target's slot (`blockSlot`, computed here): the
         // address, which a collision overwrites, and the count.
-        b.localGet(eip).i32const(0x9e3779b1 | 0).op(I32.mul).i32const(12).op(I32.shrU)
+        b.localGet(eip).i32const(HASH_FACTOR | 0).op(I32.mul)
+            .i32const(BLOCK_SHIFT).op(I32.shrU)
             .i32const(Tables.TRANSFER_SLOT).op(I32.mul);
         intoTables(context, b).localTee(key);
-        b.localGet(eip).storeAt('i32', layout.tables + transferTargetAt(layout, 0));
+        b.localGet(eip).storeAt('i32', layout.tables + transferTargetAt(layout, 0)
+            + TransferSlot.TARGET);
         b.localGet(key).localGet(key)
-            .loadAt('i32', layout.tables + transferTargetAt(layout, 0) + 4)
+            .loadAt('i32', layout.tables + transferTargetAt(layout, 0) + TransferSlot.COUNT)
             .i32const(1).op(I32.add)
-            .storeAt('i32', layout.tables + transferTargetAt(layout, 0) + 4);
+            .storeAt('i32', layout.tables + transferTargetAt(layout, 0) + TransferSlot.COUNT);
     }
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.countTransfers)
     {
@@ -470,7 +474,7 @@ export function finishModule(context, functions){
         if (placed !== undefined)
         {
             b.globalGet(placed.crossings).i32const(1).op(I32.add).globalSet(placed.crossings);
-            b.localGet(slotAt).loadAt('i32', 4).globalSet(placed.crossedTo);
+            b.localGet(slotAt).loadAt('i32', EntrySlot.INDEX).globalSet(placed.crossedTo);
         }
     };
     if (context.crossTailCalls === false)
@@ -483,7 +487,7 @@ export function finishModule(context, functions){
         // A region of this module, placed, is still a direct tail call below.
         if (placed !== undefined)
         {
-            b.localGet(slotAt).loadAt('i32', 4).globalGet(placed.base).op(I32.sub)
+            b.localGet(slotAt).loadAt('i32', EntrySlot.INDEX).globalGet(placed.base).op(I32.sub)
                 .i32const(placed.arms).op(I32.geU);
             b.if(EMPTY);
         }
@@ -506,17 +510,17 @@ export function finishModule(context, functions){
     if (context.check)
     {
         locals.push(ValType.i64);
-        b.localGet(slotAt).load('i64', { offset: 4, align: 2 }).localSet(word);
+        b.localGet(slotAt).load('i64', { offset: EntrySlot.INDEX, align: 2 }).localSet(word);
         checkSlot(context.check, b, TransferPath.tail, eip, slotAt, word);
         b.localGet(word).i64const(32n).op(I64.shrU).op(I64.wrap).i32const(0xffff).op(I32.and);
     }
     else
     {
-        b.localGet(slotAt).loadAt('i32_16u', 8);
+        b.localGet(slotAt).loadAt('i32_16u', EntrySlot.LABEL);
     }
     b.localSet(eip);
     const tableIndex = ()=>context.check ? b.localGet(word).op(I64.wrap)
-        : b.localGet(slotAt).loadAt('i32', 4);
+        : b.localGet(slotAt).loadAt('i32', EntrySlot.INDEX);
     if (placed !== undefined)
     {
         // V8's indirect tail call costs several times a direct one, and more
@@ -648,11 +652,11 @@ function emptyReturn(context, b, slotAt, code){
     const esp = STATE_PARAMS + 3;
     const depth = STATE_PARAMS + 4;
     const flags = pageFlagsAt(layout);
-    b.localGet(slotAt).loadAt('i32_8u', 11).localTee(code);
+    b.localGet(slotAt).loadAt('i32_8u', EntrySlot.EMPTY).localTee(code);
     b.if(EMPTY);
     atState(context, b).loadAt('i32', layout.regs + CallStack.DEPTH).localTee(depth);
     b.if(EMPTY);
-    atState(context, b).loadAt('i32', layout.regs + 16).localTee(esp);
+    atState(context, b).loadAt('i32', layout.regs + 4 * context.width.slot).localTee(esp);
     b.i32const(12).op(I32.shrU).loadAt('i32_8u', flags);
     b.localGet(esp).i32const(3).op(I32.add).i32const(12).op(I32.shrU)
         .loadAt('i32_8u', flags);
@@ -695,7 +699,7 @@ function emptyReturn(context, b, slotAt, code){
     }
     // The low six bits are the dwords popped plus one: the return address's and the rest.
     atState(context, b).localGet(esp).localGet(code).i32const(63).op(I32.and).i32const(2)
-        .op(I32.shl).op(I32.add).storeAt('i32', layout.regs + 16);
+        .op(I32.shl).op(I32.add).storeAt('i32', layout.regs + 4 * context.width.slot);
     beginAnswer(context, b, depth);
     b.localGet(Local.budget).localGet(code).i32const(6).op(I32.shrU).i32const(1).op(I32.add)
         .op(I32.sub);
@@ -784,7 +788,7 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
         offStack(b, bases, layout);
         if (width.bits === 64)
         {
-            atState(bases, b).loadAt('i32', esp + 4).op(I32.or);
+            atState(bases, b).loadAt('i32', esp + width.slot / 2).op(I32.or);
         }
         b.op(I32.eqz).op(I32.and);
     }
@@ -822,5 +826,4 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
  *
  * @param {ModuleContext} context @param {boolean} framed  the frame table is read
  */
-export const looseInRun = (context, framed)=>!framed && context.looseStacks === true
-    && context.layout.runBase !== undefined;
+export const looseInRun = (context, framed)=>!framed && context.looseStacks === true;

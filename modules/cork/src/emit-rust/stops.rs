@@ -33,7 +33,7 @@ const ROW_SHIFT: u32 = 3;
 const MARKS: u32 = 2;
 const LIFE: u32 = 7;
 const PROBES: u32 = 1 << 12;
-const ANY_TOP: u32 = 8;
+const ANY_TOP: u32 = crate::places::entry_hash::ANY_TOP as u32;
 /// The facts' header, whose first word is how many blocks follow it (`runtime/region-facts.js`).
 const HEADER: u32 = 7;
 

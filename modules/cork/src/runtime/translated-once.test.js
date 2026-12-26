@@ -58,7 +58,7 @@ const MAIN_CODE = [...Array.from({ length: COUNT }, (_, n)=>call(MAIN + n * 5, c
  * @param {Record<string, unknown>} config @param {boolean} [interpret]
  */
 async function run(config, interpret = false){
-    const m = createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, ...config } });
+    const m = await createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, ...config } });
     try
     {
         m.load(MAIN, MAIN_CODE);
@@ -130,7 +130,8 @@ test('a stopped callee is called, and a fall-through into stopped code leaves th
 
 /** @param {number} maxRegionBlocks */
 async function dispatch(maxRegionBlocks){
-    const m = createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, maxRegionBlocks } });
+    const m = await createMachine({ ramSize: 4 << 20,
+        config: { hashSlots: 1 << 12, maxRegionBlocks } });
     try
     {
         // Only the cold handler leads from the dispatcher back to the hot one.

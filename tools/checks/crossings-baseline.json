@@ -515,13 +515,6 @@
     "reason": "cache key once per compile job"
    }
   },
-  "cork/src/runtime/layout.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "the places of the tables, hashed as a layout is made"
-   }
-  },
   "cork/src/runtime/runtime.js": {
    "JSON.stringify": {
     "count": 1,

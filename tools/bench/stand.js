@@ -22,9 +22,11 @@
  *         both), and how far the first arm's own rounds part -- the noise floor
  *         a ratio has to clear.
  *
- * No Node and no DOM here: an arm is `{ createCorkHost, engine }`, an image is
+ * No Node and no DOM here: an arm is `{ createCorkHost, engine, run }`, an image is
  * its bytes.
  */
+
+import { createMemory } from '@bottlify/cellar';
 
 const IMAGE_BASE = 0x401000;
 const ENTRY_VECTOR = 0x7000;
@@ -58,18 +60,26 @@ export const warmWorkMs = (warmMs, regions)=>Math.max(warmMs,
 /** A build's letter on the page, A for the first. @param {number} at */
 const letter = at=>String.fromCharCode(65 + at);
 
+/** The space a 64-bit workload runs in unless an arm says another, in GiB. */
+const SPACE_GIB = 8;
+
+/**
+ * The run's memory an arm's hosts take their frames and tables from: the RAM a bottle has, and in
+ * it the places one program's memory lies at for flat code (`flatBytesOf` of core's app).
+ */
+export const runMemoryOf = ()=>createMemory({ memory: { hot: 2 ** 30, window: 2 ** 29 } });
+
 /**
  * An arm: a build's cork host and translator, the settings the browser needs of
  * the translator (`withoutFaultingTailCalls`), which never change what the
- * guest computes. `space` is the GiB of a space its 64-bit workloads
- * run in, its 32-bit ones in one of 2 GiB as a 32-bit process is (cork's `spaceLayout`,
- * Cellar's frames of `run`, a run's memory every host of the arm takes its pages from):
- * the page table every access goes through; none for the RAM's own layout.
+ * guest computes. Its workloads run as processes do, each in a space whose frames are pages of
+ * `run`, a run's memory (`runMemoryOf`): the 32-bit ones in one of 2 GiB, the 64-bit ones in one
+ * of `space` GiB, `SPACE_GIB` unless said.
  * `createRunAccount` is the tree's run account, which every host of a tree
  * that has one is made in.
  * @typedef {{ createCorkHost: (options: any) => any, createRunAccount?: (sizes?: any) => any,
  *     engine: any, label?: string,
- *     cork?: Record<string, any>, space?: number, run?: object }} Arm
+ *     cork?: Record<string, any>, space?: number, run: object }} Arm
  * @typedef {{ name: string, bits: 32 | 64, image: Uint8Array }} Workload
  * @typedef {{ retired: number, eax: string, regions: number,
  *     mechanisms: Record<string, number> }} Work
@@ -87,8 +97,7 @@ function hostOf(arm, workload, profile){
         engine: arm.engine, memorySize: 16 << 20, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
         initialStack: 0x800000, stack: [0x700000, 0x810000],
         ...workload.bits === 64 ? { bits: 64 } : {},
-        ...arm.space ? { space: workload.bits === 64 ? arm.space * 2 ** 30 : 2 ** 31,
-            run: arm.run } : {},
+        space: workload.bits === 64 ? (arm.space ?? SPACE_GIB) * 2 ** 30 : 2 ** 31, run: arm.run,
         // The wasm interpreter from the first instruction: its start is the
         // process's, which a page or a second host would otherwise move.
         // Translation on this thread: the virtual clock means it, and a build
@@ -98,12 +107,10 @@ function hostOf(arm, workload, profile){
         // holds, and the calls let go past it differ by machine.
         cork: { ...profile ? { callDepth: WORK_CALL_DEPTH } : {}, ...arm.cork,
             clock: 'virtual', worker: false,
-            ...profile ? { blockProfile: true } : {} } });
-    if (arm.space)
-    {
-        // A space's frames are given as a kernel gives them: the RAM the workload has.
-        host.back(0, 16 << 20);
-    }
+            ...profile ? { blockProfile: true } : {} },
+    });
+    // A space's frames are given as a kernel gives them: the RAM the workload has.
+    host.back(0, 16 << 20);
     host.writePhysical(IMAGE_BASE, workload.image);
     const vector = new Uint8Array(4);
     new DataView(vector.buffer).setUint32(0, IMAGE_BASE, true);
@@ -121,14 +128,12 @@ function hostOf(arm, workload, profile){
             }
         },
         retired: ()=>retired,
-        /** Its frames given back to the arm's run, and what its translator took of the tab:
-         * every workload makes hosts over one run, which a space's frames would fill. */
+        /** Its frames given back to the arm's run with the places of one program's memory, which
+         * one space at a time has, and what its translator took of the tab. */
         done(){
-            if (arm.space)
-            {
-                host.unback(0, 16 << 20);
-            }
+            host.unback(0, 16 << 20);
             host.release?.();
+            host.endSpace?.();
         },
         /** What the run has translated: a change means an iteration still formed. */
         formed(){
@@ -190,11 +195,12 @@ export function quantile(values, at){
 }
 
 /**
- * Whether the arm's ways between regions on the workload are its own: a layout of
- * its own (a space) or no predicted callees.
+ * Whether the arm's ways between regions on the workload are its own: another space than the
+ * record's or no predicted callees.
  * @param {Arm} arm
  */
-const waysApart = arm=>arm.cork?.callTargets === false || (arm.space ?? 0) > 0;
+const waysApart = arm=>arm.cork?.callTargets === false
+    || (arm.space ?? SPACE_GIB) !== SPACE_GIB;
 
 /** @param {Work} a @param {Work} b */
 export const sameWork = (a, b)=>JSON.stringify(a) === JSON.stringify(b);

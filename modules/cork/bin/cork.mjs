@@ -33,10 +33,6 @@ import { parseElf32 } from '../src/elf.js';
 import { createMemory } from '@bottlify/cellar';
 import { placeWorkspaceIn } from '../src/emit/workspace.js';
 
-// The translator's working tables lie in a run's memory (`emit/workspace.js`): the
-// command's own, as small as one translation needs.
-placeWorkspaceIn(await createMemory({ memory: { hot: 16 << 20 } }));
-
 const USAGE = `usage:
   cork run <file> [--at 0x1000] [--entry addr] [--ram MiB] [--max n]
       [--set eax=1,ecx=2] [--linux] [--config '<json>'] [--json]
@@ -105,7 +101,7 @@ async function run(path, options){
     const wanted = Math.max(number(options.ram, 16) * MIB, end + MIB);
     const ramSize = Math.ceil(wanted / 0x10000) * 0x10000;
     const config = typeof options.config === 'string' ? JSON.parse(options.config) : {};
-    const machine = createMachine({ ramSize, config });
+    const machine = await createMachine({ ramSize, config });
     for (const { address, bytes } of image.segments)
     {
         machine.load(address, bytes);
@@ -182,7 +178,7 @@ async function run(path, options){
 }
 
 /** @param {string} path @param {Record<string, string | true>} options */
-function translate(path, options){
+async function translate(path, options){
     const out = options.o ?? options.out;
     if (typeof out !== 'string')
     {
@@ -196,6 +192,8 @@ function translate(path, options){
     {
         throw new Error(`translate: no code at ${hex(entry)}`);
     }
+    // The translator's working tables lie in a run's memory: as small as one translation needs.
+    placeWorkspaceIn(await createMemory({ memory: { hot: 16 << 20 } }));
     const module = regionModule({ code: segment.bytes, at: segment.address, entry,
         precise: options.precise === true });
     writeFileSync(out, module.wasm);
@@ -217,7 +215,7 @@ if (options.help === true || options.h === true || path === undefined
 }
 try
 {
-    process.exitCode = command === 'run' ? await run(path, options) : translate(path, options);
+    process.exitCode = await (command === 'run' ? run : translate)(path, options);
 }
 catch (e){
     console.error(`cork: ${/** @type {Error} */ (e).message}`);
