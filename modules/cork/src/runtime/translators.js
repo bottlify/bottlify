@@ -371,8 +371,6 @@ export function createTranslators(state){
             return;
         }
         translator.pending = null;
-        const giveRoom = ()=>batchRooms.answered(pending.room,
-            (pending.relink ?? pending.metas ?? [0]).length, data.made);
         // The regions cover their blocks until they are published.
         let covers = pending.covers ?? [];
         if (translator.leaving && translator.scanning !== true)
@@ -381,7 +379,7 @@ export function createTranslators(state){
         }
         if (!data.batch)
         {
-            giveRoom();
+            giveRoom(pending, data.made);
             (pending.metas ?? []).forEach(askAgain);
             uncoverKeys(covers);
             refused[`emit: ${data.message ?? 'the worker failed'}`] = 1;
@@ -413,13 +411,29 @@ export function createTranslators(state){
             covers = covers.concat(cover(coverKeys(metas.filter(one=>one.first === false))));
         }
         const answer = { metas, batch, covers, large: data.large };
-        if (!anyOk(batch.rows))
+        if (anyOk(batch.rows))
+        {
+            compileAnswer(pending, answer, data.made);
+        }
+        else
         {
             // No function in its module: what became of each region is all there is to publish.
             publishAnswer(pending, null, answer);
-            giveRoom();
-            return;
+            giveRoom(pending, data.made);
         }
+        rt.sendNext();
+    };
+    /** The run's pages lent for a batch go back: it is stored from there as it is published.
+     * @param {Pending} pending @param {{ needed: number, own: number } | undefined} made */
+    const giveRoom = (pending, made)=>batchRooms.answered(pending.room,
+        (pending.relink ?? pending.metas ?? [0]).length, made);
+    /**
+     * An answer's module compiled by the engine, then published.
+     * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} answer
+     * @param {{ needed: number, own: number } | undefined} made
+     */
+    const compileAnswer = (pending, answer, made)=>{
+        const { metas, batch, covers } = answer;
         compiling.add(pending);
         const compiledAt = clock();
         // Its bytes copied by the time the call returns, from the run's memory where they lie.
@@ -446,8 +460,7 @@ export function createTranslators(state){
             })
             .finally(()=>{
                 compiling.delete(pending);
-                // Stored from there as it was published.
-                giveRoom();
+                giveRoom(pending, made);
                 if (candidates.covered === 0 && !batchesOut())
                 {
                     rt.unclaimAll();
@@ -456,7 +469,6 @@ export function createTranslators(state){
                 imageScans.step();
                 rt.sendNext();
             });
-        rt.sendNext();
     };
     /**
      * A translator's answer published, its module compiled: a credit's worth a call where the
