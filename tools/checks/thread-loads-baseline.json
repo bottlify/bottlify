@@ -1572,6 +1572,7 @@
   "cork/src/decode/table.js",
   "cork/src/emit-rust-former.js",
   "cork/src/emit-rust-helpers.js",
+  "cork/src/emit-rust-opcodes.js",
   "cork/src/emit-rust-regions.js",
   "cork/src/emit-rust-told.js",
   "cork/src/emit-rust.bytes.js",

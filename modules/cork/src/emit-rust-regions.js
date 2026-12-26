@@ -19,6 +19,7 @@ import { NONE_WRITTEN } from './wasm/encoder.js';
 import { Tables, mmuAt, pageFlagsAt, spaceBits, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
 import { ROOM } from './runtime/emitters.js';
+import { opcodeText } from './emit-rust-opcodes.js';
 import { CLOSED, CUT, LABELS, PRIVATE } from './runtime/record-words.js';
 
 /** Contexts the Rust has no code for: each asks something of every access or call. */
@@ -400,9 +401,6 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
         } };
 }
 
-/** @param {number} byte */
-const hex = byte=>byte.toString(16).padStart(2, '0');
-
 /** Why an instruction was left out (`Refused` of `region.rs`), and the ways its block is come to
  * (`entryKinds` of `region.js`), by their bits. */
 const REFUSED = ['step-null', 'no-known-state', 'no-lowering'];
@@ -424,20 +422,4 @@ function refusedOf(view, at, count){
         refusals.set(key, (refusals.get(key) ?? 0) + 1);
     }
     return { unsupported, refusals };
-}
-
-/** By an opcode's bits from the 13th and from the 9th (`Ins.opcode` of `decode.rs`). */
-const PREFIXES = ['', '66 ', 'f3 ', 'f2 '];
-/** @type {Record<number, string>} */
-const MAPS = { 9: '38 ', 10: '3a ' };
-
-/** An opcode as the decoder names it. @param {number} opcode */
-function opcodeText(opcode){
-    if (opcode & 0x8000)
-    {
-        return `${hex(0xd8 | opcode >> 8 & 7)} ${hex(opcode & 255)}`;
-    }
-    const map = opcode >> 9 & 15;
-    const start = `${PREFIXES[opcode >> 13]}${opcode & 256 ? '0f ' : ''}${MAPS[map] ?? ''}`;
-    return `${start}${hex(opcode & 255)}${map > 0 && map < 9 ? ` /${map - 1}` : ''}`;
 }

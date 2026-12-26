@@ -600,6 +600,10 @@ pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: 
 pub fn translate_kept(arena: &mut Arena, config: Config, formed: &Region, copies: bool,
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
+    // One formed again on a page since shut has no code.
+    if formed.blocks.len() == 0 {
+        return (Why::Shape, formed.entry);
+    }
     emit_region(arena, config, formed, copies, out)
 }
 
