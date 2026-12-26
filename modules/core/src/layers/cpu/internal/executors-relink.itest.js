@@ -32,9 +32,12 @@ const DRIVERS = [0x40000, 0x48000];
 const DATA = [0x30000, 0x31000];
 const STACKS = [0x300000, 0x2f0000];
 const TRAP_PORT = 0xb077;
-/** One region a module, relinked soon: a relink emits running regions again into one module. */
+/** What an executor retires with no new region before it relinks: its functions are all made in
+ * less, and it goes on far longer. */
+const QUIET = 400_000;
+/** One region a module: a relink puts running regions into one module. */
 const CORK = { hotThreshold: 4, wasmInterpreter: true, sliceMs: Infinity, leafBytes: 1,
-    batchRegions: 1, maxBatchRegions: 1, relinkAfter: 2, relinkQuiet: 0, bundleId: 'test' };
+    batchRegions: 1, maxBatchRegions: 1, relinkAfter: 2, relinkQuiet: QUIET, bundleId: 'test' };
 const CONFIG = {
     memoryBudget: testAccount(), memorySize: MEMORY, trapPort: TRAP_PORT, entryVector: 0x7000,
     initialStack: STACKS[0], closedBelow: 0x10000, executors: 2, run: testRun };
@@ -94,9 +97,9 @@ test('two executors relink the same functions from the store\'s modules, gone to
     + ' program leaving what it leaves alone', async()=>{
     const made = programs();
     const expected = [await alone(made, 0), await alone(made, 1)];
-    // Idle until its records are on the disk, from where a relink asks them back. Not after:
-    // its clock would send one there again between the asking and the reading, which no run's
-    // does, and that region is emitted (`stored-functions.test.js`).
+    // Its records go to the disk once, before any relink, which has to ask them back. No clock
+    // moves after that: a jump of it between the asking and the reading would send one there
+    // again, which no run's does, and that region is emitted (`stored-functions.test.js`).
     const cache = await testCache({ coldAfterMs: 1000, disk: opfsDisk(fakeOpfs().root) });
     const store = createCacheTranslationStore({ reader: cache.reader, persistent: false,
         join: cache.join, persist: ()=>{}, under: prefix=>cache.keeper.under(prefix) }, 'two',
@@ -130,8 +133,21 @@ test('two executors relink the same functions from the store\'s modules, gone to
         let own = false;
         let other = false;
         const started = Date.now();
-        let turns = 0;
-        let mostCold = 0;
+        const records = ()=>/** @type {{ bodies: number, hotBytes: number }} */ (
+            cache.keeper.under('records/two/'));
+        // A region and its module each: the functions and the two drivers.
+        const all = 2 * (made.count + 2);
+        let cold = false;
+        /** Whether every record went to the disk, both executors standing between two slices:
+         * not one still being written, which goes on in the next. */
+        const toDisk = async()=>{
+            for (let k = 0; k < 20 && records().hotBytes > 0; k++)
+            {
+                cache.idle(5000);
+                await settle();
+            }
+            return records().hotBytes === 0;
+        };
         while (!(own && other) && Date.now() - started < 600_000)
         {
             if (!own)
@@ -147,23 +163,22 @@ test('two executors relink the same functions from the store\'s modules, gone to
                 {
                     assert.equal(ended.fault, null);
                     other = ended.halted;
+                    if (!cold && records().bodies >= all)
+                    {
+                        cold = await toDisk();
+                        assert.equal(process.cork().diagnostics().relinked, 0, 'before any relink');
+                    }
                     if (!other)
                     {
                         remote.start(1000);
                     }
                 }
             }
-            if (mostCold === 0 && ++turns % 60 === 0)
-            {
-                cache.idle(5000);
-                const { bytes, hotBytes } = /** @type {any} */ (cache.keeper)
-                    .under('records/two/');
-                mostCold = Math.max(mostCold, bytes - hotBytes);
-            }
             await settle();
         }
         assert.ok(own && other, 'both ran to the end');
-        assert.ok(mostCold > 0, 'records were on the disk');
+        assert.ok(cold, 'the records went to the disk');
+        assert.ok(records().hotBytes > 0, 'and came back');
         const view = new DataView(remote.block().buffer, remote.block().byteOffset);
         const layout = process.blockLayout();
         const states = [
