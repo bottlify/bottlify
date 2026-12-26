@@ -510,6 +510,8 @@ const LIST_TYPES = new Map([
  * @property {() => void} [presented]  Told of every frame a program swaps.
  * @property {() => number} [currentThread]
  * @property {() => number} [currentTeb]
+ * @property {(listener: (thread: { id: number, teb: number }) => void) => void} [onThreadEnd]
+ *           `listener` told of each thread that ends, its TEB still there
  * @property {(teb: number) => boolean} [threadStands]  whether the thread of a TEB runs nowhere
  *     now and stands inside no routine of the ring's; not given, any may run
  *           The calling thread's TEB, where the routines of the command ring
@@ -1879,6 +1881,22 @@ export function createOpengl(services){
         writeQuery(out, /** @type {number[]} */ (answers), as);
         return 1;
     };
+
+    services.onThreadEnd?.(({ id, teb })=>{
+        if (!wgl.threadEnded(id))
+        {
+            return;
+        }
+        for (const [context, at] of tebsOf)
+        {
+            if (at === teb)
+            {
+                pointThread(guest, teb, 0);
+                tebsOf.delete(context);
+                noteShared();
+            }
+        }
+    });
 
     /**
      * wglMakeCurrent, and wglMakeContextCurrentARB with a DC to read from.

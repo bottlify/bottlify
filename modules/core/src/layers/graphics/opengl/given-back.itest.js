@@ -37,8 +37,16 @@ const DATA_AT = 0x10000;
 const SAMPLES_PASSED = 0x8914;
 const PROGRAM_FORMAT_ASCII = 0x8875;
 
-/** A program under OPENGL32 and what is held for it. @param {boolean} remote */
-async function machine(remote){
+const TEB_AT = 0x20000;
+
+/**
+ * A program under OPENGL32 and what is held for it.
+ *
+ * @param {boolean} remote
+ * @param {{ id: number, ended: (thread: { id: number, teb: number }) => void } | null} [threads]
+ *     the thread that calls, each with a TEB of its own, and who is told of one's end
+ */
+async function machine(remote, threads = null){
     const gpu = createFakeDevice({ quiet: true, empty: true });
     /** The device's textures and buffers not destroyed. */
     const onDevice = { createTexture: 0, createBuffer: 0 };
@@ -92,6 +100,13 @@ async function machine(remote){
             blocks.delete(at);
             spare.set(length, [...spare.get(length) ?? [], at]);
         } },
+        ...threads ? {
+            currentThread: ()=>threads.id,
+            currentTeb: ()=>TEB_AT + threads.id % 8 * 0x1000,
+            onThreadEnd: (/** @type {typeof threads.ended} */ listener)=>{
+                threads.ended = listener;
+            },
+        } : {},
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
         backend: ()=>backend,
@@ -148,7 +163,8 @@ async function machine(remote){
         },
     };
     assert.equal(gl('wglSetPixelFormat', WINDOW, 1, 0), 1);
-    assert.equal(gl('wglMakeCurrent', WINDOW, gl('wglCreateContext', WINDOW)), 1);
+    const first = gl('wglCreateContext', WINDOW);
+    assert.equal(gl('wglMakeCurrent', WINDOW, first), 1);
     /** The frame shown, and played to its end. */
     const swap = async()=>{
         await gl('wglSwapBuffers', WINDOW);
@@ -168,7 +184,7 @@ async function machine(remote){
         return { heap: process.memoryUsage().heapUsed, holds, blocks: blocks.size,
             textures: onDevice.createTexture, buffers: onDevice.createBuffer };
     };
-    return { program, swap, held, diagnostics: ()=>drawing.diagnostics() };
+    return { program, first, swap, held, diagnostics: ()=>drawing.diagnostics() };
 }
 
 /** @typedef {Awaited<ReturnType<typeof machine>>['program']} Program */
@@ -331,4 +347,49 @@ for (const remote of [false, true])
             assert.ok(resident < 1000, `${resident} pipelines are kept`);
         });
     }
+}
+
+for (const remote of [false, true])
+{
+    test(`a context current on a thread that ended is another thread's to take and to delete, and`
+        + ` a thousand such leave nothing, drawn ${remote ? 'by a side of its own' : 'here'}`,
+    async()=>{
+        const threads = { id: 1, ended: /** @type {(thread: { id: number, teb: number }) => void} */ (
+            ()=>assert.fail('no one listens')) };
+        const { program: { gl, triangle }, first, held } = await machine(remote, threads);
+        let next = 2;
+        /** A context left current on a thread that ends. */
+        const left = ()=>{
+            const context = gl('wglCreateContext', WINDOW);
+            const thread = next += 2;
+            threads.id = thread;
+            assert.equal(gl('wglMakeCurrent', WINDOW, context), 1);
+            triangle();
+            threads.id = 1;
+            assert.equal(gl('wglDeleteContext', context), 0, 'the thread runs and holds it');
+            threads.ended({ id: thread, teb: TEB_AT + thread % 8 * 0x1000 });
+            // Yet another thread's turn.
+            threads.id = thread + 1;
+            return context;
+        };
+        const taken = left();
+        assert.equal(gl('wglMakeCurrent', WINDOW, taken), 1);
+        triangle();
+        assert.equal(gl('glGetError'), GL.NO_ERROR);
+        const turns = (/** @type {number} */ count)=>{
+            for (let turn = 0; turn < count; turn++)
+            {
+                assert.equal(gl('wglDeleteContext', left()), 1, 'no thread holds it');
+            }
+        };
+        turns(200);
+        threads.id = 1;
+        assert.equal(gl('wglMakeCurrent', WINDOW, first), 1);
+        const { heap: was, ...before } = await held();
+        turns(1000);
+        threads.id = 1;
+        const { heap, ...after } = await held();
+        assert.deepEqual(after, before);
+        assert.ok(heap - was < LEFT * 1000, `${((heap - was) / 1000).toFixed(0)} bytes each`);
+    });
 }
