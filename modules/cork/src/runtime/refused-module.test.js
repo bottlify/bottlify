@@ -159,6 +159,48 @@ async function translateUntilTurns(turns, done){
     assert.ok(done());
 }
 
+test('a batch made and compiled on this thread loses the region at fault alone too', async()=>{
+    const Module = WebAssembly.Module;
+    const starts = Array.from({ length: 6 }, (_, k)=>0x2000 + k * 0x400);
+    /** @type {string[]} */
+    const losses = [];
+    const m = machine({ relinkAfter: 0, onLoss: (/** @type {string} */ said)=>losses.push(said) });
+    starts.forEach((at, k)=>m.write(at, piece(k, 20, 3).code));
+    starts.forEach(at=>m.runtime.noteHot(at, 0, 64));
+    let made = 0;
+    WebAssembly.Module = /** @type {any} */ (class extends Module {
+        /** @param {Uint8Array<ArrayBuffer>} bytes */
+        constructor(bytes){
+            // As the emitter would have made it: the runtime's own bytes, before they are read.
+            made++ === 0 && bytes.set(spoiled(bytes, ['r2']));
+            super(bytes);
+        }
+    });
+    try
+    {
+        await m.runtime.translatePending();
+    }
+    finally
+    {
+        WebAssembly.Module = Module;
+    }
+    const left = starts.filter(at=>m.runtime.entryOf(at) < 0);
+    assert.equal(left.length, 1);
+    assert.equal(losses.length, 1, losses.join('; '));
+    assert.ok(losses[0].includes(`1 regions of 6 are left as they were, the first at 0x${
+        left[0].toString(16)}`), losses[0]);
+    for (const at of starts.filter(one=>one !== left[0]))
+    {
+        m.setReg(4, 0x80000);
+        assert.equal(m.runtime.run(m.runtime.entryOf(at), 1e5).kind, 'halt');
+    }
+    left.forEach(at=>m.runtime.noteHot(at, 0, 64));
+    await m.runtime.translatePending();
+    const { modules, refusedRegions } = /** @type {any} */ (m.runtime.diagnostics());
+    assert.deepEqual([modules, refusedRegions], [1, 1], 'not asked for again');
+    await m.runtime.flush();
+});
+
 test('good bytes the engine has no room for are said once, and asked for again', async()=>{
     const compile = WebAssembly.compile;
     const { m, losses, turns, figures } = program({}, ()=>{});
