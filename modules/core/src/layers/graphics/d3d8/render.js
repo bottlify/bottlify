@@ -84,7 +84,7 @@ import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { storedToHalves } from '../d3d9/half.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { DirtyLevels } from './dirty-levels.js';
-import { FrameCommands } from './frame-commands.js';
+import { BindingLists, FrameCommands, blankBindings } from './frame-commands.js';
 import { WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
 import {
@@ -6948,20 +6948,22 @@ export function createRenderer(options){
      * @param {boolean} ordered
      */
     const uploadVolumeLevel = (record, level, width, height, ordered)=>{
-        /** @type {{ volume?: any }} */
-        const held = {};
-        if (record.texture.GetVolumeLevel(level, held) !== D3D_OK || !held.volume)
+        if (record.texture.GetVolumeLevel(level, volumeHeld) !== D3D_OK || !volumeHeld.volume)
         {
             return;
         }
-        held.volume.release();
-        const depth = levelExtent(record.depth, level);
-        uploadTexels(record.gpu, {
-            format: gpuFormatOf(record.format, record.width, record.height, false, float32),
-            mipLevel: level, width, height, depth,
-        }, ordered, held.volume.base, record.format);
+        const { volume } = volumeHeld;
+        volumeHeld.volume = null;
+        volume.release();
+        uploadTexels(record.gpu, partOf(
+            gpuFormatOf(record.format, record.width, record.height, false, float32), level, width,
+            height, 0, 0, 0, levelExtent(record.depth, level)), ordered, volume.base,
+        record.format);
         (record.written ??= new Set()).add(level);
     };
+
+    /** What a level is asked for into. */
+    const volumeHeld = { volume: /** @type {any} */ (null) };
 
     /**
      * Whether a level to go up has a texel of DXT1's fourth colour, which ASTC's blocks have no
@@ -7128,12 +7130,14 @@ export function createRenderer(options){
     };
 
     /** A level, or a rectangle of it, of a texture to go up: one record, filled again. */
-    const partGiven = { format: '', mipLevel: 0, width: 0, height: 0, layer: 0, x: 0, y: 0 };
+    const partGiven = { format: '', mipLevel: 0, width: 0, height: 0, layer: 0, x: 0, y: 0,
+        depth: 0 };
     /**
      * @param {string} format @param {number} level @param {number} width @param {number} height
      * @param {number} face @param {number} x @param {number} y
+     * @param {number} [depth]  a volume level's slices
      */
-    const partOf = (format, level, width, height, face, x, y)=>{
+    const partOf = (format, level, width, height, face, x, y, depth = 0)=>{
         partGiven.format = format;
         partGiven.mipLevel = level;
         partGiven.width = width;
@@ -7141,6 +7145,7 @@ export function createRenderer(options){
         partGiven.layer = face;
         partGiven.x = x;
         partGiven.y = y;
+        partGiven.depth = depth;
         return partGiven;
     };
 
@@ -7228,7 +7233,8 @@ export function createRenderer(options){
     };
     const madeArena = ()=>{
         const arena = Object.assign(createUniformArena(1 << 16, holds),
-            { draws: /** @type {any[]} */ ([]), recording: /** @type {any} */ (null) });
+            { draws: /** @type {any[]} */ ([]), bindings: new BindingLists(),
+                recording: /** @type {any} */ (null) });
         arena.recording = blankRecording(arena);
         madeArenas.push(arena);
         return arena;
@@ -7359,6 +7365,7 @@ export function createRenderer(options){
             arena.reset();
             const recorded = arena.recording;
             recorded.commands.clear();
+            arena.bindings.clear();
             recorded.pending = recorded.pass = recorded.viewport = recorded.scissor = null;
             recorded.surface = recorded.shots = recorded.told = null;
             recorded.pipelineCount = recorded.bytes = recorded.drawsTaken = recorded.replays = 0;
@@ -9802,9 +9809,9 @@ export function createRenderer(options){
             program.source = from.source;
             copyList(program.vertexBlocks, from.vertexBlocks);
             copyList(program.pixelBlocks, from.pixelBlocks);
-            // The command's own, the list prepared being the next draw's too.
+            // The frame's own, the list prepared being the next draw's too.
             program.samplerBindings = command.stageBindings
-                = keptBindings(program.bindingLists, bindings);
+                = keptBindings(frame.arena.bindings.take(bindings.length), bindings);
             program.held = from.held;
         }
         // Copied into the command's own bindings: the geometry's are the
@@ -9953,13 +9960,10 @@ export function createRenderer(options){
      * @param {any[][]} lists @param {number} count
      */
     const bindingListOf = (lists, count)=>{
-        // Of that length alone: every command has lists of its own.
-        return lists[count] ??= Array.from({ length: count }, ()=>({ stage: 0, binding: 0,
-            texture: null, record: null, view: null, sampler: null, placeholder: false }));
+        return lists[count] ??= blankBindings(count);
     };
-    /** @param {any[][]} lists  a command's @param {readonly any[]} from */
-    const keptBindings = (lists, from)=>{
-        const into = bindingListOf(lists, from.length);
+    /** @param {any[]} into @param {readonly any[]} from  as many */
+    const keptBindings = (into, from)=>{
         for (let index = 0; index < from.length; index++)
         {
             const own = into[index];

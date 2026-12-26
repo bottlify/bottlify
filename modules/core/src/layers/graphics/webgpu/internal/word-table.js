@@ -49,15 +49,13 @@ const entryIn = (chain, words, count)=>{
 };
 
 /**
- * A table from words to values. Looked up by an FNV-1a hash of them, with nothing built for a
- * hit; a hit is compared in full, so a collision costs a comparison and never finds another's.
+ * A table from words to values, `held` of them. A hit builds nothing and is compared in full.
  * It is in two halves: what is asked for goes to the newer, and that one full, the older is let
  * go of. So a value has to be one its words can make again, but none in use is made again.
  *
  * @template V
  * @param {(words: Int32Array, count: number) => V} make  the value of words not met before
- * @returns {((words: Int32Array, count: number) => V) & { held: () => number }}  `held`: how
- *     many, at most two limits of them
+ * @returns {((words: Int32Array, count: number) => V) & { held: () => number }}
  */
 export function createWordTable(make){
     /** @type {Map<number, Entry<V>>} */
