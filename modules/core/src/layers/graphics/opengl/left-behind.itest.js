@@ -13,38 +13,14 @@
  * where they were made: none has to be named here to be held to it.
  */
 
+import { grown, leftNow } from '../../../system/left-behind.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as turn } from 'node:timers/promises';
-import { queryObjects } from 'node:v8';
-
-/** All the garbage there is, which a `gc()` leaves tens of megabytes of here. */
-const collect = ()=>void queryObjects(WeakRef, { format: 'count' });
-
-/** Every map and set made since, with where. @type {{ ref: WeakRef<any>, at: string }[]} */
-let made = [];
-for (const name of /** @type {const} */ (['Map', 'Set']))
-{
-    const Plain = /** @type {any} */ (globalThis[name]);
-    const Counted = class extends Plain {
-        /** @param {any[]} from */
-        constructor(...from){
-            super(...from);
-            const line = /** @type {string} */ (new Error().stack).split('\n').slice(1)
-                .find(one=>!one.includes('left-behind.itest.js')) ?? '';
-            made.push({ ref: new WeakRef(this),
-                at: line.replace(/^.*\/src\/|\)?$/g, '').trim() });
-        }
-    };
-    Object.defineProperty(Counted, 'name', { value: name });
-    /** @type {any} */ (globalThis)[name] = Counted;
-}
-
-// After the maps are counted, so that a module's own are too.
-const { GL } = await import('./constants.js');
-const { HDC, begin, side } = await import('./two-sides.fixture.js');
-const { generationOf } = await import('../webgpu/internal/object-cache.js');
-const { glRun } = await import('./run.fixture.js');
+import { GL } from './constants.js';
+import { HDC, begin, side } from './two-sides.fixture.js';
+import { generationOf } from '../webgpu/internal/object-cache.js';
+import { glRun } from './run.fixture.js';
 
 /** @typedef {import('./two-sides.fixture.js').Side} Side */
 
@@ -245,11 +221,6 @@ const MOST_MORE = 100;
 const BOUNDED = [
     { at: /webgpu\/internal\/object-cache\.js/, most: 8 * generationOf('bind group') },
     { at: /system\/names-held\.js/, most: 4 * 1024 }];
-/** @param {string} at @param {number} size @param {number} more */
-const tooMany = (at, size, more)=>{
-    const known = BOUNDED.find(one=>one.at.test(at));
-    return known ? size > known.most : more > MOST_MORE;
-};
 /**
  * Bytes of the heap each, of all kinds together: up to 45 seen, code still being compiled among
  * them. What a kind leaves in small shows in the maps.
@@ -279,35 +250,15 @@ const makeAll = async(on, share, kinds)=>{
 };
 
 /** How much of everything there is now. @param {Side} on */
-const leftNow = async on=>{
+const everythingNow = async on=>{
     await on.gl('wglSwapBuffers', HDC);
     for (let k = 0; k < 20; k++)
     {
         on.gpu.finish();
         await turn();
     }
-    // What a turn let go of through a weak reference goes at a collection after it.
-    for (let k = 0; k < 2; k++)
-    {
-        collect();
-        await turn();
-    }
-    /** @type {Record<string, number>} */
-    const entries = {};
-    made = made.filter(({ ref, at })=>{
-        const map = ref.deref();
-        if (map !== undefined)
-        {
-            entries[at] = (entries[at] ?? 0) + map.size;
-        }
-        return map !== undefined;
-    });
-    // The count's own records of what is gone.
-    await turn();
-    collect();
-    return { entries, heap: process.memoryUsage().heapUsed,
-        rooms: on.held.size, roomsThere: on.heldThere.size, taken: on.taken(),
-        pages: glRun.figures().pages.free };
+    return { ...await leftNow(), rooms: on.held.size, roomsThere: on.heldThere.size,
+        taken: on.taken(), pages: glRun.figures().pages.free };
 };
 
 for (const remote of [false, true])
@@ -320,20 +271,18 @@ for (const remote of [false, true])
             await begin(on);
             const kinds = Object.keys(KINDS);
             await makeAll(on, 1, kinds);
-            const before = await leftNow(on);
+            const before = await everythingNow(on);
             // A texture drawn with is in groups of the device's, whose number swings by
             // megabytes: the heap is weighed without.
             for (const some of [kinds.filter(kind=>kind !== 'texture'), ['texture']])
             {
                 const count = await makeAll(on, 1 / 3, some);
-                const { entries, heap, ...rooms } = await leftNow(on);
-                const grown = Object.entries(entries).map(([at, size])=>
-                    /** @type {[string, number]} */ ([at, size - (before.entries[at] ?? 0)]));
+                const { entries, heap, ...rooms } = await everythingNow(on);
+                const more = grown(before.entries, entries, { most: MOST_MORE, bounded: BOUNDED });
                 const each = (heap - before.heap) / count;
-                t.diagnostic(`${count} made: heap ${each.toFixed(1)} bytes each; ${grown.length}`
-                    + ' places that make maps, the most more in one '
-                    + `${Math.max(...grown.map(([, more])=>more))}`);
-                assert.deepEqual(grown.filter(([at, more])=>tooMany(at, entries[at], more)), []);
+                t.diagnostic(`${count} made: heap ${each.toFixed(1)} bytes each, the most more in`
+                    + ` one place ${more.largest}`);
+                assert.deepEqual(more.grown, []);
                 assert.deepEqual(rooms, { rooms: before.rooms, roomsThere: before.roomsThere,
                     taken: before.taken, pages: before.pages });
                 assert.ok(some.length === 1 || each < MOST_EACH, `${each} bytes of the heap each`);
