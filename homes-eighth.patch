@@ -1,0 +1,223 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 8e43e697..30fdbfb1 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -17,7 +17,7 @@ This section is for 2.1.0. No name of 2.0.0 is removed or changed in meaning, an
+ 
+ ### New: a run's memory
+ 
+-- **A program's frames at one constant.** `createMemory({ memory: { window } })` sets places aside for one space's frames, and `openFrames({ window: true })` puts each at its guest address plus `space.window.at`. Generated code adds a constant and looks nothing up. `space.windowStateAt` names the word that says while that holds ([Frames](docs/frames.md#a-window-every-frame-at-one-constant)).
++- **A program's frames at one constant.** `createMemory({ memory: { window } })` sets places aside for one space's frames, and `openFrames({ window: true })` puts each at its guest address plus `space.window.at`. Generated code adds a constant and looks nothing up. `space.windowStateAt` names the word that says while that holds ([Frames](docs/frames.md#a-window-every-frame-at-one-constant)). The places begin an eighth up the RAM, 128 MiB at most.
+ - **A worker leaves a run and lives on.** `run.leave(worker)` closes the worker's part and keeps its thread for another run. It answers what the worker still had open, if anything. In the worker, `joined({ left })` is told first.
+ - **The memory of a process that was killed.** `run.spaceOf(at)` names a space of frames, and `await run.endSpace(space, { threads, pageFile })` ends it from outside once its threads have ended.
+ - **A place that does not wait.** `run.place(bytes, { wait: false })` answers -1 where there is no room now.
+diff --git a/docs/memory.md b/docs/memory.md
+index 75173b5b..32079975 100644
+--- a/docs/memory.md
++++ b/docs/memory.md
+@@ -44,7 +44,7 @@ Four sizes, each saying one thing:
+   the pages `cached`, those it lacks (`floorLacks`), and how many takes had none for it (`floorStops`).
+ - **`window`** - how many bytes of one space's frames have each a place of their own in the RAM, 0 by
+   default: `run.window.at` plus the guest address, so code that reads that space adds a constant and looks
+-  nothing up. The places begin 128 MiB up the RAM (a quarter up one smaller than 512 MiB), the same for every
++  nothing up. The places begin an eighth up the RAM, 128 MiB at most (64 MiB up one of 512), the same for every
+   run of that size, and are as many as asked for or as the RAM has past there. They are pages like any: others
+   take below them first - what never moves has the right of way there, the cache's bodies leaving for it -
+   then from the far end of the RAM down, last of all where the space's program lies,
+diff --git a/src/frames-window.test.js b/src/frames-window.test.js
+index 8792627c..b2279095 100644
+--- a/src/frames-window.test.js
++++ b/src/frames-window.test.js
+@@ -116,7 +116,7 @@ test('a space that asks for the window has its frames at one constant, whatever
+     + ' freed, in any order, with the cache and others taking pages beside it', async()=>{
+     const s = await windowed();
+     const { run, space } = s;
+-    assert.deepEqual(space.window, { at: 24 * MIB, bytes: 64 * MIB });
++    assert.deepEqual(space.window, { at: 12 * MIB, bytes: 64 * MIB });
+     assert.equal(s.state(), 0);
+     const keeper = await run.openKeeper({ segmentBytes: MIB, disk: null });
+     const reader = run.reader({ ...keeper.calls });
+@@ -270,7 +270,7 @@ test('one space has the window: another asks and has none, and lies in the RAM;
+     assert.equal(s.space.map(0, 4 * F), 'ok');
+     s.space.close({ end: true });
+     const third = s.make(true, 4096);
+-    assert.deepEqual(third.space.window, { at: 24 * MIB, bytes: 64 * MIB });
++    assert.deepEqual(third.space.window, { at: 12 * MIB, bytes: 64 * MIB });
+     assert.equal(third.space.map(0, F), 'ok');
+     const plain = s.make(false, 256);
+     assert.equal(plain.space.window, null, 'not asked for');
+@@ -409,7 +409,7 @@ test('a window whose readers read the table: every frame at its home, and trims,
+     + ' deferral and a source\'s first access as in any space', async()=>{
+     const s = await windowed({ hot: 16 * MIB, count: 192, more: { table: true } });
+     const { run, space } = s;
+-    assert.deepEqual(space.window, { at: 4 * MIB, bytes: 12 * MIB });
++    assert.deepEqual(space.window, { at: 2 * MIB, bytes: 12 * MIB });
+     assert.equal(space.map(0, 4 * F, { deferred: true }), 'ok');
+     assert.equal(run.pages.heldByOthers(-1), 0, 'no page yet');
+     assert.equal(space.fault(2), 'ok');
+@@ -882,7 +882,7 @@ test('a source given late in a window: the word rises, a reader inside is waited
+ test('most: the frames past it have no home, and lie anywhere by the table', async()=>{
+     const s = await windowed({ flagged: true, more: { most: 48 * MIB } });
+     const { run, space } = s;
+-    assert.deepEqual(space.window, { at: 24 * MIB, bytes: 48 * MIB });
++    assert.deepEqual(space.window, { at: 12 * MIB, bytes: 48 * MIB });
+     assert.equal(space.map(47 * MIB, 32 * F), 'ok');
+     assert.equal(frameAt(s.table, 767), s.home + 767 * F);
+     const top = new Int32Array(run.memory.buffer)[space.windowTopAt / 4];
+@@ -1044,7 +1044,7 @@ test('a cache filled before the program is there, and the run\'s own ranges: the
+         n % 9 === 0 && run.place(2 * MIB);
+     }
+     // A host's tables for a process, one long range: below the homes all the same.
+-    assert.ok(run.place(85 * MIB) < 128 * MIB);
++    assert.ok(run.place(40 * MIB) < 64 * MIB);
+     const count = 8192;
+     const nullFrame = run.place(F);
+     const table = new Uint32Array(run.memory.buffer, run.place(count * 4), count);
+@@ -1191,13 +1191,44 @@ test('what never moves goes below the homes of a program that is on, the cache\'
+         assert.ok(reader.put(`b/${n}`, new Uint8Array(MIB)));
+     }
+     assert.equal(space.map(0, 64 * F), 'ok');
+-    assert.ok(run.place(60 * MIB) < 128 * MIB, 'a host\'s tables');
++    assert.ok(run.place(50 * MIB) < 64 * MIB, 'a host\'s tables');
+     assert.ok(keeper.figures().moved > 0);
+     assert.equal(reader.look('b/149'), 'hot');
+     assert.equal(s.whole(), 64);
+     run.close();
+ });
+ 
++test('what never moves and has no room below the homes lies on the last of them: a program is at'
++    + ' home up to it, and what is kept from home past it is said by the name that holds it',
++async()=>{
++    const s = await windowed({ hot: 512 * MIB, window: 2 ** 31, count: 8192, flagged: true });
++    const { run, space } = s;
++    const { homes, homesAt } = run.pages;
++    for (let left = homesAt * F + 8 * MIB; left > 0; left -= 8 * MIB)
++    {
++        run.place(8 * MIB, { name: 'tables' });
++    }
++    let last = 0;
++    while (last < homes && run.pages.holderOf(homesAt + last).by === 'free')
++    {
++        last++;
++    }
++    assert.ok(last < homes && last >= homes - 400, `the lowest on the home of frame ${last}`);
++    // The words of the space's own frames lie next below as it maps them.
++    const end = last - last % 16 - 32;
++    for (let frame = 0; frame < end; frame += 16)
++    {
++        assert.equal(space.map(frame * F, 16 * F), 'ok');
++    }
++    assert.equal(s.whole(), end);
++    assert.deepEqual(space.figures().away?.names, {});
++    const held = Array.from({ length: homes - last }, (_, k)=>last + k)
++        .find(frame=>run.pages.holderOf(homesAt + frame).name === 'tables');
++    assert.equal(space.map(Number(held) * F, F), 'ok');
++    assert.deepEqual(space.figures().away?.names, { tables: 1 });
++    run.close();
++});
++
+ test('a place that does not wait has no body leave for it: it lies past the program', async()=>{
+     const s = await windowed({ hot: 512 * MIB, window: 2 ** 31, count: 6144, flagged: true });
+     const { run, space } = s;
+@@ -1499,16 +1530,18 @@ test('what never moves goes below the homes for as long as the cache has bodies
+             assert.equal(reader.put(`b/${bodies}`, new Uint8Array(64_000)), true);
+         }
+     };
+-    put(1300);
++    // Two thirds of what lies below them, and what comes after.
++    const below = run.pages.homesAt - run.pages.first;
++    put(Math.floor(below * 2 / 3));
+     let homes = 0;
+-    for (let n = 0; n < 900; n++)
++    for (let n = 0; n < Math.floor(below * 0.45); n++)
+     {
+         homes += run.place(F) < run.pages.homesAt * F ? 0 : 1;
+         n % 20 === 0 && put(20);
+     }
+-    const cache = Array.from({ length: run.pages.homesAt - run.pages.first }, (_, k)=>
++    const cache = Array.from({ length: below }, (_, k)=>
+         run.pages.holderOf(run.pages.first + k).by).filter(by=>by === 'cache').length;
+-    assert.ok(cache > 200, `${cache} pages of the cache below still`);
+-    assert.ok(homes < 20, `${homes} of 900 in homes`);
++    assert.ok(cache > below / 10, `${cache} pages of the cache below still`);
++    assert.ok(homes < below / 100, `${homes} in homes`);
+     run.close();
+ });
+diff --git a/src/memory.js b/src/memory.js
+index 8c5d3476..da509af5 100644
+--- a/src/memory.js
++++ b/src/memory.js
+@@ -67,11 +67,16 @@ import { RUN_MAGIC, markRun } from './same-memory.js';
+ const MAGIC = RUN_MAGIC;
+ const LAYOUT = 7;
+ /**
+- * Where the homes of a space's frames begin (`window`): room below them for what never moves, as
+- * the tables a translator keeps for a process, 85 MiB of one host's. The same place for every run
+- * of a RAM of 512 MiB and more, a quarter up a smaller one.
++ * Where the homes of a space's frames begin (`window`), in pages: an eighth up the RAM, 128 MiB
++ * at most. Below lies what never moves, as a translator's tables for a process. One host's, in
++ * MiB: 47 of a game in a RAM of 512; in one of 1,024, 67 to 94 of two games, and 80 of a small
++ * 64-bit program on 4 threads, where 85 were first met. What has no room there takes the last
++ * homes, so a program loses no more than its bytes.
++ *
++ * @param {number} hotPages
+  */
+-const HOMES_AT = 128 * 1024 * 1024;
++const homesFrom = hotPages=>Math.min(HOMES_MOST, hotPages >>> 3);
++const HOMES_MOST = 128 * 1024 * 1024 / PAGE_BYTES;
+ const H_MAGIC = 0;
+ const H_LAYOUT = 1;
+ const H_ADDRESS = 2;
+@@ -155,7 +160,7 @@ const SMALL_LOOKS = 16;
+  *     memory's addresses, hot and reserve together, up to 2 TiB (Cellar's words) and what
+  *     the engine makes, a memory64 past 4 GiB; window: how many bytes of one space's
+  *     frames lie each at its own place in the RAM (`openFrames`' `window`), 0 by default: as many
+- *     as asked for or as the RAM has past the first 128 MiB (past a quarter of a smaller one);
++ *     as asked for or as the RAM has past its first eighth, 128 MiB at most;
+  *     whole: the memory made as long as it may ever be, and never grown, for an engine that writes
+  *     every page a memory grows by and none of one made so (JavaScriptCore). Refused by the engine
+  *     it grows as any, said on the console. The pages written are as many either way;
+@@ -353,7 +358,7 @@ function makeRun(options, { hot, reserve, limit, threads, spaces, slots, small,
+             + ` (${headPages} pages) and its small ranges (${small} bytes)`);
+     }
+     // The homes begin at one page whatever the head's length, as generated code keeps the place.
+-    const homesAt = Math.min(HOMES_AT / PAGE_BYTES, Math.floor(hotPages / 4));
++    const homesAt = homesFrom(hotPages);
+     const homes = windowPages === 0 || homesAt < headPages ? { at: 0, count: 0 }
+         : { at: homesAt, count: Math.min(windowPages, hotPages - homesAt) };
+     // The one place the memory's kind is chosen, by its addresses: a 64-bit memory past 4 GiB.
+diff --git a/src/memory.test.js b/src/memory.test.js
+index 4d05df88..078279c1 100644
+--- a/src/memory.test.js
++++ b/src/memory.test.js
+@@ -1695,11 +1695,11 @@ test('a keeper whose code does not come, its file not fetched, fails to open wit
+     assert.equal(same, true, 'no page kept');
+ });
+ 
+-test('a window asked for: homes within the RAM, 128 MiB up or a quarter of a smaller one, wherever'
++test('a window asked for: homes within the RAM, an eighth of it up and 128 MiB at most, wherever'
+     + ' the head ends; the RAM, the room and the memory\'s length as without', async()=>{
+     const run = await createMemory({ memory: { hot: 32 * MIB, reserve: 16 * MIB,
+         window: 64 * MIB }, threads: 4 });
+-    assert.deepEqual(run.window, { at: 8 * MIB, bytes: 24 * MIB });
++    assert.deepEqual(run.window, { at: 4 * MIB, bytes: 28 * MIB });
+     assert.deepEqual([run.hot, run.reserve, run.address], [32 * MIB, 16 * MIB, 'i32']);
+     assert.ok(run.memory.buffer.byteLength < 2 * MIB);
+     const reached = run.place(4 * MIB, { reaching: true });
+@@ -1713,12 +1713,13 @@ test('a window asked for: homes within the RAM, 128 MiB up or a quarter of a sma
+     const plain = await createMemory({ memory: { hot: 32 * MIB }, threads: 4 });
+     assert.equal(plain.window, null);
+     plain.close();
+-    for (const [hot, threads] of [[512, 4], [2048, 250], [2048, 4], [4096, 4], [6144, 4]])
++    for (const [hot, threads, at] of [[512, 4, 64], [768, 4, 96], [1024, 4, 128], [2048, 250, 128],
++        [2048, 4, 128], [4096, 4, 128], [6144, 4, 128]])
+     {
+         const large = await createMemory({ memory: { hot: hot * MIB, window: 2048 * MIB },
+             threads });
+-        assert.deepEqual(large.window, { at: 128 * MIB,
+-            bytes: Math.min(2048, hot - 128) * MIB }, `${hot} MiB`);
++        assert.deepEqual(large.window, { at: at * MIB,
++            bytes: Math.min(2048, hot - at) * MIB }, `${hot} MiB`);
+         assert.ok(large.memory.buffer.byteLength < 64 * MIB);
+         large.close();
+     }
