@@ -7,6 +7,7 @@
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
 import { readObjectAttributes } from './object-attributes.js';
 import { wholeAddress } from '../common/pointers.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /**
  * Mailslots: a queue of messages one server handle reads and any number of
@@ -478,7 +479,7 @@ export function createMailslots(host){
                 // The read timeout ends it with STATUS_IO_TIMEOUT in its block.
                 reader.timer = kernel.createTimer({ manualReset: true,
                     name: `mailslot ${slot.key}` });
-                kernel.armTimer(reader.timer, kernel.timeNow() + slot.timeout, 0,
+                kernel.armTimer(reader.timer, dueAfter(kernel.timeNow(), slot.timeout), 0,
                     ()=>{
                         if (slot.readers.includes(reader))
                         {
@@ -499,7 +500,7 @@ export function createMailslots(host){
         slot.readers.push({ thread, buffer: buffer >>> 0, length: length >>> 0, ...caller });
         kernel.block(thread, `mailslot ${slot.key}`, slot.timeout === MAILSLOT_WAIT_FOREVER
             ? undefined
-            : { deadline: kernel.timeNow() + slot.timeout,
+            : { deadline: dueAfter(kernel.timeNow(), slot.timeout),
                 result: native ? STATUS_IO_TIMEOUT : 0 });
         return host.park();
     };
