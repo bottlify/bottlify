@@ -1475,6 +1475,11 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         makeRoom: node=>outside(()=>node.tree?.makeRoom?.(runs) === true),
 
+        /** After a piece of a write to `node`, the program's bytes let go of. @param {any} node */
+        putOwed: node=>{
+            node.tree?.owes?.() === true && outside(node.tree.putOwed);
+        },
+
         /** A write to `node` refused for good as a full disk, said. @param {any} node */
         sayFull: node=>node.tree?.sayFull?.(),
 

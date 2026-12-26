@@ -636,6 +636,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  *           `lent`: refused as a full disk, the caller lets go of the bytes and asks again.
  * @property {(node: any) => boolean} [makeRoom]  Room made after a write refused as a full
  *           disk, no guest memory borrowed: whether to ask again.
+ * @property {(node: any) => void} [putOwed]  What a write left in memory for want of room put
+ *           to the disk, no guest memory borrowed.
  * @property {(node: any) => void} [sayFull]  Such a write refused for good.
  * @property {(node: any, offset: number, bytes: Uint8Array, lent?: boolean)
  *     => number | Promise<number>} [writeOrFetch]
@@ -1310,6 +1312,7 @@ export function createFileFunctions(host){
                 return storeParked(to, /** @type {Promise<number>} */ (stored));
             }
             to.done += stored;
+            files.putOwed?.(to.node);
             if (stored < to.piece)
             {
                 break;
