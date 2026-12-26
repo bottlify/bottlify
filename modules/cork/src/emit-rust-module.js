@@ -11,7 +11,6 @@
  * bytes as `prepareModule` and `ModuleBuilder` make.
  */
 
-import { FIRST_CALL_BYTES } from './runtime/compiled-ahead.js';
 import { Tables } from './runtime/layout.js';
 import { NO_STRETCH, ROOM } from './runtime/emitters.js';
 import { leftFor } from './emit-rust-regions.js';
@@ -32,8 +31,9 @@ const NEVER = 0xffffffff;
 const NO_MOST = 0xffffffff;
 
 /**
- * Where a module is made: 4 bytes aligned, the emitter's memory. `grow` makes it longer from the
- * same place by so many bytes at least, and says how long it is now; 0 where it cannot. `ended` is
+ * Where a module is made: 4 bytes aligned, the emitter's memory. `grow` makes it longer by so many
+ * bytes at least, `at` another place if need be, and says how long it is now; 0 where it cannot,
+ * and all is as it was. What was there still lies where it did. `ended` is
  * told where in it the module lies, and answers where it is to be read.
  * @typedef {{ at: number, bytes: number, grow?: (bytes: number) => number,
  *     ended?: (module: Uint8Array) => Uint8Array }} ModuleRoom
@@ -57,17 +57,16 @@ export function beginRustModule(emitting, room, layout, features, options, jobs)
         ...options, place, leaveOut: new Set(options.leaveOut ?? []) });
     const why = leftFor(context);
     return why ?? new RustModule(emitting, room, context, limits, { place, jobs,
-        resume: options.resume === true && context.hash === true,
-        firstCall: options.firstCallBytes ?? FIRST_CALL_BYTES });
+        resume: options.resume === true && context.hash === true });
 }
 
 export class RustModule {
     /**
      * @param {Emitting} emitting @param {ModuleRoom} room @param {any} context
      * @param {{ min: number, max?: number, shared: boolean }} limits
-     * @param {{ place: number, jobs: number, resume: boolean, firstCall: number }} shape
+     * @param {{ place: number, jobs: number, resume: boolean }} shape
      */
-    constructor({ rust, configure }, room, context, limits, { place, jobs, resume, firstCall }){
+    constructor({ rust, configure }, room, context, limits, { place, jobs, resume }){
         const { exports, bytes } = rust;
         this.rust = rust;
         this.exports = exports;
@@ -98,7 +97,7 @@ export class RustModule {
             | (context.trapPort !== undefined ? 4 : 0) | (check ? 8 : 0) | (resume ? 16 : 0)
             | (context.callReturn === true ? 32 : 0) | (context.profileCalls === true ? 64 : 0)
             | (context.crossTailCalls === false ? 0 : 128),
-        limits.min, limits.max ?? NO_MOST, placed, firstCall, layout.tables + Tables.HASH,
+        limits.min, limits.max ?? NO_MOST, placed, layout.tables + Tables.HASH,
         layout.hashShift ?? 16], exports.module_at() >>> 2);
         this.nextFunction = exports.module_begin(room.at, room.bytes);
         const words = exports.config_at() >>> 2;
@@ -155,7 +154,7 @@ export class RustModule {
         }
         this.room.bytes = bytes;
         this.#reach();
-        this.exports.module_grow(bytes);
+        this.exports.module_grow(this.room.at, bytes);
         return true;
     }
 

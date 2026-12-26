@@ -148,6 +148,8 @@ import { stippleKeeps } from './legacy-state.js';
  *     the scene was made for this draw alone
  * @property {ArrayLike<number>} modelview
  * @property {ArrayLike<number>} projection
+ * @property {number} [boxes]  another where the viewport, the depth range or the scissor box is
+ * @property {number} [texturesBound]  another where what a unit has bound is
  * @property {import('./matrix.js').Matrices} matrices  the context's matrices, whose version
  *           moves where any stack's current matrix changed value, and the cells a draw
  *           works in

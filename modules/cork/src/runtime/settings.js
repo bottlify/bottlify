@@ -18,7 +18,6 @@
  * line the docs give it.
  */
 
-import { FIRST_CALL_BYTES } from './compiled-ahead.js';
 import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region-limits.js';
@@ -251,19 +250,6 @@ export const SETTINGS = {
         doc: '`false` forms a region whole wherever other regions hold its code, rather than'
             + ' stopping where they have an entry outside the loops left once it stops at code'
             + ' that never ran.' },
-    // Regions by the functions a scan of the image found (`by-function.js`); with either, an
-    // image whose code runs hot is scanned (`image-scans.js`).
-    functionStarts: { kind: 'debug', value: false,
-        doc: '`true` forms a function from its start once code inside it runs hot, where a scan'
-            + ' of the program\'s image knows the function.' },
-    functionStops: { kind: 'debug', value: false,
-        doc: '`true` stops a region at a block of its function that another region holds, on no'
-            + ' loop of the function, where a scan of the program\'s image knows it.' },
-    // A tail of 132 bytes others held was entered from its function at each of a hot loop's
-    // calls: twice the transfers for 20 KB of wasm (`entities`, roadmap/trade-offs.md).
-    functionStopBytes: { kind: 'debug', value: 0,
-        doc: 'Bytes of code a region leaves to others by `functionStops` at least; less, and it'
-            + ' stops at none of those blocks.' },
     // A bytecode interpreter's loop was formed again for each case and each return into one.
     switchOnce: { kind: 'debug', value: true,
         doc: '`false` forms the loop round a switch again at each way into it, though little of'
@@ -338,13 +324,9 @@ export const SETTINGS = {
         doc: 'Execution counts per block, with `mechanisms` (how calls, returns and jumps'
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
-    firstCallBytes: { kind: 'test', value: FIRST_CALL_BYTES,
-        doc: 'The wasm body from which on a new region waits for a translator to compile it,'
-            + ' rather than its first call on the engine\'s thread; the rest of its batch'
-            + ' does not wait.' },
     enteredMs: { kind: 'debug', value: 20_000,
         doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
-            + ' known, so a relink has the functions of those that run compiled ahead, and'
+            + ' known, by which a relink tells those that run, and'
             + ' `entered` in the diagnostics says what of the held code was last entered how many'
             + ' windows ago, and how many entries came back after how many without one (0: only'
             + ' whether a region ever was).' },
@@ -590,7 +572,7 @@ export const DEFAULTS = valuesOf(SETTINGS);
  * The defaults that are an engine's own (`engine`). JavaScriptCore compiles a wasm function whole,
  * some 7 bytes of the tab a byte of it once it runs, holds what a better compile replaced till
  * every thread collects, and past 1,536 MB of the tab throws all compiled JavaScript away each
- * 30 s. So regions are short, and no relink has functions compiled anew. Doom 3, WebKitGTK 2.52.6,
+ * 30 s. So regions are short, and there is no relink. Doom 3, WebKitGTK 2.52.6,
  * 512 MB: over that mark at 5 to 7 looks of nine with 32 blocks, at one with 16, the frames alike;
  * in 600 s with relinks and without 122 and 121 MB of dead code against 83 and 84, 6929 and 6838
  * frames against 7639 and 9058, the tab no smaller, 61 and 101 modules held against 657 and 675.

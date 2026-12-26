@@ -18,23 +18,26 @@ import * as engine from '../../../../../cork/src/index.js';
 import { CODE, DATA, functionProgram } from '../../../../../cork/src/testing/function-programs.js';
 
 const IMAGE = 0x100000, STACK = 0x300000, TURNS = 40;
-const NAMES = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
-/** pushfd; pop esi; hlt */
+const NAMES = { 32: ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'],
+    64: ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r9', 'r10', 'r11', 'r12',
+        'r13', 'r14', 'r15'] };
+/** pushfd; pop esi; hlt, of either width */
 const END = [0x9c, 0x5e, 0xf4];
 
 /** @param {number} seed @param {Record<string, unknown>} cork
  * @param {{ code: ArrayLike<number>, data: ArrayLike<number> }} [program]
  * @param {number} [most]  it goes on till a turn interprets no more instructions than so many,
- * some hundreds of turns at most */
-async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END), most = Infinity){
+ * some hundreds of turns at most @param {32 | 64} [bits] */
+async function leaves(seed, cork, program = undefined, most = Infinity, bits = 32){
     const run = await createMemory({ memory: { hot: 2 ** 28 } });
     const host = /** @type {any} */ (createCorkHost({ memoryBudget: testAccount(), engine,
-        memorySize: 2 ** 28, space: 2 ** 31, run, trapPort: 0xb077, entryVector: 0x7000,
-        initialStack: STACK,
+        memorySize: 2 ** 28, space: 2 ** (bits === 32 ? 31 : 33), run, trapPort: 0xb077,
+        entryVector: 0x7000, initialStack: STACK, bits,
         cork: { sliceMs: Infinity, hotThreshold: 2, hashSlots: 1 << 12, ...cork } }));
     try
     {
-        const { code, data } = program;
+        const { code, data } = program ?? functionProgram(seed, bits, IMAGE, END);
+        const names = NAMES[bits];
         for (const at of [0, IMAGE, STACK - 0x10000, STACK])
         {
             assert.ok(host.back(at, at + 0x10000));
@@ -52,8 +55,12 @@ async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END
         for (let turn = 0; turn < TURNS || turn < 600 && interpreted > most; turn++)
         {
             const before = host.interpretedSteps();
-            NAMES.forEach((name, k)=>host.writeReg32(name, k === 4 ? STACK : seed * 7919 + k));
-            host.writeReg32('eip', IMAGE + CODE);
+            names.forEach((name, k)=>{
+                const value = k === 4 ? STACK : seed * 7919 + k;
+                bits === 32 ? host.writeReg32(name, value) : host.writeReg64(name, BigInt(value));
+            });
+            bits === 32 ? host.writeReg32('eip', IMAGE + CODE)
+                : host.writeReg64('rip', BigInt(IMAGE + CODE));
             host.wake();
             for (let slices = 0; !host.halted(); slices++)
             {
@@ -63,8 +70,9 @@ async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END
             interpreted = host.interpretedSteps() - before;
             await host.cork()?.translatePending();
             await new Promise(resolve=>setTimeout(resolve, 2));
-            turn < TURNS && seen.push(NAMES.map(name=>host.readReg32(name) >>> 0),
-                Buffer.from(host.readPhysical(IMAGE + DATA, 0x1000)).toString('hex'));
+            turn < TURNS && seen.push(names.map(name=>(bits === 32
+                ? host.readReg32(name) >>> 0 : host.readReg64(name))),
+            Buffer.from(host.readPhysical(IMAGE + DATA, 0x1000)).toString('hex'));
         }
         // A worker with a batch out lies where that needs it to.
         const roomsNow = ()=>host.corkDiagnostics?.()?.rustRooms ?? [];
@@ -84,18 +92,23 @@ async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END
     }
 }
 
-for (const [seed, emitRust] of /** @type {[number, boolean | string][]} */ ([[1, true], [2, true],
-    [3, true], [4, true], [1, 'alone'], [2, 'alone'], [5, 'alone']]))
+const ASKED = /** @type {[number, boolean | string][]} */ ([[1, true], [2, true], [3, true],
+    [4, true], [1, 'alone'], [2, 'alone'], [5, 'alone']]);
+for (const { seed, emitRust, bits } of /** @type {const} */ ([32, 64]).flatMap(width=>
+    ASKED.map(([one, how])=>({ seed: one, emitRust: how, bits: width }))))
 {
-    test(`a program the Rust forms does as interpreted (seed ${seed}, ${emitRust})`, async t=>{
-        const model = await leaves(seed, { translate: false, wasmInterpreter: false });
-        const { seen, emitters } = await leaves(seed, { worker: true, emitRust });
-        assert.deepEqual(seen, model.seen);
-        t.diagnostic(JSON.stringify(emitters));
-        assert.ok(emitters.formed.regions >= 10, 'the Rust formed them');
-        assert.ok(emitRust !== 'alone' || emitters.left.regions === 0, 'none is left out');
-        assert.deepEqual(Object.keys(emitters.why).filter(why=>why.startsWith('forming')), []);
-    });
+    test(`a program the Rust forms does as interpreted (seed ${seed}, ${emitRust}, ${bits} bits)`,
+        async t=>{
+            const model = await leaves(seed, { translate: false, wasmInterpreter: false },
+                undefined, Infinity, bits);
+            const { seen, emitters } = await leaves(seed, { worker: true, emitRust }, undefined,
+                Infinity, bits);
+            assert.deepEqual(seen, model.seen);
+            t.diagnostic(JSON.stringify(emitters));
+            assert.ok(emitters.formed.regions >= 10, 'the Rust formed them');
+            assert.ok(emitRust !== 'alone' || emitters.left.regions === 0, 'none is left out');
+            assert.deepEqual(Object.keys(emitters.why).filter(why=>why.startsWith('forming')), []);
+        });
 }
 
 test('a region past the room a worker has at first is emitted once it has more', async()=>{

@@ -595,9 +595,10 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 const registers = long ? Array.from({ length: 16 }, (_, reg)=>
                     under?.bases?.find(([one])=>one === reg)?.[1] ?? null) : undefined;
                 // Each third finds a runtime's functions among its own.
-                const form = { ...mode, maxBlocks: most, leafCalls: true, ...seed % 3 > 0 ? {}
-                    : { helpers: withHelpers({ name: '', code, at, entry: at, bits },
-                        pick).helpers } };
+                const form = { ...mode, ...long && seed % 4 < 2 ? { slotHelpers: false } : {},
+                    maxBlocks: most, leafCalls: true, ...seed % 3 > 0 ? {}
+                        : { helpers: withHelpers({ name: '', code, at, entry: at, bits },
+                            pick).helpers } };
                 bytes.set(code, ram.ramBase + at);
                 const first = at >>> 12, count = (code.length >>> 12) + 1;
                 for (let page = first; page < first + count; page++)
@@ -657,13 +658,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     const told = structuredClone(formed);
                     formedAll();
                     const once = apart?.told.formed.regions;
-                    const { module, rows, bodies } = relinkBatch({ jobs: formed.jobs,
+                    const { module, rows, firstCalls } = relinkBatch({ jobs: formed.jobs,
                         ram: { ...ram, pages: formed.pages }, form }, layout, features, options,
                     undefined, over, apart);
                     bytes.set(code, ram.ramBase + at);
                     again.set(apart, (again.get(apart) ?? 0) + apart?.told.formed.regions - once);
                     return { told, module: Buffer.from(module), rows: structuredClone(rows),
-                        bodies };
+                        firstCalls };
                 };
                 const wanted = batch(null);
                 arms.forEach((arm, k)=>{
@@ -675,7 +676,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                         readsAll(one, wanted.told.jobs[n]));
                     assert.deepEqual(got.told, wanted.told, what);
                     assert.deepEqual(got.rows, wanted.rows, what);
-                    assert.deepEqual(got.bodies, wanted.bodies, what);
+                    assert.deepEqual(got.firstCalls, wanted.firstCalls, what);
                     assert.ok(got.module.equals(wanted.module), `${what}: the module`);
                 });
                 const { firsts, stops } = wanted.told;
@@ -698,22 +699,6 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 });
             }
         };
-        if (long)
-        {
-            // None is emitted in Rust yet: the JavaScript emits what was formed here.
-            // One that holds none forms each again as its job says, and comes as far with it.
-            const bare = emitterIn(RUST_MOST);
-            bare.former.hold = ()=>0;
-            play([rust, bare], ()=>{});
-            assert.equal(again.get(rust), 0, 'each formed once');
-            assert.ok(Number(again.get(bare)) >= 1000, 'each formed again');
-            assert.deepEqual([...bare.told.why], [...rust.told.why], 'and the same');
-            const formed = [...rust.told.why].filter(([why])=>!/^(long mode|shape)/.test(why));
-            assert.deepEqual(formed, [], 'each formed here');
-            t.diagnostic(JSON.stringify(met));
-            assert.ok(Object.values(met).every(count=>count >= 20), JSON.stringify(met));
-            return;
-        }
         // The code is written once all are formed: those held are emitted as they were then, and
         // none is formed again.
         play([rust], (_, at, length)=>{

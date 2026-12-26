@@ -1114,7 +1114,7 @@ From `wasm-record.mjs, the first 40 regions of each 32-bit image of the stand, C
 
 ### Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?
 
-[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] [--image FILE[@BASE]]... (FILE from game.mjs --stretch or stretch-trim.mjs)`
+[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] (FILE from game.mjs --stretch or stretch-trim.mjs)`
 
 ```
 frames9.stretch: 300 M instructions, 30 frames, 120 of the guest's 64 KB frames backed at its start
@@ -1194,21 +1194,6 @@ inputs: translation zone, store a process (in memory, alone an executor), atomic
 ```
 
 From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21`. Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.
-
-### What does a scan of an image's code find before it runs - functions, blocks, loops - what does it cost, and which blocks that ran did it miss?
-
-[`translator/code-map.mjs`](translator/code-map.mjs): `node --import ./modules/cork/src/testing/workspace.preload.js tools/translator/code-map.mjs IMAGE... [--run 'vm 2'] [--json]`
-
-```
-bench-x87.exe: 32-bit, 121 KB of code: 632 functions, 630 known by data alone, 7808 blocks; the map 15880 bytes, 0.128 a byte of code
-  first and again: 96.6, 106.6 ms, the longest step 12.8, 12.3 ms of 871; 0.6 MB held on the way
-  ran 'spread 2': 4724 blocks, 0 not in the map (0.00 % of the runs), 0 of no function
-bench-x64.exe: 64-bit, 125 KB of code: 634 functions, 84 known by data alone, 7884 blocks; the map 16040 bytes, 0.125 a byte of code
-  first and again: 164.9, 63.5 ms, the longest step 18.4, 5.4 ms of 877; 0.2 MB held on the way
-  ran 'vm 2': 134 blocks, 9 not in the map (0.00 % of the runs), 0 of no function
-```
-
-From `code-map.mjs on modules/cork/bench/bin/bench-x87.exe --run 'spread 2' and bench-x64.exe --run 'vm 2', two other runs beside it, Node 24.24.0 on a 4-core Linux VM, 2026-12-24`. A function known by data alone is one only a pointer names: it is to be formed from its start once code there has run. The longest step is what a translator's batch would wait for, the first figure with the scan's own code not compiled yet. Held is array buffers past what the file takes, looked at every 64 steps, so a peak between two looks is not in it. A block not in the map is formed as without one; its share of the runs says whether that matters. The blocks that ran are those of translated code: what stayed interpreted is not told.
 
 ### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
 
@@ -1423,9 +1408,9 @@ From `core d61680c6d, Node 26.15.0 on a shared 8 GB arm64 Mac, 2026-12-21`. One 
 
 From `node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, node 24.22.3, 2026-12-24: the shape of the output, not a figure to cite`. Every buffer, texture and constant drawn from the program's memory asks this. A line a case: the median over the last two thirds of the rounds, the lowest and highest round, and the pages the last look answered, which must be the same in both trees. The watch is the engine's write clock over the real cork host's marks; the process's other executor is in a run of guest code at every look, each time another, so a page found written is answered once more at the next look. The last line includes marking its pages written. Compare two checkouts in turn with --tree, three times each: the times are a machine's, the pages answered are not.
 
-### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, and does the played frame ask the GPU what a device of its own asks?
+### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, does the played frame ask the GPU what a device of its own asks, and how far is a draw by shader from the least it can cost?
 
-[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]`
+[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still] [--floor]`
 
 ```
 remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3
@@ -1451,7 +1436,7 @@ From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of e
 
 Objects from the first frame keep their ids. Later ids count from that boundary across
 all frames, so a copy encoder needed only for a partial first upload cannot shift every
-later id.
+later id. --stream takes a frame of draws by shader alone: shader, states (six states more, a second texture, twenty registers of constants), still (three draws of four as the one before). With --floor it prints for one of them the least the same GPU calls cost, one pass over flat arrays that asks again only what a command changed (tools/lib/plain-draws.mjs), and the worker's time a draw with its replay: on 79ed1d448, 2,400 draws, 300 frames, node 24.24.0, 4-core VM, two runs, 216 and 5,100-5,180 ns (shader), 476 and 6,886-7,101 (states), 146 and 3,828-3,982 (still). The floor does only what these frames need - no fixed function, no buffer written between draws, no query - so it is a floor and no promise; it fails where one of its calls is not the engine's.
 
 ### What do a translator's first thousand regions take, and the same once its own JavaScript is warm, in V8 and in Safari's engine?
 
@@ -1901,6 +1886,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/machine-speed.mjs`](lib/machine-speed.mjs) - How fast the machine itself was while a run went on, a line in the reports of `game.mjs` and `webkit.mjs`: the same work each ten seconds beside it, loud where it did not cost the same, and the time stolen by other machines of the host.
 - [`lib/garbage-scene.mjs`](lib/garbage-scene.mjs) - An endless program of the garbage gate at work, the same in node and in a page's worker: the fake GPU, a mark of how far it is, and garbage made on purpose for the window to find.
 - [`lib/thread-time.mjs`](lib/thread-time.mjs) - What a thread did with its time by its CPU profile: worked, waited in a spin, slept in a wait, by who asked for it, or was idle. In every profile's report; a wait under a name it does not know fails its test.
+- [`lib/draw-repeats.mjs`](lib/draw-repeats.mjs) - How much of a frame's drawing says again what the draw before it said, or the frame before: what joining draws or a recorded bundle could save, counted at the browser's own calls on any build (`/draws?seconds=10` of `game.mjs --control PORT`)
 - [`lib/threads-stand.mjs`](lib/threads-stand.mjs) - Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands S`, off unless asked for: a look stops them)
 - [`lib/run-opening.mjs`](lib/run-opening.mjs) - When did a program finish loading and begin to play, by general signs, and how many frames a second came after? In the reports of `game.mjs` and `webkit.mjs`, whose averages leave the load out
 - [`lib/webkit-threads.mjs`](lib/webkit-threads.mjs) - Where each worker of a WebKit page stands when no frame comes: its wait in the kernel and its stack by gdb, nothing put into the page (`webkit.mjs --stands S`)
@@ -1910,7 +1896,6 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
 - [`lib/thread-profile.mjs`](lib/thread-profile.mjs) - a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)
-- [`lib/stretch-image.mjs`](lib/stretch-image.mjs) - The images a recorded stretch ran, from their files: found in its memory by their code, or refused, and told to the translator.
 - [`lib/stretch-host.mjs`](lib/stretch-host.mjs) - A tree's bare cpu host, made to play a recorded stretch of a run.
 - [`lib/by-turns.mjs`](lib/by-turns.mjs) - The time of one program under two trees that run by turns, a process each.
 - [`lib/machine-causes.mjs`](lib/machine-causes.mjs) - What each machine instruction of translated code is for, by its shape and its neighbours' (pe-count's --causes)
@@ -1931,6 +1916,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, and by the frame in a window of play, for game.mjs --copies, --copies-from and --allocations
 - [`lib/indices-past.mjs`](lib/indices-past.mjs) - How many draws by index of a capture reach past their vertices, and how many good ones Safari drops after them (`graphics-replay.mjs --indices`)
 - [`lib/gpu-trace.mjs`](lib/gpu-trace.mjs) - What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)
+- [`lib/plain-draws.mjs`](lib/plain-draws.mjs) - The least a Direct3D 9 draw by shader costs in JavaScript, its GPU calls held to the engine's own (`d3d9-ring-draws.mjs --floor`)
 - [`lib/draw-differences.mjs`](lib/draw-differences.mjs) - In what does each draw of a capture differ from the draw before it: pipeline, buffers, textures, uniforms, what the pass sets (`graphics-replay.mjs --differences`)
 - [`lib/submit-bytes.mjs`](lib/submit-bytes.mjs) - How many bytes of uploads does each submit of a capture carry, and so what does a load hold at once (`graphics-replay.mjs --submits`)
 - [`lib/tab-account.mjs`](lib/tab-account.mjs) - Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last

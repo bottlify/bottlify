@@ -24,10 +24,6 @@ import { PAGE_WORDS, createPagedWords } from './paged-words.js';
 /** Of one not formed yet. @type {ReadonlySet<number>} */
 const NO_PAGES = new Set();
 
-/** Whether an address lies in one of these images. @param {{ from: number, end: number }[]} images
- * @param {number} address */
-const inOne = (images, address)=>images.some(({ from, end })=>address >= from && address < end);
-
 /** @param {any} state */
 export function createFirstAsked(state){
     const rt = /** @type {import('./state.js').State} */ (state);
@@ -103,7 +99,6 @@ export function createFirstAsked(state){
         one.loose = rt.loose;
         one.wrapped = !rt.readsChecked;
         one.flat = !rt.mapped;
-        one.byMap = rt.formsByMap(eip);
         one.checked = !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop));
         return one;
     };
@@ -126,9 +121,7 @@ export function createFirstAsked(state){
                 stubs.push(page);
             }
         }
-        // A callee the translator adds is formed by the maps it is told of here, and no later one.
-        const mapped = rt.byRules ? rt.imageScans.told() : [];
-        const fresh = compileAsNow({ mapped }, -1, 0);
+        const fresh = compileAsNow({}, -1, 0);
         beginJobs();
         for (let i = 0; i < metas.length; i++)
         {
@@ -147,8 +140,6 @@ export function createFirstAsked(state){
             ram: relinkPages(bufferNow(ramOf), layout, []),
             around: { buffer: memory.buffer,
                 held: settings.translateOnce === false ? null : tables(),
-                images: settings.functionStops === true ? rt.imageScans.told() : [],
-                stopBytes: settings.functionStopBytes,
                 switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
@@ -160,14 +151,18 @@ export function createFirstAsked(state){
     };
 
     /** Whether nothing is to be translated at an address, asked again here: its page may have
-     * been shut, or half written, only as the translator read it. @param {number} entry */
-    const nothingAt = entry=>{
+     * been shut, or half written, only as the translator read it.
+     * @param {number} entry @param {number} entryTop */
+    const nothingAt = (entry, entryTop)=>rt.withTables(()=>{
         const region = formAt(entry, {});
         const own = region.blocks.find(block=>block.start === entry);
         const nothing = own === undefined || instructionCount(own) === 0;
         releaseBlocks(region);
         return nothing;
-    };
+    }, ()=>{
+        rt.askWithRoom(entry, entryTop);
+        return false;
+    });
 
     /**
      * The answer as a batch of regions formed here would have it: what was formed and is there
@@ -179,15 +174,13 @@ export function createFirstAsked(state){
      *     stops: import('./first-batch.js').Formed['stops'] }} formed
      * @returns {{ metas: any[], batch: import('./emit-jobs.js').BuiltBatch }}
      */
-    const formedApart = (metas, { mapped, ...fresh }, store, batch, { rows: firsts, stops })=>{
+    const formedApart = (metas, fresh, store, batch, { rows: firsts, stops })=>{
         const kept = metas.filter(one=>one.first !== true);
         const known = kept.length;
         const { rows } = batch;
         let made = known;
         counts.onceStops += stops.held;
         counts.unrunStops += stops.unrun;
-        counts.byFunction.stops += stops.byMap.stops;
-        counts.byFunction.stopped += stops.byMap.stopped;
         const first = new FirstReader(firsts);
         /** @param {number} at */
         const take = at=>{
@@ -197,8 +190,6 @@ export function createFirstAsked(state){
             const ok = row >= 0 && rowOk(rows, row);
             const meta = metas[known + at];
             const replaces = meta?.replaces;
-            const more = none === 'room' && rt.wantsRoom(entry, entryTop,
-                batch.rustBytes ?? 0);
             if (replaces !== undefined)
             {
                 rt.noteUnformed(replaces, first.missed);
@@ -219,21 +210,16 @@ export function createFirstAsked(state){
                 if (none === 'nothing')
                 {
                     counts.firstsGone++;
-                    if (nothingAt(entry))
+                    if (nothingAt(entry, entryTop))
                     {
                         barrenAdd(entry, entryTop, 'formed nothing');
                     }
                 }
-                else if (more)
-                {
-                    rt.askAgain({ region: { entry }, entryTop });
-                }
                 else if (none === 'room')
                 {
-                    refused[`forming at ${entry.toString(16)}: no room`] = 1;
-                    barrenAdd(entry, entryTop, 'forming: no room');
-                    settings.onLoss?.(`the code at 0x${entry.toString(16)} is left to the`
-                        + ' interpreter: its translator has no room to form it');
+                    counts.emitters.again++;
+                    counts.noTables++;
+                    rt.askWithRoom(entry, entryTop);
                 }
                 return;
             }
@@ -262,9 +248,7 @@ export function createFirstAsked(state){
             }
             // What was asked for is what was formed from here on.
             const one = meta ?? { ...fresh };
-            const address = entry + (emitLayout.codeBase ?? 0);
             compiledFlags(one, x87);
-            one.byMap = meta === undefined ? inOne(mapped, address) : meta.byMap === true;
             one.first = one.waited = false;
             one.region = region;
             one.entryTop = entryTop;

@@ -111,6 +111,8 @@ pub enum Why {
     Room = 5,
     /// More ways out of a function than are noted (`EXITS_MOST`).
     Ways = 6,
+    /// A walk that goes into itself past the stack, which no longer room for the tables mends.
+    Depth = 7,
 }
 
 /// The answer's words, which JavaScript reads: why, the place it was refused
@@ -169,8 +171,8 @@ fn module() -> &'static mut batch::Batch {
 
 /// The module's room is longer now, from the same place.
 #[no_mangle]
-pub extern "C" fn module_grow(bytes: usize) {
-    module().grow(bytes);
+pub extern "C" fn module_grow(at: *mut u8, bytes: usize) {
+    module().grow(at, bytes);
 }
 
 /// How many bytes the room is short of for the functions of the region emitted last (`module_add`);
@@ -475,6 +477,30 @@ pub extern "C" fn place(at: *mut u8, bytes: usize, stack: usize) {
     }
 }
 
+/// The first room, while the tables are taken from another lent beside it.
+static mut HOME: Option<Arena> = None;
+
+/// Has the tables taken from the `bytes` at `at` from here on, 16 bytes aligned: what lies in the
+/// rooms before stays as it is, the region formed last and those held.
+#[no_mangle]
+pub extern "C" fn widen(at: *mut u8, bytes: usize) {
+    let (arena, home) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(HOME)) };
+    home.get_or_insert(*arena);
+    arena.place(at, bytes);
+    // Nothing of it lies here.
+    unsafe { KEPT = (*addr_of!(KEPT)).map(|(region, _)| (region, 0)) };
+}
+
+/// Has them taken from the first room again. No region is held after, and none kept.
+#[no_mangle]
+pub extern "C" fn narrow() {
+    if let Some(home) = unsafe { (*addr_of_mut!(HOME)).take() } {
+        unsafe { ARENA = home };
+        let_go();
+        unsafe { (*addr_of_mut!(ARENA)).clear() };
+    }
+}
+
 /// Where the stack ends: what is written past it is the statics.
 static mut STACK_END: usize = 0;
 /// More than any function takes that a walk calls.
@@ -484,7 +510,7 @@ const STACK_SPARE: usize = 8192;
 pub(crate) fn deeper() {
     let here = 0u8;
     if core::hint::black_box(addr_of!(here)) as usize - unsafe { STACK_END } < STACK_SPARE {
-        out_of_room();
+        leave(Why::Depth);
     }
 }
 

@@ -6920,6 +6920,8 @@ export function createRenderer(options){
             retiring.push(record.gpu);
             record.gpu = null;
             record.levelSurfaces = undefined;
+            // A preparation found by the texture's number has the view of what went.
+            record.serial = nextTextureId++;
             record.dirty = true;
             contentVersion++;
             for (let subresource = 0; subresource < record.levels * record.faces; subresource++)
@@ -7837,6 +7839,18 @@ export function createRenderer(options){
      */
     const HYBRID_USAGES = new Set([0, 9, 10, 5, 3, 4]);
 
+    /** The types of the enabled lights in their order, as a number: what shapes the vertex stage
+     * the fixed function has before a pixel shader. @param {RenderModel} model */
+    const lightTypesOf = model=>{
+        const lights = enabledLights(model);
+        let types = 1;
+        for (let index = 0; index < lights.length; index++)
+        {
+            types = Math.imul(types, 5) + lights[index].Type | 0;
+        }
+        return types;
+    };
+
     /**
      * Everything a draw through shaders needs that is not its geometry, or
      * null when no pipeline can be built for it -- counted and reported, not
@@ -7894,7 +7908,8 @@ export function createRenderer(options){
             : null;
         if (pieces === null)
         {
-            const key = programKeyOf(model, stride, topology, program, sampling.key);
+            const key = programKeyOf(model, stride, topology, program, sampling.key,
+                program.vertex ? 0 : lightTypesOf(model));
             pieces = keptRecently(programPiecesKept, key) ?? null;
             if (pieces === null)
             {
@@ -8265,9 +8280,9 @@ export function createRenderer(options){
      */
     const NO_TEXTURES = /** @type {any[]} */ (/** @type {unknown} */ (Object.freeze([])));
     /** @returns {{ source: any, vertexBlocks: UniformBlock[], pixelBlocks: UniformBlock[],
-     *     samplerBindings: any[], held: any, bindingLists: any[][] }} */
+     *     samplerBindings: any[], set: any, held: any, bindingLists: any[][] }} */
     const blankProgram = ()=>({ source: null, vertexBlocks: [], pixelBlocks: [],
-        samplerBindings: [], held: null, bindingLists: [] });
+        samplerBindings: [], set: null, held: null, bindingLists: [] });
     /** @type {PreparedDraw} */
     const throughShaders = { version: undefined, contentVersion: 0, stride: 0, topology: '',
         state: /** @type {any} */ (null), uniforms: EMPTY_BLOCK, template: null,
@@ -9628,6 +9643,7 @@ export function createRenderer(options){
             // The command's own, the list prepared being the next draw's too.
             program.samplerBindings = command.stageBindings
                 = keptBindings(program.bindingLists, bindings);
+            program.set = drawSampled.setOf(bindings, bindingSetOf);
             program.held = from.held;
         }
         // Copied into the command's own bindings: the geometry's are the
@@ -10029,68 +10045,33 @@ export function createRenderer(options){
         return entries;
     };
 
-    /**
-     * A shader stage's constant blocks as the entries of its group, each
-     * given its slot in the uniform ring: one list per length, written for
-     * each draw, as the group is looked up and made from them at once.
-     *
-     * @param {any} pass @param {UniformBlock[]} blocks
-     * @returns {{ binding: number, resource: any }[]}
-     */
-    const blockEntries = (pass, blocks)=>{
-        while (blockEntryLists.length <= blocks.length)
-        {
-            const length = blockEntryLists.length;
-            blockEntryLists.push(Array.from({ length }, (_, binding)=>({
-                binding,
-                resource: { buffer: null, offset: 0, size: 0, dynamicOffset: 0 },
-            })));
-        }
-        const entries = blockEntryLists[blocks.length];
-        for (let binding = 0; binding < blocks.length; binding++)
-        {
-            pass.uniforms(blocks[binding], entries[binding].resource);
-        }
-        return entries;
-    };
-    /**
-     * One list per length, each entry with a uniform slot of its own that
-     * the ring writes into.
-     *
-     * @type {{ binding: number,
-     *     resource: { buffer: any, offset: number, size: number, dynamicOffset: number } }[][]}
-     */
-    const blockEntryLists = [];
     /** Where a fixed-function draw's block is given its slot in the ring. */
     const fixedUniformSlot = { buffer: null, offset: 0, size: 0, dynamicOffset: 0 };
 
     /**
-     * A shader draw's samplers as the entries of its group: one list per length, written for
-     * each draw, as the group is looked up and made from them at once.
+     * A shader draw's textures and samplers as the set its command carries (`Pass.bindSet`).
      *
-     * @param {{ view: any, sampler: any, binding: number }[]} samplerBindings
+     * @param {readonly { view: any, sampler: any, binding: number }[]} samplerBindings
      */
-    const samplerEntriesOf = samplerBindings=>{
-        while (samplerEntryLists.length <= samplerBindings.length)
+    const bindingSetOf = samplerBindings=>{
+        while (samplerEntries.length < samplerBindings.length * 2)
         {
-            samplerEntryLists.push(Array.from({ length: samplerEntryLists.length * 2 },
-                ()=>({ binding: 0, resource: null })));
+            samplerEntries.push({ binding: 0, resource: null });
         }
-        const entries = samplerEntryLists[samplerBindings.length];
         for (let index = 0; index < samplerBindings.length; index++)
         {
             const bound = samplerBindings[index];
-            const view = entries[index * 2];
-            const sampler = entries[index * 2 + 1];
+            const view = samplerEntries[index * 2];
+            const sampler = samplerEntries[index * 2 + 1];
             view.binding = bound.binding;
             view.resource = bound.view;
             sampler.binding = bound.binding + 1;
             sampler.resource = bound.sampler;
         }
-        return entries;
+        return backend.bindingSet(samplerEntries, samplerBindings.length * 2);
     };
-    /** @type {{ binding: number, resource: any }[][]} */
-    const samplerEntryLists = [];
+    /** @type {{ binding: number, resource: any }[]} */
+    const samplerEntries = [];
 
     /** @type {WeakMap<object, number>} */
     const surfaceIds = new WeakMap();
@@ -13271,12 +13252,9 @@ export function createRenderer(options){
         const program = command.program;
         pass.setPipeline(pipeline.gpu);
         referPassState(pass, command);
-        pass.setBindings(0, pipeline.bindGroupLayouts[0],
-            blockEntries(pass, program.vertexBlocks));
-        pass.setBindings(1, pipeline.bindGroupLayouts[1],
-            blockEntries(pass, program.pixelBlocks));
-        pass.setBindings(2, pipeline.bindGroupLayouts[2],
-            samplerEntriesOf(program.samplerBindings));
+        pass.bindBlocks(0, pipeline.bindGroupLayouts[0], program.vertexBlocks);
+        pass.bindBlocks(1, pipeline.bindGroupLayouts[1], program.pixelBlocks);
+        pass.bindSet(2, pipeline.bindGroupLayouts[2], program.set);
         pass.setVertexBuffer(0, command.vertices.gpu, command.vertices.offset);
         bindStreams(pass, command);
         const slot = beginCounting(pass);

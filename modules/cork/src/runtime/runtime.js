@@ -54,9 +54,9 @@ import { createModules } from './modules.js';
 import { createTranslators } from './translators.js';
 import { createStore } from './store.js';
 import { createPublish } from './publish.js';
+import { createTableRoom } from './table-room.js';
 import { createRelink } from './relink.js';
 import { createFirstAsked } from './first-asked.js';
-import { createByFunction } from './by-function.js';
 import { createForming } from './forming.js';
 
 // The translation worker's file, which a host opens for a pool of its own.
@@ -149,6 +149,7 @@ export function createRuntimeBy(emitter, env){
     const { candidates, enqueue, barrenHas, met, exitTargets, exitWays, bornAt,
         overdue
     } = join(rt, createQueue(rt));
+    join(rt, createTableRoom(rt, env.onNoTables));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
     join(rt, { madeLog: settings.madeLog
@@ -185,7 +186,6 @@ export function createRuntimeBy(emitter, env){
         openTranslator();
     }
     join(rt, createFirstAsked(rt));
-    join(rt, createByFunction(rt));
     const { translateNow } = join(rt, createForming(rt));
 
     /**
@@ -713,8 +713,6 @@ export function createRuntimeBy(emitter, env){
         },
         seedRecords,
         attachTranslator,
-        /** An image is mapped from its file, which a translator may scan (`image-scans.js`). */
-        imageMapped: rt.imageScans.mapped,
         translatedHere: rt.translatorDemand,
         detachTranslator,
         /** Executor `index`'s worker ended: it runs none of its modules. @param {number} index */

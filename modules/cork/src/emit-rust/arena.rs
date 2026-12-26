@@ -9,6 +9,7 @@
 use core::mem::{align_of, size_of};
 use core::ops::{Index, IndexMut};
 
+#[derive(Clone, Copy)]
 pub struct Arena {
     at: *mut u8,
     pub bytes: usize,

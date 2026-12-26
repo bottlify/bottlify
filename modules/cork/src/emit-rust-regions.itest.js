@@ -7,7 +7,7 @@
 /**
  * The gate of the Rust emitter inside the JavaScript one: batches as a translator emits them,
  * several regions a module, first compiles and those with copies, under every option set a run
- * uses. With the Rust asked first the batch's module, its rows and its bodies are the same as
+ * uses. With the Rust asked first the batch's module, its rows and its first calls are the same as
  * without it, whichever of the regions it took.
  */
 
@@ -69,10 +69,10 @@ SETS.forEach((set, which)=>{
             const out = [];
             for (let from = 0; from < regions.length; from += BATCH)
             {
-                const { module, rows, bodies } = emitBatch(regions.slice(from, from + BATCH)
+                const { module, rows, firstCalls } = emitBatch(regions.slice(from, from + BATCH)
                     .map(region=>({ region, entryTop: 0, copies, ...job })), layout, features,
                 options);
-                out.push({ module: Buffer.from(module), rows: structuredClone(rows), bodies });
+                out.push({ module: Buffer.from(module), rows: structuredClone(rows), firstCalls });
             }
             return out;
         };
@@ -87,7 +87,8 @@ SETS.forEach((set, which)=>{
             got.forEach((batch, k)=>{
                 assert.ok(batch.module.equals(wanted[k].module), `batch ${k}: the module`);
                 assert.deepEqual(batch.rows, wanted[k].rows, `batch ${k}: the rows`);
-                assert.deepEqual(batch.bodies, wanted[k].bodies, `batch ${k}: the bodies`);
+                assert.deepEqual(batch.firstCalls, wanted[k].firstCalls,
+                    `batch ${k}: the first calls`);
             });
             const taken = told.taken.regions;
             assert.ok(taken >= LEAST * regions.length, `${taken} of ${regions.length} taken`);
@@ -134,10 +135,11 @@ SETS.forEach((set, which)=>{
                 {
                     const regions = [...cases.keys()];
                     return Array.from({ length: Math.ceil(regions.length / BATCH) }, (_, k)=>{
-                        const { module, rows, bodies } = emitBatch(regions.slice(k * BATCH,
+                        const { module, rows, firstCalls } = emitBatch(regions.slice(k * BATCH,
                             (k + 1) * BATCH).map(region=>({ region, entryTop: 0, copies, ...job })),
                         layout, features, options);
-                        return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+                        return { module: Buffer.from(module), rows: structuredClone(rows),
+                            firstCalls };
                     });
                 }
                 finally
@@ -178,7 +180,8 @@ SETS.forEach((set, which)=>{
                 got.forEach((batch, k)=>{
                     assert.ok(batch.module.equals(wanted[k].module), `batch ${k}: the module`);
                     assert.deepEqual(batch.rows, wanted[k].rows, `batch ${k}: the rows`);
-                    assert.deepEqual(batch.bodies, wanted[k].bodies, `batch ${k}: the bodies`);
+                    assert.deepEqual(batch.firstCalls, wanted[k].firstCalls,
+                        `batch ${k}: the first calls`);
                 });
                 met = [[...own], []];
                 const ask = (/** @type {any[]} */ ...asked)=>{
@@ -221,9 +224,52 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
     assert.ok(sum(0) > 0 && sum(1) > 0, `${sum(0)} taken, ${sum(1)} out of room`);
 });
 
+test('lent more room in the middle of a batch the Rust takes every region, the same', ()=>{
+    /** The end of the memory at first: each range lent is past what was seen of it. */
+    const LENT_AT = 1 << 20;
+    const batches = [...batchesOf(32, { regions: 6, sequences: 0 })].filter((_, k)=>k % 7 === 0);
+    let lends = 0, taken = 0;
+    for (const { jobs, layout, features, options } of batches)
+    {
+        const wanted = emitBatch(jobs(), layout, features, options);
+        let from = LENT_AT;
+        const own = new WebAssembly.Memory({ initial: LENT_AT >> 16, maximum: 1024, shared: true });
+        const { emitter, told, rust } = rustEmitter(own, 1024, MODULE, { room: 240 << 10,
+            lend(bytes){
+                const at = from;
+                lends++;
+                from += bytes;
+                own.grow(Math.max(0, (from - own.buffer.byteLength) / 65536));
+                new Uint8Array(own.buffer).fill(0xa5, at, from);
+                return at;
+            } });
+        emitFirstBy(emitter);
+        try
+        {
+            // Again after what was lent went back, and is another's.
+            for (let turn = 0; turn < 2; turn++)
+            {
+                const got = emitBatch(jobs(), layout, features, options);
+                assert.ok(Buffer.from(got.module).equals(Buffer.from(wanted.module)));
+                assert.deepEqual(got.rows, wanted.rows);
+                rust.narrow();
+                new Uint8Array(own.buffer).fill(0x5a, LENT_AT, from);
+                from = LENT_AT;
+            }
+        }
+        finally
+        {
+            emitFirstBy(null);
+        }
+        assert.equal(told.why.get('room'), undefined, 'a region left for want of room');
+        taken += told.taken.regions;
+    }
+    assert.ok(lends > 10 && taken > 100, `${lends} lent, ${taken} taken`);
+});
+
 /** Each program the same with the Rust asked first, and every one taken.
- * @param {((floats?: boolean) => { module: Buffer, rows: any, bodies: any })[]} asked
- * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own
+ * @param {((floats?: boolean) => { module: Buffer, rows: any, firstCalls: any })[]} asked
+ * @param {{ module: Buffer, rows: any, firstCalls: any }[]} wanted  the JavaScript's own
  * @param {{ room?: number, mayLeave?: boolean, name?: (at: number) => string }} [options]
  *     mayLeave: for more ways out than it notes; name: what one is called where it differs */
 function sameByRust(asked, wanted, { room, mayLeave = false,
@@ -234,10 +280,10 @@ function sameByRust(asked, wanted, { room, mayLeave = false,
     try
     {
         asked.forEach((emit, seed)=>{
-            const { module, rows, bodies } = emit();
+            const { module, rows, firstCalls } = emit();
             assert.ok(module.equals(wanted[seed].module), `${name(seed)}: the module`);
             assert.deepEqual(rows, wanted[seed].rows, `${name(seed)}: the rows`);
-            assert.deepEqual(bodies, wanted[seed].bodies, `${name(seed)}: the bodies`);
+            assert.deepEqual(firstCalls, wanted[seed].firstCalls, `${name(seed)}: the first calls`);
         });
     }
     finally
@@ -389,10 +435,10 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
                 op[0] === 'f' && met.add(op)));
             const { layout, features, options, job } = sets[seed % sets.length];
             return (floats = seed % 4 > 0)=>{
-                const { module, rows, bodies } = emitBatch([{ region, ...job,
+                const { module, rows, firstCalls } = emitBatch([{ region, ...job,
                     copies: seed % 2 === 0, entryTop: (seed >> 1) % 8, checked: seed % 3 === 0,
                     precision: precisions[seed % 5], floats }], layout, features, options);
-                return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+                return { module: Buffer.from(module), rows: structuredClone(rows), firstCalls };
             };
         });
         emitFirstBy(null);
@@ -419,10 +465,11 @@ test('seeded SSE programs, on hosts of either NaN and either kind: every one tak
         region.blocks.forEach(({ instructions })=>instructions.forEach(({ op })=>met.add(op)));
         const { layout, features, options, job } = sets[seed % sets.length];
         return ()=>{
-            const { module, rows, bodies } = emitBatch([{ region, ...job, copies: seed % 2 === 0,
+            const { module, rows, firstCalls } = emitBatch([{ region, ...job,
+                copies: seed % 2 === 0,
                 entryTop: 0, checked: true }], layout, { ...features, simd: true, tailCalls: true,
                 ...hosts[seed % hosts.length] }, options);
-            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            return { module: Buffer.from(module), rows: structuredClone(rows), firstCalls };
         };
     });
     emitFirstBy(null);
@@ -445,10 +492,11 @@ test('seeded MMX programs, alone and beside the x87\'s and SSE\'s: every one tak
             && all.some(({ operands })=>operands.some(({ kind })=>kind === 'mm')));
         const { layout, features, options, job } = sets[seed % sets.length];
         return ()=>{
-            const { module, rows, bodies } = emitBatch([{ region, ...job, copies: seed % 2 === 0,
+            const { module, rows, firstCalls } = emitBatch([{ region, ...job,
+                copies: seed % 2 === 0,
                 entryTop: (seed >> 1) % 8, checked: seed % 5 < 2, floats: true,
                 precision: seed % 2 ? 'narrow' : 'mixed' }], layout, features, options);
-            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            return { module: Buffer.from(module), rows: structuredClone(rows), firstCalls };
         };
     });
     emitFirstBy(null);
@@ -474,10 +522,11 @@ test('seeded string programs: each form, those done at once and the loops made o
         seen.forEach(form=>met.set(form, (met.get(form) ?? 0) + 1));
         const { layout, features, options, job } = sets[seed % sets.length];
         return ()=>{
-            const { module, rows, bodies } = emitBatch([{ region, ...job, copies: seed % 2 === 0,
+            const { module, rows, firstCalls } = emitBatch([{ region, ...job,
+                copies: seed % 2 === 0,
                 entryTop: 0, checked: true }], layout, { ...features,
                 ...hosts[seed % hosts.length] }, options);
-            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            return { module: Buffer.from(module), rows: structuredClone(rows), firstCalls };
         };
     });
     emitFirstBy(null);
@@ -496,9 +545,9 @@ test('a way out written before a loop\'s write of a vector register: taken, and 
                 code[address - at] ?? byte, 0xf4);
             const region = formRegion(read, pieces[0].at);
             return ()=>{
-                const { module, rows, bodies } = emitBatch([{ region, ...job, entryTop: 0,
+                const { module, rows, firstCalls } = emitBatch([{ region, ...job, entryTop: 0,
                     copies: true }], layout, features, { ...options, trapPort: PORT });
-                return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+                return { module: Buffer.from(module), rows: structuredClone(rows), firstCalls };
             };
         });
         emitFirstBy(null);
@@ -519,9 +568,9 @@ test('regions at the limits of a plan and of a stack\'s proofs, and past them: t
     assert.deepEqual(planned.slice(dense, dense + 2), [true, false]);
     SETS.map(batchOptions).forEach(({ layout, features, options, job })=>{
         const asked = regions.map(region=>()=>{
-            const { module, rows, bodies } = emitBatch([{ region, ...job, entryTop: 0,
+            const { module, rows, firstCalls } = emitBatch([{ region, ...job, entryTop: 0,
                 copies: false }], layout, features, options);
-            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            return { module: Buffer.from(module), rows: structuredClone(rows), firstCalls };
         });
         emitFirstBy(null);
         const wanted = asked.map(emit=>emit());
@@ -565,9 +614,11 @@ test('every operation the decoder knows, in each form and under each prefix: tak
                 const { layout, features, options, job } = sets[asked.length % sets.length];
                 asked.push({ op: op === 'x87' ? op : first.op, code, short: under[0] === 0x67,
                     emit(){
-                        const { module, rows, bodies } = emitBatch([{ region, ...job, copies: true,
+                        const { module, rows, firstCalls } = emitBatch([{ region, ...job,
+                            copies: true,
                             entryTop: 0, checked: true }], layout, features, options);
-                        return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+                        return { module: Buffer.from(module), rows: structuredClone(rows),
+                            firstCalls };
                     } });
             }
         }
@@ -602,10 +653,10 @@ test('seeded programs of any instruction, `loop` and `jecxz` among them: every o
             });
             const { layout, features, options, job } = sets[seed % sets.length];
             return ()=>{
-                const { module, rows, bodies } = emitBatch([{ region, ...job,
+                const { module, rows, firstCalls } = emitBatch([{ region, ...job,
                     copies: seed % 2 === 0, entryTop: 0, checked: seed % 3 !== 0 }], layout,
                 features, options);
-                return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+                return { module: Buffer.from(module), rows: structuredClone(rows), firstCalls };
             };
         });
         emitFirstBy(null);
@@ -623,9 +674,9 @@ test('large regions, dense in stores and branches: the most room a worker has do
     });
     SETS.map(batchOptions).forEach(({ layout, features, options, job })=>{
         const asked = regions.map(region=>()=>{
-            const { module, rows, bodies } = emitBatch([{ region, ...job, entryTop: 0,
+            const { module, rows, firstCalls } = emitBatch([{ region, ...job, entryTop: 0,
                 copies: true }], layout, features, options);
-            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            return { module: Buffer.from(module), rows: structuredClone(rows), firstCalls };
         });
         emitFirstBy(null);
         sameByRust(asked, asked.map(emit=>emit()), { room: RUST_MOST });

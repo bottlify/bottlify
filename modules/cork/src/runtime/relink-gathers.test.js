@@ -11,7 +11,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { machine, piece } from '../testing/seeded-pieces.js';
+import { createMemory } from '@bottlify/cellar';
+import { machine, piece, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
 import { memoryTranslationStore } from './cache.js';
 
 const COUNT = 240;
@@ -118,4 +119,100 @@ test('new code that never stops coming puts a relink off no longer than its wait
         assert.equal(figures().relinks > 0, relinkWait < 1e9, `a wait of ${relinkWait}`);
         await m.runtime.flush();
     }
+});
+
+test('a relink among new code lets go of none the program had no time to come to', async()=>{
+    // Begun by its wait, never quiet: each region is entered some turns after it is there.
+    const { m, comeTo, step, figures } = program({ store: null, relinkQuiet: 1e6,
+        relinkWait: 2e4 });
+    const LATE = 24;
+    let gone = 0;
+    for (let i = 0; i < 2 * COUNT; i++)
+    {
+        for (let turns = 0; turns < 20 && m.runtime.entryOf(at(i)) < 0; turns++)
+        {
+            m.runtime.noteHot(at(i), 0, 64);
+            await step(1);
+        }
+        if (i >= LATE)
+        {
+            gone += Number(m.runtime.entryOf(at(i - LATE)) < 0);
+            await comeTo(i - LATE);
+        }
+        for (let again = 0; again < Math.min(i - LATE, 20); again++)
+        {
+            await comeTo(again);
+        }
+        await step(1);
+    }
+    assert.ok(figures().relinks >= 2, `${figures().relinks} relinks`);
+    assert.equal(gone, 0, 'made, let go of and to be made again');
+    await m.runtime.flush();
+});
+
+for (const [translators, emitRust] of /** @type {const} */ (
+    [[1, false], [2, false], [1, true], [2, true]]))
+{
+    test(`a relink that is due begins while new code is out, with ${translators} to make it`
+        + `, emitRust ${emitRust}`,
+    { timeout: 120000 }, async()=>{
+        // Asked for at once: something waits whenever a translator is free, as one is while
+        // the engine compiles the batch it answered.
+        const count = 600;
+        const m = machine({ worker: true, translators, batchRegions: 8, maxBatchRegions: 8,
+            relinkAfter: 100, relinkQuiet: 0, relinkUnrun: true, relinkPauseMs: 0,
+            emitRust, run: await createMemory({ memory: { hot: 2 ** 26 }, threads: 4 }) },
+        { shared: true, now: ()=>performance.now() });
+        try
+        {
+            const starts = Array.from({ length: count }, (_, i)=>0x100000 + i * 0x200);
+            starts.forEach(start=>m.write(start, piece(start, 40, 3).code));
+            // Of a layout with no run the Rust makes code that reads the frame table.
+            emitRust && m.runtime.runLeft?.();
+            await untilTranslatorsLoaded(m, translators);
+            starts.forEach(start=>m.runtime.noteHot(start, 0, 2));
+            const figures = ()=>/** @type {any} */ (m.runtime.diagnostics());
+            const missing = ()=>starts.filter(start=>m.runtime.entryOf(start) < 0).length;
+            let most = 0;
+            while (missing() > 0)
+            {
+                await m.runtime.translatePending();
+                await new Promise(resolve=>setTimeout(resolve, 1));
+                most = Math.max(most, figures().heldModules);
+            }
+            assert.equal(figures().emitters?.taken.regions > 0, emitRust !== false);
+            assert.ok(figures().relinks > 1, `${figures().relinks} relinks`);
+            assert.ok(most < count / 8 / 2, `${most} modules held at once`);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+}
+
+test('with no store too what was never entered goes as a relink begins, and made again as the'
+    + ' program comes to it brings no other', async()=>{
+    const { m, step, comeTo, figures } = program({ store: null });
+    for (let i = 0; i < COUNT; i++)
+    {
+        m.runtime.noteHot(at(i), 0, 9);
+    }
+    await step(80);
+    for (let i = 0; i < COUNT; i += 6)
+    {
+        await comeTo(i);
+    }
+    await step(40);
+    const load = figures();
+    assert.ok(load.relinks > 0 && load.unrunLetGo > 100, `${load.unrunLetGo} let go`);
+    assert.ok(load.regions < COUNT / 2, `${load.regions} regions held of ${COUNT}`);
+    for (let i = 0; i < COUNT; i++)
+    {
+        await comeTo(i);
+        await step(2);
+    }
+    await step(20);
+    assert.equal(figures().relinks, load.relinks, 'a relink for what was made again');
+    await m.runtime.flush();
 });

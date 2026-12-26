@@ -44,12 +44,11 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                 join: ()=>run.join() };
             /** Translates the pieces at `starts` and runs each: what is left in the registers,
              * and the runtime's figures. @param {any} from @param {number[]} starts */
-            const ran = async(from, starts)=>{
+            const ran = async(from, starts, config = {})=>{
                 const m = machine({ store: from, kept, bundleId: 'gate', worker: true,
                     batchRegions: 6, maxBatchRegions: 6, relinkAfter: 0, moduleBytes,
                     // None of the last machine's modules to take in place of the store's.
-                    sharedModuleBytes: 0 },
-                // Functions are compiled ahead only for a range placed nowhere.
+                    sharedModuleBytes: 0, ...config },
                 { now: ()=>performance.now(), placed: true });
                 try
                 {
@@ -65,9 +64,9 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                         assert.equal(m.runtime.run(m.runtime.entryOf(at), 1000).kind, 'halt');
                         return [0, 1, 2, 3].map(r=>m.reg(r));
                     });
-                    const { madeApart, compiledAhead, cacheHits, cacheMisses, cuts, refused }
+                    const { madeApart, cacheHits, cacheMisses, cuts, refused }
                         = /** @type {any} */ (m.runtime.diagnostics());
-                    return { left, madeApart, compiledAhead,
+                    return { left, madeApart,
                         same: { cacheHits, cacheMisses, cuts, refused } };
                 }
                 finally
@@ -93,8 +92,6 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                 // A store no translator reads: made on the engine's thread.
                 const here = await ran({ ...store, recordIndex: undefined }, wanted);
                 assert.ok(apart.madeApart > 0, 'none made on the translator');
-                assert.ok(apart.compiledAhead >= wanted.length, `${apart.compiledAhead} compiled`
-                    + ` ahead of ${wanted.length}: ${JSON.stringify(apart.same.refused)}`);
                 assert.equal(here.madeApart, 0);
                 assert.equal(apart.same.cacheHits, wanted.length);
                 assert.deepEqual(apart.same, here.same);

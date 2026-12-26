@@ -101,7 +101,8 @@ test('a loan reports the last job in its own word and sends only the answer',
                 pages: [[1, new Uint8Array(4096).fill(0xf4)]] });
             port.postMessage({ id: 1, record, options: {} });
             const [reply] = await once(port, 'message');
-            assert.ok(reply.compiled instanceof WebAssembly.Module, reply.message);
+            assert.equal(reply.message, undefined);
+            assert.equal(reply.compiled, undefined, 'a module made there is held there');
             assert.equal(loan.load(4), jobs.length);
             assert.equal(Atomics.load(ready.progress, 0), jobs.length);
             const batch = readAnswer(words, reply.record);

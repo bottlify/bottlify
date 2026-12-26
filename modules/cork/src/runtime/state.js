@@ -337,8 +337,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [wrapped]  compiled with its reads wrapped into RAM, untested
  * @property {boolean} [flat]  compiled with guest memory addressed flat, no frame's entry read
  * @property {boolean} blocksSent  its blocks are in the store's map, sent by this runtime
- * @property {boolean} [byMap]  formed by its image's functions (`by-function.js`), and kept in
- *     the store as such (`regionKey`)
+ * @property {number} madeAt  the instructions translated code had run as it was published
  * @property {boolean} [checked]  an x87 region whose entries test nothing of the stack's shape
  * @property {boolean} [copies]  its blocks inside its loops are entered through copies
  *     (`emitRegion`); without, they have no entry (`facts.closed`)
@@ -347,6 +346,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {Held} [held]  the module its function is in (`cacheBytes`)
  * @property {number} [heat]  entries and sampled crossings in the last sweep interval
  * @property {number} [crossed]  crossings into it read since the last reading
+ * @property {boolean} [staysPut]  made again for a relink it was refused: not moved any more
  * @property {boolean} [movedAlone]  a merge took it alone into the module calling it
  * @property {number} [merged]  the merges that built it again (`MERGES_A_REGION`)
  * @property {number} [frameFallback]  Disabled MMU assumptions (stack or fixed frames).
@@ -373,7 +373,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A batch replacing running regions goes alone so a competing publication
  * cannot claim their entries. A new job advances the silence clock.
  * @typedef {{ id: number, metas?: any[], relink?: RegionRecord[], store: any,
- *     at: number, alone: boolean, ahead?: string[], covers?: number[], heard?: number,
+ *     at: number, alone: boolean, covers?: number[], heard?: number,
  *     doing?: number, room?: Uint8Array[] | null, first?: FirstAsk }} Pending
  *     first: the last of `metas` are formed by the translator, and callees with them;
  *     room: what the run's memory lends it (`batch-rooms.js`)
@@ -386,22 +386,20 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
 /**
  * A translation worker: loaded once it has answered its first message (`ready`), with at
  * most one batch out (`pending`); one asked to go (`leaving`) takes no batch and goes when its
- * last one is back and its scan of an image (`scanning`) over.
+ * last one is back.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, own: boolean, ready: boolean,
  *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
- *     rust: { at: number, bytes: number } | null, rustMoved?: boolean,
+ *     rust: { at: number, bytes: number } | null,
  *     asked: Map<number, (answer: any) => void>, stored?: object, pending: Pending | null,
- *     leaving: boolean, scanning?: boolean, toldCache?: boolean }} Translator
+ *     leaving: boolean }} Translator
  */
 
 /**
  * A store hit's module to compile off the runtime's thread, read where the store keeps
  * it when the compile starts (`compileOn`): its wasm bytes, and the start, which fails
  * where the engine refuses it or the store let it go meanwhile.
- * `ahead`: its functions are compiled too, by the translator that made it; `length` is known
- * once it is.
- * @typedef {{ length: number, ahead?: boolean, start: () => Promise<WebAssembly.Module> }}
- *     Compiling
+ * `length` is known once it is.
+ * @typedef {{ length: number, start: () => Promise<WebAssembly.Module> }} Compiling
  */
 /**
  * A store hit's batch module as a lookup took it: compiled, being compiled, or bytes of
@@ -430,11 +428,12 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * those done, and `instances` those instantiated as their first region is
  * published.
  * @typedef {{ waiting: Waiting[], next: number, ready: boolean,
- *     compile: { source: string | object, bytes: Uint8Array | Compiling, ahead: string[] }[],
+ *     compile: { source: string | object, bytes: Uint8Array | Compiling }[],
  *     started: Promise<void>[],
  *     compiled: Map<string | object, WebAssembly.Module | null>,
  *     instances: Map<string | object, WebAssembly.Instance | null>,
- *     covers: number[] }} Publishing
+ *     covers: number[], alone: boolean }} Publishing
+ *     alone: some of them take the place of regions that run, or move them
  */
 
 /**
@@ -490,9 +489,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./translators.js').createTranslators>
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>
+ *     & ReturnType<typeof import('./table-room.js').createTableRoom>
  *     & ReturnType<typeof import('./relink.js').createRelink>
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
- *     & ReturnType<typeof import('./by-function.js').createByFunction>
  *     & ReturnType<typeof import('./forming.js').createForming>
  *     & Lent} State
  */

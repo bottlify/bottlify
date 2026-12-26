@@ -2309,11 +2309,6 @@
   "an empty default of constructor",
   "readRequest"
  ],
- "modules/cork/src/runtime/by-function.js": [
-  "(anonymous)",
-  "stoppedBy",
-  "withStarts"
- ],
  "modules/cork/src/runtime/cache.js": [
   "an empty default of packRegion",
   "layRecord",
@@ -2350,10 +2345,6 @@
  "modules/cork/src/runtime/held-rows.js": [
   "nameIn"
  ],
- "modules/cork/src/runtime/image-scans.js": [
-  "known",
-  "step"
- ],
  "modules/cork/src/runtime/layout.js": [
   "an empty default of longLayout"
  ],
@@ -2370,8 +2361,6 @@
   "codeBlockPages"
  ],
  "modules/cork/src/runtime/publish.js": [
-  "an empty default of applyRelink",
-  "an empty default of publishBatch",
   "an empty default of publishBatch",
   "an empty default of publishLater",
   "compileOn",
@@ -2404,8 +2393,6 @@
   "pagesOf"
  ],
  "modules/cork/src/runtime/translators.js": [
-  "(anonymous)",
-  "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"
  ],

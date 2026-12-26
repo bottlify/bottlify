@@ -154,6 +154,8 @@ export function engineContractProblem(engineModule, url){
  *     low block retires its own unchecked stack translations.
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
+ * @property {(why: string) => void} [onNoTables]  Told once that the run had no page for the tables
+ *     of a translation made on this thread: such code is interpreted until there is one.
  * @property {(look: () => boolean) => boolean} [settled]  Runs a look at the frame table with no
  *     frame of the space moving meanwhile, and answers what it found.
  * @property {(words: Uint32Array, from: number, to: number) => void} [onPublished]  Told the
@@ -259,9 +261,6 @@ export function engineContractProblem(engineModule, url){
  *     of (`madeLog` in the figures); `'rows'`: each of them too, megabytes for a game.
  * @property {boolean} [regionRows]  A diagnostic: every live region, what it holds and what
  *     forming it was told (`regionRows` in the figures).
- * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a
- *     translator to compile it, rather than its first call on the engine's thread; the rest of
- *     its batch does not wait. Default 16384.
  * @property {number} [tableAfter]  Accesses off the space's one run a flat region leaves for before
  *     it is formed again reading the frame table; 0: never. Default 8.
  * @property {number} [tableWait]  Instructions of translated code after which a running region gone
@@ -394,12 +393,6 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [leafCalls]  A small leaf callee formed into its caller. Default true.
  * @property {boolean} [translateOnce]  A region formed after others stops where they hold its
  *     code outside its own loops (`translated-once.js`). Default true.
- * @property {boolean} [functionStarts]  A function formed from its start once code inside it
- *     runs hot, where a scan of its image knows it. Default false.
- * @property {boolean} [functionStops]  A region stopped at a block of its function another
- *     region holds, on no loop of the function, by the same scan. Default false.
- * @property {number} [functionStopBytes]  The code a region leaves to others by those stops at
- *     least, or it has none. Default 0.
  * @property {boolean} [switchOnce]  A region that little of the loop round a switch fits ends
  *     at that switch where another region holds it. Default true.
  * @property {boolean} [formsApart]  A region no store holds is formed by the translator that
@@ -1000,18 +993,6 @@ export function engineContractProblem(engineModule, url){
  * @property {(records: [string, Uint8Array][], nameOf: (key: string) => string)
  *     => [string, Uint8Array][]} [seedRecords]  Of a store's records (name, bytes), the ones
  *     a seed for this translator needs: its region records and the modules they name.
- * @property {(image: { from: number, end: number, words: Int32Array, at: number,
- *     changed: Int32Array, live: () => boolean, shared?: import('@bottlify/cellar').SharedIndex,
- *     place?: import('../../system/laid-image.js').BodiesPlace,
- *     maps?: { look: (key: string) => 'hot' | 'cold' | null,
- *         put: (key: string, map: Uint8Array) => boolean,
- *         with: <T>(key: string, read: (map: Uint8Array) => T) => T | undefined },
- *     bring?: (key: string) => Promise<boolean> }) => void} [imageMapped]  An image the
- *     process mapped from its file: its addresses, its word all executors share (`words` at
- *     `at`, 0 as it is mapped), a bit by 64 KiB of the space that are no longer the file's
- *     (`changed`) and whether it is mapped still; where the file lies in the
- *     run's cache (`shared`), and a space there for what a translator finds in it. The
- *     executor told what brings a block of the file back too may have it scanned.
  * @property {(adapter: TranslatorPort) => void} [attachTranslator]  A translation worker lent
  *     by the host's pool: it takes batches of its own once it has answered its first message.
  * @property {(adapter: TranslatorPort) => void} [detachTranslator]  The same worker asked

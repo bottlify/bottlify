@@ -25,6 +25,7 @@ import { COUNT } from './met-rows.js';
 import { EXIT_BACK, EXIT_FIRST, EXIT_HELD, EXIT_LAST, EXIT_TOPS, exitTime } from './queue.js';
 import { createStretches } from './untranslated-stretches.js';
 import { PageFlag } from './pages.js';
+import { noFirstCalls } from './first-calls.js';
 import { Tables, frameRuns, hashSlotsOf } from './layout.js';
 import { blockCounts, mechanismCounts, reachRows, stopRows, topBlocks, transferTargets }
     from './block-profile.js';
@@ -217,7 +218,11 @@ export function createDiagnostics(state){
         // without sampling (`quiet`).
         predictDue: 0, predictNoShare: 0, predictReformsOut: 0, predictNotFormed: 0,
         predictNoRegion: 0, predictHeld: 0, predictQuiet: 0,
+        // Translations this thread did not make for want of a page for their tables.
+        noTables: 0,
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
+        // Modules the wasm engine refused, and the regions they were refused for.
+        refusedModules: 0, refusedRegions: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
         formedApart: 0, formedOther: 0, absorbed: 0,
@@ -225,10 +230,6 @@ export function createDiagnostics(state){
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
         onceStops: 0,
-        // By the maps of the images' functions (`by-function.js`): the starts formed first; the
-        // hot blocks a map does not know, those at another x87 top, and those whose start has
-        // not run; the stops given regions, and to how many.
-        byFunction: { starts: 0, unknown: 0, otherTop: 0, notRun: 0, stops: 0, stopped: 0 },
         unrunStops: 0,
         formedBlocks: 0,
         formedHeld: 0,
@@ -262,10 +263,9 @@ export function createDiagnostics(state){
         // Calls that formed part of a batch and left the rest to a later one
         // (`holdMs`), that published part of a batch's store hits, and asks
         // the spent credit put off; the hits' modules compiled off this thread.
-        formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledAhead: 0, madeApart: 0,
-        // Functions this thread compiles should it call them (`compiled-ahead.js`), and those
-        // no translator was there to compile; regions that waited for theirs to be compiled.
-        firstCalls: { functions: 0, bytes: 0, largest: 0 }, leftToCall: 0, waitedCompiled: 0,
+        formedInPart: 0, publishedInPart: 0, heldBack: 0, madeApart: 0,
+        // Functions this thread compiles should it call them (`first-calls.js`).
+        firstCalls: noFirstCalls(),
         compiledApart: 0, answeredFirst: 0,
         // Calls that found a batch whole and every translator busy (`holdMs`).
         formedWaiting: 0,
@@ -316,7 +316,7 @@ export function createDiagnostics(state){
         workerBusyMs: 0, inFlightMs: 0, behindMs: 0, queueMax: 0,
         // With `timings`: the worker's busy time by part - emitting, encoding,
         // compiling its modules, and hashing and packing them for the store.
-        workerEmitMs: 0, workerEncodeMs: 0, workerCompileMs: 0, workerPackMs: 0,
+        workerEmitMs: 0, workerEncodeMs: 0, compileMs: 0, workerPackMs: 0,
         // With `emitRust`: what each emitter took on the workers, and why the Rust left the rest.
         emitters: noEmitters(),
         // Work that waited for a translator to be there, none lent or none loaded.
@@ -791,7 +791,8 @@ export function createDiagnostics(state){
             workerBusyMs: counts.workerBusyMs,
             workerEmitMs: counts.workerEmitMs,
             workerEncodeMs: counts.workerEncodeMs,
-            workerCompileMs: counts.workerCompileMs,
+            // From a translator's answer until the engine had its module, waits and all.
+            compileMs: counts.compileMs,
             workerPackMs: counts.workerPackMs,
             // Said as zeroes too: none taken yet is not the same as not asked for.
             ...settings.emitRust === false ? {} : { emitters: counts.emitters,
@@ -843,11 +844,10 @@ export function createDiagnostics(state){
             answeredFirst: counts.answeredFirst,
             publishedInPart: counts.publishedInPart,
             heldBack: counts.heldBack,
-            // Regions' functions a translator compiled before the program came to them.
-            compiledAhead: counts.compiledAhead,
-            firstCalls: { ...counts.firstCalls, left: counts.leftToCall },
-            waitedCompiled: counts.waitedCompiled,
-            // Stored modules a translator read, cut and compiled (`makeStored`).
+            // Compiled at their first call, whether it comes or not, and the largest one's bytes:
+            // the longest pause such a call makes.
+            firstCalls: { ...counts.firstCalls },
+            // Stored modules a translator read and cut (`makeStored`).
             madeApart: counts.madeApart,
             compiledApart: counts.compiledApart,
             formedWaiting: counts.formedWaiting,
@@ -917,8 +917,11 @@ export function createDiagnostics(state){
             entryBytes: entries.bytes(),
             // What the regions were formed of (`region-facts.js`), the same way.
             factBytes: rt.facts.bytes(),
+            noTables: counts.noTables,
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
+            refusedModules: counts.refusedModules,
+            refusedRegions: counts.refusedRegions,
             formedApart: counts.formedApart,
             formedOther: counts.formedOther,
             // Regions that gave way to a larger one with all of their entries.
@@ -930,7 +933,6 @@ export function createDiagnostics(state){
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
-            byFunction: { ...counts.byFunction },
             // Code new regions did not take in because it never ran (`first-form.js`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
@@ -953,11 +955,10 @@ export function createDiagnostics(state){
             worker: /** @type {'ready' | 'loading' | 'none'} */ (rt.translatorReady() ? 'ready'
                 : rt.translatorLoading() ? 'loading' : 'none'),
             translators: rt.translators.length,
-            imageScans: rt.imageScans.figures(),
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
-            // Batches back and not yet published, regions whose large function is compiled now.
-            publishing: rt.toPublish.length + rt.uncompiled.size,
+            // Batches back and not yet published.
+            publishing: rt.compiling.size + rt.toPublish.length,
             prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
                 reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
                 noRegion: counts.predictNoRegion, held: counts.predictHeld,

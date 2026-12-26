@@ -10,8 +10,9 @@
  * its entry's: `translator.worker.js`, `translator-rust.worker.js`.
  */
 
-import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
+import { bufferReaching, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
+import { LENT_WORDS, LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { RUST_GIVEN, loadRustEmitter, takeRustEmitter } from '../emit-rust-file.js';
@@ -21,7 +22,6 @@ import { framing } from './record-frame.js';
 import { relinkBatchBy } from './emit-jobs.js';
 import { formBatchBy } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
-import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 
 /**
@@ -34,59 +34,21 @@ import { cutWorth } from './cut-module.js';
 const WORKED = 0, REGIONS = 1, BEGAN = 2, STATE = 3, JOB = 4;
 const SERVING = 1, FORGET = 0, RETURNED = -1;
 
-
-/**
- * A batch's module compiled on this worker, or the engine's reason it was not:
- * the engine thread then compiles it itself and counts this refusal, which a
- * worker short of memory may meet where that thread does not.
- *
- * @param {Uint8Array} bytes
- * @returns {{ compiled: WebAssembly.Module | null, compileError?: string }}
- */
-export function compileHere(bytes){
-    try
-    {
-        return { compiled: new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)) };
-    }
-    catch (e){
-        return { compiled: null, compileError: String(e).slice(0, 160) };
-    }
-}
-
-/**
- * How many of a module's functions were compiled here (`compileFunctions`), or why they were
- * not: the engine thread then compiles each as it meets it, and the reason is counted.
- *
- * @param {Parameters<typeof compileFunctions>} of
- * @returns {{ compiledAhead?: number, aheadError?: string }}
- */
-function aheadHere(...of){
-    try
-    {
-        return { compiledAhead: compileFunctions(...of) };
-    }
-    catch (e){
-        return { aheadError: String(e).slice(0, 160) };
-    }
-}
-
 /**
  * What an engine's thread wants of a stored batch: its record's name, the exports of the
  * regions, and what its cuts have cost (`cutWorth`).
  * @typedef {{ name: string, names: string[], spent: number }} StoredWanted
  */
-/** The module made of it: `cut` where it is not the whole batch, its bytes' `length`, and the
- * batch's `bytes`.
- * @typedef {{ module: WebAssembly.Module, cut: boolean, length: number, bytes: number }} StoredMade
+/** The module made of it, its bytes: `cut` where it is not the whole batch, their `length`, and
+ * the batch's `bytes`.
+ * @typedef {{ module: Uint8Array, cut: boolean, length: number, bytes: number }} StoredMade
  */
 /**
  * @param {ReturnType<typeof storedIn>} stored @param {StoredWanted} from
- * @param {WebAssembly.Memory} memory
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {import('../wasm/features.js').Features} features
- * @returns {{ made?: StoredMade, compiledAhead?: number, aheadError?: string }}
+ * @param {(length: number) => Uint8Array} room  where the bytes go back in
+ * @returns {{ made?: StoredMade }}
  */
-function storedHere(stored, { name, names, spent }, memory, layout, features){
+function storedHere(stored, { name, names, spent }, room){
     const batch = stored.module(name);
     if (batch === null)
     {
@@ -94,11 +56,9 @@ function storedHere(stored, { name, names, spent }, memory, layout, features){
     }
     const cut = cutWorth(batch, new Set(names), spent);
     const bytes = cut ?? batch;
-    const { compiled } = compileHere(bytes);
-    return compiled === null ? {} : { made: { module: compiled, cut: cut !== null,
-        length: bytes.length, bytes: batch.length },
-    // Its functions too, where a range no memory reaches stops them (`compileFunctions`).
-    ...layout.placed === true ? aheadHere(compiled, memory, layout, features, names) : {} };
+    const module = room(bytes.length);
+    module.set(bytes);
+    return { made: { module, cut: cut !== null, length: bytes.length, bytes: batch.length } };
 }
 
 /** A batch's request with the regions formed here past those it named.
@@ -121,9 +81,6 @@ function connection(emitting, send, loan = null){
     let words = null;
     /** Where the batch under way makes its module and the functions it hands over. */
     let room = piecesOf(null);
-    /** Reads the images' maps in the run's cache, told of once: its memory comes as another
-     * object each time. @type {import('@bottlify/cellar').Reader | null} */
-    let maps = null;
     /** @param {number} length */
     const take = length=>room.take(length);
     /** @type {any} */
@@ -148,9 +105,9 @@ function connection(emitting, send, loan = null){
     /** The trial emitter its runtime gave a place (`emitRust`), asked at its batches alone.
      * @type {ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null} */
     let rust = null;
-    /** Has it lie elsewhere, for a region found no room (`layRust`).
-     * @type {((place: { at: number, bytes: number }) => void) | null} */
-    let lay = null;
+    /** Asks the runtime for a range more, in the middle of a batch.
+     * @type {ReturnType<typeof rangesFrom> | null} */
+    let ranges = null;
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
@@ -168,15 +125,9 @@ function connection(emitting, send, loan = null){
             doorbell.bell.ring();
         }
     };
-    /** The images scanned behind the batches. */
-    const scans = emitting.scanJobs?.(answer=>{
-        send(answer, []);
-        ring();
-    }, ()=>loan === null || loan.load(STATE) === SERVING);
     /** @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
-     *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
+     *     doorbell?: any, compile?: number, from?: StoredWanted,
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null, keeps?: boolean,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
@@ -215,35 +166,25 @@ function connection(emitting, send, loan = null){
             const { memory } = workspace;
             emitting.load().then(async({ rustEmitter })=>{
                 const module = await loadRustEmitter();
-                lay = place=>{
-                    rust = rustEmitter(memory, place.at, module, { ...asked,
-                        room: place.bytes });
-                };
-                lay(asked);
+                const own = asked.bytes - LENT_WORDS_BYTES;
+                ranges = rangesFrom(new Int32Array(bufferReaching(memory, asked.at + asked.bytes),
+                    asked.at + own, LENT_WORDS), ask=>{
+                    send({ id: current, ...ask }, []);
+                    ring();
+                });
+                rust = rustEmitter(memory, asked.at, module, { ...asked, room: own,
+                    lend: ranges.lent });
             }).then(()=>loaded(), e=>loaded(String(e).slice(0, 200)));
-            return;
-        }
-        if (data.scan !== undefined)
-        {
-            scans === undefined ? send({ scan: data.scan, end: { why: 'no scanner here' } }, [])
-                : scans(/** @type {import('./scan-job.js').ScanAsk} */ (data));
             return;
         }
         const { id, storeVersion, frames } = data;
         const { layout, features, options } = setup;
         if (data.from !== undefined)
         {
-            send({ compile: data.compile, ...workspace === null || stored === undefined ? {}
-                : storedHere(stored, data.from, workspace.memory, layout, features) }, []);
-            ring();
-            return;
-        }
-        if (data.module !== undefined)
-        {
-            // A stored module, compiled on the engine's side of the store's read.
-            send({ compile: data.compile, ...workspace === null ? {}
-                : aheadHere(data.module, workspace.memory, layout, features,
-                    data.ahead ?? []) }, []);
+            const answer = workspace === null || stored === undefined ? {}
+                : storedHere(stored, data.from, piecesOf(data.room).take);
+            send({ compile: data.compile, ...answer },
+                answer.made === undefined ? [] : transferOf(answer.made));
             ring();
             return;
         }
@@ -259,7 +200,12 @@ function connection(emitting, send, loan = null){
         next = job ? started + interval : 0;
         Object.assign(options, data.options);
         options.progress = began;
-        room = piecesOf(data.room, data.keeps);
+        room = piecesOf(data.room, data.keeps, bytes=>{
+            const at = workspace === null ? 0 : ranges?.lent(bytes) ?? 0;
+            return at === 0 ? null : new Uint8Array(bufferReaching(
+                /** @type {{ memory: WebAssembly.Memory }} */ (workspace).memory, at + bytes), at,
+            bytes);
+        });
         options.room = take;
         try
         {
@@ -268,17 +214,13 @@ function connection(emitting, send, loan = null){
                 throw new Error('cork: no workspace for this translator');
             }
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
-            data.rust !== undefined && lay?.(data.rust);
             emitting.first(rust, room);
             const asked = readRequest(words, data.record, setup.form);
             const forms = rust?.forms ? rust : null;
-            maps = data.cache === undefined ? maps : createReader({ shared: data.cache,
-                keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
-                    raiseLater(){}, drop(){} } });
             const formed = data.first === undefined ? null
                 : formBatchBy(emitting.firstForming, { ...data.first,
                     jobs: readJobs(data.first.jobs, data.first.count),
-                    form: setup.form, maps, former: forms?.former },
+                    form: setup.form, former: forms?.former },
                 index=>began(asked.jobs.length + index));
             const request = formed === null ? asked : withFormed(asked, formed);
             if (formed !== null)
@@ -289,18 +231,11 @@ function connection(emitting, send, loan = null){
             // One with jobs of its own reads them anew.
             const batch = relinkBatchBy(emitting, request, layout, features, options,
                 stored, asked.jobs.length === 0 ? formed?.over : undefined, forms);
-            // The executor only has to instantiate the compiled handle.
-            const compileAt = performance.now();
-            const { compiled, compileError } = compileHere(batch.module);
-            // Code a program is running, moved to this module: not compiled between its frames.
-            // Of the regions it asked for, those that were formed again are fewer.
-            const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
-                ? aheadHere(compiled, workspace.memory, layout, features,
-                    data.ahead.slice(0, batch.rows.count)) : {};
-            // Those of its functions a first call would be felt of: the engine's thread asks for
-            // each apart (`publishCompiled`), so what is small does not wait for them here.
-            const waits = firstCallsOf(batch.bodies ?? [], ahead.compiledAhead === undefined
-                ? [] : data.ahead ?? [], options.firstCallBytes ?? FIRST_CALL_BYTES);
+            // Before the answer, with which what was lent goes back.
+            rust?.rust.narrow();
+            // Its bytes alone go back: a module made here is this thread's too, whole with its
+            // machine code, until this thread collects, which it seldom does in a scene that
+            // stands.
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -318,12 +253,11 @@ function connection(emitting, send, loan = null){
             }
             const record = writeAnswer(words, batch);
             const busyMs = performance.now() - started;
-            // The parts of `busyMs` the batch does not time itself (its emitting
-            // and encoding are `emitMs` and `encodeMs`).
-            const compileMs = packAt - compileAt;
+            // The part of `busyMs` the batch does not time itself (its emitting and encoding are
+            // `emitMs` and `encodeMs`).
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
-                packMs, ...formed === null ? {}
+            send({ id, record, firstCalls: batch.firstCalls, busyMs, packMs,
+                ...formed === null ? {}
                     : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
                 ...rust === null ? {} : { emitters: rust.take() },
                 made: { needed: room.needed, own: room.own, short: room.short } },
@@ -341,6 +275,7 @@ function connection(emitting, send, loan = null){
                 loan.add(WORKED, Math.round((performance.now() - started) * 10));
                 loan.store(BEGAN, 0);
             }
+            rust?.rust.narrow();
             const message = e instanceof Error ? e.message : String(e);
             send({ id, batch: null, message: message.slice(0, 160) }, []);
         }
@@ -413,13 +348,12 @@ function scopeHandler(emitting, send){
 
 /**
  * How a translator emits: `emitRegion` and `beginModule`, for its batches; `load`, the emitter in
- * Rust, where its runtime gave it a place, and `first`, told of it and the batch's room; how it
- * forms what the Rust leaves, at first and again; and how it scans images.
+ * Rust, where its runtime gave it a place, and `first`, told of it and the batch's room; and how
+ * it forms what the Rust leaves, at first and again.
  */
 /** @typedef {{ emitRegion: import('./emit-jobs.js').EmitRegion,
  *     relinkForming: import('./emit-jobs.js').RelinkForming,
  *     firstForming: import('./first-forming.js').FirstForming | null,
- *     scanJobs: typeof import('./scan-job.js').createScanJobs | null,
  *     load: () => Promise<Pick<typeof import('../emit-rust-told.js'), 'rustEmitter'>>,
  *     beginModule: import('./emit-jobs.js').BeginModule,
  *     first: (rust: ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null,

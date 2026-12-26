@@ -9,10 +9,10 @@
  * tell it with their batches and a runtime adds it up.
  */
 
-/** The bytes a worker's emitter lies in at first, and the most. They are the program's memory, so a
- * worker has twice as many only for a region that found no room (`wantsRoom`): 200 KB are its own,
- * its tables take up to 544 KB for a region of the corpus and 8.4 MB for one of
- * 16,200 instructions, about as many as fit a region. */
+/** The bytes a worker's emitter lies in, and the most its tables are lent at once. They are the
+ * program's memory, so more is lent only to a batch that lacks it, until its end
+ * (`lent-ranges.js`): 200 KB are the emitter's own, its tables take up to 544 KB for a region of
+ * the corpus and 8.4 MB for one of 16,200 instructions, about as many as fit a region. */
 export const RUST_BYTES = 1 << 20, RUST_MOST = 16 << 20;
 
 /** Where a worker's emitter lies and how it is asked (`rustEmitter`).
@@ -27,8 +27,8 @@ export const NO_STRETCH = 'the stretch its batch\'s module lies in is too short'
 
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;
- * by why, and by the layers a region lacks, how many the Rust left. `grown`: how often a worker's
- * was given twice the room; `again`: regions asked for once more, as there was none for them. */
+ * by why, and by the layers a region lacks, how many the Rust left. `grown`: how often a
+ * batch was lent a range more; `again`: regions asked for once more, as there was none for them. */
 export const noEmitters = ()=>({ taken: none(), left: none(), formed: none(), grown: 0, again: 0,
     why: /** @type {Record<string, number>} */ ({}),
     layers: /** @type {Record<string, number>} */ ({}) });

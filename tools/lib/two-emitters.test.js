@@ -141,7 +141,7 @@ const CHANGES = {
         return true;
     },
     'what it was emitted under': built=>{ built.options += '0'; },
-    'a function\'s bytes': ({ bodies = [] })=>{ bodies[0].bytes++; },
+    'its first calls': built=>{ built.firstCalls = { functions: 0, bytes: 0, largest: 0 }; },
 };
 
 for (const [what, change] of Object.entries(CHANGES))

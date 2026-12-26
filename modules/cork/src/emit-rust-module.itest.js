@@ -17,6 +17,7 @@ import { beginRustModule } from './emit-rust-module.js';
 import { loadRustEmitter } from './emit-rust-file.js';
 import { rustEmitter } from './emit-rust-told.js';
 import { PLACE_BYTES } from './emit-rust.js';
+import { addFirstCall, noFirstCalls } from './runtime/first-calls.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { ModuleFunctions } from './runtime/module-functions.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
@@ -41,16 +42,29 @@ before(placeTestWorkspace);
  *     the bytes it is given at first
  * @param {(index: number, m: import('./emit-rust-module.js').RustModule) => number} [take]
  *     puts a job's functions in and answers its own's index, or -1
+ * @param {boolean} [moves]  whether a longer room is another, the old one no more its own
  */
-function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()=>-1){
-    const m = beginRustModule(emitting, { at: MODULE_AT, bytes: room, grow: by=>room += by },
+function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()=>-1,
+    moves = false)
+{
+    let times = 0;
+    /** @type {import('./emit-rust-module.js').ModuleRoom} */
+    const place = { at: MODULE_AT, bytes: room, grow(by){
+        room += by;
+        if (moves)
+        {
+            place.at = MODULE_AT + (++times % 2) * (ROOM / 2);
+            emitting.rust.bytes.fill(0xa5, place.at, place.at + room);
+        }
+        return room;
+    } };
+    const m = beginRustModule(emitting, place,
         layout, features, options, jobs.length);
     if (typeof m === 'string')
     {
         return null;
     }
-    /** @type {{ name: string, bytes: number }[]} */
-    const bodies = [];
+    const firstCalls = noFirstCalls();
     jobs.forEach((job, index)=>{
         if (job === null)
         {
@@ -71,13 +85,13 @@ function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()
             copies = made.copiesIndex;
         }
         m.region(index, job.region.entry, own, copies);
-        bodies.push({ name: `r${index}`, bytes: m.ownBytes });
+        addFirstCall(firstCalls, m.ownBytes);
         if (copies >= 0)
         {
-            bodies.push({ name: `r${index}-copies`, bytes: m.copiesBytes });
+            addFirstCall(firstCalls, m.copiesBytes);
         }
     });
-    return { module: Buffer.from(m.end()), bodies };
+    return { module: Buffer.from(m.end()), firstCalls };
 }
 
 /** The first byte two modules differ at, and where. @param {Uint8Array} one @param {Buffer} other */
@@ -89,14 +103,14 @@ const apart = (one, other)=>{
 };
 
 /** @param {number} room @param {number} every */
-function gate(room, every){
+function gate(room, every, moves = false){
     const emitting = rustEmitter(memory, AT, MODULE);
     let made = 0, left = 0;
     for (const { name, jobs, ...under } of [...batchesOf(32)].filter((_, k)=>k % every === 0))
     {
         const batch = { ...under, jobs: jobs() };
         const wanted = emitBatch(batch.jobs, batch.layout, batch.features, batch.options);
-        const got = moduleOf(emitting, batch, room);
+        const got = moduleOf(emitting, batch, room, undefined, moves);
         if (got === null)
         {
             left++;
@@ -104,7 +118,7 @@ function gate(room, every){
         }
         made++;
         assert.ok(got.module.equals(wanted.module), `${name}: ${apart(wanted.module, got.module)}`);
-        assert.deepEqual(got.bodies, wanted.bodies, name);
+        assert.deepEqual(got.firstCalls, wanted.firstCalls, name);
     }
     return { made, left };
 }
@@ -115,8 +129,9 @@ test('every batch\'s module is the JavaScript\'s, byte for byte', t=>{
     assert.ok(made > 8 * left, `${made} made, ${left} left`);
 });
 
-test('in a room too small, grown as it is met', ()=>{
+test('in a room too small, grown as it is met where it lies and by moving', ()=>{
     assert.ok(gate(8192, 9).made > 50);
+    assert.ok(gate(8192, 9, true).made > 50);
 });
 
 test('in a room that does not grow: what fits is a module, the rest is left for want of room', ()=>{
