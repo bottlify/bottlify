@@ -716,18 +716,6 @@ function foldWide(){
     return /** @type {(...record: (number | bigint)[]) => number} */ (hostFoldWide);
 }
 
-/**
- * Where a state block keeps the record's fields, by width: the 32-bit one's
- * five dwords in `FlagLocals` order (kind, result, operands, carry in); long
- * mode's kind and carry in as dwords, then the result and the operands as
- * quadwords, each at its own alignment.
- *
- * @param {{ bits?: 32 | 64 }} layout
- */
-export const recordOffsets = layout=>(layout.bits === 64 ? WIDE_OFFSETS : OFFSETS);
-
-const OFFSETS = Object.freeze({ kind: 0, res: 4, op1: 8, op2: 12, cin: 16 });
-const WIDE_OFFSETS = Object.freeze({ kind: 0, res: 8, op1: 16, op2: 24, cin: 4 });
 
 /**
  * The flags word of a state block, whole. A layout with a `flagRecord` keeps

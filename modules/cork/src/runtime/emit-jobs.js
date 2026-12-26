@@ -78,7 +78,7 @@ import { NoTables } from '../emit/workspace.js';
  * @param {Set<string>} leaveOut
  */
 function contextKey(layout, features, options, leaveOut){
-    return JSON.stringify([layout.id ?? layout, features.simd, features.tailCalls,
+    return JSON.stringify([layout.id ?? layout, features.tailCalls,
         features.defaultNaNNegative === true, features.armHost === true,
         options.hash === true, options.memory?.shared === true, options.memory?.maxPages,
         options.trapPort ?? null, options.countTransfers === true, options.blockProfile === true,
@@ -88,6 +88,7 @@ function contextKey(layout, features, options, leaveOut){
         options.resume === true, options.callReturn === true,
         options.looseStacks === true,
         options.checkReads === true, options.flat === true, options.expansion != null,
+        options.alignedVectors === true,
         options.crossTailCalls !== false, [...leaveOut].sort(),
         ...options.watchWrites ? ['watchWrites'] : []])
         + (options.checkTransfers ? '/' + TRANSFER_CHECKS_VARIANT : '');
@@ -134,6 +135,7 @@ function optionsOf(text){
  *     atomic?: boolean,
  *     callReturn?: boolean, crossTailCalls?: boolean,
  *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
+ *     alignedVectors?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
  *     progress?: (index: number) => void, room?: (length: number) => Uint8Array }}

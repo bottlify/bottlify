@@ -1039,7 +1039,8 @@ impl<'a> Emitter<'a> {
         let heads = if layout.looped { layout.loops } else { T::none() };
         let plan = plan_windows(arena, &region,
             Asked { regs: cfg.width.regs, code: (cfg.code_block as i64) << 32, sources, edges: Some(&layout.edges), heads,
-                check_reads: cfg.check_reads, alone: cfg.watch_writes || cfg.own_windows });
+                check_reads: cfg.check_reads, free_reads: cfg.flat && !cfg.run,
+                alone: cfg.watch_writes || cfg.own_windows });
         let owed_in = if cfg.width.bits == 64 { T::none() }
             else { owed_into(arena, &region, &layout.edges) };
         let (live_in, live_after) = plan_flags(arena, &region, &layout.edges, &sources, cfg.precise);
@@ -1047,7 +1048,8 @@ impl<'a> Emitter<'a> {
         let fixed = |from: usize| region.blocks.items().iter().flat_map(|block| region.code(block))
             .flat_map(|one| &one.ops[from..one.n.max(from as u8) as usize])
             .filter(|operand| operand.kind == MEM && operand.base < 0 && operand.index < 0).count();
-        let has_fixed = !cfg.fixed_loose && if cfg.flat { !cfg.check_reads && fixed(1) >= 3 } else { fixed(0) > 0 };
+        let has_fixed = !cfg.fixed_loose && 
+            if cfg.flat { cfg.run && !cfg.check_reads && fixed(1) >= 3 } else { fixed(0) > 0 };
         let (copy_index, copies) = copies_of(arena, &region, &layout, copied, comes_back);
         let leaving = arena.list(region.blocks.len());
         Emitter {
@@ -3706,7 +3708,8 @@ impl<'a> Emitter<'a> {
         let sources = Sources { start_of, descriptors, longest: descriptors.len() };
         self.plans[CHECKED_PLAN] = plan_windows(self.arena, &region,
             Asked { regs: self.cfg.width.regs, code: (self.cfg.code_block as i64) << 32, sources, edges: None, heads: T::none(),
-                check_reads: self.cfg.check_reads, alone: self.cfg.own_windows || self.is_long() });
+                check_reads: self.cfg.check_reads, free_reads: false,
+                alone: self.cfg.own_windows || self.is_long() });
     }
 
     /// Opens a turn's way back: the budget is looked at, the result owed is paid.
@@ -3948,7 +3951,7 @@ impl<'a> Emitter<'a> {
         }
         self.stack_run = None;
         self.forget_lows();
-        if self.is_long() {
+        if self.cfg.aligned {
             self.aligned = Aligned::new(self.cfg.width.regs);
         }
         self.start_bytes(index);
@@ -3994,7 +3997,7 @@ impl<'a> Emitter<'a> {
                 self.owed_bytes = 0;
             }
             self.keep_switch_index(&one);
-            let loose_move = self.cfg.flat && self.loose && moves_stack_anywhere(&one);
+            let loose_move = self.cfg.run && self.loose && moves_stack_anywhere(&one);
             let frame_gone = loose_move && lets_frame_go(&one);
             if frame_gone {
                 let esp = self.register(4);

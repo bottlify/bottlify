@@ -55,16 +55,14 @@ import { EMPTY, LocalTypes, RANGE_GLOBAL, leb128Length, signedLength, tableEnd, 
     from '../wasm/encoder.js';
 import { ValType } from '../wasm/types.js';
 import { localSet } from '../wasm/local-set.js';
-import {
-    ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
-    emitFlag, kindOf, recordOffsets, widthCode,
-} from './flags.js';
-import { CallStack, countReturn } from './calls.js';
+import { ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
+    emitFlag, kindOf, widthCode } from './flags.js';
+import { countReturn } from './calls.js';
 import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow, forgetAligned,
-    fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables, WindowPlan, ramAlways,
+    fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables, WindowPlan,
     readsWrapped, stackWindow, HOST_OPS, FRAME_REACH, fixedEnd,
 } from './memory.js';
 import { registersChanged } from './register-values.js';
@@ -103,6 +101,7 @@ import {
     x87Prologue, x87StoreRegisters, x87DropExact, instructionFacts,
 } from './x87.js';
 import { isX87 } from './x87-stack.js';
+import { CallStack, recordOffsets } from '../runtime/state-places.js';
 
 /** @typedef {import('./workspace.js').Words} Words */
 /** @typedef {import('../wasm/encoder.js').Body} Body */
@@ -418,7 +417,6 @@ const NO_INSTRUCTIONS = [];
  * @property {number} [tablesBase]  and the one holding where its tables are
  * @property {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
  *     armHost?: boolean }} features
- * @property {number} [undo]           the undo helper's function index, in a differential build
  * @property {boolean} [callReturn] a call out of a region is a wasm call the matching `ret`
  *     returns from (`CallStack`), where the region goes on after it
  * @property {number} [guestCall]  with `callReturn`, the module's function a call out of a region
@@ -450,6 +448,8 @@ const NO_INSTRUCTIONS = [];
  * @property {number} shut  the page flags that close a page to this code (`shutTo`)
  * @property {import('../../../core/src/layers/cpu/engine.js').StateLayout} given  the layout
  *     asked for, which `layout` is but for flat code's RAM (`flatLayout`)
+ * @property {boolean} [alignedVectors]  32-bit code faults where a 16-byte operand of a legacy
+ *     SSE instruction lies off its boundary, as long mode always does
  * @property {boolean} [flat]  guest memory addressed flat, the address its place in the RAM
  *     with no frame table read (`Body.frames` null): while the table is the identity
  * @property {boolean} [precise]  every relaxation off (the runtime's `precise`): the x87
@@ -1413,7 +1413,7 @@ export class RegionEmitter extends Reused {
         this.memoryPlan = context.watchWrites || ownWindows ? null
             : planned !== null ? planned.memoryPlan : this.planAccesses();
         /** By block, the low bytes owed as it starts, as bits (`low-bytes.js`); null for none. */
-        this.owedIn = this.width.bits === 32 && context.undo === undefined
+        this.owedIn = this.width.bits === 32
             ? owedInto(this.region.blocks, this.labels) : null;
         /** The registers whose low byte is owed here, and those it is right in both of. */
         this.owedBytes = 0;
@@ -1814,8 +1814,8 @@ export class RegionEmitter extends Reused {
         this.mmWritten = this.kept.mmWritten;
         /** The instruction being emitted. @type {import('../decode/decoder.js').Instruction} */
         this.current = region.blocks[0].instructions[0];
-        /** The store whose code note `checkAccess` already made: `noteStore` for it only keeps
-         * the undo log. @type {import('../decode/decoder.js').Instruction | null} */
+        /** The store whose code note `checkAccess` already made: `noteStore` for it
+         * does nothing. @type {import('../decode/decoder.js').Instruction | null} */
         this.noted = null;
         /** A store was emitted for the current instruction: check `stale` after it. */
         this.staleCheck = false;
@@ -1830,29 +1830,26 @@ export class RegionEmitter extends Reused {
         /** The v128 scratch locals the code names, as bits (`vecTempLocal`). */
         this.vecTemps = 0;
         this.entryTop = entryTop;
-        if (context.features.simd)
+        for (let k = 0; k < 3; k++)
         {
-            for (let k = 0; k < 3; k++)
-            {
-                this.localTypes.push(ValType.v128);
-            }
-            for (let k = 0; k < this.width.upper.length; k++)
-            {
-                this.localTypes.push(this.width.upper[k]);
-            }
-            const { xmm, mm } = this.use;
-            for (let k = 0; k < xmm.length; k++)
-            {
-                this.xmmLocals.set(xmm[k], this.localTypes.length + STATE_PARAMS);
-                this.localTypes.push(ValType.v128);
-            }
-            // Mixed code can reach any mantissa through the x87 stack.
-            const mixed = this.x87Plan?.hasMmx === true;
-            for (let k = 0; k < (mixed ? 8 : mm.length); k++)
-            {
-                this.mmLocals.set(mixed ? k : mm[k], this.localTypes.length + STATE_PARAMS);
-                this.localTypes.push(ValType.i64);
-            }
+            this.localTypes.push(ValType.v128);
+        }
+        for (let k = 0; k < this.width.upper.length; k++)
+        {
+            this.localTypes.push(this.width.upper[k]);
+        }
+        const { xmm, mm } = this.use;
+        for (let k = 0; k < xmm.length; k++)
+        {
+            this.xmmLocals.set(xmm[k], this.localTypes.length + STATE_PARAMS);
+            this.localTypes.push(ValType.v128);
+        }
+        // Mixed code can reach any mantissa through the x87 stack.
+        const mixed = this.x87Plan?.hasMmx === true;
+        for (let k = 0; k < (mixed ? 8 : mm.length); k++)
+        {
+            this.mmLocals.set(mixed ? k : mm[k], this.localTypes.length + STATE_PARAMS);
+            this.localTypes.push(ValType.i64);
         }
         /** The x87 emission state: the tracker's states per block and the locals. */
         this.x87 = prepareX87(this, entryTop, checked, this.x87Plan);
@@ -2422,7 +2419,7 @@ export class RegionEmitter extends Reused {
      * of a tab a byte of it, where one its interpreter takes costs 1.2.
      */
     dropVecTemps(){
-        for (let which = 0; this.context.features.simd && which < 3; which++)
+        for (let which = 0; which < 3; which++)
         {
             if ((this.vecTemps & 1 << which) === 0)
             {
@@ -6144,10 +6141,8 @@ export class RegionEmitter extends Reused {
         const depth = this.controls.length;
         this.loops++;
         this.open(controlName('selfDone', index), EMPTY);
-        const copy = this.width.bits === 32 && this.context.undo === undefined
-            ? copyLoopOf(block) : null;
-        const indexed = this.width.bits === 64 && this.context.undo === undefined
-            ? indexedCopyOf(block) : null;
+        const copy = this.width.bits === 32 ? copyLoopOf(block) : null;
+        const indexed = this.width.bits === 64 ? indexedCopyOf(block) : null;
         if (copy !== null || indexed !== null)
         {
             const pending = this.pending;
@@ -6381,10 +6376,9 @@ export class RegionEmitter extends Reused {
             widest = Math.max(widest, Math.abs(stride));
             reach = Math.max(reach, hi - lo);
         }
-        // Within the RAM always held: a window past a growing memory's floor is one
-        // its test cannot answer for. Through a frame table, within a frame: its first
+        // Through a frame table, within a frame: its first
         // frame's entry says only whether the next one follows (`streamFrame`).
-        const room = this.frames !== null ? FRAME_REACH : ramAlways(this.layout) / 4;
+        const room = this.frames !== null ? FRAME_REACH : this.layout.ramSize / 4;
         const many = ranged ? Math.max(streams.turns, Math.min(1 << 16, Math.floor(
             (room - reach) / Math.max(1, widest)))) : streams.turns;
         this.loops++;
@@ -6664,7 +6658,7 @@ export class RegionEmitter extends Reused {
                 emitGroupChecks(this, windows);
             }
             // With no byte apart and none written there is nothing to owe or to pay.
-            this.owing = this.width.bits === 32 && this.context.undo === undefined
+            this.owing = this.width.bits === 32
                 && ((this.owedBytes | this.heldBytes) !== 0 || writesLow(instruction))
                 && owesBytes(instruction);
             if (!this.owing && this.owedBytes !== 0)

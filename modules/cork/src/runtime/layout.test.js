@@ -8,9 +8,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import { ownLayout, pagesFor, pageFlagsAt, codeRangesAt,
     executorLayout, sharedLayout, stateBlockSize, spaceBits, mmuAt, mmuBytes, nullFrameOf,
-    PAGE, LOW_STATE, tablesSize, frameRuns } from './layout.js';
+    PAGE, LOW_STATE, PLACES, layoutId, tablesSize, frameRuns } from './layout.js';
+import { cacheKeys } from './cache.js';
 import { FRAME_CHECK, FRAME_OUT } from '@bottlify/cellar';
 
 const GiB = 2 ** 30;
@@ -35,8 +37,6 @@ test('a state page where the host puts it: every state field from it, the tables
     assert.throws(()=>ownLayout({ ramSize, ramBase: 0, stateAt: PAGE + 8 }), /not a page/);
     assert.throws(()=>ownLayout({ ramSize, stateAt }), /RAM is at 0/);
     assert.throws(()=>ownLayout({ ramSize, ramBase: 0, bits: 64, stateAt }), /a space's/);
-    assert.throws(()=>ownLayout({ ramSize, ramBase: 0, tablesAt: PAGE * 32, ramFloor: 1 << 27,
-        stateAt }), /does not grow/);
 });
 
 test('4 GiB stays the layout it was', ()=>{
@@ -147,4 +147,55 @@ test('frameRuns counts the runs of frames with one delta, the frames away and th
                 past: [7, 3], null: [table.length - 8, 1] }, home: undefined });
     // In one run a guest address has its home as far from the run's start as from zero.
     assert.equal(frameRuns(memory, { ...layout, runBase: layout.ramBase + 0x300000 }).home, 2);
+});
+
+test('a place moved under the translated code is another layout, whose code is another key', ()=>{
+    const layout = /** @type {any} */ (ownLayout({ ramSize: 1 << 20 }));
+    const { id, ...fields } = layout;
+    assert.equal(layoutId(fields), id);
+    /** @param {string} of */
+    const keyOf = of=>cacheKeys({ version: 1, features: { tailCalls: true },
+        layoutId: of, bundleId: 'b' })(0x401000, 'r');
+    let moved = 0;
+    /** Every number of the places, moved alone. @param {any} of @param {string[]} path */
+    const walk = (of, path)=>{
+        for (const [name, value] of Object.entries(of))
+        {
+            if (typeof value === 'object')
+            {
+                walk(value, [...path, name]);
+                continue;
+            }
+            const places = structuredClone(PLACES);
+            [...path].reduce((at, step)=>/** @type {any} */ (at)[step], /** @type {any} */ (places))[
+                name] = value + 4;
+            assert.notEqual(keyOf(layoutId(fields, places)), keyOf(id), [...path, name].join('.'));
+            moved++;
+        }
+    };
+    walk(PLACES, []);
+    assert.ok(moved > 40, `${moved} places`);
+});
+
+test('every constant the emitter takes from the layout is one of its places', ()=>{
+    const emit = new URL('../emit/', import.meta.url);
+    const files = readdirSync(emit).filter(name=>/\.js$/.test(name)
+        && !/test\.js$/.test(name)).map(name=>new URL(name, emit));
+    files.push(...['emit-rust-former.js', 'emit-rust-module.js', 'emit-rust-regions.js']
+        .map(name=>new URL(`../${name}`, import.meta.url)));
+    const taken = new Set();
+    for (const file of files)
+    {
+        for (const [, names, from] of readFileSync(file, 'utf8')
+            .matchAll(/import \{([^}]*)\}\s*from '([^']*)'/g))
+        {
+            if (from.endsWith('/layout.js'))
+            {
+                names.split(',').map(name=>name.trim().split(' ')[0])
+                    .filter(name=>/^[A-Z]/.test(name)).forEach(name=>taken.add(name));
+            }
+        }
+    }
+    assert.ok(taken.has('Tables') && taken.size > 8, 'the imports were read');
+    assert.deepEqual([...taken].filter(name=>!(name in PLACES)), []);
 });

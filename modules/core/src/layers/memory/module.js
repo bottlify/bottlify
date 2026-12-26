@@ -641,12 +641,6 @@ export function createMemoryModule(){
                 /** The RAM the guest's memory holds now. @returns {number} */
                 held: ()=>(live() ? /** @type {any} */ (cpu).ramHeld() : 0),
                 /**
-                 * Whether the guest's memory grows as the guest is given more, wrapping its
-                 * addresses into the RAM it holds: never - every process is a space of the
-                 * run's memory. Kept for the heap, which still asks (`win32/module.js`).
-                 */
-                growing: ()=>false,
-                /**
                  * Called with the RAM held each time the guest's memory grows.
                  *
                  * @param {(held: number) => void} listener

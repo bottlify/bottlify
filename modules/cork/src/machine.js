@@ -21,10 +21,9 @@
 
 import { blockState, interpret } from './interp.js';
 import { Fault, Unsupported } from './ir.js';
-import { PAGE, Tables, WRAP_SLACK, apicWord, ownLayout, pagesFor, tablesSize }
+import { Tables, apicWord, ownLayout, pagesFor, tablesSize }
     from './runtime/layout.js';
 import { createWriteTrace, writeTraceBytes } from './runtime/write-trace.js';
-import { PageFlag } from './runtime/pages.js';
 import { createCorkRuntime } from './runtime/cork-runtime.js';
 import { eflagsOf, setEflags } from './emit/flags.js';
 import { TRAP_END_TURN } from './emit/exit-vectors.js';
@@ -66,29 +65,24 @@ const PROGRAM_MS = 1e-6;
 /**
  * @param {{ ramSize?: number, config?: import('../../core/src/layers/cpu/engine.js').EngineConfig,
  *     trapPort?: number, features?: import('./wasm/features.js').Features,
- *     now?: () => number, growing?: { floor: number, tablesAt: number } }} [options]
+ *     now?: () => number }} [options]
  *     `ramSize`: guest memory in bytes, a multiple of 64 KiB (default 16 MiB); `config`: the
  *     translator's (`EngineConfig`); `trapPort`: an I/O port whose `out` stops the run as a
  *     `trap` (default none: every `out` is one); `features`: the host the translator makes
  *     code for, another than this one (an arm64 one's, `armHost`), this one's by default;
  *     `now`: the clock in milliseconds the translator times a page's rewrites by, the
- *     program's own by default (`PROGRAM_MS`); `growing`: a memory that starts with `floor`
- *     bytes of RAM and grows to `ramSize` (`grow`), RAM at 0 and the tables inside it at
- *     `tablesAt` (`ownLayout`'s `ramFloor`)
+ *     program's own by default (`PROGRAM_MS`)
  */
 export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, features,
-    now = undefined, growing = undefined } = {})
+    now = undefined } = {})
 {
     const layout = ownLayout({ ramSize,
-        ...(config.hashSlots === undefined ? {} : { hashSlots: config.hashSlots }),
-        ...(growing === undefined ? {}
-            : { ramBase: 0, tablesAt: growing.tablesAt, ramFloor: growing.floor }) });
+        ...(config.hashSlots === undefined ? {} : { hashSlots: config.hashSlots }) });
     const past = tablesSize(layout)
         + (config.blockProfile === true ? Tables.BLOCK_PROFILE_SIZE : 0);
     const traceSize = config.watchWrites === undefined ? 0
         : writeTraceBytes(config.watchWrites, 2 ** 32);
-    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, past + traceSize),
-        ...(growing === undefined ? {} : { maximum: (ramSize + WRAP_SLACK) / PAGE }) });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, past + traceSize) });
     const view = ()=>new DataView(memory.buffer);
     const bytes = ()=>new Uint8Array(memory.buffer);
     // Where each guest address lies, as the frame table says (`testing/frames.js`).
@@ -103,12 +97,6 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
         view().setUint32(layout.apic, apicWord(layout.processor ?? 0), true);
     }
     setEflags(view(), layout, 0x2);
-    // A growing memory's RAM is its floor's until it grows: the wrap's mask says so.
-    let ramNow = growing?.floor ?? ramSize;
-    if (layout.wrap !== undefined)
-    {
-        view().setUint32(layout.wrap, ramNow - 1, true);
-    }
     const started = performance.now();
     const rdtsc = ()=>Math.round((performance.now() - started) * 1e6);
     /** @type {number[]} */
@@ -117,7 +105,7 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
     let elapsed = 0;
     const trace = traceSize && config.watchWrites ? createWriteTrace({ memory, layout,
         at: layout.tables + past, ranges: config.watchWrites,
-        read: address=>address < ramNow ? bytes()[layout.ramBase + place(address)] : undefined })
+        read: address=>address < ramSize ? bytes()[layout.ramBase + place(address)] : undefined })
         : undefined;
     const runtime = createCorkRuntime({
         writeWatch: trace?.report,
@@ -136,11 +124,6 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
             rdtsc: ()=>view().setFloat64(layout.tsc, rdtsc(), true),
         },
     });
-    // Past the RAM a growing memory holds, every page is closed until it grows.
-    if (ramNow < ramSize)
-    {
-        runtime.pages.markRange(ramNow, ramSize - ramNow, PageFlag.INACCESSIBLE);
-    }
     const state = blockState({
         writeTrace: trace,
         memory, layout, rdtsc,
@@ -386,22 +369,6 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
             view().setUint32(layout.regs + index * 4, value >>> 0, true);
         },
         diagnostics: ()=>runtime.diagnostics(),
-        /**
-         * A growing memory grown to hold `ram` bytes of RAM, a power of two: the
-         * memory's pages added, the wrap's mask set, the new pages opened.
-         *
-         * @param {number} ram
-         */
-        grow(ram){
-            if (layout.wrap === undefined || ram <= ramNow)
-            {
-                return;
-            }
-            memory.grow((ram + WRAP_SLACK - memory.buffer.byteLength) / PAGE);
-            runtime.pages.clearRange(ramNow, ram - ramNow, PageFlag.INACCESSIBLE);
-            ramNow = ram;
-            view().setUint32(layout.wrap, ram - 1, true);
-        },
         /** Ends the translation workers the runtime opened. */
         dispose: ()=>runtime.flush(),
     };

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, fnv1aString, positionStep } from './hash.js';
 import { moduleDigest } from './runtime/cache.js';
-import { layoutId } from './runtime/layout.js';
+import { PLACES, layoutId } from './runtime/layout.js';
 import { fingerprint, maskedFingerprint } from './helpers.js';
 import { hashOfPlan, hashPlan, hashRegion } from './region.js';
 
@@ -42,12 +42,14 @@ function moduleDigestBefore(bytes){
         + `-${bytes.length.toString(16)}`;
 }
 
-/** runtime/layout.js. @param {Record<string, number | string>} fields */
+/** runtime/layout.js, with the places ahead of the fields, which it hashes since.
+ * @param {Record<string, number | string>} fields */
 function layoutIdBefore(fields){
     let hash = 0x811c9dc5;
-    for (const key of Object.keys(fields).sort())
+    for (const text of [JSON.stringify(PLACES),
+        ...Object.keys(fields).sort().map(key=>`${key}=${fields[key]};`)])
     {
-        for (const char of `${key}=${fields[key]};`)
+        for (const char of text)
         {
             hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
         }

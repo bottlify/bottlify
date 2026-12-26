@@ -26,7 +26,7 @@ import { PageFlag } from '../runtime/pages.js';
 import { formRegion } from '../region.js';
 import { CRT_BODIES, CRT_DICTIONARY } from '../crt-dictionary.js';
 import { markFrameClosed } from '@bottlify/cellar';
-import { mmuAt, mmuBytes, nullFrameOf } from '../runtime/layout.js';
+import { closeFramesPastRam, mmuAt, mmuBytes, nullFrameOf } from '../runtime/layout.js';
 import { mapOf } from '../runtime/transfer-checks.js';
 
 const PROGRAM = 0x8000;
@@ -36,6 +36,8 @@ const DATA = 0x20000;
 const DATA_BYTES = 0x6000;
 const STACK = 0x80000;
 const RAM = 1 << 20;
+/** What the memory holds of a RAM of the whole 4 GiB, the process's own range past it. */
+const HELD = 8 << 20;
 
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
@@ -204,9 +206,14 @@ function programOf(name, args){
  * @param {boolean} [whole]  over a RAM of the whole 4 GiB, the memory holding 8 MiB of it
  */
 function run(c, helpers, whole = false){
-    const m = createTestMachine(whole
-        ? { ramSize: 2 ** 32, growing: { floor: 8 << 20, tablesAt: 4 << 20 } }
-        : { ramSize: RAM });
+    const m = createTestMachine(whole ? { ramSize: 2 ** 32, rangeAt: HELD } : { ramSize: RAM });
+    if (whole)
+    {
+        // Of the RAM the memory holds what lies below the process's range: the rest is no frame's.
+        const frames = new Uint32Array(m.memory.buffer, mmuAt(m.layout), mmuBytes(m.layout) / 4);
+        frames.fill(0, HELD >>> 16);
+        closeFramesPastRam(m.memory, { ...m.layout, ramSize: HELD });
+    }
     m.write(FUNCTION, FUNCTIONS[c.name]);
     m.write(PROGRAM, programOf(c.name, c.args));
     m.write(DATA, c.data);

@@ -40,8 +40,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     leaveOut?: string[], precise?: boolean,
  *     resume?: boolean, looseStacks?: boolean, stackRun?: boolean,
  *     executor?: number, hashSlots?: number,
- *     processors?: number, shared?: boolean, growing?: { floor: number, tablesAt: number },
- *     atomic?: boolean, features?: Partial<import('../wasm/features.js').Features>,
+ *     processors?: number, shared?: boolean,
+ *     atomic?: boolean, alignedVectors?: boolean, features?: Partial<import('../wasm/features.js').Features>,
  *     rangeAt?: number, runAt?: number }} [given]
  *     trapPort: `out dx, eax` to it calls
  *     `trap` from inside the region (answering 1 when it moved EIP), as under a host with
@@ -56,9 +56,7 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     shared: regions translated for the process's shared layout (`sharedLayout`) and run
  *     here with this executor's bases, as every executor of a process runs them; features:
  *     another host's engine in place of this one's (`features`), the regions translated as
- *     that host's translator makes them -- an arm64 one's default NaN is positive; growing:
- *     a memory that grows (`ownLayout`'s `ramFloor`), its RAM at 0 with the tables inside it
- *     at `tablesAt`, holding `floor` bytes of it and every page past them closed; atomic:
+ *     that host's translator makes them -- an arm64 one's default NaN is positive; atomic:
  *     the regions in the atomic variant (`prepareModule`), as a process whose threads run on
  *     more than one executor translates them; rangeAt: the process's own range there, past
  *     its RAM at 0 (`ownLayout`'s `stateAt`), its regions made for it at 0 and moved there
@@ -69,13 +67,11 @@ export function createTestMachine(given = {}){
     const { ramSize = 1 << 20, trapPort, trap, rdtsc, leaveOut = [],
         precise = true, resume = false, looseStacks = false, stackRun = true,
         executor = 0, shared = false,
-        atomic = false, rangeAt, runAt } = given;
+        atomic = false, alignedVectors = false, rangeAt, runAt } = given;
     // A small entry hash: a test's program has few block starts, and a machine
     // per test zeroing the engine's default would be most of the suite's time.
-    const growing = given.growing;
     const laid = ownLayout({ ramSize, hashSlots: given.hashSlots ?? 1 << 16,
-        processors: given.processors ?? 1, ...growing === undefined ? {}
-            : { ramBase: 0, tablesAt: growing.tablesAt, ramFloor: growing.floor },
+        processors: given.processors ?? 1,
         ...rangeAt === undefined ? {} : { ramBase: 0, stateAt: rangeAt } });
     const first = runAt === undefined ? laid : inRun(laid, { at: runAt, bytes: ramSize });
     const firstPages = pagesFor(first, tablesSize(first));
@@ -116,15 +112,11 @@ export function createTestMachine(given = {}){
     // named, every region is compiled with no stack run, and what a game runs is not tested.
     if (stackRun)
     {
-        writeStackBounds(new DataView(memory.buffer), layout, 0, growing?.floor ?? ramSize);
+        writeStackBounds(new DataView(memory.buffer), layout, 0,
+            Math.min(ramSize, rangeAt ?? ramSize));
     }
     // Where each guest address lies, as the frame table says (`frames.js`).
     const place = placeFrames(memory, layout);
-    if (growing !== undefined && first.wrap !== undefined)
-    {
-        new DataView(memory.buffer).setUint32(first.wrap, growing.floor - 1, true);
-        pages.markRange(growing.floor, ramSize - growing.floor, PageFlag.INACCESSIBLE);
-    }
     // The x87 as a fresh processor has it: every register empty, the
     // default control word.
     new DataView(memory.buffer).setUint8(layout.x87Empty, 0xff);
@@ -138,7 +130,7 @@ export function createTestMachine(given = {}){
     const bytes = ()=>new Uint8Array(memory.buffer);
     const found = { ...features(), ...given.features };
     // Where the range lies, where the regions carry it as their last parameter.
-    const rangeParam = widthOf(emitLayout, found).range === undefined ? undefined
+    const rangeParam = widthOf(emitLayout).range === undefined ? undefined
         : translatedFor.place ?? 0;
     // The function table and the entry hash a runtime keeps, so a program
     // run through `runProgram` transfers between its regions as the
@@ -284,7 +276,7 @@ export function createTestMachine(given = {}){
          * it, plus what the emitter said.
          *
          * @param {number} entry
-         * @param {{ maxBlocks?: number, maxBytes?: number, undoLog?: boolean,
+         * @param {{ maxBlocks?: number, maxBytes?: number,
          *     entryTop?: number, hash?: boolean, leafCalls?: boolean, wide?: boolean,
          *     narrow?: boolean, speculate?: boolean, callTargets?: Map<number, number[]>,
          *     copies?: boolean, frameFallback?: number,
@@ -298,7 +290,7 @@ export function createTestMachine(given = {}){
          *     takes it, on unless false
          */
         translate(entry, options = {}){
-            const { undoLog = false, entryTop = 0, hash = false, wide = false, narrow = false,
+            const { entryTop = 0, hash = false, wide = false, narrow = false,
                 speculate = false, copies = true, frameFallback, ...regionOptions } = options;
             const noStackRun = layout.stackHi !== undefined
                 && view().getUint32(layout.stackHi, true) === 0;
@@ -316,8 +308,8 @@ export function createTestMachine(given = {}){
             const region = formRegion(read, entry, regionOptions);
             const m = new ModuleBuilder();
             const context = prepareModule(m, emitLayout, found, {}, {
-                undoLog, hash: table !== null && hash, wide, narrow, precise, resume, looseStacks,
-                atomic, flat: runAt !== undefined,
+                hash: table !== null && hash, wide, narrow, precise, resume, looseStacks,
+                atomic, alignedVectors, flat: runAt !== undefined,
                 ...(trapPort === undefined ? {} : { trapPort }), leaveOut: new Set(leaveOut),
             });
             const translation = emitRegion(context, region,
@@ -400,7 +392,7 @@ export function createTestMachine(given = {}){
          * emitter leaves out. The smallest runtime there is, for tests.
          *
          * @param {number} entry
-         * @param {{ budget?: number, maxRegions?: number, undoLog?: boolean,
+         * @param {{ budget?: number, maxRegions?: number,
          *     leafCalls?: boolean, wide?: boolean, speculate?: boolean,
          *     callTargets?: Map<number, number[]>,
          *     helpers?: boolean | readonly import('../helpers.js').RuntimeHelper[] }} [options]
@@ -416,7 +408,7 @@ export function createTestMachine(given = {}){
          *     function was called from here (a transfer between regions is not one)
          */
         runProgram(entry, options = {}){
-            const { budget = 10_000_000, maxRegions = 2000, undoLog = false,
+            const { budget = 10_000_000, maxRegions = 2000,
                 leafCalls = true, callTargets, helpers } = options;
             /** @type {'wide' | 'narrow' | 'mixed'} */
             let precision = options.wide ?? true ? 'wide' : 'mixed';
@@ -446,7 +438,7 @@ export function createTestMachine(given = {}){
                             retired: budget - left,
                         };
                     }
-                    const how = { undoLog, entryTop: top, hash: true, leafCalls,
+                    const how = { entryTop: top, hash: true, leafCalls,
                         wide: precision === 'wide', narrow: precision === 'narrow', speculate,
                         frameFallback,
                         ...(callTargets ? { callTargets } : {}),

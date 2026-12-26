@@ -561,8 +561,7 @@ export function createForming(state){
         const until = performance.now() + left;
         const first = step.next;
         const formedAt = clock();
-        // A diagnostic run with classes left out, or with an undo log the
-        // stored modules were built without, keeps no translations.
+        // A diagnostic run with classes left out keeps no translations.
         const store = storeHere();
         // A store that answers a turn later is asked for the candidates' records
         // before they are formed, and the step goes on when they are back.

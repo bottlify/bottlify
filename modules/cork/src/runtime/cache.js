@@ -33,9 +33,10 @@ import { wholeSummary } from './summary-words.js';
 
 /**
  * Bumped whenever the emitter changes what it emits for the same bytes, or
- * the record's format changes: a record of another version is a miss.
+ * the record's format changes: a record of another version is a miss. A place in
+ * the tables or the state page needs no bump: it is in the layout's id (`PLACES`).
  */
-export const CACHE_VERSION = 314;
+export const CACHE_VERSION = 315;
 
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';
@@ -50,11 +51,10 @@ const NONE = [];
  * the host's features and the settings that change the code it emits -- a
  * store taken with other ones must not answer.
  *
- * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
- *     armHost?: boolean }} features
+ * @param {{ tailCalls: boolean, defaultNaNNegative?: boolean, armHost?: boolean }} features
  * @param {string} variant  the emitting settings, as the runtime names them
  */
-const flagsOf = (features, variant)=>(features.simd ? 's' : '-') + (features.tailCalls ? 't' : '-')
+const flagsOf = (features, variant)=>(features.tailCalls ? 't' : '-')
     + (features.defaultNaNNegative ? 'n' : '-') + (features.armHost ? 'a' : '') + variant;
 
 /**
