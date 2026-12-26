@@ -1286,7 +1286,7 @@ export function createRelink(state){
         noteFormedAnew(as);
         return { region, entryTop, stamp: stampOf(region), cached: null,
             ...precisionFlags(region, entryTop), loose: rt.loose, wrapped: !rt.readsChecked,
-            flat: !rt.mapped, byMap: record.byMap === true, checked: record.checked === true,
+            flat: !rt.mapped, checked: record.checked === true,
             ...as };
     };
     /** One formed again is counted, for its calls or with copies.

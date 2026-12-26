@@ -9,12 +9,13 @@
  * bytes at either width: loops, branches over code, calls in and out of loops, jumps into the
  * middle of another function, values left on the x87 stack over a call, and, at 32 bits,
  * functions only a table of the data names.
- * Beside each its image's map (`code-map.js`), and that map spoiled.
  */
 
-import { codeMapSteps, packCodeMap } from '../runtime/code-map.js';
-import { finish, imageFile, little, readerOf } from './images.js';
 import { random } from './sequences.js';
+
+/** @param {number} value */
+const little = value=>[value, value / 2 ** 8, value / 2 ** 16, value / 2 ** 24]
+    .map(byte=>Math.floor(byte) & 0xff);
 
 /** Where the code and the data lie in the image. */
 export const CODE = 0x1000, DATA = 0x8000;
@@ -169,30 +170,7 @@ export function functionProgram(seed, bits, base, end){
     }
     const data = made.flatMap((_, f)=>little(byTable.includes(`f${f}`)
         ? base + CODE + /** @type {number} */ (places.get(`f${f}`)) : 0));
-    const file = imageFile({ bits, base, entry: CODE, sections: [
-        { at: CODE, bytes: code, code: true }, { at: DATA, bytes: data }] });
-    return { code, data, map: /** @type {Uint8Array} */ (finish(codeMapSteps(readerOf(file)))),
+    return { code, data,
         /** Where each function starts, and the labels inside it, by offset in the code. */
         places };
-}
-
-/**
- * A map of the same code that is wrong: blocks missing and others where none are, functions
- * begun in the middle of one and across several, loops at random.
- *
- * @param {number} seed @param {number} length  the code's
- */
-export function spoiledMap(seed, length){
-    const drawn = random(seed);
-    const pick = (/** @type {number} */ n)=>Math.floor(drawn() * n);
-    /** @type {number[]} */
-    const blocks = [];
-    for (let at = pick(4); at < length; at += 1 + pick(4))
-    {
-        blocks.push(CODE + at);
-    }
-    // A start, one known by data alone, a loop's: any of them together (`scan.js`).
-    const marks = blocks.map(()=>4 | (pick(40) === 0 ? 8 : 0) | (pick(80) === 0 ? 8 | 128 : 0)
-        | (pick(4) === 0 ? 32 : 0));
-    return packCodeMap({ blocks: Int32Array.from(blocks), marks: Uint8Array.from(marks) });
 }

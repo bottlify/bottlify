@@ -17,7 +17,6 @@ import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { random } from '../testing/sequences.js';
 import { summaryOfLists } from '../testing/summary-lists.js';
 import { stopsOf } from './translated-once.js';
-import { createByFunction } from './by-function.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
 import { builtWords } from '../testing/built-words.fixture.js';
 import { Candidates } from './candidates.js';
@@ -49,11 +48,11 @@ for (const bits of [32, 64])
     const region = formRegion(read, ENTRY, formHere);
     const state = { settings: { translateOnce: false }, found: {}, emitLayout: { ramSize: 1 << 20 },
         leaveOut: new Set(), counts: { formedBlocks: 0, formedHeld: 0, onceStops: 0,
-            unrunStops: 0, askedBefore: 0, byFunction: { stops: 0, stopped: 0 } },
+            unrunStops: 0, askedBefore: 0 },
         entries: { holderAt: absent }, facts,
         seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere,
         formedAs: '', read, loose: false };
-    const store = createStore(Object.assign(state, createByFunction(state)));
+    const store = createStore(state);
 
     test(`${bits}-bit resuming an answered batch asks only for changed keys`, async t=>{
         const batch = Array.from({ length: 32 }, (_, i)=>{
@@ -133,8 +132,7 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
     const state = { settings: { store: { get: async()=>bytes } }, found: {},
         emitLayout: { ramSize: 1 << 20 }, leaveOut: new Set(), counts: { askedBefore: 0 },
         entries: { entryOf: ()=>-1 }, recordOf: new Map(), translatable: seen, candidates,
-        loose: false, mapped: false, readsChecked: false, formHere: {},
-        byMap: false, formsByMap: ()=>state.byMap };
+        loose: false, mapped: false, readsChecked: false, formHere: {} };
     const store = createStore(state);
     await Promise.resolve();
     const step = ()=>/** @type {import('./state.js').Forming} */ ({ batch, known: new Map() });
@@ -181,7 +179,6 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
         state.loose = (turn & 4) !== 0;
         state.mapped = (turn & 8) !== 0;
         state.readsChecked = (turn & 16) !== 0;
-        state.byMap = (turn & 2) !== 0;
     }
     assert.ok(asked.length > 64 * 8);
 });

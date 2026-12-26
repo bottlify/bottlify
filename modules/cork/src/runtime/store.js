@@ -101,24 +101,18 @@ export function createStore(state){
     const namespace = { version: cacheVersion, features: found, variant,
         layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' };
     const keyAt = cacheKeys(namespace);
-    /** Of a region formed by its image's functions, by which rules. One formed as its image's
-     * map was not there yet is any run's without them, and is kept as that: the next start,
-     * its map ready, forms by it rather than take what was cut without. */
-    const cutByMap = `-m${settings.functionStarts === true ? 'B' : ''}`
-        + (settings.functionStops === true ? `E${settings.functionStopBytes || ''}` : '');
     /** @param {number} entry @param {number} top @param {boolean} any
-     * @param {boolean} [loose] @param {boolean} [wrapped] @param {boolean} [flat]
-     * @param {boolean} [byMap] */
-    const keyFor = (entry, top, any, loose, wrapped, flat, byMap)=>{
+     * @param {boolean} [loose] @param {boolean} [wrapped] @param {boolean} [flat] */
+    const keyFor = (entry, top, any, loose, wrapped, flat)=>{
         const at = (any ? 16 : top) * 16 + (loose ? 1 : 0) + (wrapped === false ? 2 : 0)
-            + (flat ? 4 : 0) + (byMap ? 8 : 0);
+            + (flat ? 4 : 0);
         const place = (entry ^ entry >>> 9 ^ at * 3) & KEYS_KEPT - 1;
         if (keptEntry[place] !== entry || keptAs[place] !== at + 1)
         {
             keptEntry[place] = entry;
             keptAs[place] = at + 1;
             keptKeys[place] = keyAt(entry, madeFor[at] ??= `${any ? 'x' : top}${loose ? '-s' : ''}${
-                wrapped === false ? '-q' : ''}${flat ? '-f' : ''}${byMap ? cutByMap : ''}`);
+                wrapped === false ? '-q' : ''}${flat ? '-f' : ''}`);
         }
         return keptKeys[place];
     };
@@ -140,13 +134,12 @@ export function createStore(state){
      * (`anyTop`): of a warm Far Cry run's 2 072 misses, 362 were at another top.
      * @param {{ region: { entry: number, blocks?: import('../region.js').Block[] },
      *     entryTop: number, loose?: boolean, wrapped?: boolean, flat?: boolean,
-     *     byMap?: boolean, anyTop?: boolean }} one */
+     *     anyTop?: boolean }} one */
     const regionKey = one=>{
         // A candidate not formed yet is named by its entry alone, and asked at both.
         one.anyTop ??= ('summary' in one.region || one.region.blocks !== undefined)
             && !usesX87(/** @type {import('../region.js').Region} */ (one.region));
-        return keyFor(one.region.entry, one.entryTop, one.anyTop, one.loose, one.wrapped, one.flat,
-            one.byMap);
+        return keyFor(one.region.entry, one.entryTop, one.anyTop, one.loose, one.wrapped, one.flat);
     };
     /**
      * Where a region's record is put: under its key, or beside the record there under its
@@ -163,8 +156,8 @@ export function createStore(state){
         + ((one.byHash ?? one.replaces?.byHash) === true ? `/${one.region.hash}` : '');
     /** `storeKey` of a running region (`storedOf`), asked for each a relink takes: with nothing
      * made of it. @param {import('./state.js').RegionRecord} record */
-    const keyOfRunning = ({ entry, entryTop, anyTop, loose, wrapped, flat, byMap, byHash, hash })=>
-        keyFor(entry, entryTop, anyTop === true, loose, wrapped, flat, byMap)
+    const keyOfRunning = ({ entry, entryTop, anyTop, loose, wrapped, flat, byHash, hash })=>
+        keyFor(entry, entryTop, anyTop === true, loose, wrapped, flat)
             + (byHash === true ? `/${hash}` : '');
     /**
      * The key to ask for a formed region's own version (`storeKey`) where the record under
@@ -218,7 +211,7 @@ export function createStore(state){
         entryTop: record.entryTop, wide: record.wide, narrow: record.narrow,
         floats: record.floats, checked: record.checked, copies: record.copies,
         frameFallback: record.frameFallback, ownWindows: record.ownWindows,
-        loose: record.loose, wrapped: record.wrapped, flat: record.flat, byMap: record.byMap,
+        loose: record.loose, wrapped: record.wrapped, flat: record.flat,
         targets: record.targets, anyTop: record.anyTop, byHash: record.byHash });
     /** Whether a running region's summary is read from its record in the store, which every
      * executor reads in place, rather than kept beside it on the heap. */
@@ -417,8 +410,7 @@ export function createStore(state){
         let stoppedAt = null;
         let whole = [0, 0];
         const seam = rt.seamStops.get(keyOf(eip, entryTop));
-        const { region: stopped, unrun, held } = rt.stoppedBy(eip, known=>formFirst({
-            known,
+        const { region: stopped, unrun, held } = formFirst({
             form: (told, first)=>formAt(eip, told, together, first ? liveBase : undefined),
             seen,
             running: settings.translateOnce === false ? null
@@ -443,7 +435,7 @@ export function createStore(state){
                     whole = ownSpan(everything);
                 }
             },
-        }, entryTop, seam));
+        }, entryTop, seam);
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && stoppedAt !== null)
@@ -1250,7 +1242,7 @@ export function createStore(state){
     /** A candidate's store key at the top it is entered at, or at any top.
      * @param {number} eip @param {number} entryTop @param {boolean} anyTop */
     const candidateKey = (eip, entryTop, anyTop)=>keyFor(eip, entryTop, anyTop,
-        rt.loose, !rt.readsChecked, !rt.mapped, rt.formsByMap(eip));
+        rt.loose, !rt.readsChecked, !rt.mapped);
     /**
      * The keys of the batch's candidates from `from` on, both of each (its top's and
      * any top's), that the step has no answer for yet.
@@ -1278,8 +1270,8 @@ export function createStore(state){
             const entry = owner >= 0 ? Math.floor(owner / 16) : eip;
             if (asked)
             {
-                // Between turns the owner can change, the run's modes, and an image's map come.
-                const request = 2 * (owner >= 0 ? owner : key) + (rt.formsByMap(entry) ? 1 : 0);
+                // Between turns the owner can change, and the run's modes.
+                const request = owner >= 0 ? owner : key;
                 if (asked[at] === request)
                 {
                     continue;

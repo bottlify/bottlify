@@ -10,7 +10,7 @@
  * its entry's: `translator.worker.js`, `translator-rust.worker.js`.
  */
 
-import { bufferReaching, createReader, openDoorbell, openWords } from '@bottlify/cellar';
+import { bufferReaching, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
@@ -81,9 +81,6 @@ function connection(emitting, send, loan = null){
     let words = null;
     /** Where the batch under way makes its module and the functions it hands over. */
     let room = piecesOf(null);
-    /** Reads the images' maps in the run's cache, told of once: its memory comes as another
-     * object each time. @type {import('@bottlify/cellar').Reader | null} */
-    let maps = null;
     /** @param {number} length */
     const take = length=>room.take(length);
     /** @type {any} */
@@ -128,15 +125,9 @@ function connection(emitting, send, loan = null){
             doorbell.bell.ring();
         }
     };
-    /** The images scanned behind the batches. */
-    const scans = emitting.scanJobs?.(answer=>{
-        send(answer, []);
-        ring();
-    }, ()=>loan === null || loan.load(STATE) === SERVING);
     /** @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, compile?: number,
-     *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
+     *     doorbell?: any, compile?: number, from?: StoredWanted,
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null, keeps?: boolean,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
@@ -186,12 +177,6 @@ function connection(emitting, send, loan = null){
             }).then(()=>loaded(), e=>loaded(String(e).slice(0, 200)));
             return;
         }
-        if (data.scan !== undefined)
-        {
-            scans === undefined ? send({ scan: data.scan, end: { why: 'no scanner here' } }, [])
-                : scans(/** @type {import('./scan-job.js').ScanAsk} */ (data));
-            return;
-        }
         const { id, storeVersion, frames } = data;
         const { layout, features, options } = setup;
         if (data.from !== undefined)
@@ -232,13 +217,10 @@ function connection(emitting, send, loan = null){
             emitting.first(rust, room);
             const asked = readRequest(words, data.record, setup.form);
             const forms = rust?.forms ? rust : null;
-            maps = data.cache === undefined ? maps : createReader({ shared: data.cache,
-                keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
-                    raiseLater(){}, drop(){} } });
             const formed = data.first === undefined ? null
                 : formBatchBy(emitting.firstForming, { ...data.first,
                     jobs: readJobs(data.first.jobs, data.first.count),
-                    form: setup.form, maps, former: forms?.former },
+                    form: setup.form, former: forms?.former },
                 index=>began(asked.jobs.length + index));
             const request = formed === null ? asked : withFormed(asked, formed);
             if (formed !== null)
@@ -366,13 +348,12 @@ function scopeHandler(emitting, send){
 
 /**
  * How a translator emits: `emitRegion` and `beginModule`, for its batches; `load`, the emitter in
- * Rust, where its runtime gave it a place, and `first`, told of it and the batch's room; how it
- * forms what the Rust leaves, at first and again; and how it scans images.
+ * Rust, where its runtime gave it a place, and `first`, told of it and the batch's room; and how
+ * it forms what the Rust leaves, at first and again.
  */
 /** @typedef {{ emitRegion: import('./emit-jobs.js').EmitRegion,
  *     relinkForming: import('./emit-jobs.js').RelinkForming,
  *     firstForming: import('./first-forming.js').FirstForming | null,
- *     scanJobs: typeof import('./scan-job.js').createScanJobs | null,
  *     load: () => Promise<Pick<typeof import('../emit-rust-told.js'), 'rustEmitter'>>,
  *     beginModule: import('./emit-jobs.js').BeginModule,
  *     first: (rust: ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null,

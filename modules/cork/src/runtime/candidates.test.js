@@ -198,19 +198,18 @@ test('what the store has none of is told by how it was asked, and all are forgot
         those.enqueue(0x1000 + i * 16, i % 8, i % BUCKETS);
         those.cover(0x1000 + i * 16, i % 8);
         those.looked(0x1000 + i * 16, i % 8);
-        i % 2 === 0 && those.notStored(0x1000 + i * 16, i % 8, i % 4 === 0);
+        i % 2 === 0 && those.notStored(0x1000 + i * 16, i % 8);
     }
     for (let i = 0; i < 40; i++)
     {
-        const was = (/** @type {boolean} */ byMap)=>those.isNotStored(0x1000 + i * 16, i % 8, byMap);
-        assert.deepEqual([was(true), was(false)], [i % 4 === 0, i % 4 === 2]);
+        assert.equal(those.isNotStored(0x1000 + i * 16, i % 8), i % 2 === 0);
         assert.equal(those.coversOf(0x1000 + i * 16, i % 8), 1);
     }
     assert.equal(those.unlooked, 0);
     those.unqueue(0x1000, 0);
-    assert.equal(those.isNotStored(0x1000, 0, true), false, 'it waits no more');
+    assert.equal(those.isNotStored(0x1000, 0), false, 'it waits no more');
     those.relook();
     assert.equal(those.unlooked, 39);
     assert.equal(those.hottest(100, true).length, 39);
-    assert.equal(those.isNotStored(0x1000 + 2 * 16, 2, false), false);
+    assert.equal(those.isNotStored(0x1000 + 2 * 16, 2), false);
 });

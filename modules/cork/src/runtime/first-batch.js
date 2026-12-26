@@ -43,14 +43,11 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 /**
  * What of the runtime a translator forms by: `held` null where code may be translated more than
  * once; `stubs` the pages on which only what is entered there forms; `fresh` how a callee added
- * here is compiled; `most` the regions a batch may hold; `images` those a map may be kept of,
- * `stopBytes` the setting (`functionStopBytes`).
+ * here is compiled; `most` the regions a batch may hold.
  * @typedef {Marks & { held: import('./held-reader.js').HeldTables | null, stubs: number[],
- *     fresh: CompiledAs, most: number, images?: KnownImage[], stopBytes?: number,
+ *     fresh: CompiledAs, most: number,
  *     switchOnce?: boolean }} Around
  */
-/** @typedef {{ from: number, end: number, changed: Int32Array,
- *     place?: import('./code-maps.js').BodiesPlace }} KnownImage */
 /**
  * How a region is compiled; its x87 parts are for a region that has some.
  * @typedef {Pick<import('./emit-jobs.js').RelinkJob, 'checked' | 'precision' | 'floats'
@@ -77,8 +74,7 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  */
 /** What the engine's thread is told of a batch: each region, and how many stops they were given
  * at code that never ran, and at code others hold.
- * @typedef {{ firsts: First[], stops: { unrun: number, held: number,
- *     byMap: { stops: number, stopped: number } } }} Formed */
+ * @typedef {{ firsts: First[], stops: { unrun: number, held: number } }} Formed */
 
 /** @param {CompiledAs} as @param {boolean} x87 @returns {CompiledAs} */
 export const compiledAs = ({ checked, precision, floats, frameFallback, ownWindows }, x87)=>({
@@ -155,7 +151,7 @@ const RECORDS = [];
 const NO_BYTES = new Uint8Array(0);
 
 /** The stops a batch's regions were given, none yet (`Formed`). */
-const noStops = ()=>({ unrun: 0, held: 0, byMap: { stops: 0, stopped: 0 } });
+const noStops = ()=>({ unrun: 0, held: 0 });
 
 /** @typedef {Parameters<typeof formBatchBy>[1]} Request */
 /** @typedef {ReturnType<typeof createClaims>} Claims */
@@ -219,9 +215,7 @@ export class Batch {
         const { held, seen, stacks, switchOnce } = around;
         this.request = request;
         this.claims = claims;
-        // A map of functions says more of where to stop: that is the JavaScript's.
-        this.former = (around.images?.length ?? 0) === 0
-            && request.former?.beginFirst(ram, form, around) ? request.former : null;
+        this.former = request.former?.beginFirst(ram, form, around) ? request.former : null;
         this.ticket = around.claimed?.ticket ?? 0;
         this.bytes = new Uint8Array(ram.buffer);
         this.flags = pageFlagsAt(ram) + ram.codeBase / GUEST_PAGE;

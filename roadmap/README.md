@@ -16,7 +16,6 @@
   on it past the start (a plan).
 - **[`runtime-in-wasm.md`](runtime-in-wasm.md):** what of the translator's runtime on the engine's thread could follow the
   emitter into wasm, what must stay JavaScript, and why it was not taken.
-- **[`code-maps.md`](code-maps.md):** regions formed by a map of the image's functions: why it is so, what was measured, what is open.
 - **[`second-executor.md`](second-executor.md):** when a program gets a second executor (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.
 - **[`long-space-runs.md`](long-space-runs.md):** a 64-bit program's memory with no table look-up: what the table costs, the one run built in its place, and what is left for large reservations (a plan).
