@@ -223,17 +223,29 @@ class CountedByTheApi {
         else if (left === 0 && api.bound > 0 && typeof api.unbound === 'function'
             && !api[AFTER_UNBIND])
         {
-            // A zero crossing can precede the last binding. A getter
-            // can also restore a reference before that binding goes.
-            api[AFTER_UNBIND] = ()=>this.#afterUnbind();
+            this.#awaitUnbound();
         }
         else if (left === 0 && api.counter?.held > 0)
         {
-            // Direct3D 8's and 9's: the device keeps one it binds past the program's last
-            // Release, and unbinding it is no call of the program's on it.
-            api.counter.whenUnbound = ()=>this.#afterUnbind();
+            this.#awaitDeviceUnbound(api.counter);
         }
         return left;
+    }
+
+    /**
+     * A zero crossing can precede the last binding. A getter can also restore a reference before
+     * that binding goes. Apart from `release`, which would make the closure's room at each call.
+     */
+    #awaitUnbound(){
+        this.#seat.api[AFTER_UNBIND] = ()=>this.#afterUnbind();
+    }
+
+    /**
+     * Direct3D 8's and 9's: the device keeps one it binds past the program's last Release, and
+     * unbinding it is no call of the program's on it. @param {any} counter
+     */
+    #awaitDeviceUnbound(counter){
+        counter.whenUnbound = ()=>this.#afterUnbind();
     }
 
     #afterUnbind(){

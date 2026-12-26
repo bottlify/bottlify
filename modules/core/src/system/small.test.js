@@ -82,3 +82,24 @@ test('what a walk deletes behind and before itself does not disturb it', ()=>{
     assert.deepEqual(met, ['a', 'b', 'c', 'a', 'b', 'c']);
     assert.deepEqual([map.size, set.size], [0, 0]);
 });
+
+test('the last one deleted and the next set are told apart, and a walk ends with what it began',
+    ()=>{
+        const map = new SmallMap();
+        map.set('a', 1);
+        const walked = [];
+        for (const [key, value] of map)
+        {
+            walked.push([key, value]);
+            map.delete('a');
+            map.set('b', 2);
+        }
+        assert.deepEqual(walked, [['a', 1]]);
+        assert.deepEqual([...map], [['b', 2]]);
+        assert.deepEqual([map.delete('b'), map.size, map.has('b'), map.has(undefined)],
+            [true, 0, false, false]);
+        map.set('c', 3).set('d', 4);
+        assert.deepEqual([...map], [['c', 3], ['d', 4]]);
+        const other = new SmallMap();
+        assert.equal(other.size, 0, 'the empty list is every map\'s');
+    });

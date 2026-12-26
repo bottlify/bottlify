@@ -40,6 +40,13 @@ export class NumberList {
         this.numbers[index] = value;
     }
 
+    /** `count` numbers from `index` on taken out, those after them moved down.
+     * @param {number} index @param {number} count */
+    remove(index, count){
+        this.numbers.copyWithin(index, index + count, this.length);
+        this.length -= count;
+    }
+
     /** @param {number} value */
     includes(value){
         for (let index = 0; index < this.length; index++)

@@ -34,6 +34,8 @@ export class RingTally {
     asked = {};
     /** How often each came for the ring, with something in it or not. @type {Record<string, number>} */
     crossings = {};
+    /** Draws by which of their buffers the program may write. @type {Record<string, number>} */
+    draws = {};
     /** @type {Record<string, Kind>} */
     kinds = {};
     /** When what is being told of began: a run's part, its calls, the last call timed. */
@@ -53,6 +55,7 @@ export class RingTally {
         this.runs = this.objectsMs = this.callsMs = this.wholeMs = this.depth = 0;
         this.asked = {};
         this.crossings = {};
+        this.draws = {};
         this.kinds = {};
         countCalls(null);
     }
@@ -64,6 +67,11 @@ export class RingTally {
      */
     crossed(why){
         this.crossings[why] = (this.crossings[why] ?? 0) + 1;
+    }
+
+    /** A draw recorded, its buffers the program may be writing named. @param {string} written */
+    drew(written){
+        this.draws[written] = (this.draws[written] ?? 0) + 1;
     }
 
     /**
@@ -139,7 +147,8 @@ export class RingTally {
     figures(){
         return { ms: this.now() - this.since, runs: this.runs, objectsMs: this.objectsMs,
             playMs: this.callsMs, recordMs: this.wholeMs - this.callsMs,
-            asked: this.asked, crossings: this.crossings, kinds: this.kinds };
+            asked: this.asked, crossings: this.crossings, draws: this.draws,
+            kinds: this.kinds };
     }
 }
 
@@ -167,7 +176,8 @@ export function ringPlay(on, tally = ringTally){
  * The figures as lines: per second, and each kind's time from the runs timed.
  * @param {ReturnType<RingTally['figures']>} figures
  */
-export function ringLines({ ms, runs, objectsMs, playMs, recordMs, asked, crossings, kinds }){
+export function ringLines(figures){
+    const { ms, runs, objectsMs, playMs, recordMs, asked, crossings, draws, kinds } = figures;
     if (runs === 0)
     {
         return [`command ring: not measured (no run in ${(ms / 1000).toFixed(1)} s)`];
@@ -184,6 +194,11 @@ export function ringLines({ ms, runs, objectsMs, playMs, recordMs, asked, crossi
     const came = Object.entries(crossings).sort((a, b)=>b[1] - a[1]);
     lines.push(`  came to the engine, a second: ${came.map(([why, count])=>
         `${why} ${perSecond(count)}`).join(', ')}`);
+    const drawn = Object.values(draws).reduce((sum, count)=>sum + count, 0);
+    lines.push(drawn === 0 ? '  draws from buffers: none' : `  draws from buffers, a second: ${
+        perSecond(drawn)}, by which the program may be writing: ${Object.entries(draws)
+        .sort((a, b)=>b[1] - a[1]).map(([written, count])=>
+            `${written} ${(100 * count / drawn).toFixed(1)} %`).join(', ')}`);
     // The timed runs' share, laid over all of the kind's calls.
     const costs = Object.entries(kinds).map(([name, kind])=>({ name, ...kind,
         us: kind.timed > 0 ? kind.timedMs * 1000 / kind.timed : null }));

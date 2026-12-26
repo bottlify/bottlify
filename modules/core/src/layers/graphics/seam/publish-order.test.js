@@ -120,15 +120,19 @@ for (const [label, width, mode] of WIDTHS)
             assert.ok(routines.length > 150,
                 `every interface's command routines: ${routines.length}`);
         }
-        // The record's address is in EDI, which a 64-bit process's routine has in R11.
-        const record = width === I386 ? EDI : 11;
+        // The address of a record that copies bytes is in EDI, which a 64-bit process's routine
+        // has in R11; of any other, in EAX.
+        const records = [EAX, width === I386 ? EDI : 11];
         for (const { name, code } of routines)
         {
             const lengths = stores(code, mode)
-                .filter(store=>store.mem.base === record && store.mem.index < 0
+                .filter(store=>records.includes(store.mem.base) && store.mem.index < 0
                     && store.mem.disp === COMMAND.BYTES);
-            assert.equal(lengths.length, 1, `${name}: one store of the record's length`);
-            assert.equal(lengths[0].op, 'xchg', `${name}: the length is published with xchg`);
+            // A parameter's routine writes its record by two roads (`repeatCode`).
+            assert.equal(lengths.length, /Parameter4f/.test(name) ? 2 : 1,
+                `${name}: a store of the length for each road to a record`);
+            assert.ok(lengths.every(store=>store.op === 'xchg'),
+                `${name}: the length is published with xchg`);
         }
     });
 }

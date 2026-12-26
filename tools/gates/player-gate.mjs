@@ -18,7 +18,9 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STILL } from '../fixtures/still-programs.mjs';
@@ -453,6 +455,31 @@ async function browserThatShows(headed, page){
 }
 
 /**
+ * The player runs the build and not the sources: one older than a source of the product's would
+ * be judged in the place of what is in the tree.
+ */
+export function refuseStaleBuild(root = REPO_ROOT){
+    const build = join(root, 'modules', 'core', 'dist', 'core.js');
+    if (!existsSync(build))
+    {
+        throw new Error('the engine has no build: run npm run build first');
+    }
+    const built = statSync(build).mtimeMs;
+    for (const name of ['core', 'cork'])
+    {
+        const source = join(root, 'modules', name, 'src');
+        const newer = /** @type {string[]} */ (readdirSync(source, { recursive: true })).find(file=>
+            file.endsWith('.js') && !/\.(?:i?test|fixture)\.js$/.test(file)
+                && statSync(join(source, file)).mtimeMs > built);
+        if (newer !== undefined)
+        {
+            throw new Error(`the build is older than modules/${name}/src/${newer}:`
+                + ' run npm run build first');
+        }
+    }
+}
+
+/**
  * @param {{ only?: string, seconds?: number, headed?: boolean }} [options]
  * @returns {Promise<{ available: boolean, said: string[], failed: string[] }>}
  */
@@ -462,10 +489,7 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
     {
         throw new Error(`no program ${only}: ${Object.keys(STILL).join(', ')}`);
     }
-    if (!existsSync(join(REPO_ROOT, 'modules', 'core', 'dist', 'core.js')))
-    {
-        throw new Error('the engine has no build: run npm run build first');
-    }
+    refuseStaleBuild();
     const folder = mkdtempSync(join(tmpdir(), 'bottlify-player-'));
     /** @type {string[]} */
     const said = [];

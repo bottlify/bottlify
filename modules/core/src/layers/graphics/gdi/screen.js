@@ -281,16 +281,29 @@ export function createScreen(options){
         {
             return null;
         }
-        const bounds = dc.bounds ?? owner.rect;
-        const view = viewOf(held.surface, {
-            left: bounds.left - owner.rect.left, top: bounds.top - owner.rect.top,
-            right: bounds.right - owner.rect.left, bottom: bounds.bottom - owner.rect.top,
-        });
+        const { rect } = owner;
+        const bounds = dc.bounds ?? rect;
+        // A program takes a context of its window for each line it writes: the place is the same.
+        const last = views.get(held);
+        if (last && last.under === held.surface && last.left === bounds.left - rect.left
+            && last.top === bounds.top - rect.top && last.right === bounds.right - rect.left
+            && last.bottom === bounds.bottom - rect.top)
+        {
+            return last.view;
+        }
+        const place = { left: bounds.left - rect.left, top: bounds.top - rect.top,
+            right: bounds.right - rect.left, bottom: bounds.bottom - rect.top };
+        const view = viewOf(held.surface, place);
         const bytes = view.bytes;
         const under = held.surface;
         Object.defineProperty(view, 'bytes', { get: ()=>(held.retired ? DETACHED : bytes) });
-        return Object.assign(view, { stands: ()=>!held.retired && !!under.stands?.() });
+        Object.assign(view, { stands: ()=>!held.retired && !!under.stands?.() });
+        views.set(held, { ...place, under, view });
+        return view;
     };
+    /** The view last made of each window's surface, and where on it.
+     * @type {WeakMap<HeldSurface, Rect & { under: any, view: import('./contract.js').Surface }>} */
+    const views = new WeakMap();
 
     return {
         background: backgroundSurface,

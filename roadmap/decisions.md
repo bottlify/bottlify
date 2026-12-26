@@ -3657,7 +3657,8 @@ steps in place of eight. Made pictures against BC3's own decode: colour 44 to 54
 itself is 0.4 off its source). Doom 3's frames on SwiftShader, seven of one recording, 640x480,
 against BC: 41 to 46 dB, the worst 32x32 part 30 to 36, side by side alike by eye; decoded to RGBA8
 they were 48 to 53. What a texture holds is not guessed at: all go one way. DXT1's
-fourth colour has no place in ASTC, and a texture with it is RGBA8. Direct3D 10 and 11 decode still.
+fourth colour has no place in ASTC, and a texture with it is RGBA8. So is a volume or a
+shared texture of Direct3D 10 and 11.
 Not seen on a phone. *2026-12-25.*
 
 **A349. The run's first program runs on the engine's thread at any concurrency.** With room for more

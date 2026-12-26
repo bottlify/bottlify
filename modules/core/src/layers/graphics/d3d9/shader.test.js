@@ -264,6 +264,55 @@ test('the function a shader hands back ends at its end token, whatever followed 
     assert.equal(shader.release(), 0);
 });
 
+test('a constant file says it was written where a bit of it is another, and only there', ()=>{
+    const file = createConstantFile(CONSTANT_FILE.vertex);
+    /** @param {number[]} words @returns {Float32Array} */
+    const bits = words=>new Float32Array(Uint32Array.from(words).buffer);
+    /** The file's first eight words. */
+    const held = ()=>[...new Uint32Array(file.floats.buffer, 0, 8)];
+    /** Zeroes of both signs, a number, one a bit off it, and two NaNs of other bits. */
+    const values = [0, 0x80000000, 0x3f800000, 0x3f800001, 0x7fc00000, 0xffc12345];
+    let seed = 7;
+    const next = ()=>(seed = Math.imul(seed, 1103515245) + 12345 >>> 0) >>> 16;
+    let stood = 0;
+    for (let step = 0; step < 4000; step++)
+    {
+        const count = next() % 3;
+        const start = next() % (3 - count);
+        const given = Array.from({ length: count * 4 }, (_, k)=>(next() % 8 !== 0
+            ? held()[start * 4 + k] : values[next() % values.length]));
+        const [before, sets] = [held(), file.sets];
+        assert.equal(file.setF(start, bits(given), count), D3D_OK);
+        const after = before.slice();
+        after.splice(start * 4, given.length, ...given);
+        assert.deepEqual(held(), after, `step ${step}`);
+        if (after.some((word, k)=>word !== before[k]))
+        {
+            assert.notEqual(file.sets, sets, `step ${step}`);
+        }
+        else if (!given.some(word=>(word & 0x7fffffff) > 0x7f800000))
+        {
+            assert.equal(file.sets, sets, `step ${step}`);
+            stood++;
+        }
+    }
+    assert.ok(stood > 400, `${stood}`);
+    // Plain numbers too, each as the float nearest it.
+    file.setF(0, [0.5, 1, 2, 3], 1);
+    const { sets } = file;
+    file.setF(0, [0.5, 1, 2, 3], 1);
+    assert.equal(file.sets, sets);
+    for (const set of [file.setI, file.setB])
+    {
+        set(1, [1, 0, 2, -1], 1);
+        const written = file.sets;
+        set(1, [1, 0, 2, -1], 1);
+        assert.equal(file.sets, written);
+        set(1, [2, 0, 2, -1], 1);
+        assert.equal(file.sets, written + 1);
+    }
+});
+
 test('a constant file is bounded, and a range that reaches past it is refused whole', ()=>{
     const file = createConstantFile(CONSTANT_FILE.vertex);
     assert.equal(file.setF(0, [1, 2, 3, 4, 5, 6, 7, 8], 2), D3D_OK);

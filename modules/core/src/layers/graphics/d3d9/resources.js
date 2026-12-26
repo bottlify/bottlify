@@ -2048,26 +2048,6 @@ function boxWithin(box, width, height, depth){
 }
 
 /**
- * A volume texture's dirty box, a box of its top level, as it covers one
- * level: shrunk with the level and taken outward to whole texels.
- *
- * @param {LockBox} box @param {number} level
- * @param {number} width @param {number} height @param {number} depth  The level's own extent.
- * @returns {LockBox}
- */
-function boxAtLevel(box, level, width, height, depth){
-    const round = (/** @type {number} */ edge)=>(edge + (1 << level) - 1) >>> level;
-    return {
-        left: Math.min(box.left >>> level, width - 1),
-        top: Math.min(box.top >>> level, height - 1),
-        front: Math.min(box.front >>> level, depth - 1),
-        right: Math.max(1, Math.min(width, round(box.right))),
-        bottom: Math.max(1, Math.min(height, round(box.bottom))),
-        back: Math.max(1, Math.min(depth, round(box.back))),
-    };
-}
-
-/**
  * @typedef {Object} VolumeOptions
  * @property {number} width
  * @property {number} height
@@ -2390,99 +2370,137 @@ export function createVolumeTexture(options){
     return texture;
 }
 
-/**
- * What UpdateTexture moves from one volume texture into another: each level
- * the destination has, from the source's matching one -- its top levels
- * skipped when the destination has fewer -- as much of each as the source's
- * dirty box covers, a slice at a time. Null when the two cannot be matched:
- * two formats, or levels of two sizes. The source's dirty box is taken only
- * when they can.
- *
- * `bySize` is Direct3D 8's reading: the source's levels larger than the
- * destination are skipped by size rather than by count, levels of two sizes
- * carry where they overlap (`overlapped` says so), and a format of the same
- * texel size is carried as bytes; one of another size carries nothing
- * (`converted` says so).
- *
- * @param {any} source @param {any} destination  Both volume textures.
- * @param {{ bySize?: boolean }} [options]
- * @returns {{ moves: SurfaceMove[], written: any[], overlapped?: boolean, converted?: boolean }
- *     | null}
- */
-export function volumeUpdate(source, destination, { bySize = false } = {}){
-    if (source.format !== destination.format && !bySize)
+/** The level's volume, whose texture keeps it. @param {any} texture @param {number} level */
+const volumeOf = (texture, level)=>{
+    if (texture.GetVolumeLevel(level, HELD_VOLUME) !== D3D_OK || !HELD_VOLUME.volume)
     {
         return null;
     }
-    /** @param {any} texture @param {number} level */
-    const levelOf = (texture, level)=>{
-        /** @type {{ volume?: any }} */
-        const held = {};
-        if (texture.GetVolumeLevel(level, held) !== D3D_OK || !held.volume)
-        {
-            return null;
-        }
-        held.volume.release();
-        return held.volume;
-    };
-    /** @param {any} volume */
-    const largest = volume=>Math.max(volume.width, volume.height, volume.depth);
-    const top = levelOf(destination, 0);
-    let skipped = Math.max(0, source.levels - destination.levels);
-    if (bySize && top)
+    const { volume } = HELD_VOLUME;
+    HELD_VOLUME.volume = null;
+    volume.release();
+    return volume;
+};
+const HELD_VOLUME = { volume: /** @type {any} */ (null) };
+/** @param {any} volume */
+const largestSide = volume=>Math.max(volume.width, volume.height, volume.depth);
+/** An edge of the top level, taken outward. @param {number} edge @param {number} level */
+const outward = (edge, level)=>(edge + (1 << level) - 1) >>> level;
+
+/** A list as long as what was written into it. @param {any[]} list @param {number} length */
+const cutTo = (list, length)=>{
+    if (list.length > length)
     {
-        skipped = 0;
-        while (skipped < source.levels - 1 && largest(levelOf(source, skipped)) > largest(top))
+        list.length = length;
+    }
+};
+
+/**
+ * What UpdateTexture moves from one volume texture into another: each level the destination
+ * has, from the source's matching one - its levels larger than the destination skipped by
+ * size - as much of each as the source's dirty box covers, a slice at a time.
+ *
+ * A device's, its lists filled again by the next: a game that lights its models out of a small
+ * volume updates it in every frame, and a volume of 32 has 63 slices by its levels. No copy of
+ * these waits for a picture, as a render target's do (`remote/replay.js` askCopy).
+ */
+export class VolumeUpdate {
+    /** What to move, a slice each. @type {SurfaceMove[]} */
+    moves = [];
+    /** The destination's levels written. @type {any[]} */
+    written = [];
+    /** Levels of two sizes were matched: they carry where they overlap. */
+    overlapped = false;
+    /** The formats have texels of two sizes: nothing is carried. */
+    converted = false;
+    /** @type {SurfaceMove[]} */
+    #kept = [];
+    /** @type {any[]} */
+    #from = [];
+
+    /**
+     * False when a level is not to be had; the source's dirty box is taken only otherwise. A
+     * format of the same texel size is carried as bytes.
+     *
+     * @param {any} source @param {any} destination  Both volume textures.
+     */
+    between(source, destination){
+        this.overlapped = false;
+        const skipped = this.#larger(source, destination);
+        const levels = Math.min(source.levels - skipped, destination.levels);
+        let carried = true;
+        for (let level = 0; level < levels; level++)
+        {
+            const one = volumeOf(source, level + skipped);
+            const other = volumeOf(destination, level);
+            if (!one || !other)
+            {
+                return false;
+            }
+            this.overlapped ||= one.width !== other.width || one.height !== other.height
+                || one.depth !== other.depth;
+            carried &&= source.format === destination.format
+                || one.texelBytes === other.texelBytes;
+            this.#from[level] = one;
+            this.written[level] = other;
+        }
+        const region = source.takeDirtyRegion();
+        this.converted = !carried;
+        const moved = region && carried ? levels : 0;
+        let moves = 0;
+        for (let level = 0; level < moved; level++)
+        {
+            moves = this.#moveLevel(this.#from[level], this.written[level], region,
+                level + skipped, moves);
+        }
+        cutTo(this.moves, moves);
+        cutTo(this.written, moved);
+        this.#from.fill(null);
+        return true;
+    }
+
+    /** How many of the source's top levels are larger than the destination.
+     * @param {any} source @param {any} destination */
+    #larger(source, destination){
+        const top = largestSide(volumeOf(destination, 0));
+        let skipped = 0;
+        while (skipped < source.levels - 1 && largestSide(volumeOf(source, skipped)) > top)
         {
             skipped++;
         }
+        return skipped;
     }
-    let overlapped = false;
-    /** @type {{ one: any, other: any, level: number }[]} */
-    const pairs = [];
-    for (let level = 0; level + skipped < source.levels && level < destination.levels; level++)
-    {
-        const one = levelOf(source, level + skipped);
-        const other = levelOf(destination, level);
-        if (!one || !other)
+
+    /**
+     * A level's part of the box, a slice at a time, after the first `count` moves.
+     *
+     * @param {any} one @param {any} other @param {LockBox} box  of the source's top level
+     * @param {number} level @param {number} count
+     */
+    #moveLevel(one, other, box, level, count){
+        const width = Math.min(one.width, other.width);
+        const height = Math.min(one.height, other.height);
+        const depth = Math.min(one.depth, other.depth);
+        const left = Math.min(box.left >>> level, width - 1);
+        const top = Math.min(box.top >>> level, height - 1);
+        const front = Math.min(box.front >>> level, depth - 1);
+        const right = Math.max(1, Math.min(width, outward(box.right, level)));
+        const bottom = Math.max(1, Math.min(height, outward(box.bottom, level)));
+        const back = Math.max(1, Math.min(depth, outward(box.back, level)));
+        for (let slice = front; slice < back; slice++)
         {
-            return null;
+            const move = this.moves[count] = this.#kept[count] ??= { from: 0, to: 0, rowBytes: 0,
+                rows: 0, fromPitch: 0, toPitch: 0 };
+            move.from = one.base + slice * one.slicePitch + top * one.rowPitch
+                + left * one.texelBytes;
+            move.to = other.base + slice * other.slicePitch + top * other.rowPitch
+                + left * other.texelBytes;
+            move.rowBytes = (right - left) * one.texelBytes;
+            move.rows = bottom - top;
+            move.fromPitch = one.rowPitch;
+            move.toPitch = other.rowPitch;
+            count++;
         }
-        if (one.width !== other.width || one.height !== other.height || one.depth !== other.depth)
-        {
-            if (!bySize)
-            {
-                return null;
-            }
-            overlapped = true;
-        }
-        pairs.push({ one, other, level: level + skipped });
+        return count;
     }
-    const region = source.takeDirtyRegion();
-    const carried = source.format === destination.format
-        || pairs.every(({ one, other })=>one.texelBytes === other.texelBytes);
-    /** @type {SurfaceMove[]} */
-    const moves = [];
-    for (const { one, other, level } of region && carried ? pairs : [])
-    {
-        const box = boxAtLevel(region, level, Math.min(one.width, other.width),
-            Math.min(one.height, other.height), Math.min(one.depth, other.depth));
-        const offset = box.top * one.rowPitch + box.left * one.texelBytes;
-        for (let slice = box.front; slice < box.back; slice++)
-        {
-            moves.push({
-                from: one.base + slice * one.slicePitch + offset,
-                to: other.base + slice * other.slicePitch + box.top * other.rowPitch
-                    + box.left * other.texelBytes,
-                rowBytes: (box.right - box.left) * one.texelBytes,
-                rows: box.bottom - box.top,
-                fromPitch: one.rowPitch,
-                toPitch: other.rowPitch,
-            });
-        }
-    }
-    return {
-        moves, written: region && carried ? pairs.map(pair=>pair.other) : [],
-        ...(bySize ? { overlapped, converted: !carried } : {}),
-    };
 }

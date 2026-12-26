@@ -165,16 +165,39 @@ export class StateValues extends Mark {
     /**
      * A record's floats, the context's own list to read or write in: a call that works them
      * out writes them there itself, as a fraction handed on to another function is made on
-     * the heap. Not of a counted record, whose changes nobody would count.
+     * the heap. A counted record's are counted as changed.
      *
      * @param {StateRecord} entry @param {number} length @returns {Float64Array}
      */
     numbers(entry, length){
         if (entry.counted)
         {
-            throw new Error('a counted state\'s values are not lent: write them by floats()');
+            entry.counted.raise();
         }
         return this.typedOf(entry, length);
+    }
+
+    /**
+     * A record's floats taken from a list as they lie there, in place: a colour or a normal
+     * given again as it was, which a program does at each of its draws, raises nothing.
+     *
+     * @param {StateRecord} entry @param {number} length @param {ArrayLike<number>} from
+     */
+    taken(entry, length, from){
+        const values = this.typedOf(entry, length);
+        let same = true;
+        for (let k = 0; k < length; k++)
+        {
+            if (!Object.is(values[k], from[k]))
+            {
+                values[k] = from[k];
+                same = false;
+            }
+        }
+        if (!same && entry.counted)
+        {
+            entry.counted.raise();
+        }
     }
 
     /** @param {StateRecord} entry @param {number} length @returns {Float64Array} */

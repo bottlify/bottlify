@@ -36,7 +36,7 @@
 
 import { D3DERR_INVALIDCALL, D3D_OK } from './constants.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
-import { copyFloats } from '../../../system/floats.js';
+import { putFloats } from '../../../system/floats.js';
 
 /** The two shader kinds, as the version token's high word spells them. */
 export const SHADER_KIND = Object.freeze({ VERTEX: 'vertex', PIXEL: 'pixel' });
@@ -763,8 +763,8 @@ export const createShader = options=>
  * @property {() => ConstantFile} copy
  * @property {(other: ConstantFile) => void} assign
  * @property {() => void} clear  every register zero, as a new device has them
- * @property {number} sets  raised by each of the above that writes: the files hold what they
- *           held while it stands. Whoever writes them writes them so.
+ * @property {number} sets  raised by each of the above that writes another value than was there:
+ *           the files hold what they held while it stands. Whoever writes them writes them so.
  */
 
 /**
@@ -809,16 +809,22 @@ export function createConstantFile(sizes){
             {
                 return D3DERR_INVALIDCALL;
             }
-            file.sets++;
+            const at = start * width;
+            let changed = false;
             if (registers instanceof Float32Array)
             {
-                copyFloats(registers, start * width, values, 0, count * width);
-                return D3D_OK;
+                changed = putFloats(registers, at, values, count * width);
             }
-            for (let index = 0; index < count * width; index++)
+            else
             {
-                registers[start * width + index] = values[index];
+                for (let index = 0; index < count * width; index++)
+                {
+                    const old = registers[at + index];
+                    registers[at + index] = values[index];
+                    changed ||= registers[at + index] !== old;
+                }
             }
+            file.sets += changed ? 1 : 0;
             return D3D_OK;
         },
         /**
