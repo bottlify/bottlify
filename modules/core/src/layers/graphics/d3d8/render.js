@@ -6359,7 +6359,8 @@ export function createRenderer(options){
         const { format, width, height, inspect } = reading;
         const texels = texelsFrom(reading.address, format, width, reading.rows, reading.pitch,
             reading.native, reading.output, reading.keepsBlocks, into);
-        if (inspect !== null && width * height <= 16)
+        // For a dump alone: a game that writes a small level each frame paid for every one.
+        if (inspect !== null && dumpDraws && width * height <= 16)
         {
             (inspect.tails ??= {})[reading.mipLevel] = [...texels];
         }
@@ -7097,7 +7098,7 @@ export function createRenderer(options){
                 const texel = FORMAT_INFO[record.format]?.bytesPerPixel ?? 0;
                 // A rectangle's rows alone, read and widened, where all of the
                 // level is not wanted here: a dump takes the whole of it, and
-                // a level small enough keeps its texels whole (`tails`).
+                // so does a level too small for its rows to be worth picking.
                 if (part && part.right > part.left && part.bottom > part.top && texel > 0
                     && part.right <= width && part.bottom <= height
                     && !dumpDraws && width * height > 16)
@@ -8372,8 +8373,8 @@ export function createRenderer(options){
         }
         const words = programStateWords;
         let at = 0;
-        words[at++] = /** @type {HashedStates} */ (renderStates).low;
-        words[at++] = /** @type {HashedStates} */ (renderStates).high;
+        /** @type {HashedStates} */ (renderStates).hashInto(words, at);
+        at += 2;
         for (let stage = 0; stage < STAGE_COUNT; stage++)
         {
             const states = model.stageStates(stage);
@@ -8381,8 +8382,8 @@ export function createRenderer(options){
             {
                 return stateNumberOf(model, PROGRAM_PROCESSING);
             }
-            words[at++] = /** @type {HashedStates} */ (states).low;
-            words[at++] = /** @type {HashedStates} */ (states).high;
+            /** @type {HashedStates} */ (states).hashInto(words, at);
+            at += 2;
         }
         counters.statesNamed++;
         const formats = formatsOf(model);
@@ -10564,15 +10565,18 @@ export function createRenderer(options){
         {
             const hashedStates = /** @type {HashedStates} */ (renderStates);
             const mark = at;
-            words[at++] = hashedStates.low;
-            words[at++] = hashedStates.high;
+            hashedStates.hashInto(words, at);
+            at += 2;
             let hashed = true;
             for (let stage = 0; stage < STAGE_COUNT && hashed; stage++)
             {
                 const states = model.stageStates(stage);
                 hashed = states instanceof HashedStates;
-                words[at++] = hashed ? /** @type {HashedStates} */ (states).low : 0;
-                words[at++] = hashed ? /** @type {HashedStates} */ (states).high : 0;
+                if (hashed)
+                {
+                    /** @type {HashedStates} */ (states).hashInto(words, at);
+                    at += 2;
+                }
             }
             if (hashed)
             {
