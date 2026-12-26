@@ -24,6 +24,52 @@ import { PAGE_WORDS, createPagedWords } from './paged-words.js';
 /** Of one not formed yet. @type {ReadonlySet<number>} */
 const NO_PAGES = new Set();
 
+/** A candidate asked of a translator, and the region it becomes. Its fields are all made at once:
+ * an object given them one by one has its store of them made anew every few. */
+class Asked {
+    constructor(){
+        this.first = false;
+        this.entryTop = 0;
+        /** @type {any} */
+        this.cached = null;
+        this.waited = false;
+        this.stamp = 0;
+        /** @type {any} */
+        this.region = null;
+        this.wide = false;
+        this.narrow = false;
+        this.floats = false;
+        this.frameFallback = 0;
+        this.ownWindows = false;
+        this.loose = false;
+        this.wrapped = false;
+        this.flat = false;
+        this.byMap = false;
+        this.checked = false;
+        /** @type {string | undefined} */
+        this.moduleKey = undefined;
+        /** @type {boolean | undefined} */
+        this.anyTop = undefined;
+    }
+}
+/** Where it lies, till it is a region. */
+class AskedPlace {
+    /** @param {number} entry */
+    constructor(entry){
+        this.entry = entry;
+    }
+
+    get entries(){
+        return [this.entry];
+    }
+
+    get pages(){
+        return NO_PAGES;
+    }
+}
+/** What the next job is told of its precision: read at once by `putJob`. */
+const told = {};
+
 /** Whether an address lies in one of these images. @param {{ from: number, end: number }[]} images
  * @param {number} address */
 const inOne = (images, address)=>images.some(({ from, end })=>address >= from && address < end);
@@ -111,9 +157,18 @@ export function createFirstAsked(state){
     /** A candidate as the batch carries it until it is formed; one that runs and is formed
      * again carries what for (`again`).
      * @param {number} eip @param {number} entryTop */
-    const firstOf = (eip, entryTop)=>({ first: true, entryTop, cached: null, waited: true,
-        stamp: 0, region: { entry: eip, entries: [eip], pages: NO_PAGES },
-        ...registers === 0 ? {} : { registers: registersNow() } });
+    const firstOf = (eip, entryTop)=>{
+        /** @type {any} */
+        const one = new Asked();
+        one.first = one.waited = true;
+        one.entryTop = entryTop;
+        one.region = new AskedPlace(eip);
+        if (registers !== 0)
+        {
+            one.registers = registersNow();
+        }
+        return one;
+    };
 
     /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */
     const askOf = metas=>{
@@ -139,7 +194,7 @@ export function createFirstAsked(state){
             {
                 one.checked ||= one.replaces.checked === true;
             }
-            putJob(entry, one.entryTop, one.checked, precisionJob(one), one,
+            putJob(entry, one.entryTop, one.checked, precisionJob(one, told), one,
                 seamStops.get(keyOf(entry, one.entryTop)));
         }
         return { fresh, request: {
@@ -248,7 +303,7 @@ export function createFirstAsked(state){
                 rt.missedInStore(store);
             }
             // What was asked for is what was formed from here on.
-            const one = meta ?? { ...fresh };
+            const one = meta ?? Object.assign(new Asked(), fresh);
             const address = entry + (emitLayout.codeBase ?? 0);
             compiledFlags(one, x87);
             one.byMap = meta === undefined ? inOne(mapped, address) : meta.byMap === true;

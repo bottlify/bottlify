@@ -178,27 +178,15 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      *
      * @param {{ wide?: boolean, narrow?: boolean, floats?: boolean,
      *     frameFallback?: number, ownWindows?: boolean }} one
+     * @param {{ precision?: 'wide' | 'narrow', floats?: boolean, frameFallback?: number,
+     *     ownWindows?: boolean }} [job]  written over, for one read before the next is asked
      */
-    const precisionJob = one=>{
-        /** @type {{ precision?: 'wide' | 'narrow', floats?: boolean, frameFallback?: number,
-         *     ownWindows?: boolean }} */
-        const job = {};
-        if (one.wide === true || one.narrow === true)
-        {
-            job.precision = one.wide === true ? 'wide' : 'narrow';
-        }
-        if (one.wide !== true && one.narrow === true && one.floats === true)
-        {
-            job.floats = true;
-        }
-        if (one.frameFallback)
-        {
-            job.frameFallback = one.frameFallback;
-        }
-        if (one.ownWindows === true)
-        {
-            job.ownWindows = true;
-        }
+    const precisionJob = (one, job = {})=>{
+        const { wide, narrow, floats, frameFallback, ownWindows } = one;
+        job.precision = wide === true ? 'wide' : narrow === true ? 'narrow' : undefined;
+        job.floats = wide !== true && narrow === true && floats === true || undefined;
+        job.frameFallback = frameFallback || undefined;
+        job.ownWindows = ownWindows === true || undefined;
         return job;
     };
     /**
