@@ -3280,6 +3280,15 @@
    ]
   },
   {
+   "path": "tools/fixtures/run-link-waits.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "The bytes a wait of the run's loop makes on a link over the link's own promise, read where no test runner hooks promises",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/allocation.mjs",
    "category": "fixtures",
    "kind": "fixture",
