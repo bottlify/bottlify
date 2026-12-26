@@ -262,6 +262,9 @@ export function engineContractProblem(engineModule, url){
  *     of (`madeLog` in the figures); `'rows'`: each of them too, megabytes for a game.
  * @property {boolean} [regionRows]  A diagnostic: every live region, what it holds and what
  *     forming it was told (`regionRows` in the figures).
+ * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a
+ *     translator to compile it, rather than its first call on the engine's thread; the rest of
+ *     its batch does not wait. Default 16384.
  * @property {number} [tableAfter]  Accesses off the space's one run a flat region leaves for before
  *     it is formed again reading the frame table; 0: never. Default 8.
  * @property {number} [tableWait]  Instructions of translated code after which a running region gone

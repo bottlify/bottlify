@@ -25,7 +25,7 @@ import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { RowWriter } from './batch-rows.js';
-import { addFirstCall, noFirstCalls } from './first-calls.js';
+import { FIRST_CALL_BYTES, copiesOf } from './compiled-ahead.js';
 import { createLiveBytes } from './live-bytes.js';
 import { exportNameOf } from './record-words.js';
 import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
@@ -35,7 +35,7 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
  * @property {Uint8Array} module   every region of the batch, one function each
  * @property {import('./batch-rows.js').BatchRows} rows
  *     one per job, in order: a region the emitter failed on is left out of the module
- * @property {import('./first-calls.js').FirstCalls} [firstCalls]  where it was emitted
+ * @property {import('./compiled-ahead.js').Body[]} [bodies]  where it was emitted, its functions
  * @property {number} emitMs @property {number} encodeMs
  * @property {string} [digest]  `moduleDigest` of `module`, taken by a translation worker
  * @property {Uint8Array} [packed]  its record (`packRegion`) @property {Uint8Array} [framed] kept
@@ -111,7 +111,7 @@ function optionsOf(text){
  *     leaveOut?: Set<string> | string[], wide?: boolean, narrow?: boolean,
  *     precise?: boolean, profileCalls?: boolean, resume?: boolean,
  *     atomic?: boolean,
- *     callReturn?: boolean, crossTailCalls?: boolean,
+ *     callReturn?: boolean, crossTailCalls?: boolean, firstCallBytes?: number,
  *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
@@ -218,7 +218,8 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
         say(index, 'emitted: changed');
         rows.failed(index, 'changed');
     };
-    const firstCalls = noFirstCalls();
+    /** @type {import('./compiled-ahead.js').Body[]} */
+    const bodies = [];
     /** @param {number} index */
     const emit = index=>{
         options.progress?.(index);
@@ -268,11 +269,18 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             // says which regions the time went to; the names in the order of
             // the functions, the copies' first (`emitCopies`).
             const named = `r${entry.toString(16).padStart(8, '0')}`;
-            addFirstCall(firstCalls, m.bodyOf(functionIndex).length);
+            bodies.push({ name: exportName, bytes: m.bodyOf(functionIndex).length });
             if (copiesIndex >= 0)
             {
                 m.nameFunction(copiesIndex, `${named}-copies`);
-                addFirstCall(firstCalls, m.bodyOf(copiesIndex).length);
+                // Its region calls it alone: exported to be compiled ahead of that, where that
+                // is worth it (`compileFunctions`).
+                const { length } = m.bodyOf(copiesIndex);
+                if (length >= (options.firstCallBytes ?? FIRST_CALL_BYTES))
+                {
+                    m.exportFunction(copiesOf(exportName), copiesIndex);
+                }
+                bodies.push({ name: copiesOf(exportName), bytes: length });
             }
             m.nameFunction(functionIndex, named);
         }
@@ -294,8 +302,8 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
     const module = m.toBytes(RECORD_ROOM);
     const made = rows.end();
     idleWriters.push(rows);
-    return { module, rows: made, firstCalls, emitMs: encodedAt - emitAt,
-        encodeMs: clock() - encodedAt, options: under, ...how ? { how } : {} };
+    return { module, rows: made, bodies, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
+        options: under, ...how ? { how } : {} };
 }
 
 /**

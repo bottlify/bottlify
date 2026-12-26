@@ -15,8 +15,9 @@ import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { anyOk } from './batch-rows.js';
-import { addFirstCalls } from './first-calls.js';
+import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { takesOver } from './publish.js';
 import { AGAINS } from './queue.js';
 import { AGAIN_MS } from './table-room.js';
 import { createImageScans } from './image-scans.js';
@@ -146,6 +147,13 @@ export function createTranslators(state){
         for (let k = 0; k < rt.toPublish.length; k++)
         {
             if (rt.toPublish[k].alone)
+            {
+                return true;
+            }
+        }
+        for (const one of rt.uncompiled)
+        {
+            if (takesOver(one))
             {
                 return true;
             }
@@ -316,6 +324,7 @@ export function createTranslators(state){
         callReturn: table !== null && settings.callReturn === true,
         crossTailCalls: settings.crossTailCalls !== false,
         resume: resumable,
+        firstCallBytes: settings.firstCallBytes,
         precise: settings.precise === true,
         atomic: settings.atomic === true,
         leaveOut,
@@ -359,18 +368,34 @@ export function createTranslators(state){
             : imageScans.cache();
         translator.toldCache ||= cache !== undefined;
         translator.adapter.post(translator.words === undefined
-            ? { id, relink, layout: emitLayout, features: found, room,
+            ? { id, relink, layout: emitLayout, features: found, room, ahead: pending.ahead,
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
                 ...first === undefined ? {} : { first: first.request, cache }, room,
-                ...version }, transfer);
+                ahead: pending.ahead, ...version }, transfer);
+    };
+
+    /** What a worker says of the functions it compiled ahead (`compileFunctions`).
+     * @param {{ compiledAhead?: number, aheadError?: string,
+     *     firstCalls?: import('./compiled-ahead.js').FirstCalls }} said */
+    const noteAhead = ({ compiledAhead: compiled = 0, aheadError, firstCalls })=>{
+        counts.compiledAhead += compiled;
+        if (firstCalls !== undefined)
+        {
+            addFirstCalls(counts.firstCalls, firstCalls);
+        }
+        if (aheadError !== undefined)
+        {
+            refused[`worker functions: ${aheadError}`] = 1;
+        }
     };
 
     /**
      * A matching answer returns the workspace before publication can dispatch again.
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
-     *     message?: string, firstCalls?: import('./first-calls.js').FirstCalls,
+     *     compiledAhead?: number, aheadError?: string, message?: string,
+     *     firstCalls?: import('./compiled-ahead.js').FirstCalls, large?: string[],
      *     busyMs?: number, packMs?: number, made?: { needed: number,
      *     own: number }, formed?: Parameters<typeof rt.formedApart>[4] }} data
      */
@@ -396,7 +421,7 @@ export function createTranslators(state){
             return;
         }
         counts.workerMs += data.batch.emitMs + data.batch.encodeMs;
-        data.firstCalls && addFirstCalls(counts.firstCalls, data.firstCalls);
+        noteAhead(data);
         if (settings.timings === true)
         {
             for (const one of pending.metas ?? [])
@@ -420,7 +445,7 @@ export function createTranslators(state){
                 pending.store, batch, data.formed));
             covers = covers.concat(cover(coverKeys(metas.filter(one=>one.first === false))));
         }
-        const answer = { metas, batch, covers };
+        const answer = { metas, batch, covers, large: data.large };
         if (anyOk(batch.rows))
         {
             compileAnswer(pending, answer, data.made);
@@ -448,6 +473,7 @@ export function createTranslators(state){
         const compiledAt = clock();
         // Its bytes copied by the time the call returns, from the run's memory where they lie.
         turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (batch.module)))
+            .then(module=>compiledAhead(module, pending.ahead ?? []))
             .then(module=>{
                 counts.compileMs += clock() - compiledAt;
                 publishAnswer(pending, module, answer);
@@ -485,10 +511,10 @@ export function createTranslators(state){
      * published at once, a relink of five hundred for six to fifteen.
      *
      * @param {Pending} pending @param {WebAssembly.Module | null} module
-     * @param {{ metas: any[], batch: import('./emit-built.js').BuiltBatch, covers: number[] }}
-     *     answer
+     * @param {{ metas: any[], batch: import('./emit-built.js').BuiltBatch, covers: number[],
+     *     large?: string[] }} answer
      */
-    const publishAnswer = (pending, module, { metas, batch, covers })=>{
+    const publishAnswer = (pending, module, { metas, batch, covers, large })=>{
         if (workerClosed)
         {
             uncoverKeys(covers);
@@ -498,11 +524,11 @@ export function createTranslators(state){
         if (pending.relink)
         {
             uncoverKeys(covers);
-            rt.applyRelink(pending.relink, batch, module, pending.store, rt.holding());
+            rt.applyRelink(pending.relink, batch, module, pending.store, rt.holding(), large);
         }
         else
         {
-            rt.publishBatch(metas, batch, module, pending.store, rt.holding(), covers);
+            rt.publishBatch(metas, batch, module, pending.store, rt.holding(), covers, large);
         }
         noteHeld(pending.relink ? 'a relink\'s answer' : 'a batch\'s answer', publishedAt);
         rt.stretches?.event(`${pending.relink ? 'chunk' : 'batch'} back, out ${
@@ -541,6 +567,44 @@ export function createTranslators(state){
         }
     };
 
+    /**
+     * `module` once the functions exported as `ahead` are compiled on a worker
+     * (`compileFunctions`), so none is at its first call here; at once where no worker is
+     * ready, or where it goes meanwhile. Nor is one waited for that has a relink's chunk: the
+     * code is wanted now, that is not. The worker has the module then until it collects: where
+     * the engine compiles nothing at a first call none is handed one.
+     *
+     * @param {WebAssembly.Module} module @param {string[]} ahead
+     * @returns {Promise<WebAssembly.Module>}
+     */
+    const compiledAhead = (module, ahead)=>new Promise(resolve=>{
+        if (ahead.length === 0 || settings.firstCallBytes === Infinity)
+        {
+            resolve(module);
+            return;
+        }
+        const translator = emitLayout.placed !== true ? null
+            : freeTranslator()
+            ?? translators.find(one=>one.ready && !one.leaving && one.pending?.alone !== true);
+        if (!translator || translator.workspace === null)
+        {
+            counts.leftToCall += ahead.length;
+            resolve(module);
+            return;
+        }
+        const id = ++rt.workerRequest;
+        // One that goes silent keeps no code from running: its first call compiles it.
+        const silent = setTimeout(()=>{
+            counts.leftToCall += ahead.length;
+            translator.asked.delete(id);
+            resolve(module);
+        }, settings.inFlightMs);
+        translator.asked.set(id, ()=>{
+            clearTimeout(silent);
+            resolve(module);
+        });
+        translator.adapter.post({ compile: id, module, ahead }, []);
+    });
     /** A translator that reads `store` itself, or none. @param {any} store */
     const readerOf = store=>{
         const able = translators.filter(one=>one.ready && !one.leaving && one.workspace !== null
@@ -680,6 +744,7 @@ export function createTranslators(state){
             }
             if (typeof data?.compile === 'number')
             {
+                noteAhead(data);
                 translator.asked.get(data.compile)?.(data);
                 translator.asked.delete(data.compile);
                 return;
@@ -761,6 +826,7 @@ export function createTranslators(state){
         workerUrl,
         translators,
         compiling,
+        compiledAhead,
         makesStored,
         makeStored,
         get awaitingLend(){ return awaitingLend; },

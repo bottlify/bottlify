@@ -1049,6 +1049,8 @@ function describeCork(cork, say){
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
+        // Of a relink's or the store's, those a program was about to come to (`compiled-ahead.js`).
+        + (cork.compiledAhead ? `, ${cork.compiledAhead} functions compiled ahead` : '')
         + (cork.adopted ? `, ${cork.adopted} regions moved to modules another executor relinked`
             + ` (${cork.adoptions ?? 0} times between its own relinks)` : '')
         // Why a relink due by its count was not begun: each look that waited.
@@ -1067,10 +1069,11 @@ function describeCork(cork, say){
     }
     if (cork.firstCalls)
     {
-        const { functions, bytes, largest } = cork.firstCalls;
+        const { functions, bytes, largest, left } = cork.firstCalls;
         say(`    left to a first call on the engine's thread, whether it comes or not: ${functions}`
             + ` functions of ${(bytes / 1024).toFixed(0)} KB, the largest ${
-                (largest / 1024).toFixed(1)} KB`);
+                (largest / 1024).toFixed(1)} KB, and ${left} no translator was there for; ahead`
+            + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
     }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeEntryHash(cork)}`);

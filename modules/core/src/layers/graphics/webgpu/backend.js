@@ -6,7 +6,6 @@
 
 import { errorText } from '../../../system/error-text.js';
 import { createOcclusionRooms } from './internal/occlusion-rooms.js';
-import { PAGED_BYTES, createBufferPages } from './internal/buffer-pages.js';
 import { createDeviceAnswers } from './internal/device-answers.js';
 import { textureBytes } from './ledger.js';
 import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
@@ -437,8 +436,6 @@ export function createBackend(options){
     /** One for every dynamic buffer. @param {string} label @param {number} bytes */
     const bufferUploaded = (label, bytes)=>profiler.bufferUpload(label, bytes);
 
-    const pages = createBufferPages(device, BufferUsage.VERTEX | BufferUsage.INDEX
-        | BufferUsage.COPY_SRC | BufferUsage.COPY_DST);
     /** Each dynamic buffer's owner, whose frames its backings are numbered by.
      * @type {Map<any, any>} */
     const dynamicBuffers = new Map();
@@ -486,14 +483,8 @@ export function createBackend(options){
             const { gpu, at, owner } = dying[i];
             if (at < owner.frames.submits)
             {
-                const one = /** @type {any} */ (dying[i]);
                 dying[i] = dying[--dyingCount];
                 dying[dyingCount] = /** @type {any} */ (null);
-                if (one.page)
-                {
-                    pages.give(one);
-                    continue;
-                }
                 forgetCarries(gpu);
                 uploads.wrote(gpu);
                 onScreen?.overwriting(gpu);
@@ -1494,18 +1485,11 @@ export function createBackend(options){
     let dyingOwner;
     /** @param {{ gpu: any, at: number }} backing */
     const backingDies = backing=>dies(backing, dyingOwner);
-    /** @param {any} backing */
-    const backingGone = backing=>{
-        if (backing.page)
-        {
-            pages.give(backing);
-            return;
-        }
-        forgetCarries(backing.gpu);
-        backing.gpu.destroy();
+    /** @param {{ gpu: any }} backing */
+    const backingGone = ({ gpu })=>{
+        forgetCarries(gpu);
+        gpu.destroy();
     };
-    /** @param {any} buffer @param {any} backing */
-    const partDropped = (buffer, backing)=>dies(backing, dynamicBuffers.get(buffer));
 
     // The open frame's own: there is one at a time, and an object with its twenty calls made
     // for each was a frame's largest garbage. What a call hands out to be read after `end`
@@ -2241,9 +2225,7 @@ export function createBackend(options){
         },
 
         /**
-         * @param {any} descriptor  with `makeRoom` a small one lies in a page (`buffer-pages.js`),
-         *     bound as a vertex or an index buffer by its `page` and `base`
-         * @param {any} owner  the scope that makes it
+         * @param {any} descriptor @param {any} owner  the scope that makes it
          * @returns {any}
          */
         createDynamicBuffer(descriptor, owner){
@@ -2258,9 +2240,6 @@ export function createBackend(options){
                 frames: owner.frames,
                 copied,
                 touched,
-                pages: descriptor.makeRoom && descriptor.source
-                    && descriptor.size <= PAGED_BYTES ? pages : undefined,
-                dropped: partDropped,
             });
             dynamicBuffers.set(buffer, owner);
             return buffer;
@@ -2573,8 +2552,6 @@ export function createBackend(options){
                 longPass: this.longPasses(),
                 uniforms: uniforms.stats(),
                 buffers: [...dynamicBuffers.keys()].map(buffer=>buffer.diagnostics()),
-                // Parts placed and given back over the run: both rising fast is a swing.
-                bufferPages: pages.figures(),
                 dynamic: dynamicHeld(),
                 frameOpen: !!(openFrame && !openFrame.ended),
                 // Cuts marked and not yet submitted: a number that only grows
@@ -2603,8 +2580,7 @@ export function createBackend(options){
             uniforms.release();
             // What its owners did not give back; no frame comes to give back the rest.
             whole.giveBack();
-            dying.forEach(one=>one && !(/** @type {any} */ (one).page) && one.gpu.destroy());
-            pages.close();
+            dying.forEach(one=>one?.gpu.destroy());
             dying.length = dyingCount = 0;
             touchedBuffers.fill(null, 0, touchedCount);
             touchedCount = 0;
