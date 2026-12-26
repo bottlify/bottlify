@@ -3630,6 +3630,18 @@ export function createScheduler(options){
      * renderer here met another thread's call there.
      */
     cpu.beforeTrap((/** @type {boolean | undefined} */ crossing)=>{
+        // Ended or suspended by another while it runs on, a thread's slice stops at its next
+        // call, which one that ended does not make. Each call of theirs a trip here, such a
+        // slice held its executor 40 ms from the thread that was to have it, 2 s under load.
+        if (crossing === true && current !== null
+            && (current.suspendCount > 0 || current.state === ThreadState.TERMINATED))
+        {
+            cpu.stop();
+            if (current.state === ThreadState.TERMINATED)
+            {
+                return null;
+            }
+        }
         if (current !== null && crossing !== false && !answering)
         {
             current.crossings++;

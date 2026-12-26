@@ -2865,6 +2865,42 @@ test('a thread ended by another executor\'s, as its own call begins here, makes 
     assert.deepEqual(retired, [main.context]);
 });
 
+test('a thread ended or suspended while it runs on another executor stops there at its next call,'
+    + ' and one that ended does not make it', ()=>{
+    for (const [how, made] of /** @type {const} */ ([['terminate', null], ['suspend', true]]))
+    {
+        const { cpu } = twoExecutors();
+        /** @type {any} */
+        let crossing = null;
+        /** @type {any} */ (cpu).beforeTrap = (/** @type {any} */ told)=>{
+            crossing = told;
+        };
+        let stops = 0;
+        /** @type {any} */ (cpu).stop = ()=>stops++;
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+        sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+        const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+        sched.runOnce();
+        assert.equal(sched.processorOf(worker), 1, 'the worker runs on the other executor');
+        /** @type {any[]} */
+        const calls = [];
+        const [remote] = cpu.executors();
+        /** @type {any} */ (remote).step = (/** @type {(reply: () => void) => void} */ answering)=>{
+            answering(()=>{
+                const before = stops;
+                calls.push([crossing(true), stops - before]);
+            });
+            return null;
+        };
+        sched.runOnce();
+        assert.deepEqual(calls.at(-1), [true, 0], 'it runs, and calls');
+        sched[how](worker, 3);
+        calls.length = 0;
+        sched.runOnce();
+        assert.deepEqual(calls[0], [made, 1], how);
+    }
+});
+
 test('a thread ended while it runs on another executor runs there until its slice ends, and the'
     + ' executor is told to end it', ()=>{
     // TerminateThread of a thread on another processor: until that one's
