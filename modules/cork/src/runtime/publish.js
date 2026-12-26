@@ -648,7 +648,9 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (batch.roomGrew === true && message.endsWith(ROOM))
+            else if (message.endsWith(ROOM) && batch.rustBytes !== undefined
+                && rt.wantsRoom(metas[i].region.entry, metas[i].entryTop,
+                    batch.rustBytes))
             {
                 askAgain(metas[i]);
             }

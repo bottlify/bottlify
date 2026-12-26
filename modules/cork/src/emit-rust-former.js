@@ -73,7 +73,7 @@ const hex = word=>word.toString(16).padStart(8, '0');
  * @param {{ regions: number, bytes: number, ms: number }} counted  what it formed
  * @param {(why: string) => void} note  told why a region was not formed here
  */
-export function createRustFormer({ exports, formed, bytes, again }, counted, note){
+export function createRustFormer({ exports, formed, words, bytes, again }, counted, note){
     const view = new Uint32Array(bytes.buffer);
     /** What every job of the batch is told after its own words: where its code is read, then the
      * tables of what others hold. @type {number[]} */
@@ -90,7 +90,9 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
     const asked = [];
     const reads = new PagesThere(view), formable = new PagesThere(view);
     /** The region formed last, good until the next is. */
-    const region = { hash: '', bytes: 0, x87: false, empty: false, unrun: 0, held: 0,
+    const region = { hash: '', bytes: 0, x87: false, empty: false,
+        /** Not formed, as all of the room does not do for it. */
+        roomless: false, unrun: 0, held: 0,
         /** @type {number[] | undefined} */
         stops: undefined, reads, formable,
         /** @type {[number, number][] | undefined} */
@@ -163,6 +165,7 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
         {
             view[from + 1] = at + 4 * (own + codeWords);
         }
+        words[Answer.WHY] = 0;
         try
         {
             return exports.form_region(at + 4 * own, codeWords, 0, entry, entryTop, at, own);
@@ -173,7 +176,7 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
                 throw e;
             }
             again();
-            return e.message;
+            return words[Answer.WHY] === ROOM ? ROOM : e.message;
         }
     };
 
@@ -182,12 +185,13 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
     const run = (entry, entryTop)=>{
         const began = performance.now();
         let why = ask(entry, entryTop);
-        if (some && (why === ROOM || typeof why === 'string'))
+        if (some && why === ROOM)
         {
             // The largest have the whole of the room.
             letGo();
             why = ask(entry, entryTop);
         }
+        region.roomless = why === ROOM;
         if (why !== 0)
         {
             note(`forming: ${typeof why === 'string' ? why : WHY[why]}`);
