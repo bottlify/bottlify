@@ -10,6 +10,7 @@
  * no code for is a failure said with its reason, and the interpreter's to run.
  */
 
+import './last-words.js';
 import { beginRustModule } from '../emit-rust-module.js';
 import { rustEmitterBy } from '../emit-rust-regions.js';
 import { ROOM } from './emitters.js';
