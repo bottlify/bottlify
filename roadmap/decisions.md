@@ -3493,7 +3493,7 @@ second keeps it, a millisecond does not. It went at first when all were seldom b
 game's main thread that filled one lost it every half minute, a second of slow frames each time,
 while the process's own played the graphics between turns. A thread an affinity mask binds gets its
 own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins on a word without a call into the host is told from one that
-computes where A363 proves it, and none is opened for it; one whose loop calls, writes or reads the
+computes where A365 proves it, and none is opened for it; one whose loop calls, writes or reads the
 time is not, may have one opened for nothing, and the report names it. The share and the count of windows
 (`NEED_RULE`) are chosen and not measured yet. *2026-12-24.*
 
@@ -3660,7 +3660,7 @@ peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and
 gives up: beside a child the first program shares its thread with what the child asks of the run's
 system, as with 1. A process is not moved once it runs. *2026-12-25.*
 
-**A363. A thread proved to do nothing but wait for another's write gives its turn, as by Sleep(0).**
+**A365. A thread proved to do nothing but wait for another's write gives its turn, as by Sleep(0).**
 A loop of three instructions round a word, in a thread above the one that is to write it, ran its
 turns out while the writer stood ready, and that one ran only as one passed over for four seconds.
 On Windows' second processor both run at once. So at the end of a turn run out beside a ready

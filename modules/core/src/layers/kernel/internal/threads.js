@@ -2997,7 +2997,7 @@ export function createScheduler(options){
     /**
      * Whether `thread`, its turn run out beside others that are ready, only goes round until one
      * of them writes what it reads: it then stands aside for any of them, of a lower priority
-     * too, as one that calls Sleep(0) does (decisions.md A363).
+     * too, as one that calls Sleep(0) does (decisions.md A365).
      *
      * @param {any} thread
      * @returns {number} the instructions of it run to tell
