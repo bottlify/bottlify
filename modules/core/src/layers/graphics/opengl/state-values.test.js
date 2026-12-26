@@ -72,3 +72,19 @@ test('a counted record\'s floats lent for writing count as changed', ()=>{
     states.numbers(record, 2)[1] = 4;
     assert.notEqual(states.version, before);
 });
+
+test('floats taken from a list are the record\'s own, and raise only where one is another', ()=>{
+    const states = new StateValues();
+    const record = states.counted({ values: [0, 0, 1], kind: 'float' });
+    const from = [0.5, -0.25, NaN];
+    const { version } = states;
+    states.taken(record, 3, from);
+    assert.equal(states.version, version + 1);
+    from[0] = 9;
+    assert.deepEqual([...record.values], [0.5, -0.25, NaN], 'copied');
+    states.taken(record, 3, Float32Array.of(0.5, -0.25, NaN));
+    assert.equal(states.version, version + 1, 'as it was');
+    states.taken(record, 3, [0.5, -0.25, 0]);
+    states.taken(record, 3, [0.5, -0.25, -0]);
+    assert.equal(states.version, version + 3, 'a zero\'s sign is a change');
+});
