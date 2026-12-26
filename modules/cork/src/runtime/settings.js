@@ -405,8 +405,10 @@ export const SETTINGS = {
             + ' diagnostics). Each worker takes 8 MiB of the run\'s memory for it, touched as'
             + ' far as a region needs. `\'counted\'`: the JavaScript alone, counted as with it;'
             + ' `\'layers\'`: what the regions left need counted too, which makes garbage;'
-            + ' `\'alone\'`: a worker with no emitter in JavaScript loaded, 32-bit code'
-            + ' alone, what it has no code for a loss and the interpreter\'s.' },
+            + ' `\'alone\'`: neither the workers nor the threads that run the program load an'
+            + ' emitter in JavaScript (`index-rust.js`), 32-bit code alone; what waits for a'
+            + ' translator is interpreted meanwhile, and what the Rust has no code for is a loss'
+            + ' and the interpreter\'s, as is all of it where no translator can be opened.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },

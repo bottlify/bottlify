@@ -2304,7 +2304,6 @@
   "shortString"
  ],
  "modules/cork/src/emit/memory.js": [
-  "a list to set variables from",
   "an empty default of emitStreamWindow",
   "an empty default of planRegion"
  ],
@@ -2320,10 +2319,6 @@
  ],
  "modules/cork/src/emit/width.js": [
   "an empty default of widthOf"
- ],
- "modules/cork/src/emit/x87.js": [
-  "an empty default of addBcdHelper",
-  "an empty default of addF80Helpers"
  ],
  "modules/cork/src/runtime/batch-record.js": [
   "an empty default of constructor",

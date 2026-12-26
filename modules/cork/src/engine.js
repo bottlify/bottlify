@@ -5,18 +5,10 @@
  */
 
 /**
- * engine - what every engine the core's cpu layer loads has, whatever emits on its thread:
- * the entries are `index.js`, which can emit there, and `index-rust.js`, which cannot.
- *
- * The contract is the core's, not this package's: `engine.js` in the cpu
- * layer says what an engine factory takes and what the runtime it returns
- * must answer, and this module is its implementation. The core reaches an
- * entry through a module URL in its configuration, never through an import.
- *
- * The core's cork host runs over a memory laid out as this package translates
- * against, so it also needs that layout and the arithmetic that sizes the
- * memory. Those are re-exported here for the same reason `createEngine` is:
- * the host reaches them through the module URL, never through an import.
+ * engine - what every engine the core's cpu layer loads has, whatever emits on its thread: the
+ * entries are `index.js`, which can emit there, and `index-rust.js`, which cannot. The contract is
+ * the core's (`engine.js` in its cpu layer); it reaches an entry by the URL in its configuration,
+ * and so the memory's layout and its arithmetic are handed out here too.
  *
  * @typedef {import('../../core/src/layers/cpu/engine.js').EngineEnv} EngineEnv
  * @typedef {import('../../core/src/layers/cpu/engine.js').Runtime} Runtime

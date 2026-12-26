@@ -123,20 +123,13 @@ const FLAGS_ONLY = new Set(['cld', 'std', 'clc', 'stc', 'cmc', 'sahf']);
 const KNOWN_OPS = new Map();
 
 /**
- * What an instruction does to the registers the planner follows: a push, a
- * pop and an add, sub, inc or dec of a register by a constant move it by a
- * known amount; a `mov` from another register and a `lea` off one copy that
- * register's value with the offset; a write it cannot follow gives the
- * register a value of its own; an operation not known here gives every
- * register one.
+ * What an instruction does to the registers the planner follows: moved by a constant, copied from
+ * another with an offset, or given a value of its own, as every one is by an operation not known.
+ * `forward`: DF is known clear, so a string instruction moves its pointers by its size. `word`: a
+ * register's width; in long mode a dword write gives a value of its own, for it zero-extends.
  *
- * @param {import('../decode/decoder.js').Instruction} ins
- * @param {Values} values
- * @param {boolean} [forward]  DF is known clear: a string instruction with no
- *     repeat moves its pointers by its size rather than starting them afresh
- * @param {4 | 8} [word]  a register's width and the stack's slot: in long mode
- *     only a quadword write moves a register by a known amount, a dword one
- *     giving it a value of its own (it zero-extends)
+ * @param {import('../decode/decoder.js').Instruction} ins @param {Values} values
+ * @param {boolean} [forward] @param {4 | 8} [word]
  */
 export function effect(ins, values, forward = false, word = 4){
     const { op, operands, prefixes } = ins;
