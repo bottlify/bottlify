@@ -33,7 +33,11 @@ import { receivedVolume } from './exit-volume.js';
 import { tellOpen } from '../system/link-tell.js';
 import { errorText } from '../system/error-text.js';
 import { openLink } from '@bottlify/cellar';
+import { callInParts } from '../system/answer-parts.js';
 import { linkSide } from '../system/run-link.js';
+
+/** The requests that tell of the engine, as long as a run makes it: answered in parts. */
+const TELLS = /^(?:report|diagnostics|trace|presented|debug\.|guestProfile\.)/;
 
 /**
  * A file of the exit as the worker sent it, in the volume's pieces, with the
@@ -235,7 +239,8 @@ export async function createRemoteApp(wiring){
         {
             traffic.request++;
             onLink(link=>{
-                link.call('engine', 'request', [method, args]).then(value=>{
+                (TELLS.test(method) ? callInParts(link, 'engine', 'told', [method, args])
+                    : link.call('engine', 'request', [method, args])).then(value=>{
                     traffic.answer++;
                     resolve(value);
                 }, e=>reject(gone ? refused(method) : e));

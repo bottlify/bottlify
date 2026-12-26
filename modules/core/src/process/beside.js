@@ -14,6 +14,7 @@ import { CACHE_CALLS } from './run-cache.js';
 import { countersAt, figuresOf } from './figures.js';
 import { toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
+import { callInParts } from '../system/answer-parts.js';
 import { linkSide } from '../system/run-link.js';
 import { translatorSender } from '../system/translator-loans.js';
 import { comHandlers } from '../com-link.js';
@@ -437,7 +438,7 @@ export function processesBeside(deps){
             // The page's input reaches it as the run routes it (`routedInput`).
             // Listed from its start; asked nothing before its worker joined.
             /** @param {string} method @param {any[]} args */
-            const report = (method, args)=>(link ? link.call('report', method, args)
+            const report = (method, args)=>(link ? callInParts(link, 'report', method, args)
                 : Promise.resolve(null));
             /**
              * A process's tables with this side's of its link, which only this thread has: how
@@ -486,7 +487,8 @@ export function processesBeside(deps){
                 worker: true });
             // Its exit, listened for before it is attached: what it says comes from then on.
             const exit = new Promise((resolve, reject)=>{
-                const received = receiveResult(data=>{
+                // cold: once a process
+                const received = receiveResult(()=>link, data=>{
                     if (!('code' in data))
                     {
                         reject(Object.assign(new Error(data.message), {
@@ -515,7 +517,7 @@ export function processesBeside(deps){
                 worker.onMessage(data=>{
                     if (data?.type === 'failed')
                     {
-                        received.result(data);
+                        received.finish(data);
                     }
                     else if (data?.type === 'module')
                     {

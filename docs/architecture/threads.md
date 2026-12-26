@@ -87,6 +87,10 @@ flowchart LR
   meets sending a record Cellar gave up is said as a loss and the side goes on: a pump inside a
   host call never becomes a fault of the program. The page and the keeper place nothing, so what
   they send is bounded by the record the other side gathers.
+- **What tells of the engine crosses in parts** (`system/answer-parts.js`): `report()`, the layers'
+  tables, a process's and an executor's account, a process's last word. They grow with the run and
+  are wanted most where memory is short, so none asks the run's memory for a range: the answer is
+  encoded once and taken 32 KiB at a time, and one broken off is an error, never a part of it.
 - **Page ⇄ engine.** As the run's memory is made, the engine places a Cellar link in it and hands
   the page its end, once (`host/page-link.js`). Only the initial start request precedes the
   link. All later requests, including `run`, use it. The exit code, registry and system library

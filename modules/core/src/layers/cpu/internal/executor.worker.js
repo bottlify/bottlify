@@ -22,6 +22,7 @@ import '../../../system/last-words.js';
 import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
+import { answersInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
 import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
@@ -161,10 +162,12 @@ const report = whole=>(running === null ? null : {
  * Its side of the link to the process (`linkSide`): what the process asks of this worker
  * beside its slices, a report of a game's translator running to hundreds of KB.
  */
-const side = linkSide({ handlers: { translator: loans.handlers, worker: {
-    diagnostics: (/** @type {boolean} */ whole)=>(inGuest ? new Promise(resolve=>{
-        reportsAsked.push({ resolve, whole });
-    }) : report(whole)),
+const inParts = answersInParts();
+const side = linkSide({ handlers: { translator: loans.handlers, parts: inParts.handlers, worker: {
+    diagnostics: async(/** @type {boolean} */ whole)=>inParts.answer(inGuest
+        ? await new Promise(resolve=>{
+            reportsAsked.push({ resolve, whole });
+        }) : report(whole)),
 } }, lost: detail=>{
     if (opened !== null)
     {

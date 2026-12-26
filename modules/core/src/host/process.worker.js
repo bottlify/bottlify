@@ -39,6 +39,7 @@ import { bufferReaching, joined } from '@bottlify/cellar';
 import { ListedProcesses } from '../system/process-directory.js';
 import { askSystem, remoteSystem } from '../system-link.js';
 import { createSharedViews } from '../layers/win32/kernel32/shared-views.js';
+import { answersInParts } from '../system/answer-parts.js';
 import { linkSide } from '../system/run-link.js';
 import { translatorInbox } from '../system/translator-loans.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
@@ -109,14 +110,15 @@ const heapNow = ()=>{
  * @param {import('@bottlify/cellar').Link} link  that side as core uses it (`linkSide`)
  *     `records`: where the
  *     run's translation store keeps its records in the run's cache, read here in place
- * @param {() => void} [built] Marks the end of startup for failure reporting.
- * @param {ReturnType<typeof translatorInbox>} [loans]
+ * @param {(() => void) | undefined} built Marks the end of startup for failure reporting.
+ * @param {ReturnType<typeof translatorInbox> | undefined} loans
+ * @param {ReturnType<typeof answersInParts>} inParts  its long answers, of its link's side
  * @returns {Promise<{ code: number, diagnostics: any, accounts: any, systemLibraries: any,
  *     journal?: { time: number, text: string }[] | null }>} its exit
  *     code, its layers' diagnostics as it ended and the system libraries it knew, as
  *     plain data, or null
  */
-export async function serveProcess(start, here, handlers, link, built, loans){
+export async function serveProcess(start, here, handlers, link, built, loans, inParts){
     const { volume, graphics, display, options, run, windowCells = null,
         cache, records = null, knobs = null } = start;
     /** @type {any} */
@@ -235,7 +237,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     const plainTables = (final = false, whole = final)=>plainOf(()=>tables(whole), message=>[
         { name: 'diagnostics', status: 'error', metrics: { error: message } },
     ], final);
-    handlers.report = {
+    handlers.parts = inParts.handlers;
+    handlers.report = inParts.all({
         // Its counts, or `whole` with what takes a walk (`debug.tables`).
         diagnostics: (/** @type {boolean} */ whole)=>(app ? plainTables(false, whole === true)
             : null),
@@ -267,7 +270,7 @@ export async function serveProcess(start, here, handlers, link, built, loans){
                         message=>[{ name: 'diagnostics', status: 'error',
                             metrics: { error: message } }]), ...lines(each) }))];
         },
-    };
+    });
     handlers.facade = {
         /** @param {string} path  a member of the machine, `debug.read` @param {any[]} args */
         call: async(path, args)=>{
@@ -469,6 +472,7 @@ let toRun = null;
 const bind = (listen, send)=>{
     toRun = send;
     const loans = translatorInbox();
+    const inParts = answersInParts();
     /**
      * What its side of the link answers with, filled by `serveProcess`.
      *
@@ -499,14 +503,15 @@ const bind = (listen, send)=>{
         const running = serveProcess({ ...data, graphics, display }, here, handlers,
             channel, ()=>{
                 starting = false;
-            }, loans);
+            }, loans, inParts);
         // Keep answering through application disposal and the result acknowledgement.
         const serving = channel.serve();
         return Promise.race([running, serving.then(()=>running)]).then(
-            report=>publishResult(channel, report),
+            report=>publishResult(channel, report, inParts),
             (/** @type {any} */ e)=>publishResult(channel, { message: errorText(e), reason: e?.reason,
                 memoryRefused: starting && memoryRefused(e),
-                diagnostics: e?.diagnostics ?? null, accounts: e?.accounts })).finally(async()=>{
+                diagnostics: e?.diagnostics ?? null, accounts: e?.accounts },
+            inParts)).finally(async()=>{
             channel.close();
             await serving;
         });

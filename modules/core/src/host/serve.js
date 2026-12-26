@@ -23,6 +23,7 @@
 import { enginePacing } from './engine-pacing.js';
 import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
 import { linkable, openEngineEnd, placePageLink } from './page-link.js';
+import { answersInParts } from '../system/answer-parts.js';
 import { placeLeaving, whenLeaving } from '../system/leaving.js';
 import { journalPlaces } from './journal-places.js';
 import { createFrameClock } from './frame-clock.js';
@@ -1075,18 +1076,23 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      * answered with its result or its failure as `describe` gives it, input, and
      * whether the page is seen.
      */
-    const linkHandlers = { engine: {
-        /** @param {string} name @param {unknown[]} args */
-        request: async(name, args)=>{
-            try
-            {
-                return linkable(await handle(name, args));
-            }
-            catch (e){
-                const failure = describe(e);
-                throw Object.assign(new Error(failure.message), failure);
-            }
-        },
+    const inParts = answersInParts();
+    /** @param {string} name @param {unknown[]} args */
+    const request = async(name, args)=>{
+        try
+        {
+            return linkable(await handle(name, args));
+        }
+        catch (e){
+            const failure = describe(e);
+            throw Object.assign(new Error(failure.message), failure);
+        }
+    };
+    const linkHandlers = { parts: inParts.handlers, engine: {
+        request,
+        /** The same, answered in parts: what tells of the engine is as long as a run made it.
+         * @param {string} name @param {unknown[]} args */
+        told: async(name, args)=>inParts.answer(await request(name, args)), // cold: a report
         /** @param {import('../layers/input/router.js').HostInputEvent} event */
         input: event=>{
             app?.input.send(event);

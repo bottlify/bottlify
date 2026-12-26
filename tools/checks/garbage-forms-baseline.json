@@ -10059,10 +10059,6 @@
   "end: entries walked": 1,
   "outlivedBy: object answered": 1
  },
- "modules/core/src/process/result.js": {
-  "publishResult: awaited": 1,
-  "receiveResult: object answered": 1
- },
  "modules/core/src/layers/filesystem/internal/bundle/cache.js": {
   "(anonymous): arrow handed over": 1,
   "putOrder: arrow handed over": 1,
@@ -10108,7 +10104,7 @@
   "take: view made": 1
  },
  "modules/core/src/process/beside.js": {
-  "(anonymous): arrow handed over": 8,
+  "(anonymous): arrow handed over": 7,
   "(anonymous): awaited": 11,
   "(anonymous): cleared": 1,
   "(anonymous): key taken off": 3,

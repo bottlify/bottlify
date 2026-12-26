@@ -24,6 +24,7 @@ import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, WORK_WORDS, Word, fram
 import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
+import { callInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { openWorker } from '../../../system/open-worker.js';
 import { translatorSender } from '../../../system/translator-loans.js';
@@ -842,7 +843,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * @returns {Promise<Record<string, any> | null>}
          */
         async diagnostics(whole = true){
-            const asked = link.call('worker', 'diagnostics', [whole]);
+            const asked = callInParts(link, 'worker', 'diagnostics', [whole]);
             const quit = { asleep: false, ended: false };
             let settled = false;
             const done = ()=>{
