@@ -19,9 +19,11 @@
  */
 
 import { writeFileSync } from 'node:fs';
-import { IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS, IDIRECT3DVERTEXBUFFER8_SLOTS } from
-    '../../modules/core/src/layers/graphics/seam/vtables.js';
+import {
+    IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS, IDIRECT3DTEXTURE8_SLOTS, IDIRECT3DVERTEXBUFFER8_SLOTS,
+} from '../../modules/core/src/layers/graphics/seam/vtables.js';
 import { isMain } from '../lib/common.mjs';
+import { madeDraw, madeDrawData } from './d3d-made-draw.mjs';
 import { buildExe } from './make-pe.mjs';
 
 /** @param {number} value */
@@ -48,11 +50,14 @@ const D3DLOCK_DISCARD = 0x2000;
 const VERTEX_BYTES = 120;
 
 /**
- * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean }} [shape]
- *     `buildExe`'s
+ * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean,
+ *     makes?: boolean }} [shape]  `buildExe`'s; `makes`: each draw of a buffer and a texture made
+ *     for it (`d3d-made-draw.mjs`)
  * @returns {Uint8Array}
  */
-export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high = false } = {}){
+export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high = false,
+    makes = false } = {})
+{
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
     for (const [x, y] of [[0, 0], [60, 0], [0, 30], [60, 0], [60, 30], [0, 30]])
@@ -81,6 +86,7 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
             frames: u32(frames),
             world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1].flatMap(f32),
             vertices,
+            ...makes ? madeDrawData() : {},
         },
         code: (/** @type {{ iat: (name: string) => number, at: (name: string) => number }} */
             { iat, at })=>{
@@ -94,7 +100,9 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
             const buffer = (/** @type {string} */ name, /** @type {number[][]} */ args = [])=>[
                 0x8b, 0x35, ...u32(at('buffer')),
                 ...call(slotIn(IDIRECT3DVERTEXBUFFER8_SLOTS, name), args)];
-            const draw = [
+            const draw = makes ? madeDraw({ at, call, device, nine: false,
+                bufferSlot: name=>slotIn(IDIRECT3DVERTEXBUFFER8_SLOTS, name),
+                textureSlot: name=>slotIn(IDIRECT3DTEXTURE8_SLOTS, name) }) : [
                 ...device('SetTransform', [push(D3DTS_WORLD), push(at('world'))]),
                 ...device('SetRenderState', [push(D3DRS_TEXTUREFACTOR), [0x53]]), //  = ebx
                 ...device('SetTextureStageState', [push(0), push(D3DTSS_COLOROP),
