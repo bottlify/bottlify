@@ -3199,6 +3199,10 @@ ticks, and looks for what is over [at a tick](https://learn.microsoft.com/en-us/
 By timeGetTime a wait is never short; by QueryPerformanceCounter it may be, by less than a
 millisecond, as [Sleep's page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
 allows. Rounded up instead, each was n + 1: a limiter on Sleep(16) drew 59 frames a second, not 62.
+Where the clock is behind the
+host's after a stall it catches up in the program's waits, but by more than a millisecond only
+once the event loop has had a turn since the program ran: an answer already on its way ends a wait
+before its time-out does. One that takes the host longer than that turn may still come after it.
 *2026-12-26.*
 
 **A314. Sleep(0) gives its turn to any thread ready, one of lower priority too, on every Windows.**

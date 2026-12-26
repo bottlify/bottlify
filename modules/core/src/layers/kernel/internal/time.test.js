@@ -156,6 +156,23 @@ test('a wait nobody has to sit through is skipped, but never past real time', ()
     assert.equal(clock.diagnostics().skippedMs, 40);
 });
 
+test('a wait is not skipped before the host had a turn to answer the program in', ()=>{
+    let host = 1000;
+    const clock = createClock({ now: ()=>host });
+    host += 300;
+    clock.guestRan();
+    assert.equal(clock.skipTo(1), true, 'what is left of a millisecond passes');
+    assert.equal(clock.heldBack(), false);
+    assert.equal(clock.skipTo(200), false);
+    assert.equal(clock.virtualTime(), 1);
+    assert.equal(clock.heldBack(), true, 'the caller gives the host its turn');
+    clock.hostAnswered();
+    assert.equal(clock.heldBack(), false);
+    assert.equal(clock.skipTo(200), true);
+    assert.equal(clock.virtualTime(), 200);
+    assert.equal(clock.diagnostics().heldJumps, 1);
+});
+
 test('the machine\'s clock has fractions of a millisecond and is not set back with the date', t=>{
     const { now } = createHostClock(()=>null);
     const at = now();
