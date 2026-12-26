@@ -216,8 +216,15 @@ test('a thread that blocks for a record looks again once there is memory to gath
     });
     out.writer.value(bytesOf(10 << 10, 5), NONE);
     out.publish(KIND.BATCH, 1);
+    // Its own time, which only a look and a sleep pass: on a loaded machine the ten milliseconds
+    // were over before the thread came to sleep them.
+    let now = 0;
+    t.mock.method(performance, 'now', ()=>now += 0.01);
     // As a fence waits: a drain, then the bell, which memory given back does not ring.
-    const waits = t.mock.method(Atomics, 'wait');
+    const waits = t.mock.method(Atomics, 'wait', (/** @type {any[]} */ ...given)=>{
+        now += Number(given[3]);
+        return 'timed-out';
+    });
     for (let looks = 0; taken.length === 0 && looks < 3; looks++)
     {
         const seen = into.seen();
