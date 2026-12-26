@@ -256,7 +256,7 @@ export function createPublish(state, onPublished){
         }
         /** @type {RegionRecord} */
         const record = {
-            entry: region.entry, slots: [], table: -1, blocksSent: false,
+            entry: region.entry, slots: [], table: -1, blocksSent: false, madeAt: rt.corkRetired,
             facts: rt.facts.put(summary, words, at),
             entryTop: one.entryTop, hash: region.hash,
             linked: (words[at + FLAGS] & LINKED) !== 0,
