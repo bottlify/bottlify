@@ -8,7 +8,7 @@
  * Whether the thread on the processor only goes round: it comes back to the instruction it stood
  * at with the registers and flags it had, having written nothing and asked neither the clock nor
  * the host. What it does next is then what it did, for ever, until another writes what it reads:
- * a proof, where a share of the time it ran would be a guess (`roadmap/decisions.md` A363).
+ * a proof, where a share of the time it ran would be a guess (`roadmap/decisions.md` A365).
  *
  * The instructions looked at are run, one at a time, so nothing is to be put back.
  */

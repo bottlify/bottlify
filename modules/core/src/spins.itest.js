@@ -6,7 +6,7 @@
 
 /**
  * A thread that looks at a word over and over, above the one that is to write it
- * (`test/fixtures/src/spins.c`): it gives its turn to that one (`roadmap/decisions.md` A363), as
+ * (`test/fixtures/src/spins.c`): it gives its turn to that one (`roadmap/decisions.md` A365), as
  * the two would run at once on Windows' second processor. Told by turns and boosts, not by time:
  * without the rule the writer runs once in the four seconds a passed over thread stands.
  */
