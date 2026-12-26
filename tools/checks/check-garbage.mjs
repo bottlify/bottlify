@@ -39,7 +39,8 @@
  *
  * What came anew or grew and is let in before it is cured is a debt (`debts`): what it may make,
  * what it made before (`was`, 0 for a new one) and who is to cure it, a name written by hand. It is
- * held as any site is, is told at every run, and is a site again only at what it was. `--anew
+ * told at every run, fails past twice what it is listed with, however little of its thread that
+ * is, and is a site again only at what it was. `--anew
  * --before <tree>` finds them by five runs of the other tree too, turn about: a site has grown
  * where its median has and no run of either tree reads as one of the other's. A list says nothing
  * of it, as small sites read tens of times over from run to run.
@@ -91,6 +92,8 @@ const NAMED_BOXES = 5;
  * times over from run to run. A new site is held strictly.
  */
 const GROWN = 4;
+/** And a debt, which is to go and not to grow: the bytes are the largest of five runs already. */
+const DEBT_GROWN = 2;
 /** And the share of its thread's listed bytes a site's growth has to be. */
 const WEIGHS = 0.02;
 /** Runs `--write` takes the median of. */
@@ -271,7 +274,8 @@ export function judge(measured, listed){
             {
                 found.push(unlisted(thread, site, { bytes, line }));
             }
-            else if (steady && bytes > GROWN * allowed && bytes - allowed > WEIGHS * whole)
+            else if (steady && (list.debts?.[site] ? bytes > DEBT_GROWN * allowed
+                : bytes > GROWN * allowed && bytes - allowed > WEIGHS * whole))
             {
                 found.push(`${thread}: ${site}:${line} allocates ${shown(bytes)} bytes a step, `
                     + `${allowed} listed`);

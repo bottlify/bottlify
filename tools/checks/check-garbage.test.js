@@ -175,11 +175,14 @@ test('a listed site is gone only where no window of either run has it', ()=>{
 const owing = (bytes, was)=>({ engine: { sites: { 'big a.js': 4000 }, numbers: 0,
     debts: { [RUN]: { bytes, was, owner: 'the bridge' } } } });
 
-test('a debt is held as a site is: grown it fails, gone it is to be taken off', ()=>{
+test('a debt is held closer than a site: past twice it fails, gone it is to be taken off', ()=>{
     const makes = (/** @type {number} */ bytes)=>judge({ engine: thread({ 'big a.js': 4000,
         ...bytes ? { [RUN]: bytes } : {} }) }, owing(100, 10));
-    assert.deepEqual(makes(100), []);
-    assert.deepEqual(makes(600), [`engine: ${RUN}:2034 allocates 600 bytes a step, 100 listed`]);
+    assert.deepEqual(makes(190), []);
+    assert.deepEqual(makes(210), [`engine: ${RUN}:2034 allocates 210 bytes a step, 100 listed`]);
+    // A site of these bytes may read so: it is under four times, and little of its thread.
+    assert.deepEqual(judge({ engine: thread({ 'big a.js': 4000, [RUN]: 210 }) },
+        { engine: { sites: { 'big a.js': 4000, [RUN]: 100 }, numbers: 0 } }), []);
     assert.match(makes(0)[0], /makes none: take it off/);
     const doubt = thread({ [RUN]: 100 });
     Object.assign(/** @type {any} */ (doubt.sites.get(RUN)), { steady: false, often: true });
