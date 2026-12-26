@@ -707,8 +707,13 @@ async function runChild(exePath, test, settings){
         app.attachLog((/** @type {number} */ _stream, /** @type {string} */ text)=>
             tell(transcript.write(text)));
         app.on('unimplemented', (/** @type {any} */ payload)=>unimplemented.add(payload.import));
-        app.on('divergence', (/** @type {any} */ payload)=>
-            divergences.add(`${payload.api}: ${payload.detail}`));
+        // A loss too: a region left to the interpreter is one, and a run judged by it is not what
+        // it says it is.
+        for (const [event, said] of /** @type {const} */ ([['divergence', ''], ['loss', 'LOST: ']]))
+        {
+            app.on(event, (/** @type {any} */ payload)=>
+                divergences.add(`${said}${payload.api}: ${payload.detail}`));
+        }
         app.on('resolved', (/** @type {any} */ asked)=>{
             if (asked.found === 0)
             {
