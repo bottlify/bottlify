@@ -322,7 +322,8 @@ function assertPagesGiven(asked, shared, m){
 
 test('a relink has a worker compile ahead the functions the program entered, and no other',
     async()=>{
-        const m = machine({ worker: true, translators: 0, relinkAfter: 2, relinkQuiet: 0,
+        const m = machine({ worker: true, translators: 0, relinkAfter: 2,
+            relinkUnrun: true, relinkQuiet: 0,
             batchRegions: 1, maxBatchRegions: 1 }, { shared: true });
         const fake = fakeTranslator();
         const starts = [0x2000, 0x3000];
@@ -379,8 +380,9 @@ test('a batch and a relink hand a worker the pages where they lie when the memor
     + ' and a copy of each only when it is not', async()=>{
     for (const shared of [true, false])
     {
-        const m = machine({ worker: true, translators: 0, relinkAfter: 1, relinkQuiet: 0 },
-            { shared });
+        const m = machine({ worker: true, translators: 0, relinkAfter: 1,
+            relinkUnrun: true, relinkQuiet: 0 },
+        { shared });
         const fake = fakeTranslator();
         try
         {
@@ -641,7 +643,8 @@ test('a region with a function its first call would be felt of waits for it, and
     });
 
 test('nothing takes over running regions while one waits for its large function', async()=>{
-    const { m, fake, published } = await withOneLarge({ relinkAfter: 1, relinkQuiet: 0 });
+    const { m, fake, published } = await withOneLarge({ relinkAfter: 1,
+        relinkUnrun: true, relinkQuiet: 0 });
     try
     {
         for (let turn = 0; turn < 20; turn++)

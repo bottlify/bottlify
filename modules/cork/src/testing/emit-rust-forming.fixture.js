@@ -31,7 +31,7 @@ export const MARKS = 1 << 12;
 export const ROOM = 1 << 20;
 /** The bits of `Asked`'s first word that say the code is read where it runs, and is long mode's. */
 export const LIVE = 4;
-const LONG = 8;
+const LONG = 8, SLOTS_SHUT = 16;
 export const PLACES = { code: CODE_AT, marks: 1 << 20 };
 const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt', 'cut',
     'trap', 'loop', 'fault', 'refused'];
@@ -79,7 +79,8 @@ const wordsOf = (region, bits)=>{
 
 /** What a region is formed under, as a run tells it. @typedef {{ maxBlocks: number,
  *     maxBytes: number, stops: number[], shut: number[], marks?: Uint8Array,
- *     callTargets?: Map<number, number[]>, bases?: [number, number][] }} Under
+ *     callTargets?: Map<number, number[]>, bases?: [number, number][],
+ *     slotHelpers?: boolean }} Under
  *     `marks`: a byte per four of code, wrapping, not zero where code was jumped to; `bases`:
  *     what the program's registers hold */
 /** @type {Under} */
@@ -155,12 +156,13 @@ export function heldWords(entries, facts, buffer){
  *     tell where the code lies are at `places.code` already, as long as `asked.code` */
 export function formHere(rust, asked, places, how = [0, 0]){
     (how[0] & LIVE) === 0 && rust.bytes.set(asked.code, places.code);
-    const { maxBlocks, maxBytes, stops, shut, marks, callTargets, bases = [] } = asked.under
+    const { maxBlocks, maxBytes, stops, shut, marks, callTargets, bases = [],
+        slotHelpers = true } = asked.under
         ?? PLAIN;
     const long = asked.bits === 64;
     marks && rust.bytes.set(marks, places.marks);
-    const words = [how[0] | (long ? LONG : 0), how[1], maxBlocks, maxBytes,
-        marks ? places.marks : 0,
+    const words = [how[0] | (long ? LONG | (slotHelpers ? 0 : SLOTS_SHUT) : 0), how[1], maxBlocks,
+        maxBytes, marks ? places.marks : 0,
         marks ? marks.length - 1 : 0, stops.length, ...stops, shut.length, ...shut,
         ...long ? [bases.length, ...bases.flat()] : [],
         ...[...callTargets ?? []].flatMap(([site, seen])=>[site, seen.length, ...seen])];
@@ -311,7 +313,7 @@ export function* conditioned(regions, seed){
         });
         yield { ...one, top: pick(8), under: { stops: [...stops, ...cuts],
             shut: pick(3) === 0 && page !== one.entry >>> 12 ? [page] : [], ...caps,
-            marks, callTargets, ...long ? { bases: one.under?.bases
+            marks, callTargets, ...long ? { slotHelpers: pick(2) === 0, bases: one.under?.bases
                 ?? Array.from({ length: 16 }, (_, reg)=>
                 /** @type {[number, number]} */ ([reg, pick(4) === 0 ? pick(2 ** 31)
                         : one.at + pick(one.code.length)])).filter(()=>pick(3) > 0) } : {} } };

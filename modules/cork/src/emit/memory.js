@@ -2385,7 +2385,7 @@ const ALIGNED = {
     form: new Int32Array(ALIGNED_KEPT), low: new Float64Array(ALIGNED_KEPT),
 };
 
-/** A block's code begins: nothing is known of what its registers hold. */
+/** A copy of a block's code begins: nothing is known of what its registers hold. */
 export function forgetAligned(){
     ALIGNED.upTo = -1;
 }

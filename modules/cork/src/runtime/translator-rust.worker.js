@@ -13,7 +13,7 @@
 import './last-words.js';
 import { beginRustModule } from '../emit-rust-module.js';
 import { rustEmitterBy } from '../emit-rust-regions.js';
-import { ROOM } from './emitters.js';
+import { NO_STRETCH } from './emitters.js';
 import { translate } from './translating.js';
 
 /** @type {ReturnType<typeof rustEmitterBy> | null} */
@@ -52,7 +52,7 @@ await translate({
         const place = room?.whole() ?? null;
         if (place === null)
         {
-            throw new Error(`a batch's module has no ${ROOM}`);
+            throw new Error(NO_STRETCH);
         }
         const module = beginRustModule(rust, place, layout, features, options, jobs);
         if (typeof module === 'string')

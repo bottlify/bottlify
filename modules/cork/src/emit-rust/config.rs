@@ -14,15 +14,15 @@ use crate::x87_stack::is_x87;
 use crate::width::{State, Width, WIDTH_32, WIDTH_32_PLACED, WIDTH_64};
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 50;
+pub const WORDS: usize = 51;
 
 #[derive(Clone, Copy)]
 pub struct Config {
     pub width: &'static Width,
     /// Long mode's address space in bits, 32 for the 4 GiB window, and its code's 4 GiB block.
-    #[expect(dead_code, reason = "the accesses of long mode")]
     pub space_bits: u32,
-    #[expect(dead_code, reason = "the functions of long mode")]
+    /// Where a space keeps the span of the stores into code, as two quadwords, or 0.
+    pub stale_span: u32,
     pub code_block: u32,
     /// The memory is a memory64: its addresses i64, a frame's entry 8 bytes.
     #[expect(dead_code, reason = "the accesses of long mode")]
@@ -145,7 +145,7 @@ impl Config {
         let tables = TABLES + ram_size;
         let mmu = tables + (3 << 20) + (1 << 18);
         Config {
-            width: &WIDTH_32, space_bits: 32, code_block: 0, memory64: false,
+            width: &WIDTH_32, space_bits: 32, stale_span: 0, code_block: 0, memory64: false,
             flat: false, hash: false, loose: false, by_table: false, check_reads: false, precise: false,
             watch_writes: false, own_windows: false, leaves: [false; 3], closed: false, placed: false, moved: false, shared: false,
             stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size: ram_size as u64,
@@ -169,7 +169,7 @@ impl Config {
         let precise = flag(29);
         Config {
             width: if flag(30) { &WIDTH_64 } else if flag(4) { &WIDTH_32_PLACED } else { &WIDTH_32 },
-            space_bits: words[47], code_block: words[48], memory64: flag(31),
+            space_bits: words[47], stale_span: words[50], code_block: words[48], memory64: flag(31),
             flat: flag(0), hash: flag(1), loose: flag(2), by_table: flag(3), placed: flag(4),
             moved: flag(7), shared: flag(18),
             stack_rebased: flag(5), fixed_loose: flag(6),
@@ -194,6 +194,16 @@ impl Config {
             check: words[41], caller: words[42], libm: words[43],
             arm_host: flag(19),
         }
+    }
+
+    /// The space's pages less one, which keeps an index in their flags.
+    pub fn pages_mask(&self) -> i32 {
+        ((1u64 << (self.space_bits - 12)) - 1) as i32
+    }
+
+    /// The same of a frame's place in the table, four bytes each.
+    pub fn frames_mask(&self) -> i32 {
+        (((1u64 << (self.space_bits - 16)) - 1) * 4) as i32
     }
 
     /// Whether an instruction is of a class the run leaves out, the first it is of: x87, MMX, SSE.

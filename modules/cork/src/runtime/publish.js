@@ -20,7 +20,7 @@ import { turning } from '@bottlify/cellar/advanced';
 import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
-import { ROOM } from './emitters.js';
+import { NO_STRETCH, ROOM } from './emitters.js';
 import { relinkJob } from './relink-forming.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
@@ -469,10 +469,12 @@ export function createPublish(state, onPublished){
         // It stands: what is asked for again from here on is asked anew.
         cameOf(eip, one.entryTop);
         const returned = goneRegions.cameBack(record, one.came);
-        if (!record.linked && !(returned && one.came !== undefined))
+        if (!record.linked
+            && !(returned && (one.came !== undefined || rt.cameTo.has(record.entry))))
         {
-            // A step toward the next relink. Not one this run let go of and the store gave back:
-            // a relink lets go of what was not entered yet, and each return asked for another.
+            // A step toward the next relink. Not one this run let go of that the store gave back,
+            // or that had never been entered: each return of what a relink let go of asked for
+            // another.
             regionsGathered++;
         }
         const spans = rt.madeLog === null ? [] : rt.facts.spans(record.facts);
@@ -658,7 +660,11 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (message.endsWith(ROOM))
+            else if (message === NO_STRETCH && askAgain(metas[i]))
+            {
+                counts.emitters.again++;
+            }
+            else if (message === NO_STRETCH || message.endsWith(ROOM))
             {
                 // The run had no range more to lend it (`lendMore`), or was long in saying so.
                 counts.emitters.again++;

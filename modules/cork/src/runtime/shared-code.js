@@ -341,7 +341,8 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         releaseRelink(){
             Atomics.compareExchange(head, RELINKER, index + 1, 0);
         },
-        /** A relink's records are in the store, for the others to take: `relinksStored` now. */
+        /** A relink is over, its records in the store for the others to take, where there is one:
+         * `relinksStored` now. */
         relinkStored: ()=>Atomics.add(head, RELINKS, 1) + 1,
         /**
          * This executor forms the region at a candidate's key (`keyOf`) and puts its record:
