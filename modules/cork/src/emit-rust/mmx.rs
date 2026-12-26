@@ -197,7 +197,7 @@ impl Emitter<'_> {
             self.b.get(register);
             return;
         }
-        self.prepare(operand, PLAIN);
+        self.prepare_v(operand, PLAIN);
         self.b.get(local::ADDR);
         self.load_guest(LOAD_I64, self.cfg.ram_base);
     }
@@ -208,7 +208,7 @@ impl Emitter<'_> {
             self.mm_written(operand);
             return;
         }
-        self.prepare(operand, STORED);
+        self.prepare_v(operand, STORED);
         self.note_store(8);
         self.b.get(local::ADDR);
     }
@@ -246,16 +246,20 @@ impl Emitter<'_> {
         match one.op {
             EMMS => self.leave_mmx(),
             MOVD if dst.kind == MM => {
-                self.prepare(src, PLAIN);
+                self.prepare_v(src, PLAIN);
                 self.read_op(src);
-                self.b.op(op::EXTEND_U);
+                if src.size < 8 {
+                    self.b.op(op::EXTEND_U);
+                }
                 self.finish_mm(dst);
             }
             MOVD => {
-                self.prepare(dst, PLAIN);
+                self.prepare_v(dst, PLAIN);
                 let offset = self.begin_write(dst);
                 self.read_mm(src);
-                self.b.op(op::WRAP);
+                if dst.size < 8 {
+                    self.b.op(op::WRAP);
+                }
                 self.finish_write(dst, offset, false);
             }
             MOVQ | MOVNTQ => {
@@ -288,7 +292,7 @@ impl Emitter<'_> {
                 self.write_reg(dst, false);
             }
             PINSRW => {
-                self.prepare(src, PLAIN);
+                self.prepare_v(src, PLAIN);
                 self.read_v(dst, 16);
                 self.read_op(src);
                 self.b.lane(v::I16X8_REPLACE_LANE, imm as u8 & 3);
@@ -362,7 +366,7 @@ impl Emitter<'_> {
                 self.write_v(dst);
             }
             CVTPS2PI | CVTTPS2PI => {
-                self.prepare(src, PLAIN);
+                self.prepare_v(src, PLAIN);
                 self.read_v(src, 8);
                 if one.op == CVTPS2PI {
                     self.round_lanes(1, false);
@@ -390,7 +394,7 @@ impl Emitter<'_> {
 
     /// Two doubles to two dwords, one after the other.
     fn doubles_to_ints(&mut self, rounds: bool, dst: &Operand, src: &Operand) {
-        self.prepare(src, PLAIN);
+        self.prepare_v(src, PLAIN);
         self.read_v(src, 16);
         let held = self.scratch(0);
         self.b.set(held);
@@ -401,7 +405,7 @@ impl Emitter<'_> {
                     b.op(scalar::ROUND[1][how]);
                 });
             }
-            self.scalar_to_int(true);
+            self.scalar_to_int(true, 4);
             self.b.set(into);
         }
         self.begin_mm(dst);

@@ -459,7 +459,7 @@ function comparePredicted(e, sorted, from, to, whole){
         const middle = from + to >> 1;
         if (whole)
         {
-            b.localGet(LONG_WIDE).i64const(codeAddress(e, sorted[middle])).op(I64.ltU);
+            b.localGet(LONG_WIDE).i64const(codeAddress(e, guestOf(sorted[middle]))).op(I64.ltU);
         }
         else
         {
@@ -476,7 +476,8 @@ function comparePredicted(e, sorted, from, to, whole){
     {
         if (whole)
         {
-            b.localGet(LONG_WIDE).i64const(codeAddress(e, callee)).op(I64.eq);
+            // A copy formed for one caller lies at its function's address with the caller's key.
+            b.localGet(LONG_WIDE).i64const(codeAddress(e, guestOf(callee))).op(I64.eq);
         }
         else
         {

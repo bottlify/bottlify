@@ -13,7 +13,7 @@
 
 import { FIRST_CALL_BYTES } from './runtime/compiled-ahead.js';
 import { Tables } from './runtime/layout.js';
-import { ROOM } from './runtime/emitters.js';
+import { NO_STRETCH, ROOM } from './runtime/emitters.js';
 import { leftFor } from './emit-rust-regions.js';
 import { moduleUnder } from './emit/module-options.js';
 
@@ -24,7 +24,8 @@ const INDICES = Object.freeze({ materialise: 11, codeHit: 12, spanHit: 13, windo
 const MATH = Object.freeze({ sin: 28, cos: 29, tan: 30, atan2: 31, exp2m1: 32, log2: 33, log1p: 34,
     libm: 43 });
 const STATE_GLOBAL = 9, TABLES_GLOBAL = 10, CHECK_HOOK = 41, CHECK_CALLER = 42;
-const NO_ROOM = `its batch's module has no ${ROOM}`;
+/** Its end is laid out in the emitter's own room, which is to be longer then. */
+const NO_ROOM = `a module's end has no ${ROOM}`;
 /** `module_short`'s answer where no longer room would do. */
 const NEVER = 0xffffffff;
 /** A memory's most pages where none is said. */
@@ -146,10 +147,9 @@ export class RustModule {
         {
             return true;
         }
-        // What the emitter's own room does not hold, a longer one here would not help.
-        const whole = short === NEVER ? 0 : Math.ceil(short / 4) * 4;
-        const bytes = this.room.grow?.(whole) ?? 0;
-        if (short === NEVER || bytes < this.room.bytes + whole)
+        const whole = Math.ceil(short / 4) * 4;
+        const bytes = short === NEVER ? 0 : this.room.grow?.(whole) ?? 0;
+        if (bytes < this.room.bytes + whole)
         {
             return false;
         }
@@ -169,9 +169,10 @@ export class RustModule {
 
     /** Takes the functions of the region the Rust emitted last: the first one's index. */
     emitted(){
-        if (!this.#holds(this.exports.module_short_of() >>> 0))
+        const short = this.exports.module_short_of() >>> 0;
+        if (!this.#holds(short))
         {
-            throw new Error(NO_ROOM);
+            throw new Error(short === NEVER ? NO_ROOM : NO_STRETCH);
         }
         this.nextFunction += this.rust.words[14];
         return this.exports.module_add(0, 0);

@@ -36,8 +36,17 @@ impl Emitter<'_> {
             JECXZ | BOUND | PREFETCH | PREFETCHW | PREFETCHNTA | PREFETCHT0 | PREFETCHT1
                 | PREFETCHT2 | LFENCE | MFENCE | SFENCE | CLFLUSH => {}
             LOOP | LOOPE | LOOPNE => {
+                if self.is_long() && !one.near {
+                    let whole = self.register(1);
+                    self.b.get(whole).i64(1).op(op::SUB_64).set(whole);
+                    return;
+                }
                 self.push_register(1);
                 self.b.i32(1).op(op::SUB);
+                if self.is_long() {
+                    // By ecx, the half above it gone.
+                    return self.write_own(1, 4, false);
+                }
                 if one.near {
                     self.b.i32(0xffff).op(op::AND);
                 }
@@ -72,7 +81,15 @@ impl Emitter<'_> {
             POPCNT => {
                 self.prepare(src, THROUGH);
                 self.read_op(src);
-                self.b.op(op::POPCNT).set(local::T1).get(local::T1);
+                if size == 8 {
+                    self.b.op(op::POPCNT_64).op(op::WRAP);
+                } else {
+                    self.b.op(op::POPCNT);
+                }
+                self.b.set(local::T1).get(local::T1);
+                if size == 8 {
+                    self.b.op(op::EXTEND_U);
+                }
                 self.write_own(dst.reg, size, false);
                 if live {
                     self.eager_write(ARITH_FLAGS);
@@ -80,6 +97,7 @@ impl Emitter<'_> {
                     self.or_flag(ZF);
                 }
             }
+            CRC32 | MOVBE if size == 8 || dst.size == 8 => self.refuse(Refused::NoLowering),
             CRC32 => self.checksum(dst, src),
             MOVNTI => {
                 self.prepare(dst, THROUGH);
@@ -240,13 +258,16 @@ impl Emitter<'_> {
         let bits = size as i32 * 8;
         let left = one.op == RCL;
         self.prepare(dst, PLAIN);
-        if !self.rotation_count(&one.ops[1]) {
-            return;
+        if !self.rotation_count(&one.ops[1], size) {
+            return self.unmoved(dst);
         }
         self.push_flag(CF);
         self.b.set(T2);
         if live {
             self.materialise();
+        }
+        if size == 8 {
+            return self.rotate_carry_whole(dst, &one.ops[1], left, live);
         }
         self.b.get(COUNT).i32(bits + 1).op(op::REM_U).op(op::EXTEND_U).set(T64B);
         let offset = self.begin_write(dst);

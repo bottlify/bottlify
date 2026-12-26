@@ -65,9 +65,8 @@ import { TRANSFER_CHECKS_VARIANT } from './cache.js';
  * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`);
  * `how`: of a relink, whence each job's function came: `taken`, or `emitted: ` and why;
  * `rustBytes`: the room the emitter in Rust had, which a region failed for want of may have more of
- * (`wantsRoom`); `moduleShort`: the room given for its module was too little for all it was asked.
- * @typedef {BuiltModule & { options: string, how?: string[], rustBytes?: number,
- *     moduleShort?: boolean }} BuiltBatch
+ * (`wantsRoom`).
+ * @typedef {BuiltModule & { options: string, how?: string[], rustBytes?: number }} BuiltBatch
  */
 
 /**
@@ -226,6 +225,7 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
         }
         const { entryTop, checked, copies, precision, floats, ownWindows, frameFallback } = job;
         const { entry, hash } = 'region' in job ? job.region : job;
+        const before = m.functions.length;
         try
         {
             const found = replay?.take?.(index, under, m);
@@ -256,8 +256,6 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
                     return;
                 }
                 say(index, `emitted: ${found}`);
-                // The emitter adds the function only once the region is written,
-                // so a region it fails on leaves the module as it was.
                 const translation = apart ?? emitRegion(context,
                     /** @type {import('../region.js').Region} */ (region), told);
                 functionIndex = translation.functionIndex;
@@ -277,6 +275,9 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
             }
         }
         catch (e){
+            // Its loops' copies are put in before its own: left there they would be read back as
+            // the functions of the region before it (`ModuleFunctions`).
+            m.functions.length = before;
             rows.failed(index, (e instanceof Error ? e.message : String(e)).slice(0, 160));
         }
     };
