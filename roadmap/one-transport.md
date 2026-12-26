@@ -1,6 +1,6 @@
 # One transport: the guest's ring read by the graphics worker
 
-Status: steps 1 and 2 done, the rest a plan. 2026-12-24. Card cellar-move, item 25. The counts are from
+Status: steps 1 and 2 done, the rest a plan. 2026-12-24, Direct3D 2026-12-26. Card cellar-move, item 25. The counts are from
 `tools/bench/gl-ring-draws.mjs` (Doom 3's frame by its shape: 989 draws, lists of 100 indices, node
 24, a fake GPU) and from Doom 3 on the test machine where said. What was not measured is marked so.
 
@@ -117,6 +117,40 @@ One context, in the worker, and one ring from the guest to it.
    step 3 allows.
 5. **The worker reads the guest's ring**, and the second writing goes with it: 8 % of what the ring
    costs now, so last.
+
+## Direct3D 8 and 9
+
+Measured 2026-12-26 on dev d51215313c, nothing of it landed but the last paragraph. The ring goes to
+the worker as its bytes; the engine besides makes every call on a device of its own that draws
+nothing, and no command of these versions has a `knownFrom`, as OpenGL's have. What that is worth:
+the calls left out there by a switch in the code, `d3d9-ring-draws.mjs`, 2,400 draws a frame, node
+24.24.0, three runs an arm, the engine's thread, median ms a frame. In the bench's four frames, 8 of
+each compared, what the GPU was asked stayed the same in every row; none of them has a getter, a
+state block or two processes' memory, so that says nothing of those.
+
+| left out on the engine's device | `--stream shader` | `--stream states` |
+| --- | --- | --- |
+| nothing | 4.0 | 7.5 |
+| shader constants | 3.5 | 6.2 |
+| and render, stage and sampler states, matrices | 3.3 | 4.8 |
+| and textures | 3.3 | 4.6 |
+| and streams, indices and draws: all of the frame | 1.7 | 3.1 |
+
+What needs each of them there:
+
+- **Draws, streams and indices** cannot go as they are: a draw says which bytes of a dynamic buffer
+  the worker is lent, and that a target was drawn into. A draw whose streams and indices are all
+  static asks for neither, so it could.
+- **Render, sampler and stage states, matrices**: the block has them for the getters. A state block
+  captures them from the device, and a draw processed in software reads some.
+- **Shader constants**: `Get*ShaderConstant*` and state blocks. The worker could answer, but a program
+  that asks in a frame would wait for it each time, where Windows answers at once: so the block has
+  to hold them, or the questions be counted first (step 3).
+
+So the order is: count the questions; states, from the block; constants, once they have a place to
+be answered from; draws over static buffers. Until then the calls are only made cheaper: those of
+numbers alone are read from the record where it lies (`play`), 12 to 15 % of the engine's thread and
+6 to 10 % of the worker's in the same bench.
 
 ## Does it pay
 
