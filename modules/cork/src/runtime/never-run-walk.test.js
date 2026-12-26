@@ -14,7 +14,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MODE_64 } from '../decode/decoder.js';
 import { branchingProgram, wordsOf } from '../testing/branching-program.js';
-import { calleesOf, formRegion, formedWith, waysOn } from '../region.js';
+import { calleesOf, formRegion, waysOn } from '../region.js';
+import { formedWith } from '../region-told.js';
 
 const BASE = 0x1000;
 

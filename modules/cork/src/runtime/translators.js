@@ -25,8 +25,7 @@ import { LENT_WORDS, LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
 import { translatorHere } from './translator-here.js';
 import { openTranslationWorker } from './translator.js';
 import { giveRustEmitter } from '../emit-rust-file.js';
-import { usesX87 } from './variants.js';
-import { startAt, startsOf } from './summary.js';
+import { startAt, startsOf } from './standing-region.js';
 
 /** @typedef {import('./state.js').Pending} Pending */
 /** @typedef {import('./state.js').Translator} Translator */
@@ -185,7 +184,7 @@ export function createTranslators(state){
      * work waited - it emits nothing, and the pool took the last one back as idle. */
     const translatorDemand = ()=>rt.emittedHereMs + wanted;
     /** The top a formed region's blocks will be entries at. @param {any} one */
-    const coveredTop = one=>(usesX87(one.region) ? one.entryTop : ANY_TOP);
+    const coveredTop = one=>(rt.usesX87(one.region) ? one.entryTop : ANY_TOP);
     /**
      * Where the blocks of formed regions will be entries once they are published: at
      * any top, or at its entry's where one has x87 in it -- a block whose stack
@@ -281,6 +280,7 @@ export function createTranslators(state){
         // Code written all the while is left to the host's counts.
         if (met.countOf(one.region.entry, one.entryTop, AGAINS) >= AGAIN_MOST)
         {
+            rt.hotWaits.left(one.region.entry, 'asked for again in vain');
             return false;
         }
         met.add(one.region.entry, one.entryTop, AGAINS);

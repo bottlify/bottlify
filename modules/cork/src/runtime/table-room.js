@@ -34,9 +34,11 @@ export function createTableRoom(state, onNoTables){
     let refusedAt = 0;
     let pause = AGAIN_MS;
     let refusedBefore = 0;
+    let armed = false;
     /** The addresses that wait, by their keys. @type {Map<number, number>} */
     const waiting = new Map();
     const askAgain = ()=>{
+        armed = false;
         if (rt.workerClosed)
         {
             return;
@@ -89,11 +91,21 @@ export function createTableRoom(state, onNoTables){
             }
             return without(/** @type {A} */ (a), /** @type {B} */ (b));
         },
+        /** What waits is asked for once more, though it be no candidate of its own. */
+        lookWithRoom(){
+            counts.noTables++;
+            if (!armed)
+            {
+                armed = true;
+                setTimeout(askAgain, pause);
+            }
+        },
         /** A candidate waits for room, in no batch. @param {number} eip @param {number} top */
         askWithRoom(eip, top){
             candidates.land(eip, top);
-            if (waiting.size === 0)
+            if (!armed)
             {
+                armed = true;
                 setTimeout(askAgain, pause);
             }
             waiting.set(keyOf(eip, top), eip);

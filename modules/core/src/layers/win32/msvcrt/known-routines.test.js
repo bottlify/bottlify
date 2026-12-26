@@ -16,7 +16,7 @@ import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../../../../../cork/src/testing/machine.js';
-import { routineHelper } from '../../../../../cork/src/helpers.js';
+import { routineHelper } from '../../../../../cork/src/helper-list.js';
 import { CORPUS, load, machine, run as runLong }
     from '../../../../../cork/src/testing/long-machine.js';
 import { pageFlagsAt } from '../../../../../cork/src/runtime/layout.js';

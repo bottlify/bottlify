@@ -106,6 +106,8 @@ test('what turns hot after a rest is translated, on each of two threads',
             {
                 const { times, ms, longestMs } = /** @type {any} */ (
                     one.host.cork().diagnostics()).noTranslator;
+                assert.equal(/** @type {any} */ (one.host.cork().diagnostics()).refused?.batch
+                    ?? 0, 0, 'no module refused');
                 assert.ok(times > 0 && longestMs > 0 && ms >= longestMs, 'the wait is told');
             }
             assert.deepEqual(threads.flatMap(one=>one.losses), []);

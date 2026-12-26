@@ -13,7 +13,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from '../machine.js';
-import { formRegion, formedWith } from '../region.js';
+import { formRegion } from '../region.js';
+import { formedWith } from '../region-told.js';
 
 const MAIN = 0x1000;
 const F = 0x3000;

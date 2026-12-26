@@ -20,9 +20,8 @@ import { bufferNow } from './buffer-now.js';
 import { CallSamples } from './call-samples.js';
 import { storedIn } from './stored-functions.js';
 import { relinkPages } from './emit-jobs.js';
-import { relinkJob } from './relink-forming.js';
+import { relinkJob } from './relink-job.js';
 import { readableFrameOffset } from './pages.js';
-import { formAgain } from './first-form.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Placed} Placed */
@@ -171,7 +170,7 @@ export function createRelink(state){
     const { clock, codeBase, codeShared, emitLayout, entries, formOptions, found,
         layout, ramOf, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitOptions,
-        finishBatch, forgetClosed, formAt, freeTranslator, logOf, placedLive,
+        finishBatch, forgetClosed, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stampOf, translatorReady
     } = rt;
     /** The chunks of running regions a relink still has to gather, or null between
@@ -1277,7 +1276,9 @@ export function createRelink(state){
             return { ...rt.firstOf(entry, entryTop), again, ...as };
         }
         const formedAt = clock();
-        const made = rt.withTables(()=>formAgain(told=>formAt(entry, told), again), ()=>null);
+        const { former } = rt;
+        const made = former === null ? null
+            : rt.withTables(former.anew, ()=>null, entry, again);
         counts.formingMs += clock() - formedAt;
         if (made === null)
         {
@@ -1479,7 +1480,7 @@ export function createRelink(state){
      */
     const reformStep = store=>{
         // A part left from the last batch is due even without new samples.
-        if (!reformDue() || !rt.mayHaveTables() && !rt.asksFirst())
+        if (!reformDue() || (rt.former === null || !rt.mayHaveTables()) && !rt.asksFirst())
         {
             return false;
         }
@@ -1556,7 +1557,7 @@ export function createRelink(state){
     const againStep = store=>{
         const formed = [];
         const apart = rt.asksFirst();
-        if (!apart && !rt.mayHaveTables())
+        if (!apart && (rt.former === null || !rt.mayHaveTables()))
         {
             return false;
         }

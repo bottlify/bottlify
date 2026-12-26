@@ -32,7 +32,7 @@ import { formRegion, formShared, instructionCount, releaseBlocks } from './regio
 import { REGION_BLOCKS } from './region-limits.js';
 import { emitBatch, relinkBatch } from './runtime/emit-built.js';
 import { relinkPages } from './runtime/emit-jobs.js';
-import { relinkJob } from './runtime/relink-forming.js';
+import { relinkJob } from './runtime/relink-job.js';
 import { formBatch } from './runtime/first-forming.js';
 import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
 import { summaryOf, trackedAt } from './runtime/summary.js';

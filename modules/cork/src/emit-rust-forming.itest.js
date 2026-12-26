@@ -18,7 +18,8 @@ import { createMemory } from '@bottlify/cellar';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { BEFORE, createRustEmitter, wordAt } from './emit-rust.js';
 import { MODE_64, decode } from './decode/decoder.js';
-import { basesBy, formRegion } from './region.js';
+import { basesBy } from './region-told.js';
+import { formRegion } from './region.js';
 import { ANY_TOP, createEntries } from './runtime/entries.js';
 import { formFirst } from './runtime/first-form.js';
 import { heldTables } from './runtime/held-reader.js';
@@ -38,7 +39,8 @@ import { APART, FLOW_AT, FUNCTIONS, LIVE, MARKS, PLAIN, ROOM, answered, compare,
     flowProgram, formHere, heldWords, keptOf, optionsOf, readerOf, reference, withHelpers,
 } from './testing/emit-rust-forming.fixture.js';
 import { WIDTHS } from './runtime/region-words.js';
-import { sourcesOf, summaryOf } from './runtime/summary.js';
+import { summaryOf } from './runtime/summary.js';
+import { sourcesOf } from './runtime/standing-region.js';
 import { SUMMARY_PARTS } from './runtime/summary-words.js';
 import { builtWords } from './testing/built-words.fixture.js';
 import { random } from './testing/sequences.js';

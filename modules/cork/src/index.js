@@ -13,6 +13,9 @@ import * as emitter from './runtime/emit-built.js';
 import { engineBy } from './engine.js';
 
 export * from './engine.js';
+// The reference the interpreter in wasm is tested against, and a write trace runs on.
+export { interpret, blockState, forgetRuns } from './interp.js';
+export { interpret64, blockState64 } from './interp64.js';
 export { createMachine } from './machine.js';
 export { regionModule } from './region-module.js';
 export { replaySlice } from './testing/differential.js';

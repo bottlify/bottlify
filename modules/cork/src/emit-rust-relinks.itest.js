@@ -17,9 +17,10 @@ import { imageEntries, images, IMAGE_BASE, RUN_OPTIONS } from '../../../tools/li
 import { loadRustEmitter } from './emit-rust-file.js';
 import { rustEmitter } from './emit-rust-told.js';
 import { emitFirstBy } from './emit/region.js';
-import { formRegion, formedWith } from './region.js';
+import { formRegion } from './region.js';
+import { formedWith } from './region-told.js';
 import { relinkBatch } from './runtime/emit-built.js';
-import { relinkJob } from './runtime/relink-forming.js';
+import { relinkJob } from './runtime/relink-job.js';
 import { formOptionsOf } from './runtime/form-options.js';
 import { DEFAULTS } from './runtime/settings.js';
 import { ALONE, batchOptions, LEAST, memory } from './testing/emit-rust.fixture.js';

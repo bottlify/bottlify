@@ -22,7 +22,8 @@ import { copyLoopOf } from './emit/copy-loop.js';
 import { planInTables } from './emit/memory.js';
 import { emitFirstBy } from './emit/region.js';
 import { closeTables, openTables } from './emit/workspace.js';
-import { fingerprint, RUNTIME_HELPERS, routineKinds } from './helpers.js';
+import { RUNTIME_HELPERS, routineKinds } from './helpers.js';
+import { fingerprint } from './fingerprint.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { RUST_MOST } from './runtime/emitters.js';
@@ -580,6 +581,8 @@ test('an address taken under a segment prefix is the address alone: the same', (
 
 /** The prefixes a form is tried under: none, each size's, the repeats, segments and the lock. */
 const UNDER = [[], [0x66], [0x67], [0xf2], [0xf3], [0x64], [0x65], [0x36], [0x3e], [0xf0]];
+/** What no region takes, the interpreters' alone. */
+const SYSTEM_STORES = ['sldt', 'str', 'sgdt', 'sidt', 'smsw'];
 /** Operations with code but for a form: another port than the host's, a nested frame, a store in
  * a segment of its own, and a processor's name where the code does not know whose it is. */
 const IN_PART = ['cpuid', 'enter', 'maskmovdqu', 'maskmovq', 'out'];
@@ -591,6 +594,8 @@ test('every operation the decoder knows, in each form and under each prefix: tak
         bytes: [0xd8 | k >> 3], row: k & 7 }))];
     /** @type {{ op: string, code: number[], short: boolean, emit: () => any }[]} */
     const asked = [];
+    // Counted with those skipped, so that a form keeps its set whatever others no region takes.
+    let tried = 0;
     for (const { op, prefix, bytes, row } of forms)
     {
         for (const under of UNDER)
@@ -602,11 +607,11 @@ test('every operation the decoder knows, in each form and under each prefix: tak
                     1, 2, 0, 0, 0, 0x90, 0x8b, 0x04, 0x24, 0xc3];
                 const region = formRegion(address=>code[address - 0x80000] ?? 0xc3, 0x80000);
                 const [first] = region.blocks[0].instructions;
+                const { layout, features, options, job } = sets[tried++ % sets.length];
                 if (first === undefined)
                 {
                     continue;
                 }
-                const { layout, features, options, job } = sets[asked.length % sets.length];
                 asked.push({ op: op === 'x87' ? op : first.op, code, short: under[0] === 0x67,
                     emit(){
                         const { module, rows, bodies } = emitBatch([{ region, ...job, copies: true,
@@ -618,7 +623,7 @@ test('every operation the decoder knows, in each form and under each prefix: tak
     }
     const met = new Set(asked.map(({ op })=>op));
     assert.deepEqual(TABLE_FORMS.map(({ op })=>op).filter(op=>!met.has(op)
-        && !CONDITIONAL.test(op)), []);
+        && !CONDITIONAL.test(op)), SYSTEM_STORES);
     emitFirstBy(null);
     const wanted = asked.map(({ emit })=>emit());
     sameByRust(asked.map(({ emit })=>emit), wanted,
@@ -657,7 +662,7 @@ test('seeded programs of any instruction, `loop` and `jecxz` among them: every o
         const every = PLAIN_FORMS.map(({ op })=>op).filter(op=>!CONDITIONAL.test(op)
             && !/^(set|cmov)/.test(op));
         assert.deepEqual([...every, 'loop', 'loope', 'loopne', 'jecxz', 'exit loop', 'exit fault',
-            'exit trap', 'exit refused'].filter(form=>!met.has(form)), []);
+            'exit trap', 'exit refused'].filter(form=>!met.has(form)), SYSTEM_STORES);
     });
 
 test('large regions, dense in stores and branches: the most room a worker has does for each', ()=>{
