@@ -140,7 +140,8 @@ export function createBridgeModule(){
                 ? answeringFor : null);
             /** @template T @param {any} thread @param {() => T} fn @returns {T} */
             const answering = (thread, fn)=>{
-                const [before, at] = [answeringFor, answeringAt];
+                const before = answeringFor;
+                const at = answeringAt;
                 answeringFor = thread;
                 answeringAt = state.parking?.depth ?? 0;
                 try
@@ -224,7 +225,7 @@ export function createBridgeModule(){
                 cpu.registerTrap(name, popBytes, options);
 
             state.callbacks = createCallbacks({ cpu, kernel, memory, reserveTrap,
-                regionAt: memory.find });
+                regionAt: memory.find, release: call=>state.dispatcher.release(call) });
 
             /**
              * An answer that comes after its call returned to the dispatcher, as

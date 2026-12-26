@@ -32,6 +32,7 @@
  */
 
 import { wholeAddress } from '../../../system/address.js';
+import { KeptList } from '../../../system/kept-list.js';
 
 /**
  * What a 64-bit thread is sent to first when a routine is called with
@@ -67,10 +68,12 @@ const LONG_FRAME_SLOTS = 10;
  * @param {any} deps.memory
  * @param {(name: string, popBytes: number, options?: object) => { id: number, address: number }}
  *        deps.reserveTrap
- * @param {(address: number) => { name: string, kind: string } | undefined} [deps.regionAt]
- *        What the process has at an address: a routine is not called where it has nothing.
+ * @param {(address: number) => any} [deps.regionAt]  A region, none where nothing is to be called.
+ * @param {(call: any) => void} [deps.release]  A suspended call answered and done with.
  */
-export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = undefined }){
+export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = undefined,
+    release = ()=>{} })
+{
     /** The stub every guest callback returns to. Taken on first use, once. */
     /** @type {number | null} */
     let sentinelId = null;
@@ -156,15 +159,22 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         resolver = resolve;
     };
 
-    /** @param {any} thread */
-    const callbackFrames = thread=>(thread.callbackFrames ??= []);
+    /**
+     * @typedef {{ frameBase: number, extent: number, epoch: number, now: boolean, entry: number,
+     *     by: string, since: number,
+     *     settle: ((value: number, high?: number) => void) | null }} CallbackFrame
+     */
+    /** @param {any} thread @returns {KeptList<CallbackFrame>} */
+    const callbackFrames = thread=>(thread.callbackFrames ??= new KeptList());
+    /** Those whose routine returned, for the next to be built in. @type {KeptList<CallbackFrame>} */
+    const spareFrames = new KeptList();
     /**
      * @param {any} thread
-     * @returns {{ name: string, restingStack: number, hostReturn: number, callerStack?: number,
-     *     at?: number,
-     *     sent?: { eip: number, esp: number, registers: Record<string, any> | null } }[]}
+     * @returns {KeptList<{ name: string, restingStack: number, hostReturn: number,
+     *     callerStack?: number, at?: number,
+     *     sent?: { eip: number, esp: number, registers: Record<string, any> | null } }>}
      */
-    const hostCalls = thread=>(thread.hostCalls ??= []);
+    const hostCalls = thread=>(thread.hostCalls ??= new KeptList());
     /**
      * Where a call's answer sends its thread, under what another thread sent it to meanwhile
      * (`sendOn`).
@@ -176,6 +186,15 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     const sentOver = (call, where)=>(call?.sent === undefined ? where
         : { ...where, eip: call.sent.eip, esp: call.sent.esp,
             registers: { ...where.registers, ...call.sent.registers } });
+
+    /**
+     * Where a thread is sent, back from a call answered or into a routine: one record, which the
+     * kernel reads at once.
+     *
+     * @type {{ eip: number, esp: number, returnValue: number | bigint,
+     *     registers?: Record<string, number> }}
+     */
+    const answeredAt = { eip: 0, esp: 0, returnValue: 0, registers: undefined };
 
     /** @param {any} thread */
     const finishCall = thread=>{
@@ -202,7 +221,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     /** The call `thread` is in, by name. @param {any} thread */
     const innermost = thread=>{
         const suspended = hostCalls(thread);
-        return suspended.length > 0 ? suspended[suspended.length - 1].name : '';
+        return suspended.count > 0 ? suspended.items[suspended.count - 1].name : '';
     };
 
     /**
@@ -225,9 +244,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     function restingStack(thread){
         const frames = callbackFrames(thread);
         const suspended = hostCalls(thread);
-        const frame = frames.length > 0 ? frames[frames.length - 1].frameBase : undefined;
-        const call = suspended.length > 0
-            ? suspended[suspended.length - 1].restingStack
+        const frame = frames.last()?.frameBase;
+        const call = suspended.count > 0
+            ? suspended.items[suspended.count - 1].restingStack
             : undefined;
         if (frame === undefined || call === undefined)
         {
@@ -266,25 +285,25 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             return;
         }
         const frames = callbackFrames(thread);
-        let top = frames.length;
-        while (top > 0 && frames[top - 1].epoch === epoch)
+        let top = frames.count;
+        while (top > 0 && frames.items[top - 1].epoch === epoch)
         {
             top--;
         }
         let cut = top;
-        while (cut > 0 && wholeAddress(frames[cut - 1].extent) <= stack
-            && onStack(thread, wholeAddress(frames[cut - 1].frameBase)))
+        while (cut > 0 && wholeAddress(frames.items[cut - 1].extent) <= stack
+            && onStack(thread, wholeAddress(frames.items[cut - 1].frameBase)))
         {
             cut--;
         }
         if (cut < top)
         {
-            frames.splice(cut, top - cut);
+            frames.drop(cut, top - cut);
         }
         const suspended = hostCalls(thread);
-        while (suspended.length > 0
-            && wholeAddress(suspended[suspended.length - 1].restingStack) < stack
-            && onStack(thread, wholeAddress(suspended[suspended.length - 1].restingStack)))
+        while (suspended.count > 0
+            && wholeAddress(suspended.items[suspended.count - 1].restingStack) < stack
+            && onStack(thread, wholeAddress(suspended.items[suspended.count - 1].restingStack)))
         {
             suspended.pop();
             pending--;
@@ -309,6 +328,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     const returnAt = (at, address)=>(cpu.bits() === 64 ? quad(at, address)
         : memory.writeU32(at, address >>> 0));
 
+    /** The quadwords of a 64-bit routine's frame. @param {(number | bigint)[]} args */
+    const longSlots = args=>LONG_FRAME_SLOTS + Math.max(0, args.length - 4);
+
     /**
      * A 64-bit routine's frame below `resting`: the routine's quadword below
      * it, then RCX, RDX, R8 and R9, for `LONG_CALL_CODE` to pop, then the
@@ -325,11 +347,10 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      * to the guest whole.
      *
      * @param {number} resting @param {(number | bigint)[]} args @param {number} entry
-     * @returns {{ frameBase: number, extent: number, start: number }} `start` the stack
-     *     the thread starts on, the routine's quadword
+     * @returns {number} the frame's base, the routine's quadword right below it
      */
     function longFrame(resting, args, entry){
-        const slots = LONG_FRAME_SLOTS + Math.max(0, args.length - 4);
+        const slots = longSlots(args);
         const below = resting - slots * 8 - 8;
         const frameBase = below - below % 16 + 8;
         for (let index = 0; index < slots; index++)
@@ -352,21 +373,21 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         quad(frameBase + 32, sentinelAddress);
         // The routine, popped first (`LONG_CALL_CODE`): below the frame, so the
         // stack the routine starts on is the frame's alone.
-        quad(frameBase - 8, BigInt(entry));
-        return { frameBase, extent: frameBase + slots * 8, start: frameBase - 8 };
+        quad(frameBase - 8, entry);
+        return frameBase;
     }
 
     /**
      * Builds a callback's frame below where the thread's stack rests and
      * records it: what `call` and `callNow` both do before sending the thread.
      *
-     * @param {{ thread: any, entry: number, args: (number | bigint)[], stackAtRest?: number,
-     *     by: string,
-     *     settle: (value: number) => void, now: boolean }} call
+     * @param {any} thread @param {number} entry @param {(number | bigint)[]} args
+     * @param {number | undefined} stackAtRest @param {string} by
+     * @param {(value: number, high?: number) => void} settle @param {boolean} now
      * @returns {number} the stack the thread starts on: the frame's base, or below it the
      *     routine's quadword a 64-bit thread pops first
      */
-    function enter({ thread, entry, args, stackAtRest, by, settle, now }){
+    function enter(thread, entry, args, stackAtRest, by, settle, now){
         if (!thread)
         {
             throw new Error('bridge: a guest callback needs a thread to run on');
@@ -441,13 +462,10 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                     + ' which has nowhere to start a callback');
             }
         }
-        let frameBase = resting - 4 * (args.length + 2);
-        let extent = resting;
-        let start = frameBase;
-        if (long)
-        {
-            ({ frameBase, extent, start } = longFrame(resting, args, entry));
-        }
+        const frameBase = long ? longFrame(resting, args, entry)
+            : resting - 4 * (args.length + 2);
+        const extent = long ? frameBase + longSlots(args) * 8 : resting;
+        const start = long ? frameBase - 8 : frameBase;
         // And it must not land on another thread's stack. Three separate
         // defects have written a callback frame there -- each time because
         // the resting position was read from something that had moved on
@@ -491,10 +509,19 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         // the routine's own: that one is a wait like any other.
         const late = thread.awaitingHost === true;
         calls++;
-        deepest = Math.max(deepest, frames.length + 1);
+        deepest = Math.max(deepest, frames.count + 1);
         noteStarted(entry, by, thread.name);
-        frames.push({ frameBase, extent, settle, epoch: late ? -1 : epoch, now, entry, by,
-            since: Date.now() });
+        const frame = spareFrames.pop() ?? { frameBase: 0, extent: 0, epoch: 0, now: false,
+            entry: 0, by: '', since: 0, settle: null };
+        frame.frameBase = frameBase;
+        frame.extent = extent;
+        frame.epoch = late ? -1 : epoch;
+        frame.now = now;
+        frame.entry = entry;
+        frame.by = by;
+        frame.since = Date.now();
+        frame.settle = settle;
+        frames.push(frame);
         // Off to run guest code, whatever it was doing before.
         outside.delete(innermost(thread));
         thread.awaitingHost = false;
@@ -502,30 +529,26 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     }
 
     /**
-     * Where a thread sent into `entry` starts, and the registers it starts
-     * with besides the caller's: the routine itself in a 32-bit process, the
+     * Where a thread sent into `entry` starts: the routine itself in a 32-bit process, the
      * call code that pops the routine off the frame in a 64-bit one.
      *
-     * @param {number} entry @param {Record<string, number>} [registers]
-     * @returns {{ eip: number, registers?: Record<string, number> }}
+     * @param {number} entry
      */
-    const startOf = (entry, registers)=>(cpu.bits() === 64
-        ? { eip: longCallAddress, ...registers ? { registers } : {} }
-        : { eip: entry, ...registers ? { registers } : {} });
+    const startOf = entry=>(cpu.bits() === 64 ? longCallAddress : entry);
 
     /**
      * The callback frame a return to the sentinel at `esp` comes back from:
      * the innermost one not wholly below it (see `returned`).
      *
-     * @param {any[]} frames @param {number} esp
+     * @param {KeptList<CallbackFrame>} frames @param {number} esp
      */
     const returningFrame = (frames, esp)=>{
-        let at = frames.length - 1;
-        while (at > 0 && frames[at].extent <= esp)
+        let at = frames.count - 1;
+        while (at > 0 && frames.items[at].extent <= esp)
         {
             at--;
         }
-        return at >= 0 ? frames[at] : undefined;
+        return at >= 0 ? frames.items[at] : undefined;
     };
 
     return {
@@ -575,7 +598,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         suspended(thread, call){
             abandonBelow(thread, wholeAddress(call.restingStack));
             const frames = callbackFrames(thread);
-            const callingBack = frames.length > 0 && frames[frames.length - 1].epoch === epoch;
+            const callingBack = frames.last()?.epoch === epoch;
             epoch++;
             pending++;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
@@ -613,7 +636,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * @param {any} thread
          * @returns {string[]}
          */
-        waiting: thread=>thread ? hostCalls(thread).map(call=>call.name) : [],
+        waiting: thread=>thread ? hostCalls(thread).list().map(call=>call.name) : [],
 
         /**
          * The host call a callback returns into, by the stack its routine's
@@ -627,10 +650,10 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          */
         callerOf(thread, stack){
             const frames = callbackFrames(thread);
-            let at = frames.length - 1;
+            let at = frames.count - 1;
             while (at >= 0
-                && !(stack > wholeAddress(frames[at].frameBase)
-                    && stack <= wholeAddress(frames[at].extent)))
+                && !(stack > wholeAddress(frames.items[at].frameBase)
+                    && stack <= wholeAddress(frames.items[at].extent)))
             {
                 at--;
             }
@@ -638,10 +661,10 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             {
                 return null;
             }
-            const extent = wholeAddress(frames[at].extent);
+            const extent = wholeAddress(frames.items[at].extent);
             const suspended = hostCalls(thread);
-            let made = suspended.length - 1;
-            while (made >= 0 && wholeAddress(suspended[made].restingStack) < extent)
+            let made = suspended.count - 1;
+            while (made >= 0 && wholeAddress(suspended.items[made].restingStack) < extent)
             {
                 made--;
             }
@@ -649,8 +672,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             {
                 return null;
             }
-            return { rip: wholeAddress(suspended[made].hostReturn),
-                rsp: wholeAddress(suspended[made].restingStack) };
+            return { rip: wholeAddress(suspended.items[made].hostReturn),
+                rsp: wholeAddress(suspended.items[made].restingStack) };
         },
 
         /**
@@ -662,7 +685,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * @returns {{ eip: number, esp: number, registers: Record<string, any> | null } | null}
          */
         goesOnAt(thread){
-            const call = thread.awaitingHost === true ? hostCalls(thread).at(-1) : undefined;
+            const call = thread.awaitingHost === true ? hostCalls(thread).last() : undefined;
             return call === undefined ? null : call.sent ?? { eip: wholeAddress(call.hostReturn),
                 esp: call.restingStack, registers: null };
         },
@@ -675,7 +698,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * @param {{ eip: number, esp: number, registers: Record<string, any> | null }} where
          */
         sendOn(thread, where){
-            const call = hostCalls(thread).at(-1);
+            const call = hostCalls(thread).last();
             if (call !== undefined)
             {
                 call.sent = where;
@@ -722,10 +745,13 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                 answer.high = high;
                 resolved(value);
             };
-            const frameBase = enter({ thread, entry, args, stackAtRest, by, settle, now: false });
-            const start = startOf(entry, registers);
-            kernel.scheduleResume(thread, { eip: start.eip, esp: frameBase,
-                registers: start.registers });
+            const frameBase = enter(thread, entry, args, stackAtRest, by, settle, false);
+            const where = answeredAt;
+            where.eip = startOf(entry);
+            where.esp = frameBase;
+            where.returnValue = 0;
+            where.registers = registers;
+            kernel.scheduleResume(thread, where);
             return answer;
         },
 
@@ -749,15 +775,13 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             onReturn })
         {
             const entry = wholeAddress(given);
-            const frameBase = enter({ thread, entry, args, stackAtRest, by, settle: onReturn,
-                now: true });
-            const start = startOf(entry, registers);
-            for (const [name, value] of Object.entries(start.registers ?? {}))
+            const frameBase = enter(thread, entry, args, stackAtRest, by, onReturn, true);
+            for (const name in registers)
             {
-                cpu.writeReg32(name, value);
+                cpu.writeReg32(name, registers[name]);
             }
             cpu.setStackPointer(frameBase);
-            cpu.writeReg32('eip', start.eip);
+            cpu.writeReg32('eip', startOf(entry));
         },
 
         /**
@@ -787,7 +811,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // throw returns to its caller, which has nothing after it -- and
             // leave the real caller waiting for ever.
             const esp = cpu.stackPointer();
-            while (frames.length > 1 && frames[frames.length - 1].extent <= esp)
+            while (frames.count > 1 && frames.items[frames.count - 1].extent <= esp)
             {
                 frames.pop();
             }
@@ -798,20 +822,23 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             }
             // So are the host calls such a routine was inside: the throw's own.
             const suspended = hostCalls(thread);
-            while (suspended.length > 0
-                && wholeAddress(suspended[suspended.length - 1].restingStack) < frame.frameBase)
+            while (suspended.count > 0 && wholeAddress(
+                suspended.items[suspended.count - 1].restingStack) < frame.frameBase)
             {
                 suspended.pop();
                 pending--;
             }
             // Back inside whatever host call was waiting for it, which has not
             // answered yet: nothing for this thread to run until it does.
-            thread.awaitingHost = suspended.length > 0;
+            thread.awaitingHost = suspended.count > 0;
             // A 64-bit routine's answer is RAX whole, which the sentinel's stub
             // kept in RCX: its high half goes beside the dword, for a caller
             // that hands the answer on (an LRESULT).
-            frame.settle(cpu.readReg32('ecx') | 0, cpu.bits() === 64 && cpu.readRegHalf
+            frame.settle?.(cpu.readReg32('ecx') | 0, cpu.bits() === 64 && cpu.readRegHalf
                 ? cpu.readRegHalf('rcx', true) >>> 0 : undefined);
+            // Only now: what it settles may have sent the thread into another routine.
+            frame.settle = null;
+            spareFrames.push(frame);
             return true;
         },
 
@@ -830,9 +857,11 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             const call = finishCall(thread);
             // The call returns where it was always going to, with the value it
             // gives: neither is the answer's to move.
-            /** @type {{ eip: number, esp: number, returnValue: number | bigint,
-             *     registers?: Record<string, number> }} */
-            const where = { eip: call.hostReturn, esp: call.restingStack, returnValue };
+            const where = answeredAt;
+            where.eip = call.hostReturn;
+            where.esp = call.restingStack;
+            where.returnValue = returnValue;
+            where.registers = undefined;
             for (const name in registers)
             {
                 if (name !== 'eip' && name !== 'esp' && name !== 'eax')
@@ -842,6 +871,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                 }
             }
             kernel.scheduleResume(thread, sentOver(call, where));
+            release(call);
         },
 
         /**
@@ -863,7 +893,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             }
             else
             {
-                cpu.writeReg32('eax', Number(BigInt.asUintN(32, BigInt(returnValue))));
+                cpu.writeReg32('eax', typeof returnValue === 'bigint'
+                    ? Number(BigInt.asUintN(32, returnValue)) : returnValue >>> 0);
             }
             cpu.setStackPointer(call.restingStack);
             if (call.hostReturn >= 2 ** 32)
@@ -875,6 +906,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             {
                 cpu.writeReg32('eip', call.hostReturn);
             }
+            release(call);
         },
 
         /**
@@ -908,8 +940,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         transfer(thread, registers, below){
             const target = wholeAddress(below ?? registers.esp);
             const frames = callbackFrames(thread);
-            while (frames.length > 0
-                && wholeAddress(frames[frames.length - 1].frameBase) < target)
+            while (frames.count > 0
+                && wholeAddress(frames.items[frames.count - 1].frameBase) < target)
             {
                 frames.pop();
             }
@@ -920,7 +952,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // ended in a jump to an import (`jmp RaiseException`), handing it
             // its own return and arguments; the call that built the frame
             // rests at its extent or above.
-            const within = wholeAddress(frames.at(-1)?.extent ?? 0);
+            const within = wholeAddress(frames.last()?.extent ?? 0);
             const suspended = hostCalls(thread);
             // The call this is the answer of has ended wherever it sends the
             // thread, even into the call's own code: there it finds the return
@@ -934,9 +966,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                     returnAt(answering.callerStack, answering.hostReturn);
                 }
             }
-            while (suspended.length > 0
-                && (wholeAddress(suspended[suspended.length - 1].restingStack) <= target
-                    || wholeAddress(suspended[suspended.length - 1].restingStack) < within))
+            while (suspended.count > 0
+                && (wholeAddress(suspended.items[suspended.count - 1].restingStack) <= target
+                    || wholeAddress(suspended.items[suspended.count - 1].restingStack) < within))
             {
                 suspended.pop();
                 pending--;
@@ -1024,7 +1056,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // which call is holding the machine, and that is the only question
             // anyone asks of it.
             suspendedCalls: kernel.threads().flatMap((/** @type {any} */ thread)=>
-                hostCalls(thread).map(call=>({
+                hostCalls(thread).list().map(call=>({
                     thread: thread.name,
                     name: call.name,
                     forMs: call.at ? Date.now() - call.at : 0,
@@ -1034,11 +1066,11 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // waits on a callback its thread is never given the turn to run is a
             // hang that names no wait (ngen's BindToRuntimeWorker).
             callingBack: kernel.threads().filter((/** @type {any} */ thread)=>
-                callbackFrames(thread).length > 0).map((/** @type {any} */ thread)=>({
+                callbackFrames(thread).count > 0).map((/** @type {any} */ thread)=>({
                 thread: thread.name,
                 state: thread.state ?? null,
                 home: thread.home ?? null,
-                frames: callbackFrames(thread).map((/** @type {any} */ frame)=>({
+                frames: callbackFrames(thread).list().map((/** @type {any} */ frame)=>({
                     entry: (frame.entry ?? 0).toString(16), by: frame.by ?? null,
                     forMs: frame.since ? Date.now() - frame.since : 0,
                 })),
