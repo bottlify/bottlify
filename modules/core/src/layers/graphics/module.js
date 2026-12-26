@@ -591,6 +591,14 @@ export function createGraphicsModule(){
              * @type {import('./webgpu/internal/latency.js').FrameQueued}
              */
             const frameQueued = submitted=>state.shown?.queued(submitted) ?? null;
+            /** The same by calls, for the devices that replay a frame themselves.
+             * @type {import('./webgpu/internal/latency.js').FrameBound} */
+            const frames = {
+                recorded: ()=>state.shown?.frames.recorded() ?? 0,
+                submitted: ticket=>state.shown?.frames.submitted(ticket),
+                dropped: ticket=>state.shown?.frames.dropped(ticket),
+                held: ()=>state.shown?.frames.held() ?? null,
+            };
 
             /**
              * The graphics worker, when the assembling caller made one: the
@@ -966,7 +974,7 @@ export function createGraphicsModule(){
                     onDeviceLost,
                     // Where a full-screen device's gamma ramp is shown.
                     gamma: displayGamma,
-                    frameQueued,
+                    frames,
                 }),
                 // The same wiring, except that the backend is asked for only when
                 // this build has a GPU: a Direct3D 9 object made in a headless
@@ -1017,7 +1025,7 @@ export function createGraphicsModule(){
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     gamma: displayGamma,
-                    frameQueued,
+                    frames,
                 }),
                 // OpenGL asks for a device only when there is one, so it is the
                 // one API here that a headless build can run to a finished frame.

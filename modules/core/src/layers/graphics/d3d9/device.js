@@ -701,7 +701,7 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {() => void} [occlusionCounted]
  *     Told whenever an occlusion count has come back from the GPU: where the
  *     program is told counts across a thread, so they can go to it unasked.
- * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
+ * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]
  *     Told of every frame a present queues; what it answers is what the
  *     present waits on before it answers the program. Absent, a present never
  *     waits.
@@ -748,7 +748,7 @@ export function createDirect3D9(options = {}){
     const {
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
-        probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
+        probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
@@ -762,7 +762,7 @@ export function createDirect3D9(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, divergence, dumpDraws, dumpEvery,
         liveDump, maxDraws, skipTexture,
-        probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
+        probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
@@ -1332,6 +1332,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,
+            frames: services.frames,
             filled: identity.filled,
             storeCount: services.storeCount,
             verifyDynamic: services.verifyDynamic === true,
@@ -2675,11 +2676,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * A present's answer, once its frame is queued: at once, or once the
      * device has finished enough of the frames before it.
      *
-     * @param {Promise<void> | undefined} submitted  settled when the frame is on the queue
      * @returns {number | Promise<number>}
      */
-    const presented = submitted=>{
-        const held = submitted ? services.frameQueued?.(submitted) ?? null : null;
+    const presented = ()=>{
+        const held = renderer ? services.frames?.held() ?? null : null;
         // An extended device whose application is not the active one is told
         // its window is covered, the frame made all the same.
         const answer = extended && occluded ? S_PRESENT_OCCLUDED : D3D_OK;
@@ -2721,13 +2721,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return lostAnswer();
         }
         const own = backBuffer === backBuffers[0];
-        const submitted = !shown ? renderer?.submit()
-            : renderer?.present(own ? model : modelOf(backBuffer));
+        shown ? renderer?.present(own ? model : modelOf(backBuffer)) : renderer?.submit(true);
         if (own)
         {
             flip();
         }
-        return presented(submitted);
+        return presented();
     };
 
     /** The state a plain device's reset puts back to what a new device has. */
