@@ -695,13 +695,14 @@ function integer(instruction, state, next){
         }
         case 'push':
         {
-            const width = operands[0].kind === 'imm' ? size : operands[0].size;
+            const width = operands[0].kind === 'imm' || operands[0].kind === 'seg' ? size
+                : operands[0].size;
             push(state, read(state, instruction, operands[0]), width);
             break;
         }
         case 'pop':
         {
-            const width = operands[0].size;
+            const width = operands[0].kind === 'seg' ? size : operands[0].size;
             const value = state.memory.read(state.r[4], width);
             const moved = BigInt.asUintN(64, state.r[4] + BigInt(width));
             if (operands[0].kind === 'mem')
@@ -851,7 +852,8 @@ function integer(instruction, state, next){
                 state.trapped.push(value);
                 break;
             }
-            state.ports.write(port, operands[1].size, value);
+            // A port is a dword at most, whatever REX.W says.
+            state.ports.write(port, Math.min(operands[1].size, 4), value);
             break;
         }
         case 'in':
