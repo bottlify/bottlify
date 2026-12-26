@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     agreed, anew, decide, doubted, judge, medianOf, owed, refuseOutside, seesWhatItMade,
-    settled, shrink, whose,
+    settled, shrink, sleepLines, whose,
 } from './check-garbage.mjs';
 import { ofKnown } from './garbage-windows.mjs';
 
@@ -204,6 +204,16 @@ test('what is owed is told with whose it is and what it was', ()=>{
     assert.deepEqual(owed(owing(100, 10)),
         ['owed by the bridge: engine runHere threads.js 100, was 10']);
     assert.deepEqual(owed({ engine: { sites: {}, numbers: 0 } }), []);
+});
+
+test('sleeps are told by the step, a ring\'s apart, with the records of each', ()=>{
+    const window = { steps: 100, records: 600, threads: {
+        engine: { asked: 60, slept: 50, rings: 0 },
+        graphics: { asked: 200, slept: 200, rings: 150 } } };
+    assert.deepEqual(sleepLines([window, window]), [
+        'sleeps a step: engine 0.5 (0.6 asked), 0 on a ring\'s bell, 0.5 elsewhere',
+        'sleeps a step: graphics 2 (2 asked), 1.5 on a ring\'s bell, 0.5 elsewhere;'
+            + ' 6 records, 4 for each sleep on the bell']);
 });
 
 test('a list that names a folder of this machine is not written', ()=>{

@@ -46,7 +46,8 @@ export function makeKnown(count){
     }
 }
 
-/** @typedef {{ steps: number, waits: number, at: number, ended: string }} Mark */
+/** @typedef {{ steps: number, waits: number, records: number, at: number, ended: string }} Mark
+ *     `records`: those of the calls' ring to the graphics worker, 0 where there is none */
 
 /**
  * @param {{ executable: Uint8Array, step: Step, options?: any, openWorker?: any,
@@ -84,7 +85,11 @@ export async function startScene({ executable, step, options = {}, openWorker, l
         ended = e.message;
     });
     const [layer, count] = COUNTS[step.of];
-    return ()=>({ steps: count(app.debug.tables().find((/** @type {any} */ one)=>
-        one.name === layer)?.metrics) / (step.each ?? 1),
-    waits, at: performance.now(), ended });
+    return ()=>{
+        const metricsOf = (/** @type {string} */ name)=>app.debug.tables().find(
+            (/** @type {any} */ one)=>one.name === name)?.metrics;
+        return { steps: count(metricsOf(layer)) / (step.each ?? 1), waits,
+            records: metricsOf('graphics')?.worker?.sent.batches ?? 0,
+            at: performance.now(), ended };
+    };
 }

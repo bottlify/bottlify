@@ -25,6 +25,6 @@ test('a thread\'s sleeps are counted under what it does, one that had no need ap
     const said = execFileSync(process.execPath, ['--import',
         new URL('./count-sleeps.mjs', import.meta.url).href, '--input-type=module', '-e', PROGRAM],
     { encoding: 'utf8' });
-    assert.deepEqual(JSON.parse(said), { engine: { asked: 3, slept: 1 },
-        executor: { asked: 1, slept: 1 } });
+    assert.deepEqual(JSON.parse(said), { engine: { asked: 3, slept: 1, rings: 0 },
+        executor: { asked: 1, slept: 1, rings: 0 } });
 });

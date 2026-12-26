@@ -90,18 +90,18 @@ export async function measureWindows({ mark, known, begin, end, word }, { what, 
     return threads;
 }
 
+/** @typedef {{ asked: number, slept: number, rings: number }} Sleeps  of them on a ring's bell */
+
 /**
- * The same windows with nothing sampled: how often each thread asked to sleep on its event loop,
- * and how often it did.
+ * The same windows with nothing sampled: how often each thread asked to sleep on its event loop
+ * and did, and the records sent to the graphics worker meanwhile.
  *
- * @param {{ mark: () => Mark | Promise<Mark>,
- *     counts: () => Record<string, { asked: number, slept: number }> }} run
+ * @param {{ mark: () => Mark | Promise<Mark>, counts: () => Record<string, Sleeps> }} run
  * @param {{ longer: number }} how
- * @returns {Promise<Record<string, { steps: number, asked: number, slept: number }[]>>}
+ * @returns {Promise<{ steps: number, records: number, threads: Record<string, Sleeps> }[]>}
  */
 export async function sleepWindows({ mark, counts }, { longer }){
-    /** @type {Record<string, { steps: number, asked: number, slept: number }[]>} */
-    const threads = {};
+    const windows = [];
     for (let window = 0; window < WINDOWS; window++)
     {
         const [from, before] = [await mark(), counts()];
@@ -112,13 +112,14 @@ export async function sleepWindows({ mark, counts }, { longer }){
         {
             throw new Error(`not measured: ${to.ended || `${steps} steps`}`);
         }
-        for (const [thread, { asked, slept }] of Object.entries(after))
-        {
-            (threads[thread] ??= []).push({ steps, asked: asked - (before[thread]?.asked ?? 0),
-                slept: slept - (before[thread]?.slept ?? 0) });
-        }
+        windows.push({ steps, records: to.records - from.records,
+            threads: Object.fromEntries(Object.entries(after).map(([thread, now])=>{
+                const was = before[thread] ?? { asked: 0, slept: 0, rings: 0 };
+                return [thread, { asked: now.asked - was.asked, slept: now.slept - was.slept,
+                    rings: now.rings - was.rings }];
+            })) });
     }
-    return threads;
+    return windows;
 }
 
 /**

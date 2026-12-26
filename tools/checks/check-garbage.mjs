@@ -57,8 +57,9 @@
  * of each site it accuses whether node makes it too or it is Chrome's alone.
  *
  * `--sleeps` prints beside the bytes how often each thread slept on its event loop in a step
- * (`Atomics.waitAsync`), counted in a run of its own: a wait that costs more is told so from more
- * waits. In node alone.
+ * (`Atomics.waitAsync`), on a ring of records' bell and elsewhere, and the records the graphics
+ * thread had for each such sleep: a wait that costs more is told so from more waits, and a ring
+ * rung for each record from one rung for a batch. Counted in a run of its own, in node alone.
  *
  *     node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]
  *         [--sleeps]
@@ -572,21 +573,33 @@ async function runOf(scenario, what, place, longer = 1){
 }
 
 /**
- * How often each thread slept in a step: the median window's, compiled as the pass that names
- * the objects is. @param {string} scenario @returns {Promise<string>}
+ * How often each thread slept in a step over all the windows, a line each: on a ring's bell
+ * apart, and of the graphics thread the records it had for each such sleep.
+ * @param {{ steps: number, records: number,
+ *     threads: Record<string, import('./garbage-windows.mjs').Sleeps> }[]} windows
+ * @returns {string[]}
  */
-async function sleepsOf(scenario){
-    const { stdout } = await promisify(execFile)(process.execPath, [...NAMED, '--import',
-        new URL('../fixtures/count-sleeps.mjs', import.meta.url).href,
-        fileURLToPath(new URL(PLACES.node.run, import.meta.url)), scenario, 'sleeps'],
-    { cwd: REPO_ROOT });
-    return Object.entries(/** @type {Record<string, any[]>} */ (JSON.parse(stdout)))
-        .map(([thread, windows])=>{
-            const [slept, asked] = ['slept', 'asked'].map(what=>shown(windows.map(one=>
-                one[what] / one.steps).sort((a, b)=>a - b)[windows.length >> 1]));
-            return `${thread} ${slept} of ${asked} asked`;
-        }).join('; ');
+export function sleepLines(windows){
+    const whole = (/** @type {(one: typeof windows[0]) => number} */ of)=>
+        windows.reduce((sum, one)=>sum + of(one), 0);
+    const steps = whole(one=>one.steps), records = whole(one=>one.records);
+    const names = new Set(windows.flatMap(({ threads })=>Object.keys(threads)));
+    return [...names].map(name=>{
+        const [asked, slept, rings] = /** @type {const} */ (['asked', 'slept', 'rings'])
+            .map(what=>whole(({ threads })=>threads[name]?.[what] ?? 0));
+        return `sleeps a step: ${name} ${shown(slept / steps)} (${shown(asked / steps)} asked), ${
+            shown(rings / steps)} on a ring's bell, ${shown((slept - rings) / steps)} elsewhere`
+            + (name === 'graphics' && rings > 0 ? `; ${shown(records / steps)} records, ${
+                shown(records / rings)} for each sleep on the bell` : '');
+    });
 }
+
+/** The sleeps of a scenario, compiled as the pass that names the objects is.
+ * @param {string} scenario */
+const sleepsOf = async scenario=>sleepLines(JSON.parse((await promisify(execFile)(process.execPath,
+    [...NAMED, '--import', new URL('../fixtures/count-sleeps.mjs', import.meta.url).href,
+        fileURLToPath(new URL(PLACES.node.run, import.meta.url)), scenario, 'sleeps'],
+    { cwd: REPO_ROOT })).stdout));
 
 /**
  * A scenario measured, both passes, one after the other: they time nothing but would take
@@ -731,7 +744,7 @@ if (isMain(import.meta.url))
             .join('\n  '));
         if (argv.includes('--sleeps') && place === 'node')
         {
-            console.log(`  sleeps a step: ${await sleepsOf(scenario)}`);
+            console.log(`  ${(await sleepsOf(scenario)).join('\n  ')}`);
         }
         if (argv.includes('--list'))
         {
