@@ -1523,6 +1523,8 @@ const CLEARED = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
 
 /** The last arena serial handed out (`createUniformArena`). */
 let arenaSerials = 0;
+/** The floats a full cache is asked for at the least, 4 KiB. */
+const UNIFORM_PIECE = 1 << 10;
 
 /**
  * Where a frame's uniform blocks are laid: one array the frame's draws take
@@ -1537,15 +1539,22 @@ let arenaSerials = 0;
  * room as it grows, would hand the next blocks the bytes those views read.
  *
  * @param {number} floats
- * @param {(name: string, length: number) => import('../../cache/scratch.js').Held} hold
+ * @param {(name: string, length: number, whole?: boolean, least?: number) =>
+ *     import('../../cache/scratch.js').Held} hold
  */
 export function createUniformArena(floats, hold){
-    /** @param {number} count */
-    const generation = count=>{
-        const held = hold('d3d/uniforms', count * 4);
+    /**
+     * Of `count` floats, or as many as a full cache has room for in one piece: with a block's
+     * alone the draw is drawn, and the next asks again.
+     *
+     * @param {number} count @param {number} room  the block's
+     */
+    const generation = (count, room)=>{
+        const least = Math.max(room, UNIFORM_PIECE);
+        const held = hold('d3d/uniforms', Math.ceil(count / least) * least * 4, false, least * 4);
         // A hold starts on a block of the cache: aligned for floats.
         const made = { held, floats: new Float32Array(held.bytes.buffer, held.bytes.byteOffset,
-            count) };
+            held.bytes.length / 4) };
         held.renewed = buffer=>{
             made.floats = onNow(made.floats, buffer);
             made === current && renewBlocks(buffer);
@@ -1638,14 +1647,14 @@ export function createUniformArena(floats, hold){
             let same = blocks.get(count);
             if (!current)
             {
-                current = generation(Math.max(wanted, room));
+                current = generation(Math.max(wanted, room), room);
             }
             if ((same === undefined || same.used === same.blocks.length)
                 && laid + room > current.floats.length)
             {
                 // Twice what this frame needs, not twice what is laid: some of that
                 // is lengths no draw takes any more.
-                const next = generation(Math.max(current.floats.length, 2 * (taken + room)));
+                const next = generation(Math.max(current.floats.length, 2 * (taken + room)), room);
                 outgrown.push(current);
                 current = next;
                 blocks.clear();
@@ -3499,7 +3508,8 @@ const CLEAR_STRIDE = 20;
  * @property {(name: string) => import('../../cache/scratch.js').Scratch} [scratches]
  *     Memory the renderer keeps between calls, held in the run's cache: where a level
  *     going to the queue at once is decoded, widened or taken out tight. Required.
- * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
+ * @property {(name: string, length: number, whole?: boolean, least?: number) =>
+ *     import('../../cache/scratch.js').Held} [holds]
  *     Memory the renderer keeps for an object's life, held in the run's cache: its frames'
  *     uniform arenas (`createUniformArena`). Required.
  */

@@ -284,3 +284,30 @@ test('an arena a level\'s load made large goes back to what its frames take, and
             'no room asked for in play');
         arena.release();
     });
+
+test('a cache with no room for twice a frame\'s blocks gives what it has, and no draw is lost',
+    async()=>{
+        const cache = await testCache({ budget: 1 << 20, segmentBytes: 256 << 10 });
+        const { hold } = cache.space('scratch');
+        /** The most one piece may be: a cache in pieces, or full but for it. */
+        let most = Infinity;
+        const rooms = createScratches((key, length, options)=>(length > most ? null
+            : hold(key, length, options)));
+        const arena = createUniformArena(1024, rooms.hold);
+        for (const piece of [Infinity, 16 << 10, 4 << 10, Infinity])
+        {
+            most = piece;
+            arena.reset();
+            const blocks = Array.from({ length: 200 }, (_, draw)=>{
+                const { floats } = arena.block(draw % 50 === 7 ? 1024 : 64);
+                assert.ok(floats.every(value=>value === 0), `draw ${draw}`);
+                return floats.fill(draw + 1);
+            });
+            blocks.forEach((floats, draw)=>assert.ok(floats.every(value=>value === draw + 1)));
+        }
+        arena.release();
+        assert.equal(rooms.figures().held, 0);
+        // One it has no room for at all is refused still.
+        most = 0;
+        assert.throws(()=>arena.block(1 << 16), { name: 'NoRoom' });
+    });
