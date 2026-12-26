@@ -12,6 +12,7 @@ import { WORKER_WORKSPACE_BYTES } from '../emit/workspace.js';
 import { formRegion } from '../region.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { rowMessage, rowOk } from './batch-rows.js';
+import { BEFORE } from '../emit-rust.js';
 import { RUST_BYTES, addEmitters, noEmitters } from './emitters.js';
 import { relinkPages } from './emit-jobs.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
@@ -88,7 +89,8 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         assert.ok(alone.module.equals(plain.module));
         assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions,
             alone.emitters.formed.regions], [3, 0, 3]);
-        await assert.rejects(answerOf({ counts: false, layers: false, bytes: 232 << 10 }, 'alone'),
+        const bytes = BEFORE + (26 << 10);
+        await assert.rejects(answerOf({ counts: false, layers: false, bytes }, 'alone'),
             /a module's end has no room/);
         await assert.rejects(answerOf(null, 'alone'),
             /the run has no room for the emitter in Rust/);
