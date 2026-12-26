@@ -9,8 +9,8 @@
 
 use crate::body::{op, EMPTY};
 use crate::decode::{Ins, Operand, CF, IMM, MEM, OF, REL, ZF};
-use crate::integer::{held, ops_of};
-use crate::memory::{PLAIN, THROUGH};
+use crate::integer::{held, load_of, ops_of};
+use crate::memory::{Held, PLAIN, THROUGH};
 use crate::region::{exit, local, name, Emitter};
 use crate::tables::*;
 use crate::width::LONG_WIDE;
@@ -32,11 +32,11 @@ impl Emitter<'_> {
         if is_x87(one) || one.mmx || one.op == CRT || SIMD.contains(&one.op) || MMX.contains(&one.op) {
             return Some(Why::LongVectors);
         }
-        let stack = matches!(one.op, PUSH | POP | CALL | RET | LEAVE | PUSHF | POPF | ENTER);
-        if one.memory && one.op != LEA || stack || STRINGS.contains(&one.op) {
+        if one.near && one.memory && one.op != LEA || STRINGS.contains(&one.op) {
             return Some(Why::LongMemory);
         }
         match one.op {
+            CALL | RET => Some(Why::LongFunction),
             JMP if one.ops[0].kind != REL => Some(Why::LongFunction),
             _ => None,
         }
@@ -47,6 +47,16 @@ impl Emitter<'_> {
         if self.is_long() && dst.is_reg(4) {
             self.write_op(dst, dst, true);
         }
+    }
+
+    pub fn leave_whole(&mut self, size: u8) {
+        let (rbp, rsp) = (self.register(5), self.register(4));
+        self.b.get(rbp);
+        self.keep_whole();
+        self.check_held(size, false, Held::Window);
+        self.b.get(rbp).i64(size as i32).op(op::ADD_64).set(rsp).get(local::ADDR);
+        self.load_guest(load_of(size), self.cfg.ram_base);
+        self.write_own(5, size, true);
     }
 
     fn count_long(&mut self) {
@@ -313,18 +323,42 @@ impl Emitter<'_> {
         self.b.op(ops_of(size).shl);
     }
 
+    /// The operand that holds the bit a register names, anywhere from the address, signed.
+    fn bit_whole(&mut self, dst: &Operand, which: &Operand, size: u8) {
+        use local::{COUNT, T2};
+        let bits = size as i32 * 8;
+        self.read_op(which);
+        if size == 2 {
+            self.b.i32(16).op(op::SHL).i32(16).op(op::SHR_S);
+        }
+        if size == 8 {
+            self.b.tee(LONG_WIDE).op(op::WRAP);
+        } else {
+            self.b.tee(T2).op(op::EXTEND_S).set(LONG_WIDE).get(T2);
+        }
+        self.b.i32(bits - 1).op(op::AND).set(COUNT);
+        self.emit_whole_address(dst);
+        self.b.get(LONG_WIDE).i64(bits.trailing_zeros() as i32).op(op::SHR_S_64)
+            .i64(size.trailing_zeros() as i32).op(op::SHL_64).op(op::ADD_64);
+        self.keep_whole();
+        self.check_held(size, false, Held::Window);
+    }
+
     /// `bt` and the three that write the bit, at any size of long mode's.
     pub fn bit_long(&mut self, one: &Ins, live: bool) {
         let (dst, which, size) = (&one.ops[0], &one.ops[1], one.size);
         let bits = size as i32 * 8;
         let (ops, value) = (ops_of(size), held(size));
-        debug_assert!(dst.kind != MEM || which.kind == IMM);
-        self.prepare(dst, PLAIN);
-        self.read_op(which);
-        if size == 8 && which.kind != IMM {
-            self.b.op(op::WRAP);
+        if dst.kind == MEM && which.kind != IMM {
+            self.bit_whole(dst, which, size);
+        } else {
+            self.prepare(dst, PLAIN);
+            self.read_op(which);
+            if size == 8 && which.kind != IMM {
+                self.b.op(op::WRAP);
+            }
+            self.b.i32(bits - 1).op(op::AND).set(local::COUNT);
         }
-        self.b.i32(bits - 1).op(op::AND).set(local::COUNT);
         self.read_op(dst);
         self.b.set(value);
         let fused = one.op == BT && live && self.fuse_bit();

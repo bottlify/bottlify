@@ -105,19 +105,21 @@ function *everyForm(){
     }
 }
 
-/** What waits for accesses, and for the vectors' piece, whose registers are eight still. */
+/** What waits: the strings, the calls and returns, the vectors' piece, whose registers are eight
+ * still. */
 const WAITS = /^long mode: (accesses|x87 and vectors|functions)$|^fault: simd\.rs/;
 
 test('each form of the decoder\'s tables between long mode\'s registers: the same', t=>{
     const { same, left, taken } = compared(everyForm());
     t.diagnostic(`${same} the same; ${[...left].map(([why, ops])=>`${why}: ${ops.size}`).join()}`);
     assert.deepEqual([...left.keys()].filter(why=>!WAITS.test(why)), []);
-    // Of the integers none is left where it reaches no memory.
+    // Of the integers none is left.
     for (const op of ['mov', 'movzx', 'movsx', 'movsxd', 'add', 'adc', 'sub', 'sbb', 'cmp',
         'and', 'or', 'xor', 'test', 'inc', 'dec', 'neg', 'not', 'shl', 'shr', 'sar', 'rol', 'ror',
         'rcl', 'rcr', 'shld', 'shrd', 'imul', 'mul', 'div', 'idiv', 'xchg', 'xadd', 'cmpxchg',
         'popcnt', 'cwde', 'cdq', 'bsf', 'bsr', 'bswap', 'bt', 'bts', 'btr', 'btc', 'lahf', 'sahf',
-        'clc', 'stc', 'cmc', 'cld', 'std', 'rdtsc', 'loop', 'cmove', 'sete'])
+        'clc', 'stc', 'cmc', 'cld', 'std', 'rdtsc', 'loop', 'cmove', 'sete', 'push',
+        'pop', 'pushf', 'popf', 'leave'])
     {
         assert.ok(taken.has(op), `${op} was never taken`);
     }
@@ -130,6 +132,53 @@ test('an address taken, however it is reached and at each size: the same', ()=>{
     const programs = [[], [0x67], [0x66], [0x64], [0x65]].flatMap(under=>[[], [0x48], [0x4f]]
         .flatMap(rex=>reached.map(address=>[...under, ...rex, 0x8d, ...address])));
     const { same, left } = compared(programs);
+    assert.deepEqual([same, [...left.keys()]], [programs.length, []]);
+});
+
+/** Instructions of a memory operand: their bytes before it, its row, or 1 for a register's, and the
+ * immediate past it. @type {[number[], number, number[]][]} */
+const REACHING = [[[0x8b], 1, []], [[0x89], 1, []], [[0x01], 1, []], [[0x03], 1, []],
+    [[0x3b], 1, []], [[0x39], 1, []], [[0x88], 1, []], [[0x8a], 1, []], [[0x0f, 0xb6], 1, []],
+    [[0x0f, 0xbf], 1, []], [[0x63], 1, []], [[0x0f, 0xaf], 1, []], [[0x87], 1, []],
+    [[0x0f, 0x44], 1, []], [[0x0f, 0xb1], 1, []], [[0x0f, 0xc1], 1, []], [[0x85], 1, []],
+    [[0x8f], 0, []], [[0xff], 0, []], [[0xff], 6, []], [[0xf7], 3, []], [[0xf7], 4, []],
+    [[0xf7], 6, []], [[0xc1], 4, [3]], [[0xd3], 5, []], [[0x80], 7, [5]], [[0x83], 0, [0xfb]],
+    [[0xc7], 0, [1, 2, 3, 0x84]], [[0xc6], 0, [9]], [[0x0f, 0x94], 0, []], [[0x0f, 0xba], 5, [9]],
+    [[0x0f, 0xbc], 1, []], [[0x0f, 0xa4], 1, [5]], [[0x0f, 0xad], 1, []], [[0x0f, 0xa3], 1, []],
+    [[0x0f, 0xab], 1, []]];
+/** [rax], by a displacement of either sign, rsp's, an index, `rip`'s, an address the code gives:
+ * inside a frame, across the end of one, and past 2 GiB. */
+const REACHED = [[0x00], [0x43, 0x10], [0x45, 0xf8], [0x04, 0x24], [0x44, 0x24, 0x18],
+    [0x84, 0x24, 0, 0, 2, 0], [0x84, 0xf5, 0x40, 0x23, 1, 0], [0x04, 0x48], [0x05, 0x10, 0, 1, 0],
+    [0x04, 0x25, 0x44, 0x33, 0x12, 0], [0x04, 0x25, 0xfe, 0xff, 0x12, 0],
+    [0x04, 0x25, 0, 0, 0, 0x80], [0x83, 0, 0, 0, 0x80]];
+const STACKED = [[0x50], [0x41, 0x54], [0x54], [0x58], [0x5c], [0x66, 0x50], [0x66, 0x58],
+    [0x68, 1, 2, 3, 0x84], [0x6a, 0xff], [0x9c], [0x9d], [0xc9], [0x66, 0xc9],
+    [0x50, 0x53, 0x51, 0x56], [0x5e, 0x59, 0x5b, 0x58],
+    // Two loads and a store off one register, a prologue, a frame of locals, an index.
+    [0x48, 0x8b, 0x03, 0x48, 0x8b, 0x4b, 8, 0x48, 0x89, 0x43, 0x10],
+    [0x48, 0x89, 0x5c, 0x24, 8, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x57],
+    [0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0x04, 0x24, 0x48, 0x8b, 0x4c, 0x24, 8],
+    [0x48, 0x8b, 0x04, 0xcb, 0x48, 0x89, 0x44, 0xcb, 8]];
+
+test('accesses however they are reached, the stack\'s among them: the same', t=>{
+    const programs = [...STACKED];
+    for (const [bytes, row, immediate] of REACHING)
+    {
+        for (const size of [[], [0x48], [0x66], [0x4c], [0x41]])
+        {
+            for (const [modrm, ...rest] of REACHED)
+            {
+                programs.push([...size, ...bytes, modrm | row << 3, ...rest, ...immediate]);
+            }
+            for (const segment of [0x64, 0x65])
+            {
+                programs.push([segment, ...size, ...bytes, 0x43 | row << 3, 0x10, ...immediate]);
+            }
+        }
+    }
+    const { same, left } = compared(programs);
+    t.diagnostic(`${same} the same`);
     assert.deepEqual([same, [...left.keys()]], [programs.length, []]);
 });
 
