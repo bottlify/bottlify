@@ -47,6 +47,7 @@ class Kept {
  */
 const blankPass = ()=>({ kind: 'pass', target: /** @type {any} */ (null),
     depth: /** @type {any} */ (null), extra: /** @type {any} */ (undefined),
+    extraKept: /** @type {any[]} */ ([]),
     clearColor: /** @type {any} */ (undefined), clearValue: /** @type {any} */ (undefined),
     colour: { r: 0.5, g: 0.5, b: 0.5, a: 0.5 }, clear: false,
     clearDepth: /** @type {number | undefined} */ (undefined),
@@ -64,6 +65,7 @@ const blankAttachment = ()=>({ view: /** @type {any} */ (null),
 const emptyPass = pass=>{
     pass.target = pass.depth = pass.attachment.view = null;
     pass.extra = pass.depthStencilAttachment = undefined;
+    pass.extraKept.fill(null);
 };
 
 const blankViewport = ()=>({ kind: 'viewport',
@@ -76,12 +78,29 @@ const blankStretch = ()=>({ kind: 'stretch', source: /** @type {any} */ (null),
     destination: /** @type {any} */ (null), rect: { left: 0, top: 0, right: 0, bottom: 0 },
     destRect: { left: 0, top: 0, right: 0, bottom: 0 }, linear: false,
     build: /** @type {any} */ (null), pipeline: 0 });
+const blankUpload = ()=>({ kind: 'upload', surface: /** @type {any} */ (null), format: '',
+    mipLevel: 0, width: 0, height: 0, layer: 0, x: 0, y: 0, depth: 0,
+    blocks: /** @type {import('../webgpu/internal/astc.js').BlockKind | undefined} */ (undefined),
+    key: '' });
+/** @param {ReturnType<typeof blankUpload>} upload */
+const emptyUpload = upload=>{
+    upload.surface = null;
+};
 /** @param {{ source: any, destination: any }} one */
 const emptyBoth = one=>{
     one.source = one.destination = null;
 };
 
 /** @typedef {{ left: number, top: number, right: number, bottom: number }} Edges */
+
+/**
+ * A level's texels, or a rectangle's of it, on their way to the GPU.
+ *
+ * @typedef {{ format: string, mipLevel: number, width: number, height: number, layer?: number,
+ *     x?: number, y?: number, depth?: number }} Upload
+ *     `layer` is a cube's face; `depth` a volume level's slices, one after another; `x` and `y`
+ *     where a rectangle of the level goes.
+ */
 
 /** @param {Edges} into @param {Edges} from */
 const copyEdges = (into, from)=>{
@@ -100,6 +119,7 @@ export class FrameCommands {
     #scissors = new Kept(blankScissor);
     #copies = new Kept(blankCopy, emptyBoth);
     #stretches = new Kept(blankStretch, emptyBoth);
+    #uploads = new Kept(blankUpload, emptyUpload);
 
     /** @param {any} command */
     push(command){
@@ -187,6 +207,27 @@ export class FrameCommands {
         this.push(command);
     }
 
+    /**
+     * @param {any} surface @param {Upload} upload  copied
+     * @param {import('../webgpu/internal/astc.js').BlockKind | undefined} blocks
+     * @param {string} key  its texels' in the store
+     */
+    upload(surface, upload, blocks, key){
+        const command = this.#uploads.take();
+        command.surface = surface;
+        command.format = upload.format;
+        command.mipLevel = upload.mipLevel;
+        command.width = upload.width;
+        command.height = upload.height;
+        command.layer = upload.layer ?? 0;
+        command.x = upload.x ?? 0;
+        command.y = upload.y ?? 0;
+        command.depth = upload.depth ?? 0;
+        command.blocks = blocks;
+        command.key = key;
+        this.push(command);
+    }
+
     /** Emptied, holding none of what the frame's commands named. */
     clear(){
         // Not by its length: that gives the list's storage back, and a new one grew every frame.
@@ -197,6 +238,7 @@ export class FrameCommands {
         this.#scissors.clear();
         this.#copies.clear();
         this.#stretches.clear();
+        this.#uploads.clear();
     }
 
     /** The frame's, in an array of their own. */

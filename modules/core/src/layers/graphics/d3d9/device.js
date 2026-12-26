@@ -98,7 +98,7 @@ import {
 } from '../d3d8/drawn.js';
 import { storageCalls } from '../d3d8/storages.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { fullTarget, viewportState } from '../webgpu/internal/viewport.js';
+import { fullTarget, viewportState, wholeTarget } from '../webgpu/internal/viewport.js';
 import { formatTraits } from '../webgpu/internal/textures.js';
 import {
     D3DDECLUSAGE, MAX_STREAMS, createVertexDeclaration, elementsOfFvf, fixedFunctionLayoutOf,
@@ -729,6 +729,9 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {number} BehaviorFlags
  */
 
+/** The targets past the first while none is bound. @type {readonly any[]} */
+const NO_TARGETS = Object.freeze([]);
+
 /** The RGB formats a device converts between (`CheckDeviceFormatConversion`). */
 /** @type {Set<number>} */
 const CONVERTED_RGB = new Set([D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5, D3DFMT.X1R5G5B5,
@@ -1245,8 +1248,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const streamFrequencies = new Map();
     /** Each held while a sampler binds it. @type {HeldBindings} */
     const textures = new HeldBindings();
-    /** @type {Map<number, any>} */
-    const renderTargets = new Map();
+    /** By index, null for none. @type {any[]} */
+    const renderTargets = new Array(SIMULTANEOUS_TARGETS).fill(null);
     /**
      * The targets bound past the first, by index less one, as the renderer
      * reads them (`extraTargets`): empty while only the first is bound, the
@@ -1254,24 +1257,30 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      *
      * @type {readonly any[]}
      */
-    let extraTargets = [];
+    let extraTargets = NO_TARGETS;
     const noteExtraTargets = ()=>{
         let last = SIMULTANEOUS_TARGETS - 1;
-        while (last > 0 && !renderTargets.get(last))
+        while (last > 0 && !renderTargets[last])
         {
             last--;
         }
-        extraTargets = Array.from({ length: last },
-            (_, index)=>renderTargets.get(index + 1) ?? null);
+        let same = extraTargets.length === last;
+        for (let index = 0; index < last && same; index++)
+        {
+            same = extraTargets[index] === renderTargets[index + 1];
+        }
+        if (!same)
+        {
+            extraTargets = last === 0 ? NO_TARGETS : renderTargets.slice(1, last + 1);
+        }
     };
     /** Lets go of the targets past the first, as a reset and the last release do. */
     const unbindExtraTargets = ()=>{
         for (let index = 1; index < SIMULTANEOUS_TARGETS; index++)
         {
-            rebound(renderTargets.get(index), null);
-            renderTargets.delete(index);
+            renderTargets[index] = rebound(renderTargets[index], null);
         }
-        extraTargets = [];
+        extraTargets = NO_TARGETS;
     };
     /** @type {any} */
     let indices = null;
@@ -1339,7 +1348,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const pictures = new TargetPictures();
     /** Every target bound may be written on the GPU. */
     const drewTargets = ()=>{
-        pictures.drew(renderTargets.get(0));
+        pictures.drew(renderTargets[0]);
         for (let index = 0; index < extraTargets.length; index++)
         {
             pictures.drew(extraTargets[index]);
@@ -1707,7 +1716,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
     adoptBackBuffers();
 
-    renderTargets.set(0, backBuffers[0]);
+    renderTargets[0] = backBuffers[0];
 
     /** @param {number} index */
     const stream = index=>{
@@ -1942,7 +1951,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return viewport;
         },
         get renderTarget(){
-            return renderTargets.get(0);
+            return renderTargets[0];
         },
         /** The targets bound at indices 1 to 3, null where none is; empty for none. */
         get extraTargets(){
@@ -2651,9 +2660,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         textures.clear();
         streams.clear();
         indices = rebound(indices, null);
-        rebound(renderTargets.get(0), null);
+        rebound(renderTargets[0], null);
         unbindExtraTargets();
-        renderTargets.clear();
+        renderTargets.fill(null);
         depthStencil = rebound(depthStencil, null);
         retireImplicitSurfaces();
         // The reference CreateDevice took on the object that made it.
@@ -3157,7 +3166,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         ringState(write, proxyOf){
             const declared = vertexDeclaration.declaration !== null
                 && (vertexDeclaration.fvf === 0 || (vertexDeclaration.fvf & 0xe) !== 0);
-            const target = renderTargets.get(0);
+            const target = renderTargets[0];
             const size = target ? describe(target) : null;
             const drawable = (inScene ? 1 : 0) | (declared ? 2 : 0)
                 | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
@@ -3258,7 +3267,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             adoptImplicitSurfaces(made);
             adoptBackBuffers();
-            renderTargets.set(0, rebound(renderTargets.get(0), backBuffers[0]));
+            renderTargets[0] = rebound(renderTargets[0], backBuffers[0]);
             // A reset leaves the back buffer the only target (Wine's d3d9
             // test_reset_resources).
             unbindExtraTargets();
@@ -4482,8 +4491,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             if (!surface)
             {
-                renderTargets.set(index, rebound(renderTargets.get(index), null));
-                renderTargets.delete(index);
+                renderTargets[index] = rebound(renderTargets[index], null);
                 noteExtraTargets();
                 drawStateVersion++;
                 return D3D_OK;
@@ -4493,7 +4501,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            renderTargets.set(index, rebound(renderTargets.get(index), surface));
+            renderTargets[index] = rebound(renderTargets[index], surface);
             if (index > 0)
             {
                 noteExtraTargets();
@@ -4502,7 +4510,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             // A new target resets the viewport and the scissor to all of it,
             // so that one left over from a smaller target cannot stay latched.
-            viewport = fullTarget({ width: target.Width, height: target.Height });
+            viewport = wholeTarget(target.Width, target.Height);
             // The device's own rectangle, written over as SetScissorRect does.
             scissor.left = scissor.top = 0;
             scissor.right = target.Width;
@@ -4587,7 +4595,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            const surface = handOut(renderTargets.get(index), 'GetRenderTarget');
+            const surface = handOut(renderTargets[index], 'GetRenderTarget');
             if (!surface)
             {
                 return D3DERR_NOTFOUND;
