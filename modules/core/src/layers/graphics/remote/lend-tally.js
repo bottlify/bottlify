@@ -109,6 +109,15 @@ export function lendPlay(on, tally = lendTally){
     return lines;
 }
 
+/** @param {number} part @param {number} bytes @param {number} lends */
+const share = (part, bytes, lends)=>`${part} (${(100 * part / lends).toFixed(1)} %,`
+    + ` ${(bytes / 1024).toFixed(0)} KiB)`;
+/** @param {Lent} one */
+const said = one=>`${one.lends} pieces, ${(one.bytes / 1024).toFixed(0)} KiB: within one not`
+    + ` read yet ${share(one.within, one.withinBytes, one.lends)}, within one written since`
+    + ` ${share(one.stale, one.staleBytes, one.lends)}, begun where the last ended`
+    + ` ${share(one.next, one.nextBytes, one.lends)}`;
+
 /** @param {ReturnType<LendTally['figures']>} figures */
 export function lendLines({ ms, kinds }){
     const seconds = `${(ms / 1000).toFixed(1)} s`;
@@ -124,14 +133,6 @@ export function lendLines({ ms, kinds }){
     {
         return [`lent to the graphics worker: not measured (nothing lent in ${seconds})`];
     }
-    /** @param {number} part @param {number} bytes @param {Lent} of */
-    const share = (part, bytes, of)=>`${part} (${(100 * part / of.lends).toFixed(1)} %,`
-        + ` ${(bytes / 1024).toFixed(0)} KiB)`;
-    /** @param {Lent} one */
-    const said = one=>`${one.lends} pieces, ${(one.bytes / 1024).toFixed(0)} KiB: within one not`
-        + ` read yet ${share(one.within, one.withinBytes, one)}, within one written since`
-        + ` ${share(one.stale, one.staleBytes, one)}, begun where the last ended`
-        + ` ${share(one.next, one.nextBytes, one)}`;
     return [`lent to the graphics worker over ${seconds}: ${said(all)}`,
         ...Object.entries(kinds).sort((a, b)=>b[1].lends - a[1].lends)
             .map(([kind, one])=>`  as ${kind}: ${said(one)}`)];
