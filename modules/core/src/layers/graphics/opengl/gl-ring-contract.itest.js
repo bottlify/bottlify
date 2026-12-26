@@ -69,6 +69,9 @@ const FORMAT = 9;
 const KEPT = /** @type {const} */ ([['ebx', 0x0b0b0b0b], ['esi', 0x05050505],
     ['edi', 0x0d0d0d0d], ['ebp', 0x0e0e0e0e]]);
 
+/** The calls a routine knows for no error by its block, the first time as any other. */
+const KNOWN_GOOD = new Set(['glActiveTexture', 'glActiveTextureARB']);
+
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
     value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff,
@@ -495,7 +498,7 @@ function once(processor, name, one){
     {
         // Seen, and proved by the answer: made again it is in no doubt.
         const again = processor.run(name, values, 0) === null && doubt(processor);
-        if (doubted === 0 || again !== 0)
+        if ((doubted === 0 && !KNOWN_GOOD.has(name)) || again !== 0)
         {
             wrong.push(`${where}: in doubt ${doubted !== 0} the first time, ${again !== 0} again`);
         }

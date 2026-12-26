@@ -25,12 +25,13 @@ import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_REPEATS, GL_UNIT_WORDS } fr
 
 /**
  * `key`: what an error of the call hangs on, null where the block does not hold it, kept in
- * `places` (a power of two) from `at`. In doubt whatever the key: outside `primitive`, a
- * negative one of `signs`, `ordered`'s second below its first, a value `only` does not name; a
- * matrix saved or taken back (`stack`) with no room; the bound buffer's `store`. `binds`: a program
- * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number, only?: Values,
- *     primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[], stack?: 1 | -1,
- *     ordered?: readonly [number, number], store?: 'given' | 'part',
+ * `places` (a power of two) from `at`, chosen by its first `spread` words. In doubt whatever it
+ * is: outside `primitive`, a negative one of `signs`, `ordered`'s second below its first, a value
+ * `only` does not name; a matrix `stack` with no room; the bound buffer's `store`. `binds`: a
+ * program
+ * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number, spread?: number,
+ *     only?: Values, primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[],
+ *     stack?: 1 | -1, ordered?: readonly [number, number], store?: 'given' | 'part',
  *     binds?: boolean }} Proof
  */
 
@@ -154,6 +155,9 @@ const storeCode = (store, base, slot)=>[
     { label: 'stored' },
 ];
 
+/** @typedef {{ hot: Part[], cold: Part[] }} Roads  what runs nearly always, and what it leaves
+ * for: laid after the routine's return, it jumps back */
+
 /**
  * The code, with the block in ECX; EAX and EDX are its own. A call the block mirrors is the
  * host's between glBegin and glEnd (`out`), where the context refuses it and the mirror would
@@ -161,16 +165,16 @@ const storeCode = (store, base, slot)=>[
  *
  * @param {Proof} proof @param {number} slot  the call's
  * @param {boolean} [mirrored]
- * @returns {Part[]}
+ * @returns {Roads}
  */
 export function proofCode(proof, slot, mirrored = false){
-    const { key, at, places, primitive = 'outside', signs = [], ordered, only, stack,
-        store, binds = false } = proof;
+    const { key, primitive = 'outside', signs = [], ordered, only, stack, store,
+        binds = false } = proof;
     /** @type {Part[]} */
-    const parts = [];
+    const hot = [];
     if ((key || stack || store) && primitive !== 'any')
     {
-        parts.push(
+        hot.push(
             [0x83, 0xb9, ...imm32(GL_BLOCK.PRIMITIVE), 0x00],    // cmp dword [ecx+PRIMITIVE], 0
             // jne out or doubt; je doubt
             primitive === 'outside'
@@ -179,20 +183,20 @@ export function proofCode(proof, slot, mirrored = false){
     }
     for (const arg of signs)
     {
-        parts.push(
+        hot.push(
             argAt([0x83], 7, arg, [0x00]),                       // cmp dword [esp+arg], 0
             { jcc: 0x7c, to: 'doubt', near: true });             // jl doubt
     }
     if (ordered)
     {
-        parts.push(
+        hot.push(
             argAt([0x8b], EAX, ordered[1]),                      // mov eax, [esp+last]
             argAt([0x3b], EAX, ordered[0]),                      // cmp eax, [esp+first]
             { jcc: 0x72, to: 'doubt', near: true });             // jb doubt
     }
     if (only)
     {
-        parts.push(
+        hot.push(
             argAt([0x8b], EAX, only.arg),                        // mov eax, [esp+arg]
             ...only.values.flatMap(value=>/** @type {Part[]} */ ([
                 [0x3d, ...imm32(value)],                         // cmp eax, value
@@ -203,85 +207,119 @@ export function proofCode(proof, slot, mirrored = false){
     }
     if (store)
     {
-        parts.push(...storeCode(store, GL_PROOFS, slot));
+        hot.push(...storeCode(store, GL_PROOFS, slot));
     }
+    /** @type {Part[]} */
+    const cold = [];
     if (stack)
     {
-        parts.push(...stackCode(stack));
+        hot.push(...stackCode(stack), { jcc: 0xeb, to: 'doubt', near: true }); // jmp doubt
     }
     else if (key)
     {
-        const stride = strideOf(key.length);
-        const base = GL_PROOFS + at;
-        if (key.length === 0)
-        {
-            parts.push([0x8d, 0x91, ...imm32(base)]);            // lea edx, [ecx+base]
-        }
-        else
-        {
-            key.forEach((part, index)=>{
-                parts.push(...(index === 0 ? keyAt(part) : [
-                    [0x89, 0xc2],                                // mov edx, eax
-                    ...keyAt(part),
-                    [0x01, 0xd0],                                // add eax, edx
-                ]), [0x69, 0xc0, ...imm32(SPREAD)]);             // imul eax, eax, SPREAD
-            });
-            parts.push(
-                [0xc1, 0xe8, 32 - Math.log2(places) - Math.log2(stride)], // shr eax, n
-                [0x25, ...imm32((places - 1) * stride)],         // and eax, places * stride
-                [0x8d, 0x94, 0x01, ...imm32(base)]);             // lea edx, [ecx+eax+base]
-        }
-        const probes = probesOf(key.length);
-        for (let probe = 0; probe < probes; probe++)
-        {
-            const from = probe * stride;
-            const next = probe + 1 < probes ? `probe${probe + 1}` : 'store';
-            parts.push(
-                { label: `probe${probe}` },
-                [0x8b, 0x81, ...imm32(GL_DOUBT.EPOCH)],          // mov eax, [ecx+EPOCH]
-                [0x39, 0x42, from],                              // cmp [edx+from], eax
-                { jcc: 0x75, to: `free${probe}`, near: true },   // jne free: nothing kept
-                ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
-                    ...keyAt(part),
-                    [0x3b, 0x42, from + 4 * index + 4],          // cmp eax, [edx+from+4i+4]
-                    { jcc: 0x75, to: next, near: true },         // jne next
-                ])),
-                { jcc: 0xeb, to: 'proved', near: true });        // jmp proved
-        }
-        // None free: the first is written over and the others are let go of, or names no longer
-        // used would hold them for good and those in use put each other out of the first.
-        parts.push({ label: 'store' });
-        for (let probe = 1; probe < probes; probe++)
-        {
-            parts.push([0xc7, 0x42, probe * stride, ...imm32(0)]); // mov dword [edx+place], 0
-        }
-        parts.push({ jcc: 0xeb, to: 'free0', near: true });      // jmp free0
-        for (let probe = probes - 1; probe > 0; probe--)
-        {
-            parts.push(
-                { label: `free${probe}` },
-                [0x83, 0xc2, stride]);                           // add edx, stride
-        }
-        parts.push(
-            { label: 'free0' },
-            ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
-                ...keyAt(part),
-                [0x89, 0x42, 4 * index + 4],                     // mov [edx+4i+4], eax
-            ])),
-            // Last: the host may raise it from another thread meanwhile.
-            [0x8b, 0x81, ...imm32(GL_DOUBT.EPOCH)],              // mov eax, [ecx+EPOCH]
-            [0x89, 0x02]);                                       // mov [edx], eax
+        const looked = lookUp(proof, key);
+        hot.push(...looked.hot);
+        cold.push(...looked.cold);
     }
-    parts.push(
+    /** @type {Part[]} */
+    const doubt = [
         { label: 'doubt' },
         // Refused, it leaves the block naming a program not bound (`GL_REPEATS`).
         // mov dword [ecx+STAMP], 0
         ...(binds ? [[0xc7, 0x81, ...imm32(GL_REPEATS.STAMP), ...imm32(0)]] : []),
         [0x83, 0xb9, ...imm32(GL_DOUBT.CALL), 0x00],             // cmp dword [ecx+CALL], 0
-        { jcc: 0x75, to: 'proved' },                             // jne proved
+        { jcc: 0x75, to: 'proved', near: true },                 // jne proved
         [0xc7, 0x81, ...imm32(GL_DOUBT.CALL), ...imm32(slot)],   // mov dword [ecx+CALL], slot
-        { label: 'proved' });
-    return parts;
+    ];
+    if (hot.length === 0)
+    {
+        // Always in doubt.
+        return { hot: [...doubt, { label: 'proved' }], cold };
+    }
+    hot.push({ label: 'proved' });
+    cold.push(...doubt, { jcc: 0xeb, to: 'proved', near: true }); // jmp proved
+    return { hot, cold };
+}
+
+/**
+ * A key looked for in its places: on through the hot road where the first of them has it. EDX is
+ * the first one's address there, but of a key of no words.
+ *
+ * @param {Proof} proof @param {readonly KeyPart[]} key @returns {Roads}
+ */
+function lookUp({ at, places, spread }, key){
+    const stride = strideOf(key.length);
+    const base = GL_PROOFS + at;
+    /** @param {number} from @param {number} probe @param {string} next @returns {Part[]} */
+    const compared = (from, probe, next)=>[
+        [0x8b, 0x81, ...imm32(GL_DOUBT.EPOCH)],                  // mov eax, [ecx+EPOCH]
+        [0x39, 0x42, from],                                      // cmp [edx+from], eax
+        { jcc: 0x75, to: `free${probe}`, near: true },           // jne free: nothing kept
+        ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
+            ...keyAt(part),
+            [0x3b, 0x42, from + 4 * index + 4],                  // cmp eax, [edx+from+4i+4]
+            { jcc: 0x75, to: next, near: true },                 // jne next
+        ])),
+    ];
+    if (key.length === 0)
+    {
+        return { hot: [
+            [0x8b, 0x81, ...imm32(GL_DOUBT.EPOCH)],              // mov eax, [ecx+EPOCH]
+            [0x39, 0x81, ...imm32(base)],                        // cmp [ecx+base], eax
+            { jcc: 0x75, to: 'free0', near: true },              // jne free
+        ], cold: [
+            { label: 'free0' },
+            [0x89, 0x81, ...imm32(base)],                        // mov [ecx+base], eax
+        ] };
+    }
+    /** @type {Part[]} */
+    const hot = [];
+    key.slice(0, spread ?? key.length).forEach((part, index)=>{
+        hot.push(...(index === 0 ? keyAt(part) : [
+            [0x89, 0xc2],                                        // mov edx, eax
+            ...keyAt(part),
+            [0x01, 0xd0],                                        // add eax, edx
+        ]), [0x69, 0xc0, ...imm32(SPREAD)]);                     // imul eax, eax, SPREAD
+    });
+    const probes = probesOf(key.length);
+    hot.push(
+        [0xc1, 0xe8, 32 - Math.log2(places) - Math.log2(stride)], // shr eax, n
+        [0x25, ...imm32((places - 1) * stride)],                 // and eax, places * stride
+        [0x8d, 0x94, 0x01, ...imm32(base)],                      // lea edx, [ecx+eax+base]
+        ...compared(0, 0, probes > 1 ? 'probe1' : 'store'));
+    /** @type {Part[]} */
+    const cold = [];
+    for (let probe = 1; probe < probes; probe++)
+    {
+        cold.push(
+            { label: `probe${probe}` },
+            ...compared(probe * stride, probe, probe + 1 < probes ? `probe${probe + 1}` : 'store'),
+            { jcc: 0xeb, to: 'proved', near: true });            // jmp proved
+    }
+    // None free: the first is written over and the others are let go of, or names no longer
+    // used would hold them for good and those in use put each other out of the first.
+    cold.push({ label: 'store' });
+    for (let probe = 1; probe < probes; probe++)
+    {
+        cold.push([0xc7, 0x42, probe * stride, ...imm32(0)]);    // mov dword [edx+place], 0
+    }
+    cold.push({ jcc: 0xeb, to: 'free0', near: true });           // jmp free0
+    for (let probe = probes - 1; probe > 0; probe--)
+    {
+        cold.push(
+            { label: `free${probe}` },
+            [0x83, 0xc2, stride]);                               // add edx, stride
+    }
+    cold.push(
+        { label: 'free0' },
+        ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
+            ...keyAt(part),
+            [0x89, 0x42, 4 * index + 4],                         // mov [edx+4i+4], eax
+        ])),
+        // Last: the host may raise it from another thread meanwhile.
+        [0x8b, 0x81, ...imm32(GL_DOUBT.EPOCH)],                  // mov eax, [ecx+EPOCH]
+        [0x89, 0x02]);                                           // mov [edx], eax
+    return { hot, cold };
 }
 
 /**

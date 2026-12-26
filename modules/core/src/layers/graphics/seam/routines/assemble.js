@@ -12,7 +12,7 @@
  */
 
 import { D3DERR_INVALIDCALL } from '../../d3d8/constants.js';
-import { FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, SHADOW, TEXTURE } from '../block.js';
+import { COMMAND, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, SHADOW, TEXTURE } from '../block.js';
 import { relaid } from './volatile.js';
 import { assemble, imm32 } from '../../../../system/x86.js';
 
@@ -392,6 +392,38 @@ export const EDX = 2;
 export const EBX = 3;
 export const ESI = 6;
 export const EDI = 7;
+
+/**
+ * Room for a record of `length` bytes taken in the ring of the block in ECX, EAX its address and
+ * the call's slot written; to `full` with nothing taken where there is none. EDX is its own.
+ * `lock cmpxchg`, so two threads never take the same bytes, and a host that empties the ring
+ * meanwhile is seen.
+ *
+ * @param {number} slot @param {number} length @param {string} full @returns {Part[]}
+ */
+export const recordCode = (slot, length, full)=>[
+    { label: `reserve or ${full}` },
+    [0x8b, 0x81, ...imm32(SHADOW.COMMAND_HEAD)],             // mov eax, [ecx+HEAD]
+    [0x8d, 0x90, ...imm32(length)],                          // lea edx, [eax+length]
+    [0x3b, 0x91, ...imm32(SHADOW.COMMAND_BYTES)],            // cmp edx, [ecx+COMMAND_BYTES]
+    { jcc: 0x77, to: full, near: true },                     // ja full
+    [0xf0, 0x0f, 0xb1, 0x91, ...imm32(SHADOW.COMMAND_HEAD)], // lock cmpxchg [ecx+HEAD], edx
+    { jcc: 0x75, to: `reserve or ${full}`, near: true },     // jne reserve
+    [0x03, 0x81, ...imm32(SHADOW.COMMANDS)],                 // add eax, [ecx+COMMANDS]
+    [0xc7, 0x00, ...imm32(slot)],                            // mov dword [eax], slot
+];
+
+/**
+ * The record at EAX made whole: its length last, with `xchg` - an atomic store on several
+ * executors, so a host that reads it finds the record's words, and the bytes the program wrote
+ * before the call, there with it.
+ *
+ * @param {number} length @returns {Part[]}
+ */
+export const wholeCode = length=>[
+    [0xba, ...imm32(length)],                                // mov edx, length
+    [0x87, 0x50, COMMAND.BYTES],                             // xchg [eax+BYTES], edx
+];
 
 /** A getter's prologue: a block the ring may have made stale is the host's too. */
 /** @param {Width} [width] */

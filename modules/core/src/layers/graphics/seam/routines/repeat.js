@@ -16,9 +16,10 @@
  */
 
 import { COMMAND, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_REPEATS } from '../block.js';
-import { EAX, EDX, argAt, imm32 } from './assemble.js';
+import { EAX, EDX, argAt, imm32, recordCode, retOf, wholeCode } from './assemble.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
+/** @typedef {import('./proof.js').Roads} Roads */
 
 /**
  * A call that writes one: its target and index are its first two arguments. `values`: the first
@@ -31,13 +32,13 @@ import { EAX, EDX, argAt, imm32 } from './assemble.js';
 /** GL_VERTEX_PROGRAM_ARB and GL_FRAGMENT_PROGRAM_ARB. */
 const [VERTEX, FRAGMENT] = [0x8620, 0x8804];
 /**
- * A place: its stamp, whose the parameter is, and its four words. Each parameter has one, and no
+ * A place: its stamp, its four words, and whose the parameter is. Each parameter has one, and no
  * two of one owner share it, as it is counted from the owner's first: so whose it is tells it.
  */
 const PLACES = 1024;
 const STRIDE = 32;
-const OWNER = 4;
 const WORDS = 8;
+const OWNER = 24;
 export const REPEATS_BYTES = PLACES * STRIDE;
 /** Whose the environment's are, and what follows a program's name to the places of the next. */
 const ENVIRONMENT = -1;
@@ -82,56 +83,100 @@ const placeCode = (block, target, index, { own = false, limit, at }, none)=>{
     ];
 };
 
-/** Goes to `differs` unless the place at EAX holds four arguments. @param {number} first */
-const sameArguments = first=>[0, 1, 2, 3].flatMap(k=>/** @type {Part[]} */ ([
-    argAt([0x8b], EDX, first + k),                               // mov edx, [esp+value k]
-    [0x3b, 0x50, WORDS + 4 * k],                                 // cmp edx, [eax+WORDS+4k]
-    { jcc: 0x75, to: 'differs', near: true },                    // jne differs
-]));
-
-/**
- * Run first, the block in ECX: to `same` where the parameter holds the four words given. The
- * program's memory is read before anything is written, so a pointer that faults leaves all as it
- * was. EAX and EDX are its own.
- *
- * @param {Repeat} repeat @returns {Part[]}
- */
-export const repeatCode = repeat=>[
-    [0x83, 0xb9, ...imm32(GL_BLOCK.PRIMITIVE), 0x00],            // cmp dword [ecx+PRIMITIVE], 0
-    { jcc: 0x75, to: 'differs', near: true },                    // jne differs: an error
-    ...(repeat.own ? /** @type {Part[]} */ ([
-        [0x83, 0xb9, ...imm32(GL_DOUBT.SHARED), 0x00],           // cmp dword [ecx+SHARED], 0
-        { jcc: 0x75, to: 'differs', near: true },                // jne differs
-    ]) : []),
-    ...placeCode(1, argAt([0x8b], EDX, 0), argAt([0x8b], EAX, 1), repeat, 'differs'),
-    [0x5a],                                                      // pop edx
-    [0x3b, 0x50, OWNER],                                         // cmp edx, [eax+OWNER]
-    { jcc: 0x75, to: 'differs', near: true },                    // jne differs
+/** To `general` unless the place at EAX is this parameter's, kept under the stamp there is now:
+ * its target and index raised no error then. @param {Repeat} repeat @returns {Part[]} */
+const keptCode = ({ own })=>[
+    ...(own ? /** @type {Part[]} */ ([
+        [0x5a],                                                  // pop edx
+        [0x3b, 0x50, OWNER],                                     // cmp edx, [eax+OWNER]
+    ]) : [[0x83, 0x78, OWNER, ENVIRONMENT & 0xff]]),             // cmp dword [eax+OWNER], -1
+    { jcc: 0x75, to: 'general', near: true },                    // jne general
     [0x8b, 0x91, ...imm32(GL_REPEATS.STAMP)],                    // mov edx, [ecx+STAMP]
     [0x85, 0xd2],                                                // test edx, edx
-    { jcc: 0x74, to: 'differs', near: true },                    // je differs
+    { jcc: 0x74, to: 'general', near: true },                    // je general
     [0x3b, 0x10],                                                // cmp edx, [eax]
-    { jcc: 0x75, to: 'differs', near: true },                    // jne differs
-    ...(repeat.pointer ? /** @type {Part[]} */ ([
-        argAt([0x8b], EDX, repeat.values),                       // mov edx, [esp+values]
-        [0x85, 0xd2],                                            // test edx, edx
-        { jcc: 0x74, to: 'differs', near: true },                // je differs
-        [0x51],                                                  // push ecx
-        ...[0, 4, 8, 12].flatMap(word=>/** @type {Part[]} */ ([
-            [0x8b, 0x4a, word],                                  // mov ecx, [edx+word]
-            [0x3b, 0x48, WORDS + word],                          // cmp ecx, [eax+WORDS+word]
-            { jcc: 0x75, to: 'differsPushed', near: true },      // jne differsPushed
-        ])),
-        [0x59],                                                  // pop ecx
-    ]) : sameArguments(repeat.values)),
-    [0xff, 0x81, ...imm32(GL_REPEATS.LEFT)],                     // inc dword [ecx+LEFT]
-    { jcc: 0xeb, to: 'same', near: true },                       // jmp same
-    ...(repeat.pointer ? /** @type {Part[]} */ ([
-        { label: 'differsPushed' },
-        [0x59],                                                  // pop ecx
-    ]) : []),
-    { label: 'differs' },
+    { jcc: 0x75, to: 'general', near: true },                    // jne general
 ];
+
+/** EAX = the place of a parameter of the environment. @param {Repeat} repeat @returns {Roads} */
+const environmentPlace = ({ limit, at })=>({ hot: [
+    argAt([0x8b], EAX, 1),                                       // mov eax, [esp+index]
+    [0x3d, ...imm32(limit)],                                     // cmp eax, limit
+    { jcc: 0x73, to: 'general', near: true },                    // jae general
+    argAt([0x81], 7, 0, imm32(VERTEX)),                          // cmp dword [esp+target], VERTEX
+    { jcc: 0x75, to: 'ofFragment', near: true },                 // jne ofFragment
+    { label: 'placed' },
+    [0xc1, 0xe0, Math.log2(STRIDE)],                             // shl eax, log2 STRIDE
+    [0x8d, 0x84, 0x01, ...imm32(at)],                            // lea eax, [ecx+eax+at]
+], cold: [
+    { label: 'ofFragment' },
+    argAt([0x81], 7, 0, imm32(FRAGMENT)),                        // cmp dword [esp+target], FRAGMENT
+    { jcc: 0x75, to: 'general', near: true },                    // jne general
+    [0x05, ...imm32(OF_FRAGMENT)],                               // add eax, OF_FRAGMENT
+    { jcc: 0xeb, to: 'placed', near: true },                     // jmp placed
+] });
+
+/**
+ * The whole of a call whose parameter was written before under the stamp there is, the block in
+ * ECX: nothing where it holds the four words given, else a record and the words kept. Any other
+ * goes to `general`, with nothing changed. The words are read once and together, before anything
+ * is written: a pointer that faults leaves all as it was, and what is kept is what the record has.
+ *
+ * @param {Repeat} repeat @param {number} slot @param {number} args  the record's
+ * @returns {Roads}
+ */
+export function repeatCode(repeat, slot, args){
+    const words = COMMAND.ARGS + 4 * (repeat.pointer ? args : repeat.values);
+    const length = COMMAND.ARGS + 4 * args + (repeat.pointer ? 16 : 0);
+    const place = repeat.own ? { hot: placeCode(1, argAt([0x8b], EDX, 0), argAt([0x8b], EAX, 1),
+        repeat, 'general'), cold: [] } : environmentPlace(repeat);
+    return { hot: [
+        [0x83, 0xb9, ...imm32(GL_BLOCK.PRIMITIVE), 0x00],        // cmp dword [ecx+PRIMITIVE], 0
+        { jcc: 0x75, to: 'general', near: true },                // jne general: an error
+        ...(repeat.own ? /** @type {Part[]} */ ([
+            [0x83, 0xb9, ...imm32(GL_DOUBT.SHARED), 0x00],       // cmp dword [ecx+SHARED], 0
+            { jcc: 0x75, to: 'general', near: true },            // jne general
+        ]) : []),
+        ...place.hot,
+        ...keptCode(repeat),
+        ...(repeat.pointer ? /** @type {Part[]} */ ([
+            argAt([0x8b], EDX, repeat.values),                   // mov edx, [esp+values]
+            [0x85, 0xd2],                                        // test edx, edx
+            { jcc: 0x74, to: 'general', near: true },            // je general
+            [0xf3, 0x0f, 0x6f, 0x02],                            // movdqu xmm0, [edx]
+        ]) : [argAt([0xf3, 0x0f, 0x6f], 0, repeat.values)]),     // movdqu xmm0, [esp+values]
+        [0xf3, 0x0f, 0x6f, 0x48, WORDS],                         // movdqu xmm1, [eax+WORDS]
+        [0x66, 0x0f, 0x76, 0xc8],                                // pcmpeqd xmm1, xmm0
+        [0x66, 0x0f, 0xd7, 0xd1],                                // pmovmskb edx, xmm1
+        [0x81, 0xfa, ...imm32(0xffff)],                          // cmp edx, 0xffff
+        { jcc: 0x74, to: 'repeated', near: true },               // je repeated
+        [0x53, 0x89, 0xc3],                                      // push ebx; mov ebx, eax
+        ...recordCode(slot, length, 'crowded'),
+        ...[0, 1].flatMap(arg=>/** @type {Part[]} */ ([
+            argAt([0x8b], EDX, arg, [], 1),                      // mov edx, [esp+pushed+arg]
+            [0x89, 0x50, COMMAND.ARGS + 4 * arg],                // mov [eax+ARGS+4*arg], edx
+        ])),
+        ...(repeat.pointer ? [
+            [0x8d, 0x90, ...imm32(words)],                       // lea edx, [eax+words]
+            [0x89, 0x50, COMMAND.ARGS + 4 * repeat.values],      // mov [eax+ARGS+4*values], edx
+        ] : []),
+        [0xf3, 0x0f, 0x7f, 0x80, ...imm32(words)],               // movdqu [eax+words], xmm0
+        [0xf3, 0x0f, 0x7f, 0x43, WORDS],                         // movdqu [ebx+WORDS], xmm0
+        [0x5b],                                                  // pop ebx
+        ...wholeCode(length),
+        [0x31, 0xc0],                                            // xor eax, eax
+        retOf(args),                                             // ret 4*args
+    ], cold: [
+        ...place.cold,
+        { label: 'repeated' },
+        [0xff, 0x81, ...imm32(GL_REPEATS.LEFT)],                 // inc dword [ecx+LEFT]
+        [0x31, 0xc0],                                            // xor eax, eax
+        retOf(args),                                             // ret 4*args
+        { label: 'crowded' },
+        [0x5b],                                                  // pop ebx
+        { jcc: 0xeb, to: 'slow', near: true },                   // jmp slow
+    ] };
+}
 
 /**
  * Run once the record has its arguments and what they point at, the block in EBX and the record
