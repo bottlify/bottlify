@@ -122,7 +122,7 @@ export const ENDLESS = {
     // The same in a level loaded whole, most of it not looked at yet.
     'd3d9-level': {
         program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96, materials: 4,
-            high: true, dynamics: 16, unseen: 300 }),
+            high: true, dynamics: 16, unseen: 300, streamed: 12 }),
         graphics: true,
         settle: 9000,
     },
