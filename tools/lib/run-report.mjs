@@ -113,6 +113,20 @@ export function describeCodeMarks(cork){
 }
 
 /**
+ * How long code that waited for its translation had no translator to wait for, in one line
+ * (cork's `noTranslator`): none lent by the run's pool, or none loaded yet.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeNoTranslator(cork){
+    const one = cork?.noTranslator;
+    return one === undefined ? 'waits for a translator: not measured'
+        : `waits for a translator, none there: ${one.times}, ${one.ms.toFixed(0)} ms in all, the`
+            + ` longest ${one.longestMs.toFixed(0)} ms`;
+}
+
+/**
  * What each emitter took on the translation workers (cork's `emitRust`): of the regions and their
  * code's bytes the Rust's share, the time of both, and what the JavaScript had left to it by the
  * layers a region needs and by the first thing the Rust refused it for.

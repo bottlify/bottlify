@@ -101,8 +101,8 @@ export function createForming(state){
     let owed = 0;
     /**
      * Whether a batch may go now: no store lookups out, nothing out that must
-     * be alone, and a translator free -- or none ready, the batch then
-     * emitted here as without a worker, where this thread can (`OwnEmitter`). A few may
+     * be alone, and a translator free - or none ready, the batch then emitted here as
+     * without a worker, or one asked for where this thread emits nothing. A few may
      * wait to be published, their modules compiled elsewhere: an answer comes between two
      * frames, and one batch a frame was a second of frames for a scene's code. They are
      * published in order all the same.
@@ -119,7 +119,7 @@ export function createForming(state){
                 return false;
             }
         }
-        return freeTranslator() !== null || rt.emitter !== null && !translatorReady();
+        return freeTranslator() !== null || !translatorReady();
     };
     /** Whether some candidate was not looked for yet in a store that answers at once. Its hits
      * need no translator: they go though every one is busy, a relink's chunk out or not. */
@@ -410,6 +410,14 @@ export function createForming(state){
         }
         if (candidates.queued === 0)
         {
+            return 0;
+        }
+        if (rt.emitter === null && !translatorReady())
+        {
+            // This thread emits nothing: the ask is owed to the translator that comes, and the
+            // host's pool, which takes one back in quiet play, hears that one is wanted.
+            owed++;
+            rt.wantTranslator();
             return 0;
         }
         // A batch can wait for a loading translator. With none coming, bound inline work.
