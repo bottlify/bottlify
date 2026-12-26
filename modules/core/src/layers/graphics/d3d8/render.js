@@ -98,6 +98,7 @@ import { createWordTable } from '../webgpu/internal/word-table.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
 import { COMMAND_BYTES, RECORDING_BYTES } from '../internal/recorded.js';
 import { onNow } from '../../cache/scratch.js';
+import { refusedRoom } from '../internal/lost-rooms.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
@@ -1540,23 +1541,24 @@ const copyPart = (part, surface, at)=>{
 /** What a clear of a whole target clears it to, until the pass has it. */
 const CLEARED = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
 
+/** The floats of an arena's piece: two pages, of which the reserve of a frame has eight. */
+const UNIFORM_PIECE = 1 << 15;
 /** The last arena serial handed out (`createUniformArena`). */
 let arenaSerials = 0;
 /** The floats a full cache is asked for at the least, 4 KiB. */
 const UNIFORM_PIECE = 1 << 10;
 
 /**
- * Where a frame's uniform blocks are laid: one array the frame's draws take
- * their blocks out of in turn, kept from frame to frame. A block is read at
- * replay, after the frame is recorded, so the arena is the recording's until
- * then and goes back to the pool after.
+ * Where a frame's uniform blocks are laid: pieces of memory the frame's draws take their blocks
+ * out of in turn, kept from frame to frame. A block is read at replay, after the frame is
+ * recorded, so the arena is the recording's until then and goes back to the pool after.
  *
- * Its array is memory held in the run's cache (`hold`, `cache/scratch.js`),
- * one hold a generation: outgrown, the arena holds a larger one and keeps the
- * old until its next `reset`, because the draws recorded so far keep their
- * views of it until their frame replays - a scratch, which lets go of its old
- * room as it grows, would hand the next blocks the bytes those views read.
+ * Each piece is a hold of the run's cache (`hold`, `cache/scratch.js`), and a frame that takes
+ * more has one more of them. As one array it grew by doubling: a frame a little heavier than any
+ * before asked for some megabytes in one run of pages in its middle, more than the reserve there
+ * is for that, and in a full bottle was refused after a second's wait with its draw lost.
  *
+<<<<<<< ours
  * @param {number} floats
  * @param {(name: string, length: number, whole?: boolean, least?: number) =>
  *     import('../../cache/scratch.js').Held} hold
@@ -1596,22 +1598,86 @@ export function createUniformArena(floats, hold){
     let current = null;
     /** The generations outgrown since the last reset, whose views draws may still read. */
     const outgrown = /** @type {ReturnType<typeof generation>[]} */ ([]);
+=======
+ * @param {number} floats  a piece's
+ * @param {(name: string, length: number, whole?: boolean)
+ *     => import('../../cache/scratch.js').Held} hold
+ * @param {(floats: number) => UniformPiece | null} [borrow]  a piece of an arena no frame is in,
+ *     where the cache has no room for one
+ */
+export function createUniformArena(floats, hold, borrow = ()=>null){
+    /** @type {UniformPiece[]} */
+    const pieces = [];
+    /** The piece blocks are laid in now, how much of it is, and of all of them. */
+    let at = 0;
+    let laid = 0;
+    let laidInAll = 0;
+    /** The floats this frame has taken. */
+    let taken = 0;
+    /** Whether a piece was asked for while most of what is laid is of lengths no draw takes. */
+    let crowded = false;
+>>>>>>> theirs
     /**
-     * The blocks laid in the generation, by their length: a frame's nth block of a length
-     * is the one its nth was the frame before, where one made a draw was its garbage.
+     * The blocks laid, by their length: a frame's nth block of a length is the one its nth was
+     * the frame before, where one made a draw was its garbage.
      *
      * @type {Map<number, { blocks: UniformBlock[], used: number }>}
      */
     const blocks = new Map();
-    /** The floats of the generation laid in blocks, and those this frame has taken. */
-    let laid = 0;
-    let taken = 0;
-    /** What its frames take of late, and what the next generation starts with for it. */
+    /** What its frames take of late. */
     const use = new Use();
-    let wanted = floats;
     /** @param {{ used: number }} one */
     const unuse = one=>{
         one.used = 0;
+    };
+    /** Every block laid anew from here on: no frame is in the arena. */
+    const layAnew = ()=>{
+        blocks.clear();
+        pieces.forEach(emptied);
+        at = laid = laidInAll = 0;
+        crowded = false;
+    };
+    /** @param {number} room  floats @returns {UniformPiece}  with that room at `laid` */
+    const pieceFor = room=>{
+        while (at < pieces.length)
+        {
+            if (laid + room <= pieces[at].floats.length)
+            {
+                return pieces[at];
+            }
+            at++;
+            laid = 0;
+        }
+        crowded ||= laidInAll > 2 * (taken + room);
+        const piece = pieceOrBorrowed(Math.max(floats, room));
+        pieces.push(piece);
+        return piece;
+    };
+    /** @param {number} count  floats */
+    const pieceOrBorrowed = count=>{
+        try
+        {
+            return uniformPiece(count, hold);
+        }
+        catch (e){
+            const other = refusedRoom(e) ? borrow(count) : null;
+            if (other === null)
+            {
+                throw e;
+            }
+            return other;
+        }
+    };
+    const held = ()=>pieces.reduce((sum, one)=>sum + one.floats.length, 0);
+    /** The pieces let go of that a frame of `most` floats does without. @param {number} most */
+    const letGoPast = most=>{
+        for (let past = held() - most; pieces.length > 1
+            && past >= pieces[pieces.length - 1].floats.length;)
+        {
+            const piece = /** @type {UniformPiece} */ (pieces.pop());
+            past -= piece.floats.length;
+            piece.held.release();
+        }
     };
     return {
         /**
@@ -1621,37 +1687,40 @@ export function createUniformArena(floats, hold){
         serial: ++arenaSerials,
         /** The frames shown since a recording last took it. */
         idle: 0,
-        /**
-         * Its frame replayed: the generations it outgrew let go of, and the one it has where
-         * its frames take far less of late.
-         */
+        /** Its frame replayed: the pieces past what its frames take of late let go of. */
         reset(){
             use.took(taken);
-            const most = current ? use.settled(current.floats.length) : -1;
-            if (current && most >= 0 && current.floats.length > floats)
+            const settled = pieces.length > 1 ? use.settled(held()) : -1;
+            const most = settled < 0 && crowded ? use.most : settled;
+            if (most >= 0)
             {
-                current.held.release();
-                current = null;
-                blocks.clear();
-                laid = 0;
-                wanted = Math.max(floats, most);
+                layAnew();
+                letGoPast(most);
             }
             this.idle = 0;
             taken = 0;
             blocks.forEach(unuse);
             this.serial = ++arenaSerials;
-            for (const old of outgrown)
-            {
-                old.held.release();
-            }
-            outgrown.length = 0;
         },
         /** What its frame has taken. */
         bytes: ()=>taken * 4,
-        /** Every generation let go of: the device went. */
+        /** Every piece let go of: the device went. */
         release(){
             this.reset();
-            current?.held.release();
+            layAnew();
+            pieces.forEach(one=>one.held.release());
+            pieces.length = 0;
+        },
+        /** A piece of at least `count` floats for another arena, while no frame is in this one.
+         * @param {number} count */
+        lend(count){
+            const from = pieces.findIndex(one=>one.floats.length >= count);
+            if (from < 0)
+            {
+                return null;
+            }
+            layAnew();
+            return pieces.splice(from, 1)[0];
         },
         /**
          * @param {number} count
@@ -1664,6 +1733,7 @@ export function createUniformArena(floats, hold){
             // here at a 4-float one, which every field of a block already has.
             const room = Math.ceil(count / 4) * 4;
             let same = blocks.get(count);
+<<<<<<< ours
             if (!current)
             {
                 current = generation(Math.max(wanted, room), room);
@@ -1680,6 +1750,8 @@ export function createUniformArena(floats, hold){
                 same = undefined;
                 laid = taken = 0;
             }
+=======
+>>>>>>> theirs
             if (same === undefined)
             {
                 same = { blocks: [], used: 0 };
@@ -1687,8 +1759,12 @@ export function createUniformArena(floats, hold){
             }
             if (same.used === same.blocks.length)
             {
-                same.blocks.push(new UniformBlock(current.floats.subarray(laid, laid + count)));
+                const piece = pieceFor(room);
+                const made = new UniformBlock(piece.floats.subarray(laid, laid + count));
+                same.blocks.push(made);
+                piece.blocks.push(made);
                 laid += room;
+                laidInAll += room;
             }
             const block = same.blocks[same.used++];
             // Another block's bytes now, wherever the ring laid the one before.
@@ -1702,6 +1778,31 @@ export function createUniformArena(floats, hold){
         },
     };
 }
+
+/** @typedef {{ held: import('../../cache/scratch.js').Held, floats: Float32Array,
+ *     blocks: UniformBlock[] }} UniformPiece  `blocks`: those laid in it */
+
+/** @param {number} count  floats @param {Parameters<typeof createUniformArena>[1]} hold */
+const uniformPiece = (count, hold)=>{
+    // Not cleared: a block is as its draw takes it.
+    const held = hold('d3d/uniforms', count * 4, true);
+    // A hold starts on a block of the cache: aligned for floats.
+    /** @type {UniformPiece} */
+    const piece = { held, blocks: [],
+        floats: new Float32Array(held.bytes.buffer, held.bytes.byteOffset, count) };
+    held.renewed = buffer=>{
+        piece.floats = onNow(piece.floats, buffer);
+        for (const block of piece.blocks)
+        {
+            block.floats = onNow(block.floats, buffer);
+        }
+    };
+    return piece;
+};
+/** @param {UniformPiece} piece */
+const emptied = piece=>{
+    piece.blocks.length = 0;
+};
 
 /**
  * What a normal is carried into world space by: the inverse transpose of the
@@ -7267,8 +7368,20 @@ export function createRenderer(options){
             }
         }
     };
+    /** A piece of an arena that waits for a recording. @param {number} floats */
+    const pieceOfIdle = floats=>{
+        for (const arena of arenas)
+        {
+            const piece = arena.lend(floats);
+            if (piece !== null)
+            {
+                return piece;
+            }
+        }
+        return null;
+    };
     const madeArena = ()=>{
-        const arena = Object.assign(createUniformArena(1 << 16, holds),
+        const arena = Object.assign(createUniformArena(UNIFORM_PIECE, holds, pieceOfIdle),
             { draws: /** @type {any[]} */ ([]),
                 recording: /** @type {any} */ (null) });
         arena.recording = blankRecording(arena);

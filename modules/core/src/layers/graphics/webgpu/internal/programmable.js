@@ -213,11 +213,8 @@ export const constantsStand = (file, shader, kept, arena, state)=>kept.laid.shad
  */
 export function layConstants(file, shader, kept, arena, state){
     const { blocks, laid } = kept;
-    laid.shader = kept.floats.keep ? shader : null;
-    laid.file = file;
-    laid.sets = file.sets;
-    laid.state = state;
-    laid.serial = arena.serial;
+    // Till all of them are laid none is: one refused its room leaves another draw's here.
+    laid.shader = null;
     let count = 0;
     blocks[count++] = kept.floats.lay(arena);
     if (shader.readsInts)
@@ -234,6 +231,11 @@ export function layConstants(file, shader, kept, arena, state){
     {
         blocks.length = count;
     }
+    laid.shader = kept.floats.keep ? shader : null;
+    laid.file = file;
+    laid.sets = file.sets;
+    laid.state = state;
+    laid.serial = arena.serial;
     return blocks;
 }
 

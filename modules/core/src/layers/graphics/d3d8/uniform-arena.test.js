@@ -285,6 +285,7 @@ test('an arena a level\'s load made large goes back to what its frames take, and
         arena.release();
     });
 
+<<<<<<< ours
 test('a cache with no room for twice a frame\'s blocks gives what it has, and no draw is lost',
     async()=>{
         const cache = await testCache({ budget: 1 << 20, segmentBytes: 256 << 10 });
@@ -348,4 +349,71 @@ test('a frame of 711 KB of constants reads the same laid in pieces of a page as 
     // What a cache in pages costs the frame: some 220 rooms for its 585 blocks, two asks for each.
     assert.ok(whole.holds === 2 && pieces.holds < 250 && pieces.asks < 550,
         `${whole.holds}, ${pieces.holds} rooms and ${pieces.asks} asks`);
+=======
+test('a frame heavier than any before asks for no more in one run than a piece, and none that was'
+    + ' laid moves', async()=>{
+    const { api } = await testCache();
+    /** @type {number[]} */
+    const asked = [];
+    const arena = createUniformArena(1 << 15, (name, length, whole)=>{
+        asked.push(length);
+        return /** @type {any} */ (api).hold(name, length, whole);
+    });
+    /** @param {number} draws */
+    const frame = draws=>{
+        arena.reset();
+        const blocks = Array.from({ length: draws }, (_, draw)=>{
+            const { floats } = arena.block(200 + draw % 3 * 16, true);
+            return floats.fill(draw);
+        });
+        assert.ok(blocks.every((floats, draw)=>floats.every(value=>value === draw)));
+    };
+    frame(100);
+    // Some three megabytes, as the frame of Crysis was that asked for them at once.
+    frame(3500);
+    assert.ok(asked.length > 20);
+    assert.ok(Math.max(...asked) <= 128 << 10, `${Math.max(...asked)} bytes in one run`);
+    const before = asked.length;
+    frame(3500);
+    assert.equal(asked.length, before);
+    arena.release();
+});
+
+test('a frame the cache has no room for takes a piece of an arena no frame is in', async()=>{
+    const { api } = await testCache();
+    let full = false;
+    /** @type {Parameters<typeof createUniformArena>[1]} */
+    const hold = (name, length, whole)=>{
+        if (full)
+        {
+            throw Object.assign(new RangeError('full'), { name: 'NoRoom' });
+        }
+        return /** @type {any} */ (api).hold(name, length, whole);
+    };
+    const idle = createUniformArena(1024, hold);
+    const lent = Array.from({ length: 40 }, ()=>idle.block(100));
+    idle.reset();
+    const arena = createUniformArena(1024, hold, floats=>idle.lend(floats));
+    const first = Array.from({ length: 10 }, (_, k)=>arena.block(100, true).floats.fill(k + 1));
+    full = true;
+    const more = Array.from({ length: 30 }, (_, k)=>arena.block(100, true).floats.fill(k + 11));
+    [...first, ...more].forEach((floats, k)=>
+        assert.ok(floats.every(value=>value === k + 1), `block ${k}`));
+    assert.throws(()=>{
+        for (;;)
+        {
+            arena.block(100, true);
+        }
+    }, { name: 'NoRoom' }, 'none left to lend');
+    assert.throws(()=>arena.block(100, true), { name: 'NoRoom' });
+    full = false;
+    assert.notEqual(arena.block(100, true).floats, first[0], 'over it as soon as there is room');
+    // What it lent is another's: its next frame lays anew.
+    const again = idle.block(100, true);
+    assert.ok(!lent.includes(again));
+    again.floats.fill(99);
+    first.forEach((floats, k)=>assert.ok(floats.every(value=>value === k + 1)));
+    arena.release();
+    idle.release();
+>>>>>>> theirs
 });
