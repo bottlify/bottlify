@@ -1,0 +1,17 @@
+--- step.rs
++++ step.rs
+@@ -231,7 +231,13 @@
+         if flags_at(eip) & (INACCESSIBLE | NO_EXECUTE) != 0 { why = FAULT; break; }
+         if eip & 0xfff > 0xff0 { why = UNSUPPORTED; break; }
+         let code = place(eip);
+-        let r = (P.table + ((eip ^ eip >> 14) & P.slots) * 32) as usize as *mut Record;
++        let pair = P.table + ((eip ^ eip >> 14) & P.slots >> 1) * 64;
++        let r = pair as usize as *mut Record;
++        if (*r).tag != eip.wrapping_add(1) {
++            // The other way comes first, and what was first is what goes next.
++            let other = (pair + 32) as usize as *mut Record;
++            core::ptr::swap(r, other);
++        }
+         let k = &*r;
+         let held = (r as usize as u32) + 16;
+         let same = k.tag == eip.wrapping_add(1) && if k.length <= 8 {

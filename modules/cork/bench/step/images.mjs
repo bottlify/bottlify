@@ -1,0 +1,21 @@
+const [,,T,WASM]=process.argv; const I=f=>import(T+'/modules/cork/src/'+f); const { readFileSync }=await import('node:fs');
+const {ownLayout,pagesFor,tablesSize,pageFlagsAt,codeRangesAt,mmuAt,Tables}=await I('runtime/layout.js'); const W=await I('interp-wasm.js'); const {createPageTable}=await I('runtime/pages.js');
+await W.loadInterpreter({bits:32}); const layout=ownLayout({ramSize:16<<20,hashSlots:1<<16}); const area=layout.tables+tablesSize(layout); const SLOTS=1<<+(process.env.BITS??14), STAT=65536;
+const extra=SLOTS*32+STAT+65536; const pages=pagesFor(layout,tablesSize(layout)+W.WASM_INTERPRETER_AREA+extra); const memory=new WebAssembly.Memory({initial:pages,maximum:pages}); createPageTable(memory,layout);
+const tier=W.createWasmInterpreter({memory,layout,statics:W.WASM_INTERPRETER_STATICS_AT,area,hotThreshold:255,trapPort:0xb077,parkBase:0x100000});
+const v=new DataView(memory.buffer),by=new Uint8Array(memory.buffer); const table=area+W.WASM_INTERPRETER_AREA+63&~31, stat=table+SLOTS*32;
+const g=(x,m=false)=>new WebAssembly.Global({value:'i32',mutable:m},x);
+const x=new WebAssembly.Instance(new WebAssembly.Module(readFileSync(WASM)),{env:{memory,__memory_base:g(stat),__table_base:g(0),__stack_pointer:g(stat+STAT,true),__indirect_function_table:new WebAssembly.Table({initial:8,element:'anyfunc'})}}).exports; x.__wasm_apply_data_relocs?.();
+x.configure(layout.ramBase,pageFlagsAt(layout),codeRangesAt(layout),layout.tables+Tables.HASH,layout.hashShift??16,layout.regs,layout.eip,layout.eflags,layout.fsBase,area,W.HOT_SLOTS,255,0xb077,0x100000,mmuAt(layout),table,SLOTS);
+const {readdirSync}=await import('node:fs'); const {decode}=await I('decode/decoder.js'); const D=T+'/modules/cork/bench/micro/images/'; const med=a=>[...a].sort((p,q)=>p-q)[a.length>>1]; const REPS=+(process.argv[4]??7);
+const {createHash}=await import('node:crypto'); const all=new Map(); let whole=0;
+for (const file of readdirSync(D).filter(f=>!process.argv[5]||new RegExp(process.argv[5]).test(f))){ const image=readFileSync(D+file);
+ const start=()=>{ by.fill(0,layout.ramBase,layout.ramBase+(16<<20)); by.set(image,layout.ramBase+0x401000); for(let r=0;r<8;r++) v.setUint32(layout.regs+4*r,r===4?0x800000:0,true); v.setUint32(layout.eflags,2,true); v.setUint32(layout.eip,0x401000,true); v.setUint8(layout.x87Empty,0xff); v.setUint8(layout.x87Top,0); v.setUint16(layout.x87Control,0x37f,true); v.setUint16(layout.x87Status,0,true); };
+ const state=()=>createHash('sha256').update(by.subarray(layout.ramBase,layout.ramBase+(16<<20))).update(by.subarray(layout.regs,layout.regs+32)).update(String(v.getUint32(layout.eflags,true)&0xcd5)).digest('hex').slice(0,16);
+ let cn=0; const runC=()=>{ start(); cn=0; const t=performance.now(); let c; do { c=tier.run(1<<30); cn+=tier.retired(); } while(c!==3&&c!==2&&c!==4); const d=performance.now()-t; if(c!==3) throw new Error(file+' C '+c+' '+v.getUint32(layout.eip,true).toString(16)); return d; };
+ let rn=0,left=0; const by_=new Map(); const runR=(tell)=>{ start(); rn=0; left=0; const t=performance.now(); let c; for(;;){ c=x.run(1<<30); rn+=x.retired(); if(c===3) break; if(c===2||c===4){ if(tell){ const e=v.getUint32(layout.eip,true); const o=decode(a=>by[layout.ramBase+a],e); const k=o.refused?'?':o.op+' '+o.operands.map(q=>q.kind+q.size).join(','); by_.set(k,(by_.get(k)??0)+1); } c=tier.run(1); const n=tier.retired(); rn+=n; left+=n; if(c===3) break; if(c===4||c===2) throw new Error(file+' both '+c); } } return performance.now()-t; };
+ runC(); const want=state(), cn0=cn; runR(true); const got=state(); const miss=x.missed(); const ok=want===got&&rn===cn0; const share=left/rn; for(const [k,n] of by_) all.set(k,(all.get(k)??0)+n/rn);
+ let line=`${file.padEnd(26)} ${ok?'same':'DIFFERS '+rn+' '+cn0} n ${cn0} left ${(share*100).toFixed(1)}%`;
+ if (share<0.002){ const a=[],b=[]; for(let i=0;i<REPS;i++){ a.push(runC()); b.push(runR(false)); } const p=1e6/cn0; line+=` C ${(med(a)*p).toFixed(1)} Rust ${(med(b)*p).toFixed(1)} ns, ratio ${(med(b)/med(a)).toFixed(2)}, missed ${((x.missed()-miss)/REPS/rn*100).toFixed(2)}%`; whole++; }
+ console.log(line); }
+console.log('\nleft by form, sum of shares:', [...all].sort((p,q)=>q[1]-p[1]).slice(0,70).map(([k,n])=>k+' '+(n*100).toFixed(1)).join(' | ')); process.exit(0);
