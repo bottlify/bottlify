@@ -11,7 +11,7 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
-import { placeSpare, sharesPages } from './spare-pages.js';
+import { placeOf, placeSpare, sharesPages } from './spare-pages.js';
 
 /** The words of a page, and the shift and mask that find one. */
 export const PAGE_SHIFT = 14;
@@ -91,6 +91,29 @@ export function createPagedWords(run){
             {
                 add();
             }
+        },
+        /**
+         * Has the pages the run had no room for lie in it, moved there: another thread reads
+         * the table there alone. Not a spare one: the run makes room for it where it can.
+         * @returns {boolean} whether all do
+         */
+        home(){
+            for (let i = 0; i < pages.length; i++)
+            {
+                // One of another length is its table's own way with what fits no page.
+                if (own(pages[i]) && pages[i].length === PAGE_WORDS)
+                {
+                    const at = sharesPages(run) ? placeOf(run, PAGE_BYTES) : null;
+                    if (at === null)
+                    {
+                        return false;
+                    }
+                    const words = pages[i];
+                    pages[i] = sharedOf(/** @type {WorkspaceRun} */ (run)).viewOf(at, pages);
+                    pages[i].set(words);
+                }
+            }
+            return true;
         },
         /** Every page given back; the table is empty, and takes no page of the run again. */
         release(){

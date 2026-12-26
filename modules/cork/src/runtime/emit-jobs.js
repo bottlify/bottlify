@@ -24,6 +24,7 @@ import { ROOM } from './emitters.js';
 import { copiesOf } from './compiled-ahead.js';
 import { exportNameOf } from './record-words.js';
 import { TRANSFER_CHECKS_VARIANT } from './cache.js';
+import { NoTables } from '../emit/workspace.js';
 
 /**
  * @typedef {Object} BuiltModule
@@ -274,6 +275,10 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
             }
         }
         catch (e){
+            if (e instanceof NoTables)
+            {
+                throw e;
+            }
             rows.failed(index, (e instanceof Error ? e.message : String(e)).slice(0, 160));
         }
     };

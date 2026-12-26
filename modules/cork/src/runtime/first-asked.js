@@ -19,6 +19,7 @@ import { moveRow, rowMessage, rowOk } from './batch-rows.js';
 import { relinkPages } from './emit-jobs.js';
 import { createClaims, ticketOf } from './claims.js';
 import { PAGE_WORDS, createPagedWords } from './paged-words.js';
+import { AGAIN_MS } from './table-room.js';
 
 /** Of one not formed yet. @type {ReadonlySet<number>} */
 const NO_PAGES = new Set();
@@ -67,6 +68,10 @@ export function createFirstAsked(state){
      * @type {import('./held-reader.js').HeldTables | null} */
     let held = null;
     let allSeen = false;
+    let homeTried = -Infinity;
+    /** @param {import('./held-reader.js').HeldTables} tables */
+    const seesAll = ({ keys, rows, facts: words })=>!keys.includes(-1) && !rows.includes(-1)
+        && !words.includes(-1);
     /** Where the tables a translator reads lie; null where some are this thread's alone. */
     const tables = ()=>{
         const { run } = settings;
@@ -78,8 +83,22 @@ export function createFirstAsked(state){
         if (held === null || held.buffer !== buffer || !sameTables(held, entries, facts))
         {
             held = heldTables(entries, facts, buffer);
-            allSeen = !held.keys.includes(-1) && !held.rows.includes(-1)
-                && !held.facts.includes(-1);
+            allSeen = seesAll(held);
+        }
+        if (!allSeen && homeTried <= performance.now() - AGAIN_MS)
+        {
+            // A page the run had no room for once is this thread's alone, and where it forms
+            // nothing itself that is the end of its translating.
+            homeTried = performance.now();
+            if (entries.tablesHome() && facts.wordsHome())
+            {
+                held = heldTables(entries, facts, buffer);
+                allSeen = seesAll(held);
+            }
+            else
+            {
+                rt.lookWithRoom();
+            }
         }
         return allSeen ? held : null;
     };
@@ -163,13 +182,18 @@ export function createFirstAsked(state){
                 most: settings.maxBatchRegions } } };
     };
 
+    /** No room to ask in: once there is. @param {number} entry @param {number} entryTop */
+    const notSaid = (entry, entryTop)=>{
+        rt.askWithRoom(entry, entryTop);
+        return false;
+    };
     /** Whether nothing is to be translated at an address, asked again here: its page may have
      * been shut, or half written, only as the translator read it.
      * @param {number} entry @param {number} entryTop */
     const nothingAt = (entry, entryTop)=>{
         if (rt.former !== null)
         {
-            return rt.former.nothingAt(entry);
+            return rt.withTables(rt.former.nothingAt, notSaid, entry, entryTop);
         }
         // Asked of a translator again, and taken at its word the second time.
         const key = keyOf(entry, entryTop);
@@ -236,16 +260,11 @@ export function createFirstAsked(state){
                         barrenAdd(entry, entryTop, 'formed nothing');
                     }
                 }
-                else if (none === 'room' && rt.askAgain({ region: { entry }, entryTop }))
-                {
-                    counts.emitters.again++;
-                }
                 else if (none === 'room')
                 {
-                    refused[`forming at ${entry.toString(16)}: no room`] = 1;
-                    barrenAdd(entry, entryTop, 'forming: no room');
-                    settings.onLoss?.(`the code at 0x${entry.toString(16)} is left to the`
-                        + ' interpreter: its translator has no room to form it');
+                    counts.emitters.again++;
+                    counts.noTables++;
+                    rt.askWithRoom(entry, entryTop);
                 }
                 return;
             }
@@ -300,7 +319,9 @@ export function createFirstAsked(state){
         one.floats = x87 && one.floats === true;
         one.checked = x87 && one.checked === true;
     };
-    return { asksFirst, firstOf, askOf, formedApart,
+    return { asksFirst,
+        /** Whether a translator does not see the tables for want of room (`tables`). */
+        tablesAway: ()=>held !== null && !allSeen, firstOf, askOf, formedApart,
         /** A key no region formed and unpublished covers any more. @param {number} key */
         unclaim: key=>claims?.release(key),
         /** No batch is out and none waits: nothing is claimed. */

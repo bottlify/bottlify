@@ -528,6 +528,7 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     frames for a wait, before it waits, when any frame not pinned may go
  * @property {(detail: string) => void} [onStacksTested]  Told once why stores through esp are
  *     tested from then on (`looseStacks`), which costs translated code some speed
+ * @property {(detail: string) => void} [onNoTables]  Told once that translating waits for room.
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -3685,6 +3686,8 @@ export function createCorkHost(config){
         // The frames' lock: whoever moves one writes its entry and its flags under it.
         ...frames === null ? {} : { settled: (/** @type {() => boolean} */ look)=>
             frames.locked(look) },
+        onNoTables: (/** @type {string} */ why)=>config.onNoTables?.(
+            `code waits to be translated, no page is free for the translator's tables: ${why}`),
         onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
             {

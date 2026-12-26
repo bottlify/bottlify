@@ -467,7 +467,7 @@ export function createForming(state){
         const beside = !batchMayGo() || holding() && freeTranslator() === null;
         for (const one of formed)
         {
-            if (one.cached === null && beside)
+            if (one.cached === null && (beside || one.noTables === true))
             {
                 rt.former?.releaseBlocks(one.region);
                 continue;
@@ -545,7 +545,7 @@ export function createForming(state){
      * forms nothing; that none ever will is said once. */
     const mayAsk = ()=>{
         const asks = rt.asksFirst();
-        if (!asks && freeTranslator() !== null && !saidUnasked)
+        if (!asks && freeTranslator() !== null && !rt.tablesAway() && !saidUnasked)
         {
             saidUnasked = true;
             settings.onLoss?.('the program is left to the interpreter: this run\'s settings or its'
@@ -729,8 +729,18 @@ export function createForming(state){
                     : askOther(step, key);
                 continue;
             }
-            region ??= record === null ? own().formNew(eip, entryTop, together)
-                : own().formAt(eip, record.shape, together);
+            region = rt.withTables(()=>{
+                const made = region ?? (record === null ? own().formNew(eip, entryTop, together)
+                    : own().formAt(eip, record.shape, together));
+                // Its summary is made here too, by tables of its own; kept, it is asked again.
+                rt.summaryOf(made, entryTop);
+                return made;
+            }, ()=>null);
+            if (region === null)
+            {
+                stays || rt.askWithRoom(eip, entryTop);
+                continue;
+            }
             const { seen } = rt;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
                 && record === null)

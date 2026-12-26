@@ -54,6 +54,7 @@ import { createModules } from './modules.js';
 import { createTranslators } from './translators.js';
 import { createStore } from './store.js';
 import { createPublish } from './publish.js';
+import { createTableRoom } from './table-room.js';
 import { createRelink } from './relink.js';
 import { createFirstAsked } from './first-asked.js';
 import { hasX87 } from './summary-words.js';
@@ -158,6 +159,7 @@ export function createRuntimeBy(emitter, env){
     const { candidates, enqueue, barrenHas, met, exitTargets, exitWays, bornAt,
         overdue
     } = join(rt, createQueue(rt));
+    join(rt, createTableRoom(rt, env.onNoTables));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
     join(rt, { madeLog: settings.madeLog
