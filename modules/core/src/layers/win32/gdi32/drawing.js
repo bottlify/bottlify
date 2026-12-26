@@ -4898,6 +4898,7 @@ export function createDrawingFunctions(
          */
         SwapBuffers: {
             sig: 'BOOL SwapBuffers(HDC hdc)',
+            answeredElsewhere: true,
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!dcOf(handle))

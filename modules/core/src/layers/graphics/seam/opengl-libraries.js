@@ -55,6 +55,8 @@ export function createOpenglLibraries(services){
                 let resolved = null;
                 openglEntries[name] = {
                     sig: declarationOf(name),
+                    // The device holds the frame, not a promise of this thread's.
+                    answeredElsewhere: name === 'wglSwapBuffers' || name === 'wglSwapLayerBuffers',
                     // GL reports through glGetError and touches nothing of
                     // Win32's; only the wgl half of this library is a Windows
                     // API and may set the thread's last error.

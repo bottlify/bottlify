@@ -27,6 +27,10 @@
 
 import { slotsOf } from '../../../system/signature.js';
 
+/** The methods whose promise another thread or the display's clock settles, the frame's holder:
+ * the run loop looks for no answer of theirs in microtasks. */
+const ANSWERED_ELSEWHERE = new Set(['Present', 'PresentEx', 'Present1']);
+
 /**
  * Builds a descriptor from an interface's slots, its signatures' (`slotsOf`).
  *
@@ -65,6 +69,7 @@ export function describe(id, slots, implemented = {}, guests = {}, released = un
             // The descriptor's own type says a number; a promise is what the
             // bridge suspends on, and it passes through the adapter untouched.
             invoke: /** @type {any} */ (implemented[name]),
+            answeredElsewhere: ANSWERED_ELSEWHERE.has(name),
         })),
     };
 }

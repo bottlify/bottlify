@@ -79,6 +79,8 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     no signed integer, by the kind it is taken as: a DWORD or a handle unsigned, a WORD its
  *     sixteen bits, whatever the caller left above them.
  * @property {boolean} [undeclared]  Its arguments are known by their bytes alone.
+ * @property {boolean} [answeredElsewhere]  A promise it answers with is another thread's or the
+ *     display's clock's to settle, as a Present's: not looked for in microtasks.
  * @property {string} [returns]  'pointer': the answer is an address or an
  *     unsigned size (a pointer, an HMODULE, a SIZE_T), and a 64-bit caller
  *     finds it in RAX zero-extended. 'u32': the function has guest code that
@@ -165,6 +167,7 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     resolved here once so the crossing stores a number and looks nothing up.
  * @property {((e: unknown) => number | Promise<number>) | null} raisesLate  What raises a
  *     guest fault met after its handler waited (`lateRaise`), once one has.
+ * @property {boolean} answeredElsewhere  Of `fn`.
  * @property {number} sinkRevision  The journal revision `sinkOn` was asked at.
  * @property {boolean} sinkOn       Whether the sink wants this function's calls.
  * @property {number} calls        Calls made to it.
@@ -530,6 +533,7 @@ function declare(fn){
     fn.sig = spec.sig;
     fn.noRoom = spec.noRoom;
     // The engine's own traps, which no program's name reaches, aside.
+    fn.answeredElsewhere = spec.answeredElsewhere;
     fn.undeclared = spec.undeclared ?? (name.includes('!') && !isDeclared(spec, form));
     fn.spec = undefined;
 }
@@ -1959,6 +1963,7 @@ class Dispatcher {
             undeclared: fn.undeclared === true && words > 0,
             writer: this.memory.writer(fn.name),
             raisesLate: null,
+            answeredElsewhere: fn.answeredElsewhere === true,
             sinkRevision: -1,
             sinkOn: true,
             calls: 0,
