@@ -41,9 +41,23 @@ before(placeTestWorkspace);
  *     the bytes it is given at first
  * @param {(index: number, m: import('./emit-rust-module.js').RustModule) => number} [take]
  *     puts a job's functions in and answers its own's index, or -1
+ * @param {boolean} [moves]  whether a longer room is another, the old one no more its own
  */
-function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()=>-1){
-    const m = beginRustModule(emitting, { at: MODULE_AT, bytes: room, grow: by=>room += by },
+function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()=>-1,
+    moves = false)
+{
+    let times = 0;
+    /** @type {import('./emit-rust-module.js').ModuleRoom} */
+    const place = { at: MODULE_AT, bytes: room, grow(by){
+        room += by;
+        if (moves)
+        {
+            place.at = MODULE_AT + (++times % 2) * (ROOM / 2);
+            emitting.rust.bytes.fill(0xa5, place.at, place.at + room);
+        }
+        return room;
+    } };
+    const m = beginRustModule(emitting, place,
         layout, features, options, jobs.length);
     if (typeof m === 'string')
     {
@@ -89,14 +103,14 @@ const apart = (one, other)=>{
 };
 
 /** @param {number} room @param {number} every */
-function gate(room, every){
+function gate(room, every, moves = false){
     const emitting = rustEmitter(memory, AT, MODULE);
     let made = 0, left = 0;
     for (const { name, jobs, ...under } of [...batchesOf(32)].filter((_, k)=>k % every === 0))
     {
         const batch = { ...under, jobs: jobs() };
         const wanted = emitBatch(batch.jobs, batch.layout, batch.features, batch.options);
-        const got = moduleOf(emitting, batch, room);
+        const got = moduleOf(emitting, batch, room, undefined, moves);
         if (got === null)
         {
             left++;
@@ -115,8 +129,9 @@ test('every batch\'s module is the JavaScript\'s, byte for byte', t=>{
     assert.ok(made > 8 * left, `${made} made, ${left} left`);
 });
 
-test('in a room too small, grown as it is met', ()=>{
+test('in a room too small, grown as it is met where it lies and by moving', ()=>{
     assert.ok(gate(8192, 9).made > 50);
+    assert.ok(gate(8192, 9, true).made > 50);
 });
 
 test('in a room that does not grow: what fits is a module, the rest is left for want of room', ()=>{

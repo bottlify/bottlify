@@ -653,9 +653,7 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (message === NO_STRETCH ? askAgain(metas[i]) : message.endsWith(ROOM)
-                && batch.rustBytes !== undefined && rt.wantsRoom(metas[i].region.entry,
-                metas[i].entryTop, batch.rustBytes) && askAgain(metas[i]))
+            else if ((message === NO_STRETCH || message.endsWith(ROOM)) && askAgain(metas[i]))
             {
                 counts.emitters.again++;
             }

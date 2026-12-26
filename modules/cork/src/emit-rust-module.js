@@ -32,8 +32,9 @@ const NEVER = 0xffffffff;
 const NO_MOST = 0xffffffff;
 
 /**
- * Where a module is made: 4 bytes aligned, the emitter's memory. `grow` makes it longer from the
- * same place by so many bytes at least, and says how long it is now; 0 where it cannot. `ended` is
+ * Where a module is made: 4 bytes aligned, the emitter's memory. `grow` makes it longer by so many
+ * bytes at least, `at` another place if need be, and says how long it is now; 0 where it cannot,
+ * and all is as it was. What was there still lies where it did. `ended` is
  * told where in it the module lies, and answers where it is to be read.
  * @typedef {{ at: number, bytes: number, grow?: (bytes: number) => number,
  *     ended?: (module: Uint8Array) => Uint8Array }} ModuleRoom
@@ -155,7 +156,7 @@ export class RustModule {
         }
         this.room.bytes = bytes;
         this.#reach();
-        this.exports.module_grow(bytes);
+        this.exports.module_grow(this.room.at, bytes);
         return true;
     }
 
