@@ -50,17 +50,22 @@ pub fn store_of(size: u8) -> crate::body::Access {
     }
 }
 
+/// What long mode's instruction waits for, none where it is emitted. Asked of a whole region before
+/// anything is planned: the plans have no place for a quadword's record or a ninth vector.
+pub fn long_lacks(one: &Ins) -> Option<crate::Why> {
+    if matches!(one.op, NOP | JCC | HLT) || one.op == JMP && one.ops[0].kind == REL {
+        return None;
+    }
+    let vectors = is_x87(one) || one.mmx || one.op == CRT || SIMD.contains(&one.op)
+        || MMX.contains(&one.op);
+    Some(if vectors { crate::Why::LongVectors } else { crate::Why::LongIntegers })
+}
+
 impl Emitter<'_> {
     /// Emits the current instruction. What it leaves undone the block's exit does.
     pub fn emit_instruction(&mut self, live: bool) {
         let one = *self.current();
         let (dst, src) = (&one.ops[0], &one.ops[1]);
-        if self.cfg.width.bits == 64 && !matches!(one.op, NOP | JCC) {
-            let vectors = is_x87(&one) || one.mmx || one.op == CRT || SIMD.contains(&one.op)
-                || MMX.contains(&one.op);
-            let why = if vectors { crate::Why::LongVectors } else { crate::Why::LongIntegers };
-            return self.nope(why, one.eip);
-        }
         if one.near && one.memory && !matches!(one.op, LEA | LEAVE) {
             // Sixteen bits of address are met in `lea` alone.
             self.refuse(Refused::NoLowering);

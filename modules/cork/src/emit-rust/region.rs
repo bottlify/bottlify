@@ -17,7 +17,7 @@ use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, 
     JUMP, RESET, TEST as TESTS};
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
 use crate::memory::{reads_alone, stores_any};
-use crate::integer::StackRun;
+use crate::integer::{long_lacks, StackRun};
 use crate::mmx::Mmx;
 use crate::module::Module;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
@@ -611,9 +611,6 @@ pub fn translate_kept(arena: &mut Arena, config: Config, formed: &Region, copies
 fn emit_region(arena: &mut Arena, config: Config, formed: &Region, copies: bool,
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
-    if config.width.bits == 64 {
-        return (Why::LongFunction, formed.entry);
-    }
     let (mut e, function, copies) = match emit_formed(arena, formed, config, copies) {
         Ok(made) => made,
         Err(why) => return why,
@@ -664,6 +661,14 @@ type Made<'a> = (Emitter<'a>, u32, Option<u32>);
 fn emit_formed<'a>(arena: &'a mut Arena, formed: &Region, config: Config, copied: bool)
     -> Result<Made<'a>, (Why, u32)>
 {
+    if config.width.bits == 64 {
+        let blocks = formed.blocks.items().iter();
+        let lacking = blocks.flat_map(|block| formed.code(block))
+            .find_map(|one| Some((long_lacks(one)?, one.eip)));
+        if let Some(why) = lacking {
+            return Err(why);
+        }
+    }
     let index = Index::over(arena, formed.blocks);
     let region = sites::sited(arena, formed, index);
     let is_sited = region.blocks.len() != formed.blocks.len();
@@ -3944,6 +3949,14 @@ impl<'a> Emitter<'a> {
             }
             if loose_move {
                 self.off_stack(frame_gone);
+                self.open_guard(name::ANY);
+                self.exit_at(one.eip as u64 + one.length as u64, exit::UNTRANSLATED, RARE);
+                self.close();
+            } else if self.cfg.space_bits > 32 && self.cfg.loose && moves_stack_anywhere(&one) {
+                // Accesses through rsp go untested only while the stack is below 4 GiB: one moved
+                // past it leaves, and the runtime tests stacks from then on.
+                let esp = self.register(4);
+                self.b.get(esp).i64(32).op(op::SHR_U_64).op(op::WRAP);
                 self.open_guard(name::ANY);
                 self.exit_at(one.eip as u64 + one.length as u64, exit::UNTRANSLATED, RARE);
                 self.close();
