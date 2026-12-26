@@ -1193,3 +1193,55 @@ test('a texture bound here, deleted and made again in the other context of its g
         await draw();
     });
 });
+
+/** A context ready to draw, scissored and with a viewport of its own. @param {any} gl
+ * @param {number[]} viewport @param {number[]} scissor */
+function boxedAs(gl, viewport, scissor){
+    gl.glEnableClientState(GL.VERTEX_ARRAY);
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+    gl.glVertexPointer(3, GL.FLOAT, 48, 0);
+    gl.glViewport(...viewport);
+    gl.glScissor(...scissor);
+}
+
+test('a draw is cut to the target it goes to, a window or a framebuffer object of another size '
+    + 'or of the same', async()=>{
+    await bothWays(async({ first, frame })=>{
+        boxedAs(first, [2, 3, 40, 20], [4, 5, 30, 9]);
+        [[64, 32], [16, 16], [16, 8], [8, 16]].forEach(([width, height], k)=>{
+            first.glBindTexture(GL.TEXTURE_2D, 21 + k);
+            first.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+            first.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, width, height, 0, GL.RGBA,
+                GL.UNSIGNED_BYTE, 0);
+            first.bindFramebuffer(GL.FRAMEBUFFER, 31 + k, true);
+            first.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D,
+                21 + k, 0);
+        });
+        first.glBindTexture(GL.TEXTURE_2D, 0);
+        for (const scissored of [true, false])
+        {
+            first[scissored ? 'glEnable' : 'glDisable'](GL.SCISSOR_TEST);
+            for (const target of [0, 0, 31, 31, 0, 32, 33, 32, 34, 0])
+            {
+                first.bindFramebuffer(GL.FRAMEBUFFER, target, true);
+                first.glDrawArrays(GL.TRIANGLES, 0, 3);
+            }
+        }
+        await frame(first);
+        assert.equal(first.glGetError(), 0);
+    });
+});
+
+test('each context of a group draws within its own boxes, the two by turns', async()=>{
+    await bothWays(async({ first, second, frame })=>{
+        boxedAs(first, [0, 0, 64, 32], [0, 0, 20, 10]);
+        boxedAs(second, [8, 4, 32, 16], [9, 5, 11, 7]);
+        for (const gl of [first, second, second, first, first, second])
+        {
+            gl.glEnable(GL.SCISSOR_TEST);
+            gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+            gl.glDrawArrays(GL.TRIANGLES, 3, 3);
+            await frame(gl);
+        }
+    });
+});

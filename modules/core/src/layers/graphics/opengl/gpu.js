@@ -3704,32 +3704,20 @@ export function createGpuRenderer(services){
      * @param {{ width: number, height: number, flipped?: boolean }} target
      */
     const rectangles = (scene, target)=>{
-        // The last answer while nothing it is made from moved: the draws of a
-        // frame keep their rectangles and never change them, so they share it.
-        const box = scene.scissor;
-        const asked = rectanglesAsked;
-        asked.set(scene.viewport);
-        asked.set(scene.depthRange, 4);
-        asked[6] = box.x0;
-        asked[7] = box.y0;
-        asked[8] = box.x1;
-        asked[9] = box.y1;
-        asked[10] = target.width;
-        asked[11] = target.height;
-        asked[12] = target.flipped ? 1 : 0;
-        if (lastRectangles !== null && sameDoubles(asked, rectanglesFrom))
+        // The last answer while the scene's boxes stand, whose number is another for a target of
+        // another size too; the draws of a frame share it and never change it.
+        const from = rectanglesFrom;
+        if (services.keepDraws !== false && scene.boxes !== undefined
+            && from.scene === scene && from.boxes === scene.boxes)
         {
-            return lastRectangles;
+            return RECTANGLES;
         }
-        rectanglesFrom.set(asked);
-        lastRectangles = rectanglesOf(scene, target);
-        return lastRectangles;
+        from.scene = scene;
+        from.boxes = scene.boxes;
+        return rectanglesOf(scene, target);
     };
-    /** What `rectangles` last answered, and the numbers it answered from. */
-    const rectanglesFrom = new Float64Array(13);
-    const rectanglesAsked = new Float64Array(13);
-    /** @type {ReturnType<typeof rectanglesOf> | null} */
-    let lastRectangles = null;
+    /** What `rectangles` last answered for. */
+    const rectanglesFrom = { scene: /** @type {any} */ (null), boxes: /** @type {any} */ (0) };
 
     /**
      * @param {import('./pipeline.js').Scene} scene
