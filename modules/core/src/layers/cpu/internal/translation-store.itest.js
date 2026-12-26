@@ -270,7 +270,7 @@ test('an empty store\'s first iteration forms and emits what one without a store
         // run it, and what has run by the time a region is formed decides what it takes in.
         // A slice is cut by its count alone: by the clock too, a busy machine forms at other
         // moments.
-        const tier = { cork: { wasmInterpreterAfter: 0, sliceMs: Infinity } };
+        const tier = { cork: { sliceMs: Infinity } };
         for (const name of ['crc-x87', 'fmath-x87', 'game-x87'])
         {
             const image = imageOf(name);

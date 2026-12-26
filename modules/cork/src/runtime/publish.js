@@ -19,10 +19,10 @@
 import { turning } from '@bottlify/cellar/advanced';
 import { soundPart } from './refused-module.js';
 import { Cut } from './cut-module.js';
-import { formationOf, releaseBlocks, withRecords } from '../region.js';
+import { formationOf } from '../region-told.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { NO_STRETCH, lacksRoom } from './emitters.js';
-import { relinkJob } from './relink-forming.js';
+import { relinkJob } from './relink-job.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
@@ -32,11 +32,9 @@ import { packWords } from './cache.js';
 import { NamedModules } from './named-modules.js';
 import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportOf, listHas, placeOf }
     from './record-words.js';
-import { summaryOf } from './summary.js';
 import { SUMMARY_PARTS, crtOf, emptyAt, outside, ownPageAt, pagesFrom, throughStack }
     from './summary-words.js';
 import { PAGES, eachPiece } from './region-words.js';
-import { usesX87 } from './variants.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Pending} Pending */
@@ -190,7 +188,7 @@ export function createPublish(state, onPublished){
         // regions the guest ran past and keep sources on previously dropped pages.
         const known = region.sources !== undefined || region.summary !== undefined;
         // Kept for the record a relink stores this region under again too.
-        const summary = summaryOf(region, one.entryTop);
+        const summary = rt.summaryOf(region, one.entryTop);
         const keepsSources = known && touched(summary);
         const moved = one.stamp !== stampOf(region) || one.waited === true || keepsSources;
         if ((moved && (!known && one.stamp !== stampOf(region) || rt.regionWritten(region)))
@@ -224,7 +222,7 @@ export function createPublish(state, onPublished){
         // entry keys it by one all the same, that is the top it was asked at, not
         // the one its record was stored under - a store's hit entered at the
         // stored top left the asked one with no entry, and the exit came again.
-        const withX87 = usesX87(region);
+        const withX87 = rt.usesX87(region);
         const labels = placeOf(words, at, LABELS);
         const blocks = words[at + LABELS];
         const labelsEnd = labels + 2 * blocks;
@@ -545,7 +543,8 @@ export function createPublish(state, onPublished){
      * @param {any} one
      */
     const emitJob = one=>{
-        const region = withRecords(one.region, formOptions, one.targets);
+        const region = /** @type {NonNullable<typeof rt.former>} */ (rt.former)
+            .withRecords(one.region, formOptions, one.targets);
         return region === null ? null : { region, entryTop: one.entryTop,
             checked: one.checked, copies: one.copies === true, ...precisionJob(one) };
     };
@@ -1068,7 +1067,7 @@ export function createPublish(state, onPublished){
             return 0;
         }
         const published = applyBuilt(one, words, at, instance);
-        releaseBlocks(one.region);
+        rt.former?.releaseBlocks(one.region);
         return published;
     };
 
@@ -1439,13 +1438,13 @@ export function createPublish(state, onPublished){
                 // Publication reads the summary. Only a retry needs blocks, replayed from
                 // the original sources so writes during the wait still invalidate the job.
                 const region = one.region;
-                const summary = summaryOf(region, one.entryTop);
+                const summary = rt.summaryOf(region, one.entryTop);
                 const { entry, hash, entries: starts, pages, reads, formable, sources, stops,
                     bases, bytes, read, looked } = region;
                 one.region = { entry, hash, entries: starts, pages, reads, formable, sources,
                     stops, bases, bytes, summary, read, looked };
                 one.formedRegion = undefined;
-                releaseBlocks(region);
+                rt.former?.releaseBlocks(region);
                 // By its block starts: a region a record stands for answers them unformed.
                 for (let i = 0; i < starts.length; i++)
                 {

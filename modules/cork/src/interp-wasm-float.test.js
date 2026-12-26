@@ -35,8 +35,8 @@ const DATA_SIZE = 256;
 const STACK = 0x20000;
 const ARITH = 0x8d5;
 
-/** A machine in cork's own layout and the tier over it, `precise` unless asked not to be. */
-function machine({ precise = true } = {}){
+/** A machine in cork's own layout and the tier over it. */
+function machine(){
     const layout = ownLayout({ ramSize: RAM, hashSlots: 1 << 16 });
     const area = layout.tables + tablesSize(layout);
     const pages = pagesFor(layout, tablesSize(layout) + WASM_INTERPRETER_AREA);
@@ -44,7 +44,7 @@ function machine({ precise = true } = {}){
     const table = createPageTable(memory, layout);
     const tier = createWasmInterpreter({ memory, layout,
         statics: WASM_INTERPRETER_STATICS_AT, area, hotThreshold: 2,
-        trapPort: 0xb077, parkBase: 0x100000, precise });
+        trapPort: 0xb077, parkBase: 0x100000 });
     assert.ok(tier);
     const bytes = new Uint8Array(memory.buffer);
     const view = new DataView(memory.buffer);
@@ -75,8 +75,6 @@ const F64 = [
     0x3ff00000f0000000n, 0x4330000000000001n, 0x4059000000000000n, 0xc0a7700000000000n,
     0x3e7ad7f29abcaf48n, 0x4415af1d78b58c40n, 0x3ff000001fffffffn,
 ];
-/** The signalling ones among them, which a fast load leaves signalling. */
-const SIGNALLING = [0x7ff0000000000001n, 0x7ff4000000000000n];
 /** Singles on the same edges. */
 const F32 = [
     0, 0x80000000, 0x3f800000, 0xbf800000, 0x3f000000, 0xbf000000, 0x40200000, 0xc0200000,
@@ -108,9 +106,8 @@ const STATUS = [0, 0x4700, 0x0041, 0x0200, 0x4500, 0x3800];
  *
  * @param {ReturnType<typeof machine>} m @param {number[]} code
  * @param {(n: number) => number} next
- * @param {boolean} [signalling] whether the data's doubles include signalling NaNs
  */
-function reset(m, code, next, signalling = true){
+function reset(m, code, next){
     const { bytes, view, layout } = m;
     bytes.fill(0, 0, 512);
     bytes.fill(0, layout.ramBase, layout.ramBase + RAM);
@@ -122,10 +119,7 @@ function reset(m, code, next, signalling = true){
         {
             case 0:
             {
-                const pick = ()=>{
-                    const value = F64[next(F64.length)];
-                    return signalling || !SIGNALLING.includes(value) ? value : 0n;
-                };
+                const pick = ()=>F64[next(F64.length)];
                 view.setBigUint64(at, pick(), true);
                 view.setBigUint64(at + 8, pick(), true);
                 break;
@@ -221,10 +215,9 @@ const INTEGER_FORMS = [[0xdb, [0, 1, 2, 3]], [0xdd, [1]], [0xdf, [0, 1, 2, 3, 5,
  * loaded, flags a compare left read back.
  *
  * @param {(n: number) => number} next
- * @param {boolean} [observe] whether the status word may be stored where a comparison sees it
  * @returns {number[]}
  */
-function x87Instruction(next, observe = true){
+function x87Instruction(next){
     const disp = (/** @type {number} */ align)=>next(DATA_SIZE / align - 2) * align;
     switch (next(16))
     {
@@ -254,7 +247,7 @@ function x87Instruction(next, observe = true){
         case 6:
             // fnstcw, fnstsw to memory; fnstsw ax and sahf.
             return [[0xd9, ...memory(7, disp(2))], [0xdd, ...memory(7, disp(2))],
-                [0xdf, 0xe0, 0x9e], [0xdf, 0xe0]][observe ? next(4) : 0];
+                [0xdf, 0xe0, 0x9e], [0xdf, 0xe0]][next(4)];
         case 7:
         {
             // fcomi and the like, their flags read by a setcc.
@@ -273,7 +266,7 @@ function x87Instruction(next, observe = true){
             const forms = REGISTER_FORMS[escape];
             const form = forms[next(forms.length)];
             // fnstsw ax, fnop in its place when the status word may not be seen.
-            return escape === 7 && form === 0xe0 && !observe ? [0xd9, 0xd0] : [0xd8 + escape, form];
+            return [0xd8 + escape, form];
         }
     }
 }
@@ -469,14 +462,11 @@ function runWasm(m, count){
  * state, compared.
  *
  * @param {ReturnType<typeof machine>} m @param {number} seed @param {number} count
- * @param {{ status: number, signalling: boolean }} [fast] the status bits a fast tier
- *     may leave otherwise -- the programs then store no status word -- and whether the
- *     data may hold signalling NaNs
- * @param {(next: (n: number) => number, observe: boolean) => number[]} [make] an
+ * @param {(next: (n: number) => number) => number[]} [make] an
  *     instruction, x87 unless said
  * @param {number} [share] the share of instructions the tier may leave
  */
-function generated(m, seed, count, fast, make = x87Instruction, share = 1 / 20){
+function generated(m, seed, count, make = x87Instruction, share = 1 / 20){
     const next = random(seed);
     const left = { left: 0 };
     let instructions = 0;
@@ -487,20 +477,15 @@ function generated(m, seed, count, fast, make = x87Instruction, share = 1 / 20){
         const length = 1 + next(16);
         for (let i = 0; i < length; i++)
         {
-            code.push(...make(next, fast === undefined));
+            code.push(...make(next));
         }
         instructions += length;
         code.push(0xf4);
         const start = next(1 << 30);
-        reset(m, code, random(start), fast?.signalling ?? true);
+        reset(m, code, random(start));
         const expected = runJs(m);
-        reset(m, code, random(start), fast?.signalling ?? true);
+        reset(m, code, random(start));
         const actual = runWasm(m, left);
-        if (fast !== undefined)
-        {
-            expected.status &= ~fast.status;
-            actual.status &= ~fast.status;
-        }
         assert.deepEqual(actual, expected, `program ${index}: ${code.map(b=>b.toString(16)
             .padStart(2, '0')).join(' ')}`);
     }
@@ -513,13 +498,6 @@ test('generated x87 programs leave what the JavaScript interpreter leaves, bit f
     // X87_PROGRAMS and X87_SEED run more, or others.
     generated(machine(), Number(process.env.X87_SEED ?? 0x87),
         Number(process.env.X87_PROGRAMS ?? 6000));
-});
-
-test('unless precise, they differ only in IE, ZE, UE and C1', ()=>{
-    // With no signalling NaN to load, which a fast m64 load leaves signalling.
-    generated(machine({ precise: false }), Number(process.env.X87_SEED ?? 0x87) + 1,
-        Number(process.env.X87_PROGRAMS ?? 6000),
-        { status: 0x1 | 0x4 | 0x10 | 0x200, signalling: false });
 });
 
 /**
@@ -744,80 +722,47 @@ test('fprem and fprem1 over random operands are the model\'s remainder and bits'
     }
 });
 
-test('unless precise, the sticky flags are not raised and a signalling NaN loaded is not seen',
-    ()=>{
-        /** @param {boolean} precise @param {number[]} code @param {(m: ReturnType<typeof machine>) => void} [set] */
-        const run = (precise, code, set)=>{
-            const m = machine({ precise });
-            reset(m, [...code, 0xf4], random(3));
-            m.view.setUint8(m.layout.x87Top, 0);
-            m.view.setUint8(m.layout.x87Empty, 0xff);
-            m.view.setUint16(m.layout.x87Status, 0, true);
-            m.view.setUint16(m.layout.x87Control, 0x37f, true);
-            set?.(m);
-            assert.equal(m.tier.run(100), WasmExit.HALT);
-            return outcome(m, 'halt');
-        };
-        const at = DATA + DATA_SIZE / 2;
-        /** @param {bigint} bits */
-        const double = bits=>(/** @type {ReturnType<typeof machine>} */ m)=>{
-            m.view.setBigUint64(m.layout.ramBase + at, bits, true);
-        };
-        // fld1; fldz; fdivp: 1 / 0 -- the infinity either way, ZE only precise.
-        for (const precise of [true, false])
-        {
-            const out = run(precise, [0xd9, 0xe8, 0xd9, 0xee, 0xde, 0xf9]);
-            assert.equal(out.st[7], '7ff0000000000000');
-            assert.equal(out.status & 0x4, precise ? 0x4 : 0, `ZE, precise ${precise}`);
-        }
-        // fld qword [ebx] of a signalling NaN: quieted with IE only precise.
-        const snan = double(0x7ff0000000000001n);
-        const exact = run(true, [0xdd, 0x03], snan);
-        const fast = run(false, [0xdd, 0x03], snan);
-        assert.deepEqual([exact.st[7], exact.status & 1], ['7ff8000000000001', 1]);
-        assert.deepEqual([fast.st[7], fast.status & 1], ['7ff0000000000001', 0]);
-        // fld qword [ebx] of a NaN; fcomp st0 (after fld1): C3 C2 C0 either way, IE only precise.
-        const qnan = double(0x7ff8000000000000n);
-        for (const precise of [true, false])
-        {
-            const out = run(precise, [0xdd, 0x03, 0xd9, 0xe8, 0xd8, 0xd9], qnan);
-            assert.equal(out.status & 0x4500, 0x4500, 'unordered');
-            assert.equal(out.status & 1, precise ? 1 : 0, `IE, precise ${precise}`);
-        }
-        // fld qword [ebx] of 1e300; fistp dword [ebx+8]: the integer indefinite either way.
-        for (const precise of [true, false])
-        {
-            const out = run(precise, [0xdd, 0x03, 0xdb, 0x5b, 0x08], double(0x7e37e43c8800759cn));
-            assert.deepEqual(out.data.slice(DATA_SIZE / 2 + 8, DATA_SIZE / 2 + 12), [0, 0, 0, 0x80]);
-            assert.equal(out.status & 1, precise ? 1 : 0, `IE, precise ${precise}`);
-        }
-        // C1 set before a push that does not overflow: cleared only precise; an overflow
-        // (fld1 onto a full stack) sets C1 and faults with IE and SF either way.
-        const c1 = (/** @type {ReturnType<typeof machine>} */ m)=>{
-            m.view.setUint16(m.layout.x87Status, 0x200, true);
-        };
-        assert.equal(run(true, [0xd9, 0xe8], c1).status & 0x200, 0);
-        assert.equal(run(false, [0xd9, 0xe8], c1).status & 0x200, 0x200);
-        for (const precise of [true, false])
-        {
-            const out = run(precise, [0xd9, 0xe8], m=>m.view.setUint8(m.layout.x87Empty, 0));
-            assert.equal(out.status & 0x241, 0x241, `overflow, precise ${precise}`);
-            assert.equal(out.st[7], 'fff8000000000000', 'the indefinite');
-        }
-        // fnstsw ax and fnstsw [ebx]: counted as reads that may see a relaxed bit, unless precise.
-        for (const precise of [true, false])
-        {
-            const m = machine({ precise });
-            reset(m, [0xdf, 0xe0, 0xdd, 0x3b, 0xf4], random(4));
-            assert.equal(m.tier.run(100), WasmExit.HALT);
-            assert.equal(m.tier.relaxedReads(), precise ? 0 : 2);
-        }
-    });
+test('the sticky flags are raised, and a signalling NaN loaded is quieted', ()=>{
+    /** @param {number[]} code @param {(m: ReturnType<typeof machine>) => void} [set] */
+    const run = (code, set)=>{
+        const m = machine();
+        reset(m, [...code, 0xf4], random(3));
+        m.view.setUint8(m.layout.x87Top, 0);
+        m.view.setUint8(m.layout.x87Empty, 0xff);
+        m.view.setUint16(m.layout.x87Status, 0, true);
+        m.view.setUint16(m.layout.x87Control, 0x37f, true);
+        set?.(m);
+        assert.equal(m.tier.run(100), WasmExit.HALT);
+        return outcome(m, 'halt');
+    };
+    const at = DATA + DATA_SIZE / 2;
+    /** @param {bigint} bits */
+    const double = bits=>(/** @type {ReturnType<typeof machine>} */ m)=>{
+        m.view.setBigUint64(m.layout.ramBase + at, bits, true);
+    };
+    // fld1; fldz; fdivp: 1 / 0.
+    const divided = run([0xd9, 0xe8, 0xd9, 0xee, 0xde, 0xf9]);
+    assert.deepEqual([divided.st[7], divided.status & 4], ['7ff0000000000000', 4], 'ZE');
+    const quieted = run([0xdd, 0x03], double(0x7ff0000000000001n));
+    assert.deepEqual([quieted.st[7], quieted.status & 1], ['7ff8000000000001', 1], 'IE');
+    // fld qword [ebx] of a NaN; fld1; fcomp st1: C3 C2 C0 and IE.
+    assert.equal(run([0xdd, 0x03, 0xd9, 0xe8, 0xd8, 0xd9], double(0x7ff8000000000000n)).status
+        & 0x4501, 0x4501, 'unordered');
+    // fld qword [ebx] of 1e300; fistp dword [ebx+8]: the integer indefinite.
+    const past = run([0xdd, 0x03, 0xdb, 0x5b, 0x08], double(0x7e37e43c8800759cn));
+    assert.deepEqual(past.data.slice(DATA_SIZE / 2 + 8, DATA_SIZE / 2 + 12), [0, 0, 0, 0x80]);
+    assert.equal(past.status & 1, 1, 'IE');
+    // C1 set before a push that does not overflow is cleared; an overflow sets it, IE and SF.
+    assert.equal(run([0xd9, 0xe8], m=>m.view.setUint16(m.layout.x87Status, 0x200, true)).status
+        & 0x200, 0);
+    const over = run([0xd9, 0xe8], m=>m.view.setUint8(m.layout.x87Empty, 0));
+    assert.deepEqual([over.status & 0x241, over.st[7]], [0x241, 'fff8000000000000']);
+});
 
 test('generated SSE programs leave what the JavaScript interpreter leaves, bit for bit', ()=>{
     // SSE_PROGRAMS and SSE_SEED run more, or others.
     generated(machine(), Number(process.env.SSE_SEED ?? 0x55e),
-        Number(process.env.SSE_PROGRAMS ?? 6000), undefined, sseInstruction, 1 / 8);
+        Number(process.env.SSE_PROGRAMS ?? 6000), sseInstruction, 1 / 8);
 });
 
 test('an x87 access faults before its effect, and a store into translated code leaves after it',
@@ -850,18 +795,11 @@ test('an x87 access faults before its effect, and a store into translated code l
 for (const { name, start, code, want } of UNDERFLOW_CASES)
 {
     test(`a stack underflow as the processor answers it, run by the tier: ${name}`, ()=>{
-        // Unless precise, IE, ZE, UE and C1 may differ, as the model's test of it has them.
-        for (const precise of [true, false])
-        {
-            const m = machine({ precise });
-            reset(m, [...code, 0xf4], random(3));
-            enterCase(m.view, m.layout, start);
-            assert.equal(m.tier.run(100), WasmExit.HALT, 'the tier ran every instruction');
-            const left = leftByCase(m.view, m.layout);
-            const loose = precise ? 0 : 0x1 | 0x4 | 0x10 | 0x200;
-            assert.deepEqual({ ...left, status: left.status & ~loose },
-                { ...want, status: want.status & ~loose }, precise ? 'precise' : 'relaxed');
-        }
+        const m = machine();
+        reset(m, [...code, 0xf4], random(3));
+        enterCase(m.view, m.layout, start);
+        assert.equal(m.tier.run(100), WasmExit.HALT, 'the tier ran every instruction');
+        assert.deepEqual(leftByCase(m.view, m.layout), want);
     });
 }
 

@@ -39,7 +39,7 @@
 
 import { guestFields } from '../../../system/port.js';
 import { DEBUG_SERVICE, createDebugStop, debugService } from './debug-stop.js';
-import { privilegedAt, storeMachineStatus } from './machine-status.js';
+import { privilegedAt } from './machine-status.js';
 import { createRoutineFaults } from './routine-faults.js';
 import { callerFrameAt, registersAtEntry } from './routine-frames.js';
 import { createStackGuard } from './stack-guard.js';
@@ -1175,14 +1175,6 @@ export function createSeh(host){
          * @returns {Promise<{ handled: boolean, registers?: Record<string, number> }>}
          */
         async onFault(fault, registers){
-            if (fault.vector === 6)
-            {
-                const answered = storeMachineStatus(guest.snapshot, registers);
-                if (answered)
-                {
-                    return { handled: true, registers: answered };
-                }
-            }
             // An instruction ring 3 may not run is a privileged one to the
             // program, whichever fault the processor model raised for it.
             const privileged = (fault.vector === 6 || fault.vector === 13)

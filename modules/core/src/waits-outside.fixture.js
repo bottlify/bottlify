@@ -25,8 +25,7 @@ export const STEP = Object.freeze({ READY: 1, ABOUT: 2 });
 /** @param {32 | 64} bits */
 export const configOf = bits=>({ memorySize: RAM, trapPort: TRAP_PORT, entryVector: 0x7000,
     ...bits === 64 ? { bits, space: 2 ** 33 } : { space: 2 ** 31 },
-    initialStack: 0x300000, executors: 2, cork: { hashSlots: 1 << 16, sliceMs: Infinity,
-        wasmInterpreterAfter: 0 } });
+    initialStack: 0x300000, executors: 2, cork: { hashSlots: 1 << 16, sliceMs: Infinity } });
 
 const SLOTS = 64;
 const HEADER = SLOTS * 4;

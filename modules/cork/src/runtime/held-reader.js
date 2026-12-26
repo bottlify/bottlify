@@ -24,9 +24,10 @@ import { BLOCKS, holdsIn } from './region-words.js';
  *     facts: number[] }} HeldTables
  */
 
-/** @param {Uint32Array[]} pages */
-const placesOf = pages=>pages.map(words=>(words.buffer instanceof ArrayBuffer
-    || words.length !== PAGE_WORDS ? -1 : words.byteOffset));
+/** Where each lies: -1 for one the run had no room for, -2 for what is longer than a page, one
+ * region's facts, which to a reader holds nothing. @param {Uint32Array[]} pages */
+const placesOf = pages=>pages.map(words=>(words.length !== PAGE_WORDS ? -2
+    : words.buffer instanceof ArrayBuffer ? -1 : words.byteOffset));
 
 /**
  * @param {ReturnType<typeof import('./entries.js').createEntries>} entries

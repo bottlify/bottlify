@@ -24,7 +24,7 @@ import { batchWords, readAnswer, readRequest, transferOf, writeAnswer, writeRequ
 import { allOk, rowAt, rowOk } from '../../modules/cork/src/runtime/batch-rows.js';
 import { CACHE_VERSION, moduleDigest, packRegion, packWords } from '../../modules/cork/src/runtime/cache.js';
 import { relinkPages } from '../../modules/cork/src/runtime/emit-jobs.js';
-import { relinkJob } from '../../modules/cork/src/runtime/relink-forming.js';
+import { relinkJob } from '../../modules/cork/src/runtime/relink-job.js';
 import { frame as framed } from '../../modules/cork/src/runtime/record-frame.js';
 import { storedFunctions } from '../../modules/cork/src/runtime/stored-functions.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';

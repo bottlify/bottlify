@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { heapPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { MODE_64 } from '../decode/decoder.js';
 import { formRegion, releaseBlocks, waysOn } from '../region.js';
+import { createOwnForming } from './own-forming.js';
 import { createStore } from './store.js';
 import { createVariants } from './variants.js';
 import { storedMap } from '../testing/stored-map.js';
@@ -52,7 +53,8 @@ for (const bits of [32, 64])
         entries: { holderAt: absent }, facts,
         seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere,
         formedAs: '', read, loose: false };
-    const store = createStore(state);
+    const former = createOwnForming(state);
+    const store = createStore(Object.assign(state, { former }));
 
     test(`${bits}-bit resuming an answered batch asks only for changed keys`, async t=>{
         const batch = Array.from({ length: 32 }, (_, i)=>{
@@ -78,7 +80,7 @@ for (const bits of [32, 64])
 
     test(`${bits}-bit executor forming after releasing a region`, async t=>{
         const form = ()=>{
-            const formed = store.formNew(ENTRY, 0);
+            const formed = former.formNew(ENTRY, 0);
             const count = formed.blocks.length;
             releaseBlocks(formed);
             return count;

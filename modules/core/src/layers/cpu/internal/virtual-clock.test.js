@@ -25,10 +25,7 @@ const ENTRY_VECTOR = 0x7000;
 
 /**
  * A micro workload's iterations on a cork host, the translator fed between slices
- * as a frame feeds it, and what they did. The wasm interpreter tier from the
- * first instruction: a host made before the process's tier started runs a
- * first stretch on the JavaScript interpreter, one made after it does not, and
- * the two then leave their callees otherwise -- the process's state, not time.
+ * as a frame feeds it, and what they did.
  *
  * @param {string} name @param {'host' | 'virtual'} clock @param {number} iterations
  */
@@ -37,7 +34,7 @@ async function runOf(name, clock, iterations){
         engine, memorySize: 16 << 20, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
         initialStack: 0x800000,
         // The default slice, 8 ms: on the machine's clock it is what the clock decides.
-        cork: { blockProfile: true, clock, wasmInterpreterAfter: 0, sliceMs: 8 },
+        cork: { blockProfile: true, clock, sliceMs: 8 },
     });
     host.writePhysical(IMAGE_BASE, readFileSync(new URL(`${name}.bin`, IMAGES)));
     const vector = new Uint8Array(4);

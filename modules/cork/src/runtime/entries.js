@@ -531,6 +531,8 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         },
         /** The pages of the rows and of their keys, and the keys' mask. */
         tables: ()=>({ rows: pages, keys: keys.pages, keyMask }),
+        /** Whether they all lie in the run now (`home` of `paged-words.js`). */
+        tablesHome: ()=>rows.home() && keys.home(),
         /** @param {number} index */
         fnOf: index=>/** @type {EntryFunction} */ (fns.get(rowOf(index))),
         /** @param {number} index */

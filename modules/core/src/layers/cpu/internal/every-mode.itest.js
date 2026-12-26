@@ -54,7 +54,7 @@ const MODES = {
     'reads tested from a fault on': { cork: {}, passes: ['faulted'] },
     'by the table from a frame laid elsewhere on': { cork: {}, passes: ['moved'] },
     'to the table and back': { cork: { tableAfter: 1, tableWait: 500 }, comes: true },
-    'to the table and back, both on the way': { cork: { tableAfter: 1, tableWait: 100 },
+    'to the table and back, both on the way': { cork: { tableAfter: 1, tableWait: 25 },
         passes: ['faulted', 'moved'], comes: true },
     'both, one after the other': { cork: {}, passes: ['faulted', 'moved'] },
     'over the run, frames put out': { cork: {}, passes: ['out', 'out'] },

@@ -5,10 +5,9 @@
  */
 
 /**
- * Which instructions the wasm interpreter left to the JavaScript one, counted by their opcode:
- * each costs a crossing and its garbage, so one met often belongs in the first. Named by the
- * bytes, `lock 0f b1`, as a decoder's name would hide a group's member (`ff /1`). In 32-bit code
- * the rest of the straight run goes with the one left, uncounted.
+ * Which instructions the interpreter had no code for, counted by their opcode: each is an invalid
+ * one to the program. Named by the bytes, `lock 0f b1`, as a decoder's name would hide a group's
+ * member (`ff /1`).
  */
 
 /** The prefixes a name keeps; the segments and the address size are passed over. */
@@ -57,6 +56,7 @@ export function createLeftInstructions(byteAt, long){
         return parts.join(' ');
     };
     return {
+        nameOf,
         /** The instruction at `address` was left. @param {number} address */
         note(address){
             const name = nameOf(address);

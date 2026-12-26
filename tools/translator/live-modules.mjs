@@ -284,7 +284,7 @@ async function measure(bits, executors, options, compiles){
         trapPort: 0xb077, entryVector: ENTRY_VECTOR, executors, run,
         translationZone: TRANSLATION_ZONE_BYTES,
         ...bits === 64 ? { bits: 64 } : {} };
-    const cork = { clock: 'virtual', worker: false, wasmInterpreterAfter: 0, bundleId: 'live',
+    const cork = { clock: 'virtual', worker: false, bundleId: 'live',
         ...executors > 1 ? { atomic: true } : {}, ...scaled, ...settings };
     /** @type {any[]} */
     const hosts = [];
