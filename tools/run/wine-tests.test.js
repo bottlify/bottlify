@@ -14,7 +14,7 @@ import {
     WINETEST, baselineWidth, checkNode, checkPackage, classify, createTranscript, extractTest,
     holdEngine, markdown, notTranslated, onEngine, parseArgs, parseOutput, regressions, runInChild,
     summarise,
-    translatedOn, widthOf, windowsOf,
+    notAlone, translatedOn, translatorOf, widthOf, windowsOf,
 } from './wine-tests.mjs';
 
 /** @param {Partial<import('./wine-tests.mjs').ChildResult>} [extra] */
@@ -405,3 +405,24 @@ test('--translate-first is one of two arms, and a test not run translated is nam
     ['a:b ran 20.0 % translated, interpreted 900 for size, 3 for fault',
         'a:b ran 99.5 % translated, and the engine does not know translateFirst']);
 });
+
+test('the translator is the engine\'s to choose, under Safari\'s name too', async()=>{
+    assert.deepEqual(await translatorOf({ corkConfig: { emitRust: 'alone' } }), {});
+    const { workerUrl } = await translatorOf({ corkConfig: {}, engine: 'v8' });
+    assert.match(workerUrl ?? '', /safari-name\.worker\.mjs$/);
+    assert.match(process.env.SAFARI_TRANSLATOR ?? '', /translator\.worker\.js$/);
+    delete process.env.SAFARI_TRANSLATOR;
+});
+
+test('a run asked for the Rust emitter alone fails where the JavaScript emitted, or nobody says',
+    ()=>{
+        const alone = { emitRust: 'alone' };
+        const of = (/** @type {number} */ left, /** @type {any[]} */ processes = [])=>({ processes,
+            sum: { emitters: { taken: { regions: 9 }, left: { regions: left } } } });
+        assert.equal(notAlone({}, undefined), null);
+        assert.equal(notAlone(alone, of(0)), null);
+        assert.match(notAlone(alone, of(2)) ?? '', /JavaScript emitted 2 regions, the Rust 9/);
+        assert.match(notAlone(alone, { processes: [], sum: {} }) ?? '', /counts no emitters/);
+        assert.match(notAlone(alone, of(0, [{ executors: [{ why: 'not measured: gone' }] }])) ?? '',
+            /not measured \(not measured: gone\)/);
+    });

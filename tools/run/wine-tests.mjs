@@ -650,7 +650,7 @@ async function filesUnder(host, guest){
  * run ended from outside still reports how far it got.
  *
  * @param {string} exePath @param {string} test
- * @param {{ timeout: number, corkConfig: object, volume?: string, windows?: string,
+ * @param {{ timeout: number, corkConfig: any, volume?: string, windows?: string,
  *     engine?: 'jsc' | 'v8' }} settings
  */
 async function runChild(exePath, test, settings){
@@ -697,10 +697,7 @@ async function runChild(exePath, test, settings){
             // the test's own closing count is told from a child's by it.
             processId: MAIN_PROCESS,
             cork: { config: { feed: 'slice', timings: true,
-                worker: true, workerUrl: new URL(settings.engine
-                    ? 'tools/run/safari-name.worker.mjs'
-                    : 'modules/cork/src/runtime/translator.worker.js', ROOT).href,
-                ...settings.corkConfig } },
+                worker: true, ...await translatorOf(settings), ...settings.corkConfig } },
             storage: null,
             ...settings.windows ? { windows: /** @type {any} */ (settings.windows) } : {},
         });
@@ -734,6 +731,16 @@ async function runChild(exePath, test, settings){
         };
     }
     tell(transcript.end());
+    const accounts = settings.corkConfig.emitRust === 'alone' ? await app?.debug.accounts() : null;
+    const mixed = notAlone(settings.corkConfig, accounts);
+    if (mixed !== null)
+    {
+        error ??= { reason: 'emitter', message: mixed };
+    }
+    else if (accounts?.sum.emitters.taken.regions === 0)
+    {
+        divergences.add(`emitRust: ${test || name} translated nothing, and says nothing of it`);
+    }
     // Waited for: the process exits next, and a message still in the channel
     // when it does is lost.
     const cork = app?.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu')
@@ -758,6 +765,46 @@ async function runChild(exePath, test, settings){
         // Disposing a machine that failed can fail again, and the result is sent.
     }
     process.exit(0);
+}
+
+/**
+ * The translator's worker as the run is given it: the engine's own choice by its settings, asked
+ * for by nobody, or under Safari's name the same choice behind it.
+ * @param {{ corkConfig: any, engine?: 'jsc' | 'v8' }} settings
+ * @returns {Promise<{ workerUrl?: string }>}
+ */
+export async function translatorOf({ corkConfig, engine }){
+    if (!engine)
+    {
+        return {};
+    }
+    const { translatorWorkerUrl } = /** @type {any} */ (
+        await import('../../modules/cork/src/index.js'));
+    process.env.SAFARI_TRANSLATOR = translatorWorkerUrl(corkConfig.emitRust);
+    return { workerUrl: new URL('tools/run/safari-name.worker.mjs', ROOT).href };
+}
+
+/**
+ * Why a run asked for the Rust emitter alone is not one, null where it is: what the JavaScript
+ * took, or that nobody counted. Every process of the run's and each executor's.
+ * @param {{ emitRust?: unknown }} corkConfig @param {any} accounts  `app.debug.accounts()`
+ */
+export function notAlone({ emitRust }, accounts){
+    if (emitRust !== 'alone')
+    {
+        return null;
+    }
+    const silent = (accounts?.processes ?? []).flatMap((/** @type {any} */ one)=>
+        [one, ...one.executors ?? []]).find((/** @type {any} */ one)=>one.why);
+    const { emitters } = accounts?.sum ?? {};
+    if (!emitters || silent)
+    {
+        return `the Rust emitter was asked for alone, and who emitted is not measured${
+            silent ? ` (${silent.why})` : ': this engine counts no emitters'}`;
+    }
+    const { left, taken } = emitters;
+    return left.regions === 0 ? null : 'the Rust emitter was asked for alone, and the JavaScript'
+        + ` emitted ${left.regions} regions, the Rust ${taken.regions}`;
 }
 
 /**
