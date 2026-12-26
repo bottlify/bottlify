@@ -38,16 +38,16 @@ const CANDIDATES = new Set([...ANSWERED, 'LockRect', 'GetDC', 'CopyRects']);
 /** Where CopyRects's structure is: the moves it makes, and whether it read a target back. */
 const COPIED = 5;
 
+/** What a surface answers of itself. @type {{ desc?: { Usage?: number } }} */
+const DESCRIBED = {};
 /** @param {any} surface */
 function isRenderTarget(surface){
     if (typeof surface?.GetDesc !== 'function')
     {
         return false;
     }
-    /** @type {{ desc?: { Usage?: number } }} */
-    const out = {};
-    surface.GetDesc(out);
-    return ((out.desc?.Usage ?? 0) & RENDERTARGET) !== 0;
+    surface.GetDesc(DESCRIBED);
+    return ((DESCRIBED.desc?.Usage ?? 0) & RENDERTARGET) !== 0;
 }
 
 /**

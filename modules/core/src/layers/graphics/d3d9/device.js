@@ -83,7 +83,7 @@ import { createDefaultRenderStates } from './renderstates.js';
 import {
     HeldBindings, chainBytes, createReferenceCount, createSurface,
     createTexture, createVideoMemory, createVolumeTexture, packColour, packerOf, rectMoveOf,
-    regionAtLevel, VolumeUpdate, writeFrontBuffer, writePixels,
+    LevelsUpdate, VolumeUpdate, writeFrontBuffer, writePixels,
 } from './resources.js';
 import {
     SURFACE_TYPE, reportedBackBufferCount, validatePresentParameters, volumeCreateResult,
@@ -118,6 +118,12 @@ import {
 import { copyFloats } from '../../../system/floats.js';
 import { unsignedOf } from '../../../system/kept-numbers.js';
 
+/** What a call tells of its moves where nobody asks. @type {{ moves?: SurfaceMove[] }} */
+const UNREAD = {};
+/** Where a texture says which surface a level is, asked again for the next. */
+const HELD_LEVEL = { surface: /** @type {any} */ (null) };
+/** The larger side of a surface. @param {import('./resources.js').SurfaceDesc} desc */
+const largerSide = desc=>Math.max(desc.Width, desc.Height);
 /** Where a StretchRect's copy goes to, filled again by each. */
 const STRETCHED_TO = { x: 0, y: 0 };
 /** @type {any} */
@@ -1166,6 +1172,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     let materialVersion = 0;
     const viewportOf = createViewports();
     const volumeUpdate = new VolumeUpdate();
+    const levelsUpdate = new LevelsUpdate();
     /** @type {Map<number, Float32Array>} */
     let clipPlanes = new Map();
     /** @param {number} index @returns {number} the plane an index names */
@@ -2251,8 +2258,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * @param {number} [face]  A cube map's; a texture of one face has only the first.
      */
     const levelSurface = (texture, level, face = 0)=>{
-        /** @type {{ surface?: any }} */
-        const held = {};
+        const held = HELD_LEVEL;
+        held.surface = null;
         if (!texture || typeof texture.GetSurfaceLevel !== 'function'
             || (texture.cube
                 ? texture.GetCubeMapSurface(face, level, held)
@@ -2284,8 +2291,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         {
             return;
         }
-        for (const move of moves)
+        for (let k = 0; k < moves.length; k++)
         {
+            const move = moves[k];
             if (move.rowBytes === move.fromPitch && move.rowBytes === move.toPitch)
             {
                 guest.copy(move.to, move.from, move.rowBytes * move.rows);
@@ -4925,7 +4933,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {any} source @param {any} destination
          * @param {{ moves?: SurfaceMove[] }} [out]
          */
-        UpdateTexture(source, destination, out = {}){
+        UpdateTexture(source, destination, out = UNREAD){
             if (!source || !destination || source === destination)
             {
                 return D3DERR_INVALIDCALL;
@@ -4998,33 +5006,40 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // not by count (Wine's test_updatetexture, cases 6, 7 and 10), and
             // levels of one larger side and two shapes carry where they
             // overlap (case 11).
-            const largest = (/** @type {any} */ surface)=>{
-                const desc = describe(surface);
-                return Math.max(desc.Width, desc.Height);
-            };
+            const side = largerSide(to);
             let skipped = 0;
             if (!destination.autoGen)
             {
                 while (skipped < source.levels - 1
-                    && largest(levelSurface(source, skipped)) > largest(target))
+                    && largerSide(describe(levelSurface(source, skipped))) > side)
                 {
                     skipped++;
                 }
                 // A source with no level as large as the destination's top
                 // one in its larger side is no match: Windows writes past the
                 // destination there (the case the test leaves out).
-                if (largest(levelSurface(source, skipped)) !== largest(target))
+                if (largerSide(describe(levelSurface(source, skipped))) !== side)
                 {
                     return D3DERR_INVALIDCALL;
                 }
             }
-            const faces = source.cube ? 6 : 1;
-            let overlapped = false;
-            /** @type {{ one: any, other: any, level: number, face: number, rect?: any }[]} */
-            const pairs = [];
-            for (let face = 0; face < faces; face++)
+            // The levels below are of the top ones' sizes halved: these alone say it.
+            const matched = describe(levelSurface(source, skipped));
+            if (matched.Width !== to.Width || matched.Height !== to.Height)
             {
-                for (let level = 0; level < destination.levels; level++)
+                report('update-size', 'UpdateTexture between levels of two sizes: they were'
+                    + ' carried where they overlap');
+            }
+            const update = levelsUpdate;
+            update.begin();
+            for (let face = 0; face < (source.cube ? 6 : 1); face++)
+            {
+                // What the source was written in since it was last carried, and
+                // nothing more: an update of a source nobody touched moves nothing
+                // (Wine's d3d9 add_dirty_rect_test). A cube's faces are carried
+                // each by its own region.
+                const region = source.takeDirtyRegion?.(face) ?? null;
+                for (let level = 0; level < (region && sameBytes ? destination.levels : 0); level++)
                 {
                     const one = levelSurface(source, level + skipped, face);
                     const other = levelSurface(destination, level, face);
@@ -5032,45 +5047,20 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     {
                         break;
                     }
-                    const desc = describe(one);
-                    const into = describe(other);
-                    overlapped ||= desc.Width !== into.Width || desc.Height !== into.Height;
-                    pairs.push({ one, other, level: level + skipped, face });
+                    update.carry(one, other, region, level + skipped);
                 }
             }
-            if (overlapped)
+            update.end();
+            deliverMoves(update.moves, out);
+            for (let k = 0; k < update.count; k++)
             {
-                report('update-size', 'UpdateTexture between levels of two sizes: they were'
-                    + ' carried where they overlap');
-            }
-            // What the source was written in since it was last carried, and
-            // nothing more: an update of a source nobody touched moves nothing
-            // (Wine's d3d9 add_dirty_rect_test). A cube's faces are carried
-            // each by its own region.
-            const regions = Array.from({ length: faces },
-                (_, face)=>source.takeDirtyRegion?.(face) ?? null);
-            /** @type {SurfaceMove[]} */
-            const moves = [];
-            const carried = sameBytes ? pairs.filter(pair=>regions[pair.face] !== null) : [];
-            for (const pair of carried)
-            {
-                const { one, other, level, face } = pair;
-                const desc = describe(one);
-                const into = describe(other);
-                const rect = pair.rect = regionAtLevel(regions[face], level,
-                    Math.min(desc.Width, into.Width), Math.min(desc.Height, into.Height));
-                moves.push(rectMove(one, rect, other, { x: rect.left, y: rect.top }));
-            }
-            deliverMoves(moves, out);
-            for (const { other, rect } of carried)
-            {
-                pictures.drew(other);
-                renderer?.markDirty(other, rect);
+                pictures.drew(update.written[k]);
+                renderer?.markDirty(update.written[k], update.parts[k]);
             }
             // All its levels at once: by each, a new texture's lower ones went up twice.
-            if (carried.length > 0)
+            if (update.count > 0)
             {
-                renderer?.takeUp?.(carried[0].other, carried[0].rect);
+                renderer?.takeUp?.(update.written[0], update.parts[0]);
             }
             return D3D_OK;
         },

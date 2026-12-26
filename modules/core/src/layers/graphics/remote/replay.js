@@ -336,19 +336,33 @@ function takeMoves(held){
     {
         return NOTHING;
     }
-    held.moves = [];
+    held.moves = /** @type {any} */ (NOTHING);
     return moves;
 }
 
-/** What a call's services answered in it, a list filled again by the next: counted, not cut. */
-class Replies {
-    /** @type {any[]} */
+/**
+ * A list each call fills again - what its services answered, what it unlocked: counted, not cut. An
+ * array emptied by its length gives its room back, and takes room for seventeen at the next push.
+ *
+ * @template T
+ */
+class CountedList {
+    /** @type {T[]} */
     items = [];
     length = 0;
 
-    /** @param {any} answer */
-    push(answer){
-        this.items[this.length++] = answer;
+    /** @param {T} item */
+    push(item){
+        this.items[this.length++] = item;
+    }
+
+    /** Emptied, holding none of what it had. */
+    clear(){
+        for (let at = 0; at < this.length; at++)
+        {
+            this.items[at] = /** @type {any} */ (null);
+        }
+        this.length = 0;
     }
 }
 
@@ -1127,8 +1141,8 @@ export function createRecording(options){
         }
     };
 
-    /** @type {Locked[]} */
-    const unlocked = [];
+    /** @type {CountedList<Locked>} */
+    const unlocked = new CountedList();
     /** @param {Locked} range */
     const noteWritable = range=>{
         if (!range.readOnly)
@@ -1172,7 +1186,7 @@ export function createRecording(options){
      * @param {any} object @param {string} part
      */
     const lockedRanges = (object, part)=>{
-        unlocked.length = 0;
+        unlocked.clear();
         let found = takeLocks(object, part);
         const levels = !found && levelsOf.get(object);
         if (levels)
@@ -1412,8 +1426,8 @@ export function createRecording(options){
         && (records instanceof Uint8Array || records instanceof GuestSpan)
         && target.appliesStateBlocks(records) === true;
 
-    /** The selected owners' ranges, in lend order. @type {Pending[]} */
-    const shipping = [];
+    /** The selected owners' ranges, in lend order. @type {CountedList<Pending>} */
+    const shipping = new CountedList();
 
     /** What `shipPending` leaves on this side. @type {object | null} */
     let selecting = null;
@@ -1516,7 +1530,7 @@ export function createRecording(options){
             }
             for (let index = 0; index < shipping.length; index++)
             {
-                const held = shipping[index];
+                const held = shipping.items[index];
                 if (held instanceof Map)
                 {
                     held.forEach(shipRange);
@@ -1529,7 +1543,7 @@ export function createRecording(options){
         }
         finally
         {
-            shipping.length = 0;
+            shipping.clear();
             selecting = null;
         }
         writeLent(shippedLent);
@@ -1685,13 +1699,14 @@ export function createRecording(options){
      * A buffer's unlocked ranges as the one its device reads: from the first to the last of
      * them.
      *
-     * @param {any} target @param {Locked[]} ranges
+     * @param {any} target @param {CountedList<Locked>} ranges
      */
     const sendRanges = (target, ranges)=>{
         let from = Infinity;
         let to = 0;
-        for (const { address, length } of ranges)
+        for (let k = 0; k < ranges.length; k++)
         {
+            const { address, length } = ranges.items[k];
             from = Math.min(from, address);
             to = Math.max(to, address + extentOf(address, length));
         }
@@ -1933,7 +1948,8 @@ export function createRecording(options){
     /**
      * A service's function as a call is given it. Its arguments by name, as `methodOf`'s.
      *
-     * @param {Record<string, any>} service @param {string} key @param {{ replies: Replies }} holder
+     * @param {Record<string, any>} service @param {string} key
+     * @param {{ replies: CountedList<any> }} holder
      * @returns {(...args: any[]) => any}
      */
     const standInFor = (service, key, holder)=>/** @type {(...args: any[]) => any} */ (
@@ -1952,7 +1968,7 @@ export function createRecording(options){
      * A service of the caller's as a call is given it: each of its functions
      * the service's own, what it answers kept for the played side.
      *
-     * @param {Record<string, any>} service @param {Replies} replies
+     * @param {Record<string, any>} service @param {CountedList<any>} replies
      */
     const serviceOf = (service, replies)=>{
         // One stand-in a service, its answers going to the call being made: a ring's run
@@ -1978,7 +1994,8 @@ export function createRecording(options){
     };
     /**
      * Each service's stand-in and where its answers go now (`serviceOf`).
-     * @type {WeakMap<object, { standIn: Record<string, any>, holder: { replies: Replies } }>}
+     * @type {WeakMap<object, { standIn: Record<string, any>,
+     *     holder: { replies: CountedList<any> } }>}
      */
     const standIns = new WeakMap();
 
@@ -2364,7 +2381,7 @@ export function createRecording(options){
             {
                 return countTo(target, number, method, applied);
             }
-            /** @type {Replies | null} */
+            /** @type {CountedList<any> | null} */
             let replies = null;
             transport.writing?.();
             placed.clear();
@@ -2397,7 +2414,7 @@ export function createRecording(options){
                     // keeps what it answers.
                     if (replies === null)
                     {
-                        replies = replyLists[nested] ??= new Replies();
+                        replies = replyLists[nested] ??= new CountedList();
                         replies.length = 0;
                     }
                     args[index] = serviceOf(arg, replies);
@@ -2427,9 +2444,9 @@ export function createRecording(options){
                 if (deferring)
                 {
                     const on = namedKey(keyOf(target));
-                    for (const range of ranges)
+                    for (let k = 0; k < ranges.length; k++)
                     {
-                        pend(on, range);
+                        pend(on, ranges.items[k]);
                     }
                     if (ranges.length > 0)
                     {
@@ -2446,7 +2463,7 @@ export function createRecording(options){
                     // it wrote, not the buffer.
                     sendRanges(target, ranges);
                 }
-                unlocked.length = 0;
+                unlocked.clear();
             }
             allocs.clear();
             writes.clear();
@@ -2777,7 +2794,7 @@ export function createRecording(options){
     const argLists = [];
     /** @type {any[][][]} */
     const ownLists = [];
-    /** What the services handed to a call answered in it, by its depth. @type {Replies[]} */
+    /** What the services handed to a call answered in it, by its depth. @type {CountedList<any>[]} */
     const replyLists = [];
     /** The arguments of the call being made, until its list has them. @type {any[]} */
     const GIVEN = new Array(16).fill(undefined);
@@ -2860,6 +2877,10 @@ export function createRecording(options){
         });
     };
 
+    /** A move of its own, for a copy that waits: a device fills its moves again by the next call
+     * (`LevelsUpdate`). @param {any} move */
+    // cold: only where a picture is awaited
+    const movesKept = move=>({ ...move });
     /** The bytes a move writes, from its first to its last. @param {any} move */
     const movedLength = move=>(move.rows - 1) * move.toPitch + move.rowBytes;
     /** @param {any} move */
@@ -2880,16 +2901,18 @@ export function createRecording(options){
         const filling = readbacks.get(into);
         if (coming && (filling === undefined || filling === coming.filled))
         {
-            moves.forEach(move=>coming.moves.push(move));
-            return filledLater(into, coming.filled, moves);
+            const kept = moves.map(movesKept);
+            kept.forEach(move=>coming.moves.push(move));
+            return filledLater(into, coming.filled, kept);
         }
         if (filling === undefined)
         {
             copyTo(into, moves);
             return 0;
         }
+        const kept = moves.map(movesKept);
         return Promise.all([filling, coming?.filled]).then(()=>{
-            copyTo(into, moves);
+            copyTo(into, kept);
             return 0;
         });
     };

@@ -89,6 +89,10 @@ export class SmallMap {
     }
 
     clear(){
+        if (this.#list.length === 2)
+        {
+            this.delete(this.#list[0]);
+        }
         this.#list = NONE;
     }
 

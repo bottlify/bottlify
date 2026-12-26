@@ -63,7 +63,7 @@ const [STRIDE, FORMAT] = [20, 0x102];
 const QUAD = [[-1, 1], [1, 1], [-1, -1], [1, -1]];
 const VERTICES = QUAD.flatMap(([x, y])=>[x, y, 0.5, (x + 1) / 2, (1 - y) / 2].map(floatBits));
 const [DYNAMIC, WRITE_ONLY] = [0x200, 8];
-const [DEFAULT_POOL, MANAGED] = [0, 1];
+const [DEFAULT_POOL, MANAGED, SYSTEM] = [0, 1, 2];
 const [DISCARD, NO_OVERWRITE] = [0x2000, 0x1000];
 const [ARGB, INDEX16, RENDER_TARGET] = [21, 101, 1];
 const [MIN_FILTER, MAG_FILTER, MIP_FILTER, LOD_BIAS] = [6, 5, 7, 8];
@@ -83,22 +83,26 @@ const materialShader = k=>[PIXEL_SHADER[0], 0x05000051, 0xa00f0001, floatBits(k)
 /**
  * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean,
  *     kinds?: number, textures?: number, materials?: number,
- *     dynamics?: number, unseen?: number }} [shape]
+ *     dynamics?: number, unseen?: number, streamed?: number }} [shape]
  *     `draws` a pass, by the whole `kinds`: the quads the dynamic buffer holds too; `materials`,
  *     how many pixel shaders the draws go round; `dynamics`, how many dynamic buffers their
  *     moving vertices lie in; `unseen`, textures written and never drawn, as most of a level
  *     loaded is: what each was lent waits at the graphics worker for good
+ *     `streamed`, textures written each frame in system memory and copied to those drawn with,
+ *     and the pass's target stretched into one: how a game brings its textures in as it goes
  * @returns {Uint8Array}
  */
 export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
     high = false, kinds = 12, textures: count = 8, materials = 1,
-    dynamics = 1, unseen = 0 } = {})
+    dynamics = 1, unseen = 0, streamed = 0 } = {})
 {
     const textures = Array.from({ length: count }, (_, k)=>`texture${k}`);
     const shaders = Array.from({ length: materials }, (_, k)=>`ps${k}`);
     const moving = Array.from({ length: dynamics }, (_, k)=>`moving${k}`);
-    const pointers = ['window', 'direct3d', 'device', 'back', 'scene', 'sceneTexture', ...moving,
-        'skins', 'still', 'indices', 'vs', 'query', 'unseen', 'states', ...shaders, ...textures];
+    const loads = Array.from({ length: streamed }, (_, k)=>`load${k}`);
+    const pointers = ['window', 'direct3d', 'device', 'back', 'scene', 'sceneTexture', 'half',
+        'halfSurface', ...moving, 'skins', 'still', 'indices', 'vs', 'query', 'unseen', 'states',
+        ...loads, ...shaders, ...textures];
     return widthProgram(32, {
         reserve,
         high,
@@ -192,6 +196,17 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             made('CreateStateBlock', 1, at('states'));
             w.method('states', slotIn(IDIRECT3DSTATEBLOCK9_SLOTS, 'Apply'), []);
         }
+        loads.forEach(name=>made('CreateTexture', 16, 16, 1, 0, ARGB, SYSTEM, at(name), 0));
+        // What they are copied to: the first textures, made anew for it.
+        for (let k = 0; k < streamed; k++)
+        {
+            w.method(textures[k], 2, []);
+            made('CreateTexture', 16, 16, 1, 0, ARGB, DEFAULT_POOL, at(textures[k]), 0);
+        }
+        made('CreateTexture', WIDTH / 2, HEIGHT / 2, 1, RENDER_TARGET, ARGB, DEFAULT_POOL,
+            at('half'), 0);
+        w.method('half', texture('GetSurfaceLevel'), [0, at('halfSurface')]);
+        checked();
         made('CreateQuery', OCCLUSION, at('query'));
         made('CreateVertexShader', at('vertexCode'), at('vs'));
         shaders.forEach(name=>made('CreatePixelShader', at(`${name}Code`), at(name)));
@@ -202,6 +217,11 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             // Held locked while the frame is drawn, as a level's skinned vertices are.
             w.method('skins', buffer('Lock'), [0, 0, at('locked'), DISCARD]);
         }
+        loads.forEach((name, k)=>{
+            w.method(name, texture('LockRect'), [0, at('locked'), 0, 0]);
+            w.method(name, texture('UnlockRect'), [0]);
+            device('UpdateTexture', held(name), held(textures[k]));
+        });
         for (const target of ['scene', 'back'])
         {
             device('SetRenderTarget', 0, held(target));
@@ -263,6 +283,10 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             w.jump('jnz', target);
             device('SetTexture', 1, 0);
             device('EndScene');
+            if (streamed > 0 && target === 'scene')
+            {
+                device('StretchRect', held('scene'), 0, held('halfSurface'), 0, 2);
+            }
         }
         if (materials > 1)
         {
