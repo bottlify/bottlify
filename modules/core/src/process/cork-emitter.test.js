@@ -6,32 +6,53 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SETTINGS } from '../../../cork/src/runtime/settings.js';
-import { JAVASCRIPT_ONLY, withEmitter } from './cork-emitter.js';
+import { withEmitter } from './cork-emitter.js';
 import { corkArtifacts } from './system-host.js';
 
-/** @param {object} [config] */
-const emitterOf = config=>/** @type {any} */ (withEmitter(config && { config })).config.emitRust;
+/** @param {object} [config] @param {'x86' | 'amd64'} [machine] */
+const emitterOf = (config, machine = 'x86')=>/** @type {any} */ (
+    withEmitter(config && { config }, machine)).config.emitRust;
 
-test('a run that says nothing of its emitter has the one in Rust, on workers', ()=>{
-    assert.deepEqual(withEmitter(undefined), { config: { emitRust: 'alone', worker: true } });
-    assert.deepEqual(withEmitter({ moduleUrl: 'here', config: { feed: 'slice', worker: true } }),
-        { moduleUrl: 'here', config: { feed: 'slice', worker: true, emitRust: 'alone' } });
-    assert.match(corkArtifacts(withEmitter(undefined)).moduleUrl, /index-rust\.js$/);
-});
+/** @param {() => void} body  as a page has it */
+const onPage = body=>{
+    const { Worker } = globalThis;
+    globalThis.Worker = /** @type {any} */ (class {});
+    try
+    {
+        body();
+    }
+    finally
+    {
+        globalThis.Worker = Worker;
+    }
+};
+
+test('a page\'s run that says nothing of its emitter has the one in Rust', ()=>onPage(()=>{
+    assert.equal(emitterOf(), 'alone');
+    assert.deepEqual(withEmitter({ moduleUrl: 'here', config: { hotThreshold: 2 } }, 'x86'),
+        { moduleUrl: 'here', config: { hotThreshold: 2, emitRust: 'alone' } });
+    assert.match(corkArtifacts(withEmitter(undefined, 'x86')).moduleUrl, /index-rust\.js$/);
+    assert.equal(emitterOf({}, 'amd64'), false, 'not at 64 bits yet');
+}));
 
 test('one named stands; with no worker, or an ask the Rust does not answer, it is JavaScript\'s',
     ()=>{
-        for (const emitRust of [false, true, 'counted', 'alone'])
-        {
-            assert.equal(emitterOf({ emitRust, worker: false }), emitRust);
-        }
-        assert.equal(emitterOf({ worker: false }), false);
-        assert.equal(emitterOf({ feed: 'slice' }), false);
-        for (const name of JAVASCRIPT_ONLY)
-        {
-            assert.ok(name in SETTINGS || name === 'workerUrl', `${name} is no setting of cork's`);
-            assert.equal(emitterOf({ [name]: true }), false, name);
-        }
-        assert.equal(emitterOf({ leaveOut: [], blockProfile: false }), 'alone');
+        assert.equal(emitterOf(), false, 'Node, which has no worker unasked');
+        assert.equal(emitterOf({ worker: true }), 'alone');
+        onPage(()=>{
+            for (const emitRust of [false, true, 'counted', 'alone'])
+            {
+                assert.equal(emitterOf({ emitRust, worker: false }, 'amd64'), emitRust);
+            }
+            assert.equal(emitterOf({ worker: false }), false);
+            assert.equal(emitterOf({ feed: 'slice' }), false);
+            assert.equal(emitterOf({ feed: 'slice', worker: true }), 'alone');
+            for (const [name, value] of /** @type {[string, any][]} */ ([['translateFirst', true],
+                ['callReturn', false], ['leafCalls', false], ['maxRegionBlocks', 256]]))
+            {
+                assert.equal(emitterOf({ [name]: value }), false, name);
+            }
+            assert.equal(emitterOf({ blockProfile: true, maxRegionBlocks: 16, leafCalls: true,
+                formDepth: undefined }), 'alone');
+        });
     });

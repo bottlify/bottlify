@@ -382,14 +382,15 @@ export const SETTINGS = {
             + ' diagnostics by why. All a region reaches is in it, not only what ran.' },
     emitRust: { kind: 'test',
         value: /** @type {boolean | 'counted' | 'layers' | 'alone'} */ (false),
-        doc: 'The trial emitter in Rust asked first for each region a translation worker emits,'
+        doc: 'The emitter in Rust asked first for each region a translation worker emits,'
             + ' the JavaScript taking what it leaves: the same modules (`emitters` in the'
             + ' diagnostics). Each worker takes 1 MiB of the run\'s memory for it, and up to'
             + ' 8 once a region needs them. `\'counted\'`: the JavaScript alone, counted'
             + ' as with it;'
             + ' `\'layers\'`: what the regions left need counted too, which makes garbage;'
             + ' `\'alone\'`: neither the workers nor the threads that run the program load an'
-            + ' emitter in JavaScript (`index-rust.js`), 32-bit code alone; what waits for a'
+            + ' emitter in JavaScript (`index-rust.js`), which is what `@bottlify/core` asks for in'
+            + ' a page\'s run of a 32-bit machine (decision A364); what waits for a'
             + ' translator is interpreted meanwhile, and what the Rust has no code for is a loss'
             + ' and the interpreter\'s, as is all of it where no translator can be opened.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',

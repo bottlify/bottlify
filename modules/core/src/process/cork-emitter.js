@@ -6,34 +6,42 @@
 
 /**
  * cork-emitter - which emitter a run's translator has: the one in Rust, on its translation workers
- * alone, unless its configuration names another or asks for what that one does not do. Decided
- * once, at a run's entry, as its pool, its engine's file, its store and its processes all go by it.
+ * alone, where the run has such workers and asks for nothing that one does not do. Decided once, at
+ * a run's entry, as its pool, its engine's file, its store and its processes all go by it.
  */
 
-/** The settings the Rust has no part in, each an instrument's or a test's: a count of blocks, a
- * check, forming another way. A run that names one has the emitter in JavaScript. */
-export const JAVASCRIPT_ONLY = Object.freeze(['blockProfile', 'functionStarts', 'functionStops',
-    'leaveOut', 'translateFirst', 'workerUrl']);
+/** By setting, the values the Rust does not answer to: emitting on the thread that runs the code,
+ * calls that do not come back by a stack of their own, and forming by other measures than its own.
+ * `cork-emitter.itest.js` holds each setting of cork's against it.
+ * @type {Readonly<Record<string, (value: any) => boolean>>} */
+export const JAVASCRIPT_ONLY = Object.freeze({
+    translateFirst: value=>value === true, callReturn: value=>value === false,
+    leafCalls: value=>value === false, formDepth: ()=>true, coldReach: ()=>true,
+    leafBytes: ()=>true, maxRegionBlocks: value=>value > 128 });
 
-/** @param {unknown} value */
-const asked = value=>Array.isArray(value) ? value.length > 0 : !!value;
-
-/** Whether a run's own configuration leaves it no translation worker, or what one by the Rust
- * alone does not do.
+/** Whether a run translates on workers: as it says, else where there are a page's. Node has none
+ * unasked: a test there is over before one has loaded, and would be interpreted whole.
  * @param {Record<string, any>} config */
-const needsJavaScript = config=>config.worker === false
-    || config.worker === undefined && config.feed === 'slice'
-    || JAVASCRIPT_ONLY.some(name=>asked(config[name]));
+export const onWorkers = config=>config.worker
+    ?? (config.feed !== 'slice' && typeof globalThis.Worker === 'function');
+
+/** Whether a run names a setting the Rust does not answer to. @param {Record<string, any>} config */
+const needsJavaScript = config=>Object.entries(JAVASCRIPT_ONLY).some(([name, needs])=>
+    config[name] !== undefined && needs(config[name]));
 
 /**
- * The run's translator with its emitter named.
+ * The run's translator with its emitter named. A 64-bit machine's is the one in JavaScript yet.
  *
  * @template {{ config?: Record<string, any> }} T
- * @param {T | undefined} cork @returns {T}
+ * @param {T | undefined} cork @param {'x86' | 'amd64'} machine @returns {T}
  */
-export function withEmitter(cork){
+export function withEmitter(cork, machine){
     const config = cork?.config ?? {};
-    return /** @type {T} */ (config.emitRust !== undefined ? cork : { ...cork,
-        config: { ...config, ...needsJavaScript(config) ? { emitRust: false }
-            : { emitRust: 'alone', worker: true } } });
+    if (config.emitRust !== undefined)
+    {
+        return /** @type {T} */ (cork);
+    }
+    const emitRust = machine === 'x86' && onWorkers(config) && !needsJavaScript(config)
+        ? 'alone' : false;
+    return /** @type {any} */ ({ ...cork, config: { ...config, emitRust } });
 }
