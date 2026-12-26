@@ -305,8 +305,9 @@ flowchart TB
   reuses (`decodeInRoom`), not into memory made for each level; a level made with no data
   (`glTexStorage2D`, `glCompressedTexImage2D` with none) holds zero blocks there, so blocks
   written into it later keep the texture BC.
-  An OpenGL buffer object's store is memory held in the run's cache (`opengl/context-arrays.js`
-  `storeFor`, the context's `holds`), made by `glBufferData` and `glBufferStorage`, let go of when
+  An OpenGL buffer object's store (`opengl/context-arrays.js` `storeFor`) lies in the run's memory:
+  up to 128 KB in spans the thread places itself, asking the cache nothing (`internal/span-rooms.js`),
+  a longer one, or one no span is left for, in the run's cache (the context's `holds`). It is made by `glBufferData` and `glBufferStorage`, let go of when
   the store is made again, the buffer deleted or the last context of its share group; where the cache has
   no room the call is `GL_OUT_OF_MEMORY`, said as a loss, and the buffer keeps the store it had.
   With a graphics worker the store is the worker's alone: the engine keeps none until a call there

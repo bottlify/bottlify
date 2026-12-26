@@ -3269,6 +3269,7 @@ export function createOpengl(services){
             doubts: doubts.report(),
             drawsLeft: drawsLeft.report(),
             storesAsked: { ...storesFor },
+            storesHere: root?.stores?.() ?? null,
             // Estimated from one call in TIMED_EVERY; a call that waits is
             // timed to the moment it hands back its promise.
             ringMs: Math.round(timed.ringMs),

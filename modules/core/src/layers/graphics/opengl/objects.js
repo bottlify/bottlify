@@ -1347,6 +1347,9 @@ function contains(outer, inner){
 /** What a call that generates none answers. @type {number[]} */
 export const NO_NAMES = [];
 
+/** The name of the pages buffer objects' stores lie in (`internal/span-rooms.js`). */
+export const BUFFER_PAGES = 'glbufs';
+
 /** A buffer without a store owns no bytes. */
 export const EMPTY_STORE = new Uint8Array(0);
 

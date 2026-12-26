@@ -15,6 +15,8 @@
  * the processor draws.
  */
 
+import { BUFFER_PAGES } from './objects.js';
+import { spanRooms } from '../internal/span-rooms.js';
 import { askDigests } from './texel-digests.js';
 import { AliveTextures } from './alive-textures.js';
 import { createGlContext } from './context.js';
@@ -133,6 +135,11 @@ export function createOpenglRoot(services){
             {
                 given.give(at);
             }
+        },
+        spans(bytes, options){
+            const made = given.spans(bytes, options);
+            places.add(made.memory.at);
+            return made;
         },
     };
     const renderer = ()=>{
@@ -275,11 +282,16 @@ export function createOpenglRoot(services){
          * back to the run. Nothing is made on the root after.
          */
         close(){
+            // First, so that a store let go of after it gives nothing.
+            run && spanRooms(run, BUFFER_PAGES).close();
             for (const at of places)
             {
                 run?.give(at);
             }
         },
+
+        /** Where the buffer objects' stores lie (`internal/span-rooms.js`). */
+        stores: ()=>(run ? spanRooms(run, BUFFER_PAGES).figures() : null),
 
         diagnostics: ()=>{
             const figures = renderer()?.diagnostics() ?? null;
@@ -294,6 +306,7 @@ export function createOpenglRoot(services){
             // What the contexts' textures still hold beside the device's copy.
             const heldTexels = gpu.heldTexels(alive);
             return { ...figures, heldTexels,
+                stores: run ? spanRooms(run, BUFFER_PAGES).figures() : null,
                 // By their age, and the device buffers waiting for another range.
                 keptRanges: { ...services.keep?.figures(), spares: figures.keptSpares } };
         },

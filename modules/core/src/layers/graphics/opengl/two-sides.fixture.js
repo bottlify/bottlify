@@ -67,6 +67,8 @@ export async function side(remote){
     /** @type {(() => void)[]} */
     const ends = [];
     let next = 0x20000;
+    /** The recording side's root. @type {any} */
+    let here = null;
     /** @type {Map<number, number[]>} */
     const freed = new Map();
     /** @type {Map<number, number>} */
@@ -110,8 +112,11 @@ export async function side(remote){
                 sender.close();
                 receiver?.close();
             });
-            return recordedOpengl(factory, { ...services, holds: heldIn(held) }, sender,
-                shared.holdPages);
+            return recordedOpengl((/** @type {any} */ made)=>{
+                const root = factory(made);
+                here = root;
+                return root;
+            }, { ...services, holds: heldIn(held) }, sender, shared.holdPages);
         },
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
@@ -120,7 +125,9 @@ export async function side(remote){
         opengl, said, held, heldThere, shared, calling, gpu,
         /** How many blocks of the program's memory are taken now. */
         taken: ()=>sizes.size - [...freed.values()].reduce((sum, { length })=>sum + length, 0),
-        stores: ()=>[...held.values()].filter(name=>name === 'gl/buffer').length,
+        /** The stores the side of the program holds. */
+        stores: ()=>(here?.stores()?.held ?? 0)
+            + [...held.values()].filter(name=>name === 'gl/buffer').length,
         /** @param {string} name @param {number[]} args */
         gl: async(name, ...args)=>table[name].handler(args.map(arg=>arg >>> 0)),
         /** @param {number} at @param {Uint8Array} bytes */

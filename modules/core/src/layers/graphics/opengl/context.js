@@ -41,11 +41,12 @@ import {
 } from './matrix.js';
 import { createImmediate } from './immediate.js';
 import { GL_BLOCK, GL_BOUND, GL_UNITS, GL_UNIT_WORDS } from '../seam/block.js';
-import { createShareGroup } from './objects.js';
+import { BUFFER_PAGES, createShareGroup } from './objects.js';
 import { giveBackGroup, giveBackList } from './deleted-objects.js';
 import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState, stateList }
     from './state.js';
 import { Mark } from '../internal/mark.js';
+import { spanRooms } from '../internal/span-rooms.js';
 import { StateValues } from './state-values.js';
 import {
     DEFAULT_VERSION, shadingLanguageVersion, versionState, versionString,
@@ -411,11 +412,7 @@ export function createGlContext(options = {}){
         {
             throw new TypeError('a deleted GL context\'s matrices were asked for');
         }
-        if (!options.run)
-        {
-            throw new TypeError('a GL context is handed the run, whose memory its matrices lie in');
-        }
-        placed = placeMatrices(options.run, TEXTURE_UNITS);
+        placed = placeMatrices(theRun(), TEXTURE_UNITS);
         return placed;
     };
     /**
@@ -728,7 +725,18 @@ export function createGlContext(options = {}){
         return options.holds(name, length, whole);
     };
 
+    /** The run, whose memory the matrices and the buffer objects' stores lie in. */
+    const theRun = ()=>{
+        if (!options.run)
+        {
+            throw new TypeError('a GL context is handed the run, whose memory its matrices lie in');
+        }
+        return options.run;
+    };
     const holdList = holding('gl/lists');
+    const holdStore = holding('gl/buffer');
+    /** Where buffer objects' stores lie. @type {ReturnType<typeof spanRooms> | null} */
+    let stores = null;
     /** @type {ContextKernel} */
     const kernel = {
         core,
@@ -858,7 +866,8 @@ export function createGlContext(options = {}){
         storesElsewhere: drawsElsewhere,
         levels: gpu ? null : options.levels ?? null,
         holdTexels: holding('gl/rgba'),
-        holdBuffer: holding('gl/buffer'),
+        holdBuffer: (length, whole)=>(stores ??= spanRooms(theRun(), BUFFER_PAGES))
+            .hold(length, whole, holdStore),
         holdBlocks: holding('gl/blocks'),
         holdUniforms: holding('gl/uniforms'),
         currentVertex,

@@ -23,7 +23,7 @@ import { sharedGuest } from '../remote/lending.fixture.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { glRun } from './run.fixture.js';
+import { glRun, storesIn } from './run.fixture.js';
 
 const DRAWABLE = { width: 16, height: 16, doubleBuffered: true, depthBits: 24, key: 'window' };
 
@@ -148,6 +148,7 @@ test('a hundred contexts made, filled and deleted leave nothing in the bottle an
         held.push(live.size);
     }
     assert.deepEqual([...live].map(({ label })=>label), [], `held by turns: ${held.slice(0, 5)}`);
+    assert.equal(storesIn().held, 0);
     assert.ok(after[99].textures <= after[9].textures && after[99].buffers <= after[9].buffers,
         `on the device after ten ${JSON.stringify(after[9])}, after a hundred ${
             JSON.stringify(after[99])}`);
@@ -164,10 +165,13 @@ test('a context deleted while another shares its objects takes none of them, and
         const shared = ()=>[...live].map(({ label })=>label).filter(name=>name !== 'gl/immediate')
             .sort();
         const before = shared();
-        assert.deepEqual(before, ['gl/buffer', 'gl/buffer', 'gl/lists']);
+        assert.deepEqual(before, ['gl/lists']);
+        const { held } = storesIn();
+        assert.equal(held, 2);
         first.flushDevice?.();
         first.destroy();
-        assert.deepEqual(shared(), before, 'the shared stores and the list\'s bytes stand');
+        assert.deepEqual(shared(), before, 'the list\'s bytes stand');
+        assert.equal(storesIn().held, held, 'and the shared stores');
         // The second draws with them, and a third joins the group.
         later.shareLists(second);
         for (const gl of [second, later])

@@ -51,11 +51,13 @@ const CELL = 16 * 8;
 const SPARE_CELLS = 5;
 
 /**
- * Where a context's matrices are placed: the run's memory as this thread opened it.
+ * Where a context's matrices are placed, and its buffer objects' stores: the run's memory as this
+ * thread opened it.
  *
  * @typedef {{ memory: WebAssembly.Memory,
  *     place: (bytes: number, options?: { name?: string }) => number,
- *     give: (at: number) => void }} MatrixRun
+ *     give: (at: number) => void, spans: import('@bottlify/cellar').MemoryHandle['spans']
+ *     }} MatrixRun
  */
 
 /**

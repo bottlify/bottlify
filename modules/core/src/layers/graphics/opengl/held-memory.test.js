@@ -28,7 +28,7 @@ import { channelSpace, ownedSpace } from '../../cache/module.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { NoRoom } from '../../cache/scratch.js';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { glRun } from './run.fixture.js';
+import { glRun, storesIn } from './run.fixture.js';
 
 /**
  * A context whose holds are counted, refused while `full` is set.
@@ -75,34 +75,47 @@ function fixture(guest = portOver(new Uint8Array(0x10000))){
 /** @param {any} gl @param {number} target */
 const sizeOf = (gl, target)=>gl.glGetBufferParameterivARB(target, GL.BUFFER_SIZE)[0];
 
-test('a buffer\'s store is held in the run\'s cache, made again by glBufferData and let go of '
-    + 'when the buffer is deleted', ()=>{
+test('a buffer\'s store lies in the run\'s memory, a long one in its cache, made again by'
+    + ' glBufferData and let go of when the buffer is deleted', ()=>{
     const { gl, live } = fixture();
+    const before = storesIn().held;
+    const held = ()=>storesIn().held - before;
     const [name, other] = gl.glGenBuffersARB(2);
     gl.glBindBufferARB(GL.ARRAY_BUFFER, name);
     gl.glBufferDataARB(GL.ARRAY_BUFFER, 0, null, GL.STATIC_DRAW);
-    assert.equal(live.size, 0, 'an empty store needs no room');
+    assert.equal(held(), 0, 'an empty store needs no room');
     gl.glBufferDataARB(GL.ARRAY_BUFFER, 64, Uint8Array.from({ length: 64 }, (_, i)=>i),
         GL.STATIC_DRAW);
-    assert.deepEqual([...live.values()], [{ name: 'gl/buffer', length: 64 }]);
+    assert.equal(held(), 1);
     assert.deepEqual([...gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, 60, 4)], [60, 61, 62, 63]);
     gl.glBufferSubDataARB(GL.ARRAY_BUFFER, 0, 2, Uint8Array.of(9, 8));
     assert.deepEqual([...gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, 0, 3)], [9, 8, 2]);
     // Made again: the old store goes, the new one is zeroes where nothing was given.
     gl.glBufferDataARB(GL.ARRAY_BUFFER, 4096, null, GL.DYNAMIC_DRAW);
-    assert.deepEqual([...live.values()], [{ name: 'gl/buffer', length: 4096 }]);
+    assert.equal(held(), 1);
     assert.deepEqual([...gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, 0, 4)], [0, 0, 0, 0]);
     gl.glBindBufferARB(GL.ARRAY_BUFFER, other);
     gl.glBufferStorage(GL.ARRAY_BUFFER, 128, null, GL.DYNAMIC_STORAGE_BIT);
-    assert.equal(live.size, 2, 'glBufferStorage holds its store as well');
+    assert.equal(held(), 2, 'glBufferStorage holds its store as well');
+    assert.equal(live.size, 0, 'the cache asked for none');
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, name);
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 200_000, null, GL.DYNAMIC_DRAW);
+    assert.deepEqual([...live.values()], [{ name: 'gl/buffer', length: 200_000 }]);
+    assert.equal(held(), 1, 'a long one gives its span up');
+    // The first keeps the room it has, for a program whose stores take turns in size.
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 1000, null, GL.DYNAMIC_DRAW);
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 1000, null, GL.DYNAMIC_DRAW);
+    assert.equal(live.size, 0, 'and two short ones its room of the cache');
+    assert.equal(held(), 2);
     gl.glDeleteBuffersARB([name, other]);
-    assert.equal(live.size, 0, 'deleted, nothing held');
+    assert.equal(held(), 0, 'deleted, nothing held');
     assert.equal(gl.glGetError(), GL.NO_ERROR);
 });
 
 test('a store the cache has no room for is GL_OUT_OF_MEMORY, said as a loss, the buffer as it '
     + 'was', ()=>{
-    const { gl, live, losses, full } = fixture();
+    const { gl, losses, full } = fixture();
+    const { held } = storesIn();
     const [name] = gl.glGenBuffersARB(1);
     gl.glBindBufferARB(GL.ARRAY_BUFFER, name);
     gl.glBufferDataARB(GL.ARRAY_BUFFER, 16, Uint8Array.from({ length: 16 }, (_, i)=>i + 1),
@@ -121,7 +134,7 @@ test('a store the cache has no room for is GL_OUT_OF_MEMORY, said as a loss, the
     assert.equal(losses.length, 2);
     assert.match(losses[0], /glBufferDataARB found no room/);
     assert.match(losses[1], /glBufferStorage found no room/);
-    assert.equal(live.size, 1, 'the store it had is still held');
+    assert.equal(storesIn().held - held, 1, 'the store it had is still held');
 });
 
 /** Eight bytes of one DXT1 block a 4x4 level is. */
@@ -371,9 +384,7 @@ test('a display list owns the selected unpack buffer bytes in the run cache', ()
         4, 4, 0, 8, 2);
     gl.glEndList();
     const saved = gl.shareGroup.lists.objects.get(list).commands[0].args.at(-1);
-    assert.deepEqual([...live.values()], [
-        { name: 'gl/buffer', length: source.length }, { name: 'gl/lists', length: 8 },
-    ]);
+    assert.deepEqual([...live.values()], [{ name: 'gl/lists', length: 8 }]);
     assert.ok(saved.buffer.byteLength > saved.length);
     gl.glBufferSubDataARB(GL.PIXEL_UNPACK_BUFFER, 2, 8, new Uint8Array(8));
     gl.glDeleteBuffersARB([pbo]);
