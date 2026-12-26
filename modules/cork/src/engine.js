@@ -36,6 +36,7 @@ export { createWriteTrace, storeObserver, writeTraceBytes } from './runtime/writ
 export {
     createWasmInterpreter, loadInterpreter, WasmExit, WASM_INTERPRETER_AREA,
     WASM_INTERPRETER_STATICS, WASM_INTERPRETER_STATICS_AT, HOT_SLOTS, INSTRUCTION_READER_AT,
+    INTERPRETED_MISSES_BYTES,
 } from './interp-wasm.js';
 export { eflagsOf, setEflags } from './emit/flags.js';
 export { sharedCodeBytes } from './runtime/shared-code.js';

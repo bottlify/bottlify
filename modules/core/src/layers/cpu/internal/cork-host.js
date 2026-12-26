@@ -792,7 +792,10 @@ export function createCorkHost(config){
         ? Tables.BLOCK_PROFILE_SIZE : 0;
     const wasmWanted = typeof engine.createWasmInterpreter === 'function'
         && corkConfig?.wasmInterpreter !== false;
-    const past = tables + profileSize + (wasmWanted ? engine.WASM_INTERPRETER_AREA : 0);
+    const countsMisses = wasmWanted && import.meta.BOTTLIFY_DIAGNOSTICS !== false
+        && corkConfig?.interpretedMisses === true;
+    const past = tables + profileSize + (wasmWanted ? engine.WASM_INTERPRETER_AREA : 0)
+        + (countsMisses ? engine.INTERPRETED_MISSES_BYTES : 0);
     // Every other executor's: its state page, its tables and what lies past them.
     const executorPages = Math.ceil((executorBytes(own) - tables + past) / 65536);
     const sharedPages = executors > 1 ? Math.ceil(engine.sharedCodeBytes(executors) / 65536) : 0;
@@ -3020,6 +3023,7 @@ export function createCorkHost(config){
         ? engine.createWasmInterpreter({ memory, layout, area: wasmArea,
             statics, hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
             atomic: corkConfig?.atomic === true,
+            ...countsMisses ? { counted: wasmArea + engine.WASM_INTERPRETER_AREA } : {},
             bring: bringBeside, rdtsc: (/** @type {number} */ budget)=>putTsc(budget),
             // Made below: the machine's clock is theirs too.
             ports: { read: (/** @type {number} */ port, /** @type {number} */ size)=>
@@ -5140,6 +5144,7 @@ export function createCorkHost(config){
             interpretedByScript: interpreter?.retired ?? 0,
             // And by either interpreter, the tier in wasm's runs from translated code included.
             interpreted: interpretedSoFar(),
+            ...countsMisses ? { interpretedMisses: wasmTier?.misses() } : {},
             ...untiered.length === 0 ? {} : { untiered: [...untiered] },
         }),
         /** The translator's whole report: its regions, the store and every frame walked. */

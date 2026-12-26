@@ -253,6 +253,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [blockProfile]    A diagnostic: every block counts its executions.
  * @property {number} [blockProfileFrom]  With `blockProfile`: seconds after start at which the
  *           counts start over.
+ * @property {boolean} [interpretedMisses]  A diagnostic: what a table of decoded instructions
+ *     would have missed (`interpretedMisses` in the figures).
  * @property {boolean} [copyCauses]  A diagnostic: the guest code held more than once, by what
  *     brought each copy (`copies` in the figures).
  * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
@@ -496,6 +498,13 @@ export function engineContractProblem(engineModule, url){
  */
 
 /**
+ * Instructions interpreted; those met for the first time; the addresses met, of which the first
+ * 786,432 are told apart; and, by a table's places, those past the first that another had.
+ * @typedef {{ steps: number, first: number, addresses: number,
+ *     missed: Record<string, number> }} InterpretedMisses
+ */
+
+/**
  * @typedef {Object} WasmInterpreter
  * @property {(now?: boolean) => WasmInterpreterModule | null} [compiled]  A module ready to
  *     send; `now` compiles one not compiled yet.
@@ -504,6 +513,7 @@ export function engineContractProblem(engineModule, url){
  *     `budget` instructions; answers a `WasmExit`, with eip and the eager flags word back
  *     in the block
  * @property {() => number} retired     instructions the last run retired
+ * @property {() => InterpretedMisses} misses  where it counts them (`interpretedMisses`)
  * @property {() => number} exitValue
  * @property {() => number} exitSize
  * @property {() => { address: number, write: boolean } | null} fault  the access a #GP the last
@@ -779,6 +789,7 @@ export function engineContractProblem(engineModule, url){
  *     is translated on a thread's stack (`noteStack`).
  * @property {string | null} [stacksTestedFor]  What switched that off, in words: the address of
  *     the code on a stack and the region that has it; null while they go untested.
+ * @property {InterpretedMisses} [interpretedMisses]  With that setting, since the start.
  * @property {number} [stackCode]  Times code on a stack switched that off (once at most).
  * @property {{ wide: number, narrow: number, mixed: number }} [precision]  The x87 entries by
  *     the precision control they are compiled for: the wide ones, single, or either (a test

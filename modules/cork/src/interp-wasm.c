@@ -405,6 +405,42 @@ static void letLock(void)
 {
     if (atomic && lockWord != 0) __atomic_store_n(lockWord, 0, __ATOMIC_SEQ_CST);
 }
+/*
+ * A diagnostic (`interpretedMisses`): how often a table of decoded instructions, one place an
+ * address, would have had another there, by four sizes, and how often the instruction was met
+ * for the first time. Words at `countedAt`: the steps, the first ones, the misses past them by
+ * size, the addresses met; then the tables' addresses and the addresses met, each and one.
+ */
+enum { COUNT_SIZES = 4, COUNT_SMALLEST = 14, COUNT_MET = 1 << 20 };
+typedef struct { u64 steps, first, misses[COUNT_SIZES]; u32 met, unused[3]; u32 tags[]; } Counted;
+static Counted *countedAt;
+__attribute__((export_name("configureCount")))
+void configureCount(up at) { countedAt = (Counted *)at; }
+static __attribute__((noinline)) void countStep(u32 eip)
+{
+    Counted *c = countedAt;
+    u32 key = eip + 1, *tags = c->tags, missed = 0;
+    c->steps++;
+    for (u32 k = 0; k < COUNT_SIZES; k++)
+    {
+        u32 places = 1u << (COUNT_SMALLEST + k), *tag = tags + ((eip ^ eip >> 14) & (places - 1));
+        if (*tag != key) { *tag = key; missed |= 1u << k; }
+        tags += places;
+    }
+    if (missed == 0) return;
+    /* A full set takes no more: what is not in it counts as met. */
+    for (u32 at = eip * 0x9e3779b1u >> 12;; at = (at + 1) & (COUNT_MET - 1))
+    {
+        if (tags[at] == key) break;
+        if (tags[at] != 0) continue;
+        if (c->met >= COUNT_MET / 4 * 3) break;
+        tags[at] = key;
+        c->met++;
+        c->first++;
+        return;
+    }
+    for (u32 k = 0; k < COUNT_SIZES; k++) c->misses[k] += missed >> k & 1;
+}
 __attribute__((export_name("configureShared")))
 void configureShared(up tsc, up lock)
 {
@@ -7053,6 +7089,31 @@ static u32 foldedStep(void)
     return x;
 }
 
+/* As runInteger, an instruction at a time, each told to the count: asked once a run, as a test
+ * at every instruction cost a run without the count 3 to 10 %. */
+static __attribute__((noinline)) u32 runCounted(u32 budget)
+{
+    u32 n = 0, code = W_BUDGET, again = 0;
+    while (code == W_BUDGET && n + worked < budget)
+    {
+#ifdef LONG
+        if (!again) countStep((u32)*ripField);
+#else
+        if (!again) countStep(*eipField);
+#endif
+        code = runInteger(1);
+        n += retired;
+        /* A repeated string's, left within it. */
+        again = retired == 0;
+    }
+    retired = n;
+    return code;
+}
+static inline u32 runSteps(u32 budget)
+{
+    return countedAt == 0 ? runInteger(budget) : runCounted(budget);
+}
+
 __attribute__((export_name("run")))
 u32 run(u32 budget)
 {
@@ -7064,7 +7125,7 @@ u32 run(u32 budget)
 #endif
     exactIn();
     worked = 0;
-    u32 code = runInteger(budget), n = retired;
+    u32 code = runSteps(budget), n = retired;
     while (code == W_UNSUPPORTED && xNeedsFlags)
     {
         xNeedsFlags = 0;
@@ -7081,7 +7142,7 @@ u32 run(u32 budget)
             break;
         }
         n++;
-        code = runInteger(budget > n + worked ? budget - n - worked : 0);
+        code = runSteps(budget > n + worked ? budget - n - worked : 0);
         n += retired;
     }
     retired = n;

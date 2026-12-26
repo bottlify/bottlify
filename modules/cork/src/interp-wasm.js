@@ -73,6 +73,12 @@ const RING_STARTS = 256;
 export const INSTRUCTION_READER_AT = HOT_SLOTS + RING_STARTS * 4 + 16;
 /** Bytes the tier keeps past the tables. */
 export const WASM_INTERPRETER_AREA = INSTRUCTION_READER_AT + INSTRUCTION_READER_BYTES;
+/** The sizes of table `interpretedMisses` counts for, in places, and the bytes it takes past the
+ * area: `Counted` in `interp-wasm.c`. */
+const COUNTED_PLACES = [14, 15, 16, 17].map(shift=>1 << shift);
+const COUNTED_HEAD = 64;
+export const INTERPRETED_MISSES_BYTES = COUNTED_HEAD
+    + 4 * (COUNTED_PLACES.reduce((all, places)=>all + places, 0) + (1 << 20));
 /** Bytes an executor keeps for an instance's data and stack, its statics: the module is
  * position-independent, so each executor's instance has its own (the build fails past it). */
 export const WASM_INTERPRETER_STATICS = 12288;
@@ -199,13 +205,14 @@ function wasmModule(key, shared, build){
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
  *     area: number, statics: number, hotThreshold: number, trapPort?: number,
- *     parkBase: number, atomic?: boolean, lowHash?: number,
+ *     parkBase: number, atomic?: boolean, counted?: number, lowHash?: number,
  *     bring?: (frame: number, code: number) => boolean, rdtsc?: (budget: number) => void,
  *     ports?: Pick<NonNullable<import('./ir.js').EvalState['ports']>, 'read' | 'write'>,
  *     playing?: () => number | undefined }} options
  *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; statics: where the
  *     instance's `WASM_INTERPRETER_STATICS` bytes, its data and stack, lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out;
+ *     counted: where `INTERPRETED_MISSES_BYTES`, zeroed, are for the diagnostic;
  *     atomic: the engine's `atomic`, a locked instruction's store made one step with its read;
  *     lowHash: over a space whose code block is past 4 GiB, the entry hash of the
  *     runtime for the block below it (`spaceLayout`), whose code is then counted and entered
@@ -218,7 +225,7 @@ function wasmModule(key, shared, build){
  * @returns {WasmInterpreter | null}
  */
 export function createWasmInterpreter({ memory, layout, area, statics, hotThreshold,
-    trapPort, parkBase, atomic = false, lowHash = 0, bring = ()=>false,
+    trapPort, parkBase, atomic = false, counted = -1, lowHash = 0, bring = ()=>false,
     rdtsc = ()=>{}, ports, playing = ()=>undefined })
 {
     const long = layout.bits === 64;
@@ -317,6 +324,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         // Zero is no place: the block's first word is a register, never the marks.
         exports.configureExact(place(layout.x87Exact ?? 0));
         exports.configureAtomic(atomic ? 1 : 0);
+        exports.configureCount(place(Math.max(counted, 0)));
         exports.configureShared(place(layout.tsc), place(Math.max(layout.lockWord ?? 0, 0)));
         ({ retired, exitValue, exitSize, enter, step, faultKind, faultLow, faultHigh,
             shadowed } = exports);
@@ -324,6 +332,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         return run;
     };
     const buffer = bufferReaching(memory, Math.max(area + WASM_INTERPRETER_AREA,
+        counted < 0 ? 0 : counted + INTERPRETED_MISSES_BYTES,
         layout.regs + stateBlockSize(layout)));
     const view = new DataView(buffer);
     const starts = new Uint32Array(buffer, area + HOT_SLOTS, RING_STARTS);
@@ -345,6 +354,13 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         fault: ()=>(faultKind() === 0 ? null : { write: faultKind() === FAULT_WRITES,
             address: (faultLow() >>> 0) + (faultHigh() >>> 0) * 2 ** 32 }),
         retired: ()=>retired(),
+        misses(){
+            const word = (/** @type {number} */ k)=>Number(
+                view.getBigUint64(counted + 8 * k, true));
+            return { steps: word(0), first: word(1), addresses: view.getUint32(counted + 48, true),
+                missed: Object.fromEntries(COUNTED_PLACES.map((places, k)=>
+                    [places, word(2 + k)])) };
+        },
         // A store's address in a space is a quadword, its high half beside the value.
         exitValue: ()=>(exitValue() >>> 0) + exitHigh() * 2 ** 32,
         exitSize: ()=>exitSize(),

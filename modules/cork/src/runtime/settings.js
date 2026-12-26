@@ -323,6 +323,10 @@ export const SETTINGS = {
         doc: 'Execution counts per block, with `mechanisms` (how calls, returns and jumps'
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
+    interpretedMisses: { kind: 'debug', value: false,
+        doc: '`interpretedMisses` in the diagnostics: of the instructions interpreted, how many'
+            + ' were met for the first time, and how many a table of decoded ones of 2^14 to 2^17'
+            + ' places would have lost to another address. 5 MB an executor.' },
     enteredMs: { kind: 'debug', value: 20_000,
         doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
             + ' known, by which a relink tells those that run, and'

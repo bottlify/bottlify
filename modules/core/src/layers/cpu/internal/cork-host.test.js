@@ -3199,6 +3199,28 @@ test('a slice whose every access brings a page back ends by its time', ()=>{
     assert.ok(brought >= PAGES && most <= 2, `${brought} pages, ${most} in one slice`);
 });
 
+test('what a table of decoded instructions would miss is counted, and the run is as it was', ()=>{
+    const run = (/** @type {boolean} */ interpretedMisses)=>{
+        const h = host({ cork: { translate: false, interpretedMisses } });
+        const u32 = (/** @type {number} */ value)=>[0, 8, 16, 24].map(by=>value >>> by & 0xff);
+        // A: jmp B; and 16 KiB on, B: dec ecx; jnz A; hlt - A's place among 2^14 is B's too.
+        load(h, 0x11000, [0xe9, ...u32(0x15001 - 0x11005)]);
+        h.writePhysical(0x15001, Uint8Array.from([0x49, 0x0f, 0x85, ...u32(0x11000 - 0x15008),
+            0xf4]));
+        h.writeReg32('ecx', 10);
+        const retired = h.runSlice(1000);
+        assert.ok(h.halted());
+        const { interpreted, interpretedMisses: counted } = h.corkDiagnostics();
+        return { counted, left: [retired, interpreted, h.readReg32('ecx'), h.readReg32('eflags'),
+            h.readReg32('eip')] };
+    };
+    const [plain, watched] = [run(false), run(true)];
+    assert.deepEqual(watched.left, plain.left);
+    assert.equal(plain.counted, undefined);
+    assert.deepEqual(watched.counted, { steps: 31, first: 4, addresses: 4,
+        missed: { 16384: 18, 32768: 0, 65536: 0, 131072: 0 } });
+});
+
 test('code met once raises the x87\'s sticky flags, whatever the engine relaxes in translated code',
     ()=>{
         for (const precise of [false, true])
