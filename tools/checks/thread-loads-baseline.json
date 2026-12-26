@@ -1327,6 +1327,7 @@
   "core/src/layers/graphics/internal/recorded.js",
   "core/src/layers/graphics/internal/sized-list.js",
   "core/src/layers/graphics/internal/span-words.js",
+  "core/src/layers/graphics/internal/spill.js",
   "core/src/layers/graphics/internal/texel-store.js",
   "core/src/layers/graphics/opengl/alive-textures.js",
   "core/src/layers/graphics/opengl/arb-program.js",

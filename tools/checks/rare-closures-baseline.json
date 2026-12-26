@@ -859,9 +859,6 @@
   "surfacesFor",
   "uploadWaiting"
  ],
- "modules/core/src/layers/graphics/opengl/level-spill.js": [
-  "takeBack"
- ],
  "modules/core/src/layers/graphics/opengl/matrix.js": [
   "a list to set variables from"
  ],

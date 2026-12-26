@@ -33,6 +33,7 @@
  */
 
 import { Mark } from '../internal/mark.js';
+import { BytesElsewhere, plainIn } from '../internal/spill.js';
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
@@ -102,41 +103,11 @@ const MIPMAP_FILTERS = new Set([
  *           from (`texture-views.js`)
  */
 
-/**
- * Where a level's bytes of one kind are when they are not a plain value: made from others
- * when read (a sized level's RGBA), waiting in the texel store (`level-spill.js`), or read
- * through another level (a view's). One object serves many levels: it is handed the level.
- */
-export class LevelBytes
-{
-    /** @param {Level} level @returns {any} */
-    read(level){
-        void level;
-        return null;
-    }
-
-    /** @param {Level} level @param {any} value */
-    write(level, value){
-        void level;
-        void value;
-    }
-
-    /**
-     * The level left its texture: what these bytes hold of the level's own let go of.
-     * Bytes made or read elsewhere are nothing of the level's.
-     *
-     * @param {Level} level
-     */
-    letGo(level){
-        void level;
-    }
-}
-
 /** @typedef {'texels' | 'data' | 'compressed'} LevelBytesKind */
 
 /**
  * A texture level: one shape for every level, whose `texels`, `data` and `compressed` are
- * each a plain value or a `LevelBytes`, read and written through the accessors here. A
+ * each a plain value or a `BytesElsewhere`, read and written through the accessors here. A
  * level made as a literal with a getter of its own was a dictionary of its own, with a
  * closure and a context: three times the bytes, and Doom 3 keeps twelve thousand.
  *
@@ -149,7 +120,7 @@ export class Level
      *     border?: number, baseFormat: number, sized?: import('./formats.js').SizedFormat | null,
      *     compressedFormat?: number, compressedBytes?: number, source?: TextureLevel,
      *     asked?: boolean, texels?: any, data?: any, compressed?: any }} fields  a byte kind a
-     *     plain value or a `LevelBytes`; absent, null
+     *     plain value or a `BytesElsewhere`; absent, null
      */
     constructor(fields){
         this.width = fields.width;
@@ -181,12 +152,12 @@ export class Level
     /** @returns {any} */
     get texels(){
         const held = this.heldTexels;
-        return held instanceof LevelBytes ? held.read(this) : held;
+        return held instanceof BytesElsewhere ? held.read(this) : held;
     }
 
     set texels(value){
         const held = this.heldTexels;
-        if (held instanceof LevelBytes)
+        if (held instanceof BytesElsewhere)
         {
             held.write(this, value);
         }
@@ -199,12 +170,12 @@ export class Level
     /** @returns {any} */
     get data(){
         const held = this.heldData;
-        return held instanceof LevelBytes ? held.read(this) : held;
+        return held instanceof BytesElsewhere ? held.read(this) : held;
     }
 
     set data(value){
         const held = this.heldData;
-        if (held instanceof LevelBytes)
+        if (held instanceof BytesElsewhere)
         {
             held.write(this, value);
         }
@@ -217,7 +188,7 @@ export class Level
     /** @returns {any} */
     get compressed(){
         const held = this.heldCompressed;
-        return held instanceof LevelBytes ? held.read(this) : held;
+        return held instanceof BytesElsewhere ? held.read(this) : held;
     }
 
     set compressed(value){
@@ -227,7 +198,7 @@ export class Level
         {
             textureEdits++;
         }
-        if (held instanceof LevelBytes)
+        if (held instanceof BytesElsewhere)
         {
             held.write(this, value);
         }
@@ -247,19 +218,18 @@ export const LEVEL_SLOTS = { texels: 'heldTexels', data: 'heldData',
 
 /**
  * A level's bytes of one kind where they are a plain value; undefined where they are made,
- * wait or are read elsewhere (`LevelBytes`), which looking here never starts.
+ * wait or are read elsewhere (`BytesElsewhere`), which looking here never starts.
  *
  * @param {TextureLevel} level  a `Level` @param {LevelBytesKind} kind
  */
 export function ownBytes(level, kind){
-    const held = /** @type {Level} */ (level)[LEVEL_SLOTS[kind]];
-    return held instanceof LevelBytes ? undefined : held;
+    return plainIn(level, LEVEL_SLOTS[kind]);
 }
 
 /**
  * A level's bytes of one kind replaced by `value`, the room of those it held as its own let
  * go of (`held-bytes.js`) unless `value` keeps them: the one way a level drops its bytes, so
- * that none is left pinning its room in the run's cache. Bytes held as a `LevelBytes` go
+ * that none is left pinning its room in the run's cache. Bytes held as a `BytesElsewhere` go
  * through its own `write`.
  *
  * @param {TextureLevel} level  a `Level` @param {LevelBytesKind} kind @param {any} value
@@ -347,7 +317,7 @@ function levelLeft(level, next){
     {
         const slot = LEVEL_SLOTS[kind];
         const held = image[slot];
-        if (held instanceof LevelBytes)
+        if (held instanceof BytesElsewhere)
         {
             held.letGo(image);
             continue;

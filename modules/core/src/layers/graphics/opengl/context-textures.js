@@ -25,10 +25,11 @@ import { GL } from './constants.js';
 import { GuestSpan, noteRead, putBytes } from '../internal/guest-span.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { Mark } from '../internal/mark.js';
+import { BytesElsewhere } from '../internal/spill.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { digestBlocks, digestImage, digestRows } from './texel-digests.js';
 import {
-    BUFFER_ROW, BoundNames, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba,
+    BUFFER_ROW, BoundNames, Level, TextureParameters, createTextureObject, dropRgba,
     forgetRgba,
     isTextureComplete, keepRgba, levelKey, markDirty as markLevelDirty, noteBlocks,
     holdsFourthColour, noteFourthColour, ownRgba, replaceBytes, rgbaCache,
@@ -1788,7 +1789,7 @@ export function installTextureCalls(context, kernel){
     }
 
     /** A sized level's RGBA (`sizedLevel`): one for every sized level of the context. */
-    const sizedTexels = Object.assign(new LevelBytes(), {
+    const sizedTexels = Object.assign(new BytesElsewhere(), {
         /** @param {Level} level */
         read(level){
             const cached = rgbaCache.get(level);
@@ -3026,7 +3027,7 @@ export function installTextureCalls(context, kernel){
      * An S3TC level's RGBA (`s3tcLevel`): one for every S3TC level of the context. Written,
      * the texels are the level's own from then on.
      */
-    const s3tcTexels = Object.assign(new LevelBytes(), {
+    const s3tcTexels = Object.assign(new BytesElsewhere(), {
         /** @param {Level} level */
         read(level){
             const cached = rgbaCache.get(level);
