@@ -1312,6 +1312,17 @@
    ]
   },
   {
+   "path": "tools/gates/large-bottle-gate.mjs",
+   "category": "gates",
+   "browser": true,
+   "question": "Does a bottle past 4 GiB, whose memory is a memory64, run in a real browser at both widths?",
+   "command": "npm run cdp:bottle",
+   "tests": [
+    "tools/gates/large-bottle-gate.test.js"
+   ],
+   "kind": "gate"
+  },
+  {
    "path": "tools/gates/last-words-gate.mjs",
    "category": "gates",
    "browser": true,
