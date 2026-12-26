@@ -195,7 +195,8 @@ export function createFirstAsked(state){
         one.registers = registers === 0 ? undefined : registersNow();
         return one;
     };
-    const candidatesUsed = usedAgain(()=>new FirstCandidate(), one=>one.clear());
+    const candidatesUsed = usedAgain(()=>new FirstCandidate(), one=>one.clear(),
+        one=>(one.stands === null ? [one, one.asked] : [one, one.asked, one.stands]));
     /** A region published names what it was asked by no more. @param {any} one */
     const firstDone = one=>{
         one instanceof FirstCandidate && candidatesUsed.give(one);
