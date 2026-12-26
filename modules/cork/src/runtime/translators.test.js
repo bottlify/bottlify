@@ -610,8 +610,9 @@ async function answeredUncompiled(starts, config = {}){
     }
     const compiles = compileHeld();
     const { id, relink, layout, features, options } = fake.batches[0];
-    fake.say({ id, batch: relinkBatch(relink, layout, features, options) });
-    return { m, fake, compiles, async turns(){
+    const batch = relinkBatch(relink, layout, features, options);
+    fake.say({ id, batch });
+    return { m, fake, batch, compiles, async turns(){
         for (let turn = 0; turn < 20; turn++)
         {
             await m.runtime.translatePending();
@@ -674,6 +675,31 @@ test('code written over while its module compiles is not what runs: it is asked 
             await m.runtime.flush();
         }
     });
+
+test('an answer that cannot be published is said as a loss, and its translator goes on', async()=>{
+    /** @type {string[]} */
+    const lost = [];
+    const { m, fake, batch, compiles, turns } = await answeredUncompiled([0x2000],
+        { onLoss: (/** @type {string} */ said)=>lost.push(said) });
+    try
+    {
+        // The rows of the answer are gone by the time it is published.
+        batch.rows.words = /** @type {any} */ (null);
+        compiles.held[0]();
+        await turns();
+        assert.equal(lost.length, 1);
+        assert.match(lost[0], /publishing hot code failed/);
+        m.write(0x5000, piece(9, 20, 2).code);
+        m.runtime.noteHot(0x5000, 0, 64);
+        await turns();
+        assert.equal(fake.batches[1]?.relink.jobs.at(-1).entry, 0x5000);
+    }
+    finally
+    {
+        compiles.restore();
+        await m.runtime.flush();
+    }
+});
 
 test('a module compiled after its machine closed publishes nothing', async()=>{
     const { m, compiles } = await answeredUncompiled([0x2000]);
