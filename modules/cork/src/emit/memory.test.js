@@ -13,10 +13,8 @@ import { random } from '../testing/sequences.js';
 import { closeTables, listOf, openTables, placeWorkerWorkspace, releaseWorkspace }
     from './workspace.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';
-import {
-    describeAccesses, planLoop, planRegion, readUndoLog, resetUndoLog, seamStop, spansOf,
-    wrappedAddress,
-} from './memory.js';
+import { describeAccesses, planLoop, planRegion, wrappedAddress } from './memory.js';
+import { readUndoLog, resetUndoLog, spansOf } from '../runtime/undo-log.js';
 import { emitRegion, planStructure } from './region.js';
 import { Exit, enterRegion, mathImports, prepareModule } from './module.js';
 import { buildHelpersModule } from './helpers.js';
@@ -1026,23 +1024,6 @@ test('reads at addresses the code fixes take the function\'s delta, not a window
     assert.equal(windows([...read(0x402000), ...write(0x402004)]), 1, 'a store tests its page');
     assert.equal(windows([...read(0x40fff8), ...read(0x40fffe)]), 1,
         'a read across its frame\'s end has no delta of the function\'s');
-});
-
-test('a seam follows the accesses of its window in instruction order', ()=>{
-    const plan = planRegion(regionOf([
-        0x8b, 0x03,                         // mov eax, [ebx]
-        0x8b, 0x0e,                         // mov ecx, [esi]
-        0x89, 0x43, 0x08,                   // mov [ebx+8], eax
-        0x89, 0x4e, 0x10,                   // mov [esi+16], ecx
-        0xf4,
-    ]).blocks);
-    const first = plan.blocks[0].get(0)?.checks[0];
-    const second = plan.blocks[0].get(1)?.checks[0];
-    assert.ok(first && second);
-    assert.equal(seamStop(first, 8), 2);
-    assert.equal(seamStop(second, 8), 3);
-    assert.equal(seamStop(first, 10), -1, 'the store itself straddles the seam');
-    assert.equal(seamStop(first, 12), -1, 'the entire group is below the seam');
 });
 
 test('a frame through esp and ebp, with the leave and ret closing it, is one window', ()=>{

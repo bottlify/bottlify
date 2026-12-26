@@ -13,7 +13,8 @@ and the JavaScript emits it.
 | `arena.rs` | the room every table is taken from: `T` and `Vek` are copied handles, not owners |
 | `body.rs` | a function's bytes, with the peepholes of `Body` in `wasm/encoder.js` |
 | `config.rs` | what a module is emitted under: the options and the addresses, as words |
-| `decode.rs`, `tables.rs` | the decoder; its tables are generated from `decode/table.js` |
+| `width.rs` | what depends on the guest's width: registers, their locals, where the state's fields lie |
+| `decode.rs`, `tables.rs` | the decoder; its tables, and the state's fields, are generated from the JavaScript's |
 | `shape.rs` | what a region is: its blocks, ways out and tables |
 | `../emit-rust-former.js` | asks the forming for a translator's batches, first and again |
 | `helpers.rs`, `../emit-rust-helpers.js` | the runtime functions a call is made as, told once by their prints |
@@ -51,7 +52,9 @@ A layer is the instructions of one JavaScript file (`x87.js`, `simd.js`, ...).
    place.
 5. A table is taken from the arena, never from a `static`; there is no allocator and no crate.
 
-`node modules/cork/scripts/build-emit-rust.mjs` builds it, with the compiler it names. The bytes
+`node modules/cork/scripts/build-emit-rust.mjs` builds it into
+`emit-rust.wasm`, with the compiler it names. A package ships that file under a name with its digest;
+who opens the workers compiles it once and gives each the module (`emit-rust-file.js`). The bytes
 are committed: after a merge, `node tools/checks/after-merge.mjs` builds them again.
 
 ## The gates

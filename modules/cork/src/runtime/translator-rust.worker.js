@@ -10,7 +10,7 @@
  * reason, and the interpreter's to run. What it does not form is formed here as elsewhere.
  */
 
-import { loadRustEmitter, rustEmitter } from '../emit-rust-told.js';
+import { rustEmitter } from '../emit-rust-told.js';
 import { FORMING } from './first-forming.js';
 import { relinkForming } from './relink-forming.js';
 import { createScanJobs } from './scan-job.js';
@@ -23,7 +23,7 @@ await translate({
     relinkForming,
     firstForming: FORMING,
     scanJobs: createScanJobs,
-    load: async()=>({ loadRustEmitter, rustEmitter }),
+    load: async()=>({ rustEmitter }),
     first(emitter){
         rust = emitter;
     },

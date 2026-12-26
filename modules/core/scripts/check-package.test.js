@@ -33,6 +33,7 @@ const core = [
     { path: 'dist/worklet.js', size: 4096 },
     { path: 'dist/vendor/manifest.json', size: 64 },
     { path: 'dist/cork/index.js', size: 4096 },
+    { path: 'dist/cork/index-rust.js', size: 4096 },
     { path: 'dist/cork/translator.worker.js', size: 4096 },
     { path: 'dist/cork/translator-rust.worker.js', size: 4096 },
     { path: 'dist/cork/cork-emit-rust-0123ABCD.wasm', size: 900 * 1024 },

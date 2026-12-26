@@ -68,7 +68,7 @@ const MEMORY = 4 << 20;
  *     runSlice: (instructions: number) => number,
  *     halted: () => boolean,
  *     wake: () => void,
- *     cork: () => ReturnType<typeof import('../runtime/runtime.js').createCorkRuntime>,
+ *     cork: () => ReturnType<typeof import('../runtime/cork-runtime.js').createCorkRuntime>,
  *     wasmRetired?: () => number,
  * }} CorkHost
  */

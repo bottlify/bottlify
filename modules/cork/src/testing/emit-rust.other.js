@@ -8,7 +8,8 @@
  * with the Rust asked first, the plain JavaScript again once it returns. */
 
 import { emitFirstBy } from '../emit/region.js';
-import { loadRustEmitter, rustEmitter } from '../emit-rust-told.js';
+import { loadRustEmitter } from '../emit-rust-file.js';
+import { rustEmitter } from '../emit-rust-told.js';
 import * as built from '../runtime/emit-built.js';
 import { memory } from './emit-rust.fixture.js';
 

@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { wordsBytes } from '@bottlify/cellar';
 import { STATE_BLOCK_SIZE, WRAP_WORD, ownLayout } from './layout.js';
 import { CallStack } from '../emit/calls.js';
-import { NanRecord } from '../emit/x87.js';
+import { NanRecord } from './nan-record.js';
 import { WASM_INTERPRETER_STATICS_AT } from '../interp-wasm.js';
 
 test('the state page\'s occupants lie apart, the wrap word past the deepest call', ()=>{

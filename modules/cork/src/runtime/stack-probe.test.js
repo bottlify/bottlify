@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth, probeFrames } from './stack-probe.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';

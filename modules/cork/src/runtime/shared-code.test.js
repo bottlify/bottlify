@@ -14,7 +14,7 @@ import { PAGE, Tables, frameTableOf, inRun, nullFrameOf, ownLayout, pageFlagsAt,
     tablesSize } from './layout.js';
 import { mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { createCodeWrites } from './code-writes.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 import { PageFlag, createPageTable, readableFrameOffset } from './pages.js';
 import { unpackRegion } from './cache.js';
 import { relinkBatch } from './emit-built.js';

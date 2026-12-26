@@ -118,7 +118,8 @@ function build(dir, trees){
         ['region.js', 'formRegion'], ['wasm/encoder.js', 'ModuleBuilder'],
         ['emit/region.js', 'emitRegion, finishModule, prepareModule'],
         ['runtime/layout.js', 'ownLayout']];
-    const own = [['emit-rust.js', 'loadRustEmitter, createRustEmitter, PLACE_BYTES']];
+    const own = [['emit-rust.js', 'createRustEmitter, PLACE_BYTES'],
+        ['emit-rust-file.js', 'loadRustEmitter']];
     copyFileSync(join(REPO_ROOT, 'modules/cork/src/emit-rust.wasm'), join(dir, 'emit-rust.wasm'));
     [...trees.map((tree, k)=>({ name: k === 0 ? 'js' : 'other', tree, files: emitter })),
         { name: 'rust', tree: REPO_ROOT, files: own }].forEach(({ name, tree, files })=>{

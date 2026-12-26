@@ -19,7 +19,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { CallStack } from '../emit/calls.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 import { measuredCallDepth, probeFrames } from './stack-probe.js';
 
 const CODE = 0x1000, FUNCTION = CODE + 32, STACK = 0x300000;

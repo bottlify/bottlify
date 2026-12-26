@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 import { memoryTranslationStore } from './cache.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { setFlagsFromString } from 'node:v8';

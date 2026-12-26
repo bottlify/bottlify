@@ -14,7 +14,8 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { imageEntries, images, IMAGE_BASE, RUN_OPTIONS } from '../../../tools/lib/emit-corpus.mjs';
-import { loadRustEmitter, rustEmitter } from './emit-rust-told.js';
+import { loadRustEmitter } from './emit-rust-file.js';
+import { rustEmitter } from './emit-rust-told.js';
 import { emitFirstBy } from './emit/region.js';
 import { formRegion, formedWith } from './region.js';
 import { relinkBatch } from './runtime/emit-built.js';

@@ -10,7 +10,6 @@
  */
 
 import { rustEmitterBy } from './emit-rust-regions.js';
-export { loadRustEmitter } from './emit-rust.js';
 import { RUNTIME_HELPERS, kindOfRoutine, routineKinds } from './helpers.js';
 
 /** @typedef {import('./region.js').Region} Region */

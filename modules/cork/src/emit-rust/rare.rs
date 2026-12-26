@@ -11,7 +11,7 @@ use crate::body::{op, EMPTY, LOAD_8U, STORE, STORE_16};
 use crate::decode::{Ins, Operand, AF, ARITH_FLAGS, CF, IMM, MEM, NONE, OF, ZF};
 use crate::flags;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
-use crate::region::{exit, local, name, Emitter, Refused, FS_BASE};
+use crate::region::{exit, local, name, Emitter, Refused};
 use crate::tables::*;
 
 /// What a store of a word the processor keeps answers.
@@ -127,7 +127,7 @@ impl Emitter<'_> {
         self.push_register(0);
         self.b.i32(0xff).op(op::AND).op(op::ADD);
         if from.fs() {
-            self.at_state(FS_BASE).op(op::ADD);
+            self.at_state(self.cfg.at().fs_base).op(op::ADD);
         }
         self.b.set(local::ADDR);
         self.check_access(1, false);

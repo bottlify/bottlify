@@ -15,6 +15,7 @@ import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
+import { RUST_GIVEN, loadRustEmitter, takeRustEmitter } from '../emit-rust-file.js';
 import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
@@ -148,7 +149,7 @@ function connection(emitting, send, loan = null){
     /** The trial emitter its runtime gave a place (`emitRust`), asked at its batches alone.
      * @type {ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null} */
     let rust = null;
-    /** Has it lie elsewhere, for a region found no room (`growRust`).
+    /** Has it lie elsewhere, for a region found no room (`widenRust`).
      * @type {((place: { at: number, bytes: number }) => void) | null} */
     let lay = null;
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
@@ -213,7 +214,7 @@ function connection(emitting, send, loan = null){
                 return;
             }
             const { memory } = workspace;
-            emitting.load().then(async({ rustEmitter, loadRustEmitter })=>{
+            emitting.load().then(async({ rustEmitter })=>{
                 const module = await loadRustEmitter();
                 lay = place=>{
                     rust = rustEmitter(memory, place.at, module, { ...asked,
@@ -401,6 +402,11 @@ function scopeHandler(emitting, send){
         {
             return receivePort(emitting, data.port, data.place);
         }
+        if (data?.type === RUST_GIVEN)
+        {
+            takeRustEmitter(data.module);
+            return;
+        }
         own(data);
     };
 }
@@ -413,8 +419,7 @@ function scopeHandler(emitting, send){
  *     relinkForming: import('./emit-jobs.js').RelinkForming,
  *     firstForming: import('./first-forming.js').FirstForming | null,
  *     scanJobs: typeof import('./scan-job.js').createScanJobs | null,
- *     load: () => Promise<Pick<typeof import('../emit-rust-told.js'), 'rustEmitter'
- *         | 'loadRustEmitter'>>,
+ *     load: () => Promise<Pick<typeof import('../emit-rust-told.js'), 'rustEmitter'>>,
  *     first: (emitter: import('../emit/region.js').Emitter | null) => void }} Emitting */
 
 /** Serves this thread's runtime, or those a pool lends it to. @param {Emitting} emitting */

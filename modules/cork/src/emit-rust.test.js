@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { compileFrom, loadRustEmitter } from './emit-rust.js';
+import { compileFrom, giveRustEmitter, loadRustEmitter } from './emit-rust-file.js';
 
 const FILE = new URL('./emit-rust.wasm', import.meta.url);
 
@@ -18,6 +18,18 @@ test('the emitter is compiled from its file, once a thread', async()=>{
     assert.ok(module instanceof WebAssembly.Module);
     assert.equal(await loadRustEmitter(), module);
 });
+
+test('a worker opened is given the module compiled here, and none where the Rust is not asked',
+    async()=>{
+        /** @type {any[]} */
+        const posted = [];
+        const worker = { post: (/** @type {any} */ message)=>posted.push(message) };
+        await giveRustEmitter(worker, false);
+        assert.equal(posted.length, 0);
+        await giveRustEmitter(worker, 'alone');
+        assert.equal(posted.length, 1);
+        assert.equal(posted[0].module, await loadRustEmitter());
+    });
 
 test('fetched, it is compiled whatever type its server names, and one not there is said',
     async t=>{
