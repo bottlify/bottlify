@@ -433,10 +433,9 @@ export function createOle2Functions(env){
      * object without one answers otherwise.
      *
      * @param {number} unknown @param {number} slot @param {number[]} args
-     * @param {number} without
+     * @param {number} without @param {unknown} [thread]  Whose call it is, after a wait.
      */
-    const throughRunnable = async(unknown, slot, args, without)=>{
-        const thread = env.callerThread();
+    const throughRunnable = async(unknown, slot, args, without, thread = env.callerThread())=>{
         const runnable = await env.queryPointer(unknown, IID_IRUNNABLEOBJECT, thread);
         if (runnable === 0)
         {
@@ -635,17 +634,21 @@ export function createOle2Functions(env){
      * Makes an object of a class in process, as IUnknown: its pointer or the
      * failure, a class with no server here said once.
      *
-     * @param {string} clsid @param {string} api
+     * @param {string} clsid @param {string} api @param {unknown} thread
      * @returns {Promise<{ hr: number, unknown: number }>}
      */
-    const makeObject = async(clsid, api, quiet = false)=>(await withScratch(8, async block=>{
-        const hr = (await env.createInstance(clsid, 0, CLSCTX_INPROC, IID_IUNKNOWN, block)) | 0;
-        if (hr === REGDB_E_CLASSNOTREG && !quiet)
-        {
-            util.sayOnce(api, `class ${clsid} has no server in this process`);
-        }
-        return { hr, unknown: hr < 0 ? 0 : guest.ptr(block) };
-    })) ?? { hr: E_OUTOFMEMORY, unknown: 0 };
+    const makeObject = async(clsid, api, thread, quiet = false)=>{
+        const made = await withScratch(8, async block=>{
+            const hr = (await env.createInstance(clsid, 0, CLSCTX_INPROC, IID_IUNKNOWN, block,
+                thread)) | 0;
+            if (hr === REGDB_E_CLASSNOTREG && !quiet)
+            {
+                util.sayOnce(api, `class ${clsid} has no server in this process`);
+            }
+            return { hr, unknown: hr < 0 ? 0 : guest.ptr(block) };
+        });
+        return made ?? { hr: E_OUTOFMEMORY, unknown: 0 };
+    };
 
     /**
      * The object handed out as the interface the caller asked for, and the
@@ -808,7 +811,8 @@ export function createOle2Functions(env){
                 }
                 if (hr >= 0)
                 {
-                    hr = (await table.WriteFmtUserTypeStg.handler([storage, cf, 0])) | 0;
+                    hr = (await env.answering(thread,
+                        ()=>table.WriteFmtUserTypeStg.handler([storage, cf, 0]))) | 0;
                 }
                 if (hr >= 0)
                 {
@@ -842,7 +846,7 @@ export function createOle2Functions(env){
                 {
                     if (!transferred)
                     {
-                        await env.releaseMedium(medium);
+                        await env.releaseMedium(medium, thread);
                     }
                 }
                 finally
@@ -1313,7 +1317,7 @@ export function createOle2Functions(env){
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
-                const made = await makeObject(guest.guid(rclsid), 'OleCreate');
+                const made = await makeObject(guest.guid(rclsid), 'OleCreate', thread);
                 if (made.hr < 0)
                 {
                     return made.hr;
@@ -1328,7 +1332,7 @@ export function createOle2Functions(env){
                 thread);
                 if (hr >= 0 && (render === OLERENDER.DRAW || render === OLERENDER.FORMAT))
                 {
-                    hr = await throughRunnable(made.unknown, RUNNABLE.RUN, [0], S_OK);
+                    hr = await throughRunnable(made.unknown, RUNNABLE.RUN, [0], S_OK, thread);
                     const cache = hr < 0 ? 0
                         : await env.queryPointer(made.unknown, IID_IOLECACHE, thread);
                     if (cache !== 0)
@@ -1375,7 +1379,7 @@ export function createOle2Functions(env){
                     return stat.hr;
                 }
                 const clsid = stat.clsid;
-                let made = await makeObject(clsid, 'OleLoad', true);
+                let made = await makeObject(clsid, 'OleLoad', thread, true);
                 if (made.hr === REGDB_E_CLASSNOTREG && env.defaultHandlers)
                 {
                     // No server in process: the default handler stands for

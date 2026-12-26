@@ -29,6 +29,7 @@ mod decode;
 mod edges;
 mod flags;
 mod form;
+mod helpers;
 mod live;
 mod integer;
 mod locked;
@@ -249,7 +250,8 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
 /// Answers `Why`; at `formed_at`: that,
 /// whether it is to be formed again and the stops it has (`Left`), its summary entered at the x87
 /// top `top`, how many stops a first forming gave it of code never run and of code held, what
-/// `marks_of` says of it, and what is kept of it.
+/// `marks_of` says of it, the opcodes refused in it, why each block's callees are not in it, and
+/// what is kept of it.
 #[no_mangle]
 pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32, top: u32,
     asked: *mut u32, words: usize) -> u32
@@ -276,6 +278,14 @@ pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32,
             out[8] = summary.len() as u32;
             out[9..11].copy_from_slice(&given);
             out[11] = marks_of(&region);
+            out[12] = left.refused.address();
+            out[13] = left.refused.len() as u32;
+            // By block, why its callees are not in it.
+            let mut apart: T<u32> = arena.room(region.blocks.len());
+            for (why, block) in apart.items_mut().iter_mut().zip(region.blocks.items()) {
+                *why = block.exit.apart as u32;
+            }
+            out[14] = apart.address();
             region::keep(&region, out);
             unsafe { KEPT = Some((region, arena.mark())) };
             (Why::Emitted, 0)
@@ -287,13 +297,31 @@ pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32,
     out[0]
 }
 
-/// What a region is that JavaScript asks before it takes it: one some block of which ends at bytes
-/// that are no instruction; and one with no code where it is entered.
+/// What a region is that JavaScript asks before it takes it: 1 for one with no code where it is
+/// entered.
 fn marks_of(region: &Region) -> u32 {
     let blocks = region.blocks.items();
-    let refused = blocks.iter().any(|block| block.exit.kind == shape::Kind::Refused);
-    let code = blocks.iter().any(|block| block.start == region.entry as u64 && block.count > 0);
-    refused as u32 | (!code as u32) << 1
+    !blocks.iter().any(|block| block.start == region.entry as u64 && block.count > 0) as u32
+}
+
+/// Readies the room for the list of runtime functions a call is formed as, `words` that tell it:
+/// answers where they go. What was held is let go.
+#[no_mangle]
+pub extern "C" fn helpers_input(words: usize) -> *mut u32 {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    unsafe { KEPT = None };
+    arena.found(false);
+    arena.room::<u32>(words).address() as *mut u32
+}
+
+/// Takes that list, `count` functions in the order they are looked for (`take` of `helpers.rs`),
+/// which lies below all else from now on: whether it has room for it.
+#[no_mangle]
+pub extern "C" fn helpers_told(at: *mut u32, words: usize, count: usize, any: u32) -> u32 {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    let all = arena.room(count);
+    arena.found(true);
+    helpers::take(T::over(at, words), all, any != 0) as u32
 }
 
 /// Where the words of a region formed here are.
@@ -326,42 +354,30 @@ pub extern "C" fn emit_kept(copies: u32) -> u32 {
     out[0]
 }
 
-/// A region held: its records are made again of the bytes read of it as it is emitted, which take
-/// a tenth of their room; and its calls of import stubs, an address and the slot.
-#[derive(Clone, Copy)]
-pub struct Held {
-    region: Region,
-    through: T<[u32; 2]>,
-}
-
 /// Keeps the region formed last beside those held before it, for `take_held`, while others are
 /// formed: answers where it lies, 0 where all of them would take more than `most` bytes. What was
-/// told of it besides (`formed_at`) is gone.
+/// told of it besides (`formed_at`) is gone, and its records, which are made again of the bytes
+/// read of it as it is emitted: those take a tenth of their room.
 #[no_mangle]
 pub extern "C" fn hold(most: usize) -> u32 {
     let arena = unsafe { &mut *addr_of_mut!(ARENA) };
     let region = kept(arena);
     unsafe { KEPT = None };
-    let calls = region.ins.items().iter().filter(|one| one.stub);
-    let mut through: Vek<[u32; 2]> = Vek { t: arena.aside(calls.clone().count()), n: 0 };
-    calls.for_each(|call| { through.push([call.eip, call.ops[0].value]); });
-    arena.let_down();
+    arena.clear();
     let from = arena.mark();
     // Each goes down over what lay before it, in the order they lie in.
-    let held = Held {
-        region: Region {
-            blocks: arena.settle(region.blocks),
-            source_bytes: arena.settle(region.source_bytes),
-            targets: settled(arena, region.targets),
-            tables: settled(arena, region.tables),
-            table_entries: settled(arena, region.table_entries),
-            sources: settled(arena, region.sources),
-            ins: Vek::none(), pages: Vek::none(), reads: Vek::none(), granted: Vek::none(),
-            ..region
-        },
-        through: arena.settle(through.t),
+    let held = Region {
+        blocks: arena.settle(region.blocks),
+        source_bytes: arena.settle(region.source_bytes),
+        targets: settled(arena, region.targets),
+        tables: settled(arena, region.tables),
+        table_entries: settled(arena, region.table_entries),
+        sources: settled(arena, region.sources),
+        called: arena.settle(region.called),
+        ins: Vek::none(), pages: Vek::none(), reads: Vek::none(), granted: Vek::none(),
+        ..region
     };
-    let mut at: T<Held> = arena.room(1);
+    let mut at: T<Region> = arena.room(1);
     at[0] = held;
     if arena.mark() > most {
         arena.back_to(from);
@@ -385,13 +401,14 @@ pub extern "C" fn let_go() {
 
 /// Makes a region held the one `emit_kept` emits.
 #[no_mangle]
-pub extern "C" fn take_held(at: *const Held) {
+pub extern "C" fn take_held(at: *const Region) {
     let arena = unsafe { &mut *addr_of_mut!(ARENA) };
-    let Held { mut region, through } = unsafe { *at };
+    let mut region = unsafe { *at };
     arena.clear();
     region.targets = form::with_room(arena, region.targets.items());
     let text = form::Text::Read { spans: region.sources.t, bytes: region.source_bytes };
-    region.decode(arena, text, through.items());
+    let count = region.blocks.items().iter().map(|block| block.count as usize).sum();
+    region.decode(arena, text, count);
     unsafe { KEPT = Some((region, arena.mark())) };
 }
 

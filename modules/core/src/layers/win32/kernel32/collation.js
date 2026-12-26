@@ -394,6 +394,157 @@ export function compareText(left, right, flags){
         || compareLists(a.tertiary, b.tertiary) || compareLists(a.special, b.special);
 }
 
+/** The flags an ASCII character's weights depend on: it has no mark, width or kana. */
+const ASCII_FLAGS = NORM_IGNORECASE | NORM_IGNORESYMBOLS | LINGUISTIC_IGNORECASE | SORT_STRINGSORT;
+
+/**
+ * ASCII's weights under some flags, as `weigh` gives them to each character alone: its primary
+ * weight and its third, 0 for one that counts for nothing, and which special one it is.
+ *
+ * @typedef {{ primary: Int32Array, tertiary: Uint8Array, special: Uint8Array }} AsciiWeights
+ * @type {Map<number, AsciiWeights>}
+ */
+const asciiWeights = new Map();
+/** @param {number} flags */
+const weightsOfAscii = flags=>{
+    let weights = asciiWeights.get(flags & ASCII_FLAGS);
+    if (weights === undefined)
+    {
+        weights = { primary: new Int32Array(128), tertiary: new Uint8Array(128),
+            special: new Uint8Array(128) };
+        for (let code = 0; code < 128; code++)
+        {
+            const one = weigh(String.fromCharCode(code), flags & ASCII_FLAGS);
+            weights.primary[code] = one.primary[0] ?? 0;
+            weights.tertiary[code] = one.tertiary[0] ?? 0;
+            weights.special[code] = one.special[1] ?? 0;
+        }
+        asciiWeights.set(flags & ASCII_FLAGS, weights);
+    }
+    return weights;
+};
+
+/** @typedef {{ u8: (address: number) => number, u16: (address: number) => number }} Units */
+
+/**
+ * How many ASCII characters a text is, or -1 where another is among them.
+ *
+ * @param {Units} guest @param {number} at @param {number} length  -1: up to its terminator
+ * @param {1 | 2} unit
+ */
+const asciiLength = (guest, at, length, unit)=>{
+    for (let index = 0; index !== length; index++)
+    {
+        const code = unit === 1 ? guest.u8(at + index) : guest.u16(at + index * 2);
+        if (code === 0 && length === -1)
+        {
+            return index;
+        }
+        if (code >= 128)
+        {
+            return -1;
+        }
+    }
+    return length;
+};
+
+/**
+ * `compareText` of two ASCII texts read where they lie, no string or list made: the names and
+ * keys a program compares by the thousand. Null where a character is not ASCII, or the flags
+ * weigh more than one character at a time.
+ *
+ * @param {Units} guest @param {number} left @param {number} leftLength  -1: up to its terminator
+ * @param {number} right @param {number} rightLength @param {1 | 2} unit @param {number} flags
+ * @returns {number | null}
+ */
+export function compareAscii(guest, left, leftLength, right, rightLength, unit, flags){
+    const lefts = (flags & SORT_DIGITSASNUMBERS) !== 0 ? -1
+        : asciiLength(guest, left, leftLength, unit);
+    const rights = lefts < 0 ? -1 : asciiLength(guest, right, rightLength, unit);
+    if (rights < 0)
+    {
+        return null;
+    }
+    const { primary, tertiary, special } = weightsOfAscii(flags);
+    let third = 0;
+    let specials = 0;
+    let a = 0;
+    let b = 0;
+    for (;;)
+    {
+        let one = 0;
+        let other = 0;
+        while (a < lefts && primary[one = unitAt(guest, left, a, unit)] === 0)
+        {
+            specials |= special[one];
+            a++;
+        }
+        while (b < rights && primary[other = unitAt(guest, right, b, unit)] === 0)
+        {
+            specials |= special[other];
+            b++;
+        }
+        if (a === lefts || b === rights)
+        {
+            break;
+        }
+        if (primary[one] !== primary[other])
+        {
+            return primary[one] < primary[other] ? -1 : 1;
+        }
+        third ||= Math.sign(tertiary[one] - tertiary[other]);
+        a++;
+        b++;
+    }
+    return a < lefts ? 1 : b < rights ? -1 : third
+        || (specials === 0 ? 0 : compareSpecials(guest, left, lefts, right, rights, unit, flags));
+}
+
+/** @param {Units} guest @param {number} at @param {number} index @param {1 | 2} unit */
+const unitAt = (guest, at, index, unit)=>(unit === 1 ? guest.u8(at + index)
+    : guest.u16(at + index * 2));
+
+/**
+ * The last level of two ASCII texts equal in the others: where each hyphen and apostrophe
+ * stands among the characters that weigh, then which it is.
+ *
+ * @param {Units} guest @param {number} left @param {number} lefts
+ * @param {number} right @param {number} rights @param {1 | 2} unit @param {number} flags
+ */
+const compareSpecials = (guest, left, lefts, right, rights, unit, flags)=>{
+    const { primary, special } = weightsOfAscii(flags);
+    let a = 0;
+    let b = 0;
+    let before = 0;
+    let beforeOther = 0;
+    for (;;)
+    {
+        let one = 0;
+        let other = 0;
+        while (a < lefts && special[one = unitAt(guest, left, a, unit)] === 0)
+        {
+            before += primary[one] === 0 ? 0 : 1;
+            a++;
+        }
+        while (b < rights && special[other = unitAt(guest, right, b, unit)] === 0)
+        {
+            beforeOther += primary[other] === 0 ? 0 : 1;
+            b++;
+        }
+        if (a === lefts || b === rights)
+        {
+            return (a < lefts ? 1 : 0) - (b < rights ? 1 : 0);
+        }
+        const order = before - beforeOther || special[one] - special[other];
+        if (order !== 0)
+        {
+            return Math.sign(order);
+        }
+        a++;
+        b++;
+    }
+};
+
 /**
  * A string's sort key.
  *

@@ -82,7 +82,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         const alone = await answerOf({ counts: false, layers: false }, 'alone');
         assert.ok(alone.module.equals(plain.module));
         assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions], [3, 0]);
-        const cramped = await answerOf({ counts: false, layers: false, bytes: 208 << 10 }, 'alone');
+        const cramped = await answerOf({ counts: false, layers: false, bytes: 232 << 10 }, 'alone');
         cramped.failed.forEach(why=>assert.match(String(why),
             /^the emitter in Rust has no code for it: room/));
         const nowhere = await answerOf(null, 'alone');

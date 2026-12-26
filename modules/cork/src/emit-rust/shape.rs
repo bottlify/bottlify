@@ -9,7 +9,7 @@
 //! blocks, their ways out, its switches' tables.
 
 use crate::arena::{Vek, T};
-use crate::decode::Ins;
+use crate::decode::{Called, Ins};
 
 /// Past this a block's start names a copy of it: the copy's number times this, and the address.
 pub const SITE: u64 = 1 << 48;
@@ -50,6 +50,8 @@ pub struct Exit {
     pub quiet: bool,
     /// By a target's place, those left as cold code.
     pub cold: u8,
+    /// Why its callees are not in the region (`form::apart`), 0 where nothing said.
+    pub apart: u8,
     pub table: u8,
     pub count: u16,
     pub first: u32,
@@ -58,7 +60,7 @@ pub struct Exit {
 
 impl Exit {
     pub const NONE: Self = Exit { kind: Kind::None, calls: false, predicted: false, quiet: false,
-        cold: 0, table: 0, count: 0, first: 0, next: 0 };
+        cold: 0, apart: 0, table: 0, count: 0, first: 0, next: 0 };
 }
 
 #[derive(Clone, Copy)]
@@ -86,6 +88,8 @@ pub struct Region {
     pub blocks: T<Block>,
     pub ins: Vek<Ins>,
     pub targets: Vek<u64>,
+    /// Its calls formed as something else.
+    pub called: T<Called>,
     pub tables: Vek<Table>,
     pub table_entries: Vek<u32>,
     pub bytes: usize,

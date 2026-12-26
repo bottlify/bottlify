@@ -316,13 +316,17 @@ test('the line of a flat process\'s run says why it was left and how its frames 
 });
 
 test('the line of a program\'s homes says whose pages lie in them', ()=>{
-    const line = (/** @type {any} */ away)=>describeAway([{ name: 'cpu',
-        metrics: { frames: { away } } }]);
+    const line = (/** @type {any} */ away, frameRuns = { mapped: 5557, home: 5305 })=>
+        describeAway([{ name: 'cpu', metrics: { frames: { away }, cork: { frameRuns } } }]);
+    const none = { frames: 0, cache: 0, placed: 0, taken: 0, free: 0, names: {} };
     assert.equal(line({ frames: 3, cache: 0, placed: 246, taken: 1, free: 2,
         names: { emit: 21, tables: 224, '': 1 } }), 'homes: 252 frames away, theirs held by'
-        + ' tables 224, emit 21, frames 3, placed with no name 1, taken 1; 2 free');
-    assert.equal(line({ frames: 0, cache: 0, placed: 0, taken: 0, free: 0, names: {} }),
-        'homes: 0 frames away');
+        + ' tables 224, emit 21, frames 3, placed with no name 1, taken 1; 2 free;'
+        + ' 0 past the last home');
+    assert.equal(line(none, { mapped: 5557, home: 4854 }),
+        'homes: 0 frames away; 703 past the last home');
+    assert.equal(line(none, /** @type {any} */ (null)),
+        'homes: 0 frames away; those past the last home not measured');
     assert.equal(line(null), 'homes: the process has none');
     assert.equal(line(undefined), 'homes: not measured');
     assert.equal(describeAway(undefined), 'homes: not measured');

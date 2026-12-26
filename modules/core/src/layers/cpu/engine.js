@@ -962,6 +962,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(at: number) => void} [runMissed]  The host's interpreter made the access a region
  *     left before at `at`, which the space's run does not have: a region that keeps missing reads
  *     the frame table from then on, no other.
+ * @property {() => boolean} [pastRun]  Whether the program ever had memory past what the run
+ *     reaches, whichever executor mapped it.
  * @property {() => boolean} [stacksLoose]  Whether accesses through esp go untested.
  * @property {(said: string) => void} [stackOff]  esp points into memory that is not its
  *     thread's stack: accesses through it are tested from now on, as any other.

@@ -663,6 +663,41 @@ test('a region that leaves a block inside its loop to the host on purpose is for
     assert.equal(d.exitsByTarget[0]?.address, CODE + 0xb, 'the exits still counted');
 });
 
+test('two blocks that each leave held at their start are counted by what ran between, not by what'
+    + ' they retired', async()=>{
+    const m = machine();
+    // mov [ebx], eax; mov [ebx+4], esi; hlt, twice, ebx past the RAM: each region leaves at once.
+    const SECOND = CODE + 0x100;
+    for (const at of [CODE, SECOND])
+    {
+        m.write(at, [0x89, 0x03, 0x89, 0x73, 0x04, 0xf4]);
+        m.runtime.noteHot(at);
+    }
+    assert.equal(await m.runtime.translatePending(), 2);
+    m.setReg(3, 0x800000);
+    const words = new DataView(m.memory.buffer);
+    /** @param {number} times @param {number} between  the interpreter's, after each leave */
+    const leave = (times, between)=>{
+        for (let i = 0; i < times && m.runtime.diagnostics().windowsOwn === 0; i++)
+        {
+            for (const at of [CODE, SECOND])
+            {
+                const entry = m.runtime.entryOf(at);
+                if (entry >= 0)
+                {
+                    const { kind, retired } = m.runtime.run(entry, 1000);
+                    assert.deepEqual([kind, retired], ['untranslated', 0]);
+                }
+                words.setUint32(m.layout.counter,
+                    words.getUint32(m.layout.counter, true) + between, true);
+            }
+        }
+        return m.runtime.diagnostics().windowsOwn;
+    };
+    assert.equal(leave(200, 0), 0, 'nothing ran: each left for the instruction it stands at');
+    assert.equal(leave(70, 3), 1);
+});
+
 test('a region that leaves held now and then keeps its windows, one that does so often loses them',
     async()=>{
         const m = machine();
