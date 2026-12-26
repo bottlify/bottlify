@@ -1888,7 +1888,7 @@ test('a read in a space of one run finds what was written, and faults at the nul
     }
 });
 
-test('a stored module is compiled off the engine\'s thread, and runs the same',
+test('a stored module\'s functions are compiled on the translator before a program meets them',
     async()=>{
         /** @type {Map<string, Uint8Array>} */
         const records = new Map();
@@ -1923,8 +1923,9 @@ test('a stored module is compiled off the engine\'s thread, and runs the same',
         };
         const first = await run(0x20000, 0x20800);
         assert.equal(first.compiledApart, 0, 'nothing stored yet');
-        const { cacheHits, compiledApart } = await run(0x20000);
-        assert.deepEqual({ cacheHits, compiledApart }, { cacheHits: 1, compiledApart: 1 });
+        const { cacheHits, compiledApart, compiledAhead } = await run(0x20000);
+        assert.deepEqual({ cacheHits, compiledApart, compiledAhead },
+            { cacheHits: 1, compiledApart: 1, compiledAhead: 1 });
     });
 
 test('a short file is read as it is mapped into a space\'s run, a long one as it is touched',
