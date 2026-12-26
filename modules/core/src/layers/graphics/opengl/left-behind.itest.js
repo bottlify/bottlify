@@ -441,12 +441,8 @@ const makeAll = async(on, share, kinds)=>{
 /** How much of everything there is now. @param {Side} on */
 const everythingNow = async on=>{
     await on.gl('wglSwapBuffers', HDC);
-    for (let k = 0; k < 20; k++)
-    {
-        on.gpu.finish();
-        // Time and not turns alone: the twin plays what was deleted last when it is woken.
-        await new Promise(resolve=>setTimeout(resolve, 2));
-    }
+    // The twin plays what was deleted last when it is woken, and a loaded machine wakes it late.
+    await on.settled();
     // Counted before the garbage is: a room given back by the collector alone waits minutes for
     // it on a worker in Safari.
     const rooms = { rooms: on.held.size, roomsThere: on.heldThere.size };
