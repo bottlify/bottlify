@@ -221,6 +221,8 @@ export function createDiagnostics(state){
         // Translations this thread did not make for want of a page for their tables.
         noTables: 0,
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
+        // Modules the wasm engine refused, and the regions they were refused for.
+        refusedModules: 0, refusedRegions: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
         formedApart: 0, formedOther: 0, absorbed: 0,
@@ -287,7 +289,8 @@ export function createDiagnostics(state){
         // always agree.
         relinks: 0, relinked: 0, modulesDropped: 0,
         adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
-        relinkBytes: 0, unrunLetGo: 0, lightened: { steps: 0, regions: 0, dead: 0 },
+        relinkBytes: 0, unrunLetGo: 0, unrunCameBack: 0,
+        lightened: { steps: 0, regions: 0, dead: 0 },
         merges: 0, merged: 0, reforms: 0, copied: 0,
         // Whence a relink's or merge's functions came: taken from the store's modules, or why
         // emitted again (`BuiltBatch.how`).
@@ -719,6 +722,8 @@ export function createDiagnostics(state){
             batchRooms: rt.batchRooms.figures(),
             // Regions no entry ever reached, let go as a relink began.
             unrunLetGo: counts.unrunLetGo,
+            // Of those, how many the program came to after, each counted once.
+            unrunCameBack: counts.unrunCameBack,
             // Gathered modules built again without their dead functions (`lightenStep`).
             lightened: { ...counts.lightened },
             merges: counts.merges,
@@ -906,6 +911,8 @@ export function createDiagnostics(state){
             noTables: counts.noTables,
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
+            refusedModules: counts.refusedModules,
+            refusedRegions: counts.refusedRegions,
             formedApart: counts.formedApart,
             formedOther: counts.formedOther,
             // Regions that gave way to a larger one with all of their entries.

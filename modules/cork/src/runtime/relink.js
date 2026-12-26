@@ -592,13 +592,15 @@ export function createRelink(state){
     const relinkBegins = store=>{
         if (store !== null && !settings.relinkUnrun)
         {
-            const unentered = [...regions].filter(({ linked, entry })=>!linked
-                && !rt.entered.ever(entry) && !rt.cameTo.has(entry));
+            // Not one the program had no time to come to: a relink may begin among new code.
+            const since = rt.corkRetired - settings.relinkQuiet;
+            const unentered = [...regions].filter(({ linked, entry, madeAt })=>!linked
+                && madeAt <= since && !rt.entered.ever(entry) && !rt.cameTo.has(entry));
             rt.letGoUnrun(unentered);
             counts.unrunLetGo += unentered.length;
         }
         // A single visit during load should not pin code to a busy loop.
-        const waiting = [...regions].filter(record=>!record.linked);
+        const waiting = [...regions].filter(record=>!record.linked && record.staysPut !== true);
         foldHeat(waiting, false);
         const hot = waiting.filter(record=>(record.heat ?? 0) > 1);
         const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);

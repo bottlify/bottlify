@@ -35,6 +35,7 @@ import { dueInMs } from './due-time.js';
 import { nameToWalk, readObjectAttributes } from './object-attributes.js';
 import { TAKEN } from './named-objects.js';
 import { forwarded, lowDword, wholeAddress } from '../common/pointers.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /** Codes this surface reports. */
 const ERROR_SUCCESS = 0;
@@ -648,7 +649,7 @@ export function createIoCompletionPorts(host){
         kernel.block(thread, `completion port 0x${port.handle.toString(16)}`,
             wait === INFINITE
                 ? undefined
-                : { deadline: kernel.timeNow() + wait, result: expired });
+                : { deadline: dueAfter(kernel.timeNow(), wait), result: expired });
         return host.park();
     };
 

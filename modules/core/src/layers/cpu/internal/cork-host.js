@@ -3529,9 +3529,10 @@ export function createCorkHost(config){
         tscLooks = 1;
         tscBudget = budget ?? 0;
         const at = now();
-        // What else says the time moves with the count a program was told: the shared page,
-        // the block, the deadlines. Not on another executor, which has no clock to credit.
-        if (guestClock !== null && creditGuest !== null && originMs + at - moved[1] / 1000 >= 1)
+        // What else says the time moves as the count comes to another millisecond: the shared
+        // page, the block, the deadlines. Not on another executor, which has no clock to credit.
+        if (guestClock !== null && creditGuest !== null && Math.floor(moved[0] / 1000 + originMs
+            + at - moved[1] / 1000) > Math.floor(moved[0] / 1000))
         {
             creditGuest();
         }
@@ -6844,16 +6845,28 @@ export function createCorkHost(config){
         {
             moved[1] = Math.round(times[MACHINE_MS] * 1000);
         }
-        // Each where it is read: the one or the other is a number made.
+        // Each where it is read: the one or the other is a number made. Down, so that its
+        // millisecond is the one a call answers.
         if (times)
         {
-            moved[0] = Math.round(times[UPTIME_MS] * 1000);
+            moved[0] = Math.floor(times[UPTIME_MS] * 1000);
         }
         else
         {
-            moved[0] = Math.round(guestClock() * 1000);
+            moved[0] = Math.floor(guestClock() * 1000);
         }
         shared?.publish(moved);
+        // The counter is there with it: a read that takes no look at the host's clock told a
+        // time before the one a call had just answered. A tick short, which the next read adds.
+        moved[TSC_SAMPLE] = Math.ceil(moved[0] / 1000 * TICKS_PER_MS) - 1;
+        if (shared !== null)
+        {
+            shared.later(moved, TSC_SAMPLE, LAST_TSC);
+        }
+        else if (moved[LAST_TSC] < moved[TSC_SAMPLE])
+        {
+            moved[LAST_TSC] = moved[TSC_SAMPLE];
+        }
     };
     // The record a region left is folded into the flags word first, the same
     // state said whole: a saved context's word is what GetThreadContext answers

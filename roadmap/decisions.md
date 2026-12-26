@@ -3193,7 +3193,11 @@ for a period ([the page](https://learn.microsoft.com/en-us/windows/win32/api/tim
 Here both, GetTickCount64 and the shared page's count are whole milliseconds of the clock
 QueryPerformanceCounter reads: no program can count on a coarse one, and a game that times its
 frames by either runs smoother. Look again at a program that breaks on it, one that waits for equal
-answers in a row. *2026-12-22.*
+answers in a row. *2026-12-22.* A wait or a timer of so many milliseconds is over at a whole one of
+the same clock, never sooner than asked (`dueAfter`): Windows adds a relative time to the system
+clock's and looks for what is over [at its ticks](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/timer-accuracy),
+so a thread woken a little late reads the same millisecond every time. `Sleep(1)` is thus 1 to 2 ms.
+*2026-12-26.*
 
 **A314. Sleep(0) gives its turn to any thread ready, one of lower priority too, on every Windows.**
 [Its page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep) says so

@@ -82,6 +82,7 @@ import { afterWait } from '../after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
 import { foldName } from '../../../system/text.js';
 import { paired } from '../common/text.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 /** @typedef {import('../gdi32/rects.js').Rect} Rect */
@@ -2159,7 +2160,7 @@ export function createWindowFunctions(host){
     const promised = value=>typeof value?.then === 'function';
 
     /** When a wait of `ms` from now is over, on the clock `host.now` reads. @param {number} ms */
-    const fromNow = ms=>(host.timeNow?.() ?? host.now?.() ?? 0) + ms;
+    const fromNow = ms=>dueAfter(host.timeNow?.() ?? host.now?.() ?? 0, ms);
 
     /**
      * The QS_* mask of each thread's last MsgWaitForMultipleObjects that
