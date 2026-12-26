@@ -566,6 +566,13 @@ export function processController(deps){
                         }
                     }
 
+                    // Disposed while the turn waited above: there is no machine to run, and
+                    // what is left of one would be read as a program all of whose threads ended.
+                    if (wasDisposed())
+                    {
+                        continue;
+                    }
+
                     // What the machine's state says before it is given another
                     // slice: a failed host call, a pending replacement, an exit,
                     // a fault. Each is a call across a layer boundary and there

@@ -680,6 +680,9 @@ export function createScheduler(options){
     const threadRows = new SlotRows(options.run, threadFields.columns, 32, threadFields.fractions);
     /** @type {any} */
     let current = null;
+    /** Whose slice runs on this executor, till its end: a thread ended in it is current no more
+     * and still on the stack it was given. @type {any} */
+    let onSlice = null;
     /** This scheduler, as its threads hold it. @type {any} */
     let self = null;
     // Thread ids are the run's, as a machine's are: a process started beside
@@ -2935,6 +2938,7 @@ export function createScheduler(options){
         soloShared = shared && solo;
         longTurn = !solo && asked > quantum;
         publishReady();
+        onSlice = next;
         let instructions = looked ? 0 : cpu.runSlice(asked);
         // A long copy is one instruction and is charged by what it moved: the turn's budget,
         // and the rate the next one is reckoned by, are of both.
@@ -2980,6 +2984,11 @@ export function createScheduler(options){
             }
         }
         account(next, instructions, from, cpu.eip(), asked);
+        onSlice = null;
+        if (next.state === ThreadState.TERMINATED)
+        {
+            cpu.releaseContext(next.context);
+        }
         // A slice that ended on a host call still answering: the answer is the
         // thread's own call, and once it comes the thread goes on (`pick`).
         next.hostContinues = queue.isHeld(next) && !next.answeredElsewhere;
@@ -3640,6 +3649,12 @@ export function createScheduler(options){
         {
             answeredAt = rung;
             answerExecutors();
+            // Another executor's call was the end of the thread whose call this is.
+            if (inSlice && current === null && !answering)
+            {
+                cpu.stop();
+                return null;
+            }
         }
         return true;
     }, startWoken);
@@ -4535,7 +4550,7 @@ export function createScheduler(options){
             {
                 cpu.executorBell()?.goOn(false);
             }
-            else
+            else if (thread !== onSlice)
             {
                 cpu.releaseContext(thread.context);
             }
@@ -4548,7 +4563,7 @@ export function createScheduler(options){
          *
          * @param {any} thread
          */
-        running: thread=>thread === current || placedElsewhere(thread),
+        running: thread=>thread === current || thread === onSlice || placedElsewhere(thread),
 
         /**
          * How far down its own stack a thread has been, and whether it left it.
