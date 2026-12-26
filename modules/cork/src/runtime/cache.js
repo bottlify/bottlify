@@ -308,8 +308,20 @@ const flagged = (flags, name)=>(flags & SHAPE_FLAG << SHAPE_FLAGS.indexOf(name))
 
 /** Whether two of a shape's values are alike, lists by what is in them.
  * @param {unknown} a @param {unknown} b @returns {boolean} */
-export const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
-    && a.length === b.length && a.every((value, i)=>same(value, b[i]));
+export function same(a, b){
+    if (a === b || !Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+    {
+        return a === b;
+    }
+    for (let i = 0; i < a.length; i++)
+    {
+        if (!same(a[i], b[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 /** @param {RegionShape} shape */
 function putShape(shape){
