@@ -91,3 +91,32 @@ test('a run disposed while a child still computes ends the child\'s loop with th
         assert.equal(turns, after, 'no loop of the run turns once it is disposed');
         assert.deepEqual(errors, [], 'and the disposal is no failure of a process');
     });
+
+for (const where of /** @type {const} */ (['yield', 'wait']))
+{
+    test(`a run disposed inside a turn, at its ${where}, ends as disposed`, { timeout: 60_000 },
+        async()=>{
+            /** @type {any} */
+            let app = null;
+            let at = 0;
+            const turn = ()=>new Promise(resolve=>setImmediate(resolve));
+            /** The turn's trip to the event loop, a later one of which the run is disposed in.
+             * @param {string} name */
+            const trip = name=>async()=>{
+                if (name === where && ++at === 5)
+                {
+                    await app.dispose();
+                }
+                await turn();
+            };
+            app = await createApp({ executable: parent(), imagePath: 'C:\\App\\parent.exe',
+                pacing: { yield: trip('yield'), wait: trip('wait') },
+                storage: { load: async()=>({ files: [
+                    { path: 'C:\\App\\child.exe', bytes: spinning() }] }) } });
+            await assert.rejects(app.run({ maxTurns: Number.MAX_SAFE_INTEGER, timeoutMs: 30_000 }),
+                (/** @type {any} */ e)=>{
+                    assert.equal(e.reason, 'disposed', String(e.stack));
+                    return true;
+                });
+        });
+}
