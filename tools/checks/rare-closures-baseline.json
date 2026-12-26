@@ -928,7 +928,6 @@
   "filledLater",
   "freed",
   "methodOf",
-  "serviceOf",
   "viewsInto"
  ],
  "modules/core/src/layers/graphics/remote/ring-fixtures.js": [
