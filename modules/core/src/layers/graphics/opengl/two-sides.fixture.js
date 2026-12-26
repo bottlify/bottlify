@@ -68,8 +68,8 @@ export async function side(remote, { tebs = false } = {}){
     /** @type {string[]} */
     const said = [];
     const calling = { thread: 0 };
-    /** The windows there are, each a device context of its number. */
-    const windows = new Set([HDC]);
+    /** Each device context is a window of its number, but those destroyed. */
+    const destroyed = new Set();
     /** @type {((thread: { id: number, teb: number }) => void)[]} */
     const enders = [];
     /** What the program's own side holds, and the side that draws. @type {Map<any, string>} */
@@ -108,9 +108,10 @@ export async function side(remote, { tebs = false } = {}){
         currentThread: ()=>calling.thread + 1,
         ...tebs ? { currentTeb: ()=>tebOf(calling.thread + 1) } : {},
         onThreadEnd: listener=>enders.push(listener),
-        describeDrawable: hdc=>(windows.has(hdc >>> 0) ? { key: `window:${hdc >>> 0}`,
-            window: hdc >>> 0, width: 16, height: 16, memory: false } : null),
-        windowLives: window=>windows.has(window),
+        describeDrawable: hdc=>(hdc >>> 0 === 0 || destroyed.has(hdc >>> 0) ? null
+            : { key: `window:${hdc >>> 0}`, window: hdc >>> 0, width: 16, height: 16,
+                memory: false }),
+        windowLives: window=>!destroyed.has(window),
         remote: !remote ? undefined : (factory, services)=>{
             const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
                 replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
@@ -133,7 +134,7 @@ export async function side(remote, { tebs = false } = {}){
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
     return {
-        opengl, said, held, heldThere, shared, calling, gpu, windows,
+        opengl, said, held, heldThere, shared, calling, gpu, destroyed,
         /** The thread that calls as `calling.thread` ends. @param {number} thread */
         threadEnds: thread=>enders.forEach(told=>told({ id: thread + 1, teb: tebOf(thread + 1) })),
         /** How many blocks of the program's memory are taken now. */

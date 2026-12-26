@@ -336,10 +336,9 @@ const KINDS = {
     },
     window: async on=>{
         const hdc = ++window;
-        on.windows.add(hdc);
         assert.equal(await on.gl('wglSetPixelFormat', hdc, 9, 0), 1);
         await drawnOn(on, hdc);
-        on.windows.delete(hdc);
+        on.destroyed.add(hdc);
     },
     pbuffer: async on=>{
         const pbuffer = await on.gl('wglCreatePbufferARB', HDC, 9, 16, 16, 0);
