@@ -614,6 +614,7 @@ export function installTextureCalls(context, kernel){
     /** @type {TextureUnit[]} */
     const units = Array.from({ length: TEXTURE_UNITS }, ()=>createUnit(defaults, bindsMark));
     let active = 0;
+    const activeTexture = record(GL.ACTIVE_TEXTURE);
     /** `activeTextures`' entries, and its lists of the first so many of them. */
     const activeEntries = Array.from({ length: CONVENTIONAL_UNITS }, ()=>({ index: 0,
         texture: /** @type {any} */ (null), unit: units[0] }));
@@ -5182,7 +5183,7 @@ export function installTextureCalls(context, kernel){
                 return;
             }
             active = unit - GL.TEXTURE0;
-            setValue(GL.ACTIVE_TEXTURE, unit);
+            kernel.states.one(activeTexture, unit);
         },
 
         /**

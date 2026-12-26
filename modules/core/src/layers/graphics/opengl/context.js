@@ -476,6 +476,8 @@ export function createGlContext(options = {}){
         return /** @type {any} */ (state.get(query));
     };
 
+    const stencilFace = record(GL.ACTIVE_STENCIL_FACE_EXT);
+
     /** What writes the state's values and counts their changes. */
     const states = new StateValues();
     /** @param {number} query @param {number[]} values */
@@ -2592,7 +2594,7 @@ export function createGlContext(options = {}){
      * @param {number} value
      */
     function setStencilFace(frontQuery, backQuery, value){
-        if (record(GL.ACTIVE_STENCIL_FACE_EXT).values[0] === GL.BACK)
+        if (stencilFace.values[0] === GL.BACK)
         {
             states.one(/** @type {import('./state.js').StateRecord} */ (
                 extStencilBack.get(backQuery)), value);
