@@ -287,7 +287,8 @@ export function createDiagnostics(state){
         // always agree.
         relinks: 0, relinked: 0, modulesDropped: 0,
         adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
-        relinkBytes: 0, unrunLetGo: 0, lightened: { steps: 0, regions: 0, dead: 0 },
+        relinkBytes: 0, unrunLetGo: 0, unrunCameBack: 0,
+        lightened: { steps: 0, regions: 0, dead: 0 },
         merges: 0, merged: 0, reforms: 0, copied: 0,
         // Whence a relink's or merge's functions came: taken from the store's modules, or why
         // emitted again (`BuiltBatch.how`).
@@ -719,6 +720,8 @@ export function createDiagnostics(state){
             batchRooms: rt.batchRooms.figures(),
             // Regions no entry ever reached, let go as a relink began.
             unrunLetGo: counts.unrunLetGo,
+            // Of those, how many the program came to after, each counted once.
+            unrunCameBack: counts.unrunCameBack,
             // Gathered modules built again without their dead functions (`lightenStep`).
             lightened: { ...counts.lightened },
             merges: counts.merges,
