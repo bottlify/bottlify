@@ -107,6 +107,7 @@ import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.j
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
+import { withEmitter } from './process/cork-emitter.js';
 import {
     corkArtifacts, engineVersion, inputRecipient, journalEvents,
     recordFramesOf,
@@ -3989,6 +3990,7 @@ function askAhead(options){
  * @returns {Promise<any>}
  */
 async function startApp(options, onFailure){
+    options = { ...options, cork: withEmitter(options.cork) };
     // The Windows the program was made for where the run names none, chosen once for
     // the whole run, so a process it starts runs on the same one.
     /** @type {{ windows: any, because: string, raised?: string }} */
