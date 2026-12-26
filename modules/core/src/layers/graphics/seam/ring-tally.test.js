@@ -48,17 +48,21 @@ test('a tally tells what asked for the ring, and what a run spent on each part o
             calls += run();
         }, ()=>calls);
     }
+    // A question with nothing in the ring plays none, and is one all the same.
+    ['GetTransform', 'Present', 'GetTransform'].forEach(why=>tally.crossed(why));
     pass(970);
     assert.deepEqual(tally.figures(), { ms: 1000, runs: 3, objectsMs: 3, playMs: 12, recordMs: 15,
         asked: { Present: { plays: 1, calls: 2, ms: 10 },
             'the drain between turns': { plays: 2, calls: 4, ms: 20 } },
+        crossings: { GetTransform: 2, Present: 1 },
         // The first run in sixteen is the timed one.
         kinds: { SetRenderState: { calls: 6, timed: 2, timedMs: 4 } } });
     const lines = ringPlay(undefined, tally);
     assert.match(lines[0], /over 1\.0 s, a second: 3\.0 runs, objects found 3\.0 ms, calls made 12/);
     assert.match(lines[1], /played for the drain between turns: 2\.0 plays, 4\.0 calls, 20\.0 ms/);
-    assert.match(lines[3], /SetRenderState: 6\.0 calls, 2000\.00 us each \(2 timed\), 12\.0 ms/);
-    assert.equal(ringPlay(false, tally).length, 4, 'the last lines as it stops');
+    assert.equal(lines[3], '  came to the engine, a second: GetTransform 2.0, Present 1.0');
+    assert.match(lines[4], /SetRenderState: 6\.0 calls, 2000\.00 us each \(2 timed\), 12\.0 ms/);
+    assert.equal(ringPlay(false, tally).length, 5, 'the last lines as it stops');
     assert.deepEqual(ringPlay(undefined, tally), []);
 });
 

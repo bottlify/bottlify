@@ -64,6 +64,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
+import { describeDraws, drawsOf } from '../lib/draw-repeats.mjs';
 import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
@@ -157,7 +158,8 @@ const REPO_ROOT = resolve(TOOL_ROOT, '..', '..');
  * @param {{ shot: () => Promise<string | null>, frames: (count: number) => Promise<string>,
  *     evaluate: (expression: string) => Promise<any>,
  *     snapshots: () => Promise<{ url: string, path: string }[] | string>,
- *     memory: () => Promise<{ path: string, lines: string[] }> }} page
+ *     memory: () => Promise<{ path: string, lines: string[] }>,
+ *     draws: (seconds: number) => Promise<string[]> }} page
  */
 function serveControl(port, page){
     /** @param {any} event */
@@ -193,6 +195,7 @@ function serveControl(port, page){
         stop: ()=>page.evaluate('window.__bottlify__.stop()'),
         snapshot: ()=>page.snapshots(),
         memory: ()=>page.memory(),
+        draws: query=>page.draws(Number(query.get('seconds') ?? 10)),
     };
     const server = createServer((request, response)=>{
         const url = new URL(request.url ?? '/', 'http://localhost');
@@ -211,7 +214,7 @@ function serveControl(port, page){
     });
     server.listen(port, '127.0.0.1');
     console.log(`  control: http://127.0.0.1:${port}/ (shot frames click move key eval stop`
-        + ' snapshot memory)');
+        + ' snapshot memory draws)');
     return server;
 }
 const PACKAGE_DIR = join(REPO_ROOT, 'modules', 'core');
@@ -3356,6 +3359,8 @@ export async function game(options){
                         returnByValue: true, awaitPromise: true }, sessionId);
                     return answer?.result?.value ?? answer?.exceptionDetails?.text ?? null;
                 },
+                draws: async(/** @type {number} */ seconds)=>
+                    describeDraws(await drawsOf(browser.browserWs, pageUrl, seconds)),
                 memory: async()=>{
                     const path = memoryTrace();
                     return { path, lines: memoryLines(await dumpMemory(cdp, path, page)) };

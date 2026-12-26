@@ -3043,9 +3043,14 @@ test('a DXT1 texture copied on a device with ASTC is of texels from then on, on 
     // One of each form: apart, the device could not copy between them.
     const from = made(solidDxt1(0xf800));
     const into = made(fourth);
-    assert.equal((await astcDrawn(h, from)).descriptor.format, 'astc-4x4-unorm');
     assert.equal((await astcDrawn(h, into)).descriptor.format, 'bgra8unorm');
+    assert.equal((await astcDrawn(h, from)).descriptor.format, 'astc-4x4-unorm');
     assert.equal(device.CopyRects(top(from), null, 0, top(into), null), D3D_OK);
+    // Bound all along: what the next draw samples is the one made anew.
+    await astcDrawn(h, from);
+    const sampled = h.gpu.of('setBindGroup').at(-1).group.descriptor.entries
+        .map((/** @type {any} */ entry)=>entry.resource.texture?.format).filter(Boolean);
+    assert.deepEqual(sampled, ['bgra8unorm']);
     await astcDrawn(h, into);
     const [copy] = h.gpu.of('copyTextureToTexture');
     assert.ok(copy, 'the device\'s copy');
