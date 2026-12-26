@@ -433,7 +433,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     started: Promise<void>[],
  *     compiled: Map<string | object, WebAssembly.Module | null>,
  *     instances: Map<string | object, WebAssembly.Instance | null>,
- *     covers: number[] }} Publishing
+ *     covers: number[], alone: boolean }} Publishing
+ *     alone: some of them take the place of regions that run, or move them
  */
 
 /**

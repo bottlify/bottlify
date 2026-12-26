@@ -42,6 +42,9 @@ import { usesX87 } from './variants.js';
 
 /** @type {RegionRecord[]} */
 const NONE = [];
+/** Whether a region that waits to be published takes the place of one that runs, or moves it.
+ * @param {Waiting} waiting */
+export const takesOver = ({ one, relink })=>relink !== undefined || one.replaces !== undefined;
 /** A record the store did not take is made again by the next run: the store says so itself. */
 const notKept = ()=>{};
 
@@ -962,9 +965,11 @@ export function createPublish(state, onPublished){
         const named = new Map();
         /** @type {Publishing['compiled']} */
         const compiled = new Map();
+        let alone = false;
         for (let i = 0; i < waiting.length; i++)
         {
             const { one, words, at, instance, source, bytes, relink } = waiting[i];
+            alone ||= takesOver(waiting[i]);
             if (instance !== null || source === undefined || bytes === undefined)
             {
                 continue;
@@ -990,7 +995,7 @@ export function createPublish(state, onPublished){
             }
         }
         toPublish.push({ waiting, next: 0, ready: compile.length === 0, compile, started: [],
-            compiled, instances: new Map(), covers });
+            compiled, instances: new Map(), covers, alone });
         queueMicrotask(rt.sendNext);
     };
 
