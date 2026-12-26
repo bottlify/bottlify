@@ -2625,9 +2625,17 @@ test('an error nobody asked for leaves the runs after it in no doubt, and is the
         assert.deepEqual(answers.slice(-2), [GL.INVALID_ENUM, GL.NO_ERROR]);
         // The first frame, the error, and a frame after each of the two.
         assert.ok(doubts.runs.doubtful <= 4, JSON.stringify(doubts));
-        assert.deepEqual(doubts.failed, { 'a run doubted at glEnable 0x500': 1,
-            'glHint 0x500': 1 });
+        assert.deepEqual(doubts.failed, { 'glEnable 0x500': 1, 'glHint 0x500': 1 });
     });
+
+test('an error is told by the call that raised it, not by the first its run was in doubt of', ()=>{
+    const { wrong, answers, doubts } = sequence([step('glClearDepth', 0, 0x3ff00000),
+        step('glEnable', GL.SCISSOR_TEST), step('glScissor', 32000, 32000, -63999, -63999),
+        step('glDepthFunc', GL.LESS), atHost('glGetError'), atHost('glGetError')]);
+    assert.deepEqual(wrong, []);
+    assert.deepEqual(answers, [GL.INVALID_VALUE, GL.NO_ERROR]);
+    assert.deepEqual(doubts.failed, { 'glScissor of -63999 by -63999 0x501': 1 });
+});
 
 test('names generated and images given leave in no doubt what they do not decide', ()=>{
     const frame = [step('glEnable', GL.BLEND), step('glBindTexture', GL.TEXTURE_2D, 1),

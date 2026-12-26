@@ -345,6 +345,11 @@ const EMPTY_BYTES = new Uint8Array(0);
 
 /** @typedef {import('./kernel.js').ContextKernel} ContextKernel */
 
+/** How many of a context's errors are traced to the call that raised them. */
+const CAUSES = 64;
+/** The GL call of a stack, its methods' names being the calls'. @param {string} stack */
+const callIn = stack=>/\bgl[A-Z]\w*/.exec(stack)?.[0] ?? 'a call';
+
 /**
  * @param {GlContextOptions} [options]
  */
@@ -452,12 +457,18 @@ export function createGlContext(options = {}){
     /** @type {Set<string>} */
     const diverged = new Set();
 
-    /** @param {number} code */
-    const setError = code=>{
-        if (error === GL.NO_ERROR)
+    /** What raised the error kept, for a report: the first `CAUSES` of a context alone are looked
+     * for, as a program may raise one at every draw. */
+    let cause = '';
+    let causes = 0;
+    /** @param {number} code @param {string} [detail]  what of its arguments was refused */
+    const setError = (code, detail = '')=>{
+        if (error !== GL.NO_ERROR)
         {
-            error = code;
+            return;
         }
+        error = code;
+        cause = causes++ < CAUSES ? `${callIn(new Error().stack ?? '')}${detail}` : 'a call';
     };
 
     /** @param {number} query @returns {import('./state.js').StateRecord} */
@@ -1068,6 +1079,8 @@ export function createGlContext(options = {}){
             error = GL.NO_ERROR;
             return code;
         },
+        /** The call that raised the error last taken, for a report. */
+        errorCause: ()=>cause,
         /** One taken put back, for a caller that reads the context itself. @param {number} code */
         putError(code){
             error = code;
@@ -2637,7 +2650,7 @@ export function createGlContext(options = {}){
         }
         if (width < 0 || height < 0)
         {
-            setError(GL.INVALID_VALUE);
+            setError(GL.INVALID_VALUE, ` of ${width} by ${height}`);
             return false;
         }
         setFour(query, x, y, width, height);

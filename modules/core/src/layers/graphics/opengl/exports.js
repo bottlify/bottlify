@@ -968,7 +968,8 @@ export function createOpengl(services){
             }
             if (own)
             {
-                doubts.settle(own, context.takeError(), ringCalls !== calls);
+                doubts.settle(own, context.takeError(), ringCalls !== calls,
+                    context.errorCause());
                 if (services.verifyBlock && !own.wrong && !context.listOpen)
                 {
                     verifyWords(guest, own.block, context,
@@ -981,13 +982,12 @@ export function createOpengl(services){
      * An error on the context taken over by its ring's doubts, so that a later one is seen.
      *
      * @param {import('./doubts.js').Doubted} ring @param {any} context
-     * @param {string} [name]  the call that raised it
      */
-    const takeError = (ring, context, name = 'the host')=>{
+    const takeError = (ring, context)=>{
         const error = context.takeError();
         if (error !== GL.NO_ERROR)
         {
-            doubts.failure(ring, error, name);
+            doubts.failure(ring, error, context.errorCause());
         }
     };
     /**
@@ -1092,7 +1092,7 @@ export function createOpengl(services){
      * calling thread's context as the context holds it, after each entry into
      * the host: the routines keep it only for the calls they take.
      */
-    const publishSources = (stand = false, name = 'the host')=>{
+    const publishSources = (stand = false)=>{
         const context = current();
         const ring = context ? rings.get(context) : undefined;
         if (ring !== undefined)
@@ -1110,7 +1110,7 @@ export function createOpengl(services){
             }
             stampRepeats(ring, context);
             ring.wrong = false;
-            takeError(ring, context, name);
+            takeError(ring, context);
         }
     };
     /**
@@ -3077,7 +3077,7 @@ export function createOpengl(services){
                 }
                 finally
                 {
-                    publishSources(stand, name);
+                    publishSources(stand);
                 }
             }
             untilTimed = TIMED_EVERY;
@@ -3090,7 +3090,7 @@ export function createOpengl(services){
             }
             finally
             {
-                publishSources(stand, name);
+                publishSources(stand);
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
