@@ -57,7 +57,7 @@ for (const cores of [1, 3])
     test(`threads on ${cores} executors run by the Rust's code alone, and to the same end`,
         { timeout: 60_000 }, async()=>{
             const alone = await run({ emitRust: 'alone', worker: true }, cores);
-            const usual = await run({ worker: true }, cores);
+            const usual = await run({ emitRust: false, worker: true }, cores);
             assert.deepEqual(alone.ended, usual.ended);
             assert.deepEqual(alone.losses, []);
             assert.ok(alone.own.regions > 0, 'and translated code ran it');
@@ -71,7 +71,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         { timeout: 60_000 }, async()=>{
             const program = callsProgram(bits);
             const alone = await run({ emitRust: 'alone', worker: true }, 1, program);
-            const usual = await run({ worker: true }, 1, program);
+            const usual = await run({ emitRust: false, worker: true }, 1, program);
             assert.deepEqual(alone.ended, usual.ended);
             assert.deepEqual(alone.losses, []);
             // A module no engine takes is said here alone: its code is interpreted.

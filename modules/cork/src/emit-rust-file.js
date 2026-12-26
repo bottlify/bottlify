@@ -19,8 +19,9 @@ const FILE64 = /** @type {{ BOTTLIFY_EMIT_RUST64?: string }} */ (import.meta).BO
 export async function compileFrom(url){
     if (url.protocol === 'file:')
     {
-        const { readFile } = await import('node:fs/promises');
-        const bytes = await readFile(url);
+        // At once: read by turns of a thread that a program runs on, it came 0.8 s late.
+        const { readFileSync } = await import('node:fs');
+        const bytes = readFileSync(url);
         return turning(WebAssembly.compile(bytes));
     }
     const answer = await fetch(url);

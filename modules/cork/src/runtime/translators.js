@@ -23,6 +23,7 @@ import { RUST_BYTES, addEmitters, lacksRoom } from './emitters.js';
 import { AGAIN_MS } from './table-room.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
 import { createAheadCompiler } from './ahead-compiler.js';
+import { translatorHere } from './translator-here.js';
 import { openTranslationWorker } from './translator.js';
 import { giveRustEmitter } from '../emit-rust-file.js';
 import { startAt, startsOf } from './standing-region.js';
@@ -872,6 +873,11 @@ export function createTranslators(state){
     const openTranslator = ()=>{
         if (workerUrl === null || settings.translators === 0)
         {
+            return;
+        }
+        if (settings.worker === 'here')
+        {
+            attachTranslator(translatorHere(), true);
             return;
         }
         openTranslationWorker(workerUrl).then(async adapter=>{

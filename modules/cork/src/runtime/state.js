@@ -28,7 +28,7 @@ import { createSharedCode } from './shared-code.js';
 import { Tables, basesOf, closeFramesPastRam, placedLayout, tablesSize } from './layout.js';
 import { CACHE_VERSION } from './cache.js';
 import { formOptionsOf, formingKey } from './form-options.js';
-import { runtimeSettings } from './settings.js';
+import { refuseWithoutJavaScript, runtimeSettings } from './settings.js';
 import { sharedStoreOf } from './shared-modules.js';
 import { CallStack } from './state-places.js';
 
@@ -73,11 +73,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         read = byte && (address=>byte(address + codeBase));
     }
     const settings = runtimeSettings(config);
-    if (settings.callReturn === false && settings.emitRust === 'alone')
-    {
-        throw new Error('cork: callReturn: false is the JavaScript emitter\'s, which'
-            + ' emitRust: \'alone\' runs without');
-    }
+    refuseWithoutJavaScript(settings);
     // The version translations are kept under: the translator's own, or a higher one
     // the host asks for, which empties every store of a lower version. Never lower
     // than the emitter's -- a record of an older emitter is code that is wrong now.
