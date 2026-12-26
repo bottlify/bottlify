@@ -101,7 +101,7 @@ export function installSamplerCalls(context, kernel){
                 if (!table.has(name))
                 {
                     table.set(name, { name, parameters: new Map(DEFAULTS), parametersVersion: 0,
-                        borderColour: [0, 0, 0, 0] });
+                        borderColour: new Float64Array(4) });
                     names.push(name);
                 }
             }

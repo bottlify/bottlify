@@ -13,7 +13,7 @@ import {
 } from './cross-process.js';
 import { MODIFY_STATE, SYNCHRONIZE, allows, duplicateAccess, grantedAccess } from './access.js';
 import { STATUS, toDosError } from '../ntdll/status.js';
-import { FILETIME_EPOCH_MS, dueInMs } from './due-time.js';
+import { FILETIME_EPOCH_MS, createTimed, dueInMs } from './due-time.js';
 import { createSyncNatives } from './sync-natives.js';
 import { createDirectoryNatives } from './object-directories.js';
 import { overlappedLayout } from '../common/overlapped.js';
@@ -53,7 +53,6 @@ import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 const CONSOLE_HANDLES = new Set([HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR]);
 
 /** Waits with this timeout never give up. */
-const INFINITE = 0xffffffff;
 
 /** What the guest gets back when a handle is not what it claims to be. */
 const WAIT_FAILED = 0xffffffff;
@@ -600,6 +599,7 @@ export function createThreadingFunctions(host){
      */
     const settle = result=>result === null ? host.park() : result;
 
+    const timed = createTimed(()=>kernel.timeNow());
     /** @type {any} */
     let never = null;
     /** An event nothing ever sets, made the first time it is needed. */
@@ -1362,10 +1362,7 @@ export function createThreadingFunctions(host){
                             return WAIT_TIMEOUT;
                         }
                         kernel.block(thread, `the current process "${target.imagePath}"`,
-                            wait === INFINITE ? undefined : {
-                                deadline: kernel.timeNow() + wait,
-                                result: WAIT_TIMEOUT,
-                            });
+                            timed(wait));
                         return host.park(thread);
                     }
                     // A child's exit is an event of its own: set when it
@@ -1375,9 +1372,7 @@ export function createThreadingFunctions(host){
                     {
                         return kernel.poll(target.exited, thread) ?? WAIT_TIMEOUT;
                     }
-                    return settle(kernel.wait(target.exited, thread, wait === INFINITE
-                        ? undefined
-                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
+                    return settle(kernel.wait(target.exited, thread, timed(wait)));
                 }
 
                 // A child's thread ends where the child runs; the wait is on
@@ -1389,9 +1384,7 @@ export function createThreadingFunctions(host){
                     {
                         return kernel.poll(ended, thread) ?? WAIT_TIMEOUT;
                     }
-                    return settle(kernel.wait(ended, thread, wait === INFINITE
-                        ? undefined
-                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
+                    return settle(kernel.wait(ended, thread, timed(wait)));
                 }
 
                 // A timer is ordinary here. Its signal is a property of the
@@ -1423,9 +1416,7 @@ export function createThreadingFunctions(host){
                     {
                         return kernel.poll(signal, thread) ?? WAIT_TIMEOUT;
                     }
-                    return settle(kernel.wait(signal, thread, wait === INFINITE
-                        ? undefined
-                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
+                    return settle(kernel.wait(signal, thread, timed(wait)));
                 }
                 // An object the kernel does not wait on itself - a job - is
                 // waited on as the event it carries.
@@ -1434,9 +1425,7 @@ export function createThreadingFunctions(host){
                 {
                     return kernel.poll(signal, thread) ?? WAIT_TIMEOUT;
                 }
-                return settle(kernel.wait(signal, thread, wait === INFINITE
-                    ? undefined
-                    : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
+                return settle(kernel.wait(signal, thread, timed(wait)));
             },
         },
 

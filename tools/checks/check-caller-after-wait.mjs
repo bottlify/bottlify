@@ -29,7 +29,8 @@ const BASELINE = new URL('./caller-after-wait-baseline.json', import.meta.url);
 const SHIPPED = ['modules/core/src/layers', 'modules/core/src/process'];
 const NOT_SHIPPED = /\.(?:i?test|fixture|setup)\.js$|\.x(?:86|64)\.js$|\.calls\.js$/;
 const FUNCTION = /Function/;
-const ASKS = new Set(['currentThread', 'callerThread']);
+const LOOP = /^(?:For|While|DoWhile)/;
+const ASKS = new Set(['currentThread', 'callerThread', 'setLastError', 'setError', 'errno', 'teb']);
 /** What names the caller for the function it is handed. */
 const NAMES_CALLER = 'answering';
 const CONTINUES = new Set(['then', 'catch', 'finally']);
@@ -113,8 +114,13 @@ export function askedAfterWait(text){
         }
         if (node.type === 'AwaitExpression' && fn)
         {
-            const first = waits.get(fn) ?? Infinity;
-            waits.set(fn, Math.min(first, node.range[1]));
+            // A wait in a loop comes before all of its next round.
+            let from = node.range[1];
+            for (let at = parent; at !== fn; at = at.parent)
+            {
+                from = LOOP.test(at.type) ? at.body.range[0] : from;
+            }
+            waits.set(fn, Math.min(waits.get(fn) ?? Infinity, from));
         }
         for (const child of childrenOf(node))
         {

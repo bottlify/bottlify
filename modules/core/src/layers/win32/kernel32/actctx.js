@@ -34,6 +34,7 @@ import {
     compareVersions, encodeIdentity, identityMatches, parseManifest,
 } from './manifest.js';
 import { x65599Step } from '../../../system/hash.js';
+import { afterWait } from '../after-wait.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { struct } from '../../../system/layout.js';
@@ -285,6 +286,8 @@ const CONTEXT_MAGIC = 0xc07e3e11;
 /**
  * @typedef {Object} ActCtxHost
  * @property {import('../common/guest.js').Guest} guest
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(code: number) => void} setLastError
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process, whose ACTCTX and answers are
  *           laid out with quadword pointers.
@@ -604,6 +607,7 @@ const storeDirectoryName = identity=>{
  */
 export function createActivationContexts(host){
     const { guest } = host;
+    const andThen = afterWait(host);
     /** @type {Map<number, Context>} */
     const contexts = new Map();
     /** @type {Context | null} */
@@ -1263,6 +1267,31 @@ export function createActivationContexts(host){
         return stack;
     };
 
+    /**
+     * `redirect`'s answer from the first of the contexts that has the file.
+     *
+     * @param {string} key  the name in capitals @param {(Context | null)[]} from
+     */
+    const redirectedBy = (key, from)=>{
+        for (const context of from)
+        {
+            for (const assembly of context?.assemblies ?? [])
+            {
+                const file = assembly.manifest.files
+                    .find(entry=>entry.name.toUpperCase() === key);
+                if (context && file)
+                {
+                    const path = `${assembly.directory ?? context.appDirectory}${file.name}`;
+                    const entry = host.stat(path);
+                    const source = entry?.exists && !entry.isDirectory ? path
+                        : host.answers?.(file.name) ? null : bottleCopyOf(file.name);
+                    return { path, source, context: context.handle };
+                }
+            }
+        }
+        return null;
+    };
+
     /** The context on top of the running thread's stack, or null for none. */
     const activeContext = ()=>{
         const stack = stackOf(false);
@@ -1867,7 +1896,7 @@ export function createActivationContexts(host){
             {
                 return fail(request.error, INVALID_HANDLE_VALUE);
             }
-            return create(request).then(made=>('error' in made
+            return andThen(create(request), made=>('error' in made
                 ? fail(made.error, INVALID_HANDLE_VALUE) : made.context.handle));
         },
     });
@@ -2317,28 +2346,11 @@ export function createActivationContexts(host){
          * @returns {{ path: string, source: string | null, context: number } | null}
          */
         redirect(name, own = 0){
-            const key = name.toUpperCase();
-            for (const context of [contextOf(own), activeContext(), processDefault])
-            {
-                if (!context)
-                {
-                    continue;
-                }
-                for (const assembly of context.assemblies)
-                {
-                    const file = assembly.manifest.files
-                        .find(entry=>entry.name.toUpperCase() === key);
-                    if (file)
-                    {
-                        const path = `${assembly.directory ?? context.appDirectory}${file.name}`;
-                        const entry = host.stat(path);
-                        const source = entry?.exists && !entry.isDirectory ? path
-                            : host.answers?.(file.name) ? null : bottleCopyOf(file.name);
-                        return { path, source, context: context.handle };
-                    }
-                }
-            }
-            return null;
+            const active = activeContext();
+            const asked = contextOf(own);
+            // Most programs have none: each look for a module by name comes by here.
+            return asked === null && active === null && processDefault === null ? null
+                : redirectedBy(name.toUpperCase(), [asked, active, processDefault]);
         },
 
         /**
