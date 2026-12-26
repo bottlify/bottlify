@@ -1013,9 +1013,11 @@
    "category": "bench",
    "browser": false,
    "kind": "instrument",
-   "question": "What does the OpenGL graphics worker do per draw on the same captured calls in Node and Safari?",
-   "command": "node tools/bench/gl-core-stand.mjs [--capture FILE] [--only triangle|random|doom|capture] [--seed 17] [--runs 3] [--safari PORT] [--json]",
+   "question": "What does the OpenGL graphics worker do per draw on the same captured calls in Chrome, Safari and Node?",
+   "command": "node tools/bench/gl-core-stand.mjs [--capture FILE] [--only triangle|random|doom|capture] [--seed 17] [--runs 3] [--chrome [--diagnostics] | --safari PORT] [--json]",
    "parts": [
+    "tools/bench/gl-core-browser.mjs",
+    "tools/bench/gl-core-chrome.mjs",
     "tools/bench/gl-core-node.mjs",
     "tools/bench/gl-core-play.mjs",
     "tools/bench/gl-core-safari.mjs",
@@ -1025,9 +1027,9 @@
    "tests": [
     "tools/bench/gl-core-stand.test.js"
    ],
-   "sample": "{\n  \"frames\": 128,\n  \"glDrawsPerFrame\": 1,\n  \"gpuPerFrame\": {\n    \"draws\": 3,\n    \"bindings\": 3,\n    \"bufferWrites\": 1,\n    \"bufferBytes\": 32,\n    \"textureBytes\": 0\n  },\n  \"usPerGLDraw\": {\n    \"values\": [\n      135.32810937500162,\n      133.9644843749992,\n      139.7822265625015\n    ],\n    \"median\": 135.32810937500162,\n    \"min\": 133.9644843749992,\n    \"max\": 139.7822265625015\n  },\n  \"sampledGraphicsBytesPerFrame\": {\n    \"values\": [\n      4563.375,\n      4427.5625,\n      4425.5\n    ],\n    \"median\": 4427.5625,\n    \"min\": 4425.5,\n    \"max\": 4563.375\n  }\n}",
-   "source": "node tools/bench/gl-core-stand.mjs --only triangle --json (selected fields), Apple M1, Node 26.15.0, Bottlify 6e9c0e1eb, Cellar 66bd55d, 2026-12-27",
-   "read": "Build first (npm run build). --safari PORT uses a running safaridriver -p PORT. --capture adds the marked game.mjs recording to the three generated scenes. Each stream has two checked replays with identical GPU commands and complete memory, then three fresh timed replays and three separate splits. Times are worker microseconds per GL draw call (including rejected calls), with a fake GPU and no engine thread. Renderer time covers synchronous drawing, clear, blit and present. The rest includes state, dispatch and waiting. Node alone samples graphics allocations including garbage (256-byte sampling interval, fake device and capture files excluded) and reports the whole process JS heap after GC with the replay still open. Missing measurements are null. Chunk sizes include shader translation. The hashes of commands and of queue write payloads are separate. Compare counts and bytes across runtimes before reading the times."
+   "sample": "{\n  \"frames\": 128,\n  \"glDrawsPerFrame\": 1,\n  \"gpuPerFrame\": {\n    \"draws\": 3,\n    \"bindings\": 3,\n    \"bufferWrites\": 1,\n    \"bufferBytes\": 32,\n    \"textureBytes\": 0\n  },\n  \"usPerGLDraw\": {\n    \"values\": [\n      46.7968862503767,\n      48.20311814546585,\n      46.13283835351467\n    ],\n    \"median\": 46.7968862503767,\n    \"min\": 46.13283835351467,\n    \"max\": 48.20311814546585\n  },\n  \"sampledGraphicsBytesPerFrame\": {\n    \"values\": [\n      580.59375,\n      588.15625,\n      543.125\n    ],\n    \"median\": 580.59375,\n    \"min\": 543.125,\n    \"max\": 588.15625\n  },\n  \"workerHeapAfterGC\": {\n    \"values\": [\n      7723620,\n      7723660,\n      7724140\n    ],\n    \"median\": 7723660,\n    \"min\": 7723620,\n    \"max\": 7724140\n  }\n}",
+   "source": "node tools/bench/gl-core-stand.mjs --chrome --capture FILE --json (triangle fields only), Apple M1, Chrome 159.0.8154.113, Bottlify 7cb5c8bb28 with this probe, Cellar 66bd55d, 2026-12-27",
+   "read": "Build first (npm run build). --chrome starts a fresh headless Chrome with the project V8 defaults and engine diagnostics switched off as for release. --chrome --diagnostics enables them for comparison with the source runs. --safari PORT uses a running safaridriver -p PORT. --capture adds the marked game.mjs recording to the three generated scenes. Each stream has two checked replays with identical GPU commands and complete memory, then three fresh timed replays and three separate splits. Times are worker microseconds per GL draw call (including rejected calls), with a fake GPU and no engine thread. Renderer time covers synchronous drawing, clear, blit and present. The rest includes state, dispatch and waiting. Node and Chrome sample graphics allocations including garbage on separate runs (256-byte interval, fake device and capture files excluded). Chrome maps the worker profile to the source files, checks a deliberate allocation and excludes it. allocationProfiles contains bytes per window by site. workerHeapAtMark and workerHeapAfterGC cover the whole worker after forced GC at each boundary. workerHeapBeforeGC is taken after the profiler stops and before the final forced collection. Node reports the whole process JS heap after GC. These heap readings include the open replay. Missing measurements are null. Chunk sizes include shader translation. The hashes of commands and of queue write payloads are separate. Compare counts and bytes across runtimes before reading the times."
   },
   {
    "path": "tools/bench/gl-ring-draws.mjs",

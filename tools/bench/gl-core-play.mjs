@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-/** The same graphics worker and capture reader in Node and in a Safari worker. */
+/** The same graphics worker and capture reader in Node and in a browser worker. */
 import { playCapture } from '../read/graphics-play.mjs';
 import { captureRecords, capturedBatches } from '../../modules/core/src/layers/graphics/remote/capture.js';
 import { serveGraphics } from '../../modules/core/src/layers/graphics/remote/worker.js';

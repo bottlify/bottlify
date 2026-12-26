@@ -8,8 +8,12 @@
 /**
  * OpenGL A, the existing graphics worker. Each capture has its own marked window.
  *   node tools/bench/gl-core-stand.mjs [--capture FILE] [--seed 17] [--runs 3]
- *       [--only triangle|random|doom|capture] [--safari PORT] [--json]
- * For Safari start safaridriver -p PORT first. Keep captures outside the tree.
+ *       [--only triangle|random|doom|capture] [--chrome [--diagnostics] | --safari PORT] [--json]
+ * --chrome uses the release diagnostics switch. --diagnostics keeps the same extra
+ * work as the Node and Safari source replays. For Safari start safaridriver -p PORT first.
+ * Keep captures outside the tree. Chrome includes per-source allocation estimates
+ * in allocationProfiles (bytes over the entire marked window) and heap readings for
+ * the whole worker. processHeapAfterGC is Node's alone.
  * Timings include the wire, rendering to a fake device and settling a present.
  * The capture has no engine-thread work preceding the wire. The split is a second
  * pass: synchronous renderer methods vs everything else, including state and dispatch.
@@ -24,6 +28,7 @@ import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 import { commitHere } from '../lib/commit.mjs';
+import { chromeReplay } from './gl-core-chrome.mjs';
 import { safari } from './gl-core-safari.mjs';
 
 /** @param {number[]} values */
@@ -77,6 +82,12 @@ export function report(results){
         stateAndDispatchUs: samples('split', r=>1000 * (r.ms - r.renderMs) / glDraws),
         rendererUs: samples('split', r=>1000 * r.renderMs / glDraws),
         sampledGraphicsBytesPerFrame: samples('heap', r=>r.allocated / frames),
+        ...results.some(row=>row.workerHeapAfterGC !== undefined) ? {
+            workerHeapAfterGC: samples('heap', r=>r.workerHeapAfterGC),
+            workerHeapBeforeGC: samples('heap', r=>r.workerHeapBeforeGC),
+            workerHeapAtMark: samples('heap', r=>r.workerHeapAtMark),
+            allocationProfiles: results.filter(r=>r.mode === 'heap').map(r=>r.allocationProfile),
+        } : {},
         processHeapAfterGC: first.heap === undefined ? null : samples('time', r=>r.heap),
     };
 }
@@ -96,13 +107,17 @@ export function chunks(){
     });
 }
 
-/** @param {string} file @param {number} runs @param {number} port */
-async function measure(file, runs, port){
-    const browser = port ? await safari(file, port) : null;
+/**
+ * @param {string} file @param {number} runs @param {number} port
+ * @param {boolean} chrome @param {boolean} diagnostics
+ */
+async function measure(file, runs, port, chrome, diagnostics){
+    const browser = chrome ? await chromeReplay(file, diagnostics)
+        : port ? await safari(file, port) : null;
     try
     {
         const modes = ['verify', 'verify', ...Array(runs).fill(['time', 'split']).flat(),
-            ...browser ? [] : Array(runs).fill('heap')];
+            ...port ? [] : Array(runs).fill('heap')];
         const rows = [];
         for (const mode of modes)
         {
@@ -112,8 +127,9 @@ async function measure(file, runs, port){
                     { encoding: 'utf8', maxBuffer: 1 << 26 }));
             rows.push({ ...row, mode });
         }
-        return { runtime: browser ? 'Safari ' + browser.version : 'Node ' + process.version,
-            ...report(rows) };
+        const runtime = browser ? (chrome ? '' : 'Safari ') + browser.version
+            : 'Node ' + process.version;
+        return { runtime, diagnostics, ...report(rows) };
     }
     finally
     {
@@ -126,8 +142,16 @@ if (isMain(import.meta.url))
     const { values } = parseArgs({ options: {
         capture: { type: 'string' }, only: { type: 'string' }, safari: { type: 'string' },
         seed: { type: 'string', default: '17' }, runs: { type: 'string', default: '3' },
-        json: { type: 'boolean' },
+        json: { type: 'boolean' }, chrome: { type: 'boolean' }, diagnostics: { type: 'boolean' },
     } });
+    if (values.chrome && values.safari !== undefined)
+    {
+        throw new Error('choose one browser per run');
+    }
+    if (values.diagnostics && !values.chrome)
+    {
+        throw new Error('--diagnostics applies to --chrome only');
+    }
     const runs = Number(values.runs);
     const port = Number(values.safari ?? 0);
     const seed = Number(values.seed);
@@ -155,7 +179,8 @@ if (isMain(import.meta.url))
                 execFileSync(process.execPath, [join(REPO_ROOT, 'tools/bench/gl-ring-draws.mjs'),
                     '--scene', scene, '--seed', String(seed), '--capture', file, ...size]);
             }
-            streams[scene] = await measure(file, runs, port);
+            streams[scene] = await measure(file, runs, port, !!values.chrome,
+                !values.chrome || !!values.diagnostics);
         }
         const cellar = commitHere(join(REPO_ROOT, 'node_modules/@bottlify/cellar'));
         const output = { commit: commitHere(), cellar, cpu: cpus()[0].model,
