@@ -761,7 +761,8 @@ export function createPublish(state, onPublished){
         key !== undefined && namedModules.made(key, okCount(rows));
         let published = 0;
         /** @type {Waiting[] | null} */
-        const waiting = later ? [] : null;
+        const waiting = later ? new Array(okCount(rows)) : null;
+        let waits = 0;
         const { words } = rows;
         const keep = store === null ? undefined : { store, key, options: batch.options };
         for (let i = 0; i < metas.length; i++)
@@ -774,7 +775,7 @@ export function createPublish(state, onPublished){
             const at = rowAt(rows, i);
             if (waiting !== null)
             {
-                waiting.push(waitingOf(metas[i], words, at, instance, undefined, keep));
+                waiting[waits++] = waitingOf(metas[i], words, at, instance, undefined, keep);
                 continue;
             }
             keepBuilt(metas[i], words, at, keep);
@@ -972,7 +973,8 @@ export function createPublish(state, onPublished){
         // A region left on its old module until it is moved runs the same
         // code there: each moves on its own.
         /** @type {Waiting[] | null} */
-        const waiting = later ? [] : null;
+        const waiting = later ? new Array(okCount(rows)) : null;
+        let waits = 0;
         for (let i = 0; i < records.length; i++)
         {
             if (!rowOk(rows, i))
@@ -981,8 +983,8 @@ export function createPublish(state, onPublished){
             }
             if (waiting !== null)
             {
-                waiting.push(waitingOf(records[i], rows.words, rowAt(rows, i), instance, relink,
-                    undefined));
+                waiting[waits++] = waitingOf(records[i], rows.words, rowAt(rows, i), instance,
+                    relink, undefined);
                 continue;
             }
             place(records[i], rows.words, rowAt(rows, i), instance, relink);

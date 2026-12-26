@@ -307,15 +307,15 @@ export function createFirstAsked(state){
      * @returns {any[]}  what the batch's rows are of now
      */
     const formedApart = (metas, fresh, store, batch, { rows: firsts, stops })=>{
-        /** @type {any[]} */
-        const kept = [];
-        for (let i = 0; i < metas.length; i++)
+        // Those formed here stand before the others. What is kept of these is written over them:
+        // never past the one that is read.
+        let known = 0;
+        while (known < metas.length && metas[known].first !== true)
         {
-            metas[i].first !== true && kept.push(metas[i]);
+            known++;
         }
-        const known = kept.length;
         const { rows } = batch;
-        let row = known;
+        let row = known, count = known;
         counts.onceStops += stops.held;
         counts.unrunStops += stops.unrun;
         first.begin(firsts);
@@ -323,12 +323,17 @@ export function createFirstAsked(state){
         {
             first.next();
             const formed = first.none === '';
-            takeFirst(metas[known + at], fresh, store, rows, formed ? row : -1, kept);
+            const one = takeFirst(metas[known + at], fresh, store, rows, formed ? row : -1);
+            if (one !== null)
+            {
+                metas[count] = one;
+                moveRow(rows, row, count++);
+            }
             row += Number(formed);
         }
         first.end();
-        rows.count = kept.length;
-        return kept;
+        metas.length = rows.count = count;
+        return metas;
     };
     const first = new FirstReader();
     /** @param {number} key */
@@ -340,8 +345,8 @@ export function createFirstAsked(state){
      * @param {any} meta  what it was asked by, undefined for a callee the translator brought
      * @param {any} fresh @param {any} store
      * @param {import('./emit-jobs.js').BuiltBatch['rows']} rows @param {number} row  its own, or -1
-     * @param {any[]} kept  it is put here where it is there still */
-    const takeFirst = (meta, fresh, store, rows, row, kept)=>{
+     * @returns {any}  it, or null where it is not there any more */
+    const takeFirst = (meta, fresh, store, rows, row)=>{
         const { entry, entryTop, none, hash, x87, summary, stops: given, bases } = first;
         const ok = row >= 0 && rowOk(rows, row);
         const replaces = meta?.replaces;
@@ -353,7 +358,7 @@ export function createFirstAsked(state){
             {
                 // It runs on as it was, or is gone since.
                 counts.predictNotFormed += Number(none !== '');
-                return;
+                return null;
             }
             rt.noteFormedAnew(meta);
             counts.reformsApart++;
@@ -376,13 +381,13 @@ export function createFirstAsked(state){
                 counts.noTables++;
                 rt.askWithRoom(entry, entryTop);
             }
-            return;
+            return null;
         }
         first.addRefused(refused);
         if (meta === undefined && rt.unrun.has(entry))
         {
             eachKey(first, releaseKey);
-            return;
+            return null;
         }
         // A callee the translator brought that the store holds is taken from there, next.
         const stored = meta === undefined && rt.recordThere(store, entry, entryTop);
@@ -396,7 +401,7 @@ export function createFirstAsked(state){
             counts.firstsGone++;
             eachKey(first, releaseKey);
             rt.askAgain({ region: { entry }, entryTop });
-            return;
+            return null;
         }
         if (meta === undefined)
         {
@@ -414,8 +419,7 @@ export function createFirstAsked(state){
         one.entryTop = entryTop;
         one.cached = null;
         one.stamp = stampOf(region);
-        kept.push(one);
-        moveRow(rows, row, kept.length - 1);
+        return one;
     };
     /** Of a region with no x87 code nothing is said of how that was compiled.
      * @param {any} one @param {boolean} x87 */
