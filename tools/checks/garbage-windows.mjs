@@ -91,6 +91,37 @@ export async function measureWindows({ mark, known, begin, end, word }, { what, 
 }
 
 /**
+ * The same windows with nothing sampled: how often each thread asked to sleep on its event loop,
+ * and how often it did.
+ *
+ * @param {{ mark: () => Mark | Promise<Mark>,
+ *     counts: () => Record<string, { asked: number, slept: number }> }} run
+ * @param {{ longer: number }} how
+ * @returns {Promise<Record<string, { steps: number, asked: number, slept: number }[]>>}
+ */
+export async function sleepWindows({ mark, counts }, { longer }){
+    /** @type {Record<string, { steps: number, asked: number, slept: number }[]>} */
+    const threads = {};
+    for (let window = 0; window < WINDOWS; window++)
+    {
+        const [from, before] = [await mark(), counts()];
+        await sleep(WINDOW_MS * longer);
+        const [after, to] = [counts(), await mark()];
+        const steps = to.steps - from.steps;
+        if (to.ended !== '' || !(steps > 0))
+        {
+            throw new Error(`not measured: ${to.ended || `${steps} steps`}`);
+        }
+        for (const [thread, { asked, slept }] of Object.entries(after))
+        {
+            (threads[thread] ??= []).push({ steps, asked: asked - (before[thread]?.asked ?? 0),
+                slept: slept - (before[thread]?.slept ?? 0) });
+        }
+    }
+    return threads;
+}
+
+/**
  * How many of the objects made on purpose the samples stand for, and every sample under their
  * maker's name by its size. Counted, not weighed: until their maker is optimised each has a
  * memento of two words after it, and V8's own work that falls into the maker's run - code it
@@ -119,12 +150,14 @@ export function ofKnown(profiles, word){
         .map(([size, count])=>`${count} of ${size} bytes`).join(', ') || 'none' };
 }
 
-/** What a run is asked for: `<scenario> objects|numbers [times longer]`. @param {string[]} args */
+/** What a run is asked for: `<scenario> objects|numbers|sleeps [times longer]`.
+ * @param {string[]} args */
 export function orders([name, what, longer = '1']){
-    if (!ENDLESS[name] || (what !== 'objects' && what !== 'numbers') || !(Number(longer) >= 1))
+    if (!ENDLESS[name] || !['objects', 'numbers', 'sleeps'].includes(what)
+        || !(Number(longer) >= 1))
     {
-        throw new Error(`a run is ${Object.keys(ENDLESS).join('|')} objects|numbers`
+        throw new Error(`a run is ${Object.keys(ENDLESS).join('|')} objects|numbers|sleeps`
             + ' [times longer]');
     }
-    return { name, what: /** @type {'objects' | 'numbers'} */ (what), longer: Number(longer) };
+    return { name, what: /** @type {'objects' | 'numbers' | 'sleeps'} */ (what), longer: Number(longer) };
 }

@@ -70,6 +70,10 @@ function start(scene){
 const argv = process.argv.slice(2);
 const flags = argv.filter(arg=>arg.startsWith('--'));
 const { name, what, longer } = orders(argv.filter(arg=>!arg.startsWith('--')));
+if (what === 'sleeps')
+{
+    throw new Error('sleeps are counted in node alone');
+}
 const folder = mkdtempSync(join(tmpdir(), 'garbage-page-'));
 const { executable, settle, ...scene } = sceneOf(name, '', RATE);
 writeFileSync(join(folder, 'program.exe'), executable);

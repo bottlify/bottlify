@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    agreed, anew, decide, doubted, judge, medianOf, refuseOutside, seesWhatItMade,
+    agreed, anew, decide, doubted, judge, medianOf, owed, refuseOutside, seesWhatItMade,
     settled, shrink, whose,
 } from './check-garbage.mjs';
 import { ofKnown } from './garbage-windows.mjs';
@@ -169,6 +169,41 @@ test('a listed site is gone only where no window of either run has it', ()=>{
     assert.deepEqual(judge(some, listed), []);
     assert.deepEqual(judge(agreed(none, some), listed), []);
     assert.equal(judge(agreed(none, none), listed).length, 1);
+});
+
+/** @param {number} bytes @param {number} was */
+const owing = (bytes, was)=>({ engine: { sites: { 'big a.js': 4000 }, numbers: 0,
+    debts: { [RUN]: { bytes, was, owner: 'the bridge' } } } });
+
+test('a debt is held as a site is: grown it fails, gone it is to be taken off', ()=>{
+    const makes = (/** @type {number} */ bytes)=>judge({ engine: thread({ 'big a.js': 4000,
+        ...bytes ? { [RUN]: bytes } : {} }) }, owing(100, 10));
+    assert.deepEqual(makes(100), []);
+    assert.deepEqual(makes(600), [`engine: ${RUN}:2034 allocates 600 bytes a step, 100 listed`]);
+    assert.match(makes(0)[0], /makes none: take it off/);
+    const doubt = thread({ [RUN]: 100 });
+    Object.assign(/** @type {any} */ (doubt.sites.get(RUN)), { steady: false, often: true });
+    assert.deepEqual(doubted({ engine: doubt }, owing(100, 10)), []);
+});
+
+test('a list written again keeps a debt one until it is what it was', ()=>{
+    const runs = (/** @type {number} */ bytes)=>Array.from({ length: 5 }, ()=>({
+        engine: thread({ 'big a.js': 4000, [RUN]: bytes }) }));
+    const kept = anew(runs(80), owing(100, 10)).engine;
+    assert.deepEqual([kept.sites, kept.debts],
+        [{ 'big a.js': 4000 }, { [RUN]: { bytes: 80, was: 10, owner: 'the bridge' } }]);
+    const paid = anew(runs(9), owing(100, 10)).engine;
+    assert.deepEqual([paid.sites, paid.debts], [{ 'big a.js': 4000, [RUN]: 9 }, undefined]);
+    const shrunk = (/** @type {number} */ bytes)=>
+        shrink(medianOf(runs(bytes)), owing(100, 10)).engine;
+    assert.equal(shrunk(20).debts?.[RUN].bytes, 20);
+    assert.deepEqual([shrunk(9).debts, shrunk(9).sites[RUN]], [undefined, 9]);
+});
+
+test('what is owed is told with whose it is and what it was', ()=>{
+    assert.deepEqual(owed(owing(100, 10)),
+        ['owed by the bridge: engine runHere threads.js 100, was 10']);
+    assert.deepEqual(owed({ engine: { sites: {}, numbers: 0 } }), []);
 });
 
 test('a list that names a folder of this machine is not written', ()=>{
