@@ -1027,13 +1027,12 @@ async function originRoom(){
 
 /**
  * Opens the keeper on the origin's store, `STORE_FOLDER` under `root`, the
- * folders of the store's other versions taken away first: what this run
- * cannot read goes. One another run holds stays, and goes at a later open.
+ * folders of the store's other versions taken away first, but for one another run holds.
  *
  * @param {any} root
  * @param {(disk: import('@bottlify/cellar').Disk | null) => Promise<import('@bottlify/cellar').Keeper>} open
  * @param {(reason: string) => void} onQuota  a write the origin refused for room
- * @param {(detail: string) => void} onLoss  what could not be taken away
+ * @param {(detail: string) => void} onLoss
  * @param {string[]} forget  prefixes the run opening it lets go of
  */
 async function openStore(root, open, onQuota, onLoss, forget){

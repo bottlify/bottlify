@@ -1,7 +1,8 @@
 # 64 bits in the Rust emitter
 
-Status: a plan, 2026-12-26; its piece 0 is done, no 64-bit region is emitted yet. Numbers marked
-(guess) were not measured.
+Status: a plan, 2026-12-26. Done: piece 0, and of piece A the decoder (`decode.rs`, `told.rs`; judged
+by `emit-rust-decode.itest.js` on random bytes at both widths). No 64-bit region is emitted yet.
+Numbers marked (guess) were not measured.
 
 The product's translator is to be wasm alone at both widths, with the JavaScript kept as the tests'
 reference. The Rust refuses every 64-bit region today, by the name of the piece it lacks
