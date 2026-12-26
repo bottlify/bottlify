@@ -31,6 +31,12 @@ const STACK = 0x9000;
 /** Where a program's state is looked at after: its data and its stack. */
 const SEEN = 0x1400;
 const TRAP_PORT = 0xb077;
+/** The memory a form may touch, set anew before each: bytes of a longer random run. */
+const REACHED = 0x12000;
+const NOISE = (()=>{
+    const next = random(1);
+    return Uint8Array.from({ length: REACHED + 0x4000 }, ()=>Math.floor(next() * 256));
+})();
 
 /** The x87's forms, by their two bytes; the tables' rows and pages of them are the decoder's. */
 const X87_FORMS = Array.from({ length: 64 }, (_, k)=>({ op: 'x87', prefix: [],
@@ -72,13 +78,11 @@ function stand(m, code, seed){
     const below = (/** @type {number} */ n)=>Math.floor(next() * n);
     const ram = layout.ramBase;
     m.written.length = 0;
+    // All an address of sixteen bits reaches, and a bit's number past it.
+    bytes.set(NOISE.subarray(below(NOISE.length - REACHED), NOISE.length).subarray(0, REACHED),
+        ram);
     bytes.fill(0xf4, ram + CODE, ram + CODE + 0x40);
     bytes.set(code, ram + CODE);
-    // A bit's number reaches four KiB either way of its operand.
-    for (let at = ram + DATA - 0x1000; at < ram + DATA + SEEN + 0x1000; at++)
-    {
-        bytes[at] = below(256);
-    }
     const width = bits / 8;
     for (let r = 0; r < width * 2; r++)
     {
@@ -238,21 +242,17 @@ function leftOf(bits){
 
 /**
  * What the tier still leaves, by width and by the prefixes it does under: forms to write in
- * `interp-wasm.c`. `popf` and `iret` are left where they set TF. At 32 bits every instruction is
- * left under 67, an address of sixteen bits, which is not repeated here.
+ * `interp-wasm.c`. `popf` and `iret` are left where they set TF.
  * @type {Record<32 | 64, Record<string, string>>}
  */
 const LEFT = {
     32: {
-        '- 66 f2 f3 fs gs': 'cli iret popf sti',
-        '66': 'bswap call ja jae jb jbe je jecxz jg jge jl jle jmp jne jno '
-            + 'jnp jns jo jp js loop loope loopne',
-        'fs': 'cmps lods movs scas stos',
+        '- 66 67 f2 f3 fs gs': 'cli iret popf sti',
+        '66': 'call ja jae jb jbe je jecxz jg jge jl jle jmp jne jno jnp jns '
+            + 'jo jp js loop loope loopne',
     },
     64: {
         '- 66 67 f2 f3 fs gs rex.w': 'cli iret popf sgdt sidt sldt smsw sti str',
-        '66': 'bswap leave',
-        '67 fs gs': 'cmps lods movs scas stos',
     },
 };
 
@@ -264,9 +264,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const still = {};
         for (const [op, under] of left)
         {
-            const names = [...under].filter(name=>bits === 64 || name !== '67');
-            names.length > 0 && (still[ORDER.filter(name=>names.includes(name)).join(' ')] ??= [])
-                .push(op);
+            (still[ORDER.filter(name=>under.has(name)).join(' ')] ??= []).push(op);
         }
         const wanted = Object.fromEntries(Object.entries(still)
             .map(([under, ops])=>[under, ops.sort().join(' ')]));

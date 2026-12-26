@@ -1006,8 +1006,8 @@ test('an instruction the tier does not run is left at RIP, unexecuted', ()=>{
     assert.equal(m.tier.retired(), 1);
     assert.equal(m.rip(), CODE + 3);
     assert.equal(m.reg(0), 6n);
-    // A string's address-size prefix, a lock on a register, five prefixes.
-    for (const code of [[0x67, 0xf3, 0xa4], [0xf0, 0x48, 0x01, 0xc8],
+    // cli, a lock on a register, five prefixes.
+    for (const code of [[0xfa], [0xf0, 0x48, 0x01, 0xc8],
         [0x66, 0x66, 0x66, 0x66, 0x66, 0x90]])
     {
         const left = directed([...code, 0xf4], { 3: BigInt(DATA) });
