@@ -31,8 +31,6 @@ import { HOST, RUN, corpus } from './emit-corpus.mjs';
  */
 
 const RAM = 16 << 20;
-/** No power of two: a read past it is wrapped another way. */
-const ODD_RAM = 24 << 20;
 const SPACE = 2 ** 33;
 
 /** The layouts a run emits for, with the options that go with each. @param {32 | 64} bits
@@ -46,10 +44,6 @@ export function layoutsOf(bits){
         const several = inRun(ownLayout({ ...own, processors: 3 }), RUN);
         return [
             { name: 'alone', layout: ownLayout({ ramSize: RAM, ramBase: PAGE }), options: {} },
-            { name: 'alone, flat', options: flat,
-                layout: ownLayout({ ramSize: RAM, ramBase: PAGE }) },
-            { name: 'alone, flat, three executors', options: { ...flat, atomic: true },
-                layout: sharedLayout(ownLayout({ ramSize: ODD_RAM, processors: 3 })) },
             { name: 'three executors', options: { atomic: true },
                 layout: sharedLayout(ownLayout({ ramSize: RAM, processors: 3 })) },
             { name: 'run', layout: run, options: flat },
@@ -61,9 +55,6 @@ export function layoutsOf(bits){
     const space = { ramSize: RAM, bits: /** @type {const} */ (64), space: SPACE, ramBase: 0 };
     return [
         { name: 'alone', layout: ownLayout({ ramSize: RAM, bits: 64 }), options: {} },
-        { name: 'alone, flat', layout: ownLayout({ ramSize: RAM, bits: 64 }), options: flat },
-        { name: 'alone, flat, three executors', options: { ...flat, atomic: true },
-            layout: sharedLayout(ownLayout({ ramSize: ODD_RAM, bits: 64, processors: 3 })) },
         { name: 'space', layout: ownLayout(space), options: {} },
         { name: 'space in a run', options: flat,
             layout: inRun(ownLayout({ ...space, stateAt: RAM }), RUN) },
@@ -196,6 +187,8 @@ export function refusedBatches(){
             options: USUAL, throws: true },
         { name: 'a layout with no place for the flags', bits: 32, jobs, features: HOST,
             layout: { ...alone.layout, flagRecord: undefined }, options: USUAL, throws: true },
+        { name: 'flat with no run', bits: 32, jobs, layout: alone.layout, features: HOST,
+            options: { ...USUAL, flat: true }, throws: true },
         { name: 'flat over a memory64', bits: 64, jobs, layout: past.layout, features: HOST,
             options: { ...USUAL, flat: true }, throws: true },
     ];

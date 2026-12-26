@@ -80,12 +80,9 @@ export function createStore(state){
     // call profile, the trap port -- each as the emitter reads it. 'S' heads every
     // variant: the records stores hold were put under it. The entry hash and the
     // tier's resume follow from the features and the layout, which the key names
-    // beside these. 'W'
-    // marks reads wrapped into a RAM that is not a power of two, which a store
-    // made before they were (each read tested) holds under the same layout.
+    // beside these.
     const variant = 'S'
         + (rt.transferChecks ? TRANSFER_CHECKS_VARIANT : '')
-        + ((emitLayout.ramSize & emitLayout.ramSize - 1) !== 0 ? 'W' : '')
         + (settings.precise === true ? 'P' : '') + (settings.countTransfers ? 'T' : '')
         + (settings.dispatch === true ? 'D' : '') + (settings.callTargets === true ? 'C' : '')
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')

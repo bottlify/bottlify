@@ -224,15 +224,15 @@ export const SETTINGS = {
             + ' no table read; the frame table where none is had, and in a region that keeps'
             + ' missing the run. `false` keeps every process to the table; `true`, named, has the'
             + ' run on JavaScriptCore too.' },
-    // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
+    // Left unset, a read is compared with the run's ends (one branch for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on
     // (`readsFaulted`): a program that never goes near one pays nothing.
     checkReads: { kind: 'debug', value: /** @type {boolean | undefined} */ (undefined),
         shown: 'unset',
         doc: '`true` tests every read\'s pages from the start, `false` never closes a page;'
-            + ' unset, reads are wrapped into RAM until the program first faults on a closed'
-            + ' page, and tested from then on.' },
+            + ' unset, a read is compared with the ends of the run, or its frame looked up, until'
+            + ' the program first faults on a closed page, and its page tested from then on.' },
     // Long mode always tests it (`prepareAddress` in emit/simd.js).
     alignedVectors: { kind: 'debug', value: false,
         doc: '`true` has 32-bit code fault, as a processor does, where the 16-byte operand of an'

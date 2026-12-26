@@ -446,7 +446,7 @@ test('a batch says the options its functions were emitted under: alike for the s
             (_, i)=>[0x40, 0xf4][i] ?? 0xf4)]] }, state, FEATURES, { hash: true });
     assert.ok(module.length > 0);
     assert.equal(options, own);
-    const others = [said({ looseStacks: true }), said({ checkReads: true }), said({ flat: true }),
+    const others = [said({ looseStacks: true }), said({ checkReads: true }),
         said({ precise: true }), said({ atomic: true }), said({ hash: false }),
         said({ leaveOut: ['x'] }), said({}, { tailCalls: false })];
     assert.equal(new Set([own, ...others]).size, others.length + 1);

@@ -2115,7 +2115,7 @@ const SHARED_REACH = 4096;
  */
 function sharesBase(e, operand){
     const { base = -1, index = -1, segment = -1, addressSize, size, disp = 0 } = operand;
-    return operand.kind === 'mem' && e.frames === null && e.layout.runBase !== undefined
+    return operand.kind === 'mem' && e.frames === null
         && e.memPlan?.access != null && size <= 8 && (base >= 0 || index >= 0)
         && segment !== 4 && segment !== 5 && addressSize !== (isLong(e) ? 32 : 16)
         // Off rsp alone a loose module looks nowhere: as `stackOffset`, no thread's stack

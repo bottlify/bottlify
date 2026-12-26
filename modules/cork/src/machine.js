@@ -173,6 +173,9 @@ export async function createMachine({ ramSize = 16 << 20, config = {}, trapPort,
     }));
     // Open, once the runtime has closed all that no frame is given for.
     runtime.pages.clearRange(0, ramSize, PageFlag.INACCESSIBLE);
+    // And all of the RAM there, for good: a read is compared with its ends, no page tested.
+    runtime.runWhole?.();
+    runtime.framesWritten?.();
     const state = blockState({
         writeTrace: trace,
         memory, layout, rdtsc,

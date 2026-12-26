@@ -1478,8 +1478,7 @@ export class RegionEmitter extends Reused {
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
         this.hasFixedOperands = !(frameFallback & 2) && (this.frames !== null ? this.use.fixed
-            : this.layout.runBase !== undefined && this.use.fixedReads >= FIXED_READS
-                && readsWrapped(context));
+            : this.use.fixedReads >= FIXED_READS && readsWrapped(context));
         this.stackLowOffset = 0;
         this.stackHighOffset = 0;
         this.stackProofs = u8Table(this.region.blocks.length);
@@ -1877,7 +1876,6 @@ export class RegionEmitter extends Reused {
         planning.masked = readsWrapped(context);
         planning.heads = headsOf(this.structure.loops, this.x87Plan?.cut, this.kept.heads);
         planning.long = this.width.bits === 64;
-        planning.readsTested = context.flat !== true || this.layout.runBase !== undefined;
         planning.codeBase = this.layout.codeBase ?? 0;
         return planInTables(region.blocks, planning);
     }

@@ -102,7 +102,8 @@ test('a run stops at the instructions it was allowed and goes on from there', as
  * What a program can observe of a machine: the stop, the registers, the
  * flags, the x87 and XMM state and the data the pool's forms reach.
  *
- * @param {Awaited<ReturnType<typeof createMachine>>} m @param {import('./machine.js').MachineStop} stop
+ * @param {Awaited<ReturnType<typeof createMachine>>} m
+ * @param {import('./machine.js').MachineStop} stop
  */
 function observed(m, stop){
     const { layout } = m;

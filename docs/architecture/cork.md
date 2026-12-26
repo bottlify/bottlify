@@ -277,18 +277,15 @@ for the access keeps testing one window for several (`closedReached`).
   run leaves translated code or a call comes back, so a page the program closes in a host call
   faults on the next turn and one another executor closes at this one's next slice. A frame paged out or trimmed is read on no tier: translated code and the
   wasm interpreter leave at the access, and the JS interpreter asks the host to bring the frame
-  back (`frameAway`) before it reads. While the table is the identity - no space
-  (`cpu.space` false), or a table no host has written past it - translated code addresses guest
-  memory flat, each access at its address in the RAM with no entry read, an untested read
-  wrapping into the RAM as before the frame table, and a frame with a closed page turning every
-  read tested. A host tells the runtime what it wrote (`framesWritten`), as it tells page flags;
-  at the first entry flat addressing does not reproduce, the flat regions go as code written
-  over does, every executor follows at its next slice, and regions read the table from then on,
-  the addressing a part of each translation's store key. A process may ask for its memory
+  back (`frameAway`) before it reads. A process may ask for its memory
   as one run of the run's memory (`flatSpace`): each frame then lies as far past
   its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
   frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
-  closes it to this code alone, so the access is left to the interpreter. The places are the bottle's
+  closes it to this code alone, so the access is left to the interpreter.
+  A host tells the runtime what it wrote (`framesWritten`), as it tells page flags;
+  at the first entry that lies elsewhere and is not closed so, the flat regions go as code written
+  over does, every executor follows at its next slice, and regions read the table from then on,
+  the addressing a part of each translation's store key. The places are the bottle's
   own RAM, so one of less than 512 MiB has too few for a program's addresses and its processes
   read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run); in
   JavaScriptCore, which pays for a memory's length, one of less than 640. Places for a part of a

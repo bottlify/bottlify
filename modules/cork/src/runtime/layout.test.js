@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { ownLayout, pagesFor, pageFlagsAt, codeRangesAt,
     executorLayout, sharedLayout, stateBlockSize, spaceBits, mmuAt, mmuBytes, nullFrameOf,
-    PAGE, LOW_STATE, PLACES, layoutId, tablesSize, frameRuns } from './layout.js';
+    PAGE, LOW_STATE, PLACES, layoutId, placesHash, tablesSize, frameRuns } from './layout.js';
 import { cacheKeys } from './cache.js';
 import { FRAME_CHECK, FRAME_OUT } from '@bottlify/cellar';
 
@@ -169,7 +169,7 @@ test('a place moved under the translated code is another layout, whose code is a
             const places = structuredClone(PLACES);
             [...path].reduce((at, step)=>/** @type {any} */ (at)[step], /** @type {any} */ (places))[
                 name] = value + 4;
-            assert.notEqual(keyOf(layoutId(fields, places)), keyOf(id), [...path, name].join('.'));
+            assert.notEqual(keyOf(layoutId(fields, placesHash(places))), keyOf(id), [...path, name].join('.'));
             moved++;
         }
     };
