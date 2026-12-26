@@ -21,6 +21,7 @@ import { takesOver } from './publish.js';
 import { AGAINS } from './queue.js';
 import { RUST_BYTES, addEmitters } from './emitters.js';
 import { AGAIN_MS } from './table-room.js';
+import { bytesHere, bytesSent, firstSent } from './sent-places.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
 import { openTranslationWorker } from './translator.js';
 import { giveRustEmitter } from '../emit-rust-file.js';
@@ -30,6 +31,7 @@ import { startAt, startsOf } from './summary.js';
 /** @typedef {import('./state.js').Pending} Pending */
 /** @typedef {import('./state.js').Translator} Translator */
 /** @typedef {import('./translating.js').StoredWanted} StoredWanted */
+/** @typedef {import('./sent-places.js').Sent} Sent */
 /** @typedef {import('./translating.js').StoredMade} StoredMade */
 
 /**
@@ -60,8 +62,8 @@ const AGAIN_MOST = 4;
  */
 export function createTranslators(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { clock, emitLayout, formOptions, found, leaveOut, profiling, ramOf, resumable,
-        settings, sharedMemory, table, transfersCounted
+    const { clock, emitLayout, formOptions, found, leaveOut, memory, profiling, ramOf,
+        resumable, settings, sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
     const { candidates, met, counts, noteHeld, noteWay, refused } = rt;
 
@@ -293,6 +295,9 @@ export function createTranslators(state){
         && (candidates.coversOf(eip, ANY_TOP) > 0 || candidates.coversOf(eip, top) > 0);
     /** The run the workers' workspaces are taken from: the host's, else this thread's own's. */
     const runOfWorkspace = settings.run ?? workspaceRun();
+    /** Of a translator that was given a workspace in it. */
+    const memoryOfRun = ()=>/** @type {NonNullable<typeof runOfWorkspace>} */ (
+        runOfWorkspace).memory;
     /**
      * A worker's translation workspace, a range of the run's memory this thread takes
      * for it; none where the run has no room, counted in `refused`: it begins once there is
@@ -405,12 +410,16 @@ export function createTranslators(state){
         {
             Atomics.store(translator.progress, 0, 0);
         }
+        const own = { ram: ramOf === runOfWorkspace?.memory,
+            around: memory === runOfWorkspace?.memory };
         translator.adapter.post(translator.words === undefined
             ? { id, relink, layout: emitLayout, features: found, room, keeps,
                 ahead: pending.ahead,
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
-            : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                ...first === undefined ? {} : { first: first.request }, room, keeps,
+            : { id, record: writeRequest(translator.words, relink, own.ram),
+                options: optionsNow(), ...first === undefined ? {}
+                    : { first: firstSent(first.request, own) },
+                room: room?.map(bytesSent) ?? null, keeps,
                 ahead: pending.ahead, ...version }, transfer);
     };
 
@@ -700,7 +709,7 @@ export function createTranslators(state){
             return null;
         }
         const room = batchRooms.forBatch(from.names.length);
-        const answer = await askedOf(translator, { from, room });
+        const answer = await askedOf(translator, { from, room: room?.map(bytesSent) ?? null });
         if (answer === null)
         {
             // The translator gone, which may be writing there still: its room stays taken.
@@ -708,7 +717,7 @@ export function createTranslators(state){
         }
         const { made } = answer;
         const module = made === undefined ? null : turning(WebAssembly.compile(
-            /** @type {Uint8Array<ArrayBuffer>} */ (made.module)));
+            /** @type {Uint8Array<ArrayBuffer>} */ (bytesHere(made.module, memoryOfRun()))));
         // Its bytes copied by the time the call returned.
         batchRooms.back(room);
         if (made === undefined || module === null)
@@ -719,7 +728,7 @@ export function createTranslators(state){
         return { ...made, module: await module };
     };
     /** What a translator answers an ask that is no batch, null where it goes meanwhile.
-     * @param {Translator} translator @param {{ from: StoredWanted, room: Uint8Array[] | null }} ask
+     * @param {Translator} translator @param {{ from: StoredWanted, room: Sent[] | null }} ask
      * @returns {Promise<{ made?: StoredMade } | null>} */
     const askedOf = (translator, ask)=>new Promise(resolve=>{
         const id = ++rt.workerRequest;
@@ -796,7 +805,7 @@ export function createTranslators(state){
                 {
                     return;
                 }
-                data.batch = readAnswer(translator.words ?? null, data.record);
+                data.batch = readAnswer(translator.words ?? null, data.record, memoryOfRun());
             }
             if (data?.ready === true)
             {

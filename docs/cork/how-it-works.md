@@ -67,6 +67,9 @@ A translator takes one batch at a time. Its [record](../../modules/cork/src/runt
 uses the worker's shared workspace before and after emission. The worker reads the request
 before taking any tables. The executor copies the answer out before sending another batch.
 Numbers that do not fit travel in the same order in the message. Text travels as a list.
+What lies in the run's memory is named by its place
+([`sent-places.js`](../../modules/cork/src/runtime/sent-places.js)), never sent as a view: the other
+side would get one more buffer over the whole memory, and JavaScriptCore counts each at its length.
 An answer has a [row](../../modules/cork/src/runtime/batch-rows.js) a region, laid out as a stored
 record's [words](../../modules/cork/src/runtime/record-words.js): publishing, a relink and the
 store read rows and records by the same functions, and make no object of a region on the way.

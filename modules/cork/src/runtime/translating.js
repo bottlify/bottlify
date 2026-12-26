@@ -14,6 +14,7 @@ import { bufferReaching, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
+import { bytesHere, bytesSent, firstHere } from './sent-places.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { RUST_GIVEN, loadRustEmitter, takeRustEmitter } from '../emit-rust-file.js';
 import { moduleDigest, packRegion } from './cache.js';
@@ -129,6 +130,9 @@ function connection(emitting, send, loan = null){
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
+    /** The ranges lent with a message. @param {{ room?: import('./sent-places.js').Sent[] | null }} data */
+    const roomOf = ({ room: lent })=>lent?.map(one=>bytesHere(one,
+        /** @type {{ memory: WebAssembly.Memory }} */ (workspace).memory));
     /** @type {{ posted: Int32Array, postedAt: number,
      *     bell: import('@bottlify/cellar').Doorbell } | null} */
     let doorbell = null;
@@ -147,8 +151,8 @@ function connection(emitting, send, loan = null){
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     from?: StoredWanted,
-     *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
-     *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null, keeps?: boolean,
+     *     first?: ReturnType<typeof import('./sent-places.js').firstSent>, storeVersion?: number,
+     *     frames?: boolean, keeps?: boolean, room?: import('./sent-places.js').Sent[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     rust?: import('./emitters.js').RustPlace,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
@@ -201,9 +205,11 @@ function connection(emitting, send, loan = null){
         if (data.from !== undefined)
         {
             const answer = workspace === null || stored === undefined ? {}
-                : storedHere(stored, data.from, piecesOf(data.room).take);
-            send({ compile: data.compile, ...answer },
-                answer.made === undefined ? [] : transferOf(answer.made));
+                : storedHere(stored, data.from, piecesOf(roomOf(data)).take);
+            const { made } = answer;
+            send({ compile: data.compile, ...made === undefined ? {}
+                : { made: { ...made, module: bytesSent(made.module) } } },
+            made === undefined ? [] : transferOf(made));
             ring();
             return;
         }
@@ -228,7 +234,7 @@ function connection(emitting, send, loan = null){
         next = job ? started + interval : 0;
         Object.assign(options, data.options);
         options.progress = began;
-        room = piecesOf(data.room, data.keeps, bytes=>{
+        room = piecesOf(roomOf(data), data.keeps, bytes=>{
             const at = workspace === null ? 0 : ranges?.lent(bytes) ?? 0;
             return at === 0 ? null : new Uint8Array(bufferReaching(
                 /** @type {{ memory: WebAssembly.Memory }} */ (workspace).memory, at + bytes), at,
@@ -241,12 +247,14 @@ function connection(emitting, send, loan = null){
             {
                 throw new Error('cork: no workspace for this translator');
             }
-            placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
+            const { memory } = workspace;
+            placeWorkerWorkspace(memory, workspace.at, workspace.bytes);
             emitting.first(rust, room);
-            const asked = readRequest(words, data.record, setup.form);
+            const asked = readRequest(words, data.record, setup.form, memory);
             const forms = rust?.forms ? rust : null;
             const formed = data.first === undefined ? null
-                : formBatchBy(emitting.firstForming, { ...data.first,
+                : formBatchBy(emitting.firstForming, {
+                    ...firstHere(data.first, memory),
                     jobs: readJobs(data.first.jobs, data.first.count),
                     form: setup.form, former: forms?.former },
                 index=>began(asked.jobs.length + index));

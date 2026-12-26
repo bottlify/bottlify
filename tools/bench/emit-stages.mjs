@@ -473,7 +473,8 @@ function workload(bits, hooks){
                         options: { checkReads: false, flat: true, looseStacks: true } });
                     mark('worker');
                     const start = performance.now();
-                    const asked = readRequest(words, receive().record, form);
+                    const asked = readRequest(words, receive().record, form,
+                        run.memory);
                     worker += performance.now() - start;
                     mark('');
                     if (asked.jobs.length !== request.jobs.length)
@@ -490,7 +491,7 @@ function workload(bits, hooks){
                     mark('executor');
                     const sent = performance.now();
                     const reply = receive();
-                    const answer = readAnswer(words, reply.record);
+                    const answer = readAnswer(words, reply.record, run.memory);
                     executor += performance.now() - sent;
                     mark('');
                     if (!(reply.compiled instanceof WebAssembly.Module)

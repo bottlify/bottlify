@@ -15,6 +15,9 @@ import { resultOf, resultsOf } from '../testing/batch-results.fixture.js';
 import { packRegion, packWords, unpackRegion } from './cache.js';
 import { relinkBatch } from './emit-built.js';
 
+/** For what lies in no memory. */
+const MEMORY = new WebAssembly.Memory({ initial: 0 });
+
 /** @param {boolean} indexed @param {number} seed */
 async function publish(indexed, seed){
     /** @type {Map<string, Uint8Array>} */
@@ -35,6 +38,8 @@ async function publish(indexed, seed){
         let setup;
         /** @type {Float64Array | null} */
         let words;
+        /** @type {WebAssembly.Memory} */
+        let memory;
         m.runtime.attachTranslator?.({
             post(message, transfer){
                 const data = structuredClone(message, { transfer });
@@ -42,11 +47,13 @@ async function publish(indexed, seed){
                 {
                     setup = data.setup;
                     words = batchWords(data.workspace);
+                    ({ memory } = data.workspace);
                     assert.ok(words);
                     queueMicrotask(()=>receive({ ready: true, indexed }));
                     return;
                 }
-                const request = indexed ? readRequest(words, data.record, setup.form) : data.relink;
+                const request = indexed ? readRequest(words, data.record, setup.form, memory)
+                    : data.relink;
                 const { layout, features } = indexed ? setup : data;
                 batches.push(request.jobs.map((/** @type {any} */ job)=>job.entry));
                 const options = indexed ? { ...setup.options, ...data.options } : data.options;
@@ -92,7 +99,7 @@ test('job offsets preserve optional formation lists, high addresses and an overf
     for (const words of [null, new Float64Array(11), new Float64Array(256)])
     {
         const record = structuredClone(writeRequest(words, request));
-        assert.deepEqual(readRequest(words, record, form), { ...request, ram: undefined });
+        assert.deepEqual(readRequest(words, record, form, MEMORY), { ...request, ram: undefined });
     }
 });
 
@@ -129,7 +136,7 @@ test('results own their lists after reuse, including failures and diagnostics', 
     {
         const record = structuredClone(writeAnswer(words, batch));
         assert.equal(record.rows.words === null, words !== null && 2 * words.length >= whole);
-        const answer = readAnswer(words, record);
+        const answer = readAnswer(words, record, MEMORY);
         words?.fill(0);
         assert.deepEqual(resultsOf(answer), said);
         assert.deepEqual({ ...answer, rows: undefined }, { ...batch, rows: undefined });
@@ -202,9 +209,9 @@ test('an answer read and its regions stored make the words they are kept as, and
     const record = writeAnswer(words, { module: new Uint8Array(1), options: '', emitMs: 0,
         encodeMs: 0, rows: writer.end() });
     const kept = 4 * record.length;
-    const answer = await bytesPerCall(()=>readAnswer(words, record), { calls: 2000 });
+    const answer = await bytesPerCall(()=>readAnswer(words, record, MEMORY), { calls: 2000 });
     assert.ok(answer < kept + 32 * count, `${answer} bytes for an answer of ${kept}`);
-    const { rows } = readAnswer(words, record);
+    const { rows } = readAnswer(words, record, MEMORY);
     const as = { moduleKey: 'cork/1/module/12', options: '00ff00ff12345678',
         shape: { hash: '0123456789abcdef' } };
     let row = 0;

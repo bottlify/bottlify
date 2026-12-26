@@ -321,6 +321,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const pages = pagesFor(state, tablesSize(state));
         const memory = new WebAssembly.Memory({ initial: pages });
         const shared = new SharedArrayBuffer(memory.buffer.byteLength);
+        const over = /** @type {WebAssembly.Memory} */ (/** @type {unknown} */ ({ buffer: shared }));
         const bytes = new Uint8Array(memory.buffer);
         const helpers = new WebAssembly.Instance(new WebAssembly.Module(
             buildHelpersModule(state).slice()), { env: { memory } }).exports;
@@ -360,9 +361,10 @@ for (const bits of /** @type {const} */ ([32, 64]))
             new Uint8Array(shared).set(code, state.ramBase + entry);
             const live = { jobs: [job], form, ram };
             const taken = relinkBatch(live, state, FEATURES);
-            const request = structuredClone(writeRequest(words, i % 2 ? batch : live));
-            const across = relinkBatch(readRequest(words, request, form), state, FEATURES);
-            const reply = readAnswer(words, structuredClone(writeAnswer(words, across)));
+            const request = structuredClone(writeRequest(words, i % 2 ? batch : live, true));
+            const across = relinkBatch(readRequest(words, request, form, over), state,
+                FEATURES);
+            const reply = readAnswer(words, structuredClone(writeAnswer(words, across)), over);
             for (const one of [taken, reply])
             {
                 assert.deepEqual(one.module, fresh.module);

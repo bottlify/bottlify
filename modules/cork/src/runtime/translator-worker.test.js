@@ -105,7 +105,7 @@ test('a loan reports the last job in its own word and sends only the answer',
             assert.equal(reply.compiled, undefined, 'a module made there is held there');
             assert.equal(loan.load(4), jobs.length);
             assert.equal(Atomics.load(ready.progress, 0), jobs.length);
-            const batch = readAnswer(words, reply.record);
+            const batch = readAnswer(words, reply.record, run.memory);
             assert.equal(resultsOf(batch).length, jobs.length);
             assert.ok(resultsOf(batch).every(result=>result.ok));
             done();

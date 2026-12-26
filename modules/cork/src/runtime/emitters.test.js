@@ -59,14 +59,14 @@ test('a worker given the emitter in Rust answers the same module, and what each 
                 const words = batchWords(workspace);
                 worker.postMessage({ id: 1, options: {}, keeps: true,
                     room: [new Uint8Array(memory.buffer, lent, ROOM)],
-                    record: writeRequest(words, { jobs, form, ram }) });
+                    record: writeRequest(words, { jobs, form, ram }, true) });
                 let [reply] = await once(worker, 'message');
                 while (reply.alive !== undefined)
                 {
                     [reply] = await once(worker, 'message');
                 }
                 assert.ok(reply.record, reply.message);
-                const { module, rows } = readAnswer(words, reply.record);
+                const { module, rows } = readAnswer(words, reply.record, memory);
                 return { module: Buffer.from(module), emitters: reply.emitters,
                     failed: jobs.map((_, k)=>(rowOk(rows, k) ? null : rowMessage(rows, k))) };
             }

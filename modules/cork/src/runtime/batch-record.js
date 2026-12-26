@@ -12,6 +12,7 @@
 
 import { bufferReaching } from '@bottlify/cellar';
 import { whole } from '../whole.js';
+import { bytesHere, bytesSent, placeHere, placeSent } from './sent-places.js';
 
 /**
  * @typedef {Parameters<typeof import('./emit-built.js').relinkBatch>[0]} Request
@@ -141,8 +142,9 @@ Object.freeze(empty);
 /** @type {Request['jobs'][number]['precision'][]} */
 const precisions = [undefined, 'wide', 'narrow', 'mixed'];
 
-/** @param {Float64Array | null} words @param {Request} request */
-export function writeRequest(words, { jobs, from, pages, ram, formable }){
+/** @param {Float64Array | null} words @param {Request} request
+ * @param {boolean} [ownRam]  the program's pages lie in the run's memory */
+export function writeRequest(words, { jobs, from, pages, ram, formable }, ownRam = false){
     const row = new RecordWords(words);
     const text = [];
     row.at = jobs.length;
@@ -184,12 +186,12 @@ export function writeRequest(words, { jobs, from, pages, ram, formable }){
         }
     }
     return { count: jobs.length, end, text, tail: row.tail, copies,
-        ram: ram && { ...ram, pages: undefined } };
+        ram: ram && { ...placeSent(ram, ownRam), pages: undefined } };
 }
 
 /** @param {Float64Array | null} words @param {ReturnType<typeof writeRequest>} record
- * @param {Request['form']} form @returns {Request} */
-export function readRequest(words, { count, end, tail, text, copies, ram }, form){
+ * @param {Request['form']} form @param {WebAssembly.Memory} memory @returns {Request} */
+export function readRequest(words, { count, end, tail, text, copies, ram }, form, memory){
     const row = new RecordWords(words, tail);
     /** @type {Request['jobs']} */
     const jobs = new Array(count);
@@ -223,7 +225,7 @@ export function readRequest(words, { count, end, tail, text, copies, ram }, form
     row.at = end;
     const formable = row.readNumbers(), numbers = row.readNumbers();
     return { jobs, ...from ? { from } : {}, form, formable,
-        ram: ram && { ...ram, pages: numbers ?? [] },
+        ram: ram && { ...placeHere(ram, memory), pages: numbers ?? [] },
         pages: ram ? undefined : copies.map(bytes=>[row.take(), bytes]) };
 }
 
@@ -240,7 +242,8 @@ export function writeAnswer(words, batch){
     {
         wordsOver(words).set(rows.words);
     }
-    return { ...how ? { how } : {}, module, packed, framed, digest, options, emitMs, encodeMs,
+    return { ...how ? { how } : {}, module: bytesSent(module), packed: bytesSent(packed),
+        framed: bytesSent(framed), digest, options, emitMs, encodeMs,
         rows: { ...rows, words: there ? null : rows.words }, length: rows.words.length };
 }
 
@@ -252,10 +255,12 @@ const wordsOver = words=>new Uint32Array(words.buffer, words.byteOffset, 2 * wor
  * batch's request.
  *
  * @param {Float64Array | null} words @param {ReturnType<typeof writeAnswer>} record
+ * @param {WebAssembly.Memory} memory  the run's
  * @returns {Batch}
  */
-export function readAnswer(words, { length, rows, ...rest }){
-    return { ...rest, rows: { ...rows, words: rows.words
+export function readAnswer(words, { length, rows, module, packed, framed, ...rest }, memory){
+    return { ...rest, module: bytesHere(module, memory), packed: bytesHere(packed, memory),
+        framed: bytesHere(framed, memory), rows: { ...rows, words: rows.words
         ?? wordsOver(/** @type {Float64Array} */ (words)).slice(0, length) } };
 }
 
