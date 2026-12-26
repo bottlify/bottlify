@@ -13,12 +13,29 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { threadsProgram } from '../../../tools/fixtures/threads-program.mjs';
+import { widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
-/** @param {Record<string, unknown>} config  cork's @param {number} [cores] */
-async function run(config, cores = 3){
-    const app = await createApp({
-        executable: threadsProgram({ rounds: 400, threads: 3, turns: 4 * 4096 }),
-        imagePath: 'C:\\threads.exe', cpu: { cores }, cork: { config } });
+/** A loop that calls the host each turn: the stub it goes through is as hot as the loop.
+ * @param {32 | 64} bits */
+const callsProgram = bits=>widthProgram(bits, {
+    imports: { 'KERNEL32.dll': ['GetACP', 'ExitProcess'] },
+    data: { left: [0x40, 0x42, 0x0f, 0] } }, w=>{
+    w.label('turn');
+    w.call('GetACP');
+    w.fold();
+    w.add('left', -1);
+    w.compare('left', 0, 0);
+    w.jump('jnz', 'turn');
+    w.exit();
+});
+
+/** @param {Record<string, unknown>} config  cork's @param {number} [cores]
+ * @param {Uint8Array} [executable] */
+async function run(config, cores = 3,
+    executable = threadsProgram({ rounds: 400, threads: 3, turns: 4 * 4096 }))
+{
+    const app = await createApp({ executable, imagePath: 'C:\\program.exe', cpu: { cores },
+        cork: { config } });
     /** @type {string[]} */
     const losses = [];
     app.on('loss', (/** @type {any} */ { api, detail })=>losses.push(`${api}: ${detail}`));
@@ -45,6 +62,22 @@ for (const cores of [1, 3])
             assert.deepEqual(alone.losses, []);
             assert.ok(alone.own.regions > 0, 'and translated code ran it');
             assert.deepEqual(alone.own.refused ?? {}, {});
+        });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a program of ${bits} bits that calls the host in a loop: the Rust's code runs it all`,
+        { timeout: 60_000 }, async()=>{
+            const program = callsProgram(bits);
+            const alone = await run({ emitRust: 'alone', worker: true }, 1, program);
+            const usual = await run({ worker: true }, 1, program);
+            assert.deepEqual(alone.ended, usual.ended);
+            assert.deepEqual(alone.losses, []);
+            // A module no engine takes is said here alone: its code is interpreted.
+            assert.deepEqual(alone.own.refused ?? {}, {});
+            const { retired, interpreted } = alone.own;
+            assert.ok(retired > interpreted, `${retired} translated, ${interpreted} not`);
         });
 }
 
