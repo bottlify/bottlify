@@ -67,15 +67,21 @@ async function sumsOf(name, refuses, full = ()=>false){
     host.writePhysical(IMAGE_BASE, image);
     host.writePhysical(ENTRY_VECTOR, Uint8Array.of(0, 0x10, 0x40, 0));
     const sums = [];
-    const none = ()=>host.cork().diagnostics().regions === 0;
+    let firstAt = 0;
+    const none = ()=>{
+        const some = host.cork().diagnostics().regions > 0;
+        firstAt ||= some ? performance.now() : 0;
+        return !some;
+    };
     const until = performance.now() + WAIT_MS;
     for (let call = 0; call < CALLS || none() && performance.now() < until; call++)
     {
-        call < CALLS || await new Promise(resolve=>setTimeout(resolve, 10));
+        call < CALLS || await new Promise(resolve=>setTimeout(resolve, 2));
         host.runSlice(100_000);
         while (!host.halted())
         {
             host.formPending();
+            firstAt > 0 || none();
             await new Promise(resolve=>setImmediate(resolve));
             host.runSlice(100_000);
         }
@@ -85,7 +91,7 @@ async function sumsOf(name, refuses, full = ()=>false){
     await host.cork().flush();
     host.cork().dispose?.();
     memory.close();
-    return { sums, said, did, refused };
+    return { sums, said, did, refused, firstAt };
 }
 
 for (const name of ['crc', 'load', 'vcall', 'game'])
@@ -143,6 +149,40 @@ test('no page is ever free: a batch has the run make room for it, and code is tr
         assert.deepEqual(short.said, []);
         assert.ok(short.did.regions > 0, 'code was translated');
     });
+
+test('a run full for a while: the batch that waits is made tens of milliseconds after room is'
+    + ' given, however long that was, and the thread that runs the program stands for none',
+{ timeout: 120_000 }, async t=>{
+    for (const fullMs of [50, 850])
+    {
+        let placed = false, since = 0, given = 0, stood = 0;
+        const { said, did, firstAt } = await sumsOf('game', (what, bytes, waits)=>{
+            if (what !== 'emit')
+            {
+                return false;
+            }
+            const now = performance.now();
+            const refused = placed && (since === 0 || now - since < fullMs);
+            placed ||= bytes === RUST_BYTES;
+            if (refused)
+            {
+                since ||= now;
+                stood += Number(waits);
+            }
+            else if (since > 0)
+            {
+                given ||= since + fullMs;
+            }
+            return refused;
+        }, ()=>placed && (since === 0 || performance.now() - since < fullMs));
+        t.diagnostic(`full ${fullMs} ms: translated ${(firstAt - given).toFixed(0)} ms after`);
+        assert.deepEqual(said, []);
+        assert.ok(did.regions > 0);
+        assert.equal(stood, 0, 'places waited for');
+        // A look each 10 ms, then the batch itself: the machine's own share is the rest.
+        assert.ok(firstAt - given < 250, `${firstAt - given} ms after room was given`);
+    }
+});
 
 /** A loop near as long as a region is, whose tables pass the emitter's own room, over and over. */
 function largeLoop(){

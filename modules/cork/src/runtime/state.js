@@ -399,6 +399,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     workspace: number | null, words?: import('./batch-record.js').RecordWords,
  *     progress?: Int32Array,
  *     rust: { at: number, bytes: number } | null,
+ *     stretch: import('./batch-rooms.js').Stretch,
  *     asked: Map<number, (answer: any) => void>, stored?: object, pending: Pending | null,
  *     leaving: boolean }} Translator
  */
@@ -502,6 +503,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>
  *     & ReturnType<typeof import('./table-room.js').createTableRoom>
+ *     & { translateSoon: () => void }
  *     & ReturnType<typeof import('./relink.js').createRelink>
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
  *     & ReturnType<typeof import('./forming.js').createForming>

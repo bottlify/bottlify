@@ -299,10 +299,10 @@ const ROWS = { words: page.words, text: [], count: 0, length: 0 };
 
 /** What came of a batch, a row at a time: `next` reads one, whose parts stand till the next. */
 export class FirstReader {
-    /** @param {FirstRows} rows */
-    constructor({ words, text }){
-        this.row = new RowReader(words);
-        this.text = text;
+    constructor(){
+        this.row = new RowReader(NO_WORDS);
+        /** @type {string[]} */
+        this.text = NO_TEXT;
         this.entry = 0;
         this.entryTop = 0;
         /** Why there is no region, '' where there is one. @type {typeof NONE[number]} */
@@ -318,6 +318,21 @@ export class FirstReader {
         this.refusedAt = 0;
         /** Words of its own: a region published can keep them. */
         this.summary = NO_WORDS;
+    }
+
+    /** From the first of `rows` on. @param {FirstRows} rows */
+    begin({ words, text }){
+        this.row.words = words;
+        this.row.at = 0;
+        this.text = text;
+    }
+
+    /** Names none of them any more. */
+    end(){
+        this.row.words = this.summary = NO_WORDS;
+        this.text = NO_TEXT;
+        this.missed = NO_MISSED;
+        this.stops = this.bases = undefined;
     }
 
     next(){
@@ -361,4 +376,6 @@ export class FirstReader {
 
 /** @type {import('./first-batch.js').Missed} */
 const NO_MISSED = [];
+/** @type {string[]} */
+const NO_TEXT = [];
 const NO_WORDS = /** @type {import('./summary.js').RegionSummary} */ (new Uint32Array(0));

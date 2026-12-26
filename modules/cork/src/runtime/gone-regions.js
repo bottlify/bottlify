@@ -36,6 +36,15 @@ export function createGoneRegions(nowMs, most = REMEMBERED){
     /** What they came back in (`cameBack`). */
     const from = { instance: 0, module: 0, cut: 0, formed: 0 };
     let regions = 0;
+    /** Apart from `cameBack`, which every region published asks: what an inner function takes of
+     * its caller is an object made at each call, whether it comes to it or not.
+     * @param {number} gone  seconds @param {number} times @param {keyof typeof from} as */
+    const countBack = (gone, times, as)=>{
+        afterSeconds[AGES.find(age=>gone < age) ?? 'more']++;
+        byTime[times > 3 ? 'more' : times]++;
+        regions++;
+        from[as]++;
+    };
     return {
         /** @param {Iterable<Let>} records */
         note(records){
@@ -63,11 +72,7 @@ export function createGoneRegions(nowMs, most = REMEMBERED){
             {
                 return false;
             }
-            const gone = (tenths() - at) / 10;
-            afterSeconds[AGES.find(age=>gone < age) ?? 'more']++;
-            byTime[times > 3 ? 'more' : times]++;
-            regions++;
-            from[as]++;
+            countBack((tenths() - at) / 10, times, as);
             by.set(key, times);
             return true;
         },

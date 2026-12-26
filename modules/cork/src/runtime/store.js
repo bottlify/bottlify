@@ -330,10 +330,11 @@ export function createStore(state){
      * @param {number} entry @param {string} hash
      * @param {import('./summary.js').RegionSummary} summary @param {number[] | undefined} stops
      * @param {[number, number][] | undefined} bases
-     * @param {[number, number[]][] | undefined} targets */
-    const standing = (entry, hash, summary, stops, bases, targets)=>{
+     * @param {[number, number[]][] | undefined} targets
+     * @param {any} [into]  a region of these to write over (`regionOfSummary`) */
+    const standing = (entry, hash, summary, stops, bases, targets, into = undefined)=>{
         standsOver.now = readsHere();
-        const region = regionOfSummary(entry, hash, summary, standsOver);
+        const region = regionOfSummary(entry, hash, summary, standsOver, into);
         if (region !== null)
         {
             region.stops = stops;

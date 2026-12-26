@@ -24,19 +24,27 @@ export function formationOf(region, targets){
     }
     /** @type {{ targets?: typeof targets, stops?: number[], bases?: [number, number][] }} */
     const formation = {};
+    tellFormation(formation, region, targets);
+    return formation;
+}
+
+/** The same written into a record, which has fields for it already or takes them.
+ * @param {{ targets?: [number, number[]][], stops?: number[], bases?: [number, number][] }} into
+ * @param {{ stops?: number[], bases?: [number, number][] }} region
+ * @param {[number, number[]][]} [targets] */
+export function tellFormation(into, { stops, bases }, targets){
     if (targets !== undefined)
     {
-        formation.targets = targets;
+        into.targets = targets;
     }
-    if (region.stops !== undefined)
+    if (stops !== undefined)
     {
-        formation.stops = region.stops;
+        into.stops = stops;
     }
-    if (region.bases !== undefined)
+    if (bases !== undefined)
     {
-        formation.bases = region.bases;
+        into.bases = bases;
     }
-    return formation;
 }
 
 /** The bases forming is told, by register. @param {[number, number][]} bases */

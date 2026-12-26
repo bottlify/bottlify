@@ -101,6 +101,19 @@ export class RecordWords {
         return halves.subarray(2 * at, 2 * at + length);
     }
 
+    /** The next so many 32-bit words, of their own; null past the workspace.
+     * @param {number} length */
+    copy32(length){
+        const { at, halves } = this;
+        const next = at + Math.ceil(length / 2);
+        if (halves === null || next > this.limit)
+        {
+            return null;
+        }
+        this.at = next;
+        return halves.slice(2 * at, 2 * at + length);
+    }
+
     /** Writes a run of 32-bit words, two in each of the workspace's; false where it is not that
      * long. @param {Uint32Array} words @param {number} length */
     putHalves(words, length){
@@ -731,7 +744,8 @@ function putWords(row, id, name, { words: list, length = list.length }){
 
 /**
  * The answer a message says is there. Its rows are copied out once: they are published after the
- * workspace has the next batch's request. What came of the regions (`formed`) is read before.
+ * workspace has the next batch's request. What came of the regions (`formed`), and all else but
+ * the batch and its `made` and `large`, is read before, and is written over by the next answer.
  *
  * @param {RecordWords} row @param {Sent} sent @param {WebAssembly.Memory} [memory]
  * @returns {Answer}
@@ -749,19 +763,33 @@ export function readAnswer(row, sent, memory = undefined){
         : digestText(row.take(), row.take(), module.length);
     const timed = (has & TIMES) !== 0;
     const busyMs = timed ? row.take() : undefined, packMs = timed ? row.take() : undefined;
-    const firstCalls = (has & CALLS) === 0 ? undefined
-        : { functions: row.take(), bytes: row.take(), largest: row.take() };
+    if ((has & CALLS) !== 0)
+    {
+        CALLS_READ.functions = row.take();
+        CALLS_READ.bytes = row.take();
+        CALLS_READ.largest = row.take();
+    }
     const made = (has & ROOMS) === 0 ? undefined
         : { needed: row.take(), own: row.take(), short: row.take() === 1 };
-    const emitters = (has & COUNTS) === 0 ? undefined
-        : { counts: row.list(3 * SIDES.length), why: beside?.why, layers: beside?.layers };
+    if ((has & COUNTS) !== 0)
+    {
+        row.list(COUNTS_READ.counts.length, /** @type {number[]} */ (COUNTS_READ.counts));
+        COUNTS_READ.why = beside?.why;
+        COUNTS_READ.layers = beside?.layers;
+    }
     const large = takeExports(row);
     const count = row.take(), length = row.take();
-    const rows = { words: row.words32(length)?.slice() ?? beside?.rows,
+    const rows = { words: row.copy32(length) ?? beside?.rows,
         text: beside?.text ?? [], count };
-    const formed = (has & FORMED) === 0 ? undefined
-        : { stops: { unrun: row.take(), held: row.take() }, rows: { count: row.take(),
-            words: row.words32(row.take()) ?? beside?.firsts, text: beside?.said ?? empty } };
+    if ((has & FORMED) !== 0)
+    {
+        const { stops, rows: firsts } = FORMED_READ;
+        stops.unrun = row.take();
+        stops.held = row.take();
+        firsts.count = row.take();
+        firsts.words = row.words32(row.take()) ?? beside?.firsts;
+        firsts.text = beside?.said ?? empty;
+    }
     /** @type {Batch} */
     const batch = { module, packed, framed, digest, options, emitMs, encodeMs,
         rows };
@@ -769,9 +797,34 @@ export function readAnswer(row, sent, memory = undefined){
     {
         batch.how = beside.how;
     }
-    return { id: batchOf(sent), batch, large, firstCalls, busyMs, packMs,
-        formed, emitters, made };
+    const answer = ANSWER_READ;
+    answer.id = batchOf(sent);
+    answer.batch = batch;
+    answer.large = large;
+    answer.busyMs = busyMs;
+    answer.packMs = packMs;
+    answer.made = made;
+    answer.firstCalls = (has & CALLS) === 0 ? undefined : CALLS_READ;
+    answer.emitters = (has & COUNTS) === 0 ? undefined : COUNTS_READ;
+    answer.formed = (has & FORMED) === 0 ? undefined : FORMED_READ;
+    return answer;
 }
+/** The answer read last, as no thread reads two at once. */
+const CALLS_READ = { functions: 0, bytes: 0, largest: 0 };
+/** @type {NonNullable<Answer['emitters']>} */
+const COUNTS_READ = { counts: new Array(3 * SIDES.length).fill(0), why: undefined,
+    layers: undefined };
+/** @type {any} */
+const FORMED_READ = { stops: { unrun: 0, held: 0 }, rows: { count: 0, words: undefined,
+    text: empty } };
+const ANSWER_READ = /** @type {Answer} */ (/** @type {any} */ ({ id: 0, batch: undefined,
+    large: undefined, firstCalls: undefined, busyMs: undefined, packMs: undefined,
+    formed: undefined, emitters: undefined, made: undefined }));
+/** An answer is taken in: it names its batch no more. */
+export const answerRead = ()=>{
+    ANSWER_READ.batch = /** @type {any} */ (undefined);
+    FORMED_READ.rows.words = undefined;
+};
 
 /**
  * The buffers an answer hands over, each once: a batch's record lies in its

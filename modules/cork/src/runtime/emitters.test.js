@@ -68,7 +68,9 @@ test('a worker given the emitter in Rust answers the same module, and what each 
                 }
                 assert.ok(isBatch(reply), reply.message);
                 const { batch: { module, rows }, emitters } = readAnswer(words, reply, memory);
-                return { module: Buffer.from(module), emitters: /** @type {any} */ (emitters),
+                return { module: Buffer.from(module),
+                    // Written over by the next answer.
+                    emitters: /** @type {any} */ (structuredClone(emitters)),
                     failed: jobs.map((_, k)=>(rowOk(rows, k) ? null : rowMessage(rows, k))) };
             }
             finally

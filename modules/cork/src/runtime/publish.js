@@ -19,7 +19,7 @@
 import { turning } from '@bottlify/cellar/advanced';
 import { soundPart } from './refused-module.js';
 import { Cut } from './cut-module.js';
-import { formationOf } from '../region-told.js';
+import { tellFormation } from '../region-told.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { NO_STRETCH, lacksRoom } from './emitters.js';
 import { relinkJob } from './relink-job.js';
@@ -29,6 +29,7 @@ import { PageFlag } from './pages.js';
 import { RELAXED_READS, REFUSALS, UNSUPPORTED, addCounted, anyOk, relaxedX87Reads, rowAt,
     okCount, refuseRow, rowMessage, rowOk } from './batch-rows.js';
 import { packWords } from './cache.js';
+import { usedAgain } from './used-again.js';
 import { NamedModules } from './named-modules.js';
 import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportNameOf, exportOf, listHas, placeOf }
     from './record-words.js';
@@ -50,7 +51,7 @@ const NO_MODULES = new Map();
 export const takesOver = ({ one, relink })=>relink !== undefined || one.replaces !== undefined;
 /** A record the store did not take is made again by the next run: the store says so itself. */
 const notKept = ()=>{};
-const NO_MODULE = new Uint8Array(0);
+const NO_MODULE = new Uint8Array(0), NO_WORDS = new Uint32Array(0);
 /** What a row says whose function the engine refused, before its reason. */
 const REFUSED = 'the wasm engine refused it: ';
 
@@ -263,7 +264,7 @@ export function createPublish(state, onPublished){
         }
         /** @type {RegionRecord} */
         const record = {
-            entry: region.entry, slots: [], table: -1, blocksSent: false, madeAt: rt.corkRetired,
+            entry: region.entry, slots: NONE, table: -1, blocksSent: false, madeAt: rt.corkRetired,
             facts: rt.facts.put(summary, words, at),
             entryTop: one.entryTop, hash: region.hash,
             linked: (words[at + FLAGS] & LINKED) !== 0,
@@ -285,7 +286,7 @@ export function createPublish(state, onPublished){
         {
             record.byHash = true;
         }
-        Object.assign(record, formationOf(region, one.targets));
+        tellFormation(record, region, one.targets);
         if (keepsSources && codeShared === null)
         {
             // A store into code met this page before: what forming read is kept,
@@ -587,10 +588,12 @@ export function createPublish(state, onPublished){
                 met.set(old, (met.get(old) ?? 0) + 1);
             }
         }
-        if (met === null)
-        {
-            return NONE;
-        }
+        return met === null ? NONE : wholeOf(met, record);
+    };
+    /** Apart from `heldWhole`: what an inner function takes of its caller is an object made at each
+     * call, and few regions meet another.
+     * @param {Map<RegionRecord, number>} met @param {RegionRecord} record */
+    const wholeOf = (met, record)=>{
         /** @type {RegionRecord[]} */
         const whole = [];
         for (const [old, count] of met)
@@ -602,6 +605,27 @@ export function createPublish(state, onPublished){
             }
         }
         return whole;
+    };
+
+    const waitingUsed = usedAgain(()=>/** @type {Waiting} */ ({ one: null, words: NO_WORDS, at: 0,
+        instance: null, source: undefined, bytes: undefined, relink: undefined, keep: undefined }),
+    entry=>{
+        entry.one = entry.instance = null;
+        entry.words = NO_WORDS;
+        entry.source = entry.bytes = entry.relink = entry.keep = undefined;
+    });
+    /** @param {any} one @param {Uint32Array} words @param {number} at
+     * @param {WebAssembly.Instance | null} instance @param {Waiting['relink']} relink
+     * @param {Waiting['keep']} keep */
+    const waitingOf = (one, words, at, instance, relink, keep)=>{
+        const entry = waitingUsed.take();
+        entry.one = one;
+        entry.words = words;
+        entry.at = at;
+        entry.instance = instance;
+        entry.relink = relink;
+        entry.keep = keep;
+        return entry;
     };
 
     /**
@@ -737,7 +761,8 @@ export function createPublish(state, onPublished){
         key !== undefined && namedModules.made(key, okCount(rows));
         let published = 0;
         /** @type {Waiting[] | null} */
-        const waiting = later ? [] : null;
+        const waiting = later ? new Array(okCount(rows)) : null;
+        let waits = 0;
         const { words } = rows;
         const keep = store === null ? undefined : { store, key, options: batch.options };
         for (let i = 0; i < metas.length; i++)
@@ -750,7 +775,7 @@ export function createPublish(state, onPublished){
             const at = rowAt(rows, i);
             if (waiting !== null)
             {
-                waiting.push({ one: metas[i], words, at, instance, keep });
+                waiting[waits++] = waitingOf(metas[i], words, at, instance, undefined, keep);
                 continue;
             }
             keepBuilt(metas[i], words, at, keep);
@@ -948,7 +973,8 @@ export function createPublish(state, onPublished){
         // A region left on its old module until it is moved runs the same
         // code there: each moves on its own.
         /** @type {Waiting[] | null} */
-        const waiting = later ? [] : null;
+        const waiting = later ? new Array(okCount(rows)) : null;
+        let waits = 0;
         for (let i = 0; i < records.length; i++)
         {
             if (!rowOk(rows, i))
@@ -957,8 +983,8 @@ export function createPublish(state, onPublished){
             }
             if (waiting !== null)
             {
-                waiting.push({ one: records[i], words: rows.words, at: rowAt(rows, i), instance,
-                    relink });
+                waiting[waits++] = waitingOf(records[i], rows.words, rowAt(rows, i), instance,
+                    relink, undefined);
                 continue;
             }
             place(records[i], rows.words, rowAt(rows, i), instance, relink);
@@ -1279,12 +1305,14 @@ export function createPublish(state, onPublished){
                 const instance = entry.instance
                     ?? instanceFor(batch, entry.source,
                         (words[at + FLAGS] & LINKED) !== 0);
-                if (instance !== null)
-                {
-                    published += place(one, words, at, instance, relink);
-                }
+                const stands = instance === null ? 0 : place(one, words, at, instance, relink);
+                published += stands;
+                // One that does not stand waits to be asked for again (`askAgain`).
+                stands > 0 && rt.firstDone(one);
             }
             uncoverKeys(batch.covers);
+            // Together: until then a relink's are looked at to know that it is out (`relinkOut`).
+            batch.waiting.forEach(waitingUsed.give);
             toPublish.shift();
         }
         // The asks owed while they waited: as after a batch the store answered
@@ -1337,6 +1365,18 @@ export function createPublish(state, onPublished){
         }
         return left ? formed.filter(one=>one.noTables !== true) : formed;
     };
+    /** Whether a translator forms every one of a batch, as it does most batches.
+     * @param {any[]} formed */
+    const allFirst = formed=>{
+        for (let i = 0; i < formed.length; i++)
+        {
+            if (formed[i].first !== true)
+            {
+                return false;
+            }
+        }
+        return formed.length > 0;
+    };
     /**
      * The publish half of a batch, when its store lookups are back (or at
      * once, without a store or with one that answers at once): the regions
@@ -1386,8 +1426,11 @@ export function createPublish(state, onPublished){
                 // The guest runs before it is published; the entry holds the
                 // instance found until then, as `batchInstance` did.
                 one.waited = true;
-                waiting.push({ one, words: one.cached.words, at: 0, instance: instance ?? null,
-                    source: cut ?? key ?? one, bytes });
+                const entry = waitingOf(one, one.cached.words, 0, instance ?? null, undefined,
+                    undefined);
+                entry.source = cut ?? key ?? one;
+                entry.bytes = bytes;
+                waiting.push(entry);
                 continue;
             }
             if (instance === undefined)
@@ -1419,8 +1462,8 @@ export function createPublish(state, onPublished){
         /** Those to be made; those a translator forms first, past them. @type {any[]} */
         const unbuilt = [];
         /** @type {any[]} */
-        let firsts = NONE;
-        for (let i = 0; i < formed.length; i++)
+        let firsts = allFirst(formed) ? formed : NONE;
+        for (let i = 0; i < formed.length && firsts !== formed; i++)
         {
             const one = formed[i];
             if (one.first === true)
@@ -1443,7 +1486,7 @@ export function createPublish(state, onPublished){
         if (firsts.length > 0 && translator?.words === undefined)
         {
             // The one they were kept for has gone. A region to form again runs on as it is.
-            firsts.splice(0).filter(one=>one.replaces === undefined).forEach(askAgain);
+            firsts.filter(one=>one.replaces === undefined).forEach(askAgain);
             return finishBatch(unbuilt, store) + published;
         }
         if (translator !== null)

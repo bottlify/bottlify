@@ -87,7 +87,8 @@ test('jobs and what came of them are read back as they were written, over seeded
                 summary: drawSummary() };
         }, 40);
         const rows = structuredClone(writeFirsts(firsts));
-        const reader = new FirstReader(rows);
+        const reader = new FirstReader();
+        reader.begin(rows);
         assert.equal(rows.count, firsts.length);
         for (const first of firsts)
         {

@@ -19,10 +19,11 @@
 import { bufferNow } from './buffer-now.js';
 import { CallSamples } from './call-samples.js';
 import { storedIn } from './stored-functions.js';
-import { relinkPages } from './emit-jobs.js';
+import { placesInto, relinkPages } from './emit-jobs.js';
 import { relinkJob } from './relink-job.js';
 import { readableFrameOffset } from './pages.js';
 import { CallProfile } from './state-places.js';
+import { holds } from './translators.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Placed} Placed */
@@ -205,6 +206,9 @@ export function createRelink(state){
     /** Whether a region published goes to a module relinked here: one another runtime relinked is
      * known by its key and stored nowhere. @param {{ store: any, key?: string } | undefined} to */
     const ownRelink = to=>to !== undefined && (to.store !== null || to.key === undefined);
+    const isRelink = (/** @type {{ relink?: unknown }} */ one)=>one.relink !== undefined;
+    const isStoredRelink = (/** @type {{ relink?: { store: any } }} */ one)=>
+        (one.relink?.store ?? null) !== null;
     /** Whether a region of a relink is with a translator, or back and not published: asked at
      * every batch published. */
     const relinkOut = ()=>{
@@ -226,21 +230,8 @@ export function createRelink(state){
                 }
             }
         }
-        for (const { relink } of rt.compiling)
-        {
-            if (relink !== undefined)
-            {
-                return true;
-            }
-        }
-        for (const one of rt.uncompiled)
-        {
-            if ((one.relink?.store ?? null) !== null)
-            {
-                return true;
-            }
-        }
-        return false;
+        return rt.compiling.size > 0 && holds(rt.compiling, isRelink)
+            || rt.uncompiled.size > 0 && holds(rt.uncompiled, isStoredRelink);
     };
     /** Whether the relink this runtime has is all published. */
     const relinkDone = ()=>relinkQueue === null && adopting === null && !relinkOut();
@@ -379,8 +370,11 @@ export function createRelink(state){
         {
             if (Array.isArray(pageSets) && pageSets.length === 0)
             {
-                return { given: { ram: relinkPages(bufferNow(ramOf), layout, []) },
+                // A batch of firsts alone, which say where the memory is themselves (`askOf`).
+                noneGiven ??= { given: { ram: relinkPages(ramOf.buffer, layout, []) },
                     transfer: [] };
+                placesInto(noneGiven.given.ram, ramOf.buffer, layout);
+                return noneGiven;
             }
             const pages = new Set();
             for (const set of pageSets)
@@ -397,6 +391,10 @@ export function createRelink(state){
         return { given: { pages: [...copies] },
             transfer: [...copies.values()].map(bytes=>/** @type {ArrayBuffer} */ (bytes.buffer)) };
     };
+
+    /** What is given where nothing was formed here, written over by each such batch.
+     * @type {ReturnType<typeof pagesFor> | null} */
+    let noneGiven = null;
 
     /** Where a running region's function is stored, for a relink to take it from; none where
      * no worker could read it there. @param {RegionRecord} record @param {any} store
@@ -1279,7 +1277,7 @@ export function createRelink(state){
         const as = { ...of, replaces: record, targets: again.targets };
         if (apart)
         {
-            return { ...rt.firstOf(entry, entryTop), again, ...as };
+            return Object.assign(rt.firstOf(entry, entryTop), { again }, as);
         }
         const formedAt = clock();
         const { former } = rt;

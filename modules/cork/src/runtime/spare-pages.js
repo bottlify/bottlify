@@ -68,6 +68,62 @@ export function placeOf(run, bytes){
     }
 }
 
+/** How long a place is asked for before a thread stands still for it: one the run took, and one
+ * it did not, as another's stands there. Only who waits puts aside an ask nobody waits for. */
+export const ASKED_MS = 1000;
+const UNHEARD_MS = 30;
+
+/** A place asked for: since when, by `performance.now()`, and as which ask of the run's.
+ * @typedef {{ since: number, generation: number }} Ask */
+/** @returns {Ask} */
+export const newAsk = ()=>({ since: performance.now(), generation: 0 });
+
+/**
+ * `bytes` of the run where they are free now; else asked of the program's frames, which go out
+ * meanwhile, and null: looked for again soon, they are there. The thread that asks runs the
+ * program, so it stands for a place only once asking did not bring it.
+ *
+ * @param {WorkspaceRun} run @param {number} bytes @param {Ask} ask
+ * @returns {number | null}
+ */
+export function placeOrAsk(run, bytes, ask){
+    const at = placeNow(run, bytes);
+    if (at !== null)
+    {
+        return at;
+    }
+    const { pages } = run;
+    const heard = ask.generation !== 0 && pages?.runAsks?.(ask.generation) === true;
+    if (!heard)
+    {
+        ask.generation = pages?.askRun?.(Math.ceil(bytes / PAGE_BYTES)) ?? 0;
+    }
+    if (performance.now() - ask.since < (ask.generation === 0 ? UNHEARD_MS : ASKED_MS))
+    {
+        return null;
+    }
+    // Stood for in vain it is asked for anew, not stood for at every look.
+    const stood = placeOf(run, bytes);
+    ask.since = performance.now();
+    return stood;
+}
+
+/** `bytes` of the run free now, or null. @param {WorkspaceRun} run @param {number} bytes */
+export function placeNow(run, bytes){
+    try
+    {
+        const at = run.place(bytes, { name: 'emit', wait: false });
+        return at < 0 ? null : at;
+    }
+    catch (e){
+        if (/** @type {any} */ (e)?.name !== 'RoomRefused')
+        {
+            throw e;
+        }
+        return null;
+    }
+}
+
 /** @param {WorkspaceRun} run @param {number} at @param {number} bytes */
 export function giveSpare({ pages }, at, bytes){
     for (let page = at / PAGE_BYTES; page < (at + bytes) / PAGE_BYTES; page++)
