@@ -53,14 +53,20 @@ A layer is the instructions of one JavaScript file (`x87.js`, `simd.js`, ...).
    place.
 5. A table is taken from the arena, never from a `static`; there is no allocator and no crate.
 
-`node modules/cork/scripts/build-emit-rust.mjs` builds it into
-`emit-rust.wasm`, with the compiler it names. A package ships that file under a name with its digest;
-who opens the workers compiles it once and gives each the module (`emit-rust-file.js`). The bytes
-are committed: after a merge, `node tools/checks/after-merge.mjs` builds them again.
+`node modules/cork/scripts/build-emit-rust.mjs` builds it into `emit-rust.wasm`, and the same
+sources into `emit-rust64.wasm` for a run whose memory is a memory64: no other run loads that one.
+The second needs the compiler's library as sources (`rustup component add rust-src`), which has no
+build of its own for wasm64. A package ships each file under a name with its digest; who opens the
+workers compiles the run's once and gives each the module (`emit-rust-file.js`). The bytes are
+committed: after a merge, `node tools/checks/after-merge.mjs` builds them again.
+
+JavaScript and the Rust tell each other a place in memory by the number of its 32-bit word (`told`
+of `arena.rs`, `wordAt` of `emit-rust.js`): one form for both builds, a u32 up to 16 GiB.
 
 ## The gates
 
 - `emit-rust.itest.js`: whole modules, the corpus and seeded integer programs.
+- `emit-rust-wide.itest.js`: the memory64's build past 4 GiB of one, its modules and rows the other's.
 - `emit-rust-forming.itest.js`: forming alone, the corpus and seeded programs, whatever the
   operations: blocks, ways out, tables, hash, pages and the bytes read.
 - `emit-rust-long.itest.js`: long mode's instructions one at a time, over the decoder's tables.

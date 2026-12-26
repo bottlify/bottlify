@@ -59,10 +59,7 @@ export function engineContractProblem(engineModule, url){
  * @typedef {Object} StateLayout
  * @property {32 | 64} bits        The register width.
  * @property {number} ramBase      Wasm address of guest address 0.
- * @property {number} ramSize      The RAM's whole size: a growing layout's ceiling.
- * @property {number} [ramFloor]   A growing memory's (cork's `ownLayout`): the RAM it always
- *     holds; translated code wraps an untested read by the mask in its `wrap` word.
- * @property {number} [wrap]       Where that mask lies: the RAM the memory holds now, less one.
+ * @property {number} ramSize      The RAM's whole size.
  * @property {number} [space]      Long mode's address space when larger than 4 GiB: a power of
  *     two to 64 GiB, every access through the frame table, a frame's index from the whole address.
  * @property {number} [mmu]  Where the frame table lies, an entry a 64 KiB frame of the space.
@@ -341,6 +338,8 @@ export function engineContractProblem(engineModule, url){
  * @property {string} [bundleId]         The cache's namespace.
  * @property {boolean} [translate]       Test-only: false keeps the translator off, so a run
  *     is the interpreter tier's alone. Default true.
+ * @property {boolean} [alignedVectors]  32-bit code faults where a legacy SSE instruction's 16-byte
+ *     operand lies off its boundary, as a processor does and long mode's code. Default false.
  * @property {boolean} [crossTailCalls]  False keeps every tail call inside its instance, a
  *     transfer to another region entered by the runtime's loop, a guest call still a wasm call;
  *     `withoutFaultingTailCalls` sets it, where asked, for an iPhone whose WebKit faults on one
@@ -424,7 +423,7 @@ export function engineContractProblem(engineModule, url){
  *     Default 48.
  * @property {number} [callWindow]  The window a call's samples are counted in. Default 1024.
  * @property {boolean} [callReturn]  A call out of a region a wasm call, the region going on after
- *     the `ret`. Default true.
+ *     the `ret`. Default true; `false` is for cork's own tests, and a run refuses it.
  * @property {boolean} [doorstep]  A long-mode region entered by a wasm function that reads its
  *     registers: `false`, from JavaScript, each a bigint.
  * @property {boolean} [emptyCalls]  A call to a function that does nothing -- a `ret` or

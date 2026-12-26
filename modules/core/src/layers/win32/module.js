@@ -314,13 +314,6 @@ const ERROR_LOGON_FAILURE = 1326;
 const REFUSED_OPENS_KEPT = 32;
 
 /**
- * What a block handed out keeps clear of above it: the system's shared page,
- * which a memory that grows keeps 128 KiB below the top of the RAM it holds
- * (`sharedPageAt`, where an untested read of 0x7FFE0000 finds it).
- */
-const SHARED_PAGE_GUARD = 0x20000;
-
-/**
  * What D3DX 10 exports of D3DX 9's: the mathematics, the same functions under
  * the same names (Wine's d3dx10_43.spec).
  */
@@ -2064,18 +2057,12 @@ export function createWin32Module(){
             let arenaReached = arena.base;
             /**
              * The guest's memory made to hold what is handed out, [from, end) (the
-             * memory layer's `back`), and in a memory that grows the 128 KiB past it,
-             * where the system's shared page is kept at the top of the RAM held
-             * (`sharedPageAt`) and no block may reach.
+             * memory layer's `back`).
              *
              * @param {number} from @param {number} end @param {string} [caller]
              * @param {number[]} [given]  as the memory layer's `back` fills it
              */
             const arenaBack = (from, end, caller, given)=>{
-                // Past 0x7FFE0000 the RAM held is past 2 GiB, and the page with it
-                // at its own address, which the heap keeps out of its hands.
-                const want = memory.growing() && end <= 0x7ffe0000 ? end + SHARED_PAGE_GUARD
-                    : end;
                 // What the guest is given past the highest it was before -- a block,
                 // a commit -- taken from the machine's memory first: below it, pages it
                 // was given once are the tab's already, whatever it freed. The memory
@@ -2086,7 +2073,7 @@ export function createWin32Module(){
                 {
                     return false;
                 }
-                if (!memory.back(from, want, caller, given))
+                if (!memory.back(from, end, caller, given))
                 {
                     if (past > 0)
                     {

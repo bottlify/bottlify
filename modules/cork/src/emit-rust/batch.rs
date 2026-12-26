@@ -10,7 +10,7 @@
 //! put there at the end. A function comes from the region emitted last, or as another module had
 //! it: its bytes, and where in them it calls and hints.
 
-use crate::arena::{Arena, Vek, T};
+use crate::arena::{place, Arena, Vek, T};
 use crate::body::{leb_length, Body, F64, I32, I64};
 use crate::config::{self, Config};
 use crate::module::{close, read, text, Function};
@@ -46,6 +46,8 @@ const NOBODY: u32 = u32::MAX;
 
 type Signature = (&'static [u8], &'static [u8]);
 const REGION: Signature = (&[I32; 6], &[I32]);
+/// The same where the process's range, its last, is a memory64's.
+const WIDE_REGION: Signature = (&[I32, I32, I32, I32, I32, I64], &[I32]);
 /// Long mode's, its registers and its record's operands quadwords.
 const LONG_REGION: Signature = (&[I32, I32, I64, I64, I64, I64], &[I32]);
 const LONG_MATERIALISE: Signature = (&[I32, I64, I64, I64, I32, I32], &[I32]);
@@ -58,6 +60,8 @@ const OF_MEMORY64: [(&str, Signature); 5] = [("f80ToF64", (&[I64], &[F64])),
     ("f64ToF80", (&[F64, I64], &[])), ("f64ToBcd", (&[F64, I64], &[])),
     ("x87Invalid", (&[F64, F64, I64, I32], &[I32])),
     ("frameEntry", (&[I64, I32, I64], &[I64]))];
+/// The last one's in a process of 32 bits, whose addresses are of its 4 GiB.
+const SHORT_FRAME_ENTRY: Signature = (&[I32, I32, I64], &[I64]);
 const TIER: Signature = (&[I32], &[I32]);
 const CHECK: Signature = (&[I32, I32, I32, I32, I32, I64], &[]);
 const UNARY: Signature = (&[F64], &[F64]);
@@ -199,14 +203,18 @@ impl Batch {
         };
         words[TRAP] = if shape.trap { import(&mut types, "trap", TIER) } else { NOBODY };
         let long = layout.width.bits == 64;
-        let region = if long { LONG_REGION } else { REGION };
+        let region = if long { LONG_REGION } else if layout.memory64 { WIDE_REGION } else { REGION };
         for (name, signature, word) in IMPORTS {
-            // A region's type comes before its helpers'.
             let of_memory64 = OF_MEMORY64.iter().find(|one| one.0 == name && layout.memory64);
             let of_space = OF_SPACE.iter().find(|one| one.0 == name && layout.space_bits > 32);
-            let signature = if name == "materialise" && long {
+            if name == "materialise" {
+                // A region's type comes before its helpers'.
                 types.of(region);
+            }
+            let signature = if name == "materialise" && long {
                 LONG_MATERIALISE
+            } else if name == "frameEntry" && layout.memory64 && layout.space_bits <= 32 {
+                SHORT_FRAME_ENTRY
             } else {
                 of_memory64.or(of_space).map_or(signature, |one| one.1)
             };
@@ -300,11 +308,11 @@ impl Batch {
         self.next() - 1
     }
 
-    /// Where the function put in last lies: its bytes, its hints, counted from its first byte,
+    /// Where the function put in last lies: its bytes, by how far into the room, its hints, counted from its first byte,
     /// and where in it the functions it calls are written.
     pub fn places(&self) -> [u32; 3] {
         let record = self.last;
-        [self.room.part(*self.room.word(record, AT) as usize, 0).address(),
+        [*self.room.word(record, AT),
             self.hints_of(record).address(), self.calls_of(record).address()]
     }
 
@@ -333,12 +341,12 @@ impl Batch {
             *self.room.word(record, DECLARED) = declared;
             let mut to = self.room.part(*self.room.word(record, AT) as usize,
                 (declared + one[3]) as usize);
-            to.put(0, T::over(one[0] as *mut u8, declared as usize));
-            to.put(declared as usize, T::over(one[2] as *mut u8, one[3] as usize));
+            to.put(0, T::over(place(one[0]), declared as usize));
+            to.put(declared as usize, T::over(place(one[2]), one[3] as usize));
             for (mut list, from) in [(self.hints_of(record), one[4]),
                 (self.calls_of(record), one[6])]
             {
-                list.put(0, T::over(from as *mut u32, list.len()));
+                list.put(0, T::over(place(from), list.len()));
                 list.items_mut().iter_mut().for_each(|at| *at += declared);
             }
         }
@@ -394,7 +402,7 @@ impl Batch {
 
     // --- The end.
 
-    /// The module whole, `jobs` of them asked for: where it lies and how long it is, a record's
+    /// The module whole, `jobs` of them asked for: how far into the room it lies and how long it is, a record's
     /// header's room before it; or how much longer the room has to be.
     pub fn end(&mut self, arena: &mut Arena, jobs: u32) -> Result<[u32; 2], usize> {
         let mut arms: T<u32> = arena.table(jobs as usize, 0);
@@ -433,7 +441,7 @@ impl Batch {
         self.room.part(from - head.size, head.size).put(0, head.bytes.part(0, head.size));
         self.room.part(self.room.used, names.size).put(0, names.bytes.part(0, names.size));
         let bytes = self.room.used + names.size - (from - head.size);
-        Ok([self.room.part(from - head.size, 0).address(), bytes as u32])
+        Ok([(from - head.size) as u32, bytes as u32])
     }
 
     /// Every list of calls, with the bytes it is of.

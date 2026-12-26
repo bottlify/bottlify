@@ -80,7 +80,7 @@ for (const [name, bits, layoutOf, options] of LAYOUTS)
         const [ahead, rest] = [functions.filter((_, at)=>at % 3 === 0),
             functions.filter((_, at)=>at % 3 !== 0)];
         // One the emitter refused has no export, and is passed over.
-        assert.equal(compileFunctions(module, memory, layout, HOST, [...ahead, 'r999']),
+        assert.equal(compileFunctions(module, memory, layout, [...ahead, 'r999']),
             ahead.length);
         assert.ok(bytes.every(one=>one === 0xa5), 'nothing written');
         assert.deepEqual((await leftToCompile(module, memory)).filter(one=>/^r\d+$/.test(one)),
@@ -108,7 +108,7 @@ for (const [name, bits, layoutOf, options] of LAYOUTS)
             const { large, firstCalls } = firstCallsOf(bodies, [done], LARGE);
             assert.ok(large.length >= 3 && !large.includes(done), `${large}`);
             assert.ok(large.some(one=>(sized.get(copiesOf(one)) ?? 0) >= LARGE), 'copies too');
-            const compiled = compileFunctions(module, memory, layout, HOST, [done, ...large]);
+            const compiled = compileFunctions(module, memory, layout, [done, ...large]);
             // What V8 says another thread would compile yet, by their names.
             const left = await leftToCompile(module, memory);
             assert.deepEqual(left.filter(one=>/** @type {number} */ (sized.get(one)) >= LARGE), []);

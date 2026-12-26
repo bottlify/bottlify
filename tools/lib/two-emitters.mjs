@@ -31,7 +31,10 @@ import { HOST, RUN, corpus } from './emit-corpus.mjs';
  */
 
 const RAM = 16 << 20;
+/** No power of two: a read past it is wrapped another way. */
+const ODD_RAM = 24 << 20;
 const SPACE = 2 ** 33;
+const WIDE = /** @type {const} */ ({ address: 'i64', entryBytes: 8 });
 
 /** The layouts a run emits for, with the options that go with each. @param {32 | 64} bits
  * @returns {{ name: string, layout: Layout, options: Options }[]} */
@@ -44,17 +47,29 @@ export function layoutsOf(bits){
         const several = inRun(ownLayout({ ...own, processors: 3 }), RUN);
         return [
             { name: 'alone', layout: ownLayout({ ramSize: RAM, ramBase: PAGE }), options: {} },
+            { name: 'alone, flat', options: flat,
+                layout: ownLayout({ ramSize: RAM, ramBase: PAGE }) },
+            { name: 'alone, flat, three executors', options: { ...flat, atomic: true },
+                layout: sharedLayout(ownLayout({ ramSize: ODD_RAM, processors: 3 })) },
             { name: 'three executors', options: { atomic: true },
                 layout: sharedLayout(ownLayout({ ramSize: RAM, processors: 3 })) },
             { name: 'run', layout: run, options: flat },
             { name: 'run placed', options: flat, layout: placedLayout(sharedLayout(run)) },
             { name: 'run placed, three executors', options: { ...flat, atomic: true },
                 layout: placedLayout(sharedLayout(several)) },
+            // A process of 32 bits in a run whose memory passes 4 GiB.
+            { name: 'memory64 placed', options: {},
+                layout: placedLayout(ownLayout({ ...own, ...WIDE })) },
+            { name: 'memory64 placed, three executors', options: { atomic: true },
+                layout: placedLayout(sharedLayout(ownLayout({ ...own, ...WIDE, processors: 3 }))) },
         ];
     }
     const space = { ramSize: RAM, bits: /** @type {const} */ (64), space: SPACE, ramBase: 0 };
     return [
         { name: 'alone', layout: ownLayout({ ramSize: RAM, bits: 64 }), options: {} },
+        { name: 'alone, flat', layout: ownLayout({ ramSize: RAM, bits: 64 }), options: flat },
+        { name: 'alone, flat, three executors', options: { ...flat, atomic: true },
+            layout: sharedLayout(ownLayout({ ramSize: ODD_RAM, bits: 64, processors: 3 })) },
         { name: 'space', layout: ownLayout(space), options: {} },
         { name: 'space in a run', options: flat,
             layout: inRun(ownLayout({ ...space, stateAt: RAM }), RUN) },
@@ -93,6 +108,7 @@ export const OPTION_SETS = [
     { precise: true, wide: true },
     { narrow: true, checkReads: true },
     { atomic: true, watchWrites: true, firstCallBytes: 0 },
+    { alignedVectors: true },
     { leaveOut: ['sse', 'x87', 'mmx'] },
 ];
 
@@ -123,8 +139,7 @@ export const NOT_COMPARED = {
     timings: 'how long it took',
     room: 'every batch is given room: its own case, `dirtyRoom`',
     progress: 'every batch is told of: compared as the order of its jobs',
-    simd: 'the first makes invalid modules on a host without it, where x87 and MMX meet'
-        + ' (fxch st(1); cvttps2pi mm1, xmm1)',
+    simd: 'an engine without it is refused: its own case, `refusedBatches`',
 };
 
 /** Room that holds others' bytes, as a run lends it: never read before it is written. */
@@ -177,10 +192,13 @@ export function* batchesOf(bits, { regions, sequences, size = 9,
 export function refusedBatches(){
     const jobs = ()=>[];
     const [alone] = layoutsOf(32);
-    const [wide, , , past] = layoutsOf(64);
+    const [wide, ...others] = layoutsOf(64);
+    const past = /** @type {typeof wide} */ (others.find(({ name })=>name === 'memory64'));
     const bare = { ...HOST, simd: false };
     return [
         { name: '64 bits with no SIMD', bits: 64, jobs, layout: wide.layout, features: bare,
+            options: USUAL, throws: true },
+        { name: '32 bits with no SIMD', bits: 32, jobs, layout: alone.layout, features: bare,
             options: USUAL, throws: true },
         { name: 'a layout with no place for the flags', bits: 32, jobs, features: HOST,
             layout: { ...alone.layout, flagRecord: undefined }, options: USUAL, throws: true },

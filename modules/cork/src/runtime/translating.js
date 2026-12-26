@@ -184,7 +184,7 @@ function connection(emitting, send, loan = null){
             }
             const { memory } = workspace;
             emitting.load().then(async({ rustEmitter })=>{
-                const module = await loadRustEmitter();
+                const module = await loadRustEmitter(asked.wide);
                 const own = asked.bytes - LENT_WORDS_BYTES;
                 ranges = rangesFrom(new Int32Array(bufferReaching(memory, asked.at + asked.bytes),
                     asked.at + own, LENT_WORDS), ask=>{
@@ -211,8 +211,7 @@ function connection(emitting, send, loan = null){
         {
             // A stored module, compiled on the engine's side of the store's read.
             send({ compile: data.compile, ...workspace === null ? {}
-                : aheadHere(data.module, workspace.memory, layout, features,
-                    data.ahead ?? []) }, []);
+                : aheadHere(data.module, workspace.memory, layout, data.ahead ?? []) }, []);
             ring();
             return;
         }
@@ -370,7 +369,7 @@ function scopeHandler(emitting, send){
         }
         if (data?.type === RUST_GIVEN)
         {
-            takeRustEmitter(data.module);
+            takeRustEmitter(data.module, data.wide === true);
             return;
         }
         own(data);

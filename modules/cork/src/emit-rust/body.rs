@@ -327,8 +327,7 @@ impl Body {
 
     /// Bytes that may lie further on in this body's own room (`follow`).
     fn take(&mut self, from: T<u8>) {
-        let own = self.bytes.address();
-        let passed = (own..own + self.size as u32).contains(&from.address());
+        let passed = self.bytes.part(0, self.size).holds(from);
         if passed || self.size + from.len() > self.bytes.len() {
             crate::out_of_room();
         }

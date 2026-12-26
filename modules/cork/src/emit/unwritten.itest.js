@@ -15,7 +15,6 @@
  * (`readOnAWay`): the first pass takes a dispatch to go anywhere, whatever label it was given.
  */
 
-import { CallStack } from './calls.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,6 +29,7 @@ import { features } from '../wasm/features.js';
 import { UNWRITTEN_MARK } from './memory.js';
 import { emitRegion } from './region.js';
 import { finishModule, prepareModule } from './module.js';
+import { CallStack } from '../runtime/state-places.js';
 
 const IMAGE_BASE = 0x401000;
 const RAM = 16 << 20;

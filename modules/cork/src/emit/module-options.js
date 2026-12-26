@@ -12,6 +12,7 @@
 import { flatLayout, mmuAt as mmuFrom, Tables, tablesSize } from '../runtime/layout.js';
 import { widthOf } from './width.js';
 import { shutTo } from '../runtime/pages.js';
+import { needSimd } from '../wasm/need-simd.js';
 
 /** @typedef {import('./region.js').ModuleContext} ModuleContext */
 
@@ -25,14 +26,15 @@ import { shutTo } from '../runtime/pages.js';
  * @param {NonNullable<Parameters<typeof import('./module.js').prepareModule>[4]>} options
  */
 export function moduleUnder(given, features, memory,
-    { undoLog = false, hash = false, trapPort, leaveOut = new Set(), countTransfers = false,
+    { hash = false, trapPort, leaveOut = new Set(), countTransfers = false,
         wide = false, narrow = false, blockProfile = false, precise = false,
         profileCalls = false, callReturn = false, looseStacks = false, atomic = false,
         checkReads = false, watchWrites = false, flat = false, expansion = null,
-        markBlocks = false, crossTailCalls = true, checkTransfers = false })
+        markBlocks = false, crossTailCalls = true, checkTransfers = false,
+        alignedVectors = false })
 {
     const layout = flat ? flatLayout(given) : given;
-    const width = widthOf(layout, features);
+    const width = widthOf(layout);
     // A region keeps the record between regions and takes the registers a
     // transfer carries as parameters: a layout with no place for the record
     // has none of the state a region leaves in the block.
@@ -40,24 +42,18 @@ export function moduleUnder(given, features, memory,
     {
         throw new Error('emit: a layout needs a flag record');
     }
-    // Long mode's emitter keeps the vector scratch before its upper registers.
-    if (width.bits === 64 && !features.simd)
-    {
-        throw new Error('emit: a 64-bit layout needs SIMD');
-    }
-    // At least the guest's RAM (a growing layout's floor), which every memory a
-    // module is given holds: the host's compiler then knows a constant address
-    // inside it in bounds, and compares a word there in place, where with one
-    // page it loaded the word as well (a switch's table entry, x64).
+    needSimd(features);
+    // At least the guest's RAM, which every memory a module is given holds: the host's
+    // compiler then knows a constant address inside it in bounds, and compares a word there
+    // in place, where with one page it loaded the word as well (a switch's table entry, x64).
     const ramPages = layout.space !== undefined ? 1
-        : Math.ceil(((layout.ramBase ?? 0) + (layout.ramFloor ?? layout.ramSize)) / 65536);
+        : Math.ceil(((layout.ramBase ?? 0) + layout.ramSize) / 65536);
     // No more than the tables' end where they lie inside the RAM (`stateAt`): such a
     // memory grows with the frames given, and holds only its tables when a module is
-    // made. Elsewhere the RAM is the bound (a growing memory's floor).
+    // made. Elsewhere the RAM is the bound.
     const tablesEnd = layout.shared === true ? mmuFrom(layout) + Tables.MMU_SIZE
         : layout.tables + tablesSize(layout);
-    const heldPages = layout.ramFloor !== undefined ? ramPages
-        : Math.min(ramPages, Math.ceil(tablesEnd / 65536));
+    const heldPages = Math.min(ramPages, Math.ceil(tablesEnd / 65536));
     const max = memory.maxPages;
     const min = Math.max(1, Math.min(heldPages, max ?? heldPages));
     const shared = memory.shared ?? false;
@@ -75,7 +71,7 @@ export function moduleUnder(given, features, memory,
         context.trapPort = trapPort;
     }
     // A production bundle emits no diagnostic count, whatever it is asked.
-    if (callReturn && hashed && !undoLog)
+    if (callReturn && hashed)
     {
         context.callReturn = true;
     }
@@ -97,7 +93,7 @@ export function moduleUnder(given, features, memory,
     }
     // A loose stack's access takes rsp's low half for its address and, in a space
     // past 4 GiB, rsp's high half with it (`stackLow`).
-    else if (looseStacks && undoLog !== true)
+    else if (looseStacks)
     {
         context.looseStacks = true;
     }
@@ -108,6 +104,10 @@ export function moduleUnder(given, features, memory,
     if (checkReads)
     {
         context.checkReads = true;
+    }
+    if (alignedVectors)
+    {
+        context.alignedVectors = true;
     }
     if (flat)
     {

@@ -9,7 +9,6 @@ import assert from 'node:assert/strict';
 import { machine, piece, random } from '../testing/seeded-pieces.js';
 import { fakeTranslator } from '../testing/fake-translator.fixture.js';
 import { spoiled } from '../testing/spoiled-module.fixture.js';
-import { HOST } from '../../../../tools/lib/emit-corpus.mjs';
 import { compileFunctions } from './compiled-ahead.js';
 import { relinkBatch } from './emit-built.js';
 import { EXPORTS, exportsAt, isRegion, sectionsOf } from './module-bytes.js';
@@ -53,7 +52,7 @@ function program(config, change, made = {}){
                 {
                     // As the worker does, in an instance of its own.
                     compiled.push({ ahead, functions: compileFunctions(module, m.memory,
-                        m.layout, HOST, ahead) });
+                        m.layout, ahead) });
                     fake.say({ compile, compiledAhead: ahead.length });
                     continue;
                 }
@@ -271,7 +270,12 @@ test('a relink refused for code the program runs has the rest of that compiled a
         assert.equal(m.runtime.run(m.runtime.entryOf(at), 1e5).kind, 'halt');
     });
     starts.forEach((at, k)=>m.write(at, piece(k, 20, 3).code));
-    starts.forEach(at=>m.runtime.noteHot(at, 0, 64));
+    // The relink waits for the fourth: the others ran before it is asked for.
+    const first = starts.slice(0, 3);
+    first.forEach(at=>m.runtime.noteHot(at, 0, 64));
+    await translateUntilTurns(turns, ()=>first.every(at=>m.runtime.entryOf(at) >= 0));
+    runAll();
+    m.runtime.noteHot(starts[3], 0, 64);
     await translateUntilTurns(async count=>{
         await turns(count);
         runAll();

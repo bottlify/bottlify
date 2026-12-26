@@ -364,6 +364,8 @@ const EMITTED = {
     314: 'd9345f0919701747',
     // An import's slot and a switch's table are looked at in flat code; none is in these images.
     315: 'd9345f0919701747',
+    // The undo ring gone from an executor's tables: the entry hash lies 96 KiB lower.
+    316: '914ac07cfc851ed5',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

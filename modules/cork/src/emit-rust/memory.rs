@@ -401,6 +401,21 @@ impl Emitter<'_> {
         self.b.at(access, self.cfg.page_flags);
     }
 
+    /// Wraps the address local into the RAM for a read left untested: by a mask where the RAM is a
+    /// power of two; else one past the RAM goes into its top, by no branch.
+    fn wrap_into_ram(&mut self) {
+        let ram = self.cfg.ram_size;
+        self.b.get(local::ADDR);
+        if ram.is_power_of_two() {
+            self.b.i32((ram - 1) as i32).op(op::AND).set(local::ADDR);
+            return;
+        }
+        let below = 1u64 << ram.ilog2();
+        self.b.get(local::ADDR).i32((below - 1) as i32).op(op::AND).i32((ram - below) as i32)
+            .op(op::ADD);
+        self.b.get(local::ADDR).i32(ram as i32).op(op::LT_U).op(op::SELECT).set(local::ADDR);
+    }
+
     fn wraps_read(&self, store: bool) -> bool {
         !store && !self.cfg.check_reads && reads_only(&self.current())
     }
@@ -526,7 +541,7 @@ impl Emitter<'_> {
     /// Whether an access of the run's flat code pushes its base again in place of the address
     /// local, so that accesses by one base are seen to be.
     fn shares_base(&self, operand: &Operand) -> bool {
-        self.cfg.flat && self.selected().size() > 0 && operand.size <= 8 && !operand.segmented()
+        self.cfg.run && self.selected().size() > 0 && operand.size <= 8 && !operand.segmented()
             && (operand.base >= 0 || operand.index >= 0)
             && operand.reaches_whole(self.cfg.width.slot as u8)
             && (operand.base != 4 || operand.index >= 0
@@ -559,16 +574,16 @@ impl Emitter<'_> {
 
     /// Whether an access at an address of its own is looked at as the function is entered.
     pub fn reaches(&mut self, end: i64) -> bool {
-        if !self.has_fixed || !self.cfg.flat || end > self.cfg.ram_size as i64 {
+        if !self.has_fixed || !self.cfg.run || end > self.cfg.ram_size as i64 {
             return false;
         }
         self.fixed_reach = self.fixed_reach.max(end);
         true
     }
 
-    /// A vector as the exit says it: flat code's with the region's mark.
+    /// A vector as the exit says it: with the region's mark in code flat over a run.
     fn miss_vector(&self, vector: u32) -> u32 {
-        if !self.cfg.flat {
+        if !self.cfg.run {
             return vector;
         }
         let entry = self.region.entry;
@@ -657,13 +672,15 @@ impl Emitter<'_> {
             return;
         }
         if self.wraps_read(store) {
-            if window && !self.cfg.flat {
+            if window && !self.cfg.run {
                 self.window_test(size);
             }
             if !self.cfg.flat {
                 if self.armed < 0 {
                     self.take_frame_entry(size, Pages::Test, held);
                 }
+            } else if !self.cfg.run {
+                self.wrap_into_ram();
             } else if !(stack && self.loose)
                 && !(fixed >= NULL_RANGE && self.reaches(fixed + size as i64)) {
                 self.past_run(size as i64, if window { Held::Window } else { held });
@@ -1015,7 +1032,7 @@ impl Emitter<'_> {
                 continue;
             }
             let own = if self.is_long() { row.start() } else { row.start() as u32 as i64 };
-            if self.cfg.flat && reads && row.form & 1023 == 0 && own >= NULL_RANGE
+            if self.cfg.run && reads && row.form & 1023 == 0 && own >= NULL_RANGE
                 && self.reaches(own + row.width as i64) {
                 continue;
             }
@@ -1273,7 +1290,12 @@ impl Emitter<'_> {
             let whole = self.is_long() || stream.store || stream.tested || self.cfg.check_reads
                 || width > self.cfg.ram_size as i64;
             if self.cfg.flat && !whole {
-                self.past_run(width, Held::Low);
+                if self.cfg.run {
+                    self.past_run(width, Held::Low);
+                } else {
+                    let end = self.cfg.ram_size as i64 - width + 1;
+                    self.b.get(local::ADDR).i32(end as i32).op(op::GE_U);
+                }
                 self.b.op(op::OR);
                 continue;
             }

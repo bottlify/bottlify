@@ -17,7 +17,7 @@ call, a port write or a fault stops it and hands control back to
 
 Cork is written in plain JavaScript and WebAssembly, with one dependency, the project's own Cellar
 (`@bottlify/cellar`, the shared memory its threads keep emitted functions in), and runs in a browser
-and in Node.
+and in Node, on an engine with WebAssembly SIMD: one without it is refused as the machine is made.
 
 ## What it runs
 

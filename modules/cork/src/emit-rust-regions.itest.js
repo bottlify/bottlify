@@ -151,8 +151,8 @@ SETS.forEach((set, which)=>{
             /** The region kept, as it is told to the JavaScript. */
             const words = ()=>{
                 rust.exports.tell_kept();
-                return Buffer.from(rust.bytes.slice(rust.formed[2],
-                    rust.formed[2] + 4 * rust.formed[3]));
+                return Buffer.from(rust.bytes.slice(4 * rust.formed[2],
+                    4 * (rust.formed[2] + rust.formed[3])));
             };
             /** Forms the region again in the Rust and has it emit what it kept. */
             const formedAgain = (/** @type {any} */ context, /** @type {any} */ region,
@@ -162,8 +162,8 @@ SETS.forEach((set, which)=>{
                 rust.bytes.set(code, CODE_AT);
                 const asked = [0, 0, 128, 8192, 0, 0, 0, 0];
                 const from = rust.exports.input(asked.length, 0);
-                new Uint32Array(rust.bytes.buffer, from, asked.length).set(asked);
-                assert.equal(rust.exports.form_region(CODE_AT, code.length, at, entry, 0, from,
+                new Uint32Array(rust.bytes.buffer, 4 * from, asked.length).set(asked);
+                assert.equal(rust.exports.form_region(CODE_AT / 4, code.length, at, entry, 0, from,
                     asked.length), 0);
                 const said = words();
                 const made = emitKept(context, under);

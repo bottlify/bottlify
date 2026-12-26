@@ -14,12 +14,12 @@ import { PageFlag } from './pages.js';
 import { Body, trimBodyBuffers } from '../wasm/encoder.js';
 import { createCorkRuntime } from './cork-runtime.js';
 import { eflagsOf } from '../emit/flags.js';
-import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { threadCpuMs } from '../../../../tools/fixtures/cpu-time.mjs';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { RowWriter } from './batch-rows.js';
+import { CallStack } from './state-places.js';
 
 /** Why a test of the entry hash cannot run here. */
 const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves for the host'
@@ -5054,7 +5054,7 @@ test('with callReturn a call out of a region returns into it as a wasm call: the
         const d = m.runtime.diagnostics();
         runs.push({ retired, transfers: d.transfers ?? 0, edx: m.reg(2), esp: m.reg(4) });
         assert.equal(new DataView(m.memory.buffer).getUint32(
-            m.layout.tables + Tables.UNDO_RING, true), 0, 'no call left waiting');
+            m.layout.regs + CallStack.DEPTH, true), 0, 'no call left waiting');
     }
     const [plain, called] = runs;
     assert.equal(called.retired, plain.retired);
@@ -5283,7 +5283,7 @@ test('with callReturn calls deeper than the stack of waiting calls go on as plai
             const retired = await runToHalt(m);
             results.push([retired, m.reg(1), m.reg(2), m.reg(3), m.reg(4), m.eip()]);
             assert.equal(new DataView(m.memory.buffer).getUint32(
-                m.layout.tables + Tables.UNDO_RING, true), 0, 'no call left waiting');
+                m.layout.regs + CallStack.DEPTH, true), 0, 'no call left waiting');
         }
         assert.deepEqual(results[1], results[0]);
         assert.deepEqual(results[1].slice(1, 5), [0, 300, 299, 0x80000]);

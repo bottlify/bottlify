@@ -17,10 +17,6 @@
  * same memory, and every region module imports them by name -- the same shape
  * as the funcref table a region already imports, so nothing in the emitter's
  * call sites changes but the function index.
- *
- * `undo` is not here: a store calls it only in a differential build, and a
- * module that imported it always would write the ring always. It stays a
- * function of the region module that asks for it.
  */
 
 import { Body, ModuleBuilder } from '../wasm/encoder.js';

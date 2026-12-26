@@ -93,13 +93,12 @@ function standIn(name, kind, memory, wide){
  *     what they load first lies in their process's range
  * @param {WebAssembly.Memory} memory  the run's, which nothing is written into
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {import('../wasm/features.js').Features} features
  * @param {readonly string[]} names  the regions' exports to compile, those the module has not
  *     left out
  * @returns {number}  the functions compiled; one that did not trap is an error thrown
  */
-export function compileFunctions(module, memory, layout, features, names){
-    const { bits, range } = widthOf(layout, features);
+export function compileFunctions(module, memory, layout, names){
+    const { bits, range } = widthOf(layout);
     const wide = layout.address === 'i64';
     /** @type {Record<string, Record<string, any>>} */
     const imports = {};

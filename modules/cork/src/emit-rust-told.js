@@ -102,9 +102,9 @@ export function tellRegion(region, exports, view, bytes, long = false){
             + (long ? 1 + exit.targets.length + (exit.table ? 2 : 0) : 0);
         length += end - start;
     }
-    const from = exports.input(count, length);
-    let word = from >>> 2;
-    let byte = from + 4 * count;
+    const from = exports.input(count, length) >>> 0;
+    let word = from;
+    let byte = 4 * (from + count);
     const read = region.read ?? readerOf(region);
     view[word++] = region.entry;
     view[word++] = blocks.length;
@@ -184,19 +184,19 @@ export function takeFunctions({ m, regionType, hash }, { words, bytes }, view, t
         const own = FUNCTIONS + FUNCTION_WORDS * k;
         const body = m.draft(words[own + 3] + 1);
         body.reserve(words[own + 3]);
-        body.buffer.set(bytes.subarray(words[own + 2], words[own + 2] + words[own + 3]));
+        body.buffer.set(bytes.subarray(4 * words[own + 2], 4 * words[own + 2] + words[own + 3]));
         body.size = words[own + 3] - 1;
         for (let n = 0; n < words[own + 5]; n++)
         {
-            body.hint(view[(words[own + 4] >>> 2) + n]);
+            body.hint(view[words[own + 4] + n]);
         }
         const calls = words[own + 7] & 0x7fffffff;
         for (let n = 0; n < calls; n++)
         {
-            body.noteCall(view[(words[own + 6] >>> 2) + n]);
+            body.noteCall(view[words[own + 6] + n]);
         }
         body.ranged = words[own + 7] >>> 31 !== 0;
-        const declared = listed(bytes, words[own], words[own + 1]);
+        const declared = listed(bytes, 4 * words[own], words[own + 1]);
         return m.defined(regionType, declared, body, NONE_WRITTEN, at, undefined);
     };
     // Under the hash the region's own goes before its copies.
