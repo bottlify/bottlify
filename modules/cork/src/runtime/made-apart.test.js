@@ -18,6 +18,7 @@ import { openRunCache } from '../../../core/src/process/run-cache.js';
 import { fakeOpfs } from '../../../core/src/layers/filesystem/internal/opfs.fixture.js';
 import { createCacheTranslationStore } from '../../../core/src/layers/cpu/internal/translation-store.js';
 import { machine, piece, translateUntil, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
+import { watchMessages } from '../testing/worker-messages.fixture.js';
 import { workspaceRun } from '../emit/workspace.js';
 import * as recordFrames from './record-frame.js';
 
@@ -37,6 +38,7 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
         test(`a stored module made on a translator is the one made here: ${name}`
             + `${cold ? ', its record on the disk' : ''}`, async()=>{
             let time = 0;
+            const messages = watchMessages();
             const run = await openRunCache({ budget: 32 << 20, now: ()=>time, sweepMs: 1,
                 store: fakeOpfs().root });
             const store = createCacheTranslationStore(run, 'made', recordFrames);
@@ -102,12 +104,17 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                 assert.deepEqual(none.left, here.left);
                 assert.equal(apart.same.cacheHits, wanted.length);
                 assert.deepEqual(apart.same, here.same);
+                assert.ok(messages.counts.asked > 4 && messages.counts.answered > 4);
+                // The machine's memory is none of the run's here, so its pages are sent.
+                assert.deepEqual([...messages.carried].filter(one=>one !== 'asked.ram'), [],
+                    'no message carries shared memory');
                 assert.deepEqual(apart.left, here.left);
                 assert.deepEqual(apart.left, first.left.filter((_, i)=>
                     wanted.includes(STARTS[i])));
             }
             finally
             {
+                messages.stop();
                 await store.close();
                 run.close();
             }

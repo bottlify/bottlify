@@ -12,7 +12,7 @@
 
 import { bufferReaching, openWords } from '@bottlify/cellar';
 import { answerBell } from './answer-bell.js';
-import { piecesOf } from './batch-rooms.js';
+import { namedRanges, piecesOf, rangesNamed } from './batch-rooms.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
 import { batchOf, batchWords, isBatch, readRequest, transferOf, writeAnswer }
     from './batch-record.js';
@@ -42,9 +42,10 @@ const SERVING = 1, FORGET = 0, RETURNED = -1;
  * regions, and what its cuts have cost (`cutWorth`).
  * @typedef {{ name: string, names: string[], spent: number }} StoredWanted
  */
-/** The module made of it, its bytes: `cut` where it is not the whole batch, their `length`, and
- * the batch's `bytes`.
- * @typedef {{ module: Uint8Array, cut: boolean, length: number, bytes: number }} StoredMade
+/** The module made of it: where its bytes lie in what was lent (`namedRanges`), or in an array of
+ * its own; `cut` where it is not the whole batch, their `length`, and the batch's `bytes`.
+ * @typedef {{ module: Uint8Array | number[], cut: boolean, length: number, bytes: number }}
+ *     StoredMade
  */
 /**
  * @param {ReturnType<typeof storedIn>} stored @param {StoredWanted} from
@@ -61,7 +62,9 @@ function storedHere(stored, { name, names, spent }, room){
     const bytes = cut ?? batch;
     const module = room.take(bytes.length);
     module.set(bytes);
-    return { made: { module, cut: cut !== null, length: bytes.length, bytes: batch.length } };
+    const own = module.buffer instanceof ArrayBuffer;
+    return { made: { module: own ? module : /** @type {number[]} */ (namedRanges([module])),
+        cut: cut !== null, length: bytes.length, bytes: batch.length } };
 }
 
 /** Puts the regions formed here past those a batch's request named.
@@ -228,8 +231,7 @@ function connection(emitting, send, loan = null){
     /** A batch, or what a translator is told and asked beside them.
      * @param {{ ready?: boolean, setup?: any, current?: Int32Array,
      *     doorbell?: any, compile?: number, ahead?: string[],
-     *     from?: StoredWanted,
-     *     room?: Uint8Array[] | null,
+     *     from?: StoredWanted, room?: number[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     rust?: import('./emitters.js').RustPlace,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
@@ -281,9 +283,11 @@ function connection(emitting, send, loan = null){
         if (data.from !== undefined)
         {
             const answer = workspace === null || stored === undefined ? {}
-                : storedHere(stored, data.from, piecesOf(data.room));
+                : storedHere(stored, data.from,
+                    piecesOf(rangesNamed(data.room ?? null, workspace.memory)));
+            const module = answer.made?.module;
             send({ compile: data.compile, ...answer },
-                answer.made === undefined ? [] : transferOf(answer.made));
+                module instanceof Uint8Array ? [module.buffer] : []);
             ring();
             return;
         }

@@ -12,7 +12,7 @@
 import { bufferReaching } from '@bottlify/cellar';
 import { turning } from '@bottlify/cellar/advanced';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
-import { createBatchRooms } from './batch-rooms.js';
+import { createBatchRooms, namedRanges, rangesNamed } from './batch-rooms.js';
 import { batchOf, batchWords, isBatch, readAnswer, writeRequest } from './batch-record.js';
 import { anyOk } from './batch-rows.js';
 import { addFirstCalls } from './compiled-ahead.js';
@@ -705,15 +705,18 @@ export function createTranslators(state){
             return null;
         }
         const room = batchRooms.forBatch(from.names.length);
-        const answer = await askedOf(translator, { from, room });
+        const answer = await askedOf(translator, { from, room: namedRanges(room) });
         if (answer === null)
         {
             // The translator gone, which may be writing there still: its room stays taken.
             return null;
         }
         const { made } = answer;
-        const module = made === undefined ? null : turning(WebAssembly.compile(
-            /** @type {Uint8Array<ArrayBuffer>} */ (made.module)));
+        const [bytes] = made === undefined ? [] : made.module instanceof Uint8Array
+            ? [made.module] : rangesNamed(made.module,
+                /** @type {NonNullable<typeof runOfWorkspace>} */ (runOfWorkspace).memory);
+        const module = bytes === undefined ? null : turning(WebAssembly.compile(
+            /** @type {Uint8Array<ArrayBuffer>} */ (bytes)));
         // Its bytes copied by the time the call returned.
         batchRooms.back(room);
         if (made === undefined || module === null)
@@ -724,7 +727,7 @@ export function createTranslators(state){
         return { ...made, module: await module };
     };
     /** What a translator answers an ask that is no batch, null where it goes meanwhile.
-     * @param {Translator} translator @param {{ from: StoredWanted, room: Uint8Array[] | null }} ask
+     * @param {Translator} translator @param {{ from: StoredWanted, room: number[] | null }} ask
      * @returns {Promise<{ made?: StoredMade } | null>} */
     const askedOf = (translator, ask)=>new Promise(resolve=>{
         const id = ++rt.workerRequest;
