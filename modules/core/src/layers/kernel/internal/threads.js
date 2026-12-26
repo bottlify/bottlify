@@ -314,8 +314,6 @@ const NO_MEMORY_BELOW = 0x10000;
 const STARVED = 16;
 /** And for the rest of its boost (`boostMs`): Windows' own, level with time-critical threads. */
 const RAISED = 15;
-/** Below anything: a thread that waits for another's write (`aside`). */
-const ASIDE = -Infinity;
 /** Turns a ready thread was resumed in and found suspended at their end before its resume ends one. */
 const PASSED_SUSPENDED = 2;
 /** MAXIMUM_SUSPEND_COUNT: how many suspensions a thread can carry at once. */
@@ -332,17 +330,6 @@ const MAXIMUM_SUSPEND_COUNT = 127;
  */
 const ATOMIC_STEP = 1;
 const ATOMIC_STEPS = 4096;
-
-/** Instructions looked at of a thread that ran its turn out, to tell whether it only waits for
- * another's write (`cpu.standsStill`): a loop round a word is a few. */
-const STILL_LOOK = 64;
-/** The most turns one that computed at the last looks goes unlooked at: doubled at each. */
-const STILL_REST = 16;
-
-/** @param {any} thread */
-const comesBack = thread=>{
-    thread.aside = false;
-};
 
 /**
  * What a blocked thread is queued on that it could take now. Nothing, for a
@@ -1166,18 +1153,6 @@ export function createScheduler(options){
         thread.rejoined = true;
     };
 
-    /** The threads that gave their turn as they wait for another's write (`runHere`): whether
-     * there are any, and how often one did. */
-    let someAside = false;
-    let stoodAside = 0;
-    /** All of them asked again: another had its turn, which may have written. */
-    const noneAside = ()=>{
-        if (someAside)
-        {
-            someAside = false;
-            threads.forEach(comesBack);
-        }
-    };
     const boostMs = options.boostMs ?? 0;
     /** The starved thread whose boost lasts still, one at a time. @type {any} */
     let raised = null;
@@ -1195,7 +1170,7 @@ export function createScheduler(options){
         }
         return (raised === null || queue.isAway(raised) || thread.takesTurn)
             && at - threadFields.numbers(thread)[READY_SINCE] >= starvation
-            ? STARVED : thread.aside ? ASIDE : queue.level(thread);
+            ? STARVED : queue.level(thread);
     };
     /**
      * The thread to run of the ready `candidates`: the highest priority, the
@@ -1276,13 +1251,6 @@ export function createScheduler(options){
                     best = contender;
                     next = candidates[i];
                 }
-            }
-            if (best === ASIDE)
-            {
-                // Each waits for a write none of them makes - the host's, another executor's:
-                // they take turns as any others.
-                noneAside();
-                return pick(candidates);
             }
             if (best === STARVED)
             {
@@ -1470,7 +1438,7 @@ export function createScheduler(options){
         }
         next.crossingsAt = next.crossings;
         // Nor did a slice that gave its turn away compute beside them.
-        const could = next.gaveTurn || next.aside ? 0 : Math.min(standing.length, 3);
+        const could = next.gaveTurn ? 0 : Math.min(standing.length, 3);
         if (remote === undefined && standing.length > 0)
         {
             for (let i = 0; i < standing.length; i++)
@@ -2880,8 +2848,7 @@ export function createScheduler(options){
         const { taking } = queue;
         for (let at = 0; at < taking.count; at++)
         {
-            if (isReady(taking.items[at]) && !taking.items[at].gaveTurn
-                && !taking.items[at].aside)
+            if (isReady(taking.items[at]) && !taking.items[at].gaveTurn)
             {
                 standing.push(taking.items[at]);
             }
@@ -2928,10 +2895,7 @@ export function createScheduler(options){
         // sound thread it wakes ran dry.
         const untilDeadline = clear === Infinity || perMs === 0 ? Infinity
             : Math.max(DEADLINE_SLICE, Math.floor(perMs * Math.max(0, clear)));
-        // One that stood still at its last turn is looked at first: most stand still again.
-        const looked = next.aside && readyAtSlice > 0;
-        next.aside = false;
-        const asked = looked ? 0 : Math.min(untilDeadline, solo ? soloQuantum
+        const asked = Math.min(untilDeadline, solo ? soloQuantum
             : turnMs > 0 && others && clear > turnMs * TURN_CLEAR
                 ? Math.min(soloQuantum, Math.max(quantum, Math.floor(perMs * turnMs)))
                 : quantum);
@@ -2939,7 +2903,7 @@ export function createScheduler(options){
         longTurn = !solo && asked > quantum;
         publishReady();
         onSlice = next;
-        let instructions = looked ? 0 : cpu.runSlice(asked);
+        let instructions = cpu.runSlice(asked);
         // A long copy is one instruction and is charged by what it moved: the turn's budget,
         // and the rate the next one is reckoned by, are of both.
         turnWork = cpu.sliceWork();
@@ -2957,18 +2921,9 @@ export function createScheduler(options){
         {
             instructions += cpu.runSlice(ATOMIC_STEP);
         }
-        if (readyAtSlice > 0 && did >= asked && next.state === ThreadState.RUNNING
-            && (looked || --next.stillRest <= 0) && !insideAtomic(cpu.eip()))
-        {
-            instructions += lookStill(next);
-        }
-        if (!next.aside)
-        {
-            noneAside();
-        }
         readWall();
         const held = wallMs[0] - began;
-        if (held > 0 && !looked && (did >= asked || turnMs > 0 && held >= turnMs))
+        if (held > 0 && (did >= asked || turnMs > 0 && held >= turnMs))
         {
             row[RATE] = row[RATE] === 0 ? did / held
                 : row[RATE] * 0.75 + did / held * 0.25;
@@ -3001,30 +2956,6 @@ export function createScheduler(options){
             parkOnFrame(next, frame);
         }
         return turned(next, instructions, switched);
-    };
-
-    /**
-     * Whether `thread`, its turn run out beside others that are ready, only goes round until one
-     * of them writes what it reads: it then stands aside for any of them, of a lower priority
-     * too, as one that calls Sleep(0) does (decisions.md A365).
-     *
-     * @param {any} thread
-     * @returns {number} the instructions of it run to tell
-     */
-    const lookStill = thread=>{
-        if (cpu.standsStill(STILL_LOOK))
-        {
-            thread.aside = someAside = true;
-            thread.stillMissed = 0;
-            thread.stillRest = 0;
-            stoodAside++;
-        }
-        else
-        {
-            thread.stillMissed = Math.min(STILL_REST, Math.max(1, thread.stillMissed * 2));
-            thread.stillRest = thread.stillMissed;
-        }
-        return cpu.stillRan();
     };
 
     /** Threads parked on a frame's commit (`parkOnFrame`). */
@@ -3810,11 +3741,6 @@ export function createScheduler(options){
                 boosted: false,
                 /** Owed one turn at once, not a boost (`resume`). */
                 takesTurn: false,
-                /** It waits for another's write (`lookStill`) and none ran since. */
-                aside: false,
-                /** Turns until it is looked at for that, and how many the last look asked. */
-                stillRest: 1,
-                stillMissed: 0,
                 /** What it is waiting for, when blocked; for diagnostics. */
                 waitingOn: null,
                 /** Its timed wait's id in `waits`, held until it ends. */
@@ -4730,8 +4656,6 @@ export function createScheduler(options){
                 // too long. A steady count is a high-priority thread that
                 // never yields, which a program does not mean to do.
                 boosts,
-                /** Turns given by threads that waited for another's write (`lookStill`). */
-                stoodAside,
                 preemptions,
                 hostTurns: { ...hostTurns },
                 raises: { ...raises },

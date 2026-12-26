@@ -3492,9 +3492,8 @@ for a long time next to nothing ran on it, nor the threads that live there: a hu
 second keeps it, a millisecond does not. It went at first when all were seldom busy at once, and a
 game's main thread that filled one lost it every half minute, a second of slow frames each time,
 while the process's own played the graphics between turns. A thread an affinity mask binds gets its
-own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins on a word without a call into the host is told from one that
-computes where A365 proves it, and none is opened for it; one whose loop calls, writes or reads the
-time is not, may have one opened for nothing, and the report names it. The share and the count of windows
+own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins without a call into the host cannot be told from one that computes: it
+may have one opened for nothing, and the report names it. The share and the count of windows
 (`NEED_RULE`) are chosen and not measured yet. *2026-12-24.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
@@ -3659,17 +3658,3 @@ with the second process, and a run of one is the same threads and modules at 1, 
 peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and 784 at 2. What it
 gives up: beside a child the first program shares its thread with what the child asks of the run's
 system, as with 1. A process is not moved once it runs. *2026-12-25.*
-
-**A365. A thread proved to do nothing but wait for another's write gives its turn, as by Sleep(0).**
-A loop of three instructions round a word, in a thread above the one that is to write it, ran its
-turns out while the writer stood ready, and that one ran only as one passed over for four seconds.
-On Windows' second processor both run at once. So at the end of a turn run out beside a ready
-thread, up to 64 instructions more are run one by one: back at the same one with the same registers
-and flags, nothing written, no clock read, no call, no x87 or vector work, the loop can end by
-another's write alone, and the thread stands aside for any that is ready until one of them had a
-turn (A314). It is a proof and no share of time: one that computes is never taken for it, at any
-priority, and is looked at once in 16 turns. A `cmpxchg` that found another value, an `xchg` or a
-`lock bts` that wrote back what was there changed nothing; a plain store counts as a write though it
-be of the same value. Left as they were: a loop that calls, as a call writes the stack, or reads the
-time in KUSER_SHARED_DATA; a thread inside a routine of ours that runs unbroken; one that spins on
-another executor than the process's own. *2026-12-26.*
