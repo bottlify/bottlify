@@ -6,6 +6,7 @@
 
 /** translator.worker - a translator that emits by the JavaScript, the Rust asked first (`emitRust`). */
 
+import './last-words.js';
 import { emitFirstBy, emitRegion } from '../emit/region.js';
 import { beginModule } from './built-module.js';
 import { FORMING } from './first-forming.js';

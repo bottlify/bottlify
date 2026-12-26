@@ -10,7 +10,6 @@
  * its entry's: `translator.worker.js`, `translator-rust.worker.js`.
  */
 
-import './last-words.js';
 import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
