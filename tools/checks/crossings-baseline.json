@@ -406,6 +406,13 @@
     "reason": "divergence message on a failed CoGetObject"
    }
   },
+  "core/src/option-shapes.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "a setting's value held to its kind and said, once a run"
+   }
+  },
   "core/src/process/bundle-mount.js": {
    "JSON.parse": {
     "count": 1,
@@ -527,6 +534,13 @@
     "count": 1,
     "repeating": 0,
     "reason": "the bounded transfer report on a fatal wasm trap with checkTransfers enabled"
+   }
+  },
+  "cork/src/runtime/setting-shapes.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "a setting's value held to its kind and said, once a run"
    }
   },
   "cork/src/runtime/translator.js": {

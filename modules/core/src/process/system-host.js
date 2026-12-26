@@ -85,6 +85,19 @@ export async function engineVersion(cork){
 }
 
 /**
+ * What is wrong with the translator's settings, by the translator that is to run: one of another
+ * version may read others. cold: once a run
+ *
+ * @param {{ moduleUrl?: string, config?: unknown } | undefined} cork
+ * @returns {Promise<string[]>}  none where its machine's own load of it is to say why it has none
+ */
+export async function settingProblemsOf(cork){
+    const { moduleUrl } = corkArtifacts(cork);
+    const engine = await import(moduleUrl).catch(()=>null); // cold: the same
+    return engine?.settingProblems?.(cork?.config, 'cork.config.') ?? [];
+}
+
+/**
  * How the translator keeps its records (`RecordFrames`), which the store this side of it
  * reads and writes them by. Null for a module that is no engine of this core's: the
  * machine's own load of it says why.

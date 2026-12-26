@@ -57,6 +57,7 @@ export { mapFramesThrough } from './runtime/layout.js';
 export { slotOf } from './runtime/entries.js';
 export { replaySlice, translatorWorkerUrl };
 export { createMachine } from './machine.js';
+export { settingProblems } from './runtime/setting-shapes.js';
 export { regionModule } from './region-module.js';
 /** How a translation's record is kept: compressed, laid and read back. */
 export * as recordFrames from './runtime/record-frame.js';

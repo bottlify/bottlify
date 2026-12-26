@@ -35,6 +35,7 @@ export const DERIVED = [
     { files: /^tools\/README\.md$/, make: 'tools/checks/check-catalog.mjs --write' },
     // Its tables only: the page around them is written by hand, so a conflict there is a source's.
     { files: null, make: 'tools/checks/check-cork-settings.mjs --write' },
+    { files: null, make: 'tools/checks/check-option-shapes.mjs --write' },
 ];
 
 /** The baselines that only shrink, by the check that writes each. @type {Record<string, string>} */
