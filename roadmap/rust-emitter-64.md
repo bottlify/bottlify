@@ -1,11 +1,12 @@
 # 64 bits in the Rust emitter
 
-Status: a plan, 2026-12-26. Done: piece 0; A, the decoder (`emit-rust-decode.itest.js`) and forming
-with its switches (`emit-rust-forming.itest.js`), which the runtime does not ask for yet; B, C and E,
-every form of the decoder's tables between registers and on memory, strings, loops, locked and
-runtime routines (`emit-rust-long.itest.js`); of D the module around the regions, branches and halts
+Status: a plan, 2026-12-26. Done: piece 0; A, the decoder (`emit-rust-decode.itest.js`), forming with
+its switches and a translator's batches of it (`emit-rust-forming.itest.js`); B, C and E, every form
+of the decoder's tables between registers and on memory, strings, loops, locked and runtime routines
+(`emit-rust-long.itest.js`); of D the module around the regions, branches and halts
 (`emit-rust-long-branches.itest.js`). Each is the JavaScript's byte for byte, but for a memory64.
-Whole programs wait for D's calls and returns. Numbers marked (guess) were not measured.
+Whole programs wait for D's calls and returns, and the runtime asks for no 64-bit region till then:
+`WIDTHS` of `emit-rust-former.js` opens it. Numbers marked (guess) were not measured.
 
 The product's translator is to be wasm alone at both widths, with the JavaScript kept as the tests'
 reference. What the Rust has no code for yet it refuses by the name of the piece it lacks

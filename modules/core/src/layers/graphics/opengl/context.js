@@ -2711,7 +2711,8 @@ export function createGlContext(options = {}){
         listNesting++;
         for (const command of list.commands)
         {
-            /** @type {any} */ (context)[command.call](...command.args);
+            // Applied: a spread makes the list again in Safari's engine.
+            /** @type {any} */ (context)[command.call].apply(context, command.args);
         }
         listNesting--;
     }

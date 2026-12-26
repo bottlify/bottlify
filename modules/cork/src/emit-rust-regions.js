@@ -149,13 +149,13 @@ class Made {
  * @param {Here | null} here  what a thread that forms or builds modules in JavaScript has for it
  * @param {WebAssembly.Memory} memory  a shared one @param {number} place  where it lies in it
  * @param {WebAssembly.Module} module  `loadRustEmitter`'s
- * @param {{ room?: number, counts?: boolean, layers?: boolean, guest?: boolean }} [options]
- *     room: the bytes there, `PLACE_BYTES` by default; counts: takes nothing, the JavaScript's
- *     time counted the same way; layers: what each region left needs is counted, in garbage;
- *     guest: the memory is the program's own, whose code it forms where it lies
+ * @param {{ room?: number, counts?: boolean, layers?: boolean, guest?: boolean,
+ *     widths?: readonly number[] }} [options]
+ *     room: the bytes there; counts: takes nothing, the JavaScript's time counted the same way;
+ *     layers: what a region left needs is counted; guest: it forms the code where it lies there
  */
 export function rustEmitterBy(here, memory, place, module, { room, counts = false, layers = false,
-    guest = false } = {})
+    guest = false, widths } = {})
 {
     const rust = createRustEmitter(memory, place, module, room);
     const { exports, words, bytes } = rust;
@@ -317,7 +317,7 @@ export function rustEmitterBy(here, memory, place, module, { room, counts = fals
     const former = createRustFormer(rust, told.formed, why=>{
         note(told.why, why);
         emitter.why = why;
-    });
+    }, widths);
 
     /** @param {any} context @param {Region | null} region @param {number} length  of its code
      * @param {EmitOptions} options @returns {Translation | null} */

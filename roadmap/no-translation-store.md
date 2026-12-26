@@ -6,7 +6,7 @@ has to stand in its place first. Lines are those of the files as they are, comme
 
 ## What waits
 
-- A phone, and a run of many processes: neither was measured without the store.
+- A phone: not measured without the store.
 - 64 bits: the Rust does not emit them yet, and the JavaScript emitter, dearer a region, still
   has a use for a record.
 - Whoever runs with `emitRust` unset: the store goes with the JavaScript emitter, not before it.
@@ -48,10 +48,12 @@ Go: `store`, `bundleId`, `cacheVersion`, `sharedModuleBytes`, `sharedCharge`, `s
 `sharedModulePart`, `cutStored`, `moduleBytes`, `formingMarkMs`, `summaries`, `traceStore`, and
 `translations` in `cache.hotMost`.
 
-**For the owner to decide: `cork.config.store` given by the page's owner.** It is public: a
+**`cork.config.store` given by the page's owner goes too, as a break in the contract.** It is public: a
 `TranslationStore` of one's own, with its type in `engine.js` and its row in
-`docs/core/configuration.md`. So is `clearTranslations` (`storage.js`). Either both go as a break in
-the contract, or they are taken and do nothing, which has to be said to whoever passes one.
+`docs/core/configuration.md`. So is `clearTranslations` (`storage.js`). Both go in a new version, with
+a line in what changed. Whoever passes a setting that is gone is to be told, and is not today:
+`runtimeSettings` takes any key and says nothing of one it does not know. That check is one for
+every key, and comes before this.
 
 ## The bundle's translations
 
@@ -64,19 +66,38 @@ first start on a machine then has no translations ready: not measured against a 
 ## What rests on it past the start
 
 1. **Code let go comes back from it.** `evictCold` and the tab's limit let modules go because the
-   store has them. Without it such a region is formed and emitted again. How often a long session
-   does so was not measured.
+   store has them. Without it such a region is formed and emitted again, which costs less than
+   feared (measured below).
 2. **A relink takes functions from records.** Without them the Rust forms and emits each region
    again, which `relinkJob` already asks for; a region whose hash differs stays where it is.
 3. **Executors take each other's code from it.** Without it each makes its own: `vcthreads` on
    three was no slower, a game's threads were not measured, nor the memory of the second copy.
-4. **Processes too.** An installer that starts one program again and again translates it each time.
+4. **Processes too.** An installer that starts one program again and again translates it each time
+   (measured below).
 5. **Which region a block belongs to** (`stored-blocks.js`): code met in a region's middle forms that
    region, so that its record answers, and not another beginning there. Without records it answers
    nothing; whether knowing the regions of an earlier run was worth anything apart was not measured.
    No list of regions to make ahead of their first call was found resting on the store.
 6. `docs/core/configuration.md` says the number of executors a bundle opened is kept in the store.
    No code that keeps or reads it was found: the sentence is wrong today, store or none.
+
+## Measured
+
+`emitRust: 'alone'`, `hotThreshold` 2 for the first, Node 24, one executor, a 4-core VM, 2be8533e94.
+No game: made programs, so the shares are theirs. *2026-12-26.*
+
+- **A program that starts another, twice** (`textforms.exe`): the second child made 246 and 254
+  regions, 222 and 226 of them the first's over again; with a store it made 1 and 3. **Six times**, three
+  runs each, by turns: 3.51 to 3.67 s in all without a store, 3.58 to 4.11 with; the Rust worked 879
+  to 950 ms on the workers against 382 to 519.
+- **Two halves of a program by turns** (400 functions, 12 turns), a module let go after 60 ms of work
+  without a run: 393 to 396 regions let go, 383 came back. Made again: 82 to 103 ms of the Rust in
+  the run against 55 to 79 with a store, the run 2.73 to 3.02 s against 2.69 to 2.91; nothing let go,
+  2.42 to 2.49.
+- **The same, 6 turns, under a ceiling its code does not fit** (`cacheBytes`; 490 KB of code, some
+  1.9 s with none): at 420 KB 2.85 to 3.00 s without a store, 4.13 to 5.47 with; at 350 KB 3.09 to
+  3.18 against 24.0 to 26.8. A store gives a region back at once and another goes for it: 50,000 to
+  57,000 times. That is a fault of the ceiling with a store, there today where one is set.
 
 ## Tests, tools and pages
 
@@ -95,8 +116,7 @@ first start on a machine then has no translations ready: not measured against a 
 
 ## In what order
 
-1. The runs still to be measured: a phone; an installer or a game of two processes, with how much
-   the second translates again; a long session's `evictedRegions` and what of them comes back.
+1. A phone, still to be measured.
 2. The bundle's seed, which nothing else rests on.
 3. The records in cork, with the relink by forming again as the only road.
-4. The store in core, its relay and its settings, and the owner's answer on the public option.
+4. The store in core, its relay and its settings, the public option among them.
