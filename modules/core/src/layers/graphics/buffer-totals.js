@@ -25,6 +25,40 @@ export function bufferTotals(backend){
     return /** @type {BufferTotals} */ ({ ...totals, dynamicBuffers: buffers.length });
 }
 
+/** The labels told apart in `buffersHeldLine`, the greatest first; the rest are one. */
+const LABELS = 12;
+
+/**
+ * What a backend's dynamic buffers hold on the device, by their labels with the numbers aside: how
+ * many, the bytes their owners have, the room past that and the spare backings of renames.
+ *
+ * @param {{ buffers: any[] } | null | undefined} backend  its `diagnostics`
+ */
+export function buffersHeldLine(backend){
+    /** @type {Map<string, { count: number, asked: number, held: number, spare: number }>} */
+    const kinds = new Map();
+    for (const { label, asked, capacity, pooled } of backend?.buffers ?? [])
+    {
+        const name = label.replace(/\d+/g, 'N');
+        const kind = kinds.get(name) ?? { count: 0, asked: 0, held: 0, spare: 0 };
+        kinds.set(name, kind);
+        kind.count++;
+        kind.asked += asked;
+        kind.held += capacity;
+        kind.spare += pooled * capacity;
+    }
+    const sorted = [...kinds].sort(([, a], [, b])=>b.held + b.spare - a.held - a.spare);
+    const MB = (/** @type {number} */ bytes)=>(bytes / 1048576).toFixed(2);
+    const line = (/** @type {string} */ name, /** @type {typeof sorted} */ of)=>{
+        const sum = (/** @type {'count' | 'asked' | 'held' | 'spare'} */ what)=>
+            of.reduce((all, [, kind])=>all + kind[what], 0);
+        return `${name} ${sum('count')}: ${MB(sum('asked'))} MiB asked, ${
+            MB(sum('held') - sum('asked'))} past it, ${MB(sum('spare'))} spare`;
+    };
+    return [line('all', sorted), ...sorted.slice(0, LABELS).map(one=>line(one[0], [one])),
+        ...sorted.length > LABELS ? [line('the rest', sorted.slice(LABELS))] : []].join('; ');
+}
+
 /**
  * The totals a report prints: the graphics worker's where it draws, whose buffers this thread
  * has none of, or that it has not said them - a zero would say nothing was uploaded.

@@ -6,7 +6,7 @@
 
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
-import { reportedBufferTotals } from './buffer-totals.js';
+import { buffersHeldLine, reportedBufferTotals } from './buffer-totals.js';
 import { createShares } from './internal/sharing.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss, lossOf } from './webgpu/loss.js';
@@ -2161,6 +2161,10 @@ export function createGraphicsModule(){
                         longPass: worker
                             ? worker.gpuMemory?.longPass ?? 'not said: the worker has not answered'
                             : backend?.longPass ?? null,
+                        // The dynamic buffers where they are drawn, by their labels.
+                        buffersHeld: !worker ? buffersHeldLine(backend)
+                            : worker.gpuMemory?.buffersHeld
+                                ?? 'not said: the worker has not answered',
                         // State the program set in the guest, and the calls that never
                         // crossed: the saving is a number here, not a belief.
                         shadow: instance.seam.shadow(),
