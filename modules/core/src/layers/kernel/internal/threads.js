@@ -3065,12 +3065,14 @@ export function createScheduler(options){
                 }
             }
             // One that ran here last, whatever its home, goes on here where nobody was chosen
-            // before it; behind a visitor it waits for that one (`waitsHere`).
-            if (here === null && (home === 0 || next.ranHere && allowedOn(next, 0)))
+            // before it; behind a visitor it waits for that one (`waitsHere`). Not one pinned
+            // away since: it would wait for ever, its executor given to the next each time.
+            const staysHere = next.ranHere && allowedOn(next, 0);
+            if (here === null && (home === 0 || staysHere))
             {
                 here = next;
             }
-            else if (remoteAt >= 0 && !next.ranHere)
+            else if (remoteAt >= 0 && !staysHere)
             {
                 goingRemotes.push(free[remoteAt]);
                 goingThreads.push(next);
