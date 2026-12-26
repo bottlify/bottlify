@@ -48,7 +48,9 @@ const halves = new Array(VIEWS / 4);
  *     place: (bytes: number, options?: { wait?: boolean, name?: string }) => number,
  *     give: (at: number) => void,
  *     pages: Pick<import('@bottlify/cellar').Pages,
- *         'free' | 'takeRun' | 'give' | 'demand' | 'run'>,
+ *         'free' | 'takeRun' | 'give' | 'demand' | 'run'>
+ *         & { askRun?: (length: number) => number,
+ *             runAsks?: (generation: number) => boolean },
  *     identity?: { fenced: ()=>boolean } }} WorkspaceRun
  */
 
