@@ -143,3 +143,68 @@ test('draws bound by kept sets give the GPU what draws that list their entries d
         assert.deepEqual(logOf(seed, true), listed, `seed ${seed}`);
     }
 });
+
+test('the groups and sets of destroyed textures go, and those of the living are neither lost nor'
+    + ' made again', ()=>{
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: testScratch, device: gpu.device,
+        queue: gpu.queue, presentTo: ()=>{} });
+    const layout = gpu.device.createBindGroupLayout({ entries: [
+        { binding: 0, visibility: 1, buffer: { type: 'uniform', hasDynamicOffset: true } },
+        { binding: 1, visibility: 2, texture: {} }, { binding: 2, visibility: 2, texture: {} }] });
+    let state = 11;
+    const random = (/** @type {number} */ below)=>{
+        state = state * 48271 % 0x7fffffff;
+        return state % below;
+    };
+    const made = ()=>{
+        const texture = backend.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: 4 });
+        // One view of a texture or three, each bound.
+        return { texture, views: Array.from({ length: 1 + random(3) }, ()=>texture.createView()) };
+    };
+    const living = Array.from({ length: 30 }, made);
+    const block = new Uint8Array(64);
+    const target = backend.createSurface({ width: 4, height: 4, format: 'rgba8unorm' });
+    const held = ()=>backend.diagnostics().bindGroups.held;
+    /** @type {any[]} */
+    const wanted = [];
+    let most = 0;
+    for (let frame = 0; frame < 100; frame++)
+    {
+        const frames = backend.beginFrame();
+        const pass = frames.beginPass({ target });
+        const draw = (/** @type {any} */ first, /** @type {any} */ second)=>{
+            const own = pass.uniforms(block);
+            const textures = [{ binding: 1, resource: first }, { binding: 2, resource: second }];
+            random(2) ? pass.bindSet(0, layout, backend.bindingSet(textures, 2), own)
+                : pass.setBindings(0, layout, [{ binding: 0, resource: own }, ...textures]);
+            wanted.push([first, second]);
+            pass.draw(3);
+        };
+        living.forEach((one, k)=>one.views.forEach(view=>
+            draw(view, living[(k + 1) % 30].views[0])));
+        const passing = Array.from({ length: 20 }, made);
+        passing.forEach(one=>one.views.forEach(view=>draw(view, living[0].views[0])));
+        frames.end();
+        passing.forEach(({ texture })=>backend.destroyTexture(texture));
+        most = Math.max(most, held());
+    }
+    const views = living.reduce((sum, one)=>sum + one.views.length, 0);
+    assert.ok(most <= views + 3 * 64 + 20 * 3, `${most} groups at once, ${views} of the living`);
+    const groups = gpu.of('createBindGroup').map(
+        (/** @type {any} */ call)=>call.descriptor.entries);
+    const ofLiving = groups.filter((/** @type {any[]} */ entries)=>living.some(one=>
+        one.views.includes(entries[1].resource)));
+    assert.equal(ofLiving.length, views, 'each once, in the first frame');
+    const bound = [];
+    /** @type {any} */
+    let group = null;
+    for (const call of gpu.calls)
+    {
+        group = call.op === 'setBindGroup' ? call.group : group;
+        call.op === 'draw' && bound.push([1, 2].map(k=>group.descriptor.entries[k].resource));
+    }
+    assert.equal(bound.length, wanted.length);
+    assert.ok(bound.every((pair, k)=>pair[0] === wanted[k][0] && pair[1] === wanted[k][1]));
+    assert.deepEqual(gpu.errors, []);
+});

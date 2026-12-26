@@ -9,7 +9,9 @@ import { createOcclusionRooms } from './internal/occlusion-rooms.js';
 import { createDeviceAnswers } from './internal/device-answers.js';
 import { textureBytes } from './ledger.js';
 import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
-import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './internal/bindings.js';
+import {
+    createBindingCache, createGoneResources, createUniformPool, dynamicOffsetsOf, ownsItsViews,
+} from './internal/bindings.js';
 import { BlocksBound, createBindingSets } from './internal/binding-sets.js';
 import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
 import { createGpuTimer } from './internal/gputime.js';
@@ -285,6 +287,8 @@ export function createBackend(options){
     // frame was a descriptor churn the device did not always keep up with.
     const cache = createBindingCache({ device, frames: everyone });
     const sets = createBindingSets({ frames: everyone });
+    /** What was bound and is destroyed. */
+    const goneResources = createGoneResources([cache, sets]);
     /**
      * A set's group for this layout and these blocks (`Pass.bindSet`), in the order the draws
      * that list their entries have them.
@@ -504,6 +508,7 @@ export function createBackend(options){
                 forgetCarries(gpu);
                 uploads.wrote(gpu);
                 onScreen?.overwriting(gpu);
+                goneResources.add(gpu);
                 gpu.destroy();
             }
         }
@@ -687,7 +692,7 @@ export function createBackend(options){
 
     /** @param {any} descriptor */
     const createTexture = descriptor=>{
-        const texture = device.createTexture(descriptor);
+        const texture = ownsItsViews(device.createTexture(descriptor));
         profiler.count('surfacesCreated');
         return texture;
     };
@@ -1492,6 +1497,7 @@ export function createBackend(options){
         uploads.flush();
         uploads.wrote(texture);
         onScreen?.overwriting(texture);
+        goneResources.add(texture);
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
@@ -1524,6 +1530,7 @@ export function createBackend(options){
     /** @param {{ gpu: any }} backing */
     const backingGone = ({ gpu })=>{
         forgetCarries(gpu);
+        goneResources.add(gpu);
         gpu.destroy();
     };
 
