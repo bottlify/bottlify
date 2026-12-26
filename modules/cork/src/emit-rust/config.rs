@@ -11,12 +11,22 @@ use crate::decode::{Ins, MM, XMM};
 use crate::module::IMPORTED;
 use crate::x87::math;
 use crate::x87_stack::is_x87;
+use crate::width::{State, Width, WIDTH_32, WIDTH_32_PLACED, WIDTH_64};
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 47;
+pub const WORDS: usize = 50;
 
 #[derive(Clone, Copy)]
 pub struct Config {
+    pub width: &'static Width,
+    /// Long mode's address space in bits, 32 for the 4 GiB window, and its code's 4 GiB block.
+    #[expect(dead_code, reason = "the accesses of long mode")]
+    pub space_bits: u32,
+    #[expect(dead_code, reason = "the functions of long mode")]
+    pub code_block: u32,
+    /// The memory is a memory64: its addresses i64, a frame's entry 8 bytes.
+    #[expect(dead_code, reason = "the accesses of long mode")]
+    pub memory64: bool,
     /// Flat code over one run of frames; else each access goes by the frame table.
     pub flat: bool,
     /// A transfer finds the next region by the entry hash, a call is a wasm call that returns.
@@ -48,7 +58,7 @@ pub struct Config {
     pub stack_rebased: bool,
     pub fixed_loose: bool,
     pub ram_base: u32,
-    pub ram_size: u32,
+    pub ram_size: u64,
     pub page_flags: u32,
     pub mmu: u32,
     pub used: u32,
@@ -135,9 +145,10 @@ impl Config {
         let tables = TABLES + ram_size;
         let mmu = tables + (3 << 20) + (1 << 18);
         Config {
+            width: &WIDTH_32, space_bits: 32, code_block: 0, memory64: false,
             flat: false, hash: false, loose: false, by_table: false, check_reads: false, precise: false,
             watch_writes: false, own_windows: false, leaves: [false; 3], closed: false, placed: false, moved: false, shared: false,
-            stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size,
+            stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size: ram_size as u64,
             page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
             run_top: 0, interrupt: 0, lock_word: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
             materialise: 9, code_hit: 13,
@@ -157,10 +168,12 @@ impl Config {
         // Nothing relaxed: every read is tested, a closed page's too.
         let precise = flag(29);
         Config {
+            width: if flag(30) { &WIDTH_64 } else if flag(4) { &WIDTH_32_PLACED } else { &WIDTH_32 },
+            space_bits: words[47], code_block: words[48], memory64: flag(31),
             flat: flag(0), hash: flag(1), loose: flag(2), by_table: flag(3), placed: flag(4),
             moved: flag(7), shared: flag(18),
             stack_rebased: flag(5), fixed_loose: flag(6),
-            ram_base: words[1], ram_size: words[2], page_flags: words[3], mmu: words[4],
+            ram_base: words[1], ram_size: words[2] as u64 | (words[49] as u64) << 32, page_flags: words[3], mmu: words[4],
             used: words[5], stale: words[6], state: words[7], run_top: words[8],
             state_global: words[9], tables_global: words[10], materialise: words[11],
             code_hit: words[12], span_hit: words[13], window_hit: words[14],
@@ -189,13 +202,19 @@ impl Config {
         self.leaves[class] && (class < 2 || one.names(XMM))
     }
 
-    /// A guest register's local: a placed function's parameter for ebx carries the range.
+    /// Where the state block's fields lie from its start.
+    pub fn at(&self) -> &'static State {
+        self.width.at
+    }
+
+    /// A guest register's local.
+    #[inline(always)]
     pub fn register(&self, r: u32) -> u32 {
-        if self.placed && r == 3 { 40 } else { 2 + r }
+        self.width.locals_of[r as usize & 15] as u32
     }
 
     /// Whether a transfer carries the register in a parameter.
     pub fn carried(&self, r: u32) -> bool {
-        r < 4 - self.placed as u32
+        self.width.carried.contains(&(r as u8))
     }
 }

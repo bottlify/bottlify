@@ -1310,7 +1310,7 @@ impl Former {
 /// A dword at an address of its own, as an import's slot is.
 fn is_slot(operand: &Operand) -> bool {
     operand.kind == MEM && operand.size == 4 && operand.base < 0 && operand.index < 0
-        && !operand.segmented() && !operand.short
+        && !operand.segmented() && !operand.short()
 }
 
 /// The conditions a switch's bound is tested by, as a `jcc`'s last four bits.
