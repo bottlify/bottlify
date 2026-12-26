@@ -448,6 +448,10 @@ export function createTranslators(state){
         translator.pending = null;
         batchRooms.answered(pending.room, (pending.relink ?? pending.metas ?? [0]).length,
             data.made);
+        // The room of one region is the program's again, whatever came of its batch: the next that
+        // needs it takes it anew.
+        const rustBytes = translator.rust?.bytes;
+        layRust(translator, RUST_BYTES);
         // The regions cover their blocks until they are published.
         let covers = pending.covers ?? [];
         if (translator.leaving && translator.scanning !== true)
@@ -473,9 +477,7 @@ export function createTranslators(state){
         if (data.emitters !== undefined)
         {
             addEmitters(counts.emitters, data.emitters);
-            data.batch.rustBytes = translator.rust?.bytes;
-            // The room of one region is the program's again: the next that needs it takes it anew.
-            layRust(translator, RUST_BYTES);
+            data.batch.rustBytes = rustBytes;
         }
         // Compiled again on this thread at publish, which counts its own refusal.
         if (data.compileError !== undefined)

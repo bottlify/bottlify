@@ -20,9 +20,7 @@ pub const WORDS: usize = 50;
 pub struct Config {
     pub width: &'static Width,
     /// Long mode's address space in bits, 32 for the 4 GiB window, and its code's 4 GiB block.
-    #[expect(dead_code, reason = "the accesses of long mode")]
     pub space_bits: u32,
-    #[expect(dead_code, reason = "the functions of long mode")]
     pub code_block: u32,
     /// The memory is a memory64: its addresses i64, a frame's entry 8 bytes.
     #[expect(dead_code, reason = "the accesses of long mode")]

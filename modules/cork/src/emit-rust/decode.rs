@@ -47,9 +47,7 @@ const SEGMENT: u8 = 7;
 /// Of 16 bits of address, or of 64; and from the instruction's end, the displacement the address
 /// itself.
 const SHORT: u8 = 1 << 3;
-#[expect(dead_code, reason = "the decoding of long mode")]
 const LONG: u8 = 1 << 4;
-#[expect(dead_code, reason = "the decoding of long mode")]
 const RIP: u8 = 1 << 5;
 
 /// An operand: a register and whether its high byte, an address, a value or a target.
@@ -85,6 +83,12 @@ impl Operand {
     /// The same with another displacement of 32 bits.
     pub fn at(&self, value: u32) -> Operand {
         Operand { value, upper: (value as i32 >> 31) as u32, ..*self }
+    }
+
+    /// By as many bits of address as registers have, `word` bytes, and not from the instruction's
+    /// own place.
+    pub fn reaches_whole(&self, word: u8) -> bool {
+        self.way & (SHORT | RIP) == 0 && (word == 4 || self.way & LONG != 0)
     }
 
     /// By sixteen bits of address.

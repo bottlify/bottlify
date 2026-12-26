@@ -53,7 +53,10 @@ pub mod op {
     pub const EQZ_64: u8 = 0x50;
     pub const EQ_64: u8 = 0x51;
     pub const NE_64: u8 = 0x52;
+    pub const LT_U_64: u8 = 0x54;
     pub const GT_U_64: u8 = 0x56;
+    pub const GE_U_64: u8 = 0x5a;
+    pub const SUB_64: u8 = 0x7d;
     pub const MUL_64: u8 = 0x7e;
     pub const DIV_S_64: u8 = 0x7f;
     pub const DIV_U_64: u8 = 0x80;

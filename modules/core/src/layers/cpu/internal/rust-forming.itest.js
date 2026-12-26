@@ -22,6 +22,9 @@ const NAMES = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 /** pushfd; pop esi; hlt */
 const END = [0x9c, 0x5e, 0xf4];
 
+/** More than a worker's emitter has at first. @param {number} bytes */
+const isWide = bytes=>bytes > 1 << 20;
+
 /** @param {number} seed @param {Record<string, unknown>} cork
  * @param {{ code: ArrayLike<number>, data: ArrayLike<number> }} [program]
  * @param {number[]} [entries]  it goes on till each has one, some hundreds of turns at most */
@@ -63,9 +66,16 @@ async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END
             turn < TURNS && seen.push(NAMES.map(name=>host.readReg32(name) >>> 0),
                 Buffer.from(host.readPhysical(IMAGE + DATA, 0x1000)).toString('hex'));
         }
+        // What is still out keeps the room it was sent with till it is back.
+        const rooms = ()=>host.corkDiagnostics?.()?.rustRooms ?? [];
+        for (let wait = 0; wait < 500 && rooms().some(isWide); wait++)
+        {
+            await host.cork()?.translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 10));
+        }
         return { seen, emitters: host.corkDiagnostics?.()?.emitters,
             left: entries.filter(at=>!entered(at)),
-            rooms: host.corkDiagnostics?.()?.rustRooms ?? [] };
+            rooms: rooms() };
     }
     finally
     {
@@ -117,5 +127,5 @@ test('regions past the room their workers have are all taken in the end, on thre
     assert.deepEqual(losses, [], 'none left to the interpreter');
     assert.deepEqual(left, [], JSON.stringify(emitters));
     // What one took of the program's memory for such a region it gave back.
-    assert.deepEqual(rooms.filter((/** @type {number} */ bytes)=>bytes !== 1 << 20), []);
+    assert.deepEqual(rooms.filter(isWide), []);
 });
