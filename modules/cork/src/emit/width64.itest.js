@@ -19,6 +19,9 @@ import {
     flagsLeftUndefined,
     load, loopCases, machine, nested, pool, program, run, stacked,
 } from '../testing/long-machine.js';
+import { MODE_64 } from '../decode/decoder.js';
+import { regionModule } from '../region-module.js';
+import { formRegion, sited } from '../region.js';
 import { ifRoom } from '../testing/memory64.js';
 import { createSharedRunner64 } from '../testing/shared-runner64.js';
 
@@ -246,6 +249,22 @@ test('a predicted call past the 4 GiB window faults as interpreted', ifRoom(()=>
         assert.ok(stats.translated > stats.interpreted, JSON.stringify(stats));
     }
 }));
+
+test('a predicted call meets the copy of its callee formed for it alone', ()=>{
+    // lea rdx, [rip + f]; mov ecx, 4; 1: call rdx; dec ecx; jnz 1b; call rdx; hlt; f: inc rax; ret
+    const code = [0x48, 0x8d, 0x15, 14, 0, 0, 0, 0xb9, 4, 0, 0, 0, 0xff, 0xd2, 0xff, 0xc9,
+        0x75, 0xfa, 0xff, 0xd2, 0xf4, 0x48, 0xff, 0xc0, 0xc3];
+    const at = 0x1000, callee = at + 21;
+    const callTargets = new Map([[at + 12, [callee]], [at + 18, [callee]]]);
+    const form = { mode: MODE_64, callTargets };
+    const region = formRegion(address=>code[address - at] ?? 0xf4, at, form);
+    assert.notEqual(sited(region), region, 'the loop\'s call has a copy of its own');
+    const { wasm } = regionModule({ code, at, bits: 64, ramSize: 2 << 20, form });
+    // Each call compares its target with the callee: i64.const callee; i64.eq.
+    const compares = Buffer.from(wasm).toString('latin1')
+        .split(String.fromCharCode(0x42, callee & 0x7f | 0x80, callee >>> 7, 0x51)).length - 1;
+    assert.equal(compares, 2);
+});
 
 test('SIMD moves and conversions of quadword general operands run in the shared emitter\'s'
     + ' regions as interpreted', ifRoom(()=>{
