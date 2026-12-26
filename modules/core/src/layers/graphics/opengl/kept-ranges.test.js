@@ -288,7 +288,7 @@ test('a range written and asked about again through Cellar\'s write stamps asks 
             lists++;
             return one.take(from, bytes);
         }, changed: (/** @type {number} */ from, /** @type {number} */ bytes)=>
-            /** @type {NonNullable<typeof one.changed>} */ (one.changed).call(one, from, bytes) };
+            one.changed?.(from, bytes) ?? 0 };
     };
     const keep = createKeptRanges(port, ()=>false, watch);
     const at = 0x10000;
