@@ -1,10 +1,11 @@
 # 64 bits in the Rust emitter
 
-Status: a plan, no code, 2026-12-26. Numbers marked (guess) were not measured.
+Status: a plan, 2026-12-26; its piece 0 is done, no 64-bit region is emitted yet. Numbers marked
+(guess) were not measured.
 
 The product's translator is to be wasm alone at both widths, with the JavaScript kept as the tests'
-reference. The Rust refuses every 64-bit context today (`leftFor` in
-[`emit-rust-regions.js`](../modules/cork/src/emit-rust-regions.js), `'width'`).
+reference. The Rust refuses every 64-bit region today, by the name of the piece it lacks
+(`Why` in [`lib.rs`](../modules/cork/src/emit-rust/lib.rs), `long mode: ...`).
 
 ## What is shared, what is not
 

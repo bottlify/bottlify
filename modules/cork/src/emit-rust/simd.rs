@@ -18,8 +18,6 @@ use crate::tables::{simd as v, *};
 use crate::x87::Compare;
 
 /// Where the vector registers and the control word lie in the state block.
-const REGISTERS: u32 = 208;
-const MXCSR: u32 = 336;
 
 const LOAD_F32: Access = Access(0x2a, 2);
 const LOAD_F64: Access = Access(0x2b, 3);
@@ -216,7 +214,7 @@ impl Emitter<'_> {
     }
 
     fn vector_state(&mut self, opcode: u32, local: u32, r: u8) {
-        let offset = self.cfg.state + REGISTERS + 16 * r as u32;
+        let offset = self.cfg.state + self.cfg.at().xmm + 16 * r as u32;
         let b = self.push_state();
         if opcode == v::STORE {
             b.get(local).vector(opcode, 4, offset, None);
@@ -499,14 +497,14 @@ impl Emitter<'_> {
                 self.prepare(dst, STORED);
                 self.note_store(4);
                 self.b.get(local::ADDR);
-                self.at_state(MXCSR);
+                self.at_state(self.cfg.at().mxcsr);
                 self.store_guest(crate::body::STORE, self.cfg.ram_base);
             }
             LDMXCSR => {
                 self.prepare(dst, PLAIN);
                 self.push_state().get(local::ADDR);
                 self.load_guest(crate::body::LOAD, self.cfg.ram_base);
-                self.b.at(crate::body::STORE, self.cfg.state + MXCSR);
+                self.b.at(crate::body::STORE, self.cfg.state + self.cfg.at().mxcsr);
             }
             ADDPS..=DIVSD => {
                 let family = (one.op - ADDPS) / 4;
@@ -955,7 +953,7 @@ impl Emitter<'_> {
     pub fn round_by_control(&mut self, held: u32,
         round: impl Fn(&mut crate::body::Body, usize))
     {
-        self.at_state(MXCSR).i32(13).op(op::SHR_U).i32(3).op(op::AND).set(local::COUNT);
+        self.at_state(self.cfg.at().mxcsr).i32(13).op(op::SHR_U).i32(3).op(op::AND).set(local::COUNT);
         for how in 0..3 {
             self.b.get(local::COUNT);
             if how == 0 { self.b.op(op::EQZ) } else { self.b.i32(how).op(op::EQ) };
