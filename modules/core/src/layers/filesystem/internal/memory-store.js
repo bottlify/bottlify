@@ -104,6 +104,9 @@ import { grainsOf } from '@bottlify/cellar';
  *           Makes a file of contents another store handed out.
  * @property {(urgent?: boolean) => boolean} [makeRoom]  Room made and held for a write refused
  *           as a full disk (`createPageFile`), by a caller that borrows no guest memory.
+ * @property {() => boolean} [owes]  Whether `putOwed` has anything to put.
+ * @property {() => void} [putOwed]  What earlier writes left in memory for want of room put to
+ *           the disk, by a caller that borrows no guest memory.
  * @property {() => void} [sayFull]  Such a write refused for good, said once.
  * @property {() => number} [heldBytes]  What the store holds of the tab's
  *           memory: the bytes of every piece it keeps, lent ones included.

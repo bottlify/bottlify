@@ -1828,7 +1828,11 @@ export function createWindowFunctions(host){
                     return live(sent.hwnd) ? null : 0;
                 }
                 await host.idle(thread, deadline);
-                await receiveSent(thread);
+                const received = receiveSent(thread);
+                if (promised(received))
+                {
+                    await received;
+                }
             }
             return sent.result;
         })();
@@ -1994,7 +1998,11 @@ export function createWindowFunctions(host){
                     return null;
                 }
                 await host.idle(thread, deadline);
-                await receiveSent(thread);
+                const received = receiveSent(thread);
+                if (promised(received))
+                {
+                    await received;
+                }
             }
         })();
     };
@@ -8991,7 +8999,10 @@ export function createWindowFunctions(host){
                 while (!entry)
                 {
                     await host.idle();
-                    entry = await next();
+                    // Waited for only where it is a promise: one with nothing to take
+                    // parks again at once, as the run loop tells it by (`parkedCallers`).
+                    const taken = next();
+                    entry = promised(taken) ? await taken : taken;
                 }
                 return answer(entry);
             })();

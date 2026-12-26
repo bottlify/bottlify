@@ -43,6 +43,7 @@ import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { createLeftInstructions } from './left-instructions.js';
+import { createStillLoop } from './still-loop.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
@@ -236,6 +237,7 @@ export class NotInMemory extends Error {
     }
 }
 
+const nothing = ()=>{};
 /** @param {import('@bottlify/cellar').Frames} space */
 const settleSpace = space=>{
     space.settle();
@@ -2112,6 +2114,95 @@ export function createCorkHost(config){
     const mapLater = (opened, first, end, wanted)=>roomFor(wanted, mapRun, opened,
         first, end);
     /**
+     * The requests waiting for room, the last inside the wait of the one before it: the spans of
+     * frames each asked for, and of those the ones another was given meanwhile. What such a
+     * request has mapped so far is nobody's yet: to another that asks it is not backed.
+     *
+     * @type {{ spans: number[], taken: Set<number> }[]}
+     */
+    const requests = [];
+    /** Whether `frame` is among `spans`, first and end by turns. @param {number[]} spans
+     * @param {number} frame */
+    const spanned = (spans, frame)=>{
+        for (let i = 0; i < spans.length; i += 2)
+        {
+            if (frame >= spans[i] && frame < spans[i + 1])
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** Whether a request that waits is to have `frame`. @param {number} frame */
+    const isAwaited = frame=>requests.some(({ spans, taken })=>
+        spanned(spans, frame) && !taken.has(frame));
+    /** Whether `frame` is backed for whoever was given it. @param {number} frame */
+    const isGiven = frame=>isBacked(frame) && (requests.length === 0 || !isAwaited(frame));
+    /** Tells the requests that wait of the frames of [first, end), given to another now.
+     * @param {number} first @param {number} end */
+    const takeOfRequests = (first, end)=>{
+        for (const { spans, taken } of requests)
+        {
+            for (let frame = first; frame < end; frame++)
+            {
+                spanned(spans, frame) && taken.add(frame);
+            }
+        }
+    };
+    /** Unmaps the frames of `spans`: how many a pin kept. @param {number[]} spans */
+    const keptOf = spans=>{
+        let kept = 0;
+        const pinned = ()=>{
+            kept++;
+        };
+        for (let i = 0; i < spans.length; i += 2)
+        {
+            unmapBacked(spans[i], spans[i + 1], nothing, pinned);
+        }
+        return kept;
+    };
+    /**
+     * `map` of the `wanted` frames of `spans` that answered `said`, asked again as room is made
+     * where that was `later`: the frames another was given meanwhile are its, their charge given
+     * back, and none of a refused request stays mapped.
+     *
+     * @param {string} said @param {number} first @param {number} end @param {number} wanted
+     * @param {number[]} spans
+     * @returns {number[] | null}  the spans that are the request's, null where it is refused
+     */
+    const waitForRoom = (said, first, end, wanted, spans)=>{
+        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
+        const request = { spans, taken: /** @type {Set<number>} */ (new Set()) };
+        requests.push(request);
+        /** @type {ReturnType<typeof roomFor>} */
+        let answer;
+        try
+        {
+            answer = said === 'later' ? mapLater(opened, first, end, wanted) : 'failed';
+        }
+        finally
+        {
+            requests.pop();
+        }
+        const { taken } = request;
+        /** @type {number[]} */
+        const rest = [];
+        for (let i = 0; i < spans.length; i += 2)
+        {
+            let from = spans[i];
+            for (let frame = from; frame <= spans[i + 1]; frame++)
+            {
+                if (frame === spans[i + 1] || taken.has(frame))
+                {
+                    frame > from && rest.push(from, frame);
+                    from = frame + 1;
+                }
+            }
+        }
+        giveGuestRam((answer === 'ok' ? taken.size : wanted - keptOf(rest)) * 0x10000);
+        return answer === 'ok' ? rest : null;
+    };
+    /**
      * Backs the space's frames of [from, to) with zeroed pages where they have none, a
      * range one run of the RAM where it can be, so a region read across its frames'
      * edges (a thread's stack, decisions.md B13) lies in the RAM as in the opened. A
@@ -2134,7 +2225,7 @@ export function createCorkHost(config){
         let earlier;
         for (let frame = first; frame < end; frame++)
         {
-            if (isBacked(frame))
+            if (isGiven(frame))
             {
                 continue;
             }
@@ -2157,29 +2248,30 @@ export function createCorkHost(config){
         {
             return false;
         }
-        /** @type {ReturnType<typeof roomFor>} */
-        let answer = opened.map(first * 0x10000, (end - first) * 0x10000);
-        if (answer === 'later')
-        {
-            answer = mapLater(opened, first, end, wanted);
-        }
+        const answer = opened.map(first * 0x10000, (end - first) * 0x10000);
         if (answer !== 'ok')
         {
-            giveGuestRam(wanted * 0x10000);
-            return false;
+            // What was mapped before it stays, as Cellar answers `later` and `failed`.
+            earlier = waitForRoom(answer, first, end, wanted, [...earlier ?? [], low, high])
+                ?? undefined;
+            if (earlier === undefined)
+            {
+                return false;
+            }
+            low = high;
         }
         fitRam();
-        // A previously backed frame keeps its pages' access, including holds.
-        if (earlier)
-        {
-            for (let i = 0; i < earlier.length; i += 2)
-            {
-                openBacked(earlier[i], earlier[i + 1]);
-                fresh?.push(earlier[i] * 0x10000, earlier[i + 1] * 0x10000);
-            }
-        }
         counts(caller)[0] += wanted;
+        // A previously backed frame keeps its pages' access, including holds.
+        const spans = earlier ?? [];
+        for (let i = 0; i < spans.length; i += 2)
+        {
+            openBacked(spans[i], spans[i + 1]);
+            takeOfRequests(spans[i], spans[i + 1]);
+            fresh?.push(spans[i] * 0x10000, spans[i + 1] * 0x10000);
+        }
         openBacked(low, high);
+        takeOfRequests(low, high);
         fresh?.push(low * 0x10000, high * 0x10000);
         return true;
     };
@@ -2484,6 +2576,10 @@ export function createCorkHost(config){
         /** @param {number} frame */
         const done = frame=>{
             counts(caller)[1]++;
+            for (const { taken } of requests)
+            {
+                taken.delete(frame);
+            }
             letCodeGo(frame * 0x10000, 0x10000);
             // The next owner sets its pages' access itself: none is kept closed.
             closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
@@ -4154,6 +4250,7 @@ export function createCorkHost(config){
         // eip or stop the machine; an address with an entry is translated code
         // and a different register file.
         shouldStop: ()=>interpreter.trapped.length > 0 || feedDue || translateDue || hooks.once
+            || broughtLate
             || (!long && wasmSwitch)
             || ((long ? interpreter.rflags : interpreter.eflags) & TF) !== 0
             || runtime.entryOf(long ? Number(interpreter.rip) : interpreter.eip, x87Top()) >= 0,
@@ -4434,7 +4531,13 @@ export function createCorkHost(config){
         // retries through settle and reopened with the full fault address.
         if (frames && !long)
         {
-            state.frameAway = (/** @type {number} */ frame)=>faultIn(frame, true);
+            state.frameAway = (/** @type {number} */ frame)=>{
+                const came = faultIn(frame, true);
+                // Brought back inside the instruction, which goes on: a chunk of these took a
+                // quarter of a second, no look at the clock among them.
+                broughtLate ||= came && sliceOver();
+                return came;
+            };
         }
         if (!long)
         {
@@ -4629,6 +4732,17 @@ export function createCorkHost(config){
         return (flags.get(pageOf(address)) & PAGE_INACCESSIBLE) === 0;
     };
 
+    /** Whether a page was brought back past the slice's time: the range ends at its next run. */
+    let broughtLate = false;
+    /** Whether the last range ended at an access whose page is here only now: it is to be made
+     * again, and a step that retired nothing for it is no slice that gets nowhere. */
+    let madeAgain = false;
+    /** `madeAgain`, once. */
+    const isMadeAgain = ()=>{
+        const was = madeAgain;
+        madeAgain = false;
+        return was;
+    };
     /**
      * What either JavaScript interpreter's range leaves: the state written
      * back, its count in the block's word, a fault or a no-tier instruction
@@ -4662,6 +4776,7 @@ export function createCorkHost(config){
                     // still: once the hold is over the access is made again.
                     if (reopened(fault.address < 0 ? fault.address >>> 0 : fault.address))
                     {
+                        madeAgain = true;
                         return retired;
                     }
                     // Its frame not back yet: the slice ends here and the access is made
@@ -4750,6 +4865,48 @@ export function createCorkHost(config){
             section?.leave();
         }
     };
+    const stillLoop = createStillLoop({ eip,
+        decode: at=>{
+            try
+            {
+                return engine.decode(codeByte, at, long ? { bits: 64 } : undefined);
+            }
+            catch {
+                // Bytes that are no instruction, or not to be had: nothing proved.
+                return null;
+            }
+        },
+        step: ()=>interpretRange(eip(), 1, true),
+        words: into=>{
+            for (let reg = 0; reg < (long ? 16 : 8); reg++)
+            {
+                const at = inBlock.regs + reg * (long ? 8 : 4);
+                into[reg * 2] = blockView.getUint32(at, true);
+                into[reg * 2 + 1] = long ? blockView.getUint32(at + 4, true) : 0;
+            }
+            into[32] = eflagsWord();
+        } });
+    /**
+     * Whether the thread on the processor goes round and waits for another's write
+     * (`still-loop.js`), `most` instructions of it run to tell.
+     *
+     * @param {number} most
+     */
+    const standsStill = most=>{
+        if (halted || trapFlag() || eip() < runsFrom)
+        {
+            return false;
+        }
+        section?.enter();
+        try
+        {
+            return stillLoop.stands(most);
+        }
+        finally
+        {
+            section?.leave();
+        }
+    };
     /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
     const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
@@ -4806,6 +4963,8 @@ export function createCorkHost(config){
         // Set where an access a tier left at was made here: a fault raised halts instead. It
         // counts as one, so the slice ends, and no longer than a slice may take.
         let retried = false;
+        madeAgain = false;
+        broughtLate = false;
         while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
             // What ran as part of an instruction, a long copy, is of the turn's budget too.
@@ -4821,7 +4980,7 @@ export function createCorkHost(config){
                     break;
                 }
             }
-            if (retried && sliceOver())
+            if (broughtLate || retried && sliceOver())
             {
                 break;
             }
@@ -4877,7 +5036,7 @@ export function createCorkHost(config){
                 remaining -= forced;
                 ran += forced;
                 jumpedIn = false;
-                if (forced === 0 && eip() === at)
+                if (forced === 0 && eip() === at && !(retried = isMadeAgain()))
                 {
                     break;
                 }
@@ -5003,7 +5162,9 @@ export function createCorkHost(config){
                     }
                     remaining -= forced;
                     ran += forced;
-                    if (forced === 0 && eip() === at)
+                    // A page it met is here now (`madeAgain`): a turn ended at each had a
+                    // thread whose memory is out run eight instructions a turn.
+                    if (forced === 0 && eip() === at && !(retried = isMadeAgain()))
                     {
                         break;
                     }
@@ -5046,7 +5207,7 @@ export function createCorkHost(config){
                 runtime.forcedStep(at, x87Top(), 'interpreter retired nothing');
                 remaining -= forced;
                 ran += forced;
-                if (forced === 0 && eip() === at)
+                if (forced === 0 && eip() === at && !isMadeAgain())
                 {
                     break;
                 }
@@ -5395,6 +5556,9 @@ export function createCorkHost(config){
         /** The slices the word interrupted. */
         interrupts: ()=>interrupts,
         runSlice,
+        standsStill,
+        /** Instructions the last `standsStill` ran. */
+        stillRan: ()=>stillLoop.ran(),
         /** The work the last slice did past the instructions it retired: long copies. */
         sliceWork: ()=>sliceWork,
         /**

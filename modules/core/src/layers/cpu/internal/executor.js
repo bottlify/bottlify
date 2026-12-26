@@ -555,6 +555,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         const attach = interpreter=>run.attach(worker.raw, {
             extra: { engineUrl, memory, state: statePlaced, bell: bell.placed, unbroken,
                 interpreter,
+                paged: (account.pageFile ?? null) !== null,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 records: sharedRecords(store, joined),
                 // Where its pages lie, and in a space its process's own range.

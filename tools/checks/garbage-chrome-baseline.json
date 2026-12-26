@@ -1,9 +1,9 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "945a92776",
-  "node": "v24.22.3",
-  "browser": "Chrome/158.0.8127.88"
+  "commit": "3755657f8",
+  "node": "v24.24.0",
+  "browser": "Chrome/159.0.8154.112"
  },
  "scenarios": {
   "threads": {
@@ -843,6 +843,42 @@
      "turn cellar/src/bell.js": 1090
     },
     "numbers": 1370
+   },
+   "translator": {
+    "sites": {},
+    "numbers": 0
+   }
+  },
+  "heap": {
+   "engine": {
+    "sites": {
+     "#resize modules/core/src/system/keyed-rows.js": 0.0319,
+     "(anonymous) modules/core/src/layers/bridge/internal/dispatch.js": 0.00879,
+     "(no JS caller)": 0.0171,
+     "createTableMemory cellar/src/table.js": 0.0422,
+     "insert modules/core/src/layers/win32/kernel32/heap.js": 0.831,
+     "localTable modules/core/src/system/slot-rows.js": 0.00888,
+     "look modules/core/src/process/run-waits.js": 0.0438,
+     "lookAsync cellar/src/bell.js": 0.0511,
+     "namedOf cellar/src/table.js": 0.00883,
+     "namesWord cellar/src/table.js": 0.0169,
+     "openTable cellar/src/table.js": 0.133,
+     "remove modules/core/src/layers/win32/kernel32/heap.js": 0.0253,
+     "run modules/core/src/process/controller.js": 0.0421,
+     "sleepOver cellar/src/bell.js": 0.017,
+     "sleptAsync cellar/src/bell.js": 0.0339,
+     "sweepNext cellar/src/keeper.js": 0.00861,
+     "wokenHere cellar/src/bell.js": 0.136
+    },
+    "sometimes": {
+     "classOf cellar/src/spans.js": 0.00869,
+     "followRun modules/core/src/layers/cpu/internal/cork-host.js": 0.0192,
+     "keep modules/core/src/process/given-pages.js": 0.00878,
+     "longNow cellar/src/pages.js": 0.00855,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.00871,
+     "partRoom cellar/src/keeper.js": 0.00845
+    },
+    "numbers": 61.9
    },
    "translator": {
     "sites": {},
