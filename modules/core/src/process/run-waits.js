@@ -121,6 +121,39 @@ export function parkedCallers(){
     };
 }
 
+/** The most promises one wait of the run loop is handed. */
+const MOST_WAKES = 3;
+
+/**
+ * The promises a wait of the run loop is handed to end it, in a list kept for each length: one
+ * emptied and filled took a store for seventeen at every wait, 76 bytes in Chrome.
+ */
+export function createWakeLists(){
+    /** @type {Promise<unknown>[][]} */
+    const lists = Array.from({ length: MOST_WAKES + 1 }, (_, length)=>new Array(length));
+    /** @type {Promise<unknown>[]} */
+    const held = new Array(MOST_WAKES);
+    let count = 0;
+    return {
+        none(){
+            count = 0;
+        },
+        /** @param {Promise<unknown>} wake */
+        add(wake){
+            held[count++] = wake;
+        },
+        /** Those since `none`, in their order: good until the next wait's. */
+        list(){
+            const list = lists[count];
+            for (let at = 0; at < count; at++)
+            {
+                list[at] = held[at];
+            }
+            return list;
+        },
+    };
+}
+
 /**
  * The other executors answered while the run loop yields to the event loop, each time their bell
  * rings: else a trap of theirs waits for the next turn, however long the browser stretched the
