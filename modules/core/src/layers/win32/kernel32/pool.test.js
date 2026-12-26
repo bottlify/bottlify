@@ -210,7 +210,8 @@ function machine(width, given = {}){
         return guest.ptr(out);
     };
 
-    return { pool, fns, memory, clocks, created, woken, blocked, errors, event, freed, main, calls, sinks,
+    return { pool, fns, memory, clocks,
+        created, woken, blocked, errors, event, freed, main, calls, sinks,
         guestCalls,
         ask, record, tick, as, timer, get32, guest };
 }
