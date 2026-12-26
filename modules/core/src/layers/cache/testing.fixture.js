@@ -95,8 +95,11 @@ const scratchesOut = new Map();
 
 /** Scratches of a name out at once, at most: past them the oldest is let go of. */
 const SCRATCHES_AT_ONCE = 64;
-/** Of a buffer each, small, and one let go of under a buffer still there is another's next. */
-const OF_BUFFERS = 'webgpu/dynamic-buffer';
+/**
+ * And of a buffer each: a device has hundreds alive, and the room of one let go of under it is
+ * another's next; a test's devices let go of by nobody have a megabyte each, and must end too.
+ */
+const BUFFERS_AT_ONCE = 512;
 
 /**
  * A scratch of `roomy`'s, as a layer's are of the run's cache: the oldest
@@ -107,16 +110,13 @@ const OF_BUFFERS = 'webgpu/dynamic-buffer';
  */
 export const testScratch = name=>{
     const one = roomy.api.scratch(name);
-    if (name !== OF_BUFFERS)
+    const out = scratchesOut.get(name) ?? [];
+    scratchesOut.set(name, out);
+    while (out.length >= (name === 'webgpu/dynamic-buffer' ? BUFFERS_AT_ONCE : SCRATCHES_AT_ONCE))
     {
-        const out = scratchesOut.get(name) ?? [];
-        scratchesOut.set(name, out);
-        while (out.length >= SCRATCHES_AT_ONCE)
-        {
-            out.shift()?.release();
-        }
-        out.push(one);
+        out.shift()?.release();
     }
+    out.push(one);
     return one;
 };
 
