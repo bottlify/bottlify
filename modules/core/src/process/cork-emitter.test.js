@@ -9,9 +9,8 @@ import assert from 'node:assert/strict';
 import { withEmitter } from './cork-emitter.js';
 import { corkArtifacts } from './system-host.js';
 
-/** @param {object} [config] @param {'x86' | 'amd64'} [machine] */
-const emitterOf = (config, machine = 'x86')=>/** @type {any} */ (
-    withEmitter(config && { config }, machine)).config.emitRust;
+/** @param {object} [config] */
+const emitterOf = config=>/** @type {any} */ (withEmitter(config && { config })).config.emitRust;
 
 /** @param {() => void} body  as a page has it */
 const onPage = body=>{
@@ -29,10 +28,9 @@ const onPage = body=>{
 
 test('a page\'s run that says nothing of its emitter has the one in Rust', ()=>onPage(()=>{
     assert.equal(emitterOf(), 'alone');
-    assert.deepEqual(withEmitter({ moduleUrl: 'here', config: { hotThreshold: 2 } }, 'x86'),
-        { moduleUrl: 'here', config: { hotThreshold: 2, emitRust: 'alone' } });
-    assert.match(corkArtifacts(withEmitter(undefined, 'x86')).moduleUrl, /index-rust\.js$/);
-    assert.equal(emitterOf({}, 'amd64'), false, 'not at 64 bits yet');
+    assert.deepEqual(withEmitter({ moduleUrl: 'here', config: { hotThreshold: 2 } }),
+        { moduleUrl: 'here', config: { hotThreshold: 2, emitRust: 'alone', worker: true } });
+    assert.match(corkArtifacts(withEmitter(undefined)).moduleUrl, /index-rust\.js$/);
 }));
 
 test('one named stands; with no worker, or an ask the Rust does not answer, it is JavaScript\'s',
@@ -42,7 +40,7 @@ test('one named stands; with no worker, or an ask the Rust does not answer, it i
         onPage(()=>{
             for (const emitRust of [false, true, 'counted', 'alone'])
             {
-                assert.equal(emitterOf({ emitRust, worker: false }, 'amd64'), emitRust);
+                assert.equal(emitterOf({ emitRust, worker: false }), emitRust);
             }
             assert.equal(emitterOf({ worker: false }), false);
             assert.equal(emitterOf({ feed: 'slice' }), false);

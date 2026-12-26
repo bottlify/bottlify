@@ -10,6 +10,10 @@
  * a run's entry, as its pool, its engine's file, its store and its processes all go by it.
  */
 
+/** Whether the build this is in has the emitter in Rust alone, as a package has (`build.mjs`). */
+export const RUST_ONLY = /** @type {{ env?: { BOTTLIFY_RUST_ONLY?: boolean } }} */ (import.meta)
+    .env?.BOTTLIFY_RUST_ONLY === true;
+
 /** By setting, the values the Rust does not answer to: emitting on the thread that runs the code,
  * calls that do not come back by a stack of their own, and forming by other measures than its own.
  * `cork-emitter.itest.js` holds each setting of cork's against it.
@@ -19,29 +23,30 @@ export const JAVASCRIPT_ONLY = Object.freeze({
     leafCalls: value=>value === false, formDepth: ()=>true, coldReach: ()=>true,
     leafBytes: ()=>true, maxRegionBlocks: value=>value > 128 });
 
-/** Whether a run translates on workers: as it says, else where there are a page's. Node has none
- * unasked: a test there is over before one has loaded, and would be interpreted whole.
+/** Whether a run translates on workers: as it says, else where there are a page's, and always in a
+ * package. The sources in Node have none unasked: a test is over before one has loaded, and would
+ * be interpreted whole.
  * @param {Record<string, any>} config */
 export const onWorkers = config=>config.worker
-    ?? (config.feed !== 'slice' && typeof globalThis.Worker === 'function');
+    ?? (config.feed !== 'slice' && (RUST_ONLY || typeof globalThis.Worker === 'function'));
 
 /** Whether a run names a setting the Rust does not answer to. @param {Record<string, any>} config */
 const needsJavaScript = config=>Object.entries(JAVASCRIPT_ONLY).some(([name, needs])=>
     config[name] !== undefined && needs(config[name]));
 
 /**
- * The run's translator with its emitter named. A 64-bit machine's is the one in JavaScript yet.
+ * The run's translator with its emitter named.
  *
  * @template {{ config?: Record<string, any> }} T
- * @param {T | undefined} cork @param {'x86' | 'amd64'} machine @returns {T}
+ * @param {T | undefined} cork @returns {T}
  */
-export function withEmitter(cork, machine){
+export function withEmitter(cork){
     const config = cork?.config ?? {};
     if (config.emitRust !== undefined)
     {
         return /** @type {T} */ (cork);
     }
-    const emitRust = machine === 'x86' && onWorkers(config) && !needsJavaScript(config)
-        ? 'alone' : false;
-    return /** @type {any} */ ({ ...cork, config: { ...config, emitRust } });
+    const emitter = onWorkers(config) && !needsJavaScript(config)
+        ? { emitRust: 'alone', worker: true } : { emitRust: false };
+    return /** @type {any} */ ({ ...cork, config: { ...config, ...emitter } });
 }

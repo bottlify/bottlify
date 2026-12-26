@@ -212,7 +212,7 @@ export function engineContractProblem(engineModule, url){
  *     Rust asked first on the translation workers (`modules/cork/src/emit-rust`), or the JavaScript
  *     counted as it is, or what is left counted by layer too, or the Rust with no JavaScript
  *     emitter loaded, on the workers and on the threads that run the program. Default false; a
- *     page's run of a 32-bit machine is given 'alone' (`process/cork-emitter.js`).
+ *     page's run is given 'alone' (`process/cork-emitter.js`).
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
  *     of a byte reaches it. Default 64.

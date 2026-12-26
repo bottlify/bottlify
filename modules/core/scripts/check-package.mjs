@@ -51,9 +51,7 @@ export function packageProblems(files, manifest){
         'dist/vendor/manifest.json',
         // The translator, loaded by URL rather than exported: without it the
         // package starts no machine at all.
-        'dist/cork/index.js',
         'dist/cork/index-rust.js',
-        'dist/cork/translator.worker.js',
         'dist/cork/translator-rust.worker.js',
         'LICENSE',
         'THIRD-PARTY-NOTICES.md',
@@ -64,6 +62,12 @@ export function packageProblems(files, manifest){
         {
             problems.push(`${path}: not in the tarball`);
         }
+    }
+    // The emitter in JavaScript is of a build of its own (`--javascript-emitter`), no package's.
+    for (const path of ['dist/cork/index.js', 'dist/cork/translator.worker.js'].filter(one=>
+        sizes.has(one)))
+    {
+        problems.push(`${path}: brings the emitter in JavaScript, which no run of a package has`);
     }
     // The emitter in Rust, whose name carries its digest.
     if (![...sizes].some(([path, size])=>/^dist\/cork\/cork-emit-rust-[A-Z0-9]{8}\.wasm$/.test(path)

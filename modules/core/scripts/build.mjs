@@ -200,6 +200,9 @@ if (keepDiagnostics)
 {
     console.log('diagnostics: kept in the bundle');
 }
+// The translator's emitter in JavaScript ships in no package: its reference and what some
+// instruments ask for (`cork-emitter.js`), it is built in with `--javascript-emitter`.
+const withJavaScript = process.argv.includes('--javascript-emitter');
 /** What a bundle takes from the host's global object once, in place of every use: here and not
  * in the sources, as it is one engine's fault and every reading of the clock would have to know. */
 const HOST_GLOBALS = join(ROOT, 'scripts', 'lib', 'host-globals.js');
@@ -225,6 +228,7 @@ const ENGINE_BUILD = {
     inject: [HOST_GLOBALS],
     define: {
         ...DIAGNOSTICS_OFF,
+        'import.meta.env.BOTTLIFY_RUST_ONLY': String(!withJavaScript),
         'import.meta.env.BOTTLIFY_CORK': '"./cork/"',
     },
 };
@@ -271,6 +275,11 @@ await rename(join(DIST, 'index.js'), join(DIST, 'core.js'));
 // the same define. Node's worker and zlib are for a test process, never a page.
 await mkdir(join(DIST, 'cork'), { recursive: true });
 await removeChunks(join(DIST, 'cork'));
+// A build before this one may have had them.
+for (const entry of ['index.js', 'translator.worker.js'])
+{
+    await rm(join(DIST, 'cork', entry), { force: true });
+}
 // The emitter in Rust, compiled as it is fetched: named as a chunk is, so that no cache answers
 // a translator with another build's.
 const rustEmitter = await readFile(join(CORK_SRC, 'emit-rust.wasm'));
@@ -288,10 +297,10 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     inject: [HOST_GLOBALS],
     define: { ...DIAGNOSTICS_OFF,
         'import.meta.BOTTLIFY_EMIT_RUST': JSON.stringify(`./${rustFile}`) },
-}, { 'cork-engine': { page: ['index.js'] },
-    'cork-engine-rust': { page: ['index-rust.js'] },
-    'cork-translator': { worker: ['runtime/translator.worker.js'] },
-    'cork-translator-rust': { worker: ['runtime/translator-rust.worker.js'] } });
+}, { 'cork-engine-rust': { page: ['index-rust.js'] },
+    'cork-translator-rust': { worker: ['runtime/translator-rust.worker.js'] },
+    ...withJavaScript ? { 'cork-engine': { page: ['index.js'] },
+        'cork-translator': { worker: ['runtime/translator.worker.js'] } } : {} });
 // The worklet, built below, is a script of its own on the browser's audio thread.
 if (!readable)
 {

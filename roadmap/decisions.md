@@ -3663,12 +3663,13 @@ a game's were not measured. A process translates again what the one before it di
 slower for it (`no-translation-store.md`). To be weighed on a phone before the store goes for good.
 A `store` that is named is kept as before. *2026-12-26.*
 
-**A364. A page's run of a 32-bit machine is translated by the Rust alone.** Decided once, at
-`createApp`'s entry (`process/cork-emitter.js`), as the pool, the engine's file, the store and the
-run's processes all go by it: `emitRust: 'alone'` where the run has translation workers. What stays
-with the emitter in JavaScript: a 64-bit machine, for now; a run with no such worker by its own
-words (`worker: false`, `feed: 'slice'`), a run in Node unless it asks for one, and a run that names
-one of the few settings the Rust does not answer to (`JAVASCRIPT_ONLY`; `cork-emitter.itest.js` tries
-every setting). Node is left so for its tests' sake: forced on there, 775 runs of 965 of 32-bit
-programs ended before a worker had loaded, and were green with nothing translated. cork by itself
-translates on the thread that calls it, and keeps its own default. *2026-12-26.*
+**A364. A page's run is translated by the Rust alone, and a package has no other emitter.** Decided
+once, at `createApp`'s entry (`process/cork-emitter.js`), as the pool, the engine's file, the store
+and the run's processes all go by it: `emitRust: 'alone'` where the run has translation workers. The
+emitter in JavaScript is the reference the Rust is held to, and is built in on request
+(`--javascript-emitter`): for a run with no such worker by its own words (`worker: false`, `feed:
+'slice'`), and one that names one of the few settings the Rust does not answer to (`JAVASCRIPT_ONLY`;
+`cork-emitter.itest.js` tries every setting). The sources in Node use it for their tests' sake: with
+the Rust forced on there, 775 runs of 965 of 32-bit programs ended before a worker had loaded, and
+were green with nothing translated. cork by itself translates on the thread that calls it, and keeps
+its own default. *2026-12-26.*

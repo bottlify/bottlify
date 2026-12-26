@@ -5,7 +5,7 @@ of the program's code. What it is, how it translates and runs code, what it supp
 is: [`modules/cork/README.md`](../../modules/cork/README.md). This section is about how it sits in
 Bottlify.
 
-The engine does not import cork: the `cpu` layer loads it by URL (`/engine/cork/index.js`, or `index-rust.js` for a run whose threads load no emitter), and
+The engine does not import cork: the `cpu` layer loads it by URL (`/engine/cork/index-rust.js`, whose threads load no emitter, or `index.js` for a run that emits by the one in JavaScript), and
 `createEngine` implements the executor contract in
 [`core/src/layers/cpu/engine.js`](../../modules/core/src/layers/cpu/engine.js); `@bottlify/core` adds
 Win32, threads and the scheduler on top. Only user-mode code runs: nothing reaches a Windows
