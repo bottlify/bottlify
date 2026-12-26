@@ -3332,6 +3332,25 @@ export function createCorkHost(config){
         }
         return false;
     };
+    /**
+     * Whether a stack [low, high) may be pinned: held already, or with it no more than half of
+     * the RAM is. Stacks of more than all of it, each brought back for its pin, put one another
+     * out without end; one not pinned is paged as any memory, its stores tested.
+     *
+     * @param {number} low @param {number} high
+     */
+    const mayHold = (low, high)=>{
+        let bytes = high - low;
+        for (const [from, to] of rangePins)
+        {
+            if (from <= low && to >= high)
+            {
+                return true;
+            }
+            bytes += to - from;
+        }
+        return spacePages === null || bytes <= spacePages.count * 0x8000;
+    };
     /** Whether esp lies on the thread's stack, as `writeStackBounds` names it - or, with none
      * named, in what the run's memory reaches, by the top last looked at. */
     const espOnStack = ()=>{
@@ -6526,9 +6545,17 @@ export function createCorkHost(config){
          * @returns {boolean} whether it could be pinned
          */
         holdStack: (low, high)=>{
-            const pinned = host.pinRange(low, high);
+            const pinned = mayHold(low, high) && host.pinRange(low, high);
             if (spaceRun === null || high <= low)
             {
+                return pinned;
+            }
+            if (high > spaceRun.bytes)
+            {
+                // No place in the run at all: a plain store there leaves the memory, whether
+                // or not a page of the run is away.
+                runtime.checkStackStores?.('stackLeft', `the stack 0x${low.toString(16)}..0x${
+                    high.toString(16)} lies past the run`);
                 return pinned;
             }
             for (let frame = Math.floor(low / 0x10000); frame * 0x10000 < high; frame++)
