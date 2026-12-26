@@ -102,6 +102,11 @@ export function createOpenglRoot(services){
     const processorGroups = new Set();
     /** The textures the looks for idle levels walk, one look at a time. */
     const alive = new AliveTextures(groups);
+    /** @param {any} group */
+    const groupGone = group=>{
+        groups.delete(group);
+        processorGroups.delete(group);
+    };
     const onProcessor = new AliveTextures(processorGroups);
     let swaps = 0;
     /**
@@ -203,6 +208,7 @@ export function createOpenglRoot(services){
                 holds: services.holds,
                 keep: services.keep,
                 run,
+                groupGone,
             });
             groups.add(context.shareGroup);
             if (!drawsOn)

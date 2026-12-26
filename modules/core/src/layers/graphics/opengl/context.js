@@ -295,6 +295,8 @@ const EMPTY_BYTES = new Uint8Array(0);
 /**
  * @typedef {Object} GlContextOptions
  * @property {ReturnType<typeof createShareGroup>} [shareGroup]
+ * @property {(group: ReturnType<typeof createShareGroup>) => void} [groupGone]  told of a share
+ *     group whose last context left it
  * @property {readonly string[]} [extensions]  what glGetString(GL_EXTENSIONS) reports
  * @property {import('./version.js').ContextVersion} [version]  the version, profile and
  *           flags the context was made for; `DEFAULT_VERSION` unless asked
@@ -1021,6 +1023,7 @@ export function createGlContext(options = {}){
         /** @param {ReturnType<typeof createShareGroup>} group */
         adoptShareGroup(group){
             shareGroup.contexts--;
+            shareGroup.contexts === 0 && options.groupGone?.(shareGroup);
             shareGroup = group;
             shareGroup.contexts++;
         },
@@ -1054,6 +1057,7 @@ export function createGlContext(options = {}){
             if (shareGroup.contexts === 0)
             {
                 giveBackGroup(kernel);
+                options.groupGone?.(shareGroup);
             }
             immediate?.release();
             immediate = null;
