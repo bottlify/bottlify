@@ -11,7 +11,8 @@
  */
 
 import { TIER_SLOT } from '../emit/module.js';
-import { mathImports } from '../emit/math-imports.js';
+import { mathImports, slottedMath } from '../emit/math-imports.js';
+import { MATH_SLOT_AT } from './state-places.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { tellsCollected, whenCollected } from './collected.js';
@@ -70,7 +71,7 @@ function countCollected(lives, of){
 export function createModules(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { baseGlobals, clock, emitWidth, entries, imports, layout, leaveOut, memory,
-        rangeParam, resumable, settings, sharedMemory, sharesStore, table
+        rangeParam, resumable, settings, sharedMemory, sharesStore, table, view
     } = /** @type {import('./state.js').Base} */ (state);
     const { counts, refused } = rt;
     /** The runtime's own work as a clock, in milliseconds (`WORK_INSTRUCTIONS_PER_MS`). */
@@ -89,11 +90,12 @@ export function createModules(state){
         {
             const helpers = new WebAssembly.Module(
                 /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout, sharedMemory,
-                    enters ? { width: emitWidth, range: rangeParam } : null)));
+                    enters ? { width: emitWidth, range: rangeParam } : null, table !== null)));
             given = { env: { memory, rdtsc: imports.rdtsc ?? (()=>{}), ...mathImports(),
                 trap: /** @type {WebAssembly.ImportValue} */ (imports.trap),
                 ...new WebAssembly.Instance(helpers,
-                    { env: { memory, ...enters ? { table } : {} } }).exports,
+                    { env: { memory, ...enters ? { table } : {} },
+                        math: slottedMath(view, layout.regs + MATH_SLOT_AT) }).exports,
                 ...table ? { table } : {}, ...baseGlobals } };
         }
         return given;
