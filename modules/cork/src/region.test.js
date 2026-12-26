@@ -10,7 +10,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DecodeWorkspace, MODE_64 } from './decode/decoder.js';
 import { fingerprint } from './helpers.js';
 import { random } from './testing/sequences.js';
-import { eachCall, summaryOf, trackedAt, usesX87 } from './runtime/summary.js';
+import { summaryOf, trackedAt, usesX87 } from './runtime/summary.js';
+import { eachCall } from './runtime/summary-words.js';
 import { emptyCode, formRegion, formShared, inlineReturns, instructionCount } from './region.js';
 
 /** A region over bytes placed at `base`. @param {number[]} bytes @param {number} [base] */

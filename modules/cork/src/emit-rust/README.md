@@ -24,6 +24,7 @@ and the JavaScript emits it.
 | `sites.rs`, `edges.rs` | copies of callees for the loops that call them, edges and loops |
 | `plan.rs`, `memory.rs` | which accesses are tested together, and an access |
 | `region.rs` | the function around the instructions: entries, exits, state, calls |
+| `batch.rs`, `transfer.rs` | a batch's module around its regions' functions, and the functions it has of its own |
 | `integer.rs`, `rest.rs`, `rare.rs`, `flags.rs` | the integer instructions, those written less often, and those hardly ever |
 | `x87.rs`, `x87_plan.rs`, `x87_stack.rs` | the x87: its instructions, what is known of the stack over the region, one instruction's effect on it |
 | `x87_precise.rs` | what a module with nothing relaxed adds: the exceptions, the NaN chosen of two, a NaN hunt's record |

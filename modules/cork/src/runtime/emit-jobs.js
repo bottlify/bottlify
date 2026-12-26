@@ -20,13 +20,10 @@
 
 import { digestOfText } from '../hash.js';
 import { finishModule, prepareModule } from '../emit/module.js';
-import { DecodeWorkspace } from '../decode/decoder.js';
-import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { RowWriter } from './batch-rows.js';
 import { ROOM } from './emitters.js';
 import { FIRST_CALL_BYTES, copiesOf } from './compiled-ahead.js';
-import { createLiveBytes } from './live-bytes.js';
 import { exportNameOf } from './record-words.js';
 import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 
@@ -43,11 +40,18 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 
 /** What emits a region into a module, or throws why it has no code for it.
  * @typedef {typeof import('../emit/region.js').emitRegion} EmitRegion */
+/** What forms a relink's regions, or throws why it does not.
+ * @typedef {typeof import('./relink-forming.js').relinkForming} RelinkForming */
+/** @typedef {import('./relink-forming.js').FormedOver} FormedOver */
+/** What a batch's jobs were formed over just now on this thread: `formed` what the JavaScript read
+ * and found; `held`, by job, where the Rust holds its region and the bytes of its code (`hold` of
+ * `emit-rust-former.js`). @typedef {{ formed?: FormedOver, held?: number[] }} Over */
 
 /**
  * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`);
- * `how`: of a relink, whence each job's function came: `taken`, or `emitted: ` and why.
- * @typedef {BuiltModule & { options: string, how?: string[] }} BuiltBatch
+ * `how`: of a relink, whence each job's function came: `taken`, or `emitted: ` and why;
+ * `roomGrew`: a region failed for want of room, which its translator has now (`growRust`).
+ * @typedef {BuiltModule & { options: string, how?: string[], roomGrew?: boolean }} BuiltBatch
  */
 
 /**
@@ -138,27 +142,6 @@ export function emitBatchBy(emitRegion, jobs, layout, features, options = {}){
 
 /** @typedef {NonNullable<Parameters<typeof emitBatchBy>[1][number]>} EmitJob */
 
-/** Whether two lists hold the same numbers in the same order, or neither is given.
- * @param {number[] | undefined} one @param {number[] | undefined} other */
-function sameNumbers(one, other){
-    if (one === other)
-    {
-        return true;
-    }
-    if (one === undefined || other === undefined || one.length !== other.length)
-    {
-        return false;
-    }
-    for (let k = 0; k < one.length; k++)
-    {
-        if (one[k] !== other[k])
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 /** Those not writing a batch's rows now: a relink nested in another writes its own.
  * @type {RowWriter[]} */
 const idleWriters = [];
@@ -233,6 +216,10 @@ function emitJobs(emitRegion, count, jobAt, layout, features, options, replay = 
     };
     /** @type {import('./compiled-ahead.js').Body[]} */
     const bodies = [];
+    /** What the emitter is told of each region: one for them all.
+     * @type {NonNullable<Parameters<EmitRegion>[2]>} */
+    const told = { entryTop: 0, checked: false, copies: false, precision: undefined,
+        floats: false, frameFallback: 0, ownWindows: false };
     /** @param {number} index */
     const emit = index=>{
         options.progress?.(index);
@@ -258,9 +245,13 @@ function emitJobs(emitRegion, count, jobAt, layout, features, options, replay = 
             }
             else
             {
-                const told = { entryTop, checked: checked === true, copies: copies === true,
-                    precision, floats: floats === true, frameFallback: frameFallback || 0,
-                    ownWindows: ownWindows === true };
+                told.entryTop = entryTop;
+                told.checked = checked === true;
+                told.copies = copies === true;
+                told.precision = precision;
+                told.floats = floats === true;
+                told.frameFallback = frameFallback || 0;
+                told.ownWindows = ownWindows === true;
                 const apart = replay?.emit?.(index, context, told) ?? null;
                 const region = apart !== null ? null
                     : 'region' in job ? job.region : replay?.form(index);
@@ -276,7 +267,8 @@ function emitJobs(emitRegion, count, jobAt, layout, features, options, replay = 
                     /** @type {import('../region.js').Region} */ (region), told);
                 functionIndex = translation.functionIndex;
                 copiesIndex = translation.copiesIndex;
-                rows.emitted(index, translation);
+                translation.writeRow !== undefined ? translation.writeRow(rows, index)
+                    : rows.emitted(index, translation);
             }
             const exportName = exportNameOf(index);
             m.exportFunction(exportName, functionIndex);
@@ -349,39 +341,11 @@ export function relinkPages(buffer, layout, pages){
  */
 
 /**
- * @param {Pick<import('../region.js').Region,
- *     'entry' | 'hash' | 'stops' | 'bases'>
- *     & { formable?: Iterable<number>, pages?: Iterable<number> }} region
- * @param {{entryTop: number, checked?: boolean, copies?: boolean,
- *     targets?: [number, number[]][]}} one
- * @param {Pick<RelinkJob, 'precision' | 'floats' | 'frameFallback' | 'ownWindows'>} precision
- * @returns {RelinkJob}
- */
-export function relinkJob(region, one, precision){
-    return { entry: region.entry, entryTop: one.entryTop, hash: region.hash,
-        checked: one.checked === true, copies: one.copies === true, ...precision,
-        ...formationOf(region, one.targets), formable: [...region.formable ?? region.pages ?? []] };
-}
-
-/**
- * What a translator read and found forming a batch's regions, for forming them once more as it
- * emits them: their bytes as first observed, their callees that are leaves, and the entries
- * formed with no part in those (`alone`). `held`: by job, where the Rust holds its region and the
- * bytes of its code (`hold` of `emit-rust-former.js`).
- * @typedef {{ live: ReturnType<typeof createLiveBytes>, shared: ReturnType<typeof formShared>,
- *     alone: Set<number>, held?: number[] }} FormedOver
- */
-
-/** A nested relink must leave the outer job's instructions intact.
- * @type {{workspace: DecodeWorkspace, chunks: Int16Array[]}[]} */
-const idleDecoders = [];
-
-/**
  * A relink gathers running regions into one module. Each job keeps its own
  * allowed pages: another job's may let it follow a branch into a stub page.
  * A region that forms with another hash is answered `changed` and keeps its function.
  *
- * @param {EmitRegion} emitRegion
+ * @param {{ emitRegion: EmitRegion, relinkForming: RelinkForming }} by
  * @param {{ jobs: RelinkJob[],
  *     pages?: [number, Uint8Array][], ram?: RelinkPages, formable?: number[],
  *     form: { maxBlocks: number, leafCalls?: boolean,
@@ -396,90 +360,15 @@ const idleDecoders = [];
  * @param {Parameters<typeof emitBatchBy>[4]} [options]
  * @param {ReturnType<typeof import('./stored-functions.js').storedFunctions>} [stored]
  *     the functions of the regions `from` names, taken rather than emitted
- * @param {FormedOver} [over]  what the jobs were formed over just now on this thread
- * @param {ReturnType<typeof import('../emit-rust-regions.js').rustEmitter> | null} [rust]
+ * @param {Over} [over]
+ * @param {ReturnType<typeof import('../emit-rust-regions.js').rustEmitterBy> | null} [rust]
  *     forms and emits what it can of the jobs before `emitRegion` is asked
  * @returns {BuiltBatch}
  */
-export function relinkBatchBy(emitRegion, { jobs, pages, ram, form, formable, from }, layout,
+export function relinkBatchBy(by, { jobs, pages, ram, form, formable, from }, layout,
     features, options = {}, stored = undefined, over = undefined, rust = null)
 {
-    // The pages formed over: copies of them by page, or their numbers, read
-    // where they lie in the guest's memory (`RelinkPages`).
-    const byPage = ram === undefined ? new Map(pages) : null;
-    const given = byPage ?? new Set(/** @type {RelinkPages} */ (ram).pages);
-    // The pages a region may be formed over: its own, else the batch's, else the given.
-    const batchFormable = formable === undefined ? given : new Set(formable);
-    const decoder = idleDecoders.pop() ?? { workspace: new DecodeWorkspace(), chunks: [] };
-    const { workspace, chunks } = decoder;
-    const live = ram === undefined ? null : over?.live ?? createLiveBytes(ram, given, chunks);
-    // A writer could change a byte between its decoding and its hash. On shared memory both
-    // are given the first value observed.
-    const stable = live !== null && typeof SharedArrayBuffer !== 'undefined'
-        && /** @type {RelinkPages} */ (ram).buffer instanceof SharedArrayBuffer
-        ? live.stable : null;
-    // Of copied pages the one read last is kept: forming reads a region's bytes in runs.
-    let lastPage = -1;
-    /** @type {Uint8Array | undefined} */
-    let lastBytes;
-    /** @param {number} address */
-    const copied = address=>{
-        const page = address >>> 12;
-        if (page !== lastPage)
-        {
-            lastPage = page;
-            lastBytes = byPage?.get(page);
-        }
-        return lastBytes?.[address & 0xfff] ?? 0;
-    };
-    const read = live?.read ?? copied;
-    // What forming found is shared between the regions told the same pages: a callee
-    // looked at for one is the same callee for the other only where both may form on it.
-    /** @type {Map<string, ReturnType<typeof formShared>>} */
-    const sharedBy = new Map();
-    /** The job's own pages it may form on, else the batch's; and what the last job shared. */
-    /** @type {number[] | undefined} */
-    let own;
-    /** @type {ReturnType<typeof formShared> | undefined} */
-    let lastShared;
-    /** @type {Parameters<typeof formRegion>[2]} */
-    const forming = { ...form, workspace, once: true,
-        // The pages the region was formed over are the translatable ones: a page
-        // it was refused at is not among them.
-        translatable(address){
-            const page = address >>> 12;
-            return own === undefined ? batchFormable.has(page) : own.includes(page);
-        } };
-    /** @param {number} index */
-    const formAt = index=>{
-        const job = jobs[index];
-        // A shared leaf must describe the very same reads. A new snapshot
-        // for each job can see another thread's writes between jobs.
-        if (over !== undefined)
-        {
-            // Of the bytes read then: what was found of their callees stands.
-            lastShared = over.alone.has(job.entry) ? undefined : over.shared;
-        }
-        else if (stable !== null)
-        {
-            /** @type {NonNullable<typeof live>} */ (live).forget();
-            lastShared = undefined;
-        }
-        else if (lastShared === undefined || !sameNumbers(own, job.formable))
-        {
-            const key = job.formable === undefined ? '*' : [...job.formable].sort((a, b)=>a - b)
-                .join();
-            lastShared = sharedBy.get(key) ?? formShared();
-            sharedBy.set(key, lastShared);
-        }
-        own = job.formable;
-        const { callTargets, stops, baseOf } = formedWith(job);
-        forming.shared = lastShared;
-        forming.callTargets = callTargets;
-        forming.stops = stops;
-        forming.baseOf = baseOf;
-        return formRegion(stable ?? read, job.entry, forming);
-    };
+    const forming = by.relinkForming({ jobs, pages, ram, form, formable }, over?.formed);
     const byRust = rust === null || ram === undefined || !rust.former.reaches(ram, form) ? undefined
         : (/** @type {number} */ index, /** @type {any} */ context, /** @type {any} */ told)=>{
             const { former: { asSaid, region, take, letGo }, emitFormed, emitter } = rust;
@@ -509,10 +398,10 @@ export function relinkBatchBy(emitRegion, { jobs, pages, ram, form, formable, fr
         };
     try
     {
-        return emitJobs(emitRegion, jobs.length, index=>{
-            live?.again();
+        return emitJobs(by.emitRegion, jobs.length, index=>{
+            forming.begins();
             return jobs[index];
-        }, layout, features, options, { form: formAt, emit: byRust,
+        }, layout, features, options, { form: forming.form, emit: byRust,
             ...from ? { take: (index, under, m)=>(stored === undefined ? 'no store to read'
                 : stored.take(from[index], jobs[index], under, m)) } : {} });
     }
@@ -520,6 +409,6 @@ export function relinkBatchBy(emitRegion, { jobs, pages, ram, form, formable, fr
     {
         rust?.former.letGo();
         stored?.release();
-        idleDecoders.push(decoder);
+        forming.end();
     }
 }

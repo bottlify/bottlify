@@ -30,7 +30,7 @@ await placeTestWorkspace();
 const told = process.argv.includes('--rust') ? await byRust() : null;
 async function byRust(){
     const [{ rustEmitter }, { PLACE_BYTES }, { emitFirstBy }] = await Promise.all([
-        import('../../modules/cork/src/emit-rust-regions.js'),
+        import('../../modules/cork/src/emit-rust-told.js'),
         import('../../modules/cork/src/emit-rust.js'),
         import('../../modules/cork/src/emit/region.js')]);
     const pages = Math.ceil(PLACE_BYTES / 65536) + 1;

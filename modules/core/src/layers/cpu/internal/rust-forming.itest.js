@@ -22,8 +22,9 @@ const NAMES = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 /** pushfd; pop esi; hlt */
 const END = [0x9c, 0x5e, 0xf4];
 
-/** @param {number} seed @param {Record<string, unknown>} cork */
-async function leaves(seed, cork){
+/** @param {number} seed @param {Record<string, unknown>} cork
+ * @param {{ code: ArrayLike<number>, data: ArrayLike<number> }} [program] */
+async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END)){
     const run = await createMemory({ memory: { hot: 2 ** 28 } });
     const host = /** @type {any} */ (createCorkHost({ memoryBudget: testAccount(), engine,
         memorySize: 2 ** 28, space: 2 ** 31, run, trapPort: 0xb077, entryVector: 0x7000,
@@ -31,7 +32,7 @@ async function leaves(seed, cork){
         cork: { sliceMs: Infinity, hotThreshold: 2, hashSlots: 1 << 12, ...cork } }));
     try
     {
-        const { code, data } = functionProgram(seed, 32, IMAGE, END);
+        const { code, data } = program;
         for (const at of [0, IMAGE, STACK - 0x10000, STACK])
         {
             assert.ok(host.back(at, at + 0x10000));
@@ -81,3 +82,16 @@ for (const [seed, emitRust] of /** @type {[number, boolean | string][]} */ ([[1,
         assert.deepEqual(Object.keys(emitters.why).filter(why=>why.startsWith('forming')), []);
     });
 }
+
+test('a region past the room a worker has at first is emitted once it has more', async()=>{
+    // mov ebx, DATA; mov ecx, 40; add [ebx + n], eax, 2,600 times; dec ecx; jnz.
+    const word = (/** @type {number} */ value)=>[0, 8, 16, 24].map(by=>value >>> by & 0xff);
+    const body = Array.from({ length: 2600 }, (_, k)=>[0x01, 0x43, k * 4 & 0x7c]).flat();
+    const program = { data: [], code: [0xbb, ...word(IMAGE + DATA), 0xb9, ...word(40), ...body,
+        0x49, 0x0f, 0x85, ...word(-(body.length + 7)), ...END] };
+    const model = await leaves(1, { translate: false, wasmInterpreter: false }, program);
+    const { seen, emitters } = await leaves(1, { worker: true, emitRust: 'alone' }, program);
+    assert.deepEqual(seen, model.seen);
+    assert.ok(emitters.grown > 0, JSON.stringify(emitters));
+    assert.ok(emitters.taken.bytes > body.length, `then taken: ${JSON.stringify(emitters)}`);
+});

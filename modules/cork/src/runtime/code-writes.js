@@ -21,7 +21,8 @@ import { createCodeGranules } from './code-granules.js';
 import { GUEST_PAGE, PageFlag, pageOf } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 import { PAGES } from './region-words.js';
-import { hashOfSources, ownPageAt, pagesFrom, sourcesOf as readBySummary } from './summary.js';
+import { sourcesOf as readBySummary } from './summary.js';
+import { hashOfSources, ownPageAt, pagesFrom } from './summary-words.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 

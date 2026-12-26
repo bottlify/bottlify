@@ -10,7 +10,7 @@
  * routine it is made as (`ROUTINES` of `tables.rs`).
  */
 
-import { RUNTIME_HELPERS, helperExtent, kindOfRoutine, routineKinds } from './helpers.js';
+import { RUNTIME_HELPERS, helperExtent, kindOfRoutine, routineKinds } from './helper-list.js';
 
 /** @typedef {import('./helpers.js').RuntimeHelper} RuntimeHelper */
 

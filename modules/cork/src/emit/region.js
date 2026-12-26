@@ -47,7 +47,7 @@
 
 import { Local, Exit, FrameFallback, STATE_PARAMS, MMX_TOP, storeIp, MMX_HELD, offStack,
     MMX_WRITTEN_SHIFT, looseInRun } from './module.js';
-import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
+import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/flag-bits.js';
 import { flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined, flagsWritten }
     from '../decode/flag-word.js';
 import { EMPTY, LocalTypes, RANGE_GLOBAL, ValType, leb128Length, signedLength, tableEnd,
@@ -518,6 +518,8 @@ const NO_INSTRUCTIONS = [];
  * @property {number} folds         calls of the flag helper the function makes
  * @property {number} stackProofs   blocks whose start proves esp's window again, one proof
  *     bringing esp there at two offsets (`boundedStack`); -1 where the stack takes no delta
+ * @property {(rows: import('../runtime/batch-rows.js').RowWriter, row: number) => void} [writeRow]
+ *     writes its own row, of an emitter whose answer is words already
  */
 
 /** Each flat module's context for the regions of it that read the frame table.

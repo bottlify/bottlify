@@ -7,6 +7,10 @@
 /** translator.worker - a translator that emits by the JavaScript, the Rust asked first (`emitRust`). */
 
 import { emitFirstBy, emitRegion } from '../emit/region.js';
+import { FORMING } from './first-forming.js';
+import { relinkForming } from './relink-forming.js';
+import { createScanJobs } from './scan-job.js';
 import { translate } from './translating.js';
 
-await translate({ emitRegion, first: emitFirstBy, load: ()=>import('../emit-rust-regions.js') });
+await translate({ emitRegion, relinkForming, firstForming: FORMING, scanJobs: createScanJobs,
+    first: emitFirstBy, load: ()=>import('../emit-rust-told.js') });

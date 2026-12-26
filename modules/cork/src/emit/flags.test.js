@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { Body, ModuleBuilder, ValType } from '../wasm/encoder.js';
 import { Kind, addMaterialiseHelper, emitCondition, emitFlag, kindOf } from './flags.js';
 import { addFlags, condition, logicFlags, subFlags } from '../ir.js';
-import { CF, OF, PF, SF, ZF, AF } from '../decode/table.js';
+import { CF, OF, PF, SF, ZF, AF } from '../decode/flag-bits.js';
 
 const ARITH = CF | PF | AF | ZF | SF | OF;
 

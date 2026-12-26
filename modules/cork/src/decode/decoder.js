@@ -27,10 +27,9 @@
  * absolute address in `disp`.
  */
 
-import {
-    ByMod, CONDITIONS, DF, Group, I, ONE_BYTE, Prefixed, SYS, THREE_BYTE_38, THREE_BYTE_3A,
-    TWO_BYTE, X87,
-} from './table.js';
+import { ByMod, CONDITIONS, Group, I, ONE_BYTE, Prefixed, SYS, THREE_BYTE_38, THREE_BYTE_3A,
+    TWO_BYTE, X87 } from './table.js';
+import { DF } from './flag-bits.js';
 import { flagWordOf } from './flag-word.js';
 
 /** The longest an instruction may be; the processor faults past it. */

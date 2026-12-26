@@ -19,11 +19,10 @@ import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatchBy } from './emit-jobs.js';
-import { formBatch } from './first-batch.js';
+import { formBatchBy } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
 import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
-import { createScanJobs } from './scan-job.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -103,7 +102,7 @@ function storedHere(stored, { name, names, spent }, memory, layout, features){
 }
 
 /** A batch's request with the regions formed here past those it named.
- * @param {ReturnType<typeof readRequest>} asked @param {ReturnType<typeof formBatch>} formed
+ * @param {ReturnType<typeof readRequest>} asked @param {ReturnType<typeof formBatchBy>} formed
  * @returns {ReturnType<typeof readRequest>} */
 const withFormed = (asked, { jobs, pages })=>({ ...asked, jobs: [...asked.jobs, ...jobs],
     ram: asked.ram && { ...asked.ram, pages: [...new Set([...asked.ram.pages, ...pages])] } });
@@ -147,8 +146,11 @@ function connection(emitting, send, loan = null){
         }
     };
     /** The trial emitter its runtime gave a place (`emitRust`), asked at its batches alone.
-     * @type {ReturnType<typeof import('../emit-rust-regions.js').rustEmitter> | null} */
+     * @type {ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null} */
     let rust = null;
+    /** Has it lie elsewhere, for a region found no room (`growRust`).
+     * @type {((place: { at: number, bytes: number }) => void) | null} */
+    let lay = null;
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
@@ -167,7 +169,7 @@ function connection(emitting, send, loan = null){
         }
     };
     /** The images scanned behind the batches. */
-    const scans = createScanJobs(answer=>{
+    const scans = emitting.scanJobs?.(answer=>{
         send(answer, []);
         ring();
     }, ()=>loan === null || loan.load(STATE) === SERVING);
@@ -210,13 +212,18 @@ function connection(emitting, send, loan = null){
             }
             const { memory } = workspace;
             emitting.load().then(({ rustEmitter })=>{
-                rust = rustEmitter(memory, asked.at, { ...asked, room: asked.bytes });
+                lay = place=>{
+                    rust = rustEmitter(memory, place.at, { ...asked, room: place.bytes,
+                        module: rust?.rust.module });
+                };
+                lay(asked);
             }).catch(e=>console.error('cork: no emitter in Rust:', e)).then(loaded);
             return;
         }
         if (data.scan !== undefined)
         {
-            scans(/** @type {import('./scan-job.js').ScanAsk} */ (data));
+            scans === undefined ? send({ scan: data.scan, end: { why: 'no scanner here' } }, [])
+                : scans(/** @type {import('./scan-job.js').ScanAsk} */ (data));
             return;
         }
         const { id, storeVersion, frames } = data;
@@ -258,6 +265,7 @@ function connection(emitting, send, loan = null){
                 throw new Error('cork: no workspace for this translator');
             }
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
+            data.rust !== undefined && lay?.(data.rust);
             emitting.first(rust?.emitter ?? null);
             const asked = readRequest(words, data.record, setup.form);
             const forms = rust?.forms ? rust : null;
@@ -265,7 +273,8 @@ function connection(emitting, send, loan = null){
                 keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
                     raiseLater(){}, drop(){} } });
             const formed = data.first === undefined ? null
-                : formBatch({ ...data.first, jobs: readJobs(data.first.jobs, data.first.count),
+                : formBatchBy(emitting.firstForming, { ...data.first,
+                    jobs: readJobs(data.first.jobs, data.first.count),
                     form: setup.form, maps, former: forms?.former },
                 index=>began(asked.jobs.length + index));
             const request = formed === null ? asked : withFormed(asked, formed);
@@ -275,7 +284,7 @@ function connection(emitting, send, loan = null){
                     ? index : asked.jobs.length + formed.from[index - asked.jobs.length]);
             }
             // One with jobs of its own reads them anew.
-            const batch = relinkBatchBy(emitting.emitRegion, request, layout, features, options,
+            const batch = relinkBatchBy(emitting, request, layout, features, options,
                 stored, asked.jobs.length === 0 ? formed?.over : undefined, forms);
             // The executor only has to instantiate the compiled handle.
             const compileAt = performance.now();
@@ -395,11 +404,14 @@ function scopeHandler(emitting, send){
 
 /**
  * How a translator emits: `emitRegion`, handed to its batches; `load`, the emitter in Rust, asked
- * for where its runtime gave it a place, and `first`, told of it at each batch, or of none.
+ * for where its runtime gave it a place, and `first`, told of it at each batch, or of none; how it
+ * forms what the Rust leaves, for the first time and again; and how it scans images.
  * @typedef {{ emitRegion: import('./emit-jobs.js').EmitRegion,
- *     load: () => Promise<Pick<typeof import('../emit-rust-regions.js'), 'rustEmitter'>>,
- *     first: (emitter: import('../emit/region.js').Emitter | null) => void }} Emitting
- */
+ *     relinkForming: import('./emit-jobs.js').RelinkForming,
+ *     firstForming: import('./first-forming.js').FirstForming | null,
+ *     scanJobs: typeof import('./scan-job.js').createScanJobs | null,
+ *     load: () => Promise<Pick<typeof import('../emit-rust-told.js'), 'rustEmitter'>>,
+ *     first: (emitter: import('../emit/region.js').Emitter | null) => void }} Emitting */
 
 /** Serves this thread's runtime, or those a pool lends it to. @param {Emitting} emitting */
 export async function translate(emitting){

@@ -21,7 +21,7 @@
 import { CRT_EFFECTS } from '../helpers.js';
 import { registerLocal, shiftCountMask } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
-import { DF } from '../decode/table.js';
+import { DF } from '../decode/flag-bits.js';
 import { flagsWritten } from '../decode/flag-word.js';
 import { isX87Opcode } from '../decode/decoder.js';
 import { Mechanism, NULL_RANGE, Tables, WIDEST, spaceBits, wrappedAddress }

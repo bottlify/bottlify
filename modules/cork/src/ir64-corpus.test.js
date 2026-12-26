@@ -22,7 +22,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CORPUS } from './testing/x64-corpus.js';
-import { AF, CF, DF, OF, PF, SF, ZF } from './decode/table.js';
+import { AF, CF, DF, OF, PF, SF, ZF } from './decode/flag-bits.js';
 import { flagsDefined, flagsRead, flagsUndefined } from './decode/flag-word.js';
 import { MODE_64, decode } from './decode/decoder.js';
 import { Fault } from './ir.js';

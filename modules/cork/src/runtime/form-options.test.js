@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { memoryTranslationStore } from './cache.js';
 import { formOptionsOf, formingKey } from './form-options.js';
 import { runtimeSettings } from './settings.js';
-import { REGION_BLOCKS } from '../region.js';
+import { REGION_BLOCKS } from '../region-limits.js';
 import { machine, translateUntil } from '../testing/seeded-pieces.js';
 
 const CODE = 0x2000;

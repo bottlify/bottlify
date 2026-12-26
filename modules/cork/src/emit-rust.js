@@ -16,7 +16,8 @@ import { bufferReaching } from '@bottlify/cellar';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** Why a region is not its own, by the answer's first word (`Why` of `emit-rust/lib.rs`). */
-export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room']);
+export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room',
+    'ways out']);
 
 /** The answer's words, past why and what. */
 export const Answer = Object.freeze({
@@ -54,7 +55,7 @@ export const compileRustEmitter = ()=>new WebAssembly.Module(
 
 /**
  * An instance in the memory the guest's code lies in: one thread's, `room` bytes from `at` its
- * own. A region whose tables pass that room is left (`WHY`'s last).
+ * own. A region whose tables pass that room is left (`WHY`).
  *
  * @param {WebAssembly.Memory} memory  shared @param {number} at
  * @param {WebAssembly.Module} [module] @param {number} [room]
@@ -86,6 +87,7 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
         formed,
         bytes,
         exports,
+        module,
         /** Ready again after a call that did not come back. */
         again(){
             top.value = stack + STACK;

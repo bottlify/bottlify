@@ -63,7 +63,7 @@ const grown = (found, kept)=>Object.keys(found).filter(name=>found[name] > (kept
 /** @param {32 | 64} bits @param {import('../lib/made-sites.mjs').Made} made @returns {Promise<Makes>} */
 async function makesOf(bits, made){
     // After `countMade`: a module is counted as it is loaded.
-    const { formBatch } = await import('../../modules/cork/src/runtime/first-batch.js');
+    const { formBatch } = await import('../../modules/cork/src/runtime/first-forming.js');
     const { relinkBatch } = await import('../../modules/cork/src/runtime/emit-built.js');
     const { relinkPages } = await import('../../modules/cork/src/runtime/emit-jobs.js');
     const { ownLayout, pagesFor, tablesSize } = await import('../../modules/cork/src/runtime/layout.js');

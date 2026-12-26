@@ -30,7 +30,8 @@
  * general register. MMX is not modelled yet.
  */
 
-import { AF, CF, CS, DF, OF, PF, SELECTORS, SF, SS, USER_FLAGS, ZF } from './decode/table.js';
+import { CS, SELECTORS, SS, USER_FLAGS } from './decode/table.js';
+import { AF, CF, DF, OF, PF, SF, ZF } from './decode/flag-bits.js';
 import { flagsDefined } from './decode/flag-word.js';
 import { Fault, Unsupported, WORK_ELEMENTS, chargeWork, condition } from './ir.js';
 import { cpuidLeaf, topologyOf } from './cpuid.js';

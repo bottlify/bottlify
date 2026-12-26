@@ -21,7 +21,8 @@ import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch } from './emit-built.js';
-import { relinkJob } from './emit-jobs.js';
+import { ROOM } from './emitters.js';
+import { relinkJob } from './relink-forming.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
@@ -31,8 +32,9 @@ import { packWords } from './cache.js';
 import { NamedModules } from './named-modules.js';
 import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportOf, listHas, placeOf }
     from './record-words.js';
-import { SUMMARY_PARTS, crtOf, emptyAt, outside, ownPageAt, pagesFrom, summaryOf, throughStack }
-    from './summary.js';
+import { summaryOf } from './summary.js';
+import { SUMMARY_PARTS, crtOf, emptyAt, outside, ownPageAt, pagesFrom, throughStack }
+    from './summary-words.js';
 import { PAGES, eachPiece } from './region-words.js';
 import { usesX87 } from './variants.js';
 
@@ -645,6 +647,10 @@ export function createPublish(state, onPublished){
                 counts.formedApart++;
                 apart.push(metas[i]);
                 apartJobs.push(job);
+            }
+            else if (batch.roomGrew === true && message.endsWith(ROOM))
+            {
+                askAgain(metas[i]);
             }
             else if (changed && !unwritten)
             {

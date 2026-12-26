@@ -20,7 +20,7 @@
  * loop out of the run altogether.
  */
 
-import { DF } from '../decode/table.js';
+import { DF } from '../decode/flag-bits.js';
 import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Local, STATE_PARAMS } from './module.js';

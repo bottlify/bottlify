@@ -21,7 +21,7 @@ import { unpackSeed } from '../../modules/core/src/layers/cpu/internal/translati
 import { unframe } from '../../modules/cork/src/runtime/record-frame.js';
 import { CACHE_VERSION, unpackRegion } from '../../modules/cork/src/runtime/cache.js';
 import { spansOf } from '../../modules/cork/src/runtime/region-words.js';
-import { SUMMARY_PARTS } from '../../modules/cork/src/runtime/summary.js';
+import { SUMMARY_PARTS } from '../../modules/cork/src/runtime/summary-words.js';
 
 const [file] = process.argv.slice(2);
 if (!file)

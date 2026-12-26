@@ -18,7 +18,7 @@
  * through `evaluate`.
  */
 
-import { AF, CF, OF, PF, SF, ZF } from './decode/table.js';
+import { AF, CF, OF, PF, SF, ZF } from './decode/flag-bits.js';
 import { flagsDefined } from './decode/flag-word.js';
 import {
     MASK, Unsupported, addFlags, addressOf as stateAddress, condition, imulTruncated, logicFlags,

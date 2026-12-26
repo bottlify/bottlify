@@ -43,6 +43,17 @@ pub struct Function {
 }
 
 impl Function {
+    /// Of a body whole but for its `end`, and the types of its locals past the parameters.
+    pub fn of(arena: &mut Arena, locals: &[u8], mut body: Body) -> Self {
+        body.byte(0x0b);
+        let mut out = Body::over(arena.room(6 * locals.len() + 5));
+        out.u32(locals.chunk_by(|a, b| a == b).count() as u32);
+        for run in locals.chunk_by(|a, b| a == b) {
+            out.u32(run.len() as u32).byte(run[0]);
+        }
+        Function { declared: out.bytes.part(0, out.size), body }
+    }
+
     /// Moved down to `mark` with nothing else kept of what was taken since: the parts in the order
     /// they lie in, so that none is written over before it is moved.
     pub fn settle(&mut self, arena: &mut Arena, mark: usize) {
@@ -69,15 +80,8 @@ impl Module {
     }
 
     /// Takes a function's code and its locals' types.
-    pub fn function(&mut self, arena: &mut Arena, locals: &[u8], mut body: Body) {
-        body.byte(0x0b);
-        let mut out = Body::over(arena.room(6 * locals.len() + 5));
-        out.u32(locals.chunk_by(|a, b| a == b).count() as u32);
-        for run in locals.chunk_by(|a, b| a == b) {
-            out.u32(run.len() as u32).byte(run[0]);
-        }
-        let declared = out.bytes.part(0, out.size);
-        self.functions.push(Function { declared, body });
+    pub fn function(&mut self, arena: &mut Arena, locals: &[u8], body: Body) {
+        self.functions.push(Function::of(arena, locals, body));
     }
 
     /// The module's bytes, `region` exported.
@@ -185,7 +189,7 @@ impl Module {
     }
 }
 
-fn read(bytes: &T<u8>, at: u32) -> (u32, u32) {
+pub fn read(bytes: &T<u8>, at: u32) -> (u32, u32) {
     let (mut value, mut k) = (0, 0);
     loop {
         let byte = bytes[at + k];
@@ -197,12 +201,12 @@ fn read(bytes: &T<u8>, at: u32) -> (u32, u32) {
     }
 }
 
-fn text<'a>(b: &'a mut Body, text: &str) -> &'a mut Body {
+pub fn text<'a>(b: &'a mut Body, text: &str) -> &'a mut Body {
     b.u32(text.len() as u32).raw(text.as_bytes())
 }
 
 /// Puts a section's content after its number and its length.
-fn close(out: &mut Body, section: &mut Body, id: u8) {
+pub fn close(out: &mut Body, section: &mut Body, id: u8) {
     out.byte(id).u32(section.size as u32).raw(&section.bytes.items()[..section.size]);
     section.size = 0;
 }
