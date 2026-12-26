@@ -19,7 +19,7 @@ import { COMMAND, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_REPEATS } from '../block.js';
 import { EAX, EDX, argAt, imm32, recordCode, retOf, wholeCode } from './assemble.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
-/** @typedef {import('./proof.js').Roads} Roads */
+/** @typedef {import('./assemble.js').Roads} Roads */
 
 /**
  * A call that writes one: its target and index are its first two arguments. `values`: the first

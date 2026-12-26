@@ -28,10 +28,8 @@ import { proofCode } from './proof.js';
 import { keepRepeatCode, repeatCode } from './repeat.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
-/** @typedef {import('./proof.js').Roads} Roads */
-/** What a routine keeps of its call; or, given the code that proves the call no error, both: one
- * that knows that by what it keeps leaves the proof to the rest.
- * @typedef {readonly Part[] | ((proved: Roads) => Roads)} Mirror */
+/** @typedef {import('./assemble.js').Roads} Roads */
+/** @typedef {import('./assemble.js').Mirror} Mirror */
 
 /**
  * A shape's surface arguments and the usage each must have (`surfaceUsage`).

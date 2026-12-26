@@ -172,6 +172,12 @@ export const X64 = Object.freeze({
  *     | Wide} Part
  */
 
+/** What runs nearly always, and what it leaves for: laid after the routine's return, it jumps
+ * back. @typedef {{ hot: Part[], cold: Part[] }} Roads */
+/** What a routine keeps of its call; or, given the code that proves the call no error, both: one
+ * that knows that by what it keeps leaves the proof to the rest.
+ * @typedef {readonly Part[] | ((proved: Roads) => Roads)} Mirror */
+
 /**
  * `op reg, argument` or `op argument, reg` - the ModR/M form of `opcode` with
  * argument `index` (`this` the first of a method) as its memory operand, then
@@ -434,7 +440,7 @@ export const getterPrologue = (width = I386)=>prologue('slow', FLAG_SLOW_PATH | 
  * thread's, in its TEB where Windows keeps the thread's current OpenGL
  * context (`GlContext`), written by the host when a context is made current. Every call of
  * the thread asks this, some twenty-six thousand a frame, so it asks no more: a block there has
- * its ring for good, and the host has no use for `FLAG_SLOW_PATH` in one.
+ * its ring for good and no `FLAG_SLOW_PATH`, which `pointThread` (`seam/shadow.js`) sees to.
  *
  *     mov ecx, fs:[TEB_GL_CONTEXT]
  *     test ecx, ecx

@@ -16,6 +16,7 @@ import { STACK_LIMITS } from '../../opengl/matrix.js';
 import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_REPEATS, GL_UNIT_WORDS } from '../block.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
+/** @typedef {import('./assemble.js').Roads} Roads */
 
 /** A part of a key: an argument, by place, a word of the block, or
  * the active unit's 2D texture.
@@ -153,8 +154,6 @@ const storeCode = (store, base, slot)=>[
     { label: 'stored' },
 ];
 
-/** @typedef {{ hot: Part[], cold: Part[] }} Roads  what runs nearly always, and what it leaves
- * for: laid after the routine's return, it jumps back */
 
 /**
  * The code, with the block in ECX; EAX and EDX are its own. A call the block mirrors is the

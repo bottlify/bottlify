@@ -166,7 +166,7 @@ export function commandRefusals(report){
  * @property {boolean} [arrays]  an OpenGL draw by the arrays (`commandCode`)
  * @property {{ count: number, type: number, indices: number, most: number }} [elements]
  *     and by indices, copied when no element buffer is bound (`commandCode`)
- * @property {import('../seam/routines/command.js').Mirror} [mirror]  what the
+ * @property {import('../seam/routines/assemble.js').Mirror} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
  * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
  * @property {import('../seam/routines/repeat.js').Repeat} [repeats]  the parameter it writes, for a
