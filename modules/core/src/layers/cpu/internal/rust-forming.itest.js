@@ -63,9 +63,17 @@ async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END
             turn < TURNS && seen.push(NAMES.map(name=>host.readReg32(name) >>> 0),
                 Buffer.from(host.readPhysical(IMAGE + DATA, 0x1000)).toString('hex'));
         }
+        // A worker with a batch out lies where that needs it to.
+        const roomsNow = ()=>host.corkDiagnostics?.()?.rustRooms ?? [];
+        for (let looks = 0; looks < 2000 && entries.length > 0
+            && roomsNow().some((/** @type {number} */ bytes)=>bytes > 1 << 20); looks++)
+        {
+            await host.cork().translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
         return { seen, emitters: host.corkDiagnostics?.()?.emitters,
             left: entries.filter(at=>!entered(at)),
-            rooms: host.corkDiagnostics?.()?.rustRooms ?? [] };
+            rooms: roomsNow() };
     }
     finally
     {
