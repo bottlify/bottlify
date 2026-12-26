@@ -175,20 +175,26 @@ for (const [bits, seed] of /** @type {[32 | 64, number][]} */ ([[64, 1], [64, 2]
 
 test('a batch and its answer are a number each on the threads\' messages, all else in the run',
     async()=>{
-        /** What went each way once the translator was ready. @type {any[][]} */
+        /** What went each way once the translator was ready: the worker that compiles functions
+         * ahead is another, handed modules. @type {any[][]} */
         const [asked, answered] = [[], []];
         const { postMessage, emit } = Worker.prototype;
-        let ready = false;
+        /** @type {Worker | null} */
+        let translator = null;
         Worker.prototype.postMessage = function(/** @type {any} */ data,
             /** @type {any[]} */ ...rest)
         {
-            ready && asked.push(data);
+            this === translator && asked.push(data);
             return postMessage.call(this, data, ...rest);
         };
         Worker.prototype.emit = function(/** @type {any} */ event,
             /** @type {any[]} */ ...rest)
         {
-            event === 'message' && (ready ? answered.push(rest[0]) : ready = rest[0]?.ready);
+            if (event === 'message')
+            {
+                this === translator && answered.push(rest[0]);
+                translator ??= rest[0]?.ready ? this : null;
+            }
             return emit.call(this, event, ...rest);
         };
         try
@@ -201,10 +207,8 @@ test('a batch and its answer are a number each on the threads\' messages, all el
             Object.assign(Worker.prototype, { postMessage, emit });
         }
         assert.ok(asked.length > 0 && answered.length >= asked.length, `${asked.length} asked`);
-        // An emitter short of room asks for more in the midst of a batch; a module to be compiled
-        // ahead is no number.
-        const batches = [...asked, ...answered].filter(data=>data?.lack === undefined
-            && data?.compile === undefined);
+        // An emitter short of room asks for more in the midst of a batch.
+        const batches = [...asked, ...answered].filter(data=>data?.lack === undefined);
         assert.deepEqual(batches.filter(data=>typeof data !== 'number'), []);
     });
 

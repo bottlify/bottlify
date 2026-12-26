@@ -2386,7 +2386,6 @@
   "pagesOf"
  ],
  "modules/cork/src/runtime/translators.js": [
-  "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"
  ],
