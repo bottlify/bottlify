@@ -227,9 +227,7 @@ class CountedByTheApi {
         }
         else if (left === 0 && api.counter?.held > 0)
         {
-            // Direct3D 8's and 9's: the device keeps one it binds past the program's last
-            // Release, and unbinding it is no call of the program's on it.
-            api.counter.whenUnbound = ()=>this.#afterUnbind();
+            this.#awaitUnheld();
         }
         return left;
     }
@@ -240,6 +238,14 @@ class CountedByTheApi {
      */
     #awaitUnbound(){
         this.#seat.api[AFTER_UNBIND] = ()=>this.#afterUnbind();
+    }
+
+    /**
+     * Direct3D 8's and 9's: the device keeps one it binds past the program's last Release, and
+     * unbinding it is no call of the program's on it. Apart, as the other.
+     */
+    #awaitUnheld(){
+        this.#seat.api.counter.whenUnbound = ()=>this.#afterUnbind();
     }
 
     #afterUnbind(){
