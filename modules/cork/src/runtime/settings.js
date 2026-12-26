@@ -433,6 +433,9 @@ export const SETTINGS = {
     maxQueued: { kind: 'test', value: 8192,
         doc: 'Candidates waiting; past it the coldest is dropped.' },
     batchRegions: { kind: 'test', value: 32, doc: 'Regions per wasm module.' },
+    gatherMs: { kind: 'test', value: 0,
+        doc: 'Milliseconds the first region asked for of a short queue (`batchRegions`) waits for'
+            + ' others to share its wasm module; 0: none.' },
     maxBatchRegions: { kind: 'test', value: 256,
         doc: 'The most regions a deep queue\'s batch takes.' },
     // The engine thread's time the translator's work may take at a stretch

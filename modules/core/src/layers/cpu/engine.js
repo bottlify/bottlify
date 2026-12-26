@@ -280,6 +280,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [traceStore]      A diagnostic: every store key put and missed, in the
  *     diagnostics' `storeTrace`.
  * @property {number} [batchRegions]     Regions per wasm module. Default 32.
+ * @property {number} [gatherMs]  Milliseconds the first region asked for of a short queue waits
+ *     for others to share its wasm module. Default 0.
  * @property {number} [maxBatchRegions]  The most regions one batch takes when the queue is deep
  *     (a quarter of the queue past `batchRegions`), and with its regions' direct callees.
  *     Default 256.

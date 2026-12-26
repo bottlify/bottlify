@@ -191,6 +191,18 @@ export function createForming(state){
         leftElsewhere.clear();
         runtimeApi?.translatePending().catch(()=>{});
     };
+    let gatherArmed = false;
+    /** Asks again once a short queue has gathered (`gatherMs`). @param {number} ms */
+    const gatherOn = ms=>{
+        if (!gatherArmed)
+        {
+            gatherArmed = true;
+            setTimeout(()=>{
+                gatherArmed = false;
+                rt.workerClosed || runtimeApi?.translatePending().catch(()=>{});
+            }, ms);
+        }
+    };
     const armResume = ()=>{
         if (!resumeWanted || resumeArmed)
         {
@@ -428,6 +440,14 @@ export function createForming(state){
         // Take a quarter of a deep queue. Fold a short tail into the last batch
         // so it does not cost another module and worker round trip.
         const batchSize = settings.batchRegions;
+        const more = settings.gatherMs > 0 && !inline && candidates.queued < batchSize
+            ? settings.gatherMs - (performance.now() - rt.gathering[0]) : 0;
+        if (more > 0)
+        {
+            owed = Math.max(owed, 1);
+            gatherOn(more);
+            return 0;
+        }
         const wanted = Math.min(ceiling, candidates.queued < 2 * batchSize
             ? candidates.queued : Math.max(batchSize, candidates.queued >> 2));
         covered.clear();

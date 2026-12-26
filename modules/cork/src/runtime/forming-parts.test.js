@@ -834,3 +834,42 @@ for (const how of /** @type {const} */ (['written', 'lost', 'failed']))
         }
     });
 }
+
+test('regions asked for within gatherMs share a module, and none waits for more than that',
+    async()=>{
+        for (const [gatherMs, most] of [[0, 8], [200, 1]])
+        {
+            const m = machine({ worker: true, translators: 1, relinkAfter: 0, gatherMs });
+            try
+            {
+                await untilTranslatorsLoaded(m, 1);
+                const starts = Array.from({ length: 8 }, (_, k)=>0x2000 + k * 0x400);
+                starts.forEach((at, k)=>m.write(at, piece(k, 10, 3).code));
+                const askedAt = performance.now();
+                for (const at of starts)
+                {
+                    m.runtime.noteHot(at, 0, 9);
+                    const gone = performance.now() + 5;
+                    // Asked once each: what waits goes by its own clock.
+                    void m.runtime.translatePending();
+                    while (performance.now() < gone)
+                    {
+                        await new Promise(resolve=>setImmediate(resolve));
+                    }
+                }
+                while (starts.some(at=>m.runtime.entryOf(at) < 0))
+                {
+                    assert.ok(performance.now() - askedAt < 20_000, 'left in the queue');
+                    await new Promise(resolve=>setTimeout(resolve, 5));
+                }
+                const { modules } = /** @type {any} */ (m.runtime.diagnostics());
+                assert.ok(gatherMs > 0 ? modules === most : modules > 1 && modules <= most,
+                    `${gatherMs} ms: ${modules} modules`);
+                assert.ok(performance.now() - askedAt >= gatherMs, 'gone before its time');
+            }
+            finally
+            {
+                await m.runtime.flush();
+            }
+        }
+    });

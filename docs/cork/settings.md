@@ -120,6 +120,7 @@ default is the product's.
 | `missThreshold` | 64 | Untranslated exits to one address before it is a candidate. |
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |
 | `batchRegions` | 32 | Regions per wasm module. |
+| `gatherMs` | 0 | Milliseconds the first region asked for of a short queue (`batchRegions`) waits for others to share its wasm module; 0: none. |
 | `maxBatchRegions` | 256 | The most regions a deep queue's batch takes. |
 | `holdMs` | 4 | The engine thread's time the translator's work may take at a stretch where a worker is wanted (0: a batch formed and published whole in one call). |
 | `inFlightMs` | 10000 | How long a worker may go without reporting progress before its batch is given up. |
