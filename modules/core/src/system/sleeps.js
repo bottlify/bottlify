@@ -288,6 +288,11 @@ export function openSleeps(memory, at){
                 Atomics.store(table, HEAD + n * SLOT_WORDS + SLOT.LONG, 0);
             }
         },
-        /** A word of the run as it is now. @param {number} index */
-        wordNow: index=>Atomics.load(viewsTo(memory, (index + 1) * 4).ints, index) };
+        /** A word of the run as it is now, null for one past its end: a thread may sleep on a word
+         * of another run's memory, which its place does not tell. @param {number} index */
+        wordNow: index=>{
+            const { byteLength } = memory instanceof WebAssembly.Memory ? memory.buffer : memory;
+            return (index + 1) * 4 > byteLength ? null
+                : Atomics.load(viewsTo(memory, (index + 1) * 4).ints, index);
+        } };
 }

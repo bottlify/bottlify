@@ -26,7 +26,7 @@
 import { createDomInput } from '../layers/input/dom.js';
 import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { journalPlaces } from './journal-places.js';
-import { watchStalls } from './stall-watch.js';
+import { framesByClock, watchStalls } from './stall-watch.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
 import { sayLeaving } from '../system/leaving.js';
@@ -385,7 +385,7 @@ export async function createRemoteApp(wiring){
             leaving = ()=>sayLeaving(memory, message.leaving);
             watching?.();
             watching = message.sleeps ? watchStalls({ memory, at: message.sleeps,
-                shown: ()=>frames, say: line=>{
+                shown: framesByClock(memory, message.sleeps), say: line=>{
                     console.warn(`stall: ${line}`);
                     request('note', ['stall', line]).catch(()=>{});
                 } }) : null;

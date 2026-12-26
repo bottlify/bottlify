@@ -11,12 +11,16 @@
  * what lies unread in the rings between them (`system/sleeps.js` has the table).
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { msBetween, openSleeps, stampNow } from '../system/sleeps.js';
+import { openFrameClock } from './frame-clock.js';
 
 export const STALLED_MS = 300;
 /** A program shows this many frames in the second before a stop, or it is no game at play. */
 const AT_PLAY = 5;
 const LOOK_MS = 25;
+/** With no frame counted for so long from the start, it says that it cannot tell of a stop. */
+export const UNCOUNTED_MS = 20_000;
 /** A ring by its layout word, whose upper three bytes are Cellar's (`ring.js`'s `RING_LAYOUT`),
  * and its counts: in fours of bytes but in a ring of bytes. */
 const RING = { layout: 5, mark: 0x524e47, bytes: 0x40, written: 16, read: 32, count: 0x3fffffff };
@@ -60,14 +64,14 @@ function placesOf(table){
         {
             for (let start = from; start + RING.read < from + words; start += 2)
             {
-                const layout = table.wordNow(start + RING.layout);
+                const layout = table.wordNow(start + RING.layout) ?? 0;
                 if (layout >>> 8 !== RING.mark || seen.has(start))
                 {
                     continue;
                 }
                 seen.add(start);
-                const written = table.wordNow(start + RING.written);
-                const left = written - table.wordNow(start + RING.read);
+                const left = Number(table.wordNow(start + RING.written))
+                    - Number(table.wordNow(start + RING.read));
                 const bytes = (layout & RING.bytes) !== 0 ? left | 0 : (left & RING.count) * 4;
                 found.push(`${labels[k]}+${start - from}: ${bytes} bytes unread`);
             }
@@ -78,12 +82,13 @@ function placesOf(table){
 }
 
 /** @param {Sleeper} one @param {ReturnType<typeof placesOf>} places @param {number} now
- * @param {(place: number) => number} wordNow */
+ * @param {(place: number) => number | null} wordNow */
 function standing(one, places, now, wordNow){
     const ms = (/** @type {number} */ since)=>`${msBetween(since, now).toFixed(0)} ms`;
     const moved = (/** @type {number} */ place, /** @type {number} */ seen)=>{
         const value = place < 0 ? seen : wordNow(place);
-        return value === seen ? `still ${seen}` : `which moved from ${seen} to ${value}, unheard`;
+        return value === null ? 'which is not in this run\'s memory'
+            : value === seen ? `still ${seen}` : `which moved from ${seen} to ${value}, unheard`;
     };
     if (one.place !== -1)
     {
@@ -99,6 +104,37 @@ function standing(one, places, now, wordNow){
     const heard = one.looped === 0 ? '' : `, its event loop heard a wait ${ms(one.looped)} ago`;
     return `${one.thread} ${last}${heard}${loops.length === 0 ? ''
         : `, has out: ${loops.join(' and ')}`}`;
+}
+
+/**
+ * How many frames of the run were shown, by its frame clock: whichever thread shows them ticks it,
+ * where a page is told of none that the graphics worker shows in a canvas of its own. 0 until the
+ * run has placed its clock.
+ *
+ * @param {WebAssembly.Memory} memory @param {number} at  the table, which has the clock's name
+ * @returns {() => number}
+ */
+export function framesByClock(memory, at){
+    const table = openSleeps(memory, at);
+    /** @type {ReturnType<typeof openFrameClock> | null} */
+    let clock = null;
+    /** @type {number[]} */
+    const times = [];
+    let count = 0;
+    return ()=>{
+        if (clock === null)
+        {
+            const place = table.named().filter(({ name })=>name === 'clock').at(-1);
+            if (place === undefined)
+            {
+                return 0;
+            }
+            clock = openFrameClock(new Uint8Array(bufferReaching(memory,
+                (place.from + place.words) * 4), place.from * 4, place.words * 4));
+        }
+        count = clock.read(count, times);
+        return count;
+    };
 }
 
 /**
@@ -125,14 +161,29 @@ export function watchStalls({ memory, at, shown, say, now = ()=>performance.now(
     /** The stop told of: when its line was written, and the places as they were then.
      * @type {{ stamp: number, places: ReturnType<typeof placesOf> } | null} */
     let stop = null;
-    return every(()=>{
+    const began = now();
+    /** Whether a frame was ever counted, or that none was has been said. */
+    let counted = false;
+    let uncounted = false;
+    const look = ()=>{
         const time = now();
         // The page itself held up is no stop of the run's.
         const late = time - lookedAt > STALLED_MS / 2;
         lookedAt = time;
         const frames = shown();
+        if (!counted && !uncounted && frames === count && time - began >= UNCOUNTED_MS)
+        {
+            uncounted = true;
+            say(`not measured: no frame counted in ${UNCOUNTED_MS / 1000} s, so no stop can be told`
+                + ' of. Either none is shown yet, or they are shown where this cannot count them');
+        }
         if (frames !== count)
         {
+            if (uncounted && !counted)
+            {
+                say('frames are counted from here on: stops are told of');
+            }
+            counted = true;
             if (stop !== null)
             {
                 const { stamp, places } = stop;
@@ -164,6 +215,18 @@ export function watchStalls({ memory, at, shown, say, now = ()=>performance.now(
             say(`no new frame for ${(time - shownAt).toFixed(0)} ms, the last shown ${count}: ${
                 all.map(one=>standing(one, places, stamp, table.wordNow)).join('; ')}. Rings: ${
                 places.rings().join(', ') || 'none'}`);
+        }
+    };
+    let failed = false;
+    return every(()=>{
+        try
+        {
+            failed || look();
+        }
+        catch (e){
+            // Silent, it would say that nothing stopped.
+            failed = true;
+            say(`not measured from here on: the watch failed, ${/** @type {Error} */ (e).stack}`);
         }
     }, LOOK_MS);
 }
