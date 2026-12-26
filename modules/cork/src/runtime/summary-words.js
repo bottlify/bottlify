@@ -56,6 +56,9 @@ export function placeOf(summary, part, at = 0){
     return place;
 }
 
+/** How many words a summary is: it may lie in a longer array. @param {Uint32Array} summary */
+export const wordsIn = summary=>placeOf(summary, FLAGS);
+
 /** Whether a record's words from `at` on are a whole summary. @param {Uint32Array} words
  * @param {number} at */
 export const wholeSummary = (words, at)=>words.length >= at + HEADER

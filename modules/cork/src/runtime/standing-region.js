@@ -67,6 +67,13 @@ export function readOf(sources, past = undefined){
  * @type {Map<string, number>} */
 const NONE_REFUSED = new Map();
 
+/** Of one given back. @type {RegionSummary} */
+const NO_SUMMARY = new Uint32Array(HEADER);
+/** @type {Pick<StandsOver, 'read' | 'form'>} */
+const NO_READS = { read: ()=>0, form: ()=>{
+    throw new Error('cork: a region that was given back is formed');
+} };
+
 /**
  * What stands for a stored region: its summary, each list of it made as
  * it is asked for - most hits are published with no question of the pages they may form on -
@@ -74,19 +81,17 @@ const NONE_REFUSED = new Map();
  * @implements {SummedRegion}
  */
 class StandingRegion {
-    /**
-     * @param {number} entry @param {string} hash @param {RegionSummary} summary
-     * @param {{ start: number, bytes: Uint8Array }[] | undefined} sources  none where
-     *     `looked`, the hash of all of them, tells them from others
-     * @param {number | undefined} looked @param {Pick<StandsOver, 'read' | 'form'>} from
-     */
-    constructor(entry, hash, summary, sources, looked, { read, form }){
-        this.read = sources === undefined ? read : undefined;
-        this.entry = entry;
-        this.hash = hash;
-        this.summary = summary;
-        this.sources = sources;
-        this.looked = looked;
+    constructor(){
+        /** @type {((address: number) => number) | undefined} */
+        this.read = undefined;
+        this.entry = 0;
+        this.hash = '';
+        this.summary = NO_SUMMARY;
+        /** None where `looked`, the hash of all of them, tells them from others.
+         * @type {{ start: number, bytes: Uint8Array }[] | undefined} */
+        this.sources = undefined;
+        /** @type {number | undefined} */
+        this.looked = undefined;
         /** @type {number[] | undefined} */
         this.stops = undefined;
         /** @type {[number, number][] | undefined} */
@@ -95,13 +100,36 @@ class StandingRegion {
          * @type {[number, number[]][] | undefined} */
         this.targets = undefined;
         this.stored = false;
-        this.formWith = form;
+        this.formWith = NO_READS.form;
         /** @type {import('../region.js').Region | null} */
         this.formed = null;
         /** @type {number[] | null} */
         this.starts = null;
         /** @type {Set<number> | null} */
         this.own = null;
+    }
+
+    /** Is this region from here on.
+     * @param {number} entry @param {string} hash @param {RegionSummary} summary
+     * @param {{ start: number, bytes: Uint8Array }[] | undefined} sources
+     * @param {number | undefined} looked @param {Pick<StandsOver, 'read' | 'form'>} from */
+    stand(entry, hash, summary, sources, looked, { read, form }){
+        this.read = sources === undefined ? read : undefined;
+        this.entry = entry;
+        this.hash = hash;
+        this.summary = summary;
+        this.sources = sources;
+        this.looked = looked;
+        this.stops = this.bases = this.targets = undefined;
+        this.stored = false;
+        this.formWith = form;
+        this.formed = this.starts = this.own = null;
+        return this;
+    }
+
+    /** Holds nothing till it is written over. */
+    clear(){
+        this.stand(0, '', NO_SUMMARY, undefined, undefined, NO_READS);
     }
 
     get bytes(){
@@ -175,9 +203,10 @@ class StandingRegion {
  *
  * @param {number} entry @param {string} hash @param {RegionSummary} summary
  * @param {StandsOver} from
+ * @param {StandingRegion} [into]  one nothing names any more, written over
  * @returns {SummedRegion | null}
  */
-export function regionOfSummary(entry, hash, summary, from){
+export function regionOfSummary(entry, hash, summary, from, into = undefined){
     const { read, now = read, copy } = from;
     const pages = partAt(summary, 0, HEADER, PAGES);
     for (let i = pages; i < pages + summary[PAGES]; i++)
@@ -194,7 +223,7 @@ export function regionOfSummary(entry, hash, summary, from){
     {
         return null;
     }
-    return new StandingRegion(entry, hash, summary, sources,
+    return (into ?? new StandingRegion()).stand(entry, hash, summary, sources,
         sources === undefined ? hashOfSources(now, summary) : undefined, from);
 }
 

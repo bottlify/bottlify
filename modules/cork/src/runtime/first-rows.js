@@ -11,8 +11,10 @@
  * its count and what is in it, a list that can be absent its count plus one.
  */
 
-import { hexOf, hexWord } from '../hash.js';
+import { hexOf } from '../hash.js';
+import { KeptList, ListsByLength } from '../kept-list.js';
 import { WordPage } from './record-words.js';
+import { wordsIn } from './summary-words.js';
 
 /** @typedef {import('./first-batch.js').FirstJob} FirstJob */
 /** @typedef {import('./first-batch.js').First} First */
@@ -166,97 +168,141 @@ export function putJob(entry, entryTop, checked, as, { copies, again, registers 
 /** The jobs' words, good until the next are begun. */
 export const endJobs = ()=>page.words.subarray(0, page.next);
 
-/** The jobs as the thread that forms them has them. @param {Uint32Array} words
- * @param {number} count @returns {FirstJob[]} */
+/** @returns {FirstJob} */
+const newJob = ()=>({ entry: 0, entryTop: 0, checked: false, precision: undefined,
+    floats: undefined, frameFallback: undefined, ownWindows: undefined, copies: undefined,
+    again: undefined, seam: undefined, registers: undefined });
+/** The last batch's jobs, the next one's too. @type {FirstJob[]} */
+const JOBS = [];
+/** Of each, room for its registers. @type {(number | null)[][]} */
+const REGISTERS = [];
+const JOB_ROWS = new RowReader(new Uint32Array(0));
+/** @type {KeptList<FirstJob>} */
+const READ = new KeptList();
+/** @type {ListsByLength<FirstJob>} */
+const LISTS = new ListsByLength();
+
+/** The jobs as the thread that forms them has them, good until the next are read.
+ * @param {Uint32Array} words @param {number} count @returns {FirstJob[]} */
 export function readJobs(words, count){
-    const row = new RowReader(words);
-    return Array.from({ length: count }, ()=>{
-        const entry = row.address(), entryTop = row.take(), flags = row.take();
-        const fallback = row.take();
-        /** @type {FirstJob} */
-        const job = { entry, entryTop, checked: (flags & CHECKED) !== 0,
-            precision: PRECISIONS[flags >>> PRECISION_SHIFT],
-            floats: (flags & FLOATS) !== 0 || undefined,
-            frameFallback: (flags & FALLBACK) === 0 ? undefined : fallback,
-            ownWindows: (flags & OWN_WINDOWS) !== 0 || undefined };
-        if ((flags & AGAIN) !== 0)
-        {
-            job.copies = (flags & COPIES) !== 0;
-            job.again = { targets: row.sites(), added: row.sites() ?? [],
-                worth: (flags & WORTH) !== 0, stops: row.addresses(), bases: row.bases() };
-            return job;
-        }
-        const known = row.take() !== 0;
-        const seam = row.address();
-        const registers = row.take();
-        if (known)
-        {
-            job.seam = seam;
-        }
-        if (registers > 0)
-        {
-            job.registers = Array.from({ length: registers }, ()=>{
-                const small = row.take() !== 0;
-                const value = row.take();
-                return small ? value : null;
-            });
-        }
+    const row = JOB_ROWS;
+    row.words = words;
+    row.at = 0;
+    READ.clear();
+    for (let i = 0; i < count; i++)
+    {
+        READ.push(readJob(row, JOBS[i] ??= newJob(), i));
+    }
+    return LISTS.of(READ);
+}
+
+/** @param {RowReader} row @param {FirstJob} job @param {number} index */
+function readJob(row, job, index){
+    job.entry = row.address();
+    job.entryTop = row.take();
+    const flags = row.take(), fallback = row.take();
+    job.checked = (flags & CHECKED) !== 0;
+    job.precision = PRECISIONS[flags >>> PRECISION_SHIFT];
+    job.floats = (flags & FLOATS) !== 0 || undefined;
+    job.frameFallback = (flags & FALLBACK) === 0 ? undefined : fallback;
+    job.ownWindows = (flags & OWN_WINDOWS) !== 0 || undefined;
+    job.copies = job.again = job.seam = job.registers = undefined;
+    if ((flags & AGAIN) !== 0)
+    {
+        job.copies = (flags & COPIES) !== 0;
+        job.again = { targets: row.sites(), added: row.sites() ?? [],
+            worth: (flags & WORTH) !== 0, stops: row.addresses(), bases: row.bases() };
         return job;
-    });
+    }
+    const known = row.take() !== 0;
+    const seam = row.address();
+    const registers = row.take();
+    job.seam = known ? seam : undefined;
+    if (registers > 0)
+    {
+        const room = job.registers = REGISTERS[index] ??= [];
+        room.length = registers;
+        for (let reg = 0; reg < registers; reg++)
+        {
+            const small = row.take() !== 0;
+            const value = row.take();
+            room[reg] = small ? value : null;
+        }
+    }
+    return job;
+}
+
+/** @param {import('./first-batch.js').Missed | undefined} missed @param {string[]} text */
+function putMissed(missed, text){
+    page.put(missed?.length ?? 0);
+    for (let i = 0; i < (missed?.length ?? 0); i++)
+    {
+        const one = /** @type {import('./first-batch.js').Missed} */ (missed)[i];
+        page.putAddress(one[0]);
+        putAddresses(one[1]);
+        page.put(text.push(one[2]) - 1);
+    }
+}
+
+/** @param {[string, number][]} refused  by opcode, how often @param {string[]} text */
+function putRefused(refused, text){
+    page.put(refused.length);
+    for (let i = 0; i < refused.length; i++)
+    {
+        page.put(text.push(refused[i][0]) - 1);
+        page.put(refused[i][1]);
+    }
 }
 
 /**
  * What came of a batch, for the engine's thread: good until the next is written.
  *
- * @param {First[]} firsts @returns {{ words: Uint32Array, text: string[], count: number }}
+ * @param {First[]} firsts @returns {FirstRows}
  */
 export function writeFirsts(firsts){
     page.next = 0;
-    /** @type {string[]} */
-    const text = [];
+    if (ROWS.text.length > 0)
+    {
+        ROWS.text = [];
+    }
+    const { text } = ROWS;
     for (let i = 0; i < firsts.length; i++)
     {
         const first = firsts[i];
-        const { missed = [] } = first;
         page.putAddress(first.entry);
         page.put(first.entryTop);
         page.put('none' in first ? NONE.indexOf(first.none) : 0);
-        page.put(missed.length);
-        for (const [site, callees, why] of missed)
-        {
-            page.putAddress(site);
-            putAddresses(callees);
-            page.put(text.push(why) - 1);
-        }
+        putMissed(first.missed, text);
         if ('none' in first)
         {
             continue;
         }
-        page.put(hexWord(first.hash, 0));
-        page.put(hexWord(first.hash, 8));
+        page.put(first.high);
+        page.put(first.low);
         page.put(first.x87 ? 1 : 0);
         putAddresses(first.stops);
         putBases(first.bases);
-        page.put(first.refused.length);
-        for (const [opcode, times] of first.refused)
-        {
-            page.put(text.push(opcode) - 1);
-            page.put(times);
-        }
-        page.put(first.summary.length);
-        page.copy(first.summary, 0, first.summary.length);
+        putRefused(first.refused, text);
+        const length = wordsIn(first.summary);
+        page.put(length);
+        page.copy(first.summary, 0, length);
     }
-    return { words: page.words.subarray(0, page.next), text, count: firsts.length };
+    ROWS.words = page.words;
+    ROWS.length = page.next;
+    ROWS.count = firsts.length;
+    return ROWS;
 }
 
-/** @typedef {ReturnType<typeof writeFirsts>} FirstRows */
+/** @typedef {import('./batch-rows.js').BatchRows} FirstRows */
+/** The last batch's. @type {FirstRows} */
+const ROWS = { words: page.words, text: [], count: 0, length: 0 };
 
 /** What came of a batch, a row at a time: `next` reads one, whose parts stand till the next. */
 export class FirstReader {
-    /** @param {FirstRows} rows */
-    constructor({ words, text }){
-        this.row = new RowReader(words);
-        this.text = text;
+    constructor(){
+        this.row = new RowReader(NO_WORDS);
+        /** @type {string[]} */
+        this.text = NO_TEXT;
         this.entry = 0;
         this.entryTop = 0;
         /** Why there is no region, '' where there is one. @type {typeof NONE[number]} */
@@ -272,6 +318,21 @@ export class FirstReader {
         this.refusedAt = 0;
         /** Words of its own: a region published can keep them. */
         this.summary = NO_WORDS;
+    }
+
+    /** From the first of `rows` on. @param {FirstRows} rows */
+    begin({ words, text }){
+        this.row.words = words;
+        this.row.at = 0;
+        this.text = text;
+    }
+
+    /** Names none of them any more. */
+    end(){
+        this.row.words = this.summary = NO_WORDS;
+        this.text = NO_TEXT;
+        this.missed = NO_MISSED;
+        this.stops = this.bases = undefined;
     }
 
     next(){
@@ -315,4 +376,6 @@ export class FirstReader {
 
 /** @type {import('./first-batch.js').Missed} */
 const NO_MISSED = [];
+/** @type {string[]} */
+const NO_TEXT = [];
 const NO_WORDS = /** @type {import('./summary.js').RegionSummary} */ (new Uint32Array(0));

@@ -30,7 +30,8 @@ export const NO_STRETCH = 'the stretch its batch\'s module lies in is too short'
 export const lacksRoom = why=>why === NO_STRETCH || why.endsWith(ROOM);
 
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
-/** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;
+/** By emitter its regions, their code's bytes and the time (with the runtime's `timings`, else 0),
+ * and the same of the forming in Rust;
  * by why, and by the layers a region lacks, how many the Rust left. `grown`: how often a
  * batch was lent a range more; `again`: regions asked for once more, as there was none for them. */
 export const noEmitters = ()=>({ taken: none(), left: none(), formed: none(), grown: 0, again: 0,

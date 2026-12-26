@@ -38,25 +38,29 @@ const PAGE = 4096;
 const BLOCK_PAGES = 256;
 
 /** A block's bytes in the run's memory: a tick and a snapshot's place for each page. */
-const BLOCK_BYTES = BLOCK_PAGES * (8 + 1);
+const BLOCK_BYTES = BLOCK_PAGES * (4 + 1);
+
+/** The last tick, then they begin again (`startOver`): a whole number of 31 bits is no object to
+ * V8, and a look that finds a write keeps several. */
+const LAST_TICK = 2 ** 30 - 1;
 
 /**
  * What the clock keeps of a run of pages, made once one of them is found written: a page not
  * written since the clock began has none, and costs a look nothing. It lies in the run's
- * memory, 2.3 KB for each MiB ever found written, for the clock's life: at most 4.7 MB for a
+ * memory, 1.3 KB for each MiB ever found written, for the clock's life: at most 2.6 MB for a
  * guest of 2 GiB.
  */
 class Block {
-    /** @param {number} at  zeros, on a multiple of 8 */
+    /** @param {number} at  zeros, on a multiple of 4 */
     constructor(at){
-        /** Where the tick each page was last found written at begins, in doubles. */
-        this.ticksAt = at / 8;
+        /** Where the tick each page was last found written at begins, in words of 4 bytes. */
+        this.ticksAt = at / 4;
         /**
          * Where a byte a page begins: for one armed while another executor ran guest code, the
          * place of the counts' snapshot then: found written at every look until each odd one has
          * moved on. -1: settled.
          */
-        this.placesAt = at + BLOCK_PAGES * 8;
+        this.placesAt = at + BLOCK_PAGES * 4;
         /** The latest of the ticks. */
         this.latest = 0;
         /** How many are not settled. */
@@ -95,8 +99,9 @@ const SNAPSHOTS = 64;
  *     other executor's count of its runs of guest code, by its index, read at once (it may
  *     be one list filled again)
  * @param {ClockRoom} run
+ * @param {number} [lastTick]
  */
-export function createWriteClock({ take, epochs }, run){
+export function createWriteClock({ take, epochs }, run, lastTick = LAST_TICK){
     let tick = 0;
     /** Only look reads these marks. Watches keep their own results. @type {number[]} */
     const marks = [];
@@ -144,7 +149,7 @@ export function createWriteClock({ take, epochs }, run){
         if (found === null)
         {
             roomless--;
-            views.doubles.fill(tick, block.ticksAt, block.ticksAt + BLOCK_PAGES);
+            views.ints.fill(tick, block.ticksAt, block.ticksAt + BLOCK_PAGES);
             block.latest = tick;
             for (let index = 0; index < BLOCK_PAGES; index++)
             {
@@ -225,6 +230,7 @@ export function createWriteClock({ take, epochs }, run){
      * @returns {number} the tick
      */
     const look = (first, last)=>{
+        tick === lastTick && startOver();
         tick++;
         const count = take(first * PAGE, (last - first + 1) * PAGE, marks);
         // After the arming: an executor running then may have tested a page
@@ -240,7 +246,7 @@ export function createWriteClock({ take, epochs }, run){
             {
                 continue;
             }
-            views.doubles[block.ticksAt + page % BLOCK_PAGES] = block.latest = tick;
+            views.ints[block.ticksAt + page % BLOCK_PAGES] = block.latest = tick;
             unsettle(block, page % BLOCK_PAGES, during);
         }
         // Nothing may be written there any more: a look that meets one asks too.
@@ -265,9 +271,9 @@ export function createWriteClock({ take, epochs }, run){
                 continue;
             }
             const then = views.signed[block.placesAt + index];
-            if (then >= 0 && views.doubles[block.ticksAt + index] !== tick)
+            if (then >= 0 && views.ints[block.ticksAt + index] !== tick)
             {
-                views.doubles[block.ticksAt + index] = block.latest = tick;
+                views.ints[block.ticksAt + index] = block.latest = tick;
                 if (settled(then, /** @type {any} */ (now)))
                 {
                     unsettle(block, index, -1);
@@ -277,7 +283,24 @@ export function createWriteClock({ take, epochs }, run){
         return tick;
     };
 
-    const clock = { look, blocks, views, pages: /** @type {number[]} */ ([]) };
+    const clock = { look, blocks, views, pages: /** @type {number[]} */ ([]),
+        /** How often the ticks began again. */
+        round: 0 };
+    /** The ticks begin again: every page ever found written counts as written now, to each watch
+     * anew, as none can say of a tick of before whether it is older. */
+    const startOver = ()=>{
+        clock.round++;
+        tick = 1;
+        askAt = 0;
+        for (const block of blocks.values())
+        {
+            if (block !== null)
+            {
+                views.ints.fill(tick, block.ticksAt, block.ticksAt + BLOCK_PAGES);
+                block.latest = tick;
+            }
+        }
+    };
     return {
         /**
          * Watches `[address, address + length)`: the caller reads the bytes
@@ -296,7 +319,7 @@ export function createWriteClock({ take, epochs }, run){
         },
         /**
          * A reader of the whole range only needs the latest write across its pages.
-         * Ticks increase across all pages, including those another watch armed.
+         * What it answers increases across all pages, including those another watch armed.
          * @param {number} address @param {number} length
          */
         lastWrite(address, length){
@@ -314,16 +337,17 @@ export function createWriteClock({ take, epochs }, run){
                     ? blocks.get(Math.floor(page / BLOCK_PAGES)) : block;
                 if (block === null)
                 {
-                    return now;
+                    latest = now;
+                    break;
                 }
                 if (block === undefined || block.latest <= latest)
                 {
                     page += BLOCK_PAGES - 1 - index;
                     continue;
                 }
-                latest = Math.max(latest, views.doubles[block.ticksAt + index]);
+                latest = Math.max(latest, views.ints[block.ticksAt + index]);
             }
-            return latest;
+            return clock.round * (lastTick + 1) + latest;
         },
         /** Pages whose last arming may still be crossed by a store in flight. */
         unsettled: ()=>unsettledCount,
@@ -350,7 +374,7 @@ class Watch {
     /**
      * @param {{ look: (first: number, last: number) => number,
      *     blocks: Map<number, Block | null>, pages: number[],
-     *     views: ReturnType<typeof viewsTo> }} clock
+     *     views: ReturnType<typeof viewsTo>, round: number }} clock
      * @param {number} first @param {number} last  pages
      * @param {number} at  the tick of the look it began with
      */
@@ -360,13 +384,21 @@ class Watch {
         this.last = last;
         /** Nothing written up to this tick is still to be answered. */
         this.since = at;
+        this.round = clock.round;
         /**
          * The tick each page was last answered as written at, or the watch's first: one not
          * written keeps it, as a write to come is later than both.
          *
-         * @type {number | Float64Array}
+         * @type {number | Int32Array}
          */
-        this.seen = first === last ? at : new Float64Array(last - first + 1).fill(at);
+        this.seen = first === last ? at : new Int32Array(last - first + 1).fill(at);
+    }
+
+    /** The clock's ticks began again: all it knew of are before the first of them. */
+    startOver(){
+        this.round = this.clock.round;
+        this.since = 0;
+        this.seen = typeof this.seen === 'number' ? 0 : this.seen.fill(0);
     }
 
     /** @param {number} from @param {number} bytes @returns {number[]} */
@@ -380,6 +412,7 @@ class Watch {
             return NO_PAGES;
         }
         const at = clock.look(low, high);
+        this.round === clock.round || this.startOver();
         const seen = this.seen;
         // Most looks find nothing written: those answer the one empty list. Never emptied,
         // the clock's list keeps its room.
@@ -404,13 +437,13 @@ class Watch {
             }
             if (typeof seen === 'number')
             {
-                if (clock.views.doubles[block.ticksAt + index] > seen)
+                if (clock.views.ints[block.ticksAt + index] > seen)
                 {
                     pages[count++] = page;
                     this.seen = at;
                 }
             }
-            else if (clock.views.doubles[block.ticksAt + index] > seen[page - first])
+            else if (clock.views.ints[block.ticksAt + index] > seen[page - first])
             {
                 pages[count++] = page;
                 seen[page - first] = at;

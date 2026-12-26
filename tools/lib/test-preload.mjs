@@ -6,16 +6,23 @@
 
 /**
  * Loaded into every test file by the runner (`node --import`, test-run.mjs), for two things of
- * node's own runner.
+ * node's own runner and one of the translator's.
  *
  * A turn of the event loop after each test: a file's report leaves its process at such a turn,
  * and tests that await nothing were not heard of until the last was over.
  *
  * What `t.after` was given is dropped once it has run: node keeps a test and its hooks until the
  * file ends, and by `t.after(()=>app.dispose())` every engine a file ever made with them.
+ *
+ * What the translator uses again throws while it is given back (`used-again.js`): a region that
+ * names another's object would else be a wrong answer now and then.
  */
 
 import { isMainThread } from 'node:worker_threads';
+import { watchGivenBack } from '../../modules/cork/src/runtime/used-again.js';
+
+// In a test's workers too, whose executors translate.
+watchGivenBack();
 
 // A worker a test makes is given the same `--import`: it runs no tests.
 if (isMainThread)

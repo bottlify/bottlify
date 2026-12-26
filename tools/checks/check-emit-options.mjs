@@ -103,7 +103,7 @@ const functionText = name=>{
     }
     return built.slice(start, end);
 };
-const batch = functionText('function emitJobs(');
+const batch = functionText('class Emission {');
 const [begun, options, module] = BEGUN.map(file=>readFileSync(file, 'utf8').replace(/\r\n/g, '\n'));
 /** What a function takes of its options, by their names in the braces it opens. */
 const taken = (/** @type {string} */ text, /** @type {string} */ opening)=>

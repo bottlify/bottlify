@@ -12,14 +12,16 @@
 import { bufferReaching } from '@bottlify/cellar';
 import { turning } from '@bottlify/cellar/advanced';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
-import { createBatchRooms, namedRanges, rangesNamed } from './batch-rooms.js';
-import { batchOf, batchWords, isBatch, readAnswer, writeRequest } from './batch-record.js';
+import { createBatchRooms, namedRanges, noStretch, rangesNamed } from './batch-rooms.js';
+import { answerRead, batchOf, batchWords, isBatch, readAnswer, writeRequest }
+    from './batch-record.js';
 import { anyOk } from './batch-rows.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { takesOver } from './publish.js';
 import { AGAINS } from './queue.js';
 import { RUST_BYTES, addEmitters, lacksRoom } from './emitters.js';
+import { ASKED_MS, newAsk, placeOrAsk } from './spare-pages.js';
 import { AGAIN_MS } from './table-room.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
 import { createAheadCompiler } from './ahead-compiler.js';
@@ -58,6 +60,22 @@ const openAheadWorker = async()=>openTranslationWorker(
 
 /** How often in a row a region that did not come of its batch is asked for again. */
 const AGAIN_MOST = 4;
+
+/** Whether one of a set is so. A walk makes an iterator: what is asked at every turn asks the
+ * set's size first, 0 at most of them.
+ * @template T @param {Set<T>} set @param {(one: T) => boolean} is */
+export const holds = (set, is)=>{
+    for (const one of set)
+    {
+        if (is(one))
+        {
+            return true;
+        }
+    }
+    return false;
+};
+/** @param {{ alone?: boolean }} one */
+const isAlone = one=>one.alone === true;
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -112,8 +130,16 @@ export function createTranslators(state){
      * opened here and the host's pool has yet to lend the first: what is asked
      * for meanwhile is emitted here as while a worker loads.
      */
-    const translatorLoading = ()=>translators.some(one=>!one.ready)
-        || (awaitingLend && translators.length === 0);
+    const translatorLoading = ()=>{
+        for (let k = 0; k < translators.length; k++)
+        {
+            if (!translators[k].ready)
+            {
+                return true;
+            }
+        }
+        return awaitingLend && translators.length === 0;
+    };
     /** The batches a translator answered whose modules the engine compiles: out until they are
      * published, their translators free. @type {Set<Pending>} */
     const compiling = new Set();
@@ -141,13 +167,6 @@ export function createTranslators(state){
                 return true;
             }
         }
-        for (const { alone } of compiling)
-        {
-            if (alone)
-            {
-                return true;
-            }
-        }
         for (let k = 0; k < rt.toPublish.length; k++)
         {
             if (rt.toPublish[k].alone)
@@ -155,14 +174,8 @@ export function createTranslators(state){
                 return true;
             }
         }
-        for (const one of rt.uncompiled)
-        {
-            if (takesOver(one))
-            {
-                return true;
-            }
-        }
-        return false;
+        return compiling.size > 0 && holds(compiling, isAlone)
+            || rt.uncompiled.size > 0 && holds(rt.uncompiled, takesOver);
     };
     /** Whether work that can wait has a translator to wait for: one here, or a pool's, which
      * takes an idle one back and lends it again. */
@@ -263,8 +276,10 @@ export function createTranslators(state){
     };
     /** Notes what is asked for again, but what a batch out covers: noted, it is passed over. */
     const noteAgain = ()=>{
-        for (const one of again.splice(0))
+        // One noted may ask for more, which come after.
+        for (let left = again.length; left > 0; left--)
         {
+            const one = /** @type {typeof again[number]} */ (again.shift());
             const { region: { entry }, entryTop } = one;
             if (coveredOut(entry, entryTop))
             {
@@ -304,45 +319,33 @@ export function createTranslators(state){
         && (candidates.coversOf(eip, ANY_TOP) > 0 || candidates.coversOf(eip, top) > 0);
     /** The run the workers' workspaces are taken from: the host's, else this thread's own's. */
     const runOfWorkspace = settings.run ?? workspaceRun();
+    /** Whether a translator's own memory is the guest's: no batch says which it is. */
+    const hasRam = ramOf === runOfWorkspace?.memory;
     /**
      * A worker's translation workspace, a range of the run's memory this thread takes
      * for it; none where the run has no room, counted in `refused`: it begins once there is
      * (`attachTranslator`).
-     * @param {boolean} own
+     * @param {boolean} own @param {import('./spare-pages.js').Ask} ask
      * @returns {number | null}
      */
-    const workerWorkspace = own=>{
-        if (runOfWorkspace === null)
-        {
-            return null;
-        }
-        try
-        {
-            // An owned worker has no loan word. Keep its exact job past the tables.
-            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES + (own ? 4 : 0),
-                { name: 'emit' });
-        }
-        catch (e){
-            refused[`worker workspace: ${String(e).slice(0, 120)}`] = 1;
-            return null;
-        }
+    const workerWorkspace = (own, ask)=>{
+        // An owned worker has no loan word. Keep its exact job past the tables.
+        const at = runOfWorkspace === null ? null
+            : placeOrAsk(runOfWorkspace, WORKER_WORKSPACE_BYTES + (own ? 4 : 0), ask);
+        at === null && runOfWorkspace !== null && (refused['worker workspace: no room'] = 1);
+        return at;
     };
     /** Where a worker's trial emitter lies (`emitRust`), or none: the worker then emits without.
+     * @param {import('./spare-pages.js').Ask} ask
      * @returns {import('./emitters.js').RustRoom | null} */
-    const rustPlace = ()=>{
+    const rustPlace = ask=>{
         if (settings.emitRust === false || runOfWorkspace === null)
         {
             return null;
         }
-        try
-        {
-            return { at: runOfWorkspace.place(RUST_BYTES, { name: 'emit' }), bytes: RUST_BYTES,
-                wide: emitLayout.address === 'i64' };
-        }
-        catch (e){
-            refused[`emitter in Rust: ${String(e).slice(0, 120)}`] = 1;
-            return null;
-        }
+        const at = placeOrAsk(runOfWorkspace, RUST_BYTES, ask);
+        at === null && (refused['emitter in Rust: no room'] = 1);
+        return at === null ? null : { at, bytes: RUST_BYTES, wide: emitLayout.address === 'i64' };
     };
     /**
      * A batch under way lacks room: a range more, its own until it is answered.
@@ -411,7 +414,8 @@ export function createTranslators(state){
         // The Rust makes a module nowhere else; for a store that keeps its bytes they are copied.
         const whole = settings.emitRust === 'alone', keeps = !borrows(store);
         const room = pending.room = whole || !keeps
-            ? batchRooms.forBatch(relink.jobs.length + (first?.request.count ?? 0), whole)
+            ? batchRooms.forBatch(relink.jobs.length + (first?.request.count ?? 0), whole,
+                translator.stretch)
             : null;
         if (translator.progress)
         {
@@ -424,7 +428,7 @@ export function createTranslators(state){
             : writeRequest(translator.words, { id, relink, options: optionsNow(),
                 first: first?.request, room, keeps, ahead: pending.ahead,
                 storeVersion: store === null ? undefined : cacheVersion,
-                frames: store?.lent === true, ownRam: ramOf === runOfWorkspace?.memory,
+                frames: store?.lent === true, ownRam: hasRam,
                 ownAround: memory === runOfWorkspace?.memory }), transfer);
     };
 
@@ -500,11 +504,12 @@ export function createTranslators(state){
             counts.inFlightMs += performance.now() - pending.at;
         }
         let { metas = [] } = pending;
-        let { batch } = data;
+        const { batch } = data;
         if (pending.first !== undefined && data.formed !== undefined)
         {
-            ({ metas, batch } = rt.formedApart(metas, pending.first.fresh,
-                pending.store, batch, data.formed));
+            metas = rt.formedApart(metas, pending.first.fresh, pending.store, batch, data.formed);
+            rt.askDone(pending.first);
+            pending.first = undefined;
             covers = covers.concat(cover(coverKeys(metas, 'formed')));
         }
         const answer = { metas, batch, covers, large: data.large };
@@ -526,9 +531,13 @@ export function createTranslators(state){
         (pending.relink ?? pending.metas ?? [0]).length, made);
     /** An answer's bytes compiled, and what is asked ahead of them, those left out passed over.
      * @param {Pending} pending @param {Uint8Array} bytes */
-    const moduleOf = (pending, bytes)=>
-        turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
-            .then(module=>compiledAhead(module, pending.ahead ?? []));
+    const moduleOf = (pending, bytes)=>{
+        const { ahead } = pending;
+        const compiled = turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (
+            bytes)));
+        return ahead === undefined || ahead.length === 0 ? compiled
+            : compiled.then(module=>compiledAhead(module, ahead));
+    };
     /** What is left of an answer whose module was refused, in one of its own.
      * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} rest */
     const publishRest = async(pending, rest)=>publishAnswer(pending,
@@ -538,47 +547,65 @@ export function createTranslators(state){
      * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} answer
      * @param {{ needed: number, own: number } | undefined} made
      */
-    const compileAnswer = (pending, answer, made)=>{
-        const { metas, batch, covers } = answer;
+    const compileAnswer = async(pending, answer, made)=>{
+        const { batch, covers } = answer;
         compiling.add(pending);
         const compiledAt = clock();
-        // Its bytes copied by the time the call returns, from the run's memory where they lie.
-        moduleOf(pending, batch.module)
-            .then(module=>{
-                counts.compileMs += clock() - compiledAt;
-                publishAnswer(pending, module, answer);
-            }, (/** @type {unknown} */ e)=>{
-                refused.batch = (refused.batch ?? 0) + 1;
-                refused[`batch: ${String(e).slice(0, 120)}`] = 1;
-                const part = workerClosed ? null
-                    : rt.withoutRefused(batch, e, pending.relink ?? metas);
-                if (part === null)
-                {
-                    metas.forEach(askAgain);
-                    uncoverKeys(covers);
-                    return;
-                }
-                return publishRest(pending, { ...answer, batch: part });
-            })
-            .catch(e=>{
-                // Said as a forming that failed is, its code left interpreted: what is covered
-                // still, by no batch that waits to be published, is let go.
-                settings.onLoss?.(`publishing hot code failed, it runs interpreted: ${
-                    /** @type {any} */ (e)?.stack ?? e}`);
-                if (!pending.relink && !rt.toPublish.some(one=>one.covers === covers))
-                {
-                    uncoverKeys(covers);
-                }
-            })
-            .finally(()=>{
-                compiling.delete(pending);
-                giveRoom(pending, made);
-                if (candidates.covered === 0 && !batchesOut())
-                {
-                    rt.unclaimAll();
-                }
-                rt.sendNext();
-            });
+        try
+        {
+            let module;
+            try
+            {
+                // Its bytes copied by the time the call returns, from the run's memory where
+                // they lie.
+                module = await moduleOf(pending, batch.module);
+            }
+            catch (e){
+                await answerRefused(pending, answer, e);
+                return;
+            }
+            counts.compileMs += clock() - compiledAt;
+            publishAnswer(pending, module, answer);
+        }
+        catch (e){
+            // Said as a forming that failed is, its code left interpreted: what is covered
+            // still, by no batch that waits to be published, is let go.
+            settings.onLoss?.(`publishing hot code failed, it runs interpreted: ${
+                /** @type {any} */ (e)?.stack ?? e}`);
+            if (!pending.relink && !isPublishing(covers))
+            {
+                uncoverKeys(covers);
+            }
+        }
+        finally
+        {
+            compiling.delete(pending);
+            giveRoom(pending, made);
+            if (candidates.covered === 0 && !batchesOut())
+            {
+                rt.unclaimAll();
+            }
+            rt.sendNext();
+        }
+    };
+    /** Whether a batch that covers these keys waits to be published. @param {number[]} covers */
+    const isPublishing = covers=>rt.toPublish.some(one=>one.covers === covers);
+    /** The engine refused an answer's module: what of it is sound is published.
+     * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} answer
+     * @param {unknown} e */
+    const answerRefused = (pending, answer, e)=>{
+        const { metas, batch, covers } = answer;
+        refused.batch = (refused.batch ?? 0) + 1;
+        refused[`batch: ${String(e).slice(0, 120)}`] = 1;
+        const part = workerClosed ? null
+            : rt.withoutRefused(batch, e, pending.relink ?? metas);
+        if (part === null)
+        {
+            metas.forEach(askAgain);
+            uncoverKeys(covers);
+            return undefined;
+        }
+        return publishRest(pending, { ...answer, batch: part });
     };
     /**
      * A translator's answer published, its module compiled: a credit's worth a call where the
@@ -638,6 +665,7 @@ export function createTranslators(state){
             /** @type {NonNullable<typeof runOfWorkspace>} */ (runOfWorkspace).give(
                 translator.workspace);
             translator.workspace = null;
+            batchRooms.giveOwn(translator.stretch);
             if (translator.rust !== null)
             {
                 runOfWorkspace?.give(translator.rust.at);
@@ -754,7 +782,7 @@ export function createTranslators(state){
         }
         /** @type {Translator} */
         const translator = { adapter, own, ready: false, pending: null, leaving: false,
-            workspace: null, rust: null, asked: new Map(),
+            workspace: null, rust: null, stretch: noStretch(), asked: new Map(),
             stored: rt.storeHere()?.recordIndex };
         awaitingLend = false;
         translators.push(translator);
@@ -762,6 +790,8 @@ export function createTranslators(state){
         let workspace = null;
         /** @type {Int32Array | undefined} */
         let current;
+        const since = performance.now();
+        const asks = { workspace: newAsk(), rust: newAsk() };
         // Loading as far as anyone asks until the run has room for its tables: begun with none,
         // each of its batches failed for as long as it was there.
         const begin = ()=>{
@@ -769,11 +799,13 @@ export function createTranslators(state){
             {
                 return;
             }
-            translator.workspace = workerWorkspace(own);
-            translator.rust = translator.workspace === null ? null : rustPlace();
-            // By the Rust alone it is as useless without a place for that.
-            const roomless = translator.workspace === null
-                || translator.rust === null && settings.emitRust === 'alone';
+            translator.workspace = workerWorkspace(own, asks.workspace);
+            translator.rust = translator.workspace === null ? null : rustPlace(asks.rust);
+            // By the Rust alone it is as useless without a place for that; beside the JavaScript
+            // it is waited for as long as places are asked for.
+            const roomless = translator.workspace === null || translator.rust === null
+                && (settings.emitRust === 'alone'
+                    || settings.emitRust !== false && performance.now() - since < ASKED_MS);
             if (roomless && runOfWorkspace !== null)
             {
                 translator.workspace !== null && runOfWorkspace.give(translator.workspace);
@@ -805,6 +837,7 @@ export function createTranslators(state){
                 {
                     onWorkerResults(translator, readAnswer(translator.words, data,
                         runOfWorkspace?.memory));
+                    answerRead();
                     rt.sendNext();
                 }
                 return;
@@ -927,6 +960,7 @@ export function createTranslators(state){
     const closeTranslators = ()=>{
         workerClosed = true;
         aheadCompiler?.close();
+        batchRooms.close();
         for (const translator of [...translators])
         {
             dropTranslator(translator);
@@ -934,6 +968,7 @@ export function createTranslators(state){
     };
     return {
         workerUrl,
+        hasRam,
         translators,
         compiling,
         compiledAhead,

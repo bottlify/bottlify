@@ -22,6 +22,8 @@ import { bufferNow } from './buffer-now.js';
 import { digestHigh, digestLow, digestText } from './cache.js';
 import { SIDES } from './emitters.js';
 import { exportNameOf, exportNumber } from './record-words.js';
+import { KeptView, bytesAt } from './kept-view.js';
+import { KeptList, ListsByLength } from '../kept-list.js';
 
 /**
  * @typedef {Parameters<typeof import('./emit-built.js').relinkBatch>[0]} Request
@@ -99,9 +101,39 @@ export class RecordWords {
         return halves.subarray(2 * at, 2 * at + length);
     }
 
-    /** The next so many numbers. @param {number} count @returns {number[]} */
-    list(count){
-        const list = new Array(count);
+    /** The next so many 32-bit words, of their own; null past the workspace.
+     * @param {number} length */
+    copy32(length){
+        const { at, halves } = this;
+        const next = at + Math.ceil(length / 2);
+        if (halves === null || next > this.limit)
+        {
+            return null;
+        }
+        this.at = next;
+        return halves.slice(2 * at, 2 * at + length);
+    }
+
+    /** Writes a run of 32-bit words, two in each of the workspace's; false where it is not that
+     * long. @param {Uint32Array} words @param {number} length */
+    putHalves(words, length){
+        const { at, halves } = this;
+        const next = at + Math.ceil(length / 2);
+        if (halves === null || next > this.limit)
+        {
+            return false;
+        }
+        this.at = next;
+        for (let i = 0; i < length; i++)
+        {
+            halves[2 * at + i] = words[i];
+        }
+        return true;
+    }
+
+    /** The next so many numbers. @param {number} count @param {number[]} [list]  as long
+     * @returns {number[]} */
+    list(count, list = new Array(count)){
         for (let i = 0; i < count; i++)
         {
             list[i] = this.take();
@@ -162,13 +194,14 @@ export class RecordWords {
         }
     }
 
-    readNumbers(){
+    /** @param {ListsByLength<number>} [lists]  to read it into one of */
+    readNumbers(lists = undefined){
         const count = this.take();
         if (count < 0)
         {
             return undefined;
         }
-        return count === 0 ? empty : this.list(count);
+        return count === 0 ? empty : this.list(count, lists?.sized(count));
     }
 
     /** @param {[number, number][] | undefined} pairs */
@@ -287,16 +320,33 @@ function putJob(row, job){
     }
 }
 
-/** @param {RecordWords} row @returns {Request['jobs'][number]} */
-function takeJob(row){
-    const entry = row.take(), entryTop = row.take();
-    const hash = hexOf(row.take(), row.take());
-    const flags = row.take(), frameFallback = row.take();
-    /** @type {Request['jobs'][number]} */
-    const job = { entry, entryTop, hash, checked: !!(flags & 1), copies: !!(flags & 2),
-        floats: !!(flags & 4), ownWindows: !!(flags & 8), precision: precisions[flags >> 4],
-        frameFallback, formable: row.readNumbers(), stops: row.readNumbers(),
-        bases: row.readPairs(), targets: undefined };
+/** A job read, with room for its lists. @typedef {Request['jobs'][number] & { high: number,
+ *     low: number, room: { formable: ListsByLength<number>, stops: ListsByLength<number> }
+ *     }} JobHere */
+/** @returns {JobHere} */
+const newJob = ()=>({ entry: 0, entryTop: 0, high: 0, low: 0,
+    get hash(){ return hexOf(this.high, this.low); }, checked: false, copies: false, floats: false,
+    ownWindows: false, precision: undefined, frameFallback: 0, formable: undefined,
+    stops: undefined, bases: undefined, targets: undefined,
+    room: { formable: new ListsByLength(), stops: new ListsByLength() } });
+
+/** @param {RecordWords} row @param {JobHere} job @returns {JobHere} */
+function takeJob(row, job){
+    job.entry = row.take();
+    job.entryTop = row.take();
+    job.high = row.take() | 0;
+    job.low = row.take() | 0;
+    const flags = row.take();
+    job.checked = (flags & 1) !== 0;
+    job.copies = (flags & 2) !== 0;
+    job.floats = (flags & 4) !== 0;
+    job.ownWindows = (flags & 8) !== 0;
+    job.precision = precisions[flags >> 4];
+    job.frameFallback = row.take();
+    job.formable = row.readNumbers(job.room.formable);
+    job.stops = row.readNumbers(job.room.stops);
+    job.bases = row.readPairs();
+    job.targets = undefined;
     const sites = row.take();
     if (sites >= 0)
     {
@@ -495,49 +545,102 @@ export function writeRequest(row, asked){
     return REST.end(id, row);
 }
 
-/** @param {RecordWords} row @param {Sent} sent @param {Request['form']} form
- * @param {WebAssembly.Memory} [memory]  the run's
- * @returns {Asked & { options: NonNullable<Asked['options']> }} */
-export function readRequest(row, sent, form, memory = undefined){
-    const beside = typeof sent === 'number' ? undefined : sent;
-    row.begin(beside?.tail);
-    const flags = row.take(), storeVersion = takeSome(row);
-    const count = row.take();
-    /** @type {Request['jobs']} */
-    const jobs = new Array(count);
-    for (let i = 0; i < count; i++)
-    {
-        jobs[i] = takeJob(row);
-    }
-    const buffer = memory === undefined ? undefined : bufferNow(memory);
+/** What a batch asks, read into the same objects batch after batch, as `FirstHere`. */
+class RequestHere {
+    /** @type {JobHere[]} */
+    jobs = [];
+    /** @type {KeptList<JobHere>} */
+    read = new KeptList();
+    /** @type {ListsByLength<JobHere>} */
+    lists = new ListsByLength();
+    /** Those of its own lists. */
+    formable = /** @type {ListsByLength<number>} */ (new ListsByLength());
+    pages = /** @type {ListsByLength<number>} */ (new ListsByLength());
     /** @type {any} */
-    const relink = { jobs, form, formable: row.readNumbers(), from: beside?.from, ram: undefined,
-        pages: beside?.pages };
-    if ((flags & RAM) !== 0)
-    {
-        relink.ram = { buffer: beside?.ram ?? buffer };
-        takeRam(row, relink.ram);
-        relink.ram.pages = row.readNumbers();
+    ram = { buffer: null, tables: 0, mmu: undefined, pageFlags: undefined, entryBytes: undefined,
+        ramBase: 0, codeBase: 0, pages: empty };
+    /** @type {any} */
+    relink = { jobs: empty, form: null, formable: undefined, from: undefined, ram: undefined,
+        pages: undefined };
+    options = { checkReads: false, flat: false, looseStacks: false };
+    /** The ranges lent, by their order: the same few are lent again and again.
+     * @type {KeptView<Uint8Array>[]} */
+    views = [];
+    /** @type {ListsByLength<Uint8Array>} */
+    rooms = new ListsByLength();
+    /** @type {any} */
+    asked = { id: 0, relink: this.relink, options: this.options, first: undefined, room: null,
+        keeps: false, ahead: empty, storeVersion: undefined, frames: false };
+
+    /** @param {RecordWords} row @param {number} count */
+    takeJobs(row, count){
+        const { jobs, read } = this;
+        read.clear();
+        for (let i = 0; i < count; i++)
+        {
+            read.push(takeJob(row, jobs[i] ??= newJob()));
+        }
+        return this.lists.of(read);
     }
-    const first = (flags & FIRST) === 0 ? undefined
-        : FIRST_HERE.take(row, beside?.ram ?? buffer, beside?.around ?? buffer,
-            /** @type {ArrayBufferLike} */ (buffer));
-    /** @type {Uint8Array[] | null} */
-    let room = null;
-    if ((flags & ROOM) !== 0)
-    {
-        room = new Array(row.take());
-        for (let i = 0; i < room.length; i++)
+
+    /** @param {RecordWords} row @param {ArrayBufferLike} buffer */
+    takeRoom(row, buffer){
+        const count = row.take();
+        const room = this.rooms.sized(count);
+        for (let i = 0; i < count; i++)
         {
             const at = row.take(), length = row.take();
-            room[i] = new Uint8Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+            room[i] = (this.views[i] ??= new KeptView(bytesAt)).of(buffer, at, length);
         }
+        return room;
     }
-    const ahead = takeExports(row);
-    return { id: batchOf(sent), relink, options: { checkReads: (flags & CHECK_READS) !== 0,
-        flat: (flags & FLAT) !== 0, looseStacks: (flags & LOOSE) !== 0 }, first, room,
-    keeps: (flags & KEEPS) !== 0, ahead, storeVersion,
-    frames: (flags & FRAMES) !== 0 };
+
+    /** The memory it was read of, which would live as long as the thread. */
+    release(){
+        this.ram.buffer = null;
+        this.rooms = new ListsByLength();
+        this.asked.room = null;
+    }
+}
+const REQUEST_HERE = new RequestHere();
+atWorkspaceEnd(()=>REQUEST_HERE.release());
+
+/** A batch as it was asked, good until the next is read.
+ * @param {RecordWords} row @param {Sent} sent @param {Request['form']} form
+ * @param {WebAssembly.Memory} [memory]  the run's @param {number} [pages]  how long it is
+ * @returns {Asked & { options: NonNullable<Asked['options']> }} */
+export function readRequest(row, sent, form, memory = undefined, pages = undefined){
+    const beside = typeof sent === 'number' ? undefined : sent;
+    const { asked, relink, options, ram } = REQUEST_HERE;
+    row.begin(beside?.tail);
+    const flags = row.take();
+    asked.storeVersion = takeSome(row);
+    relink.jobs = REQUEST_HERE.takeJobs(row, row.take());
+    const buffer = memory === undefined ? undefined : bufferNow(memory, pages);
+    relink.form = form;
+    relink.formable = row.readNumbers(REQUEST_HERE.formable);
+    relink.from = beside?.from;
+    relink.pages = beside?.pages;
+    relink.ram = (flags & RAM) === 0 ? undefined : ram;
+    if ((flags & RAM) !== 0)
+    {
+        ram.buffer = beside?.ram ?? buffer;
+        takeRam(row, ram);
+        ram.pages = row.readNumbers(REQUEST_HERE.pages);
+    }
+    asked.first = (flags & FIRST) === 0 ? undefined
+        : FIRST_HERE.take(row, beside?.ram ?? buffer, beside?.around ?? buffer,
+            /** @type {ArrayBufferLike} */ (buffer));
+    asked.room = (flags & ROOM) === 0 ? null
+        : REQUEST_HERE.takeRoom(row, /** @type {ArrayBufferLike} */ (buffer));
+    asked.ahead = takeExports(row);
+    asked.id = batchOf(sent);
+    options.checkReads = (flags & CHECK_READS) !== 0;
+    options.flat = (flags & FLAT) !== 0;
+    options.looseStacks = (flags & LOOSE) !== 0;
+    asked.keeps = (flags & KEEPS) !== 0;
+    asked.frames = (flags & FRAMES) !== 0;
+    return asked;
 }
 
 /** Bytes in the run's memory by where they lie; an array of the sender's own goes beside.
@@ -616,14 +719,14 @@ export function writeAnswer(row, answer){
     }
     putExports(row, large);
     row.put(rows.count);
-    putWords(row, id, 'rows', rows.words);
+    putWords(row, id, 'rows', rows);
     rows.text.length > 0 && REST.put(id, 'text', rows.text);
     if (formed !== undefined)
     {
         row.put(formed.stops.unrun);
         row.put(formed.stops.held);
         row.put(formed.rows.count);
-        putWords(row, id, 'firsts', formed.rows.words);
+        putWords(row, id, 'firsts', formed.rows);
         formed.rows.text.length > 0 && REST.put(id, 'said', formed.rows.text);
     }
     how && REST.put(id, 'how', how);
@@ -631,17 +734,18 @@ export function writeAnswer(row, answer){
 }
 
 /** A run of 32-bit words, two in each of the workspace's; beside where it is not that long.
- * @param {RecordWords} row @param {number} id @param {string} name @param {Uint32Array} list */
-function putWords(row, id, name, list){
-    row.put(list.length);
-    const there = row.words32(list.length);
-    // Of its own there: a view is sent with the whole of what it lies in.
-    there === null ? REST.put(id, name, list.slice()) : there.set(list);
+ * @param {RecordWords} row @param {number} id @param {string} name
+ * @param {import('./batch-rows.js').BatchRows} rows */
+function putWords(row, id, name, { words: list, length = list.length }){
+    row.put(length);
+    // Of its own beside: a view is sent with the whole of what it lies in.
+    row.putHalves(list, length) || REST.put(id, name, list.slice(0, length));
 }
 
 /**
  * The answer a message says is there. Its rows are copied out once: they are published after the
- * workspace has the next batch's request. What came of the regions (`formed`) is read before.
+ * workspace has the next batch's request. What came of the regions (`formed`), and all else but
+ * the batch and its `made` and `large`, is read before, and is written over by the next answer.
  *
  * @param {RecordWords} row @param {Sent} sent @param {WebAssembly.Memory} [memory]
  * @returns {Answer}
@@ -659,19 +763,33 @@ export function readAnswer(row, sent, memory = undefined){
         : digestText(row.take(), row.take(), module.length);
     const timed = (has & TIMES) !== 0;
     const busyMs = timed ? row.take() : undefined, packMs = timed ? row.take() : undefined;
-    const firstCalls = (has & CALLS) === 0 ? undefined
-        : { functions: row.take(), bytes: row.take(), largest: row.take() };
+    if ((has & CALLS) !== 0)
+    {
+        CALLS_READ.functions = row.take();
+        CALLS_READ.bytes = row.take();
+        CALLS_READ.largest = row.take();
+    }
     const made = (has & ROOMS) === 0 ? undefined
         : { needed: row.take(), own: row.take(), short: row.take() === 1 };
-    const emitters = (has & COUNTS) === 0 ? undefined
-        : { counts: row.list(3 * SIDES.length), why: beside?.why, layers: beside?.layers };
+    if ((has & COUNTS) !== 0)
+    {
+        row.list(COUNTS_READ.counts.length, /** @type {number[]} */ (COUNTS_READ.counts));
+        COUNTS_READ.why = beside?.why;
+        COUNTS_READ.layers = beside?.layers;
+    }
     const large = takeExports(row);
     const count = row.take(), length = row.take();
-    const rows = { words: row.words32(length)?.slice() ?? beside?.rows,
+    const rows = { words: row.copy32(length) ?? beside?.rows,
         text: beside?.text ?? [], count };
-    const formed = (has & FORMED) === 0 ? undefined
-        : { stops: { unrun: row.take(), held: row.take() }, rows: { count: row.take(),
-            words: row.words32(row.take()) ?? beside?.firsts, text: beside?.said ?? empty } };
+    if ((has & FORMED) !== 0)
+    {
+        const { stops, rows: firsts } = FORMED_READ;
+        stops.unrun = row.take();
+        stops.held = row.take();
+        firsts.count = row.take();
+        firsts.words = row.words32(row.take()) ?? beside?.firsts;
+        firsts.text = beside?.said ?? empty;
+    }
     /** @type {Batch} */
     const batch = { module, packed, framed, digest, options, emitMs, encodeMs,
         rows };
@@ -679,9 +797,34 @@ export function readAnswer(row, sent, memory = undefined){
     {
         batch.how = beside.how;
     }
-    return { id: batchOf(sent), batch, large, firstCalls, busyMs, packMs,
-        formed, emitters, made };
+    const answer = ANSWER_READ;
+    answer.id = batchOf(sent);
+    answer.batch = batch;
+    answer.large = large;
+    answer.busyMs = busyMs;
+    answer.packMs = packMs;
+    answer.made = made;
+    answer.firstCalls = (has & CALLS) === 0 ? undefined : CALLS_READ;
+    answer.emitters = (has & COUNTS) === 0 ? undefined : COUNTS_READ;
+    answer.formed = (has & FORMED) === 0 ? undefined : FORMED_READ;
+    return answer;
 }
+/** The answer read last, as no thread reads two at once. */
+const CALLS_READ = { functions: 0, bytes: 0, largest: 0 };
+/** @type {NonNullable<Answer['emitters']>} */
+const COUNTS_READ = { counts: new Array(3 * SIDES.length).fill(0), why: undefined,
+    layers: undefined };
+/** @type {any} */
+const FORMED_READ = { stops: { unrun: 0, held: 0 }, rows: { count: 0, words: undefined,
+    text: empty } };
+const ANSWER_READ = /** @type {Answer} */ (/** @type {any} */ ({ id: 0, batch: undefined,
+    large: undefined, firstCalls: undefined, busyMs: undefined, packMs: undefined,
+    formed: undefined, emitters: undefined, made: undefined }));
+/** An answer is taken in: it names its batch no more. */
+export const answerRead = ()=>{
+    ANSWER_READ.batch = /** @type {any} */ (undefined);
+    FORMED_READ.rows.words = undefined;
+};
 
 /**
  * The buffers an answer hands over, each once: a batch's record lies in its

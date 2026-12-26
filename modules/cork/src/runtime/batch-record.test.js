@@ -13,6 +13,7 @@ import { RecordWords, batchWords, isBatch, readAnswer, readRequest, transferOf, 
 import { RowWriter, rowAt } from './batch-rows.js';
 import { resultOf, resultsOf } from '../testing/batch-results.fixture.js';
 import { packRegion, packWords, unpackRegion } from './cache.js';
+import { hexOf } from '../hash.js';
 import { relinkBatch } from './emit-built.js';
 
 /** @param {boolean} indexed @param {number} seed */
@@ -83,6 +84,14 @@ for (const seed of [11, 23])
         });
 }
 
+/** A job read, without what it is kept by. @param {any} job */
+const asSent = job=>{
+    const { high, low, ...sent } = structuredClone({ ...job });
+    assert.equal(sent.hash, hexOf(high, low));
+    delete sent.room;
+    return sent;
+};
+
 test('job offsets preserve optional formation lists, high addresses and an overflow tail', ()=>{
     const form = { maxBlocks: 128 };
     /** @type {Parameters<typeof writeRequest>[1]['relink']} */
@@ -104,9 +113,11 @@ test('job offsets preserve optional formation lists, high addresses and an overf
         const sent = structuredClone(writeRequest(row, { id: 7, relink: request, options,
             keeps: true, ahead: ['r1'], storeVersion: 316, frames: true }));
         assert.ok(isBatch(sent));
-        assert.deepEqual(readRequest(row, sent, form), { id: 7,
-            relink: { ...request, ram: undefined }, options, keeps: true, ahead: ['r1'],
-            storeVersion: 316, frames: true, first: undefined, room: null });
+        const read = readRequest(row, sent, form);
+        const relink = { ...read.relink, jobs: read.relink.jobs.map(asSent) };
+        assert.deepEqual({ ...read, relink },
+            { id: 7, relink: { ...request, ram: undefined }, options, keeps: true, ahead: ['r1'],
+                storeVersion: 316, frames: true, first: undefined, room: null });
     }
 });
 

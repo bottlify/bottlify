@@ -21,7 +21,8 @@ import { CLOSED, CUT, ENTRY_TOP, EXPORT, HEADER, INSTRUCTIONS, LABELS, PRIVATE, 
  * refused, and by opcode the reads of a flag an instruction before them left undefined. */
 export const UNSUPPORTED = 0, REFUSALS = 1, RELAXED_READS = 2;
 
-/** @typedef {{ words: Uint32Array, text: string[], count: number }} BatchRows */
+/** `length`: of the words, where the array is longer.
+ * @typedef {{ words: Uint32Array, text: string[], count: number, length?: number }} BatchRows */
 
 /** @param {BatchRows} rows @param {number} row */
 export const rowOk = (rows, row)=>rows.words[2 * row] !== 0;
@@ -100,13 +101,18 @@ export class RowWriter {
     /** @type {string[]} */
     text = [];
     count = 0;
+    /** @type {BatchRows} */
+    kept = { words: this.page.words, text: this.text, count: 0, length: 0 };
 
     /** @param {number} count  its rows */
     begin(count){
         this.page.next = 0;
         this.page.blank(2 * count);
         this.count = count;
-        this.text = [];
+        if (this.text.length > 0)
+        {
+            this.text = [];
+        }
     }
 
     /** Where the region being written begins, its header first. */
@@ -216,6 +222,16 @@ export class RowWriter {
     failed(row, message){
         this.page.words[2 * row] = 0;
         this.page.words[2 * row + 1] = this.text.push(message) - 1;
+    }
+
+    /** The rows where they were written, good until the next are. @returns {BatchRows} */
+    endKept(){
+        const { kept, page } = this;
+        kept.words = page.words;
+        kept.length = page.next;
+        kept.text = this.text;
+        kept.count = this.count;
+        return kept;
     }
 
     /** The rows whole, in words of their own. @returns {BatchRows} */

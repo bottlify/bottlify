@@ -128,6 +128,7 @@ export const JOB_KINDS = [
 export const NOT_COMPARED = {
     expansion: 'a diagnostic build\'s: told of each instruction as it is emitted, in JavaScript',
     timings: 'how long it took',
+    kept: 'whose the answer is, not what is in it: gated by `emit-built.test.js`',
     room: 'every batch is given room: its own case, `dirtyRoom`',
     progress: 'every batch is told of: compared as the order of its jobs',
     simd: 'an engine without it is refused: its own case, `refusedBatches`',

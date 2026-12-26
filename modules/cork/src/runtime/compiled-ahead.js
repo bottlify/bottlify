@@ -34,9 +34,14 @@ export const FIRST_CALL_BYTES = 16384;
 export const copiesOf = name=>`${name}-copies`;
 
 /** The regions of a module just emitted, three numbers each: its export's (`exportNameOf`), its
- * body's bytes, and its copies' body's or -1 for none. @typedef {number[]} Bodies */
+ * body's bytes, and its copies' body's or -1 for none.
+ * @typedef {import('../kept-list.js').KeptList<number>} Bodies */
 /** Functions their first call compiles: how many, their bodies' bytes and the largest's.
  * @typedef {{ functions: number, bytes: number, largest: number }} FirstCalls */
+
+/** @returns {{ large: string[], firstCalls: FirstCalls }} */
+export const noFirstCalls = ()=>({ large: [],
+    firstCalls: { functions: 0, bytes: 0, largest: 0 } });
 
 /**
  * What a new module's functions wait for: the regions with a `large` one, theirs or their
@@ -45,15 +50,19 @@ export const copiesOf = name=>`${name}-copies`;
  *
  * @param {Readonly<Bodies>} bodies @param {readonly string[]} done  regions, by their exports
  * @param {number} bound  the bytes from which on one is large
- * @returns {{ large: string[], firstCalls: FirstCalls }}
+ * @param {{ large: string[], firstCalls: FirstCalls }} [into]  the last batch's, for this one's
  */
-export function firstCallsOf(bodies, done, bound){
-    /** @type {string[]} */
-    const large = [];
-    const firstCalls = { functions: 0, bytes: 0, largest: 0 };
+export function firstCallsOf(bodies, done, bound, into = noFirstCalls()){
+    const { large, firstCalls } = into;
+    if (large.length > 0)
+    {
+        large.length = 0;
+    }
+    firstCalls.functions = firstCalls.bytes = firstCalls.largest = 0;
+    const { items } = bodies;
     for (let i = 0; i < bodies.length; i += 3)
     {
-        const name = exportNameOf(bodies[i]), own = bodies[i + 1], copies = bodies[i + 2];
+        const name = exportNameOf(items[i]), own = items[i + 1], copies = items[i + 2];
         if (done.length > 0 && done.includes(name))
         {
             continue;
@@ -69,7 +78,7 @@ export function firstCallsOf(bodies, done, bound){
         }
         copies >= 0 && copies < bound && addFirstCall(firstCalls, copies);
     }
-    return { large, firstCalls };
+    return into;
 }
 
 /** @param {FirstCalls} into @param {number} bytes */

@@ -157,7 +157,7 @@ export function createForming(state){
         if (toPublish[0]?.ready === true || hasCompile() || forming !== null
             || owed > 0 && candidates.queued > 0 && (storedMayGo() || batchMayGo()))
         {
-            runtimeApi?.translatePending().catch(()=>{});
+            rt.translateSoon();
         }
     };
     /**
@@ -196,7 +196,7 @@ export function createForming(state){
             }
         }
         leftElsewhere.clear();
-        runtimeApi?.translatePending().catch(()=>{});
+        rt.translateSoon();
     };
     const armResume = ()=>{
         if (!resumeWanted || resumeArmed)
@@ -624,6 +624,9 @@ export function createForming(state){
     const blockAt = (region, start)=>region.blocks.find((/** @type {any} */ block)=>
         block.start === start);
 
+    /** Read anew at each look: a region formed meanwhile may ask for its callees.
+     * @param {Forming} step */
+    const isAsking = step=>step.asking === true;
     /**
      * Forms the batch `forming` holds from where it stopped, until it is whole
      * or the call has taken the credit, and then sends it on. A candidate is
@@ -651,9 +654,7 @@ export function createForming(state){
         // before they are formed, and the step goes on when they are back.
         const asks = store !== null && settings.summaries !== false
             && typeof store.getManyNow !== 'function' && typeof store.getNow !== 'function';
-        // Read anew at each look: a region formed below may ask for its callees.
-        const asking = ()=>step.asking === true;
-        if (asking())
+        if (isAsking(step))
         {
             return 0;
         }
@@ -683,7 +684,8 @@ export function createForming(state){
         let together = null;
         for (; step.next < batch.length; step.next++)
         {
-            if (step.next > first && (performance.now() >= until || waitedFor()) || asking())
+            if (step.next > first && (performance.now() >= until || waitedFor())
+                || isAsking(step))
             {
                 break;
             }
@@ -936,7 +938,9 @@ export function createForming(state){
         // Those formed with the answer go in the same batch, past the store's lookups.
         const { firsts, stored } = step;
         const finish = stored === undefined ? finishBatch : finishStored;
-        const whole = firsts?.length ? [...formed, ...firsts] : formed;
+        // Mostly one of the two: spread together, each was an object more.
+        const whole = !firsts?.length ? formed : formed.length === 0 ? firsts
+            : [...formed, ...firsts];
         if (store === null)
         {
             return finishBatch(whole, null);

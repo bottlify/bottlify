@@ -425,6 +425,59 @@ test('watches over blocks of pages answer what a clock asked page by page answer
     }
 });
 
+test('ticks that begin again every forty looks lose no write', ()=>{
+    for (let seed = 1; seed <= 20; seed++)
+    {
+        let state = seed;
+        /** @param {number} most */
+        const below = most=>{
+            state = Math.imul(state, 1103515245) + 12345 >>> 0;
+            return (state >>> 8) % most;
+        };
+        const base = 0xf0;
+        const [one, other] = [marks(), marks()];
+        const clock = createWriteClock({ take: one.take, epochs: ()=>one.epochs }, testRun, 40);
+        const wanted = pageByPageClock(other);
+        const watches = Array.from({ length: 6 }, (_, k)=>{
+            const first = base + 40 * k, last = first + (k % 2 === 0 ? 0 : 30);
+            return { mine: clock.watch(first * 4096, (last - first) * 4096 + 1),
+                its: wanted.watch(first, last), written: { kept: -1, latest: -1 } };
+        });
+        let more = 0;
+        for (let step = 0; step < 2000; step++)
+        {
+            const k = below(watches.length);
+            const { mine, its, written } = watches[k];
+            const first = base + 40 * k, last = first + (k % 2 === 0 ? 0 : 30);
+            const page = first + below(last - first + 1);
+            if (below(3) === 0)
+            {
+                one.tested(page);
+                other.tested(page);
+            }
+            if (below(4) === 0)
+            {
+                // A reader reads again where the number moved: never missed, whichever round.
+                const kept = clock.lastWrite(first * 4096, (last - first) * 4096 + 1);
+                const latest = wanted.latest(first, last);
+                assert.ok(kept >= written.kept, 'it increases');
+                assert.ok(latest === written.latest || kept !== written.kept,
+                    `seed ${seed}, step ${step}: a write told by no other number`);
+                Object.assign(written, { kept, latest });
+                continue;
+            }
+            const pages = [...mine.take(first * 4096, (last - first) * 4096 + 1)];
+            const must = its(first, last);
+            assert.ok(must.every((/** @type {number} */ at)=>pages.includes(at)),
+                `seed ${seed}, step ${step}: ${must} written, ${pages} told`);
+            more += pages.length - must.length;
+            assert.deepEqual([...mine.take(first * 4096, 1)].filter(at=>at > last), []);
+            its(first, first);
+        }
+        assert.ok(more > 0, 'the ticks began again');
+    }
+});
+
 /**
  * A clock over `engine` whose run has room for a block only while `given.room` says so.
  *

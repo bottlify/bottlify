@@ -239,12 +239,42 @@ export function createRuntimeBy(emitter, env){
         && settings.blockProfileFrom > 0
         ? performance.now() + settings.blockProfileFrom * 1000 : null;
     const emptyBatch = Promise.resolve(0);
-    /** Give back a shared relink after pending publications have had their turn.
-     * @param {number} count */
-    const published = async count=>{
-        await 0;
-        rt.relinkEnded();
-        return count;
+    /** Gives back a shared relink, after pending publications have had their turn. */
+    const relinkEnds = ()=>rt.relinkEnded();
+    /** What `translatePending` does, for this thread's own asks, which wait for no answer.
+     * @returns {number} regions published */
+    const translateOnce = ()=>{
+        try
+        {
+            liftVolatile();
+            if (rt.entered.step())
+            {
+                // Which modules ran in it, for the order they go in where memory is short.
+                rt.readMarks();
+            }
+            rt.askFlat();
+            rt.evictCold();
+            const count = translateNow();
+            (count > 0 || rt.relinkPending()) && queueMicrotask(relinkEnds);
+            return count;
+        }
+        catch (e){
+            rt.relinkEnded();
+            throw e;
+        }
+    };
+    /** A step of it for this thread's own asks. One that throws is asked for again by the next. */
+    rt.translateSoon = ()=>{
+        if (rt.runtimeApi !== null)
+        {
+            try
+            {
+                translateOnce();
+            }
+            catch {
+                // As `translatePending`'s callers here passed it over.
+            }
+        }
     };
     const depthAt = layout.regs + CallStack.DEPTH;
     /**
@@ -770,19 +800,10 @@ export function createRuntimeBy(emitter, env){
         translatePending(){
             try
             {
-                liftVolatile();
-                if (rt.entered.step())
-                {
-                    // Which modules ran in it, for the order they go in where memory is short.
-                    rt.readMarks();
-                }
-                rt.askFlat();
-                rt.evictCold();
-                const count = translateNow();
-                return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);
+                const count = translateOnce();
+                return count === 0 ? emptyBatch : Promise.resolve(count);
             }
             catch (e){
-                rt.relinkEnded();
                 return Promise.reject(e);
             }
         },
