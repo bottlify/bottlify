@@ -3646,7 +3646,7 @@ impl<'a> Emitter<'a> {
             let code = region.code(&block);
             let planned = if self.x87.active || self.cfg.watch_writes { None } else {
                 plan_loop(self.arena, code, self.sources.part(index), self.cfg.width.regs,
-                    (self.cfg.code_block as i64) << 32)
+                    (self.cfg.code_block as i64) << 32, self.cfg.aligned)
             };
             if let Some(streams) = planned {
                 let stores = stores_any(&streams);

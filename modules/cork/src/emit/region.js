@@ -61,7 +61,8 @@ import { countReturn } from './calls.js';
 import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
-    armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow, forgetAligned,
+    armFixed, asksBoundary, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
+    forgetAligned,
     fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables, WindowPlan,
     readsWrapped, stackWindow, HOST_OPS, FRAME_REACH, fixedEnd,
 } from './memory.js';
@@ -6014,7 +6015,7 @@ export class RegionEmitter extends Reused {
         const { startOf, descriptors } = this.sources;
         const planned = this.selfLoop && !x.active && !this.context.watchWrites
             ? planLoop(block.instructions, this.width.bits === 64, this.layout.codeBase ?? 0,
-                descriptors.subarray(startOf[index], startOf[index + 1]))
+                descriptors.subarray(startOf[index], startOf[index + 1]), asksBoundary(this))
             : null;
         const reads = planned !== null && this.readsOnlyLoop(block, planned);
         const streams = planned !== null && (reads || storesAny(planned.streams)

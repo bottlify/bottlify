@@ -1257,12 +1257,14 @@ impl Emitter<'_> {
                     .op(op::ADD_64).op(op::OR_64).i64(32).op(op::SHR_U_64);
                 self.past_space();
                 self.b.op(op::OR).get(local::T64).op(op::WRAP).set(local::ADDR);
+                self.stream_aligned(stream.align, from);
                 if self.in_space() {
                     let whole = self.lazy(lazy::WHOLE);
                     self.b.get(local::T64).set(whole);
                 }
             } else {
                 self.b.i32(from as i32).op(op::ADD).set(local::ADDR);
+                self.stream_aligned(stream.align, from);
             }
             let whole = self.is_long() || stream.store || stream.tested || self.cfg.check_reads
                 || width > self.cfg.ram_size as i64;
@@ -1293,6 +1295,20 @@ impl Emitter<'_> {
                 .op(op::SHR_U_64).op(op::WRAP).op(op::OR);
         }
         self.b.op(op::EQZ);
+    }
+
+    /// Joins to the word on the stack the low bits by which a stream lies off the boundary its accesses
+    /// are to lie on: its window begins at the address local, `from` past its registers.
+    fn stream_aligned(&mut self, align: i32, from: i64) {
+        if align < 0 {
+            return;
+        }
+        let past = (align as i64 - from).rem_euclid(16) as i32;
+        self.b.get(local::ADDR);
+        if past != 0 {
+            self.b.i32(past).op(op::ADD);
+        }
+        self.b.i32(15).op(op::AND).op(op::OR);
     }
 
     /// Pushes a register and another times a scale, as a loop's turn finds them.

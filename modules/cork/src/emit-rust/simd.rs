@@ -12,8 +12,8 @@ use crate::body::{op, Access, EMPTY, F32, F64, V128, STORE_F64};
 use crate::decode::{Ins, Operand, ARITH_FLAGS, MEM, MM, XMM};
 use crate::flags::{self, Record};
 use crate::memory::{Options, PLAIN, STORED, STORE_ONLY, THROUGH};
-use crate::plan::Values;
-use crate::region::{exit, local, name, Emitter, RARE};
+use crate::plan::{on_boundary, Values};
+use crate::region::{exit, local, name, Emitter, MemPlan, RARE};
 use crate::shape::{Kind, Region};
 use crate::tables::{simd as v, *};
 use crate::x87::Compare;
@@ -392,9 +392,8 @@ impl Emitter<'_> {
     /// code goes without unless asked. Every operand of the vectors' code is readied by it.
     pub fn prepare_v(&mut self, operand: &Operand, options: Options) {
         let aligned = self.cfg.aligned && operand.kind == MEM && operand.size == 16
-            && !matches!(self.current().op, MOVUPS | MOVUPD | MOVDQU | LDDQU | PCMPESTRI | PCMPESTRM
-                | PCMPISTRI | PCMPISTRM);
-        let tested = aligned && !self.aligned_already(operand);
+            && on_boundary(self.current().op);
+        let tested = aligned && !self.aligned_stream() && !self.aligned_already(operand);
         // The test asks for the address in its local, which `through` may leave unwritten.
         self.prepare(operand, Options { through: options.through && !tested, ..options });
         if !tested {
@@ -404,6 +403,13 @@ impl Emitter<'_> {
         self.open_guard(name::ANY);
         self.exit_before(exit::FAULT, PROTECTION);
         self.close();
+    }
+
+    /// Whether the loop's window said of the access's stream that it lies on its boundary at every
+    /// turn it answers for (`Stream::align`).
+    fn aligned_stream(&self) -> bool {
+        let at = self.selected().group();
+        matches!(self.mem_plan, MemPlan::Loop) && at > 0 && self.streams.streams[at - 1].align >= 0
     }
 
     /// Whether an address is known to lie on a boundary of sixteen: the code fixes it there, or one

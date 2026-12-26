@@ -2302,6 +2302,33 @@ const PLANNED = new RegisterValues(), TURNED = new RegisterValues();
 TURNED.wide.isym = new Int32Array(16);
 TURNED.wide.iscale = new Int32Array(16);
 
+/** The instructions whose 16-byte operand may lie anywhere: the SSE ones that say so, and the one
+ * that is no SSE instruction and asks for itself. */
+const ANYWHERE = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'pcmpestri', 'pcmpestrm',
+    'pcmpistri', 'pcmpistrm', 'cmpxchg16b']);
+
+/** Whether an instruction's 16-byte operand is to lie on its boundary. @param {string} op */
+export const onBoundary = op=>!ANYWHERE.has(op);
+
+/** Whether a region tests that it does: long mode's always, a 32-bit one where asked. @param {E} e */
+export const asksBoundary = e=>e.width.bits === 64 || e.context.alignedVectors === true;
+
+/**
+ * Whether the loop's window said of the current access's stream that it lies on its boundary
+ * (`Stream.align`), for every turn it answers for: one test ahead of the loop, not one a turn.
+ *
+ * @param {E} e
+ */
+export function alignedStream(e){
+    const plan = e.memPlan;
+    if (plan === null || plan.streams === undefined)
+    {
+        return false;
+    }
+    const id = plan.slot >>> GROUP;
+    return id > 0 && plan.streams[id - 1].align >= 0;
+}
+
 /** The tests of an address's low bits a block remembers (`alignedAlready`). */
 const ALIGNED_KEPT = 8;
 /** By register, what it holds against the start of the block being emitted, and what of the
@@ -2789,9 +2816,10 @@ function exitWindow(e, at){
 
 /**
  * @typedef {{ base: number, index: number, scale: number, lo: number, hi: number,
- *     stride: number, store: boolean, tested?: boolean }} Stream
+ *     stride: number, store: boolean, tested?: boolean, align: number }} Stream
  *     tested: some access of it is a read tested where reads go untested (a string
- *     instruction's), which a page's flags fault
+ *     instruction's), which a page's flags fault; align: where in sixteen bytes the accesses
+ *     lie that are to lie on a boundary, below 0 where none is or not all can at every turn
  * @typedef {{ base: number, index: number, scale: number, lo: number, hi: number,
  *     stride: number }} Range
  *     the values a long-mode loop's dword writes cut (`longWrite`), off a base and an
@@ -2804,10 +2832,11 @@ function exitWindow(e, at){
  * @param {boolean} [long]  long mode's: sixteen registers, quadword pointers
  * @param {number} [codeBase]  the code block's (`placeOf`)
  * @param {Uint8Array} [descriptors]  the block's slice of the region's descriptors
+ * @param {boolean} [aligned]  a 16-byte operand is to lie on its boundary (`asksBoundary`)
  * @returns {{ plan: AccessSlots, streams: Stream[], turns: number,
  *     forward: boolean, ranges: Range[] } | null}
  */
-export function planLoop(instructions, long = false, codeBase = 0, descriptors){
+export function planLoop(instructions, long = false, codeBase = 0, descriptors, aligned = false){
     const word = long ? 8 : 4;
     const slots = wordTable(instructions.length);
     openTables();
@@ -2867,6 +2896,11 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
                 stream.hi = Math.max(stream.hi, off + size);
                 stream.store ||= store;
                 stream.tested ||= !readsOnly(ins) || string !== undefined;
+                if (aligned && size === 16 && onBoundary(ins.op))
+                {
+                    const low = (off % 16 + 16) % 16;
+                    stream.align = stream.align === NOWHERE || stream.align === low ? low : APART;
+                }
                 // At most 17 bases by 17 indices by four scales.
                 ids |= (id + 1) << (k * 11);
                 flags = size << 1 | (store ? 1 : flags & 1);
@@ -2894,6 +2928,11 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
             const stride = (base < 0 ? 0 : delta[base]) + (index < 0 ? 0 : delta[index] * scale);
             if (stream.hi - stream.lo <= 4096 && Math.abs(stride) <= 4096)
             {
+                if (stride % 16 !== 0)
+                {
+                    // Off its boundary at one turn or another, or by turns: each tests its own.
+                    stream.align = APART;
+                }
                 stream.stride = stride;
                 widest = Math.max(widest, Math.abs(stride));
                 stream.id = ++count;
@@ -2945,18 +2984,23 @@ const CUTS = [];
  * @type {(Stream & { id: number })[]} */
 const STREAMS = [];
 
+/** A stream's `align` where nothing of it is to lie on a boundary, and where two accesses are to
+ * and not both can. */
+const NOWHERE = -1, APART = -2;
+
 /** A stream first met, in the record of an earlier walk's that came to nothing where there is one.
  * @param {number} id @param {number} base @param {number} index @param {number} scale
  * @param {number} lo @param {number} hi */
 function beginStream(id, base, index, scale, lo, hi){
     const stream = STREAMS[id] ??= { base, index, scale, lo, hi, stride: 0, store: false,
-        tested: false, id: 0 };
+        tested: false, id: 0, align: NOWHERE };
     stream.base = base;
     stream.index = index;
     stream.scale = scale;
     stream.lo = lo;
     stream.hi = hi;
     stream.stride = stream.id = 0;
+    stream.align = NOWHERE;
     stream.store = stream.tested = false;
 }
 
@@ -3051,6 +3095,28 @@ const reachAt = (k, width)=>(k === 0 ? 0 : k === 1 ? Math.min(4096, width - 1) :
 const REACHES = 3;
 
 /**
+ * Joins to the word on the stack the low bits by which a stream lies off the boundary its accesses
+ * are to lie on (`Stream.align`): its window begins at `addr`, `from` past its registers. Such a
+ * loop goes on in its checked copy, whose access faults.
+ *
+ * @param {E} e @param {Stream} stream @param {number} from
+ */
+function streamAligned(e, stream, from){
+    if (stream.align < 0)
+    {
+        return;
+    }
+    const { b } = e;
+    const past = ((stream.align - from) % 16 + 16) % 16;
+    b.localGet(Local.addr);
+    if (past !== 0)
+    {
+        b.i32const(past).op(I32.add);
+    }
+    b.i32const(15).op(I32.and).op(I32.or);
+}
+
+/**
  * Leaves 1 on the stack when every page the streams reach in the next
  * `turns` turns is accessible, and holds no code where a stream stores; 0
  * otherwise. Each stream's reach is at most 8192 bytes, so its first page,
@@ -3103,6 +3169,7 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
             highBeyond(e);
             b.op(I32.or);
             b.localGet(Local.t64).op(I64.wrap).localSet(Local.addr);
+            streamAligned(e, stream, from);
             if (e.space !== null)
             {
                 // A space's frames and pages are found by the whole address (`frameSlot`).
@@ -3125,6 +3192,7 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
                     .op(I32.add);
             }
             b.i32const(from | 0).op(I32.add).localSet(Local.addr);
+            streamAligned(e, stream, from);
             if (!stream.store && stream.tested !== true && readsWrapped(e.context)
                 && width <= e.layout.ramSize)
             {

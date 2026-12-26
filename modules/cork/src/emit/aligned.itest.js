@@ -97,3 +97,60 @@ test('in a loop whose body is written more than once each copy tests for itself'
         assert.deepEqual(failures.slice(0, 9), [], `${failures.length} of ${cases.length}`);
     }
 }));
+
+/** mov rcx, turns; L: the body; add each pointer by its step; dec ecx; jnz L.
+ * @param {number[]} starts  by pointer, past `AT` @param {number[]} steps
+ * @param {number} turns @param {number[][]} body @param {number[]} [rex]  none for 32-bit code */
+const loop = (starts, steps, turns, body, rex = [0x48])=>{
+    const inside = [...body.flat(), ...steps.flatMap((step, k)=>
+        (step === 0 ? [] : [...rex, 0x83, 0xc0 | POINTERS[k], step & 255])), 0xff, 0xc9];
+    return [...starts.flatMap((start, k)=>[0xb8 | POINTERS[k], ...le(AT + start)]),
+        0xb9, ...le(turns), ...inside, 0x0f, 0x85, ...le(-(inside.length + 6) >>> 0)];
+};
+
+test('streams of a loop on a boundary and off it, whatever they step by, fault where the'
+    + ' interpreter does', ifRoom(()=>{
+    let state = 0x51f7;
+    const pick = (/** @type {number} */ n)=>{
+        state = Math.imul(state, 1103515245) + 12345 >>> 0;
+        return (state >>> 8) % n;
+    };
+    const one = (/** @type {number[]} */ of)=>of[pick(of.length)];
+    const cases = Array.from({ length: 1500 }, (_, i)=>{
+        const body = Array.from({ length: 1 + pick(5) }, ()=>at(
+            [LOAD, STORE, STORE, DQA, ADDPS, UPS][pick(6)], one(POINTERS),
+            one([0, 0, 0x10, 0x20, 0x30, pick(8) === 0 ? 8 : 0x40])));
+        // One pointer in eight begins off the boundary, and as many step off it.
+        const starts = POINTERS.map(()=>0x20 * pick(8) + (pick(8) === 0 ? one([4, 8, 15]) : 0));
+        // Up, from the area's first page on: a loop's reach into a closed one has it checked.
+        const steps = POINTERS.map(()=>(pick(8) === 0 ? one([4, 8]) : one([0, 16, 16, 16, 32])));
+        return { ...program(POOL, 1, 1), text: `loop ${i}`,
+            // Many turns: a loop of a few by a count it sets goes without the window.
+            code: Buffer.from(loop(starts, steps, one([2, 300, 300, 600]), body)).toString('hex') };
+    });
+    for (const budget of [11, 100000])
+    {
+        const { failures, stats } = compare(cases, { budget });
+        assert.deepEqual(failures.slice(0, 5), [], `${failures.length} of ${cases.length}`);
+        assert.ok(stats.translated > stats.interpreted, JSON.stringify(stats));
+    }
+}));
+
+test('a loop\'s streams are looked at ahead of it, not at every turn', ()=>{
+    /** The tests in the turns that go without the window's: past the last loop's head.
+     * @param {number[]} code @param {32 | 64} bits @param {boolean} [alignedVectors] */
+    const inTurns = (code, bits, alignedVectors)=>{
+        const { wasm } = regionModule({ code: [...code, 0xf4], at: 0x1000, entry: 0x1000 + 25,
+            bits, ramSize: 2 << 20, looseStacks: true, alignedVectors,
+            ...bits === 64 ? { space: 2 ** 33 } : {} });
+        const text = Buffer.from(wasm).toString('latin1');
+        return text.slice(text.lastIndexOf('\x03\x40')).split('\x41\x0f\x71').length - 1;
+    };
+    const body = [at(LOAD, RAX, 0), at(ADDPS, RBX, 0x10), at(STORE, RSI, 0x20)];
+    assert.equal(inTurns(loop([0, 0, 0, 0], [16, 16, 16, 0], 9, body), 64), 0);
+    assert.ok(inTurns(loop([0, 0, 0, 0], [16, 8, 16, 0], 9, body), 64) > 0, 'one by eight');
+    // 32-bit code tests where asked.
+    assert.equal(inTurns(loop([0, 0, 0, 0], [16, 16, 16, 0], 9, body, []), 32, true), 0);
+    assert.ok(inTurns(loop([0, 0, 0, 0], [16, 8, 16, 0], 9, body, []), 32, true) > 0);
+    assert.equal(inTurns(loop([0, 0, 0, 0], [16, 8, 16, 0], 9, body, []), 32, false), 0);
+});

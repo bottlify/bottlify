@@ -364,6 +364,8 @@ const EMITTED = {
     314: 'd9345f0919701747',
     // The undo ring gone from an executor's tables: the entry hash lies 96 KiB lower.
     316: '914ac07cfc851ed5',
+    // A loop's vectors looked at ahead of it (`Stream.align`).
+    318: '1e9bfb1ee9c1e888',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

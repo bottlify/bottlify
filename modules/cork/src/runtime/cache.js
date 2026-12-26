@@ -36,7 +36,7 @@ import { wholeSummary } from './summary-words.js';
  * the record's format changes: a record of another version is a miss. A place in
  * the tables or the state page needs no bump: it is in the layout's id (`PLACES`).
  */
-export const CACHE_VERSION = 316;
+export const CACHE_VERSION = 318;
 
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';
