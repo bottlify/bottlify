@@ -19,7 +19,7 @@ import { CLASSES, CODE, DATA, PORT, TURNS, portProgram, program }
 
 /** @param {ReturnType<typeof program>} pieces @param {Record<string, unknown>} config */
 async function sumOf(pieces, config){
-    const m = createMachine({ ramSize: 16 << 20, trapPort: PORT,
+    const m = await createMachine({ ramSize: 16 << 20, trapPort: PORT,
         config: { hotThreshold: 2, ...config } });
     try
     {

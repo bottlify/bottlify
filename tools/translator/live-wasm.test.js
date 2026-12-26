@@ -24,7 +24,7 @@ const BASE = 0x100000;
 /** @param {any} store @param {number} seed */
 async function ran(store, seed){
     const { code, data } = functionProgram(seed, 32, BASE, [0xf4]);
-    const m = createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, hotThreshold: 2,
+    const m = await createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, hotThreshold: 2,
         store, regionRows: true, relinkAfter: 6 } });
     m.load(BASE + CODE, code);
     m.load(BASE + DATA, data);

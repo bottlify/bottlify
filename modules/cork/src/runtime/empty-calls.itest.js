@@ -252,7 +252,7 @@ function program(seed){
  * @param {[number, number[]][]} pieces @param {Record<string, unknown>} config
  */
 async function run(pieces, config){
-    const m = createMachine({ ramSize: 1 << 20, config: { hashSlots: 1 << 12, ...config } });
+    const m = await createMachine({ ramSize: 1 << 20, config: { hashSlots: 1 << 12, ...config } });
     try
     {
         for (const [at, bytes] of pieces)

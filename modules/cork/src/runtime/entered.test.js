@@ -63,7 +63,7 @@ test('the held code is told by the windows since it was last entered, and what c
 
 test('a runtime asked tells the loop that runs from one that ran', async()=>{
     let now = 0;
-    const machine = createMachine({ ramSize: 1 << 20, now: ()=>now,
+    const machine = await createMachine({ ramSize: 1 << 20, now: ()=>now,
         config: { hashSlots: 1 << 12, enteredMs: 1000, hotThreshold: 2 } });
     try
     {

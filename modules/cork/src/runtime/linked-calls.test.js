@@ -238,8 +238,8 @@ function place(fn, fns){
  *     one's by default
  */
 async function runProgram(pieces, budget, config, host = undefined){
-    const m = createMachine({ ramSize: 16 << 20, config: { hashSlots: HASH_SLOTS, hotThreshold: 2,
-        yieldChunk: budget, leafCalls: false, ...config }, features: host });
+    const m = await createMachine({ ramSize: 16 << 20, config: { hashSlots: HASH_SLOTS,
+        hotThreshold: 2, yieldChunk: budget, leafCalls: false, ...config }, features: host });
     try
     {
         assert.equal(m.layout.hashShift, SHIFT);
@@ -389,8 +389,8 @@ test('a slice of one instruction goes past no ret it runs', async()=>{
     {
         const pieces = generate(seed * 7919);
         /** @param {Record<string, unknown>} config */
-        const loaded = config=>{
-            const m = createMachine({ ramSize: 16 << 20, config: { hashSlots: HASH_SLOTS,
+        const loaded = async config=>{
+            const m = await createMachine({ ramSize: 16 << 20, config: { hashSlots: HASH_SLOTS,
                 hotThreshold: 2, leafCalls: false, ...config } });
             pieces.forEach(({ at, code })=>m.load(at, code));
             m.load(CONSTANTS, [...new Uint8Array(new Float64Array(DOUBLES).buffer)]);
@@ -398,8 +398,8 @@ test('a slice of one instruction goes past no ret it runs', async()=>{
             m.setReg('eip', CODE);
             return m;
         };
-        const plain = loaded({ translate: false });
-        const m = loaded({});
+        const plain = await loaded({ translate: false });
+        const m = await loaded({});
         try
         {
             // Hot, then stepped beside the interpreter from where that stands.

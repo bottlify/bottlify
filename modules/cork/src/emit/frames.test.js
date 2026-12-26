@@ -12,6 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from '../machine.js';
+import { ramAt } from '../testing/frames.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { formRegion } from '../region.js';
@@ -34,21 +35,23 @@ const le = value=>[value & 0xff, value >> 8 & 0xff, value >> 16 & 0xff, value >>
  * The dword at a guest address's own place in the RAM, the table not asked: what a
  * test of the table looks at, where the machine's `read` goes through it.
  *
- * @param {{ memory: WebAssembly.Memory, layout: { ramBase: number } }} m @param {number} address
+ * @param {{ memory: WebAssembly.Memory, layout: { ramBase: number, runBase?: number } }} m
+ * @param {number} address
  */
-const raw = (m, address)=>new DataView(m.memory.buffer).getUint32(m.layout.ramBase + address, true);
+const raw = (m, address)=>new DataView(m.memory.buffer).getUint32(
+    ramAt(m.layout) + m.layout.ramBase + address, true);
 
 /**
  * `data` at a guest address's own place, the table not asked.
  *
- * @param {{ memory: WebAssembly.Memory, layout: { ramBase: number } }} m
+ * @param {{ memory: WebAssembly.Memory, layout: { ramBase: number, runBase?: number } }} m
  * @param {number} address @param {number[]} data
  */
 const put = (m, address, data)=>new Uint8Array(m.memory.buffer)
-    .set(data, m.layout.ramBase + address);
+    .set(data, ramAt(m.layout) + m.layout.ramBase + address);
 
 test('a frame the table moves is read and written where it lies, by translated code', async()=>{
-    const m = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+    const m = await createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
     try
     {
         // mov ecx, 100; again: mov eax, [VIRTUAL]; mov [VIRTUAL + 4], ecx; dec ecx; jnz again; hlt
@@ -58,7 +61,8 @@ test('a frame the table moves is read and written where it lies, by translated c
         put(m, VIRTUAL, le(0x11111111));
         put(m, PHYSICAL, le(0x22222222));
         new DataView(m.memory.buffer).setUint32(
-            mmuAt(m.layout) + (VIRTUAL >>> Tables.MMU_SHIFT) * 4, PHYSICAL - VIRTUAL, true);
+            mmuAt(m.layout) + (VIRTUAL >>> Tables.MMU_SHIFT) * 4,
+            ramAt(m.layout) + PHYSICAL - VIRTUAL, true);
         m.runtime.framesWritten?.(VIRTUAL >>> Tables.MMU_SHIFT, (VIRTUAL >>> Tables.MMU_SHIFT) + 1);
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
@@ -76,7 +80,7 @@ test('a frame the table moves is read and written where it lies, by translated c
 });
 
 test('a displacement past its base register frame finds the frame it lands in', async()=>{
-    const m = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+    const m = await createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
     try
     {
         // mov ebx, VIRTUAL - 8; mov ecx, 100; again: mov eax, [ebx + 0x10];
@@ -87,7 +91,8 @@ test('a displacement past its base register frame finds the frame it lands in', 
         put(m, VIRTUAL + 8, le(0x11111111));
         put(m, PHYSICAL + 8, le(0x22222222));
         new DataView(m.memory.buffer).setUint32(
-            mmuAt(m.layout) + (VIRTUAL >>> Tables.MMU_SHIFT) * 4, PHYSICAL - VIRTUAL, true);
+            mmuAt(m.layout) + (VIRTUAL >>> Tables.MMU_SHIFT) * 4,
+            ramAt(m.layout) + PHYSICAL - VIRTUAL, true);
         m.runtime.framesWritten?.(VIRTUAL >>> Tables.MMU_SHIFT, (VIRTUAL >>> Tables.MMU_SHIFT) + 1);
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
@@ -105,7 +110,7 @@ test('a displacement past its base register frame finds the frame it lands in', 
 });
 
 test('the interpreter reaches a moved frame where it lies too', async()=>{
-    const m = createMachine({ ramSize: 16 << 20, config: { translate: false } });
+    const m = await createMachine({ ramSize: 16 << 20, config: { translate: false } });
     try
     {
         // mov eax, [VIRTUAL]; mov dword [VIRTUAL + 0xfffe], 0x44332211 (across the
@@ -114,7 +119,8 @@ test('the interpreter reaches a moved frame where it lies too', async()=>{
             ...le(0x44332211), 0xf4]);
         put(m, PHYSICAL, le(0x22222222));
         new DataView(m.memory.buffer).setUint32(
-            mmuAt(m.layout) + (VIRTUAL >>> Tables.MMU_SHIFT) * 4, PHYSICAL - VIRTUAL, true);
+            mmuAt(m.layout) + (VIRTUAL >>> Tables.MMU_SHIFT) * 4,
+            ramAt(m.layout) + PHYSICAL - VIRTUAL, true);
         m.runtime.framesWritten?.(VIRTUAL >>> Tables.MMU_SHIFT, (VIRTUAL >>> Tables.MMU_SHIFT) + 1);
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
@@ -131,8 +137,8 @@ test('the interpreter reaches a moved frame where it lies too', async()=>{
     }
 });
 
-test('mapping a frame past the RAM marks the seams about it, and taking it back closes it', ()=>{
-    const m = createMachine({ ramSize: 16 << 20 });
+test('mapping a frame past the RAM marks the seams about it, taking it back closes it', async()=>{
+    const m = await createMachine({ ramSize: 16 << 20 });
     try
     {
         const table = new Uint32Array(m.memory.buffer, mmuAt(m.layout), Tables.MMU_SIZE / 4);
@@ -160,15 +166,17 @@ test('mapping a frame past the RAM marks the seams about it, and taking it back 
     }
 });
 
-test('a fresh table maps the RAM to itself, each frame past it to the null frame with CHECK', ()=>{
-    const m = createMachine({ ramSize: 16 << 20 });
+test('a fresh table maps the RAM to its run, each frame past it to a checked null', async()=>{
+    const m = await createMachine({ ramSize: 16 << 20 });
     try
     {
         const table = new Uint32Array(m.memory.buffer, mmuAt(m.layout), Tables.MMU_SIZE / 4);
         const ramFrames = (16 << 20) / 0x10000;
-        assert.ok(table.subarray(0, ramFrames - 1).every(entry=>entry === 0),
-            'the RAM: the identity');
-        assert.equal(table[ramFrames - 1], FRAME_SEAM, 'its last frame: none of the RAM next');
+        const home = ramAt(m.layout);
+        assert.ok(table.subarray(0, ramFrames - 1).every(entry=>entry === home),
+            'the RAM: each at its place in the run');
+        assert.equal(table[ramFrames - 1], home | FRAME_SEAM,
+            'its last frame: none of the RAM next');
         const nullFrame = nullFrameOf(m.layout);
         assert.equal(nullFrame % 0x10000, 0, 'the null frame on a frame');
         assert.ok(nullFrame + 0x10000 + m.layout.ramBase <= m.layout.tables + tablesSize(m.layout),

@@ -185,7 +185,7 @@ function generate(seed){
  * @param {{ at: number, code: number[] }[]} pieces @param {Record<string, unknown>} config
  */
 async function runProgram(pieces, config){
-    const m = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2, leafCalls: false,
+    const m = await createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2, leafCalls: false,
         ...config } });
     try
     {
@@ -263,8 +263,8 @@ for (const callReturn of [true, false])
          * @param {typeof REPEATED[number]} string @param {boolean} down
          * @param {number[]} starts @param {boolean} translate */
         const states = async({ code, op, differing }, down, starts, translate)=>{
-            const m = createMachine({ ramSize: RAM, config: { hotThreshold: 2, leafCalls: false,
-                blockProfile: true, callReturn, translate } });
+            const m = await createMachine({ ramSize: RAM, config: { hotThreshold: 2,
+                leafCalls: false, blockProfile: true, callReturn, translate } });
             try
             {
                 // call f; hlt. f: the string; call g; ret. g: inc edx; ret

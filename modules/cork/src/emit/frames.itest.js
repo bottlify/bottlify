@@ -42,7 +42,7 @@ import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED, mapFra
 import { createMachine } from '../machine.js';
 import { AREAS, CODE, POINTERS, REGISTERS, SPAN, STACK, STACK_RUN, le, generate }
     from '../testing/frame-programs.js';
-import { placeFrames, scrambleFrames, scrambleFramesMoving, writePlaced }
+import { placeFrames, ramAt, scrambleFrames, scrambleFramesMoving, writePlaced }
     from '../testing/frames.js';
 import { mapOf } from '../runtime/transfer-checks.js';
 
@@ -53,7 +53,7 @@ import { mapOf } from '../runtime/transfer-checks.js';
  * @param {{ code: number[], table: number[] }} program @param {number | null} order
  */
 async function run({ code, table }, order, config = { hotThreshold: 2 }, midway = 0){
-    const m = createMachine({ ramSize: 16 << 20, config });
+    const m = await createMachine({ ramSize: 16 << 20, config });
     try
     {
         if (order !== null && midway === 0)
@@ -719,15 +719,15 @@ for (const bits of /** @type {const} */ ([32, 64]))
 for (const atEntry of [false, true])
 {
     test(`fiber crosses a frame seam (${atEntry ? 'on entry' : 'after mov esp'})`, async()=>{
-        const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+        const machine = await createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
         try
         {
             const { memory, layout } = machine;
             const view = new DataView(memory.buffer);
-            view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
+            view.setUint32(mmuAt(layout) + 4 * 4, ramAt(layout) + 0x20000, true);
             machine.runtime.framesWritten?.(4, 5);
-            view.setUint32(layout.ramBase + 0x60000, 0x12345678, true);
-            view.setUint32(layout.ramBase + 0x40000, 0x87654321, true);
+            view.setUint32(ramAt(layout) + 0x60000, 0x12345678, true);
+            view.setUint32(ramAt(layout) + 0x40000, 0x87654321, true);
             writeStackBounds(view, layout, STACK - 0x10000, STACK + 0x10000);
             // mov ecx,100; loop: mov esp,0x3fffc; pop eax; pop ebx; dec ecx; jnz loop; hlt
             if (atEntry)
@@ -905,7 +905,7 @@ for (const [kind, code, sp, entry = 0, ebp = 0x66666666, returnTo = -1] of LOOSE
 }
 
 test('a hot fixed-address load runs translated after its frame requires CHECK', async()=>{
-    const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+    const machine = await createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
     try
     {
         const address = 0x30004;
@@ -918,7 +918,7 @@ test('a hot fixed-address load runs translated after its frame requires CHECK', 
         const { layout, memory } = machine;
         const view = new DataView(memory.buffer);
         view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4,
-            FRAME_CHECK | FRAME_CLOSED, true);
+            ramAt(layout) | FRAME_CHECK | FRAME_CLOSED, true);
         view.setUint8(pageFlagsAt(layout) + (address >>> 12) + 1, PageFlag.INACCESSIBLE);
         machine.runtime.framesWritten?.(address >>> Tables.MMU_SHIFT,
             (address >>> Tables.MMU_SHIFT) + 1);
@@ -937,15 +937,15 @@ test('a hot fixed-address load runs translated after its frame requires CHECK', 
 for (const indexed of [false, true])
 {
     test(`stack operand outside its run (${indexed ? 'register' : 'disp32'})`, async()=>{
-        const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+        const machine = await createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
         try
         {
             const { layout, memory } = machine;
             const view = new DataView(memory.buffer);
-            view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
+            view.setUint32(mmuAt(layout) + 4 * 4, ramAt(layout) + 0x20000, true);
             machine.runtime.framesWritten?.(4, 5);
-            view.setUint32(layout.ramBase + 0x60000, 0x12345678, true);
-            view.setUint32(layout.ramBase + 0x40000, 0x87654321, true);
+            view.setUint32(ramAt(layout) + 0x60000, 0x12345678, true);
+            view.setUint32(ramAt(layout) + 0x40000, 0x87654321, true);
             writeStackBounds(view, layout, 0x30000, 0x40000);
             // mov ecx,100; mov ebx,0x8000; loop: mov eax,fs:[esp+ebx]; dec ecx; jnz loop; hlt
             const load = indexed ? [0x64, 0x8b, 0x04, 0x1c] : [0x8b, 0x84, 0x24, ...le(0x8000)];
@@ -966,12 +966,12 @@ for (const indexed of [false, true])
 }
 
 test('balanced pushes below a fiber stack top write the previous virtual frame', async()=>{
-    const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+    const machine = await createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
     try
     {
         const { layout, memory } = machine;
         const view = new DataView(memory.buffer);
-        view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
+        view.setUint32(mmuAt(layout) + 4 * 4, ramAt(layout) + 0x20000, true);
         machine.runtime.framesWritten?.(4, 5);
         writeStackBounds(view, layout, STACK - 0x10000, STACK + 0x10000);
         // mov ecx,100; loop: push ecx; pop ebx; dec ecx; jnz loop; hlt
@@ -981,8 +981,8 @@ test('balanced pushes below a fiber stack top write the previous virtual frame',
         const stop = await machine.run({ maxInstructions: 2000 });
         assert.equal(stop.reason, 'halt');
         assert.ok(stop.translated > 100);
-        assert.equal(view.getUint32(layout.ramBase + 0x3fffc, true), 1);
-        assert.equal(view.getUint32(layout.ramBase + 0x5fffc, true), 0);
+        assert.equal(view.getUint32(ramAt(layout) + 0x3fffc, true), 1);
+        assert.equal(view.getUint32(ramAt(layout) + 0x5fffc, true), 0);
     }
     finally
     {
@@ -1028,7 +1028,7 @@ test('a push past a pushad is in the frame it reaches, not the one the block was
  * @param {number} stride
  */
 async function sumLoop(order, start, count, stride){
-    const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+    const machine = await createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
     try
     {
         if (order !== null)
