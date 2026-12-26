@@ -89,9 +89,7 @@ const TWO_32 = 0x100000000;
  * @param {number} [options.at]  where in RAM the page is kept (`sharedPageAt`):
  *     its own address unless given
  * @param {boolean} [options.ownRegion]  false where the page lies inside the heap's
- *     region, as in a memory that grows, which keeps it at the top of the RAM it holds
- *     and moves it up as it grows: the page is then no region of its own, and the
- *     heap hands out nothing that reaches it (`SHARED_PAGE_GUARD`)
+ *     region, whose held block it is: the page is then no region of its own
  * @returns {{ address: number, tickWords: { words: Int32Array, at: number[] } | null,
  *     refresh: (times: import('../../../system/guest-time.js').ClockReading) => void } | null}
  *     null where the page cannot be had: memory too small to hold it, or taken

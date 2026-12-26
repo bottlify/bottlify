@@ -48,7 +48,7 @@ test('one named stands; with no worker, or an ask the Rust does not answer, it i
             assert.equal(emitterOf({ feed: 'slice' }), false);
             assert.equal(emitterOf({ feed: 'slice', worker: true }), 'alone');
             for (const [name, value] of /** @type {[string, any][]} */ ([['translateFirst', true],
-                ['callReturn', false], ['leafCalls', false], ['maxRegionBlocks', 256]]))
+                ['leafCalls', false], ['maxRegionBlocks', 256]]))
             {
                 assert.equal(emitterOf({ [name]: value }), false, name);
             }

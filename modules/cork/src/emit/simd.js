@@ -254,11 +254,6 @@ function emitForm(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands } = instruction;
     const dst = operands[0], src = operands[1], imm = operands[2];
-    if (!e.context.features.simd)
-    {
-        return false;
-    }
-
     const isMm = dst?.kind === 'mm' || src?.kind === 'mm';
 
     switch (op)
@@ -1881,16 +1876,19 @@ const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'pcmpestri', '
  * @param {boolean} [through]  every access by `accessAddress` (`prepare`)
  */
 function prepareAddress(e, operand, store = false, through = false){
-    const aligned = operand.kind === 'mem' && operand.size === 16 && e.width.bits === 64
+    const aligned = operand.kind === 'mem' && operand.size === 16
+        && (e.width.bits === 64 || e.context.alignedVectors === true)
         && !UNALIGNED.has(e.current.op);
     // One at an address the code fixes is told now.
     const fixed = aligned ? fixedAddress(e, operand) : -1;
-    prepare(e, operand, through ? store ? STORE_ONLY : THROUGH
+    const tested = aligned && !(fixed >= 0 && fixed % 16 === 0) && !alignedAlready(e, operand);
+    // The test asks for the address in its local, which `through` may leave unwritten.
+    prepare(e, operand, through && !tested ? store ? STORE_ONLY : THROUGH
         : store ? STORED : READ);
-    if (aligned && !(fixed >= 0 && fixed % 16 === 0) && !alignedAlready(e, operand))
+    if (tested)
     {
-        // Long mode's reference is the processor's: a legacy SSE instruction's
-        // 16-byte operand misaligned is #GP (the 32-bit emitter lets it through).
+        // The processor's #GP for a legacy SSE instruction's 16-byte operand misaligned:
+        // 32-bit code lets it through unless asked (`alignedVectors`).
         e.b.localGet(Local.addr).i32const(15).op(I32.and);
         e.openGuard('misaligned', EMPTY);
         e.exitBefore(e.current.eip, Exit.FAULT, 13);

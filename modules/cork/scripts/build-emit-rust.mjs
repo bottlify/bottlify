@@ -35,8 +35,8 @@ import { CRT_EFFECTS, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
 import { LIBM } from '../src/emit/math-imports.js';
 import { withSharedMemoryImport } from '../src/wasm/shared-import.js';
 import { SIMD } from '../src/wasm/simd.js';
-import { recordOffsets } from '../src/emit/flags.js';
 import { ownLayout } from '../src/runtime/layout.js';
+import { recordOffsets } from '../src/runtime/state-places.js';
 
 const SOURCES = new URL('../src/emit-rust/', import.meta.url);
 /** For a memory of 32-bit addresses, and of 64-bit ones. */

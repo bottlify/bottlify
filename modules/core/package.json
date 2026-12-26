@@ -182,6 +182,7 @@
     "src/system/buffers.js",
     "src/system/byte-range.js",
     "src/system/byte-source.js",
+    "src/system/guest-time.js",
     "src/system/guid.js",
     "src/system/hash.js",
     "src/system/layout.js",

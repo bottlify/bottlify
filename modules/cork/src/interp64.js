@@ -519,7 +519,7 @@ export function interpret64(state, budget, options = {}){
     const before = state.retired;
     state.until = before + budget;
     const memory = state.blockMemory;
-    // A growing memory may have grown since the last run (`fit`): a page the
+    // The memory may have grown since the last run (`fit`): a page the
     // host opened past where the memory ended is read through the views of now,
     // in every 4 GiB block.
     state.memory.fit();

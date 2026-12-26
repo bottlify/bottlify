@@ -244,7 +244,7 @@ test('a fetched piece is room a read waits on: asked as room that must be had, a
         miss = e;
     }
     await assert.rejects(tight.fetch(miss.blocks), (/** @type {any} */ e)=>
-        /not kept for the read waiting on it: the run's cache has no room \(large\)/
+        /not kept for the read waiting on it: the run's cache has no room \(.*larger than/
             .test(e.message) && e.cause instanceof NoRoom);
     assert.throws(()=>tight.read('a.bin', 5, 1), (/** @type {any} */ e)=>e.code === 'BLOCK_MISS',
         'the read misses still: nothing was kept for it');
@@ -253,7 +253,7 @@ test('a fetched piece is room a read waits on: asked as room that must be had, a
     const small = await testCache({ budget: PIECE_SIZE / 2, segmentBytes: PIECE_SIZE / 2 });
     t.after(()=>small.keeper.close());
     const spaced = createSessionSource(files, { kept: small.space('session') });
-    await assert.rejects(spaced.fetch(miss.blocks.slice(0, 1)), /has no room \(large\)/);
+    await assert.rejects(spaced.fetch(miss.blocks.slice(0, 1)), /has no room \(.*larger than/);
 });
 
 test('under a writable layer: a write brings the file in a piece at a time, a delete leaves'

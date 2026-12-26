@@ -175,6 +175,7 @@ import { fromBase64 } from '../../system/base64.js';
 import { utf16le, utf8 } from '../../system/text.js';
 import { partsOf, signed } from '../../system/signature.js';
 import { paired } from './common/text.js';
+import { dueAfter } from '../../system/guest-time.js';
 
 /**
  * The locale functions with MultiByteToWideChar and WideCharToMultiByte
@@ -311,13 +312,6 @@ const ERROR_LOGON_FAILURE = 1326;
 
 /** How many refused file opens a report names, the latest. */
 const REFUSED_OPENS_KEPT = 32;
-
-/**
- * What a block handed out keeps clear of above it: the system's shared page,
- * which a memory that grows keeps 128 KiB below the top of the RAM it holds
- * (`sharedPageAt`, where an untested read of 0x7FFE0000 finds it).
- */
-const SHARED_PAGE_GUARD = 0x20000;
 
 /**
  * What D3DX 10 exports of D3DX 9's: the mathematics, the same functions under
@@ -2063,17 +2057,12 @@ export function createWin32Module(){
             let arenaReached = arena.base;
             /**
              * The guest's memory made to hold what is handed out, [from, end) (the
-             * memory layer's `back`), and in a memory that grows the 128 KiB past it,
-             * where the system's shared page is kept at the top of the RAM held
-             * (`sharedPageAt`) and no block may reach.
+             * memory layer's `back`).
              *
              * @param {number} from @param {number} end @param {string} [caller]
+             * @param {number[]} [given]  as the memory layer's `back` fills it
              */
-            const arenaBack = (from, end, caller)=>{
-                // Past 0x7FFE0000 the RAM held is past 2 GiB, and the page with it
-                // at its own address, which the heap keeps out of its hands.
-                const want = memory.growing() && end <= 0x7ffe0000 ? end + SHARED_PAGE_GUARD
-                    : end;
+            const arenaBack = (from, end, caller, given)=>{
                 // What the guest is given past the highest it was before -- a block,
                 // a commit -- taken from the machine's memory first: below it, pages it
                 // was given once are the tab's already, whatever it freed. The memory
@@ -2084,7 +2073,7 @@ export function createWin32Module(){
                 {
                     return false;
                 }
-                if (!memory.back(from, want, caller))
+                if (!memory.back(from, end, caller, given))
                 {
                     if (past > 0)
                     {
@@ -2101,12 +2090,13 @@ export function createWin32Module(){
             const heapReturns = [];
             const returning = ()=>heapReturns.map(ask=>ask()).includes(true);
             /** A commit's room, looked for again as long as blocks come back.
-             * @param {number} from @param {number} end @param {string} [caller] */
-            const commitBack = (from, end, caller)=>{
-                let held = arenaBack(from, end, caller);
+             * @param {number} from @param {number} end @param {string} [caller]
+             * @param {number[]} [given] */
+            const commitBack = (from, end, caller, given)=>{
+                let held = arenaBack(from, end, caller, given);
                 while (!held && returning())
                 {
-                    held = arenaBack(from, end, caller);
+                    held = arenaBack(from, end, caller, given);
                 }
                 return held;
             };
@@ -4448,7 +4438,7 @@ export function createWin32Module(){
                         /** @param {number} ms @param {() => void} tick */
                         every: (ms, tick)=>{
                             const timer = kernel.createTimer({ name: 'section watch' });
-                            kernel.armTimer(timer, kernel.timeNow() + ms, ms, tick);
+                            kernel.armTimer(timer, dueAfter(kernel.timeNow(), ms), ms, tick);
                             return ()=>kernel.cancelTimer(timer);
                         },
                         /** @param {number} bytes @param {{ alignment?: number }} [options] */

@@ -33,25 +33,24 @@ const RUN_AT = 32 << 20;
  * One part of the corpus: the cases whose index is `part` modulo `of`.
  *
  * @param {number} part @param {number} of
- * @param {{ executor?: number, shared?: boolean, growing?: boolean, atomic?: boolean,
+ * @param {{ executor?: number, shared?: boolean, atomic?: boolean,
  *     placed?: boolean, flat?: boolean }} [where]
  *     the executor of a shared memory the machine is: its state and tables past the
  *     first's, as for every executor of a process but the first; shared: the code
- *     translated for the process's shared layout, run with this executor's bases; growing:
- *     a memory that grows (`ownLayout`'s `ramFloor`), its tables inside the RAM past the
- *     cases' pages, holding the RAM up to them; atomic: the regions in the atomic variant,
- *     as every executor of a process with more than one runs them; placed: the process's
- *     state and tables in a range of their own past the RAM, the code made for it at 0 and
- *     given the range's place as it is instantiated (`placedLayout`); flat: placed, and the
+ *     translated for the process's shared layout, run with this executor's bases; atomic: the
+ *     regions in the atomic variant, as every executor of a process with more than one runs
+ *     them; placed: the process's state and tables in a range of their own past the RAM, the
+ *     code made for it at 0 and given the range's place as it is instantiated
+ *     (`placedLayout`); flat: placed, and the
  *     RAM's frames in one run that the code addresses with no table read (`flatLayout`)
  */
 export function testTranslatedCorpus(part, of,
-    { executor = 0, shared = false, growing = false, atomic = false, flat = false,
+    { executor = 0, shared = false, atomic = false, flat = false,
         placed = flat } = {})
 {
     test(`translated code leaves what the processor left, on every case it translates in full`
         + ` (part ${part + 1} of ${of}${executor > 0 ? `, executor ${executor}` : ''}`
-        + `${shared ? ', the shared layout' : ''}${growing ? ', a growing memory' : ''}`
+        + `${shared ? ', the shared layout' : ''}`
         + `${atomic ? ', atomic' : ''}${placed ? ', the range of its process elsewhere' : ''}`
         + `${flat ? ', flat over a run' : ''})`,
     ()=>{
@@ -60,11 +59,9 @@ export function testTranslatedCorpus(part, of,
         const started = Date.now();
         const result = judgeAll(cases, 'translated', one=>{
             // Judged against the hardware, so exact where the fast default is not.
-            const m = createTestMachine({ ramSize: growing ? 64 << 20 : 2 << 20, precise: true,
+            const m = createTestMachine({ ramSize: 2 << 20, precise: true,
                 executor, shared, atomic, processors: shared ? Math.max(2, executor + 1) : 1,
-                ...placed ? { rangeAt: RANGE_AT } : {}, ...flat ? { runAt: RUN_AT } : {},
-                ...growing ? { hashSlots: 1 << 12, growing: { tablesAt: 2 << 20, floor: 8 << 20 } }
-                    : {} });
+                ...placed ? { rangeAt: RANGE_AT } : {}, ...flat ? { runAt: RUN_AT } : {} });
             const view = new DataView(m.memory.buffer);
             if (placed)
             {

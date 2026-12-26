@@ -22,7 +22,7 @@ import { CUT, ENTRY_TOP, LABELS, PRIVATE, placeOf }
 import { Watch, batchesOf, bodiesOf, changed, compareEmitters, compareRoom, refusedBatches }
     from './two-emitters.mjs';
 
-const FEW = { regions: 3, sequences: 27 };
+const FEW = { regions: 3, sequences: 36 };
 /** @param {32 | 64} bits */
 const few = bits=>[...batchesOf(bits, FEW)];
 
@@ -141,7 +141,7 @@ const CHANGES = {
         return true;
     },
     'what it was emitted under': built=>{ built.options += '0'; },
-    'its first calls': built=>{ built.firstCalls = { functions: 0, bytes: 0, largest: 0 }; },
+    'a function\'s bytes': ({ bodies = [] })=>{ bodies[0].bytes++; },
 };
 
 /** Batches till one was changed: which has what a change needs moves with the corpus and layouts.
