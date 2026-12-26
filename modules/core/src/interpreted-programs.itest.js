@@ -19,7 +19,8 @@ import { createApp } from './app.js';
 async function run(name, config){
     const app = await createApp({ executable: new Uint8Array(await readFile(
         new URL(`../test/fixtures/${name}.exe`, import.meta.url))), imagePath: 'C:\\program.exe',
-    commandLine: 'C:\\program.exe one two',
+    // The one that reads its arguments wants two.
+    commandLine: `C:\\program.exe${name === 'crt64' ? ' one two' : ''}`,
     cpu: { cores: 1 }, cork: { config: { timings: true, ...config } } });
     /** @type {string[]} */
     const said = [];
