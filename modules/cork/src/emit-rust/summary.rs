@@ -62,7 +62,7 @@ fn empty_code(region: &Region, index: &Index, block: &Block) -> u32 {
         if one.op != JMP || one.ops[0].kind != REL {
             return 0;
         }
-        let next = index.get(one.ops[0].value as u64);
+        let next = index.get(one.ops[0].disp() as u64);
         if next < 0 {
             return 0;
         }
@@ -145,15 +145,17 @@ pub fn summarise(arena: &mut Arena, region: &Region, stubs: &[[u32; 2]], entry_t
     let table = |out: &mut Vek<u32>, address: u32, length: u32| {
         [address, 0, length].iter().for_each(|&word| { out.push(word); });
     };
-    region.tables.items().iter().for_each(|one| table(&mut out, one.address, 4 * one.count));
-    slots_of(region).for_each(|slot| table(&mut out, slot, 4));
+    region.tables.items().iter().for_each(|one| table(&mut out, one.address, one.bytes()));
+    slots_of(region).for_each(|slot| table(&mut out, slot, region.slot_bytes()));
     counted(&mut out, part::TABLES, 3);
     stubs.iter().flatten().for_each(|&word| { out.push(word); });
     counted(&mut out, part::HELPERS, 2);
     region.sources.items().iter().for_each(|&[at, length]| table(&mut out, at, length));
     counted(&mut out, part::SOURCES, 3);
     for (i, block) in blocks.iter().enumerate().filter(|(_, block)| block.exit.kind == Kind::Call) {
-        out.push(region.targets(block)[0] as u32);
+        // Long mode's may go past the 4 GiB its code lies in, where nothing is formed.
+        let Ok(target) = u32::try_from(region.targets(block)[0]) else { continue };
+        out.push(target);
         // One more than the top it is made at, and 0 where the region has no x87 to move it.
         out.push(if !facts.active { 0 } else if ends[i] < 0 { entry_top + 1 }
             else { top_of(ends[i]) as u32 + 1 });

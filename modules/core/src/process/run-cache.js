@@ -242,9 +242,12 @@ export function placedPeak(keeper, weigh){
     };
 }
 
+/** @type {string[]} */
+const NO_NAMES = [];
+
 /**
  * @param {{ account?: import('@bottlify/cellar').AccountMemory, budget?: number,
- *     store?: any,
+ *     store?: any, forget?: string[],
  *     runFolder?: import('../layers/filesystem/internal/run-folder.js').RunFolder | null
  *         | (() => Promise<import('../layers/filesystem/internal/run-folder.js').RunFolder | null>),
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
@@ -257,6 +260,7 @@ export function placedPeak(keeper, weigh){
  *     the cache's segments at most `budget`;
  *     `store`: the directory the origin's store is made in (`originRoot`, a
  *     test's), the cache's disk where it opens;
+ *     `forget`: the prefixes of the names it is to let go of as it opens;
  *     `runFolder`: where the cache's disk is made where the store is none or
  *     does not open, or what opens it then; neither, a cache in memory alone;
  *     `onTail`: an owner that went left bodies under its names past what it held;
@@ -279,8 +283,9 @@ export function placedPeak(keeper, weigh){
  *     coldest frames put out to this cache's disk
  */
 export async function openRunCache(opened = {}){
-    const { budget, store = null, runFolder = null, onTail = ()=>{}, onLoss = ()=>{},
-        onFull = ()=>{}, sweepMs = SWEEP_MS, hotMost, now, memory, pages } = opened;
+    const { budget, store = null, forget = NO_NAMES, runFolder = null, onTail = ()=>{},
+        onLoss = ()=>{}, onFull = ()=>{},
+        sweepMs = SWEEP_MS, hotMost, now, memory, pages } = opened;
     const bounds = hotBounds(hotMost);
     /** Why the store last refused a body for room, once it has. @type {string | null} */
     let full = null;
@@ -314,7 +319,7 @@ export async function openRunCache(opened = {}){
     let keeper = null;
     if (store !== null)
     {
-        keeper = await openStore(store, open, onQuota, onLoss).catch((/** @type {any} */ error)=>{
+        keeper = await openStore(store, open, onQuota, onLoss, forget).catch((/** @type {any} */ error)=>{
             storeLost = String(error?.message ?? error);
             onLoss(`the origin's store did not open (${storeLost}): nothing this run keeps is`
                 + ' there for the next, and it reads nothing an earlier run kept');
@@ -1022,15 +1027,15 @@ async function originRoom(){
 
 /**
  * Opens the keeper on the origin's store, `STORE_FOLDER` under `root`, the
- * folders of the store's other versions taken away first: what this run
- * cannot read goes. One another run holds stays, and goes at a later open.
+ * folders of the store's other versions taken away first, but for one another run holds.
  *
  * @param {any} root
  * @param {(disk: import('@bottlify/cellar').Disk | null) => Promise<import('@bottlify/cellar').Keeper>} open
  * @param {(reason: string) => void} onQuota  a write the origin refused for room
- * @param {(detail: string) => void} onLoss  what could not be taken away
+ * @param {(detail: string) => void} onLoss
+ * @param {string[]} forget  prefixes the run opening it lets go of
  */
-async function openStore(root, open, onQuota, onLoss){
+async function openStore(root, open, onQuota, onLoss, forget){
     if (typeof root?.getDirectoryHandle !== 'function')
     {
         throw new TypeError('the store is not a directory');
@@ -1059,20 +1064,24 @@ async function openStore(root, open, onQuota, onLoss){
     const keeper = await open(opfsDisk(folder, { onQuota }));
     // What a page cleared while no run held the store (`forgetLater`) goes
     // now, and the file naming it once an index without it is saved.
-    const forget = await forgotten(folder);
-    if (forget.prefixes.length > 0)
+    const left = await forgotten(folder);
+    const going = [...left.prefixes, ...forget.filter(prefix=>keeper.under(prefix).bodies > 0)];
+    if (going.length > 0)
     {
-        for (const prefix of forget.prefixes)
+        for (const prefix of going)
         {
             keeper.release(prefix);
         }
         await keeper.ready();
         if (!keeper.save())
         {
-            throw new Error(`the store's index did not save once ${forget.prefixes.join(', ')}`
+            throw new Error(`the store's index did not save once ${going.join(', ')}`
                 + ' were let go of');
         }
-        await forget.taken();
+        if (left.prefixes.length > 0)
+        {
+            await left.taken();
+        }
     }
     return keeper;
 }

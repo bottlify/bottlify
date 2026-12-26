@@ -3644,3 +3644,13 @@ with the second process, and a run of one is the same threads and modules at 1, 
 peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and 784 at 2. What it
 gives up: beside a child the first program shares its thread with what the child asks of the run's
 system, as with 1. A process is not moved once it runs. *2026-12-25.*
+
+**A363. A run by the Rust alone keeps no translations, on the disk or in the run.** Unsaid,
+`cork.config.store` is `null` under `emitRust: 'alone'`, and what the bundle had kept before is let
+go of as the run opens the origin's store. Chrome, a game's second start to its level: 24 to 26 s
+with a store and without; the engine's thread translates for 0.66 to 0.71 s without against 1.2 to
+1.6, and the bottle holds 15 to 20 MB less of records. The price: a worker is busy for 8 s of that
+start rather than 3, and 1 to 7 MB more wasm is held. Executors make their own translations too:
+`vcthreads` on three took 1.73 and 1.86 s without a store, 1.92 and 1.95 with (Node, two runs each);
+a game's and two processes' were not measured. A trial, as the emitter is: to be weighed on a Mac
+and a phone before the store goes for good. A `store` that is named is kept as before. *2026-12-26.*

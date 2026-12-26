@@ -63,7 +63,7 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>, long: bool)
             if routines > 0 && one.eip == routine_at {
                 let routine = Routine { kind: next() as u8, lead: 0, word: next(), slot: next(),
                     target: next() };
-                expand(&mut ins, &one, routine)?;
+                expand(&mut ins, &one, routine, long)?;
                 routines -= 1;
                 routine_at = if routines > 0 { next() } else { 0 };
                 continue;
@@ -139,27 +139,31 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>, long: bool)
 
 /// The instructions a call to a runtime routine is formed as, at the call's address, the last of
 /// the call's length.
-pub fn expand(ins: &mut Vek<Ins>, call: &Ins, told: Routine) -> Result<(), (Why, u32)> {
+pub fn expand(ins: &mut Vek<Ins>, call: &Ins, told: Routine, long: bool)
+    -> Result<(), (Why, u32)>
+{
     let from = ins.n;
     let kind = &ROUTINES[told.kind as usize];
-    formed(ins, call, kind.lead)?;
+    formed(ins, call, kind.lead, long)?;
     if kind.does != does::NONE {
         let lead = (ins.n - from) as u8;
         ins.push(Ins::of_routine(call, 0, Routine { lead, ..told }));
     }
-    formed(ins, call, kind.body)?;
+    formed(ins, call, kind.body, long)?;
     let last = ins.n - 1;
     ins[last] = Ins { length: call.length, ..ins[last] };
     Ok(())
 }
 
-fn formed(ins: &mut Vek<Ins>, call: &Ins, bytes: &[u8]) -> Result<(), (Why, u32)> {
+fn formed(ins: &mut Vek<Ins>, call: &Ins, bytes: &[u8], long: bool)
+    -> Result<(), (Why, u32)>
+{
     let mut from = 0;
     while from < bytes.len() {
         let read = &mut |address: u32| {
             bytes.get(address.wrapping_sub(call.eip) as usize + from).copied().unwrap_or(0)
         };
-        let Decoded::One(one) = decode(read, call.eip) else {
+        let Decoded::One(one) = decode_by(read, call.eip, long) else {
             return Err((Why::Undecodable, call.eip));
         };
         from += one.length as usize;
