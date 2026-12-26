@@ -22,7 +22,7 @@ import { digestOfText } from '../hash.js';
 import { RowWriter } from './batch-rows.js';
 import { ROOM } from './emitters.js';
 import { TRANSFER_CHECKS_VARIANT } from './cache.js';
-import { NoTables } from '../emit/workspace.js';
+import { NoTables, atWorkspaceEnd } from '../emit/workspace.js';
 import { HeldUnder } from './held-under.js';
 import { KeptList } from '../kept-list.js';
 
@@ -129,9 +129,9 @@ const keys = new HeldUnder((layout, features, options)=>
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
  *     progress?: (index: number) => void, room?: (length: number) => Uint8Array,
- *     bodies?: import('./compiled-ahead.js').Bodies }}
+ *     kept?: boolean }}
  *     [options]
- *     bodies: filled for the answer, where the asker is done with it before it asks again;
+ *     kept: the answer is the next batch's too, its asker done with it by then;
  *     room: gives the module its buffers (`batch-rooms.js`), its own without it;
  *     progress: told the index of each job as its emitting begins (and, of a relink's, its
  *     forming before that): a worker's sign of life to its runtime, and the job it is on;
@@ -144,82 +144,150 @@ const keys = new HeldUnder((layout, features, options)=>
  * @returns {BuiltBatch}
  */
 export function emitBatchBy(by, jobs, layout, features, options = {}){
-    return emitJobs(by, jobs.length, index=>jobs[index], layout, features, options);
+    const emission = idle.pop() ?? new Emission();
+    try
+    {
+        return emission.run(by, jobs, layout, features, options);
+    }
+    finally
+    {
+        emission.end();
+    }
 }
 
 /** @typedef {NonNullable<Parameters<typeof emitBatchBy>[1][number]>} EmitJob */
 
-/** Those not writing a batch's rows now: a relink nested in another writes its own.
- * @type {RowWriter[]} */
-const idleWriters = [];
+/** @type {never[]} */
+const NO_JOBS = [];
+/** Those emitting no batch now: a relink nested in another has its own. @type {Emission[]} */
+const idle = [];
 
-/**
- * How a relink has its jobs' regions: `form` forms one, `emit` has the Rust form and emit it, null
- * where it does not, `take` takes its function from a store or says why not.
- * @typedef {{ form: (index: number) => import('../region.js').Region,
- *     emit?: (index: number, context: import('../emit/region.js').ModuleContext,
- *         options: NonNullable<Parameters<EmitRegion>[2]>)
- *         => import('../emit/region.js').Translation | 'changed' | null,
- *     take?: (index: number, options: string, m: BatchModule['m'])
- *         => import('./stored-functions.js').TakenFunction | string }} Replay
- */
-/**
- * A relink forms one miss at a time so only one region needs to fit.
- * @param {Emits} by
- * @param {number} count @param {(index: number) => EmitJob | RelinkJob | null} jobAt
- * @param {Replay} [replay]
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {Parameters<typeof emitBatchBy>[3]} features
- * @param {NonNullable<Parameters<typeof emitBatchBy>[4]>} options
- * @returns {BuiltBatch} */
-function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, options,
-    replay = undefined)
-{
-    const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true
-        ? ()=>performance.now() : ()=>0;
-    const built = beginModule(layout, features, options, count);
-    const { m, context } = built;
-    const emitAt = clock();
-    const under = keys.of(layout, features, options);
-    /** @type {string[] | undefined} */
-    const how = replay?.take && new Array(count).fill('emitted: failed');
-    /** @param {number} index @param {string} what */
-    const say = (index, what)=>{
-        if (how !== undefined)
-        {
-            how[index] = what;
-        }
-    };
-    const rows = idleWriters.pop() ?? new RowWriter();
-    rows.begin(count);
-    /** @param {number} index */
-    const changed = index=>{
-        say(index, 'emitted: changed');
-        rows.failed(index, 'changed');
-    };
+/** What a relink's jobs are formed and emitted by, past a batch's: `forming` in JavaScript, `rust`
+ * asked before it, `over` what a batch's were formed over just now, `stored` whence `from` says
+ * a function is taken.
+ * @typedef {{ forming: ReturnType<RelinkForming>, ram: RelinkPages | undefined, form: any,
+ *     formable: number[] | undefined, over: Over | undefined,
+ *     rust: ReturnType<typeof import('../emit-rust-regions.js').rustEmitterBy> | null,
+ *     from: (import('./stored-functions.js').StoredAt | undefined)[] | undefined,
+ *     stored: ReturnType<typeof import('./stored-functions.js').storedFunctions> | undefined
+ *     }} Relink */
+
+/** A batch being emitted: one a time, its room the next one's, its answer too where its asker is
+ * done with that by then (`kept`). */
+class Emission {
+    rows = new RowWriter();
     /** @type {import('./compiled-ahead.js').Bodies} */
-    const bodies = options.bodies ?? new KeptList();
-    bodies.clear();
+    bodies = new KeptList();
     /** What the emitter is told of each region: one for them all.
      * @type {NonNullable<Parameters<EmitRegion>[2]>} */
-    const told = { entryTop: 0, checked: false, copies: false, precision: undefined,
+    told = { entryTop: 0, checked: false, copies: false, precision: undefined,
         floats: false, frameFallback: 0, ownWindows: false };
+    /** @type {BuiltBatch} */
+    answer = { module: NO_BYTES, rows: this.rows.kept, bodies: this.bodies, emitMs: 0, encodeMs: 0,
+        options: '', digest: undefined, packed: undefined, framed: undefined, how: undefined };
+    /** @type {readonly (EmitJob | RelinkJob | null)[]} */
+    jobs = NO_JOBS;
+    /** @type {any} */
+    options = null;
+    /** @type {EmitRegion | null} */
+    emitRegion = null;
+    /** @type {BatchModule | null} */
+    built = null;
+    under = '';
+    /** @type {string[] | undefined} */
+    how = undefined;
+    /** Of a relink. @type {Relink} */
+    relink = { forming: /** @type {any} */ (null), ram: undefined, form: null, formable: undefined,
+        over: undefined, rust: null, from: undefined, stored: undefined };
+    relinks = false;
+
+    /**
+     * A relink forms one miss at a time so only one region needs to fit.
+     * @param {Emits} by @param {readonly (EmitJob | RelinkJob | null)[]} jobs
+     * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+     * @param {Parameters<typeof emitBatchBy>[3]} features
+     * @param {NonNullable<Parameters<typeof emitBatchBy>[4]>} options
+     * @returns {BuiltBatch} */
+    run({ emitRegion, beginModule }, jobs, layout, features, options){
+        const timed = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true;
+        const kept = options.kept === true;
+        const count = jobs.length;
+        const built = this.built = beginModule(layout, features, options, count);
+        const emitAt = timed ? performance.now() : 0;
+        this.jobs = jobs;
+        this.options = options;
+        this.emitRegion = emitRegion;
+        this.under = keys.of(layout, features, options);
+        this.how = this.relinks && this.relink.from !== undefined
+            ? new Array(count).fill('emitted: failed') : undefined;
+        const { rows, bodies: own } = this;
+        const bodies = this.bodies = kept ? own : new KeptList();
+        rows.begin(count);
+        bodies.clear();
+        for (let index = 0; index < count; index++)
+        {
+            this.emit(index);
+        }
+        const encodedAt = timed ? performance.now() : 0;
+        const answer = kept ? this.answer : { ...this.answer };
+        // Room before the bytes for the record the store keeps them as (`packRegion`).
+        answer.module = built.end();
+        answer.rows = kept ? rows.endKept() : rows.end();
+        answer.bodies = bodies;
+        this.bodies = own;
+        answer.emitMs = encodedAt - emitAt;
+        answer.encodeMs = timed ? performance.now() - encodedAt : 0;
+        answer.options = this.under;
+        answer.how = this.how;
+        answer.digest = answer.packed = answer.framed = undefined;
+        return answer;
+    }
+
+    /** Lets go of the batch. */
+    end(){
+        const { relink } = this;
+        this.jobs = NO_JOBS;
+        this.options = this.emitRegion = this.built = null;
+        this.how = undefined;
+        this.relinks = false;
+        relink.forming = /** @type {any} */ (null);
+        relink.form = relink.rust = null;
+        relink.ram = relink.formable = relink.over = relink.from = relink.stored = undefined;
+        idle.push(this);
+    }
+
+    /** @param {number} index @param {string} what */
+    say(index, what){
+        if (this.how !== undefined)
+        {
+            this.how[index] = what;
+        }
+    }
+
     /** @param {number} index */
-    const emit = index=>{
-        options.progress?.(index);
-        const job = jobAt(index);
+    changed(index){
+        this.say(index, 'emitted: changed');
+        this.rows.failed(index, 'changed');
+    }
+
+    /** @param {number} index */
+    emit(index){
+        const { rows, told, relinks, relink, bodies } = this;
+        const { m, context } = /** @type {BatchModule} */ (this.built);
+        const built = /** @type {BatchModule} */ (this.built);
+        this.options.progress?.(index);
+        relinks && relink.forming.begins();
+        const job = this.jobs[index];
         if (job === null)
         {
-            changed(index);
+            this.changed(index);
             return;
         }
-        const { entryTop, checked, copies, precision, floats, ownWindows, frameFallback } = job;
         const named = 'region' in job ? job.region : job;
-        const { entry } = named;
         const before = m.functions.length;
         try
         {
-            const found = replay?.take?.(index, under, m);
+            const found = relink.from === undefined ? undefined : this.stored(index);
             let functionIndex;
             let copiesIndex = -1;
             if (typeof found === 'object')
@@ -227,27 +295,27 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
                 functionIndex = found.index;
                 copiesIndex = found.copies;
                 rows.taken(index, found.words);
-                say(index, 'taken');
+                this.say(index, 'taken');
             }
             else
             {
-                told.entryTop = entryTop;
-                told.checked = checked === true;
-                told.copies = copies === true;
-                told.precision = precision;
-                told.floats = floats === true;
-                told.frameFallback = frameFallback || 0;
-                told.ownWindows = ownWindows === true;
-                const apart = replay?.emit?.(index, context, told) ?? null;
+                told.entryTop = job.entryTop;
+                told.checked = job.checked === true;
+                told.copies = job.copies === true;
+                told.precision = job.precision;
+                told.floats = job.floats === true;
+                told.frameFallback = job.frameFallback || 0;
+                told.ownWindows = job.ownWindows === true;
+                const apart = relinks && relink.rust !== null ? this.byRust(index) : null;
                 const region = apart !== null ? null
-                    : 'region' in job ? job.region : replay?.form(index);
+                    : 'region' in job ? job.region : relink.forming.form(index);
                 if (apart === 'changed' || apart === null && region?.hash !== named.hash)
                 {
-                    changed(index);
+                    this.changed(index);
                     return;
                 }
-                how !== undefined && say(index, `emitted: ${found}`);
-                const translation = apart ?? emitRegion(context,
+                this.how !== undefined && this.say(index, `emitted: ${found}`);
+                const translation = apart ?? /** @type {EmitRegion} */ (this.emitRegion)(context,
                     /** @type {import('../region.js').Region} */ (region), told);
                 functionIndex = translation.functionIndex;
                 copiesIndex = translation.copiesIndex;
@@ -257,7 +325,7 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
             // Named by its address, so a browser's CPU profile of the engine says which regions the
             // time went to. Its region alone calls the copies: exported to be compiled ahead of
             // that where it is worth it (`compileFunctions`).
-            built.region(index, entry, functionIndex, copiesIndex);
+            built.region(index, named.entry, functionIndex, copiesIndex);
             bodies.push(index);
             bodies.push(built.ownBytes);
             bodies.push(copiesIndex >= 0 ? built.copiesBytes : -1);
@@ -272,19 +340,57 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
             m.functions.length = before;
             rows.failed(index, (e instanceof Error ? e.message : String(e)).slice(0, 160));
         }
-    };
-    for (let index = 0; index < count; index++)
-    {
-        emit(index);
     }
-    const encodedAt = clock();
-    // Room before the bytes for the record the store keeps them as (`packRegion`).
-    const module = built.end();
-    const made = rows.end();
-    idleWriters.push(rows);
-    return { module, rows: made, bodies, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
-        options: under, ...how ? { how } : {} };
+
+    /** A relink's function from the store, or why not. @param {number} index */
+    stored(index){
+        const { stored, from } = this.relink;
+        return stored === undefined ? 'no store to read'
+            : stored.take(/** @type {NonNullable<typeof from>} */ (from)[index],
+                /** @type {RelinkJob} */ (this.jobs[index]), this.under,
+                /** @type {BatchModule} */ (this.built).m);
+    }
+
+    /** A relink's region formed and emitted by the Rust, null where it is not.
+     * @param {number} index @returns {import('../emit/region.js').Translation | 'changed' | null} */
+    byRust(index){
+        const { ram, form, formable, over, rust } = this.relink;
+        const { former: { asSaid, region, take, letGo }, emitFormed, emitter } =
+            /** @type {NonNullable<typeof rust>} */ (rust);
+        const { context } = /** @type {BatchModule} */ (this.built);
+        const pages = /** @type {RelinkPages} */ (ram);
+        const job = /** @type {RelinkJob} */ (this.jobs[index]);
+        const held = over?.held;
+        const at = held === undefined ? 0 : held[2 * index];
+        if (at === undefined)
+        {
+            return null;
+        }
+        if (take(at, held?.[2 * index + 1] ?? 0))
+        {
+            const made = emitFormed(context, this.told);
+            // Out of room beside those held: once more with the whole of it.
+            if (made !== null || emitter.why !== ROOM || !letGo())
+            {
+                return made;
+            }
+        }
+        if (!asSaid(pages, form, job, job.formable ?? formable ?? pages.pages))
+        {
+            return null;
+        }
+        // Written since: the JavaScript may have the bytes as they were then (`over`).
+        const same = job.high === undefined ? region.hash === job.hash
+            : region.high === job.high && region.low === job.low;
+        return same ? emitFormed(context, this.told) : over === undefined ? 'changed' : null;
+    }
 }
+
+const NO_BYTES = new Uint8Array(0);
+atWorkspaceEnd(()=>idle.forEach(({ answer })=>{
+    answer.module = NO_BYTES;
+    answer.packed = answer.framed = undefined;
+}));
 
 /**
  * The pages a relink forms over, read in place: the guest's memory (a
@@ -309,7 +415,9 @@ export function relinkPages(buffer, layout, pages){
 }
 
 /**
- * @typedef {{entry: number, entryTop: number, hash: string, checked?: boolean,
+ * `high`, `low`: the hash's two words, where it is known by them.
+ * @typedef {{entry: number, entryTop: number, hash: string, high?: number, low?: number,
+ *     checked?: boolean,
  *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
  *     precision?: import('../emit/region.js').X87Precision, floats?: boolean,
  *     targets?: [number, number[]][], stops?: number[], bases?: [number, number][],
@@ -326,7 +434,7 @@ export function relinkPages(buffer, layout, pages){
  *     pages?: [number, Uint8Array][], ram?: RelinkPages, formable?: number[],
  *     form: { maxBlocks: number, leafCalls?: boolean,
  *         helpers?: boolean | readonly import('../helpers.js').RuntimeHelper[] },
- *     from?: (import('./stored-functions.js').StoredAt | undefined)[] }} relink
+ *     from?: (import('./stored-functions.js').StoredAt | undefined)[] }} asked
  *     `pages` copies of every page forming read, or `ram` those pages where they lie,
  *     `formable` the ones a job without its own may span (all of the given when absent),
  *     `from` where each running region's function is stored, a module's regions together
@@ -341,47 +449,30 @@ export function relinkPages(buffer, layout, pages){
  *     forms and emits what it can of the jobs before `emitRegion` is asked
  * @returns {BuiltBatch}
  */
-export function relinkBatchBy(by, { jobs, pages, ram, form, formable, from }, layout,
-    features, options = {}, stored = undefined, over = undefined, rust = null)
+export function relinkBatchBy(by, asked, layout, features, options = {}, stored = undefined,
+    over = undefined, rust = null)
 {
-    const forming = by.relinkForming({ jobs, pages, ram, form, formable }, over?.formed);
-    const byRust = rust === null || ram === undefined || !rust.former.reaches(ram, form) ? undefined
-        : (/** @type {number} */ index, /** @type {any} */ context, /** @type {any} */ told)=>{
-            const { former: { asSaid, region, take, letGo }, emitFormed, emitter } = rust;
-            const job = jobs[index];
-            const at = over?.held === undefined ? 0 : over.held[2 * index];
-            if (at === undefined)
-            {
-                return null;
-            }
-            if (take(at, over?.held?.[2 * index + 1] ?? 0))
-            {
-                const made = emitFormed(context, told);
-                // Out of room beside those held: once more with the whole of it.
-                if (made !== null || emitter.why !== ROOM || !letGo())
-                {
-                    return made;
-                }
-            }
-            if (!asSaid(ram, form, job, job.formable ?? formable ?? ram.pages))
-            {
-                return null;
-            }
-            // Written since: the JavaScript may have the bytes as they were then (`over`).
-            return region.hash === job.hash ? emitFormed(context, told)
-                : over === undefined ? 'changed' : null;
-        };
+    const { jobs, ram, form, formable, from } = asked;
+    const forming = by.relinkForming(asked, over?.formed);
+    const emission = idle.pop() ?? new Emission();
+    const { relink } = emission;
+    emission.relinks = true;
+    relink.forming = forming;
+    relink.ram = ram;
+    relink.form = form;
+    relink.formable = formable;
+    relink.over = over;
+    relink.rust = rust === null || ram === undefined || !rust.former.reaches(ram, form) ? null
+        : rust;
+    relink.from = from;
+    relink.stored = stored;
     try
     {
-        return emitJobs(by, jobs.length, index=>{
-            forming.begins();
-            return jobs[index];
-        }, layout, features, options, { form: forming.form, emit: byRust,
-            ...from ? { take: (index, under, m)=>(stored === undefined ? 'no store to read'
-                : stored.take(from[index], jobs[index], under, m)) } : {} });
+        return emission.run(by, jobs, layout, features, options);
     }
     finally
     {
+        emission.end();
         rust?.former.letGo();
         stored?.release();
         forming.end();

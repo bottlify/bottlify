@@ -665,8 +665,11 @@ export const WORKER_WORKSPACE_BYTES = 512 * 1024;
 export function placeWorkerWorkspace(memory, offset, bytes){
     // One buffer for the memory however it grows: by its buffer of the moment the same range was
     // another's after each growth, and all a translator keeps between batches was made anew.
-    placeWorkspace(bufferReaching(memory, offset + bytes), offset, bytes, wanted=>{
-        throw new Error(`cork: a translation wanted ${wanted} bytes of tables past the`
-            + ` ${bytes} its worker was given`);
-    }, ()=>{});
+    placeWorkspace(bufferReaching(memory, offset + bytes), offset, bytes, noLonger, ()=>{});
 }
+
+/** A worker's `grow`. @type {Grow} */
+const noLonger = wanted=>{
+    throw new Error(`cork: a translation wanted ${wanted} bytes of tables past the`
+        + ` ${size} its worker was given`);
+};

@@ -176,6 +176,7 @@ const newJob = ()=>({ entry: 0, entryTop: 0, checked: false, precision: undefine
 const JOBS = [];
 /** Of each, room for its registers. @type {(number | null)[][]} */
 const REGISTERS = [];
+const JOB_ROWS = new RowReader(new Uint32Array(0));
 /** @type {KeptList<FirstJob>} */
 const READ = new KeptList();
 /** @type {ListsByLength<FirstJob>} */
@@ -184,7 +185,9 @@ const LISTS = new ListsByLength();
 /** The jobs as the thread that forms them has them, good until the next are read.
  * @param {Uint32Array} words @param {number} count @returns {FirstJob[]} */
 export function readJobs(words, count){
-    const row = new RowReader(words);
+    const row = JOB_ROWS;
+    row.words = words;
+    row.at = 0;
     READ.clear();
     for (let i = 0; i < count; i++)
     {
@@ -254,12 +257,15 @@ function putRefused(refused, text){
 /**
  * What came of a batch, for the engine's thread: good until the next is written.
  *
- * @param {First[]} firsts @returns {{ words: Uint32Array, text: string[], count: number }}
+ * @param {First[]} firsts @returns {FirstRows}
  */
 export function writeFirsts(firsts){
     page.next = 0;
-    /** @type {string[]} */
-    const text = [];
+    if (ROWS.text.length > 0)
+    {
+        ROWS.text = [];
+    }
+    const { text } = ROWS;
     for (let i = 0; i < firsts.length; i++)
     {
         const first = firsts[i];
@@ -281,10 +287,15 @@ export function writeFirsts(firsts){
         page.put(length);
         page.copy(first.summary, 0, length);
     }
-    return { words: page.words.subarray(0, page.next), text, count: firsts.length };
+    ROWS.words = page.words;
+    ROWS.length = page.next;
+    ROWS.count = firsts.length;
+    return ROWS;
 }
 
-/** @typedef {ReturnType<typeof writeFirsts>} FirstRows */
+/** @typedef {import('./batch-rows.js').BatchRows} FirstRows */
+/** The last batch's. @type {FirstRows} */
+const ROWS = { words: page.words, text: [], count: 0, length: 0 };
 
 /** What came of a batch, a row at a time: `next` reads one, whose parts stand till the next. */
 export class FirstReader {

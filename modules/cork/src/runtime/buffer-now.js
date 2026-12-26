@@ -11,10 +11,16 @@
  * to date. Where the end is known, `reaches` with it costs a compare.
  */
 
-import { reaches } from '@bottlify/cellar';
+import { bufferReaching, reaches } from '@bottlify/cellar';
 
-/** @param {WebAssembly.Memory} memory */
-export function bufferNow(memory){
+/** @param {WebAssembly.Memory} memory
+ * @param {number} [pages]  how long it is, where a wasm instance on it says so: the buffer is then
+ *     the one of before until it grows, and what is kept by it stands */
+export function bufferNow(memory, pages = undefined){
+    if (pages !== undefined)
+    {
+        return bufferReaching(memory, pages * 65536);
+    }
     reaches(memory, Infinity);
     return memory.buffer;
 }

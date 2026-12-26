@@ -349,12 +349,12 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
          * @param {Uint32Array} into */
         summary(into){
             const from = formed[SUMMARY], length = formed[SUMMARY + 1];
-            const words = into.length >= length ? into : new Uint32Array(length);
+            const summary = into.length >= length ? into : new Uint32Array(length);
             for (let i = 0; i < length; i++)
             {
-                words[i] = view[from + i];
+                summary[i] = view[from + i];
             }
-            return words;
+            return summary;
         },
         /** Readied for a batch's first forming; whether it forms them at all.
          * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form

@@ -24,9 +24,8 @@ import { framing } from './record-frame.js';
 import { relinkBatchBy } from './emit-jobs.js';
 import { formBatchBy } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
-import { FIRST_CALL_BYTES, firstCallsOf } from './compiled-ahead.js';
+import { FIRST_CALL_BYTES, firstCallsOf, noFirstCalls } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
-import { KeptList } from '../kept-list.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -78,6 +77,35 @@ function addFormed(asked, { jobs, pages }){
     {
         ram.pages = ram.pages.length === 0 ? pages : [...new Set([...ram.pages, ...pages])];
     }
+}
+
+/** @type {never[]} */
+const NONE = [];
+/** What the last batch leaves to first calls. */
+const CALLS = noFirstCalls();
+/** What the last batch was asked to form, and what came of it.
+ * @type {Parameters<typeof formBatchBy>[1]} */
+const ASKED = { jobs: NONE, ram: /** @type {any} */ (null), around: /** @type {any} */ (null),
+    form: {}, former: null };
+/** @type {NonNullable<import('./batch-record.js').Answer['formed']>} */
+const CAME = { rows: /** @type {any} */ (null), stops: { unrun: 0, held: 0 } };
+
+/** @param {import('./batch-record.js').First} first @param {any} form
+ * @param {Parameters<typeof formBatchBy>[1]['former']} former */
+function firstAsked(first, form, former){
+    ASKED.jobs = readJobs(first.jobs, first.count);
+    ASKED.ram = first.ram;
+    ASKED.around = first.around;
+    ASKED.form = form;
+    ASKED.former = former;
+    return ASKED;
+}
+
+/** @param {import('./first-batch.js').Formed} formed */
+function cameOf({ firsts, stops }){
+    CAME.rows = writeFirsts(firsts);
+    CAME.stops = stops;
+    return CAME;
 }
 
 /**
@@ -139,8 +167,10 @@ function connection(emitting, send, loan = null){
     let workspace = null;
     /** After an answer is posted. */
     let ring = ()=>{};
-    /** Of the batch under way. @type {import('./compiled-ahead.js').Bodies} */
-    const bodies = new KeptList();
+    /** The last batch's. @type {import('./batch-record.js').Answer} */
+    const answer = { id: 0, batch: /** @type {any} */ (null), large: undefined,
+        firstCalls: undefined, busyMs: 0, packMs: 0, formed: undefined, emitters: undefined,
+        made: undefined };
     /** Forms, emits and packs a batch, and answers. @param {import('./batch-record.js').Sent} sent */
     const serveBatch = sent=>{
         // The whole of what the batch held this worker for, forming a relink and
@@ -156,7 +186,7 @@ function connection(emitting, send, loan = null){
         next = job ? started + interval : 0;
         options.progress = emits;
         options.room = take;
-        options.bodies = bodies;
+        options.kept = true;
         try
         {
             if (!workspace || words === null)
@@ -166,7 +196,8 @@ function connection(emitting, send, loan = null){
             const { form } = setup;
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
             // Before the first table is taken, which lies where it is written.
-            const asked = readRequest(words, sent, form, workspace.memory);
+            const asked = readRequest(words, sent, form, workspace.memory,
+                rust === null ? undefined : rust.rust.exports.memory_pages() >>> 0);
             const { relink, first, storeVersion } = asked;
             options.checkReads = asked.options.checkReads;
             options.flat = asked.options.flat;
@@ -176,8 +207,8 @@ function connection(emitting, send, loan = null){
             const forms = rust?.forms ? rust : null;
             named = relink.jobs.length;
             const formed = first === undefined ? null
-                : formBatchBy(emitting.firstForming, { ram: first.ram, around: first.around, form,
-                    jobs: readJobs(first.jobs, first.count), former: forms?.former }, forming);
+                : formBatchBy(emitting.firstForming, firstAsked(first, form,
+                    forms?.former ?? null), forming);
             order = formed?.from ?? null;
             formed !== null && addFormed(relink, formed);
             // One with jobs of its own reads them anew.
@@ -189,8 +220,9 @@ function connection(emitting, send, loan = null){
             // machine code, until this thread collects, which it seldom does in a scene that
             // stands. Those of its functions a first call would be felt of are said: the engine's
             // thread asks for each apart (`publishCompiled`), past those it asks for at once.
-            const { large, firstCalls } = firstCallsOf(bodies, asked.ahead ?? [],
-                options.firstCallBytes ?? FIRST_CALL_BYTES);
+            const { large, firstCalls } = firstCallsOf(
+                /** @type {import('./compiled-ahead.js').Bodies} */ (batch.bodies),
+                asked.ahead ?? NONE, options.firstCallBytes ?? FIRST_CALL_BYTES, CALLS);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -210,10 +242,16 @@ function connection(emitting, send, loan = null){
             // The part of `busyMs` the batch does not time itself (its emitting and encoding are
             // `emitMs` and `encodeMs`).
             const packMs = started + busyMs - packAt;
-            send(writeAnswer(words, { id, batch, large, firstCalls, busyMs, packMs,
-                formed: formed === null ? undefined
-                    : { rows: writeFirsts(formed.firsts), stops: formed.stops },
-                emitters: rust?.take(), made: room }), transferOf(batch));
+            answer.id = id;
+            answer.batch = batch;
+            answer.large = large;
+            answer.firstCalls = firstCalls;
+            answer.busyMs = busyMs;
+            answer.packMs = packMs;
+            answer.formed = formed === null ? undefined : cameOf(formed);
+            answer.emitters = rust?.take();
+            answer.made = room;
+            send(writeAnswer(words, answer), transferOf(batch));
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));
@@ -287,11 +325,11 @@ function connection(emitting, send, loan = null){
         }
         if (data.from !== undefined)
         {
-            const answer = workspace === null || stored === undefined ? {}
+            const found = workspace === null || stored === undefined ? {}
                 : storedHere(stored, data.from,
                     piecesOf(rangesNamed(data.room ?? null, workspace.memory)));
-            const module = answer.made?.module;
-            send({ compile: data.compile, ...answer },
+            const module = found.made?.module;
+            send({ compile: data.compile, ...found },
                 module instanceof Uint8Array ? [module.buffer] : []);
             ring();
             return;

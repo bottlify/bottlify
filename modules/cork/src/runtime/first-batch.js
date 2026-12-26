@@ -19,6 +19,8 @@ import { hexOf, hexWord } from '../hash.js';
 import { KeptList, ListsByLength } from '../kept-list.js';
 import { createClaims } from './claims.js';
 import { NO_FACTS } from './region-facts.js';
+import { KeptView, bytesAt, wordsAt } from './kept-view.js';
+import { atWorkspaceEnd } from '../emit/workspace.js';
 import { KeySet } from './key-set.js';
 import { keyOf, ANY_TOP } from './entries.js';
 import { createHeldReader } from './held-reader.js';
@@ -70,8 +72,7 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  * `covered` by another of the batch, or of another not published yet, `nothing` to translate
  * there, or `unformed` where no callee it was to be formed again with could be.
  * @typedef {{ entry: number, entryTop: number, high: number, low: number, x87: boolean,
- *     missed?: Missed,
- *     summary: import('./summary.js').RegionSummary, stops?: number[],
+ *     missed?: Missed, summary: import('./summary.js').RegionSummary, stops?: number[],
  *     bases?: [number, number][], refused: [string, number][] }
  *     | { entry: number, entryTop: number, missed?: Missed,
  *         none: 'covered' | 'nothing' | 'unformed' | 'room' }} First
@@ -115,7 +116,7 @@ function eachStart(summary, top, each){
 export function formBatchBy(forming, request, progress = undefined){
     const { claimed } = request.around;
     const claims = claimed === null ? null
-        : createClaims(new Int32Array(claimed.buffer, claimed.at, claimed.length));
+        : claimsOf(CLAIMED.of(claimed.buffer, claimed.at, claimed.length));
     try
     {
         BATCH.begin(forming, request, claims);
@@ -163,13 +164,25 @@ const CALLEES = [];
  * @typedef {{ size: number, at(i: number): number }} Pages */
 const NO_BYTES = new Uint8Array(0);
 
+/** What a batch reads the run's memory through. */
+const CODE = new KeptView(bytesAt), MARKS = new KeptView(bytesAt), STACKS = new KeptView(wordsAt),
+    CLAIMED = new KeptView(wordsAt);
+/** Those of the last batch. @type {Claims | null} */
+let lastClaims = null;
+atWorkspaceEnd(()=>{
+    lastClaims = null;
+});
+/** @param {Int32Array} words @returns {Claims} */
+const claimsOf = words=>(lastClaims?.words === words ? lastClaims
+    : lastClaims = createClaims(words));
+
 /** @typedef {Parameters<typeof formBatchBy>[1]} Request */
 /** @typedef {ReturnType<typeof createClaims>} Claims */
 
 /**
  * The batch a thread forms now: one at a time, so what forming asks (`open`, `translatable`) is
  * made once a thread, not as closures of every batch, which JavaScriptCore compiles anew too.
- * Between batches it holds nothing of the run's memory (`end`).
+ * Between batches it holds no more of the run's memory than its views (`KeptView`).
  */
 export class Batch {
     /** @type {Request | null} */
@@ -215,6 +228,11 @@ export class Batch {
     entry = 0;
     onStubs = false;
     apart = false;
+    /** Good until the next batch's.
+     * @type {Formed & { jobs: import('./emit-jobs.js').RelinkJob[], from: number[],
+     *     pages: number[], over: import('./emit-jobs.js').Over }} */
+    answer = { firsts: [], jobs: [], from: [], pages: [], stops: this.stops,
+        over: { formed: undefined, held: undefined } };
     /** Of each job made, where the Rust holds its region and the bytes of its code: 0 where it is
      * to form it again, nothing where it did not form it. The last batch's stay
      * till the next. @type {(number | undefined)[]} */
@@ -236,14 +254,14 @@ export class Batch {
         this.claims = claims;
         this.former = request.former?.beginFirst(ram, form, around) ? request.former : null;
         this.ticket = around.claimed?.ticket ?? 0;
-        this.bytes = new Uint8Array(ram.buffer);
+        this.bytes = CODE.of(ram.buffer, 0, ram.buffer.byteLength);
         this.flags = pageFlagsAt(ram) + ram.codeBase / GUEST_PAGE;
         this.marks = seen === null ? null
-            : new Uint8Array(around.buffer, seen.at, seen.mask + 1);
+            : MARKS.of(around.buffer, seen.at, seen.mask + 1);
         this.marksMask = seen?.mask ?? 0;
         this.runs = stacks !== null && 'runs' in stacks ? stacks.runs : null;
         this.words = stacks !== null && 'at' in stacks
-            ? new Int32Array(around.buffer, stacks.at, LOW_PAGES / 32) : null;
+            ? STACKS.of(around.buffer, stacks.at, LOW_PAGES / 32) : null;
         this.running = held === null ? null : createHeldReader(held, switchOnce);
         this.forming = forming;
         forming?.begin(this, request);
@@ -502,8 +520,9 @@ export class Batch {
     /** @param {((index: number) => void) | undefined} progress
      * @returns {ReturnType<typeof formBatchBy>} */
     form(progress){
-        const { all, firsts, claims, stops, forming } = this;
-        ALONE.clear();
+        const { all, firsts, claims, forming } = this;
+        // Emptied, a set makes itself a table anew, empty as it was too.
+        ALONE.size > 0 && ALONE.clear();
         for (let index = 0; index < all.length; index++)
         {
             progress?.(index);
@@ -553,16 +572,20 @@ export class Batch {
             COVERED.whole[i] === 1 && this.leaveOut(i);
         }
         this.absorbed > 0 && this.closeUp();
-        const before = this.request?.around.claimed?.before ?? [];
-        if (claims !== null && before.length > 0)
+        const before = this.request?.around.claimed?.before;
+        if (claims !== null && before !== undefined && before.length > 0)
         {
             this.giveWay(claims, before);
         }
         const { lists } = this;
-        return { firsts: lists.firsts.of(firsts), jobs: lists.made.of(this.made),
-            from: lists.from.of(this.from), pages: lists.pages.of(this.pages), stops,
-            over: { formed: forming?.over(ALONE),
-                held: this.former === null ? undefined : this.held } };
+        const { answer } = this;
+        answer.firsts = lists.firsts.of(firsts);
+        answer.jobs = lists.made.of(this.made);
+        answer.from = lists.from.of(this.from);
+        answer.pages = lists.pages.of(this.pages);
+        answer.over.formed = forming?.over(ALONE);
+        answer.over.held = this.former === null ? undefined : this.held;
+        return answer;
     }
 
     /** Leaves out the regions whose address a batch before this one has: that one answers for it.

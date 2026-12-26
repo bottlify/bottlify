@@ -17,6 +17,7 @@ import { createRustFormer } from './emit-rust-former.js';
 import { FrameFallback } from './emit/module-options.js';
 import { Tables, blockProfileAt, mmuAt, pageFlagsAt, spaceBits, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
+import { identityOf } from './identity.js';
 import { ROOM, SIDES } from './runtime/emitters.js';
 import { opcodeText } from './emit-rust-opcodes.js';
 import { CLOSED, CUT, LABELS, PRIVATE } from './runtime/record-words.js';
@@ -140,13 +141,12 @@ class Made {
 /**
  * The Rust as the emitter a thread asks first (`emitFirstBy`), and what came of it.
  * @param {Here | null} here  what a thread that forms or builds modules in JavaScript has for it
- * @param {WebAssembly.Memory} memory  a shared one @param {number} place  where it lies in it
+ * @param {WebAssembly.Memory} memory  shared @param {number} place  where it lies
  * @param {WebAssembly.Module} module  `loadRustEmitter`'s
  * @param {{ room?: number, lend?: (bytes: number) => number, counts?: boolean, layers?: boolean,
  *     guest?: boolean, widths?: readonly number[], timings?: boolean }} [options]
  *     lend: `createRustEmitter`'s; counts: takes nothing, the JavaScript's time counted so;
- *     layers: what a region left needs is counted; guest: it forms the code where it lies;
- *     timings: what each region took is measured, else 0: a clock's number is garbage
+ *     layers: what one left needs is counted; guest: it forms the code there; timings: else 0
  */
 export function rustEmitterBy(here, memory, place, module, { room, lend, counts = false,
     layers = false, guest = false, widths, timings = false } = {})
@@ -161,6 +161,8 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
         layers: /** @type {Map<string, number>} */ (new Map()) };
     /** The counts a message carries, written over for each. */
     const sent = new Array(3 * SIDES.length).fill(0);
+    /** @type {import('./runtime/emitters.js').EmittersTold} */
+    const out = { counts: sent, why: undefined, layers: undefined };
     /** @param {Map<string, number>} map @param {string} name */
     const note = (map, name)=>map.set(name, (map.get(name) ?? 0) + 1);
 
@@ -169,10 +171,10 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
         bytes = longer;
         answer.view = view = new Uint32Array(longer.buffer);
     });
-    /** The module whose configuration the words are, and whether by the frame table (`tabled`). */
-    let configured = /** @type {WeakRef<any> | null} */ (null), byTable = false;
+    /** The module whose configuration the words are, by its number (`identityOf`), and whether by the frame table (`tabled`). */
+    let configured = 0, byTable = false;
     /** The module asked about last, and why the Rust has no code for it. */
-    let asked = /** @type {WeakRef<any> | null} */ (null), missing = /** @type {string | null} */ (null);
+    let asked = 0, missing = /** @type {string | null} */ (null);
     /** The flags of a region's own. */
     let common = 0;
     /** @param {any} context @param {EmitOptions} options */
@@ -180,10 +182,10 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
         const { frameFallback = 0, entryTop = 0, checked, precision = context.wide ? 'wide'
             : context.narrow ? 'narrow' : 'mixed' } = options;
         const tabled = context.flat === true && (frameFallback & FrameFallback.TABLE) !== 0;
-        if (configured?.deref() !== context || tabled !== byTable)
+        if (configured !== identityOf(context) || tabled !== byTable)
         {
             configureModule(context, tabled);
-            configured = new WeakRef(context);
+            configured = identityOf(context);
             byTable = tabled;
         }
         view[config] = common | (frameFallback & FrameFallback.STACK ? 32 : 0)
@@ -276,9 +278,9 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
      * @param {any} context @param {Region | null} region @param {EmitOptions} options */
     const emit = (context, region, options)=>{
         const { entryTop = 0, copies = true } = options;
-        if (asked?.deref() !== context)
+        if (asked !== identityOf(context))
         {
-            asked = new WeakRef(context);
+            asked = identityOf(context);
             missing = leftFor(context);
         }
         if (missing !== null)
@@ -376,7 +378,8 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
         /** The same as the emitter it is: counted, null where it is the JavaScript's.
          * @param {any} context @param {EmitOptions} options */
         emitFormed: (context, options)=>counted(context, null, former.region.bytes, options),
-        /** What was told since it was last asked, as a message carries it. */
+        /** What was told since it was last asked, as a message carries it: good until it is
+         * asked again. */
         take(){
             const { why, layers: needs } = told;
             for (let side = 0; side < SIDES.length; side++)
@@ -387,8 +390,7 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
                 sent[3 * side + 2] = count.ms;
                 count.regions = count.bytes = count.ms = 0;
             }
-            /** @type {import('./runtime/emitters.js').EmittersTold} */
-            const out = { counts: sent };
+            out.why = out.layers = undefined;
             if (why.size > 0)
             {
                 out.why = [...why];
