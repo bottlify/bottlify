@@ -3087,6 +3087,10 @@ it ran on another executor a second time: in Doom 3's demo 78 % of one layout's 
 104 698) were translated under the other as well, guest code 3.48 times over against 2.0 inside a
 layout. The owner's ruling (2026-12-04): the translations' weight decides, not their speed. A
 process of one executor keeps its own layout as before. *2026-12-04.*
+A region another of its batch has whole is not emitted, so not stored by its own start: an executor
+that comes to that start first forms it once more, within a run (the store's map of blocks finds it
+in the next). Two threads of one SQLite, two executors, 3 runs an arm: regions formed 982 -> 899,
+wasm held 3,640 -> 3,367 KB. *2026-12-26.*
 
 **A297. Temporary: on the bundle's own thread an image's blocks are fetched before its frames
 are mapped.** An image mapped from a bundle file is backed by the file where its blocks lie in the
