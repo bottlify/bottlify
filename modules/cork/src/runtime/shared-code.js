@@ -328,7 +328,8 @@ export function createSharedCode(memory, at, index, codeBase = 0){
             for (let half = page >>> 4; half <= last >>> 4; half++)
             {
                 const from = half === page >>> 4 ? page & 15 : 0;
-                const bits = Atomics.load(stacks, half) & -1 << from;
+                // Plain, as `writtenFrom`'s: told of by an atomic load before it.
+                const bits = stacks[half] & -1 << from;
                 if (bits !== 0)
                 {
                     return Math.min(half * 16 + lowest(bits), last + 1);
