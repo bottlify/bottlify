@@ -107,7 +107,8 @@ function idleController({ runOnce, suspended = ()=>0, idlers = parkedCallers() }
                 }
             } },
         bridge: { waitingOnHost: zero, suspended, failure: none }, idlers,
-        clock: { virtualTime: zero }, nextTimerDue: none, nextDeadlineMs: none,
+        clock: { virtualTime: zero, guestRan: nothing, hostAnswered: nothing,
+            heldBack: ()=>false }, nextTimerDue: none, nextDeadlineMs: none,
         clockSource: zero, creditClock: nothing, fetching: zero, soundOutput: none,
         pacing: { yield: none, now: zero }, showVideoFrame: nothing,
     });

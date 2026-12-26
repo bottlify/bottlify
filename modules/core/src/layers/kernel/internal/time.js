@@ -59,6 +59,9 @@ export function createHostClock(virtualNow){
     };
 }
 
+/** A jump this short passes only what the last credit had not reached: no wait is cut by it. */
+const SMALL_JUMP_MS = 1;
+
 /** How far the guest's date may be off the host's, and how much guest time goes between looks. */
 const DATE_OFF_MS = 1000;
 const DATE_LOOK_MS = 100;
@@ -92,6 +95,11 @@ export function createClock({
     let capped = 0;
     let ignored = 0;
     let overtaken = 0;
+    /** The program ran, and the host's event loop, where its calls are answered, has had no
+     * turn since; and a jump was refused for that. */
+    let answerDue = false;
+    let heldBack = false;
+    let heldJumps = 0;
     /** @type {number | null} */
     let suspendedAt = null;
     /**
@@ -188,6 +196,17 @@ export function createClock({
             };
         },
 
+        /** The program ran: what it asked of the host may be answered in the event loop's turn. */
+        guestRan(){
+            answerDue = true;
+        },
+        /** The event loop had its turn. */
+        hostAnswered(){
+            answerDue = heldBack = false;
+        },
+        /** Whether a jump waits for that turn. */
+        heldBack: ()=>heldBack,
+
         /** Milliseconds of guest time since boot. */
         virtualTime: ()=>ms[UPTIME_MS],
 
@@ -219,6 +238,10 @@ export function createClock({
          * run fast -- animations play at several times their speed, and it asks
          * a real sound device for far more audio than it can drain.
          *
+         * Nor before the host had a turn to answer in, where the jump is more than a remainder
+         * (`guestRan`): after a stall it was 200 ms at once, and a wait ended in its time-out
+         * with what it waited for already on its way.
+         *
          * @param {number} targetMs  Guest time the machine is waiting for.
          * @returns {boolean} whether the clock moved
          */
@@ -229,6 +252,12 @@ export function createClock({
             if (!(jump > 0))
             {
                 overtaken++;
+                return false;
+            }
+            if (answerDue && jump > SMALL_JUMP_MS)
+            {
+                heldBack = true;
+                heldJumps++;
                 return false;
             }
             ms[UPTIME_MS] += jump;
@@ -294,6 +323,8 @@ export function createClock({
                 // caught up with the host's.
                 skippedMs: Math.round(ms[SKIPPED]),
                 overtaken,
+                // Jumps put off until the host had a turn to answer in.
+                heldJumps,
             };
         },
     };
