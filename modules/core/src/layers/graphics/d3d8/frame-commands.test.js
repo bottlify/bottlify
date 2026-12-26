@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
-import { FrameCommands } from './frame-commands.js';
+import { BindingLists, FrameCommands } from './frame-commands.js';
 
 const VIEW = { x: 1, y: 2, width: 30, height: 40, minDepth: 0, maxDepth: 1 };
 const PART = { left: 1, top: 2, right: 3, bottom: 4 };
@@ -97,4 +97,24 @@ test('a frame as long as an earlier one makes nothing', async()=>{
         }
     }, { calls: 4000 });
     assert.ok(made < 100, `${made} bytes by 300 commands`);
+});
+
+test('a frame\'s lists are apart, and as many are made as a frame has of one length', async()=>{
+    const lists = new BindingLists();
+    const all = new Set();
+    for (let frame = 0; frame < 60; frame++)
+    {
+        lists.clear();
+        const here = new Set();
+        for (let draw = 0; draw < 40; draw++)
+        {
+            // Ten of each of four lengths, at other draws in every frame.
+            const list = lists.take((draw + frame) % 4);
+            assert.equal(list.length, (draw + frame) % 4);
+            here.add(list);
+            all.add(list);
+        }
+        assert.equal(here.size, 40, 'no two draws have one');
+    }
+    assert.equal(all.size, 40);
 });

@@ -74,7 +74,7 @@ import {
 } from './validity.js';
 import {
     HeldBindings, chainBytes, countedBuffer, createPriority, createReferenceCount, createSurface,
-    createTexture, createVideoMemory, createVolumeTexture, rectMoveOf, regionAtLevel, volumeUpdate,
+    createTexture, createVideoMemory, createVolumeTexture, rectMoveOf, regionAtLevel, VolumeUpdate,
     writeFrontBuffer, writePixels,
 } from '../d3d9/resources.js';
 import { volumeCreateResult, volumeLevelCount } from '../d3d9/validity.js';
@@ -789,6 +789,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     /** Raised whenever the material changes: it is written over, never replaced. */
     let materialVersion = 0;
     const viewportOf = createViewports();
+    const volumeUpdate = new VolumeUpdate();
 
     /** @type {Map<number, { buffer: any, stride: number }>} */
     const streams = new Map();
@@ -3564,13 +3565,13 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             if (source.volume || destination.volume)
             {
-                const update = source.volume && destination.volume && source !== destination
+                const update = volumeUpdate;
+                const taken = source.volume && destination.volume && source !== destination
                     && source.pool === D3DPOOL.SYSTEMMEM && destination.pool === D3DPOOL.DEFAULT
                     // A smaller source is taken too, as a copy of what it has
                     // (Wine's test_update_volumetexture, case 6).
-                    ? volumeUpdate(source, destination, { bySize: true })
-                    : null;
-                if (!update)
+                    && update.between(source, destination);
+                if (!taken)
                 {
                     return D3DERR_INVALIDCALL;
                 }
