@@ -980,3 +980,19 @@ test('a draw\'s indices read in place on the played side make no view of their p
     const made = await settledBytes(calls, lends + 16384) - lends;
     assert.ok(made <= 16384, `${made} bytes for 2000 draws`);
 });
+
+test('a copy the played device makes in the program\'s memory reads nothing during a call, and is'
+    + ' the program\'s outside one', async()=>{
+    const base = 0x10000;
+    const { ram, memory, forwarded, lost } = await inPlaceOver(base);
+    const port = createPort(memory);
+    ram.set([1, 2, 3, 4], 0x100);
+    memory.playing(true);
+    port.copy(base + 0x200, base + 0x100, 4);
+    // Its source given back since: no memory there.
+    port.copy(base + 0x200, base + 0x20000, 0x2000);
+    assert.deepEqual([forwarded, lost], [[], []]);
+    memory.playing(false);
+    port.copy(base + 0x200, base + 0x100, 4);
+    assert.deepEqual([forwarded, lost], [[[base + 0x200, [1, 2, 3, 4]]], []]);
+});
