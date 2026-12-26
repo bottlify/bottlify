@@ -8,7 +8,7 @@
 //! flags recorded, the result written.
 
 use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, STORE, STORE_16, STORE_8};
-use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, DS, IMM, MEM, NONE, OF, REG, REL, SEG};
+use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, NONE, OF, REG, REL, SEG};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
 use crate::shape::Block;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
@@ -166,7 +166,7 @@ impl Emitter<'_> {
             }
             LEA => {
                 // No segment has a say in it: nothing is read there.
-                self.emit_address(&Operand { segment: DS, ..*src });
+                self.emit_address(&src.unsegmented());
                 self.finish_write(dst, 0, false);
             }
             INC | DEC => {

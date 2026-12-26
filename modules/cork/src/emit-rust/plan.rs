@@ -31,6 +31,28 @@ pub struct Values {
     regs: usize,
 }
 
+/// The registers' values kept at a walk's forks, of the width's registers alone.
+struct Kept {
+    sym: T<i32>,
+    delta: T<i64>,
+}
+
+impl Kept {
+    fn put(&mut self, at: i32, values: &Values) {
+        let n = values.regs;
+        let from = at as usize * n;
+        self.sym.items_mut()[from..from + n].copy_from_slice(&values.sym[..n]);
+        self.delta.items_mut()[from..from + n].copy_from_slice(&values.delta[..n]);
+    }
+
+    fn back(&self, at: i32, values: &mut Values) {
+        let n = values.regs;
+        let from = at as usize * n;
+        values.sym[..n].copy_from_slice(&self.sym.items()[from..from + n]);
+        values.delta[..n].copy_from_slice(&self.delta.items()[from..from + n]);
+    }
+}
+
 impl Values {
     pub fn new(regs: usize) -> Self {
         let mut out = Values { sym: [0; REGS], delta: [0; REGS], next: 0, regs };
@@ -692,7 +714,7 @@ struct Planner<'a> {
     save: T<i32>,
     forks: i32,
     /// The registers' values as a fork or a block a way comes from left them.
-    kept: T<Values>,
+    kept: Kept,
     /// The ways into each block, below 0 where the block's windows may be tested before.
     into: Option<(T<i32>, T<i32>)>,
     /// The slots of the pushes after an access.
@@ -803,7 +825,7 @@ impl Planner<'_> {
             }
         }
         if self.save[t] >= 0 {
-            self.kept[self.forks + self.save[t]] = self.values;
+            self.kept.put(self.forks + self.save[t], &self.values);
         }
         self.each_child(t, fork, |planner, c, fork| planner.walk(c, fork), |_, _| true);
         self.aliases.n = old;
@@ -821,13 +843,12 @@ impl Planner<'_> {
             let branch = self.sibling[c] >= 0;
             if wanted(self, c as usize) {
                 if branch {
-                    self.kept[fork] = self.values;
+                    self.kept.put(fork, &self.values);
                 }
                 go(self, c as usize, fork + branch as i32);
                 if branch {
                     // Symbols are numbered on: only the values go back.
-                    let next = self.values.next;
-                    self.values = Values { next, ..self.kept[fork] };
+                    self.kept.back(fork, &mut self.values);
                 }
             }
             c = self.sibling[c];
@@ -950,15 +971,15 @@ impl Planner<'_> {
             let mut inside = false;
             let accesses = if from >= 0 && by < 0 { access_count(self.descriptors[n]) } else { 0 };
             for k in 0..accesses {
-                let kept = &self.kept[self.forks + self.save[p]];
+                let kept = (self.forks + self.save[p]) as usize * self.values.regs + from as usize;
                 let g = ((if k > 0 { self.extra[second] } else { self.plan.slots[n] }) & MEMBER)
                     >> JOIN;
                 if g == 0 || inside {
                     continue;
                 }
                 let row = self.plan.row(g as i32);
-                let at = kept.delta[from as usize] + off;
-                inside = row.form & 992 == 0 && row.origin == kept.sym[from as usize]
+                let at = self.kept.delta[kept] + off;
+                inside = row.form & 992 == 0 && row.origin == self.kept.sym[kept]
                     && self.depth[row.next] <= self.depth[p] && at >= row.low
                     && at + size <= row.low + row.width as i64;
             }
@@ -1119,7 +1140,8 @@ impl Planner<'_> {
         for t in 0..count {
             self.least[t] = self.depth[t];
         }
-        self.kept = self.arena.room((self.forks + saves) as usize);
+        let kept = (self.forks + saves) as usize * self.values.regs;
+        self.kept = Kept { sym: self.arena.room(kept), delta: self.arena.room(kept) };
         self.extra = self.arena.table(self.first[count] as usize, 0);
         for t in 0..count {
             if self.plan.inherit[t] < 0 {
@@ -1290,7 +1312,7 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
         least: arena.aside_table(count, 0),
         save: arena.aside_table(count, -1),
         forks: 0,
-        kept: T::none(),
+        kept: Kept { sym: T::none(), delta: T::none() },
         into,
         extra: T::none(),
         buckets: arena.aside_table((count * 2).max(8).next_power_of_two(), 0),
