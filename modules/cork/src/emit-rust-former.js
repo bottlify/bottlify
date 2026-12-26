@@ -25,8 +25,12 @@ const ONLY = 0x80000000;
 const AS_BITS = 0xffffffff;
 const REGION_BLOCKS = 128, REGION_BYTES = 8192;
 /** The bytes a batch's regions are held in till they are emitted, some hundreds of a hundred
- * instructions: one past them is formed again. */
-const HOLD = 512 << 10;
+ * instructions; and what is left beside them for one to be formed and emitted in, which most do
+ * with: one past the first is formed again, for one past the second those held are let go. */
+const HOLD = 512 << 10, BESIDE = 640 << 10;
+/** Times those held are let go in a batch and others held after: told by the bits a place is a
+ * multiple of. */
+const TIMES = 3;
 /** `Why`'s last (`lib.rs`): a table past its room. */
 const ROOM = 5;
 /** What a region formed is besides its words (`form_region` of `lib.rs`). */
@@ -73,17 +77,20 @@ const hex = word=>word.toString(16).padStart(8, '0');
  * @param {{ regions: number, bytes: number, ms: number }} counted  what it formed
  * @param {(why: string) => void} note  told why a region was not formed here
  */
-export function createRustFormer({ exports, formed, words, bytes, again }, counted, note){
+export function createRustFormer({ exports, formed, words, bytes, room, again }, counted, note){
     const view = new Uint32Array(bytes.buffer);
     /** What every job of the batch is told after its own words: where its code is read, then the
      * tables of what others hold. @type {number[]} */
     const around = [];
     let codeWords = 0;
-    /** Whether the regions formed are held, and whether some are. */
-    let holds = false, some = false;
+    /** Whether the regions formed are held, whether some are, and how often some were let go. */
+    let holds = false, some = false, times = 0;
+    const holdMost = Math.min(HOLD, room - BESIDE);
     const letGo = ()=>{
         exports.let_go();
-        holds = some = false;
+        times += some ? 1 : 0;
+        some = false;
+        holds &&= times < TIMES;
     };
     let how = 0, marksAt = 0, marksMask = 0, blocks = REGION_BLOCKS;
     /** @type {number[]} */
@@ -241,7 +248,8 @@ export function createRustFormer({ exports, formed, words, bytes, again }, count
             }
             begin(ram, form);
             letGo();
-            holds = true;
+            holds = holdMost > 0;
+            times = 0;
             around.push(stubs.length, ...stubs);
             stacks === null ? around.push(0) : 'at' in stacks ? around.push(AS_BITS, stacks.at)
                 : around.push(stacks.runs.length, ...stacks.runs);
@@ -327,18 +335,18 @@ export function createRustFormer({ exports, formed, words, bytes, again }, count
         /** Holds the region formed last to be emitted when all of the batch are formed: where it
          * lies, 0 where there is no room for it. What was told of it is gone. */
         hold(){
-            const at = holds ? exports.hold(HOLD) : 0;
+            const at = holds ? exports.hold(holdMost) : 0;
             some ||= at !== 0;
-            return at;
+            return at === 0 ? 0 : at | times;
         },
         /** Makes one held the region to be emitted; false where they were let go.
          * @param {number} at @param {number} length  its code's bytes */
         take(at, length){
-            if (at === 0 || !some)
+            if (at === 0 || !some || (at & TIMES) !== times)
             {
                 return false;
             }
-            exports.take_held(at);
+            exports.take_held(at & ~TIMES);
             region.bytes = length;
             return true;
         },

@@ -86,6 +86,8 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
         /** The same of the region formed last (`form_region`). */
         formed,
         bytes,
+        /** The bytes of its tables. */
+        room: room - BEFORE,
         exports,
         module,
         /** Ready again after a call that did not come back. */
