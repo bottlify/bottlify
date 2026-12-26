@@ -1047,7 +1047,10 @@ impl<'a> Emitter<'a> {
         let fixed = |from: usize| region.blocks.items().iter().flat_map(|block| region.code(block))
             .flat_map(|one| &one.ops[from..one.n.max(from as u8) as usize])
             .filter(|operand| operand.kind == MEM && operand.base < 0 && operand.index < 0).count();
-        let has_fixed = !cfg.fixed_loose && if cfg.flat { !cfg.check_reads && fixed(1) >= 3 } else { fixed(0) > 0 };
+        // Each case of a switch reads its own word of the table.
+        let switches = cfg.width.bits == 32
+            && region.blocks.items().iter().any(|block| block.exit.table != 0);
+        let has_fixed = !cfg.fixed_loose && if cfg.flat { !cfg.check_reads && (fixed(1) >= 3 || switches) } else { fixed(0) > 0 };
         let (copy_index, copies) = copies_of(arena, &region, &layout, copied, comes_back);
         let leaving = arena.list(region.blocks.len());
         Emitter {
@@ -4160,22 +4163,30 @@ impl<'a> Emitter<'a> {
 
     /// Whether a block's bound test is that of the switch it falls into, the jump alone there,
     /// so that one `br_table` does for both.
-    fn fuses_switch(&self, block: &Block, falls: i32) -> bool {
+    fn fuses_switch(&mut self, block: &Block, falls: i32) -> bool {
         const ABOVE: u8 = 7;
-        let next = &self.region.blocks[falls];
-        let code = self.region.code(block);
+        let region = self.region;
+        let next = &region.blocks[falls];
+        let code = region.code(block);
         if self.is_long() || self.x87.active || self.cfg.check_reads || next.exit.table == 0 || next.count != 1 || code.len() < 2 {
             return false;
         }
-        let table = self.region.tables[next.exit.table - 1];
+        let table = region.tables[next.exit.table - 1];
         let (compare, branch) = (&code[code.len() - 2], &code[code.len() - 1]);
         let (into, by) = (&compare.ops[0], &compare.ops[1]);
         branch.op == JCC && branch.cc == ABOVE && compare.op == CMP
-            && table.address as u64 + 4 * table.count as u64 <= self.fixed_end()
+            && self.fixed_open(table.address as u64 + 4 * table.count as u64)
             && into.is_reg(4) && into.reg == table.index as i8 && by.kind == IMM
             && by.value as u64 + 1 == table.count as u64
-            && self.region.entries(next.exit.table).iter()
+            && region.entries(next.exit.table).iter()
                 .any(|&entry| self.layout.edges.get(entry as u64) >= 0)
+    }
+
+    /// Whether what the code reads at addresses of its own up to `end` may be read with no look of
+    /// its own: flat over a run, that is where the function's entry looks. Past the run's top the
+    /// memory may hold nothing, and a read there is a trap that ends the engine.
+    pub fn fixed_open(&mut self, end: u64) -> bool {
+        if self.cfg.flat { self.reaches(end as i64) } else { end <= self.fixed_end() }
     }
 
     /// Where the addresses of the code's own the guest's memory holds end.

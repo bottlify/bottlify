@@ -40,7 +40,7 @@ import { Exit, Local, STATE_PARAMS } from './module.js';
 import {
     addressUnasked, armsKnown, belowFourGiB, checkAccess, emitStaleExit, leftUnwritten,
     looseStackStore, noteStore, plannedDelta, stackAccess, stackLow, windowAddress, placedPointer,
-    takeFrame, inFrame, placedIn, leadOf, fixedEnd, isMm, wrapsRead, ram, ramAt,
+    takeFrame, inFrame, placedIn, leadOf, fixedOpen, isMm, wrapsRead, ram, ramAt,
 } from './memory.js';
 import { isXmm, registersChanged } from './register-values.js';
 import { RARE, TRAP_END_TURN } from './exit-vectors.js';
@@ -5319,8 +5319,8 @@ function casesByEntry(e){
     const { b } = e;
     const table = e.region.blocks[e.blockIndex].exit.table;
     if (table === undefined || isLong(e) || !wrapsRead(e, false)
-        || table.address + 4 * table.entries.length > fixedEnd(e)
-        || e.layout.space !== undefined)
+        || e.layout.space !== undefined
+        || !fixedOpen(e, table.address + 4 * table.entries.length))
     {
         return false;
     }

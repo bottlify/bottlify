@@ -31,7 +31,9 @@ import { ValType } from '../wasm/types.js';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './module.js';
 import { LIBM } from './math-imports.js';
-import { belowFourGiB, fixedEnd, inFrame, placedIn, takeFrame, takeFrames } from './memory.js';
+import { belowFourGiB, fixedEnd, inFrame, placedIn, takeFrame, takeFrames, unarm }
+    from './memory.js';
+import { THROUGH, prepare, readOp } from './integer.js';
 import { MADE } from './exit-vectors.js';
 import { registerLocal } from './width.js';
 import { atState, pageFlagsAt } from './bases.js';
@@ -85,16 +87,14 @@ function crtCall(e, instruction){
     if (instruction.crtSlot !== undefined)
     {
         // Through an import slot: another function written there since is called.
-        b.i32const(instruction.crtSlot);
+        slotWord(e, instruction);
         if (isLong(e))
         {
-            b.load('i64', { guest: true, offset: e.layout.ramBase })
-                .i64const(/** @type {number} */ (instruction.crtTarget)).op(I64.ne);
+            b.i64const(/** @type {number} */ (instruction.crtTarget)).op(I64.ne);
         }
         else
         {
-            b.load('i32', { guest: true, offset: e.layout.ramBase })
-                .i32const(/** @type {number} */ (instruction.crtTarget) | 0).op(I32.ne);
+            b.i32const(/** @type {number} */ (instruction.crtTarget) | 0).op(I32.ne);
         }
         leaveIf(e, instruction);
     }
@@ -829,6 +829,25 @@ function finiteArgument(e){
         .op(0x99) // f64.abs
         .f64const(Infinity).op(0x63); // f64.lt: false for a NaN and an infinity
     b.select().localSet(Local.addr);
+}
+
+/**
+ * Pushes the word of the import's slot, read as the call itself reads it: a slot whose page
+ * is away, closed or past the space's run leaves as any access does, and is counted as one.
+ *
+ * @param {E} e @param {Instruction} instruction
+ */
+function slotWord(e, instruction){
+    const slot = { kind: /** @type {const} */ ('mem'), size: isLong(e) ? 8 : 4,
+        disp: instruction.crtSlot };
+    // As `leaveIf`: none of what was formed before it ran.
+    const lead = instruction.crtLead ?? 0;
+    e.blockRetired -= lead;
+    prepare(e, slot, THROUGH);
+    readOp(e, slot);
+    // The arguments' own accesses are of other frames.
+    unarm(e);
+    e.blockRetired += lead;
 }
 
 /**

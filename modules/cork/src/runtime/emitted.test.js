@@ -362,6 +362,8 @@ const EMITTED = {
     313: '56f17f80f68cc7ee',
     // Each copy of a loop's body tests its vectors' alignment; a predicted call meets a copy.
     314: 'd9345f0919701747',
+    // An import's slot and a switch's table are looked at in flat code; none is in these images.
+    315: 'd9345f0919701747',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };
