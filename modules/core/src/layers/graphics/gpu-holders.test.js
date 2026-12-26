@@ -66,7 +66,7 @@ const LABELS = [
 ];
 
 /** A label handed on, which is listed where it is written, a number added to it or not. */
-const HANDED_ON = /^(label|`\$\{this\.label\}#\$\{this\.#generation\+\+\}`)$/;
+const HANDED_ON = /^(label|`\$\{this\.label\}#\$\{this\.#state\.generation\+\+\}`)$/;
 
 /** @param {string} source @param {number} from  past an opening bracket @returns {string} */
 const within = (source, from)=>{

@@ -171,6 +171,8 @@ export function createBindingCache(options){
             }
         } });
     let words = new Int32Array(64);
+    const DESCRIPTOR = { label: /** @type {string | undefined} */ (undefined),
+        layout: /** @type {any} */ (null), entries: /** @type {any} */ (null) };
     /** The kind of the first object met for the first time in the key being made. */
     let fresh = '';
 
@@ -255,18 +257,12 @@ export function createBindingCache(options){
             }
             const kind = fresh === '' ? 'combination' : fresh;
             stats.missedFor[kind] = (stats.missedFor[kind] ?? 0) + 1;
-            // The entries are the caller's, and may be written over for its
-            // next draw, a buffer binding's too: the group is made from a copy
-            // of them as they are.
-            const group = options.device.createBindGroup({
-                label,
-                layout,
-                entries: entries.map(entry=>({
-                    binding: entry.binding,
-                    resource: entry.resource && typeof entry.resource === 'object'
-                        && entry.resource.buffer ? { ...entry.resource } : entry.resource,
-                })),
-            });
+            // The browser reads them at the call, and keeps none.
+            DESCRIPTOR.label = label;
+            DESCRIPTOR.layout = layout;
+            DESCRIPTOR.entries = entries;
+            const group = options.device.createBindGroup(DESCRIPTOR);
+            DESCRIPTOR.layout = DESCRIPTOR.entries = null;
             const made = { words: words.slice(0, count), group, next: undefined };
             if (first === undefined)
             {
