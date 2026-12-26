@@ -1767,9 +1767,7 @@
   "writeSecure"
  ],
  "modules/core/src/layers/win32/msvcrt/process.js": [
-  "(anonymous)",
-  "handler",
-  "spawn"
+  "(anonymous)"
  ],
  "modules/core/src/layers/win32/msvcrt/scan.js": [
   "an empty default of runScan",
@@ -1798,9 +1796,6 @@
  "modules/core/src/layers/win32/msvcrt/stdio.js": [
   "(anonymous)",
   "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
   "an empty default of scanStream",
   "nextByte",
   "nextUnit",
@@ -1813,9 +1808,6 @@
  ],
  "modules/core/src/layers/win32/msvcrt/time.js": [
   "handler"
- ],
- "modules/core/src/layers/win32/msvcrt/ucrt-math.js": [
-  "a list to set variables from"
  ],
  "modules/core/src/layers/win32/msvcrt/ucrtbase.js": [
   "handler",

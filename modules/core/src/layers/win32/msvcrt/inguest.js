@@ -2492,7 +2492,8 @@ const lowerUnit = (/** @type {number} */ unit)=>(unit < 0x80 ? LOWER[unit] : uni
 /**
  * int _wcsicmp(const wchar_t *left, const wchar_t *right)
  *
- * wcscmp with the ASCII letters folded to lower case, the answer -1, 0 or 1.
+ * wcscmp with the ASCII letters folded to lower case, the answer the difference of the first two
+ * that differ (Wine's msvcrt:locale).
  *
  * @guestCode cdecl
  * @param {Guest} guest @param {ptr} left @param {ptr} right
@@ -2505,7 +2506,7 @@ export function _wcsicmp({ u16 }, left, right){
         const b = lowerUnit(u16(right + i));
         if (a !== b)
         {
-            return a < b ? -1 : 1;
+            return (a - b) | 0;
         }
         if (a === 0)
         {

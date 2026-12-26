@@ -149,13 +149,13 @@ export function createCxxMathFunctions(crt, { guest, fpu }){
         for (const [type, largest] of /** @type {[string, number][]} */ (
             [['', LARGEST], ['L', LARGEST_LONG]]))
         {
-            table[`_${type}${name}`] = { noRoom: 0, ...returningDouble(fpu,
+            table[`_${type}${name}`] = returningDouble(fpu,
                 `double _${type}${name}(double x, double y)`, args=>
-                    hyperbolic(doubleArg(args, 0), doubleArg(args, 2), sine, largest)) };
+                    hyperbolic(doubleArg(args, 0), doubleArg(args, 2), sine, largest));
         }
-        table[`_F${name}`] = { noRoom: 0, ...returningSingle(fpu,
+        table[`_F${name}`] = returningSingle(fpu,
             `float _F${name}(float x, float y)`, args=>
-                hyperbolic(readSingle(args, 0), readSingle(args, 1), sine, LARGEST_SINGLE)) };
+                hyperbolic(readSingle(args, 0), readSingle(args, 1), sine, LARGEST_SINGLE));
     }
     table._LDtest = table._Dtest;
     table._LDscale = table._Dscale;

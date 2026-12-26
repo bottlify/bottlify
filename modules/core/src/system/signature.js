@@ -19,7 +19,7 @@ import { signatureOfName } from './undname.js';
 
 /** Integers of eight bytes, unsigned and signed. */
 const U64 = ['ULONGLONG', 'UINT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'uint64_t', 'QWORD',
-    'ULARGE_INTEGER', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'uint64',
+    'ULARGE_INTEGER', 'uintmax_t', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'uint64',
     // Steam's: an API call's handle, a Steam ID and a game ID are 64-bit integers by value.
     'SteamAPICall_t', 'CSteamID', 'CGameID', 'VkDeviceSize', 'GLuint64',
     // Vulkan's handles that are not dispatchable: eight bytes on either Windows.
@@ -27,7 +27,7 @@ const U64 = ['ULONGLONG', 'UINT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'uint64_t
     'VkDeviceMemory', 'VkEvent', 'VkFence', 'VkFramebuffer', 'VkImage', 'VkImageView',
     'VkPipeline', 'VkPipelineCache', 'VkPipelineLayout', 'VkQueryPool', 'VkRenderPass',
     'VkSampler', 'VkSemaphore', 'VkShaderModule', 'VkSurfaceKHR', 'VkSwapchainKHR'];
-const I64 = ['LONGLONG', 'INT64', 'LONG64', '__int64', 'int64_t', 'LARGE_INTEGER',
+const I64 = ['LONGLONG', 'INT64', 'intmax_t', 'LONG64', '__int64', 'int64_t', 'LARGE_INTEGER',
     'REFERENCE_TIME', 'MFTIME', 'USN', 'CY', 'CURRENCY', 'int64', '__time64_t', 'GROUPID'];
 /** What one slot holds whole of eight bytes: an integer, or a structure of two dwords. */
 const QUAD = new Set([...U64, ...I64, 'FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL']);
