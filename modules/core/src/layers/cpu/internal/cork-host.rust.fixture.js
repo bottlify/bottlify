@@ -40,8 +40,10 @@ const asksJavaScript = cork=>Object.entries(JAVASCRIPT_ONLY).filter(([name, need
 
 /** Whether what was asked for is not in the run yet. @param {any} runtime */
 const isBusy = runtime=>{
-    const { batchesOut, publishing } = runtime.diagnostics();
-    return batchesOut + publishing > 0;
+    const told = runtime.diagnostics();
+    // Of two blocks of code the lower has a runtime of its own (`codeBase`).
+    return [told, told.belowBlock ?? told].some(({ batchesOut, publishing })=>
+        batchesOut + publishing > 0);
 };
 
 /** @param {any} runtime @returns {number} */
@@ -64,6 +66,7 @@ export function createCorkHost(config){
     // One that names its emitter is about that one, and one that translates nothing the model.
     if (cork.emitRust !== undefined || cork.translate === false)
     {
+        cork.emitRust === false && tell({ java: ['emitRust'] });
         return create(config);
     }
     const java = asksJavaScript(cork);
