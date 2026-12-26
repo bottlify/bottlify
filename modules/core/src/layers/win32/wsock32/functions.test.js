@@ -22,7 +22,7 @@ import { createLoopbackAdapter } from './loopback.js';
 import {
     AF_INET, FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_READ, FD_WRITE, FIONBIO, FIONREAD,
     INVALID_SOCKET, SOCKET_ERROR, SOCK_DGRAM, SOCK_STREAM,
-    SOL_SOCKET, SO_RCVBUF, SO_SNDBUF, SO_TYPE, WSADATA, WSAEINVAL, WSAEMSGSIZE, WSAENOTSOCK,
+    SOL_SOCKET, SO_RCVBUF, SO_SNDBUF, SO_TYPE, WSAEINVAL, WSAEMSGSIZE, WSAENOTSOCK,
     WSAEWOULDBLOCK,
     WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSA_IO_PENDING, WS2_32_ORDINALS, WSOCK32_ORDINALS,
 } from './constants.js';
@@ -169,24 +169,30 @@ test('nothing works until WSAStartup, and then it does', ()=>{
     assert.notEqual(fx.call('socket', [AF_INET, SOCK_STREAM, 0]), INVALID_SOCKET);
 });
 
-test('WSAStartup fills in the version it agreed to', ()=>{
-    const fx = fixture();
-    assert.equal(fx.call('WSAStartup', [0x0101, OUT & ~3]), 0);
+/** Where winsock2.h puts WSADATA's fields at each width: the texts, the two limits, the vendor. */
+const WSADATA_AT = /** @type {const} */ ([[4, 4, 261, 390, 392], [8, 16, 273, 4, 6]]);
 
-    const view = new DataView(fx.bytes.buffer);
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.wVersion, true), 0x0101,
-        'the version negotiated is the one asked for');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.wHighVersion, true), 0x0202,
-        'the high version is what we could do');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxSockets, true), 32767,
-        'a 1.x caller is told the socket limit Windows reports');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxUdpDg, true), 65467);
+for (const [pointerSize, description, status, sockets, datagram] of WSADATA_AT)
+{
+    test(`WSAStartup fills in the version it agreed to, ${pointerSize * 8} bits`, ()=>{
+        const fx = fixture({ pointerSize });
+        const { guest } = fx.host;
+        const data = OUT & ~3;
+        assert.equal(fx.call('WSAStartup', [0x0101, data]), 0);
+        assert.equal(guest.u16(data), 0x0101, 'the version negotiated is the one asked for');
+        assert.equal(guest.u16(data + 2), 0x0202, 'the high version is what we could do');
+        assert.equal(guest.cstr(data + description, 64), 'Bottlify Sockets');
+        assert.equal(guest.cstr(data + status, 64), 'Running');
+        assert.equal(guest.u16(data + sockets), 32767,
+            'a 1.x caller is told the socket limit Windows reports');
+        assert.equal(guest.u16(data + datagram), 65467);
 
-    assert.equal(fx.call('WSAStartup', [0x0202, OUT & ~3]), 0);
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxSockets, true), 0,
-        'Winsock 2 leaves the limits it says to ignore at zero');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxUdpDg, true), 0);
-});
+        assert.equal(fx.call('WSAStartup', [0x0202, data]), 0);
+        assert.equal(guest.u16(data + sockets), 0,
+            'Winsock 2 leaves the limits it says to ignore at zero');
+        assert.equal(guest.u16(data + datagram), 0);
+    });
+}
 
 test('the last error belongs to the thread that caused it', ()=>{
     // A worker thread that fails a call must not have its reason overwritten by
@@ -1546,6 +1552,31 @@ test('getaddrinfo answers a list of ADDRINFOA in guest memory, and freeaddrinfo 
         fx.call('freeaddrinfo', [0x1234]);
         assert.deepEqual(freed, [node], 'a node it did not make, or made and took back, is left');
     });
+
+test('a 64-bit program reads getaddrinfo\'s node where ws2def.h has its fields', ()=>{
+    const fx = fixture({ pointerSize: 8 });
+    const { guest } = fx.host;
+    /** @type {number[]} */
+    const freed = [];
+    /** @type {any} */ (fx.host.heap).free = (/** @type {number} */ address)=>freed.push(address);
+    cstring(fx, TEXT, 'localhost');
+    fx.bytes.fill(0, HINTS, HINTS + 48);
+    guest.set32(HINTS, 2); // AI_CANONNAME
+    guest.set32(HINTS + 8, SOCK_STREAM);
+    assert.equal(fx.call('getaddrinfo', [TEXT, 0, HINTS, RESULT]), 0);
+    const node = guest.ptr(RESULT);
+    assert.deepEqual([0, 4, 8, 12].map(at=>guest.i32(node + at)), [0, AF_INET, SOCK_STREAM, 0]);
+    assert.equal(guest.ptr(node + 16), SOCKADDR_IN_SIZE, 'ai_addrlen, a size_t');
+    assert.equal(guest.cstr(guest.ptr(node + 24), 64), 'localhost', 'ai_canonname');
+    assert.equal(guest.u16(guest.ptr(node + 32)), AF_INET, 'ai_addr');
+    assert.equal(guest.ptr(node + 40), 0, 'ai_next');
+    fx.call('freeaddrinfo', [node]);
+    assert.deepEqual(freed, [node]);
+
+    guest.setPtr(HINTS + 40, 0x1000);
+    assert.equal(fx.call('getaddrinfo', [TEXT, 0, HINTS, RESULT]), WSANO_RECOVERY,
+        'hints that chain on are refused');
+});
 
 test('getaddrinfo with no node is the loopback, or any address with AI_PASSIVE', ()=>{
     const fx = fixture();

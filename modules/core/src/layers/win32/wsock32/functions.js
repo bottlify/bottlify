@@ -37,12 +37,12 @@ import {
     FROM_PROTOCOL_INFO, HOSTENT, INADDR_ANY, INADDR_LOOPBACK, INADDR_NONE, INVALID_SOCKET,
     NI_DGRAM, NI_NAMEREQD, NI_NUMERICHOST, NI_NUMERICSERV, PROTOENT, SD_BOTH,
     SOCKET_ERROR, SOCK_DGRAM, SOCK_RAW, SOCK_RDM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
-    SO_TYPE, WSADATA, WSADESCRIPTION, WSAPROTOCOL_INFO, WSASYSSTATUS,
+    SO_TYPE, WSADESCRIPTION, WSAPROTOCOL_INFO, WSASYSSTATUS,
     WSAEAFNOSUPPORT, WSAEFAULT, WSAEINVAL, WSAENOTSOCK, WSAEMSGSIZE, WSAEOPNOTSUPP,
     WSAESOCKTNOSUPPORT, WSAEWOULDBLOCK, WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSANO_DATA,
     WSANO_RECOVERY, WSATYPE_NOT_FOUND, WSA_INVALID_HANDLE, WSA_INVALID_PARAMETER,
     WSA_IO_INCOMPLETE, WSA_IO_PENDING, WSA_MAXIMUM_WAIT_EVENTS, WSA_NOT_ENOUGH_MEMORY,
-    WSA_OPERATION_ABORTED, WSA_WAIT_FAILED,
+    WSA_OPERATION_ABORTED, WSA_WAIT_FAILED, wsaDataAt,
 } from './constants.js';
 import {
     SOCKADDR_IN_SIZE, formatAddress, parseAddress, readSockaddr, swap16, swap32, writeSockaddr,
@@ -1528,29 +1528,30 @@ export function createWinsockFunctions(host){
      * @param {string | null} canonical
      */
     const writeAddrinfo = (addresses, port, hints, canonical)=>{
+        const layout = ADDRINFO.at(POINTER);
         let next = 0;
         for (let at = addresses.length - 1; at >= 0; at--)
         {
             const name = at === 0 && canonical !== null ? sz(canonical) : null;
-            const block = host.heap.allocate(ADDRINFO.SIZE + SOCKADDR_IN_SIZE
+            const block = host.heap.allocate(layout.SIZE + SOCKADDR_IN_SIZE
                 + (name ? name.length : 0));
             if (block === 0)
             {
                 return 0;
             }
             addrinfoNodes.add(block);
-            const addressAt = block + ADDRINFO.SIZE;
+            const addressAt = block + layout.SIZE;
             const nameAt = addressAt + SOCKADDR_IN_SIZE;
-            const node = new DataView(new ArrayBuffer(ADDRINFO.SIZE));
-            node.setInt32(ADDRINFO.ai_flags, 0, true);
-            node.setInt32(ADDRINFO.ai_family, AF_INET, true);
-            node.setInt32(ADDRINFO.ai_socktype, hints.socktype, true);
-            node.setInt32(ADDRINFO.ai_protocol, hints.protocol, true);
-            node.setUint32(ADDRINFO.ai_addrlen, SOCKADDR_IN_SIZE, true);
-            node.setUint32(ADDRINFO.ai_canonname, name ? nameAt : 0, true);
-            node.setUint32(ADDRINFO.ai_addr, addressAt, true);
-            node.setUint32(ADDRINFO.ai_next, next, true);
-            guest.setBytes(block, new Uint8Array(node.buffer));
+            const record = new Uint8Array(layout.SIZE);
+            const node = bufferPort(record, POINTER);
+            node.set32(layout.ai_family, AF_INET);
+            node.set32(layout.ai_socktype, hints.socktype);
+            node.set32(layout.ai_protocol, hints.protocol);
+            node.setPtr(layout.ai_addrlen, SOCKADDR_IN_SIZE);
+            node.setPtr(layout.ai_canonname, name ? nameAt : 0);
+            node.setPtr(layout.ai_addr, addressAt);
+            node.setPtr(layout.ai_next, next);
+            guest.setBytes(block, record);
             writeSockaddr(guest, addressAt, { host: addresses[at], port });
             if (name)
             {
@@ -1685,22 +1686,23 @@ export function createWinsockFunctions(host){
                 started = true;
                 if (data !== 0)
                 {
-                    const block = new Uint8Array(WSADATA.SIZE);
+                    const layout = wsaDataAt(POINTER);
+                    const block = new Uint8Array(layout.SIZE);
                     const view = new DataView(block.buffer);
                     // The version negotiated is the one asked for, capped at
                     // what we implement; the high version is what we could do.
                     const asked = requested & 0xffff;
-                    view.setUint16(WSADATA.wVersion, asked === 0 ? 0x0202 : asked, true);
-                    view.setUint16(WSADATA.wHighVersion, 0x0202, true);
-                    block.set(sz(WSADESCRIPTION), WSADATA.szDescription);
-                    block.set(sz(WSASYSSTATUS), WSADATA.szSystemStatus);
+                    view.setUint16(layout.wVersion, asked === 0 ? 0x0202 : asked, true);
+                    view.setUint16(layout.wHighVersion, 0x0202, true);
+                    block.set(sz(WSADESCRIPTION), layout.szDescription);
+                    block.set(sz(WSASYSSTATUS), layout.szSystemStatus);
                     // Winsock 2 says to ignore both limits and leaves them
                     // zero; a 1.x caller still reads them, and Windows tells
                     // it 32767 sockets and 65467-byte datagrams (Wine's
                     // sock.c test_startup). Zero there reads as no sockets.
                     const legacy = (asked & 0xff) < 2;
-                    view.setUint16(WSADATA.iMaxSockets, legacy ? 32767 : 0, true);
-                    view.setUint16(WSADATA.iMaxUdpDg, legacy ? 65467 : 0, true);
+                    view.setUint16(layout.iMaxSockets, legacy ? 32767 : 0, true);
+                    view.setUint16(layout.iMaxUdpDg, legacy ? 65467 : 0, true);
                     guest.setBytes(data, block);
                 }
                 return ok(0);
@@ -3110,13 +3112,14 @@ export function createWinsockFunctions(host){
                 let protocol = 0;
                 if (hintsPointer !== 0)
                 {
-                    flags = guest.i32(hintsPointer + ADDRINFO.ai_flags);
-                    family = guest.i32(hintsPointer + ADDRINFO.ai_family);
-                    socktype = guest.i32(hintsPointer + ADDRINFO.ai_socktype);
-                    protocol = guest.i32(hintsPointer + ADDRINFO.ai_protocol);
+                    const hinted = ADDRINFO.at(POINTER);
+                    flags = guest.i32(hintsPointer + hinted.ai_flags);
+                    family = guest.i32(hintsPointer + hinted.ai_family);
+                    socktype = guest.i32(hintsPointer + hinted.ai_socktype);
+                    protocol = guest.i32(hintsPointer + hinted.ai_protocol);
                     // A hint's other members are documented to be zero.
-                    if ([ADDRINFO.ai_addrlen, ADDRINFO.ai_canonname, ADDRINFO.ai_addr,
-                        ADDRINFO.ai_next].some(at=>guest.u32(hintsPointer + at) !== 0))
+                    if ([hinted.ai_addrlen, hinted.ai_canonname, hinted.ai_addr,
+                        hinted.ai_next].some(at=>guest.ptr(hintsPointer + at) !== 0))
                     {
                         return eai(WSANO_RECOVERY);
                     }
@@ -3213,7 +3216,7 @@ export function createWinsockFunctions(host){
                 let node = list;
                 while (node !== 0 && addrinfoNodes.has(node))
                 {
-                    const next = guest.u32(node + ADDRINFO.ai_next);
+                    const next = guest.ptr(node + ADDRINFO.at(POINTER).ai_next);
                     addrinfoNodes.delete(node);
                     host.heap.free?.(node);
                     node = next;

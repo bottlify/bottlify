@@ -122,18 +122,10 @@ export const WSAPROTOCOL_INFO = Object.freeze({
     iProtocol: 92,
 });
 
-/** ADDRINFOA on 32-bit Windows, eight words; a node's address follows it here. */
-export const ADDRINFO = Object.freeze({
-    ai_flags: 0,
-    ai_family: 4,
-    ai_socktype: 8,
-    ai_protocol: 12,
-    ai_addrlen: 16,
-    ai_canonname: 20,
-    ai_addr: 24,
-    ai_next: 28,
-    SIZE: 32,
-});
+/** ADDRINFOA, which getaddrinfo answers a list of; a node's address follows it here. */
+export const ADDRINFO = struct([['ai_flags', 'i32'], ['ai_family', 'i32'], ['ai_socktype', 'i32'],
+    ['ai_protocol', 'i32'], ['ai_addrlen', 'ptr'], ['ai_canonname', 'ptr'], ['ai_addr', 'ptr'],
+    ['ai_next', 'ptr']]);
 
 /** getaddrinfo's flags, as Windows XP takes them. */
 export const AI_PASSIVE = 0x1;
@@ -197,17 +189,16 @@ export const SO_ERROR = 0x1007;
 export const SO_TYPE = 0x1008;
 export const TCP_NODELAY = 0x0001;
 
-/** WSAStartup's WSADATA, laid out the way the guest compiled it. */
-export const WSADATA = Object.freeze({
-    wVersion: 0,
-    wHighVersion: 2,
-    szDescription: 4,
-    szSystemStatus: 261,
-    iMaxSockets: 390,
-    iMaxUdpDg: 392,
-    lpVendorInfo: 394,
-    SIZE: 400,
-});
+/** WSAStartup's WSADATA: winsock2.h puts the texts last at 64 bits, before the limits at 32. */
+const WSADATA_TEXTS = /** @type {const} */ ([['szDescription', 'u8', 257],
+    ['szSystemStatus', 'u8', 129]]);
+const WSADATA_LIMITS = /** @type {const} */ ([['iMaxSockets', 'u16'], ['iMaxUdpDg', 'u16'],
+    ['lpVendorInfo', 'ptr']]);
+const WSADATA_VERSIONS = /** @type {const} */ ([['wVersion', 'u16'], ['wHighVersion', 'u16']]);
+const WSADATA32 = struct([...WSADATA_VERSIONS, ...WSADATA_TEXTS, ...WSADATA_LIMITS]);
+const WSADATA64 = struct([...WSADATA_VERSIONS, ...WSADATA_LIMITS, ...WSADATA_TEXTS]);
+/** @param {number} pointerSize */
+export const wsaDataAt = pointerSize=>(pointerSize === 8 ? WSADATA64 : WSADATA32).at(pointerSize);
 
 /** What we tell a caller about ourselves, once it has asked. */
 export const WSADESCRIPTION = 'Bottlify Sockets';
