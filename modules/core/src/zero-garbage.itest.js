@@ -12,12 +12,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { baseline, check } from '../../../tools/checks/check-garbage.mjs';
+import { baseline, check, partOf } from '../../../tools/checks/check-garbage.mjs';
 
 const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
 const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';
 
-for (const [scenario, listed] of Object.entries(baseline()))
+// `BOTTLIFY_GARBAGE_PART=2/4`: a part of the scenarios (`npm run test:realtime -w @bottlify/core -- --part 2/4`).
+for (const [scenario, listed] of partOf(Object.entries(baseline()),
+    process.env.BOTTLIFY_GARBAGE_PART))
 {
     test(`a settled step of ${scenario} makes no garbage but what is listed`,
         { skip: REALTIME ? false : ALONE }, async()=>{

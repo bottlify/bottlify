@@ -57,7 +57,11 @@
  * (`garbage-chrome-baseline.json`), by hand and before main: 10 minutes. It says
  * of each site it accuses whether node makes it too or it is Chrome's alone.
  *
- *     node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]
+ * `--part 2/4`: a quarter of the scenarios, each run of its own: the four together are all of them,
+ * once. A list being written is written after each scenario, so one cut short keeps what it did.
+ *
+ *     node tools/checks/check-garbage.mjs [scenario...] [--part N/OF] [--chrome]
+ *         [--write | --anew] [--list]
  */
 
 import { execFile } from 'node:child_process';
@@ -67,7 +71,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { launch, shutdown } from '../lib/browser.mjs';
 import { commitHere } from '../lib/commit.mjs';
-import { REPO_ROOT, isMain } from '../lib/common.mjs';
+import { REPO_ROOT, isMain, option } from '../lib/common.mjs';
 
 /** Where a scene runs, and the list it is held to. */
 const PLACES = {
@@ -669,6 +673,24 @@ export const baseline = (place = 'node')=>JSON.parse(readFileSync(
     new URL(PLACES[place].list, import.meta.url), 'utf8')).scenarios;
 
 /**
+ * A part of a list by its place, `2/4` the second of four: the parts together are the whole, each
+ * of it once. All of it where no part is asked for.
+ * @template T @param {T[]} all @param {string | undefined} part @returns {T[]}
+ */
+export function partOf(all, part){
+    if (part === undefined)
+    {
+        return all;
+    }
+    const [, n, of] = (/^([1-9]\d*)\/([1-9]\d*)$/.exec(part) ?? []).map(Number);
+    if (!(n <= of) || of > all.length)
+    {
+        throw new Error(`no part ${part} of ${all.length}: 1/4 is the first of four`);
+    }
+    return all.filter((_, at)=>at % of === n - 1);
+}
+
+/**
  * What the list is written on: the waits in it are Cellar's, and its version says less than the
  * commit of the tree linked in, where it is one. @param {Place} place
  */
@@ -692,8 +714,9 @@ if (isMain(import.meta.url))
     const place = argv.includes('--chrome') ? 'chrome' : 'node';
     const listed = baseline(place);
     const writes = argv.includes('--write') || argv.includes('--anew');
-    const named = argv.filter(arg=>!arg.startsWith('--'));
-    for (const scenario of named.length > 0 ? named : Object.keys(listed))
+    const part = option(argv, '--part', undefined);
+    const named = argv.filter(arg=>!arg.startsWith('--') && arg !== part);
+    for (const scenario of partOf(named.length > 0 ? named : Object.keys(listed), part))
     {
         if (!listed[scenario])
         {
@@ -708,6 +731,9 @@ if (isMain(import.meta.url))
         {
             listed[scenario] = argv.includes('--anew') ? anew(runs, listed[scenario])
                 : shrink(measured, listed[scenario]);
+            refuseOutside(listed);
+            writeFileSync(new URL(PLACES[place].list, import.meta.url),
+                `${JSON.stringify({ on: await madeOn(place), scenarios: listed }, null, 1)}\n`);
         }
         const found = writes ? judge(measured, listed[scenario]) : held;
         process.exitCode = found.length > 0 ? 1 : process.exitCode;
@@ -745,12 +771,5 @@ if (isMain(import.meta.url))
         {
             console.log(`  ${line}`);
         }
-    }
-    if (writes)
-    {
-        refuseOutside(listed);
-        const list = { on: await madeOn(place), scenarios: listed };
-        writeFileSync(new URL(PLACES[place].list, import.meta.url),
-            `${JSON.stringify(list, null, 1)}\n`);
     }
 }

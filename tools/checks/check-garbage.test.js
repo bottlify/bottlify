@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     agreed, anew, decide, doubted, grownLines, judge, medianOf, refuseOutside, seesWhatItMade,
-    settled, shrink, unreadLines, whose,
+    settled, shrink, unreadLines, whose, partOf, baseline,
 } from './check-garbage.mjs';
 import { ofKnown } from './garbage-windows.mjs';
 
@@ -318,4 +318,21 @@ test('a listed site grown within the room a run has is named, and accuses nobody
             + ' 73 listed']);
     assert.deepEqual(grownLines({ engine: thread({ [RUN]: 105 }) }, listed), []);
     assert.deepEqual(grownLines({ other: thread({ [RUN]: 999 }) }, listed), []);
+});
+
+test('the parts of a gate are all its scenarios, each once', ()=>{
+    const all = Object.keys(baseline());
+    assert.ok(all.length > 8);
+    for (const of of [1, 2, 4, 5])
+    {
+        const parts = Array.from({ length: of }, (_, n)=>partOf(all, `${n + 1}/${of}`));
+        assert.deepEqual(parts.flat().sort(), [...all].sort());
+        assert.ok(parts.every(part=>part.length >= Math.floor(all.length / of)));
+    }
+    assert.equal(partOf(all, undefined), all);
+    // A part that is none would pass with nothing run.
+    for (const none of ['0/4', '5/4', '1/99', '', 'x'])
+    {
+        assert.throws(()=>partOf(all, none), /no part/);
+    }
 });
