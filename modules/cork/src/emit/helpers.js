@@ -115,8 +115,9 @@ function addDoorstep(m, layout, { width: { carried, regType, slot }, range }){
  */
 function addSlotted(m, layout, hosts){
     const { f64 } = ValType;
-    for (const [at, name] of SLOTTED.entries())
+    for (let at = 0; at < SLOTTED.length; at++)
     {
+        const name = SLOTTED[at];
         const b = new Body();
         /** @type {number[]} */
         const locals = [];
@@ -140,6 +141,7 @@ export function buildHelpersModule(layout, memory = {}, entry = null, slotted = 
     const m = new ModuleBuilder();
     m.importMemory('env', 'memory', { min: 1, max: memory.maxPages, shared: memory.shared,
         index64: layout.address === 'i64' });
+    // cold: once a run
     const hosts = slotted ? SLOTTED.map(name=>m.importFunction('math', name,
         m.type({ params: [], results: [] }))) : [];
     slotted && addSlotted(m, layout, hosts);

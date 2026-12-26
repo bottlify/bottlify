@@ -103,7 +103,6 @@
   "sharedTable"
  ],
  "modules/core/src/layers/bridge/module.js": [
-  "a list to set variables from",
   "an empty default of callGuest",
   "diagnostics",
   "drive",
@@ -131,9 +130,6 @@
  "modules/core/src/layers/cpu/internal/executor.js": [
   "warm"
  ],
- "modules/core/src/layers/cpu/internal/executor.worker.js": [
-  "diagnostics"
- ],
  "modules/core/src/layers/cpu/internal/store-link.js": [
   "getMany",
   "roomFor",
@@ -159,8 +155,7 @@
   "(anonymous)",
   "(anonymous)",
   "diagnostics",
-  "executorRow",
-  "wantExecutor"
+  "executorRow"
  ],
  "modules/core/src/layers/filesystem/internal/iso/source.js": [
   "reader"
@@ -2227,10 +2222,8 @@
  ],
  "modules/core/src/system/signature.js": [
   "(anonymous)",
-  "(anonymous)",
   "an empty default of declarationOf",
   "an empty default of pointersOf",
-  "declarationOf",
   "isDeclared"
  ],
  "modules/core/src/system/slot-rows.js": [
@@ -2300,9 +2293,6 @@
  "modules/cork/src/runtime/forming.js": [
   "formOn"
  ],
- "modules/cork/src/runtime/gone-regions.js": [
-  "cameBack"
- ],
  "modules/cork/src/runtime/held-rows.js": [
   "nameIn"
  ],
@@ -2327,7 +2317,6 @@
   "an empty default of publishBatch",
   "an empty default of publishLater",
   "compileOn",
-  "heldWhole",
   "relinkOne"
  ],
  "modules/cork/src/runtime/record-frame.js": [
