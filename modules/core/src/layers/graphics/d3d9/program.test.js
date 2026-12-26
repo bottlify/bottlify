@@ -2300,9 +2300,7 @@ test('a shader draw into a texture bound to its own sampler samples a copy taken
     assert.deepEqual(h.gpu.errors, [], 'the device took the frame');
     const draw = h.device.diagnostics().lastFrame.find(
         (/** @type {any} */ command)=>command.kind === 'draw');
-    const binding = draw.program.samplerBindings[0];
-    assert.ok(!binding.placeholder);
-    assert.equal(binding.view.texture.descriptor.label, 'target-snapshot');
+    assert.equal(draw.program.set.resources[0].texture.descriptor.label, 'target-snapshot');
 });
 
 test('table fog through a vertex shader without oFog runs over z or w as the projection says,'
@@ -2784,7 +2782,7 @@ test('draws of one state over more textures than a level has materials make noth
             assert.equal(entries[0].resource, views[draw % 24][0].resource);
             assert.deepEqual(entries.map((/** @type {any} */ entry)=>entry.binding), [0, 1]);
         });
-        const named = ['boundBindings', 'bindingListOf', 'keptBindings', 'bindingSetOf',
+        const named = ['boundBindings', 'bindingListOf', 'bindingSetOf',
             'replayProgram', 'preparedThrough', ...fixed ? [] : ['samplerBindingsOf']];
         assert.equal(await bytesMadeIn('/d3d8/render.js', frame, { named }), 0,
             fixed ? 'the fixed stage' : 'a shader');

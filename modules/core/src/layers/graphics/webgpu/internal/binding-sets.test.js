@@ -20,7 +20,7 @@ test('one set for one list of bindings, whatever the caller writes over it after
     entries[0].resource = other;
     const second = sets.of(entries);
     assert.notEqual(set, second);
-    assert.equal(set.entries[0].resource, view, 'the set keeps its own');
+    assert.equal(set.resources[0], view, 'the set keeps its own');
     entries[0].resource = view;
     assert.equal(sets.of(entries), set);
     assert.notEqual(sets.of(entries, 1), set, 'a shorter list is another');

@@ -25,6 +25,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { getHeapSnapshot } from 'node:v8';
 import { bytesPerAwait } from '../../../../../../tools/fixtures/allocation.mjs';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import {
@@ -2326,13 +2327,13 @@ test('a depth texture is drawn into as the depth buffer and sampled as a shadow 
     assert.equal(draws.length, 3);
     for (const draw of draws.slice(1))
     {
-        const binding = draw.stageBindings?.[0] ?? draw.program?.samplerBindings?.[0];
-        assert.ok(binding, 'stage 0 is bound');
-        assert.ok(attachedDepths.has(binding.view.texture),
+        const [view, sampler] = draw.program?.set.resources
+            ?? [draw.stageBindings[0].view, draw.stageBindings[0].sampler];
+        assert.ok(attachedDepths.has(view.texture),
             'the texture drawn into as the depth buffer');
-        assert.equal(binding.view.texture.descriptor.label, 'texture');
-        assert.equal(binding.view.viewDescriptor?.aspect, 'depth-only');
-        assert.equal(binding.sampler.descriptor.compare, 'less-equal');
+        assert.equal(view.texture.descriptor.label, 'texture');
+        assert.equal(view.viewDescriptor?.aspect, 'depth-only');
+        assert.equal(sampler.descriptor.compare, 'less-equal');
     }
     const modules = h.gpu.of('createShaderModule').map((/** @type {any} */ call)=>
         call.descriptor.code).join('\n');
@@ -3047,4 +3048,75 @@ test('UpdateTexture sends each level of a new texture once', async()=>{
     await h.present();
     assert.deepEqual(gpu.of('writeTexture').map((/** @type {any} */ { destination })=>
         destination.mipLevel), [0, 1, 2, 3]);
+});
+
+/** The objects alive now: records, lists and their stores, not strings, numbers or code. */
+const objectsAlive = async()=>{
+    const { snapshot, nodes } = await new Response(/** @type {any} */ (getHeapSnapshot())).json();
+    const { node_fields: fields, node_types: types } = snapshot.meta;
+    const at = fields.indexOf('type');
+    const [object, array] = ['object', 'array'].map(type=>types[at].indexOf(type));
+    let alive = 0;
+    for (let node = at; node < nodes.length; node += fields.length)
+    {
+        alive += nodes[node] === object || nodes[node] === array ? 1 : 0;
+    }
+    return alive;
+};
+
+/**
+ * How many objects more are alive after fifty frames than after two, whose draws sample one
+ * texture to eight: as many draws of each in every frame, or another share in each.
+ *
+ * @param {boolean} changing
+ */
+const objectsGrown = async changing=>{
+    const h = harness({ width: 8, height: 8 });
+    const { device, gpu } = h;
+    /** @type {{ texture?: any }} */
+    const made = {};
+    assert.equal(device.CreateTexture(4, 4, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made), D3D_OK);
+    // ps_2_0 of `count` samplers: dcl t0; dcl_2d sN; texld r0, t0, sN; mov oC0, r0.
+    const shaders = [1, 2, 4, 8].map(count=>{
+        /** @type {{ shader?: any }} */
+        const shader = {};
+        const stages = Array.from({ length: count }, (_, stage)=>stage);
+        assert.equal(device.CreatePixelShader(Uint32Array.of(0xffff0200, 0x0200001f, 0x80000000,
+            0xb00f0000, ...stages.flatMap(stage=>[0x0200001f, 0x90000000, 0xa00f0800 + stage]),
+            ...stages.flatMap(stage=>[0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800 + stage]),
+            0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff), shader), D3D_OK);
+        stages.forEach(stage=>assert.equal(device.SetTexture(stage, made.texture), D3D_OK));
+        return shader.shader;
+    });
+    assert.equal(device.SetFVF(FVF.XYZRHW | 1 << FVF.TEXCOUNT_SHIFT), D3D_OK);
+    const triangle = new Uint8Array(3 * 24);
+    const frame = async(/** @type {number} */ index)=>{
+        assert.equal(device.BeginScene(), D3D_OK);
+        for (let draw = 0; draw < 64; draw++)
+        {
+            device.SetPixelShader(shaders[changing && draw < index * 13 % 64 ? index % 4
+                : draw % 4]);
+            device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle, 24);
+        }
+        assert.equal(device.EndScene(), D3D_OK);
+        await h.present();
+        gpu.reset();
+    };
+    /** @type {number[]} */
+    const alive = [];
+    for (let index = 0; index < 50; index++)
+    {
+        await frame(index);
+        index === 1 || index === 49 ? alive.push(await objectsAlive()) : null;
+    }
+    assert.deepEqual(gpu.errors, []);
+    return alive[1] - alive[0];
+};
+
+test('draws that sample now one texture and now eight keep no more objects than those that always'
+    + ' sample as many', async()=>{
+    await objectsGrown(true);
+    // What a frame's figures are kept in, for a while, is in both.
+    const [changing, steady] = [await objectsGrown(true), await objectsGrown(false)];
+    assert.ok(changing < steady + 40, `${changing} and ${steady}`);
 });

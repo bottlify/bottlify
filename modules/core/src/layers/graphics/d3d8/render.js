@@ -85,7 +85,7 @@ import { storedToHalves } from '../d3d9/half.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { Mark } from '../internal/mark.js';
 import { DirtyLevels } from './dirty-levels.js';
-import { BindingLists, FrameCommands, blankBindings } from './frame-commands.js';
+import { FrameCommands, blankBindings } from './frame-commands.js';
 import { WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
 import {
@@ -7275,7 +7275,7 @@ export function createRenderer(options){
     };
     const madeArena = ()=>{
         const arena = Object.assign(createUniformArena(1 << 16, holds),
-            { draws: /** @type {any[]} */ ([]), bindings: new BindingLists(),
+            { draws: /** @type {any[]} */ ([]),
                 recording: /** @type {any} */ (null) });
         arena.recording = blankRecording(arena);
         madeArenas.push(arena);
@@ -7407,7 +7407,6 @@ export function createRenderer(options){
             arena.reset();
             const recorded = arena.recording;
             recorded.commands.clear();
-            arena.bindings.clear();
             recorded.pending = recorded.pass = recorded.viewport = recorded.scissor = null;
             recorded.surface = recorded.shots = recorded.told = null;
             recorded.pipelineCount = recorded.bytes = recorded.drawsTaken = recorded.replays = 0;
@@ -9575,6 +9574,10 @@ export function createRenderer(options){
      * never reaches.
      */
     const shownDraws = ()=>{
+        const byView = new Map([...roster].filter(({ gpu })=>gpu).flatMap(({ gpu, texture })=>
+            [gpu.view, gpu.srgbView, depthViews.get(gpu)].map(view=>[view, texture])));
+        /** The program's texture a view is of, none for a placeholder's. @param {any} view */
+        const textureSeen = view=>byView.get(view) ?? null;
         if (lastShown === null)
         {
             return { lines: [], sceneDraws: 0, scene: null };
@@ -9612,9 +9615,12 @@ export function createRenderer(options){
             seen.count++;
             seen.last = lines.length;
             into.set(target, seen);
-            const bound = (command.stageBindings ?? []).map((/** @type {any} */ binding)=>
-                (!binding.placeholder && binding.texture ? describeTexture(binding.texture) : '-'))
-                .join(' ');
+            const bound = (command.program ? command.program.set.resources
+                .filter((/** @type {any} */ _, /** @type {number} */ k)=>k % 2 === 0)
+                .map(textureSeen)
+                : command.stageBindings.map((/** @type {any} */ binding)=>(binding.placeholder
+                    ? null : binding.texture))).map((/** @type {any} */ texture)=>
+                (texture ? describeTexture(texture) : '-')).join(' ');
             const offscreen = target !== lastShown.surface;
             intoTexture.push(offscreen);
             // The constants as the draw's own blocks hold them: what reached
@@ -9901,7 +9907,8 @@ export function createRenderer(options){
         command.state = prepared.state;
         command.uniforms = prepared.uniforms;
         const bindings = unsampledTargets(model, prepared.stageBindings, prepared.state);
-        command.stageBindings = bindings;
+        // A shader draw's are its set alone: the list prepared is the next draw's too.
+        command.stageBindings = prepared.program ? NO_TEXTURES : bindings;
         command.program = null;
         if (prepared.program)
         {
@@ -9910,9 +9917,6 @@ export function createRenderer(options){
             program.source = from.source;
             copyList(program.vertexBlocks, from.vertexBlocks);
             copyList(program.pixelBlocks, from.pixelBlocks);
-            // The frame's own, the list prepared being the next draw's too.
-            program.samplerBindings = command.stageBindings
-                = keptBindings(frame.arena.bindings.take(bindings.length), bindings);
             program.set = drawSampled.setOf(bindings, bindingSetOf);
             program.held = from.held;
         }
@@ -10063,22 +10067,6 @@ export function createRenderer(options){
      */
     const bindingListOf = (lists, count)=>{
         return lists[count] ??= blankBindings(count);
-    };
-    /** @param {any[]} into @param {readonly any[]} from  as many */
-    const keptBindings = (into, from)=>{
-        for (let index = 0; index < from.length; index++)
-        {
-            const own = into[index];
-            const bound = from[index];
-            own.stage = bound.stage;
-            own.binding = bound.binding;
-            own.texture = bound.texture;
-            own.record = bound.record;
-            own.view = bound.view;
-            own.sampler = bound.sampler;
-            own.placeholder = bound.placeholder;
-        }
-        return into;
     };
     /** @template T @param {T[]} into @param {readonly T[]} from */
     const copyList = (into, from)=>{

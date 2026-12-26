@@ -116,33 +116,6 @@ const blankBinding = ()=>({ stage: 0, binding: 0, texture: /** @type {any} */ (n
 /** @param {number} count */
 export const blankBindings = count=>Array.from({ length: count }, blankBinding);
 
-/**
- * The lists of what a frame's draws sample, as many of each length as a frame had of it. Each
- * draw's record kept a list of every length it had ever had, and went on making them for as long
- * as a game's draws changed places.
- */
-export class BindingLists {
-    /** @type {Kept<ReturnType<typeof blankBindings>>[]} */
-    #byLength = [];
-
-    /** A list of `count`, the frame's: the caller writes all of it. @param {number} count */
-    take(count){
-        while (this.#byLength.length <= count)
-        {
-            const length = this.#byLength.length;
-            this.#byLength.push(new Kept(()=>blankBindings(length)));
-        }
-        return this.#byLength[count].take();
-    }
-
-    clear(){
-        for (let length = 0; length < this.#byLength.length; length++)
-        {
-            this.#byLength[length].clear();
-        }
-    }
-}
-
 export class FrameCommands {
     /** The first `length` are the frame's. @type {any[]} */
     items = [];
