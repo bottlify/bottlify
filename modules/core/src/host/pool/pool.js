@@ -85,11 +85,10 @@ const SERVING = 1, FORGET = 0, RETURNED = -1;
  *     journalSize?: number, driver?: Partial<import('./driver.js').DriverSettings>,
  *     run: RunMemory }} options
  *     open: a new translation worker; run: where each worker's busy cell lies; perProcess:
- *     workers at most for one process (the host's concurrency); capacity: workers the run
- *     holds at most before one joins a process (perProcess when not given), a process's first
- *     lent past it; windowMs: how often the driver reads the workers; restAfterMs: how long
- *     a process's workers sit idle before it gives back its first; keepsFirst: one that had
- *     work for its first keeps it, as its thread has no emitter to go on by
+ *     workers at most for one process; capacity: those the run holds before one joins a process
+ *     (perProcess when not given), a first lent past it; windowMs: how often the driver looks;
+ *     restAfterMs: how long a process's workers idle before its first goes; keepsFirst: not one
+ *     it had work for, its thread having no emitter
  */
 export function createTranslatorPool({ open, perProcess, capacity, windowMs = 500,
     restAfterMs = 5000, keepsFirst = false, now = ()=>performance.now(), journalSize = 256,
@@ -171,15 +170,13 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
     /** @type {PoolEntry[]} */
     const entries = [];
     /**
-     * By process: how it is reached, its workers (its first first), the
-     * workers opening for it, since when all of them were idle, whether it
-     * waits for one, and its demand as last read.
+     * By process: how it is reached, its workers (its first first), those opening for it, since
+     * when all were idle, whether it waits for one, its demand as last read, whether it had
+     * code translated or asked for it, and what its workers did in the last window, written over.
      *
      * @typedef {{ reach: PoolProcess, workers: PoolEntry[], joining: number,
-     *     idleSince: number | null, wanting: boolean, demandSeen: number,
-     *     started: boolean, used: boolean, sample: import('./driver.js').ProcessSample }} Borrower
-     *     `used`: it had code translated, or asked for it; `sample`: what
-     *     its workers did in the last window, written over at each
+     *     idleSince: number | null, wanting: boolean, demandSeen: number, started: boolean,
+     *     used: boolean, sample: import('./driver.js').ProcessSample }} Borrower
      */
     /** @type {Map<number, Borrower>} */
     const processes = new Map();
