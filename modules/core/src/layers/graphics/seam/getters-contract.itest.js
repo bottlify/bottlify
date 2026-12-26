@@ -656,6 +656,31 @@ const createTexture = (version, name)=>({
 });
 
 /**
+ * The shader constants of a version: what a call's name ends with, how many registers there are
+ * and the words of each.
+ *
+ * @param {Version} version @returns {[string, number, number][]}
+ */
+const constantsOf = version=>(version.nine
+    ? ['Vertex', 'Pixel'].flatMap(stage=>/** @type {[string, number, number][]} */ ([
+        [`${stage}ShaderConstantF`, stage === 'Vertex' ? 256 : 224, 4],
+        [`${stage}ShaderConstantI`, 16, 4], [`${stage}ShaderConstantB`, 16, 1]]))
+    : [['VertexShaderConstant', 256, 4], ['PixelShaderConstant', 8, 4]]);
+
+/**
+ * Four registers read back, all a process's room for an answer holds.
+ *
+ * @param {string} name @param {number} start @param {number} width  words of one
+ * @param {number} [count] @param {boolean} [none]  with no pointer
+ * @returns {Step}
+ */
+const getConstants = (name, start, width, count = 4, none = false)=>({
+    label: `Get${name}(${hex(start)}, ${none ? 'NULL' : count})`,
+    run: m=>m.call('device', `Get${name}`, [start, none ? 0 : OUT, count],
+        { out: 4 * width * 4 }),
+});
+
+/**
  * Every getter over the whole of its domain, edges included: what the
  * process answers for each.
  *
@@ -682,6 +707,9 @@ const sweep = (version, states)=>{
         ...TEXTURE_NAMES.flatMap(texture=>[...Array.from({ length: 6 }, (unused, level)=>level),
             ...EDGE_LEVELS].map(level=>get.levelDesc(texture, level))),
         ...TEXTURE_NAMES.map(texture=>get.levelDesc(texture, 0, true)),
+        ...constantsOf(version).flatMap(([name, registers, width])=>
+            Array.from({ length: registers / 4 + 1 }, (unused, k)=>
+                getConstants(name, k * 4, width))),
     ];
     return {
         label: 'every getter',
@@ -834,6 +862,24 @@ function randomStep(version, states, rng, skip){
         }],
         ['GetSamplerState', version.nine ? 10 : 0, ()=>get.samplerState(sampler(), samplerType(),
             none())],
+        ['SetConstants', 10, ()=>{
+            const [name, registers, width] = rng.pick(constantsOf(version));
+            const start = rng.chance(0.8) ? rng.int(8) : registers - rng.int(5);
+            const count = rng.int(5);
+            const words = Array.from({ length: Math.max(count * width, 1) }, ()=>value(rng));
+            const how = through('SetConstants');
+            return { label: `Set${name}(${hex(start)}, ${words.map(hex).join(' ')}, ${count})`
+                + `${how.host ? ' host' : ''}`,
+            run: m=>{
+                m.put(words);
+                return m.call('device', `Set${name}`, [start, DATA, count], how);
+            } };
+        }],
+        ['GetConstants', 6, ()=>{
+            const [name, registers, width] = rng.pick(constantsOf(version));
+            return getConstants(name, rng.chance(0.8) ? rng.int(8) : registers - rng.int(5), width,
+                rng.int(5), none());
+        }],
         ['SetViewport', 6, ()=>{
             const words = viewport(rng, skip.has('signalling NaN viewport'));
             const how = through('SetViewport');
@@ -1139,7 +1185,7 @@ function gate(version, options, seeds, length, skip){
 const KNOWN = new Set();
 
 const SEEDS = Array.from({ length: 12 }, (unused, i)=>1 + i);
-const LENGTH = 300;
+const LENGTH = 400;
 
 /**
  * Asserts the gate found nothing, and that it reached what it is for: each
@@ -1180,6 +1226,7 @@ function passed(version, { wrong, split }){
     }
     const setters = ['SetRenderState', 'SetTransform', 'SetTextureStageState', 'SetViewport',
         ...(version.nine ? ['SetSamplerState'] : ['SetVertexShader', 'SetPixelShader'])];
+    setters.push(...constantsOf(version).map(([name])=>`Set${name}`));
     for (const name of setters)
     {
         assert.ok(split('device', name).guest > 10, `${name} taken in the ring`);
