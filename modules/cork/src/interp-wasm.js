@@ -8,28 +8,20 @@
  * The interpreter tier in wasm, over cork's own memory: `interp-wasm.c`, built
  * by `scripts/build-interp-wasm.mjs` into `interp-wasm.bytes.js`.
  *
- * The JavaScript interpreter (`interp.js`) decodes a run of instructions into
- * records and compiles each to closures on its first visit, and the records,
- * closures and their garbage were most of what code run a handful of times
- * cost -- a loading phase's first pass, a routine that rewrites itself. This
- * tier runs the integer instruction set straight from guest memory with the
- * flags kept lazy, x87 and SSE as `ir-x87.js` and `ir-simd.js` model them, and
- * leaves the rest -- MMX's rare forms, the rare and system ones -- to the JavaScript
- * interpreter an instruction at a time: `run` answers `WasmExit.UNSUPPORTED`
- * with eip at the instruction, unexecuted.
+ * It runs instructions straight from guest memory, decoded as they are met, with the flags kept
+ * lazy, x87 and SSE as `ir-x87.js` and `ir-simd.js` model them. Records and closures made of code
+ * run a handful of times, and their garbage, were most of what it cost in JavaScript (`interp.js`,
+ * the reference it is tested against). What it has no code for `run` answers as
+ * `WasmExit.UNSUPPORTED`, eip at the instruction, nothing of it run.
  *
- * It keeps the host's hotness counts and its ring of recent run starts in an
- * area of the memory past the tables (`WASM_INTERPRETER_AREA` bytes), so both
- * interpreters count the same starts, and it looks a jump's target up in the
- * entry hash translated code probes: a start with a region leaves the run.
+ * It keeps the counts of hot starts and the ring of recent ones past the tables
+ * (`WASM_INTERPRETER_AREA` bytes), and looks a jump's target up in the entry hash translated code
+ * probes: a start with a region leaves the run.
  *
- * Over a 64-bit layout it is the same source built with LONG defined
- * (`interp-wasm64.bytes.js`): long mode's tier, whose reference is `ir64.js`
- * and which leaves what it does not run to `interp64.js` the same way, RIP at
- * the instruction. Over a space past 4 GiB (`spaceLayout`) it is that build with
- * SPACE defined (`interp-wasm-space.bytes.js`): an address is a quadword whole,
- * its frame found by it, and code is known to the hash, the counts and the ring
- * by its offset in the code block, as the translator knows it.
+ * Over a 64-bit layout it is the same source built with LONG defined, whose reference is `ir64.js`.
+ * Over a space past 4 GiB (`spaceLayout`) SPACE is defined too: an address is a quadword whole, its
+ * frame found by it, and code is known to the hash, the counts and the ring by its offset in the
+ * code block, as the translator knows it.
  */
 
 import { bufferReaching } from '@bottlify/cellar';
@@ -44,7 +36,7 @@ import { withSharedMemoryImport } from './wasm/shared-import.js';
 export const WasmExit = Object.freeze({
     /** The budget is spent. */
     BUDGET: 1,
-    /** The instruction at eip is the JavaScript interpreter's; nothing of it ran. */
+    /** There is no code for the instruction at eip; nothing of it ran. */
     UNSUPPORTED: 2,
     /** A `hlt` retired; eip is past it. */
     HALT: 3,
@@ -92,10 +84,6 @@ const HOST_MATH = Object.freeze({
     sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2, expm1: Math.expm1,
     log2: Math.log2, log1p: Math.log1p,
 });
-
-/** What the process's hosts ran on the JavaScript interpreter before one started the tier: its
- * start is paid once a process, so the stretch that waits for it to pay is the process's too. */
-const stretch = { work: 0 };
 
 /** The word `rdrand` fills. */
 const RANDOM = new Uint32Array(1);
@@ -213,7 +201,7 @@ function wasmModule(key, shared, build){
  *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; statics: where the
  *     instance's `WASM_INTERPRETER_STATICS` bytes, its data and stack, lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out; precise: the engine's `precise`,
- *     the x87 bookkeeping games do not read kept as the JavaScript interpreter keeps it;
+ *     the x87 bookkeeping games do not read kept too;
  *     atomic: the engine's `atomic`, a locked instruction's store made one step with its read;
  *     lowHash: over a space whose code block is past 4 GiB, the entry hash of the
  *     runtime for the block below it (`spaceLayout`), whose code is then counted and entered
@@ -244,10 +232,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
     {
         return null;
     }
-    // The module is decoded, compiled and instantiated at the first run, not
-    // here: a process whose programs the JavaScript interpreter carries alone
-    // (their first stretch) never pays for it, nor for the optimising compile
-    // the wasm engine gives `run` once it has looped a few hundred times.
+    // The module is decoded, compiled and instantiated at the first run, not here.
     // The exports are taken out once, not looked up on the exports object at
     // every run: a run is a crossing a region's every untranslated exit may make.
     /** @type {((budget: number) => number) | null} */
@@ -309,7 +294,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
             place(codeRangesAt(layout)), place(layout.tables + Tables.HASH),
             layout.hashShift ?? 16, place(layout.regs), place(layout.eip), place(layout.eflags),
             place(layout.fsBase), place(area), HOT_SLOTS, hotThreshold,
-            // No port a byte or a word can name: every `out` is left to the JavaScript tier.
+            // Past what a byte or a word can name: every port is the trap port then.
             trapPort ?? 0x10000, parkBase >>> 0, place(mmuAt(layout)));
         if (long)
         {
@@ -390,7 +375,5 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
             compiled.set(key, seed.module);
             return true;
         },
-        started: ()=>compiled.size > 0,
-        stretch,
     };
 }

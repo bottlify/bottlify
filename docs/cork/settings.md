@@ -61,7 +61,7 @@ the reference arm of a differential gate.
 | `translate` | `true` | `false` interprets everything: the reference a translated run is compared with. |
 | `leaveOut` | `[]` | Instruction classes (`'x87'`, `'mmx'`, `'sse'`) left to the interpreter. |
 | `interpretRange` | none | `[from, to)`: addresses left to the interpreter. |
-| `wasmInterpreter` | `true` | `false` runs the JavaScript interpreter alone (the core's host). |
+| `wasmInterpreter` | `true` | `false` runs what is not translated on the interpreter in JavaScript, the reference the wasm one is tested against (the core's host). |
 | `precise` | `false` | x87 exception flags, signalling NaNs, underflow, C1 and the flags an instruction leaves undefined kept as the processor keeps them; the conformance tests and the hardware corpus turn it on. |
 | `exactNaN` | `false` | Every NaN a float operation makes carries x86's sign, not the host's. |
 | `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table; `true`, named, has the run on JavaScriptCore too. |
@@ -111,7 +111,7 @@ default is the product's.
 | --- | --- | --- |
 | `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
 | `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store: a short program judges the translator. Its reads are tested from the start, a game's from its first fault on: `checkReads: null` has that, and `false`, none ever tested, is no game's. What the translator refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
-| `emitRust` | `false` | The trial emitter in Rust asked first for each region a translation worker emits, the JavaScript taking what it leaves: the same modules (`emitters` in the diagnostics). Each worker takes 8 MiB of the run's memory for it, touched as far as a region needs. `'counted'`: the JavaScript alone, counted as with it; `'layers'`: what the regions left need counted too, which makes garbage; `'alone'`: neither the workers nor the threads that run the program load an emitter in JavaScript (`index-rust.js`), 32-bit code alone; what waits for a translator is interpreted meanwhile, and what the Rust has no code for is a loss and the interpreter's, as is all of it where no translator can be opened. |
+| `emitRust` | `false` | The trial emitter in Rust asked first for each region a translation worker emits, the JavaScript taking what it leaves: the same modules (`emitters` in the diagnostics). Each worker takes 8 MiB of the run's memory for it, touched as far as a region needs. `'counted'`: the JavaScript alone, counted as with it; `'layers'`: what the regions left need counted too, which makes garbage; `'alone'`: a worker with no emitter in JavaScript loaded, 32-bit code alone, what it has no code for a loss and the interpreter's. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `cutStored` | `true` | Regions are cut out of a stored batch while that is less than the batch; `false` takes each batch whole. |
@@ -151,7 +151,6 @@ default is the product's.
 | `yieldChunk` | 2^24 | `createMachine` alone (cork's machine for its tests): the instructions translated code runs at a time. |
 | `lowBlock` | `true` | The core's host: over a space whose code block is past 4 GiB, the block below it translated by a runtime of its own (`twoBlockRuntime`); false leaves its code to the interpreter tier. |
 | `sliceMs` | 8 | How long an interpreting slice may take. |
-| `wasmInterpreterAfter` | 8192 | Work the JavaScript interpreter does before the wasm tier takes over. |
 | `clock` | `host` | The clock the cork host and the translator decide by. `virtual`: the instructions the guest retired, a million a millisecond, for a slice's length, the time-stamp counter and a page's rewrites, the translation done on the engine thread. The same program then translates and runs the same code on any machine however busy it is; the time it took is the machine's alone. For stands, not the product. |
 <!-- /settings -->
 

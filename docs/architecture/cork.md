@@ -277,8 +277,10 @@ for the access keeps testing one window for several (`closedReached`).
   solo turn of ten quanta) is in [`core/configuration.md`](../core/configuration.md#kernel). While
   other executors run threads, a solo turn comes only where their calls interrupt the process's
   slice.
-- **Two interpreters.** The first 8192 units of a process's work (instructions, plus 128 for each new
-  jump target) run on the JS interpreter, the rest on the wasm interpreter.
+- **One interpreter.** What is not translated yet runs on the interpreter in wasm
+  (`interp-wasm.c`), from the first instruction. The one in JavaScript is the reference it is tested
+  against, form by form (`interp-wasm-forms.test.js`), and a debug run's write trace; an engine
+  entry without an emitter in JavaScript (`index-rust.js`) does not load it.
 - **Memory and self-modifying code.** Every access goes through the frame table
   ([`roadmap/mmu.md`](../../roadmap/mmu.md)), a 64 KiB frame of the address space to where it lies
   in the RAM; a frame nothing is mapped to, or holding a page the program or the engine closed,
@@ -293,8 +295,7 @@ for the access keeps testing one window for several (`closedReached`).
   them is closed; a loop's window keeps the page it found open while it stays in it, until the
   run leaves translated code or a call comes back, so a page the program closes in a host call
   faults on the next turn and one another executor closes at this one's next slice. A frame paged out or trimmed is read on no tier: translated code and the
-  wasm interpreter leave at the access, and the JS interpreter asks the host to bring the frame
-  back (`frameAway`) before it reads. While the table is the identity - no space
+  interpreter leave at the access, and the host brings the frame back before it is made again. While the table is the identity - no space
   (`cpu.space` false), or a table no host has written past it - translated code addresses guest
   memory flat, each access at its address in the RAM with no entry read, an untested read
   wrapping into the RAM as before the frame table, and a frame with a closed page turning every
@@ -485,8 +486,8 @@ for the access keeps testing one window for several (`closedReached`).
   with locked instructions (`tools/checks/check-lock-release.mjs`).
 - **Exact exceptions.** A region exits right before the faulting instruction, with its EIP and
   registers. Division by zero gives #DE, an unknown instruction #UD, an access to a page the program cannot
-  reach #PF with its address (translated code leaves, and the JavaScript interpreter runs the
-  instruction once more to name the address), a jump below `0x10000` (a call through a null
+  reach #PF with its address (translated code leaves, and the interpreter runs the instruction once
+  more to name the address), a jump below `0x10000` (a call through a null
   pointer, say) #PF. The first 64 KiB are closed, so a read through a null pointer is a #PF
   too, as the .NET runtime's JIT counts on; translated reads test their page from the run's
   first fault on a closed page, and one translated warm before it reads zeros there

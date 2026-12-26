@@ -51,8 +51,7 @@ function host(config = {}){
         entryVector: 0x7000,
         initialStack: 0x300000,
         ...rest,
-        cork: { sliceMs: Infinity, ...cork },
-    });
+        cork: { sliceMs: Infinity, ...cork } });
 }
 
 /** A space's RAM in these tests: the guest's frames and its process's tables, a run of them. */
@@ -287,8 +286,7 @@ for (const bits of [32, 64])
                         }
                         slices++;
                         return interpret(state, budget, hooks);
-                    },
-                } });
+                    } } });
             assert.ok(h.back(0x20000, 0x30000));
             if (bits === 64)
             {
@@ -354,7 +352,7 @@ for (const wasmInterpreter of [false, true])
         // it slid through zeroes into the entry vector and ran it -- on the wasm
         // tier, through zeroes into whatever lay above.
         const h = host({ noExecuteBelow: 0x10000,
-            cork: { wasmInterpreter, wasmInterpreterAfter: 0 } });
+            cork: { wasmInterpreter } });
         // mov eax, [0x100]; xor ecx, ecx; call ecx -- at 0x20000.
         load(h, 0x20000, [0xa1, 0x00, 0x01, 0x00, 0x00, 0x31, 0xc9, 0xff, 0xd1, 0xf4]);
         h.writePhysical(0x100, Uint8Array.of(0x78, 0x56, 0x34, 0x12));
@@ -593,7 +591,7 @@ test('physical snapshots stay independent within and across frames', async()=>{
 
 for (const [tier, cork] of /** @type {[string, any][]} */ ([
     ['JavaScript', { wasmInterpreter: false }],
-    ['wasm', { wasmInterpreter: true, wasmInterpreterAfter: 0 }],
+    ['wasm', { wasmInterpreter: true }],
     ['translated', {}],
 ]))
 {
@@ -642,9 +640,8 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 // untested faults there too, one that ran warm before it included.
 for (const [tier, cork] of /** @type {[string, any][]} */ ([
     ['JavaScript', { wasmInterpreter: false }],
-    ['wasm', { wasmInterpreter: true, wasmInterpreterAfter: 0 }],
-    ['translated, reads tested', { checkReads: true, wasmInterpreter: true,
-        wasmInterpreterAfter: 0 }],
+    ['wasm', { wasmInterpreter: true }],
+    ['translated, reads tested', { checkReads: true, wasmInterpreter: true }],
 ]))
 {
     test(`a read of the null range faults with its address, on the ${tier} tier`, ()=>{
@@ -687,7 +684,7 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 // translator leaves untested still faults there, warm or not.
 for (const [tier, cork] of /** @type {[string, any][]} */ ([
     ['JavaScript', { wasmInterpreter: false }],
-    ['wasm', { wasmInterpreter: true, wasmInterpreterAfter: 0 }],
+    ['wasm', { wasmInterpreter: true }],
     ['translated', {}],
 ]))
 {
@@ -830,7 +827,7 @@ for (const tier of ['JavaScript', 'wasm', 'translated'])
     test(`a frame paged out comes back on its next access, on the ${tier} tier`, async()=>{
         const pageFile = testPageFile();
         const h = spaceHost({ pageFile, run: await spaceRun(), cork: {
-            wasmInterpreter: tier !== 'JavaScript', wasmInterpreterAfter: 0,
+            wasmInterpreter: tier !== 'JavaScript',
             hotThreshold: tier === 'translated' ? 1 : 1e9 } });
         assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
         assert.equal(h.back(0x40000000, 0x40010000), true);
@@ -1385,7 +1382,7 @@ for (const bits of [32, 64])
             + ` later slice, the thread not held: ${bits}-bit, ${tier} tier`, async()=>{
             const h = spaceHost({ run: await spaceRun(), ...bits === 64
                 ? { bits: 64, space: SPACE_64 } : {}, cork: {
-                wasmInterpreter: tier !== 'JavaScript', wasmInterpreterAfter: 0,
+                wasmInterpreter: tier !== 'JavaScript',
                 hotThreshold: tier === 'translated' ? 1 : 1e9 } });
             assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
             // Its bytes `frame & 0xff`: 0x05 for both.
@@ -1497,7 +1494,7 @@ for (const bits of [32, 64])
                     + ` ${bits}-bit, ${tier} tier`, async()=>{
                     const h = spaceHost({ run: await spaceRun(), ...bits === 64
                         ? { bits: 64, space: SPACE_64 } : {}, cork: {
-                        wasmInterpreter: tier !== 'JavaScript', wasmInterpreterAfter: 0,
+                        wasmInterpreter: tier !== 'JavaScript',
                         hotThreshold: tier === 'translated' ? 1 : 1e9 } });
                     assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
                     const data = bits === 64 ? 0x300050000 : 0x40050000;
@@ -2305,7 +2302,7 @@ for (const [bits, away] of /** @type {const} */ ([[32, false], [64, false], [32,
         const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
             window: 2 ** 31 } }), ...bits === 64 ? { bits, space: SPACE_64 } : {},
         stack: [STACK - 0x10000, STACK + 0x10000],
-        cork: { flatSpace: true, looseStacks: true, clock: 'virtual', wasmInterpreterAfter: 0,
+        cork: { flatSpace: true, looseStacks: true, clock: 'virtual',
             hotThreshold: 128 } });
         for (const at of [LOOP, STACK - 0x10000, STACK, WORDS, OFF - 0x10000, OFF])
         {
@@ -3053,9 +3050,8 @@ test('a call into code left untranslated runs on the wasm tier in place, not thr
         /** @param {boolean} wasmInterpreter */
         const run = async wasmInterpreter=>{
             const h = host({
-                cork: { wasmInterpreter, wasmInterpreterAfter: 0, leafCalls: false,
-                    volatileAfter: 1, volatileHoldMs: 1e9 },
-            });
+                cork: { wasmInterpreter, leafCalls: false,
+                    volatileAfter: 1, volatileHoldMs: 1e9 } });
             // mov ecx, CALLS; L: call F; dec ecx; jnz L; hlt - where F is mov [F + 7], cl;
             // mov dl, imm8; ret: a routine that writes another byte into its own code at every
             // call, left to the interpreter once a write has dropped its region.
@@ -3084,8 +3080,7 @@ test('a call into code left untranslated runs on the wasm tier in place, not thr
 test('the status words the wasm tier stores unless precise are counted in the diagnostics', ()=>{
     for (const precise of [false, true])
     {
-        // The tier from the first instruction, not after the JavaScript interpreter's stretch.
-        const h = host({ cork: { translate: false, precise, wasmInterpreterAfter: 0 } });
+        const h = host({ cork: { translate: false, precise } });
         // fld1; fnstsw ax; hlt
         load(h, 0x11000, [0xd9, 0xe8, 0xdf, 0xe0, 0xf4]);
         assert.equal(h.runSlice(100), 3);
@@ -3311,7 +3306,7 @@ test('the interpreter forgets the runs it no longer meets as the program goes on
 test('a function translated at one x87 top is asked for at another it is called at later on',
     async()=>{
         await engine.loadInterpreter();
-        const h = host({ cork: { worker: false, wasmInterpreterAfter: 0, leafCalls: false } });
+        const h = host({ cork: { worker: false, leafCalls: false } });
         const [MAIN, F] = [0x11000, 0x14000];
         const le = (/** @type {number} */ value)=>[...new Uint8Array(
             Uint32Array.of(value).buffer)];
@@ -3569,94 +3564,26 @@ test('a tight loop run with no frame to feed the translator is translated in its
         `translated share ${h.cork().counters().translatedShare}`);
 });
 
-/**
- * The engine with what each interpreter retires counted, its wasm tier's
- * process-wide stretch and start standing for a process of its own: a fresh
- * one, whatever tests ran in this one before.
- */
-function countingEngine(){
-    const retired = { js: 0, wasm: 0 };
-    const stretch = { work: 0 };
-    let started = false;
-    const counting = {
-        ...engine,
-        /** @param {any} state @param {number} budget @param {any} hooks */
-        interpret(state, budget, hooks){
-            const before = state.retired;
-            try
-            {
-                return engine.interpret(state, budget, hooks);
-            }
-            finally
-            {
-                retired.js += state.retired - before;
-            }
-        },
-        /** @param {any} options */
-        createWasmInterpreter(options){
-            const tier = engine.createWasmInterpreter(options);
-            return tier && { ...tier, stretch, started: ()=>started,
-                run(/** @type {number} */ budget){
-                    started = true;
-                    const code = tier.run(budget);
-                    retired.wasm += tier.retired();
-                    return code;
-                } };
-        },
-    };
-    return { counting, retired };
-}
-
-/** mov ecx, n; L: dec ecx; jnz L; hlt -- 2n + 2 instructions, one jump target. */
-const countdown = (/** @type {number} */ n)=>[0xb9, n & 0xff, n >>> 8 & 0xff, n >>> 16, 0,
-    0x49, 0x75, 0xfd, 0xf4];
-
-/**
- * Runs a program to its halt on a fresh host of a counting engine, and
- * answers what each interpreter retired for it.
- *
- * @param {ReturnType<typeof countingEngine>} counted @param {number[]} code
- * @param {Record<string, unknown>} [cork]
- */
-function runCounted(counted, code, cork = {}){
-    const before = { ...counted.retired };
-    const h = host({ engine: counted.counting, cork: { translate: false, ...cork } });
-    load(h, 0x11000, code);
-    // To its halt, however many slices: an interpreted slice also ends on time.
-    for (let slices = 0; !h.halted() && slices < 1000; slices++)
-    {
-        h.runSlice(100_000);
-    }
-    assert.ok(h.halted());
-    return { js: counted.retired.js - before.js, wasm: counted.retired.wasm - before.wasm };
-}
-
-test('the JavaScript interpreter carries a process\'s first stretch, the wasm tier the rest', ()=>{
-    assert.deepEqual(runCounted(countingEngine(), countdown(2000)), { js: 4002, wasm: 0 },
-        'a program this short never starts the tier');
-    const long = runCounted(countingEngine(), countdown(10_000));
-    assert.equal(long.js + long.wasm, 20_002);
-    assert.ok(long.js > 8000 && long.js <= 8192, `the stretch, then the tier: ${long.js}`);
-    // 200 short jumps, each to the next four bytes on: every one a target new to the
-    // interpreter, each in a count slot of its own.
-    const chain = runCounted(countingEngine(),
-        [...Array.from({ length: 200 }, ()=>[0xeb, 0x02, 0x90, 0x90]).flat(), 0xf4]);
-    assert.equal(chain.js + chain.wasm, 201);
-    assert.equal(chain.js, 65, 'new code hands over at its 64th new target, after the run there');
-    assert.deepEqual(runCounted(countingEngine(), countdown(2000), { wasmInterpreterAfter: 0 }),
-        { js: 0, wasm: 4002 }, 'no stretch');
-});
-
-test('the stretch is the process\'s: hosts add to it, a host after the tier started runs it',
+test('a program runs on an engine with no interpreter in JavaScript, one told to use it does not',
     ()=>{
-        const process = countingEngine();
-        assert.deepEqual(runCounted(process, countdown(2000)), { js: 4002, wasm: 0 });
-        const second = runCounted(process, countdown(2000));
-        assert.equal(second.js + second.wasm, 4002);
-        assert.ok(second.js < 4002 && second.js > 3900,
-            `the second host spends what the first left of the stretch: ${second.js}`);
-        assert.deepEqual(runCounted(process, countdown(2000)), { js: 0, wasm: 4002 },
-            'the tier started, a third host runs it from its first instruction');
+        const apart = Object.fromEntries(Object.entries(engine).filter(([name])=>![
+            'interpret', 'blockState', 'interpret64', 'blockState64', 'forgetRuns'].includes(name)));
+        assert.equal(Object.keys(apart).length, Object.keys(engine).length - 5);
+        for (const bits of [32, 64])
+        {
+            const wide = bits === 64 ? { bits } : {};
+            const h = host({ engine: apart, ...wide, cork: { translate: false } });
+            // mov ecx, 2000; L: sub ecx, 1; jnz L; hlt
+            load(h, 0x11000, [0xb9, 0xd0, 7, 0, 0, 0x83, 0xe9, 1, 0x75, 0xfb, 0xf4]);
+            for (let slices = 0; !h.halted() && slices < 1000; slices++)
+            {
+                h.runSlice(100_000);
+            }
+            assert.ok(h.halted());
+            assert.equal(h.readReg32('ecx'), 0);
+            assert.throws(()=>host({ engine: apart, ...wide, cork: { wasmInterpreter: false } }),
+                /no interpreter in JavaScript, which wasmInterpreter: false runs on/);
+        }
     });
 
 test('a slow slice accounts for itself only when the translator\'s timings are asked for', ()=>{
@@ -3870,8 +3797,7 @@ test('a host write across the engine\'s pages, the whole RAM made new, leaves th
     + ' was', ()=>{
     for (const wasmInterpreter of [false, true])
     {
-        const h = host({ cork: { translate: false, wasmInterpreter,
-            wasmInterpreterAfter: 0 } });
+        const h = host({ cork: { translate: false, wasmInterpreter } });
         h.writeReg32('ebx', 0x1234);
         const before = h.block().slice();
         h.writePhysical(0, new Uint8Array(MEMORY));
@@ -3957,16 +3883,19 @@ test('a slice run inside a trap\'s handler leaves the one around it its own star
         parseInt(one, 16)), [0x12000, 0x11000]);
 });
 
-test('what the wasm interpreter left to the JavaScript one is counted, in a run with timings', ()=>{
-    // cpuid; jmp $+2; cpuid; inc eax; hlt
-    const code = [0x0f, 0xa2, 0xeb, 0, 0x0f, 0xa2, 0x40, 0xf4];
+test('what the interpreter has no code for is an invalid instruction, counted by a run with'
+    + ' timings', ()=>{
+    // inc eax; cli; hlt
+    const code = [0x40, 0xfa, 0xf4];
     const counted = [true, false].map(timings=>{
-        const h = host({ cork: { timings, wasmInterpreter: true, wasmInterpreterAfter: 0 } });
+        const h = host({ cork: { timings, wasmInterpreter: true } });
         load(h, 0x11000, code);
         h.runSlice(100);
+        assert.equal(h.fault()?.vector, 6);
+        assert.equal(h.eip(), 0x11001);
         return h.leftInstructions();
     });
-    assert.deepEqual(counted, [['0f a2: 2'], null]);
+    assert.deepEqual(counted, [['fa: 1'], null]);
 });
 
 test('interpretedSteps counts what the interpreters retired, not zero', ()=>{
@@ -4080,7 +4009,7 @@ for (const tier of ['JavaScript', 'wasm', 'translated'])
             const pageFile = testPageFile();
             const h = spaceHost({ bits: 64, space: SPACE_64, pageFile, run: await spaceRun(),
                 ...code > 2 ** 32 ? { codeBase: 2 ** 32 } : {},
-                cork: { wasmInterpreter: tier !== 'JavaScript', wasmInterpreterAfter: 0,
+                cork: { wasmInterpreter: tier !== 'JavaScript',
                     hotThreshold: tier === 'translated' ? 1 : 1e9 } });
             const frame = Math.floor(code / 0x10000) * 0x10000;
             assert.equal(h.back(frame, frame + 0x10000), true, 'the code frame');

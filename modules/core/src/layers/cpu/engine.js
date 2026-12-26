@@ -347,13 +347,9 @@ export function engineContractProblem(engineModule, url){
  *     thread's own native stack (a probe recursion, once per thread), 256 at most;
  *     `withoutFaultingTailCalls` names fewer where asked (HACK until iOS ships
  *     https://github.com/WebKit/WebKit/pull/76671).
- * @property {boolean} [wasmInterpreter]  Under cork alone, the interpreter tier's integer, x87
- *     and SSE instructions run in wasm (`interp-wasm.js`), the JavaScript interpreter taking
- *     the rest; false runs the JavaScript interpreter alone. Default true.
- * @property {number} [wasmInterpreterAfter]  How far the JavaScript interpreter carries a
- *     process's cork hosts, between them, before the wasm tier takes over: their instructions,
- *     a jump target new to a host counting as 128. Default 8192; 0 runs the wasm tier from the
- *     first instruction.
+ * @property {boolean} [wasmInterpreter]  What is not translated yet runs on the interpreter in
+ *     wasm (`interp-wasm.js`); false runs the reference in JavaScript, on an engine that has it.
+ *     Default true.
  * @property {number} [volatileAfter]  Writes that drop one page's code, within
  *     `volatileWindowMs` of each other, before the page is left to the interpreter. Default 8.
  * @property {number} [volatileWindowMs]  The window those writes are counted in. Default 100.
@@ -535,11 +531,6 @@ export function engineContractProblem(engineModule, url){
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped
  * @property {(value: number) => void} setStartIndex
- * @property {() => boolean} started    whether the process has started the tier already (its
- *     module compiled at a first run), so a run costs no start
- * @property {{ work: number }} stretch  what the process's hosts have run on the JavaScript
- *     interpreter before the tier started, one record for every tier of the process, as the
- *     tier's start is paid once a process (`wasmInterpreterAfter`)
  */
 
 /** A record as a store keeps it: `write` lays its `length` bytes, the record borrowed till then.

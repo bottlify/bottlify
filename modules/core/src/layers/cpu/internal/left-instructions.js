@@ -5,11 +5,9 @@
  */
 
 /**
- * Which instructions the wasm interpreter left to the JavaScript one, counted by their opcode:
- * each costs a crossing and its garbage, so one met often belongs in the first. Named by the
- * bytes, `lock 0f b1`, as a decoder's name would hide a group's member (`ff /1`). In 32-bit code
- * the rest of the straight run goes with the one left, uncounted. And how much the JavaScript one
- * ran in all, by why it was given it.
+ * Which instructions the interpreter had no code for, counted by their opcode: each is an invalid
+ * one to the program. Named by the bytes, `lock 0f b1`, as a decoder's name would hide a group's
+ * member (`ff /1`).
  */
 
 /** The prefixes a name keeps; the segments and the address size are passed over. */
@@ -24,8 +22,6 @@ const LONGEST = 15;
 export function createLeftInstructions(byteAt, long){
     /** @type {Map<string, number>} */
     const counts = new Map();
-    /** @type {Record<string, { runs: number, instructions: number }>} */
-    const ran = {};
     const hex = (/** @type {number} */ byte)=>byte.toString(16).padStart(2, '0');
     /** @param {number} address */
     const nameOf = address=>{
@@ -60,20 +56,12 @@ export function createLeftInstructions(byteAt, long){
         return parts.join(' ');
     };
     return {
+        nameOf,
         /** The instruction at `address` was left. @param {number} address */
         note(address){
             const name = nameOf(address);
             counts.set(name, (counts.get(name) ?? 0) + 1);
         },
-        /** The JavaScript interpreter ran `instructions`. @param {string} why
-         * @param {number} instructions */
-        ran(why, instructions){
-            const row = ran[why] ??= { runs: 0, instructions: 0 };
-            row.runs++;
-            row.instructions += instructions;
-        },
-        /** By why it was given them. */
-        ranBy: ()=>ran,
         /** The `most` met most, each with its count. @param {number} [most] */
         report: (most = 24)=>[...counts].sort((a, b)=>b[1] - a[1]).slice(0, most)
             .map(([name, count])=>`${name}: ${count}`),

@@ -467,8 +467,6 @@ test('the module is instantiated at the tier\'s first run, not when the tier is 
     assert.equal(m.tier.run(100), WasmExit.HALT);
     assert.equal(m.tier.retired(), 2);
     assert.ok(own.some(byte=>byte !== 0), 'the module\'s data, once it has run');
-    assert.equal(m.tier.started(), true, 'and the process has the tier started');
-    assert.equal(machine().tier.stretch, m.tier.stretch, 'one stretch for every tier of a process');
 });
 
 test('an instruction the tier does not run is left at eip, unexecuted', ()=>{

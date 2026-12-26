@@ -17,10 +17,9 @@
  * Semantics are ir.js's, the reference the hardware corpus judges: undefined
  * flags keep their value, logic ops clear AF, a push that faults leaves esp.
  *
- * x87 and SSE are helpers of its own (below). What it does not model -- MMX,
- * the system and rare forms, a fetch from a page it cannot read -- it leaves
- * unexecuted with eip at the instruction, answering W_UNSUPPORTED, and the
- * JavaScript interpreter runs it.
+ * x87 and SSE are helpers of its own (below). What it has no code for it leaves
+ * unexecuted with eip at the instruction, answering W_UNSUPPORTED: an invalid
+ * instruction to the program.
  * A store into translated code ends the run after the store with its address,
  * so the host invalidates what was translated there; a jump's target is counted
  * for hotness and looked up in the entry hash, and either can end the run for
@@ -1020,8 +1019,6 @@ enum { L_ADD = 1, L_ADC, L_SUB, L_SBB, L_LOGIC, L_INC, L_DEC };
  * code's shared helper computes it (`remainderOf`). A quadword fild's
  * integer is kept beside the double it rounds to, for a quadword fistp or
  * fisttp of it to store the eight bytes whole (exactWrites in ir-x87.js).
- * What it leaves to the JavaScript tier: the environment and save images
- * (fldenv, fnstenv, frstor, fnsave) and packed BCD.
  */
 IMPORT("sin") double hostSin(double);
 IMPORT("cos") double hostCos(double);
@@ -1241,7 +1238,7 @@ static ga xWrite;
 static u32 xWriteSize;
 /* The physical registers holding a quadword fild's integer, unwritten since, and
  * the integers. Taken from the block at every run's start and left there at its
- * end, where the JavaScript interpreter keeps its own and translated code takes
+ * end, where translated code takes
  * the marks off the registers it writes: a run may end between the load and the
  * store. With no place in the block (exactAt null) they are dropped instead. */
 static u32 exactMarks;
@@ -3923,7 +3920,7 @@ done:
 /*
  * A string instruction whose source has a segment's base or whose pointers and count are narrower
  * than the mode's (`narrow`), an element at a time: how it ended, the flags word in `oddFlags` and
- * the elements charged in `oddWorked`. Rare, so whole apart: in the interpreters' loops it made
+ * the work charged in `oddWorked`. Rare, so whole apart: in the interpreters' loops it made
  * the others slower.
  */
 enum { ODD_DONE = 0, ODD_FAULT, ODD_LEFT, ODD_WRITE, ODD_SPENT };
@@ -3986,16 +3983,19 @@ static __attribute__((noinline)) u32 oddString(u32 kind, u32 size, u32 rep, u32 
         if (loads) ODD_PUT(6, (regs[6] & mask) + step);
         if (kind != 0xac) ODD_PUT(7, to + step);
         if (rep) ODD_PUT(1, (regs[1] & mask) - 1);
-        if (last || (stepping && (regs[1] & mask) == 0)) return ODD_DONE;
+        u32 more = (regs[1] & mask) != 0;
+        if (last || (stepping && !more)) return ODD_DONE;
         if (xWrite != NOWHERE) return ODD_WRITE;
-        if (++oddWorked >= left) return ODD_SPENT;
+        if (stepping) return ODD_SPENT;
+        /* Charged as the main loop charges elements taken one by one. */
+        if (more && (regs[1] & (WORK_ELEMENTS - 1)) == 0 && (oddWorked += WORK_ELEMENTS) >= left)
+            return ODD_SPENT;
     }
 }
 
 /* Whether a `lock` may stand before the opcode at p (the opcode's next byte):
  * the SDM's LOCK, the forms that read and write memory as one -- whose
- * register forms MODRM leaves. Any other is #UD, the JavaScript tier's to
- * raise. */
+ * register forms MODRM leaves. Any other is #UD. */
 static inline u32 lockable(u32 op, const u8 *p)
 {
     if (op == 0x0f)
@@ -4167,7 +4167,7 @@ static u32 runInteger(u32 budget)
             }
             if (len > 4 && !paddedNop(p)) LEAVE(W_UNSUPPORTED);
         }
-        if (lock && !lockable(op, p + len)) LEAVE(W_UNSUPPORTED);
+        if (lock && !lockable(op, p + len)) FAULT(6);
         /* Whether this one's store is a swap: `xchg` with memory locks by itself. */
         u32 swaps = atomic && (lock || (op & 0xfe) == 0x86);
         u32 opsize = (rex & 8) ? 8 : operand16 ? 2 : 4, si = SIZE_INDEX(opsize);
@@ -4574,7 +4574,7 @@ static u32 runInteger(u32 budget)
                 u32 odd = oddString(kind, size, rep, addr32, seg, rex, budget - n);
                 fl = oddFlags;
                 worked += oddWorked;
-                budget -= oddWorked;
+                budget = budget - n > oddWorked ? budget - oddWorked : n;
                 if (odd == ODD_FAULT) FAULT(13);
                 if (odd == ODD_LEFT) LEAVE(W_UNSUPPORTED);
                 if (odd == ODD_SPENT) { n += stepping; LEAVE(W_BUDGET); }
@@ -5609,7 +5609,7 @@ static u32 runInteger(u32 budget)
             else break;
             if (len > 4 && !paddedNop(p)) LEAVE(W_UNSUPPORTED);
         }
-        if (lock && !lockable(op, p + len)) LEAVE(W_UNSUPPORTED);
+        if (lock && !lockable(op, p + len)) FAULT(6);
         /* Whether this one's store is a swap: `xchg` with memory locks by itself. */
         u32 swaps = atomic && (lock || (op & 0xfe) == 0x86);
         u32 si = SIZE_INDEX(opsize);
@@ -6176,7 +6176,7 @@ static u32 runInteger(u32 budget)
                 u32 odd = oddString(kind, size, rep, addr16, seg, 0, budget - n);
                 fl = oddFlags;
                 worked += oddWorked;
-                budget -= oddWorked;
+                budget = budget - n > oddWorked ? budget - oddWorked : n;
                 if (odd == ODD_FAULT) FAULT(13);
                 if (odd == ODD_LEFT) LEAVE(W_UNSUPPORTED);
                 if (odd == ODD_SPENT) { n += stepping; LEAVE(W_BUDGET); }
