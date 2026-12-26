@@ -92,6 +92,9 @@
   "src/layers/cpu/internal/fpu-image.js": {
    "block into block (.set)": 2
   },
+  "src/layers/cpu/internal/still-loop.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/cpu/internal/store-link.js": {
    "block into block (.set)": 1
   },

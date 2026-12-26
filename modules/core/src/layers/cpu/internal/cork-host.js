@@ -43,6 +43,7 @@ import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { createLeftInstructions } from './left-instructions.js';
+import { createStillLoop } from './still-loop.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
@@ -4845,6 +4846,48 @@ export function createCorkHost(config){
             section?.leave();
         }
     };
+    const stillLoop = createStillLoop({ eip,
+        decode: at=>{
+            try
+            {
+                return engine.decode(codeByte, at, long ? { bits: 64 } : undefined);
+            }
+            catch {
+                // Bytes that are no instruction, or not to be had: nothing proved.
+                return null;
+            }
+        },
+        step: ()=>interpretRange(eip(), 1, true),
+        words: into=>{
+            for (let reg = 0; reg < (long ? 16 : 8); reg++)
+            {
+                const at = inBlock.regs + reg * (long ? 8 : 4);
+                into[reg * 2] = blockView.getUint32(at, true);
+                into[reg * 2 + 1] = long ? blockView.getUint32(at + 4, true) : 0;
+            }
+            into[32] = eflagsWord();
+        } });
+    /**
+     * Whether the thread on the processor goes round and waits for another's write
+     * (`still-loop.js`), `most` instructions of it run to tell.
+     *
+     * @param {number} most
+     */
+    const standsStill = most=>{
+        if (halted || trapFlag() || eip() < runsFrom)
+        {
+            return false;
+        }
+        section?.enter();
+        try
+        {
+            return stillLoop.stands(most);
+        }
+        finally
+        {
+            section?.leave();
+        }
+    };
     /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
     const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
@@ -5490,6 +5533,9 @@ export function createCorkHost(config){
         /** The slices the word interrupted. */
         interrupts: ()=>interrupts,
         runSlice,
+        standsStill,
+        /** Instructions the last `standsStill` ran. */
+        stillRan: ()=>stillLoop.ran(),
         /** The work the last slice did past the instructions it retired: long copies. */
         sliceWork: ()=>sliceWork,
         /**
