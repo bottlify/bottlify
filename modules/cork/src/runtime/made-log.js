@@ -10,8 +10,9 @@
  * anything but nothing is a rule that does not come to rest. A sum that stays small however long
  * the run is, for a report of megabytes is not taken. Each region with its time only where asked
  * for (`madeLog: 'rows'`), for what one executor of a process made that another had made
- * (`tools/lib/made-twice.mjs`). And what became of the wasm made for them: a region's part of its module's bytes, dead as the
- * region leaves it.
+ * (`tools/lib/made-twice.mjs`). And what became of the wasm made for them: a region's part of its
+ * module's bytes, dead as the region leaves it, and the modules themselves, each gone with the
+ * last of its regions: the engine holds one gone until it collects.
  */
 
 import { keyOf } from './entries.js';
@@ -113,6 +114,57 @@ export function createMadeLog(nowMs, ran = ()=>true, wholeRows = false){
      * @type {Record<string, { regions: number, bytes: number, never: number,
      *     neverBytes: number, alongBytes: number, againBytes: number }>} */
     const deaths = {};
+    /** A module here: when it came, how many regions it was given, how many it has, and what those
+     * that left died of. @type {WeakMap<object, { at: number, given: number, left: number,
+     *     whys: Set<Death> }>} */
+    const modules = new WeakMap();
+    /** @type {Map<number, { made: number, gone: number }>} */
+    const modulesByMinute = new Map();
+    const lives = { made: 0, gone: 0 };
+    /** The modules gone, by what their last region died of. `single`: those of one region;
+     * `mixed`: those whose regions died of several; `seconds` they were here, all together.
+     * @type {Record<string, { modules: number, bytes: number, regions: number, single: number,
+     *     mixed: number, seconds: number }>} */
+    const gone = {};
+    /** @param {'made' | 'gone'} what */
+    const countModule = what=>{
+        const minute = Math.floor((nowMs() - bornAt) / 60_000);
+        const row = modulesByMinute.get(minute) ?? { made: 0, gone: 0 };
+        modulesByMinute.set(minute, row);
+        row[what]++;
+        lives[what]++;
+    };
+    /** @param {NonNullable<Placed['held']>} held */
+    const joined = held=>{
+        const one = modules.get(held) ?? { at: nowMs(), given: 0, left: 0, whys: new Set() };
+        one.given === 0 && countModule('made');
+        modules.set(held, one);
+        one.given++;
+        one.left++;
+    };
+    /** @param {NonNullable<Placed['held']>} held @param {Death} why */
+    const parted = (held, why)=>{
+        const one = modules.get(held);
+        if (one === undefined)
+        {
+            return;
+        }
+        one.whys.add(why);
+        if (--one.left > 0)
+        {
+            return;
+        }
+        modules.delete(held);
+        countModule('gone');
+        const sum = gone[why] ??= { modules: 0, bytes: 0, regions: 0, single: 0, mixed: 0,
+            seconds: 0 };
+        sum.modules++;
+        sum.bytes += held.bytes;
+        sum.regions += one.given;
+        sum.single += one.given === 1 ? 1 : 0;
+        sum.mixed += one.whys.size > 1 ? 1 : 0;
+        sum.seconds += (nowMs() - one.at) / 1000;
+    };
     /** @param {'made' | 'dead'} what @param {number} size */
     const weigh = (what, size)=>{
         const minute = Math.floor((nowMs() - bornAt) / 60_000);
@@ -170,7 +222,10 @@ export function createMadeLog(nowMs, ran = ()=>true, wholeRows = false){
             }
         },
         /** The region is in a module from now on. @param {Placed} record */
-        placed: record=>weigh('made', partOf(record)),
+        placed(record){
+            weigh('made', partOf(record));
+            record.held !== undefined && joined(record.held);
+        },
         /** It leaves the module it is in, whose bytes for it stay with the rest of the module.
          * @param {Placed} record @param {Death} why */
         died(record, why){
@@ -189,6 +244,7 @@ export function createMadeLog(nowMs, ran = ()=>true, wholeRows = false){
             one.alongBytes += askedFor.has(record.entry) ? 0 : part;
             one.againBytes += record.linked === true ? part : 0;
             weigh('dead', part);
+            parted(record.held, why);
         },
         /** @param {number} entry @param {number} guest */
         relinked: (entry, guest)=>add('relinked', entry, guest, false),
@@ -214,6 +270,9 @@ export function createMadeLog(nowMs, ran = ()=>true, wholeRows = false){
                 ()=>/** @type {Record<string, MadeOf>} */ ({})),
             wasm: { ...bytes, deaths, minutes: lastOf(bytesByMinute, (into, { made, dead })=>
                 ({ made: into.made + made, dead: into.dead + dead }), ()=>({ made: 0, dead: 0 })) },
+            modules: { ...lives, why: gone, minutes: lastOf(modulesByMinute, (into, one)=>
+                ({ made: into.made + one.made, gone: into.gone + one.gone }),
+            ()=>({ made: 0, gone: 0 })) },
             // Those met more than once, with how often for each reason.
             often: [...met].map(([entry, by])=>/** @type {const} */ ([entry, by,
                 Object.values(by).reduce((sum, times)=>sum + times, 0)]))
