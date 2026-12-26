@@ -210,10 +210,20 @@ function machine(width, given = {}){
         return guest.ptr(out);
     };
 
-    return { pool, fns, memory, created, woken, blocked, errors, event, freed, main, calls, sinks,
+    return { pool, fns, memory, clocks, created, woken, blocked, errors, event, freed, main, calls, sinks,
         guestCalls,
         ask, record, tick, as, timer, get32, guest };
 }
+
+testAtWidths('a queue\'s timer set between two milliseconds counts from the last one', width=>{
+    const m = machine(width);
+    m.tick(0.6);
+    assert.equal(m.fns.CreateTimerQueueTimer.handler([0x100, 0, 0x5000, 0, 5, 10, 0]), 1);
+    assert.deepEqual(m.clocks.map(({ due, period })=>[due, period]), [[5, 10]]);
+    m.tick(1);
+    assert.equal(m.fns.ChangeTimerQueueTimer.handler([0, m.get32(0x100), 0, 10]), 1);
+    assert.equal(m.clocks[0].due, 11, 'due now, and then a period from the same millisecond');
+});
 
 testAtWidths('a timer due now is handed to a pool thread before the call returns', width=>{
     const m = machine(width);
