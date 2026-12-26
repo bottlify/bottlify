@@ -37,9 +37,12 @@
  * had - a region formed late, a frame weighed in one run and not the next - is listed under
  * `sometimes`: it may make what it is listed with, and nothing.
  *
- * What came anew or grew and is let in before it is cured is a debt (`debts`), written by hand:
- * what it may make, what it made before (`was`, 0 for a new one) and who is to cure it. It is held
- * as any site is, is told at every run, and is a site again only at what it was.
+ * What came anew or grew and is let in before it is cured is a debt (`debts`): what it may make,
+ * what it made before (`was`, 0 for a new one) and who is to cure it, a name written by hand. It is
+ * held as any site is, is told at every run, and is a site again only at what it was. `--anew
+ * --before <tree>` finds them by five runs of the other tree too, turn about: a site has grown
+ * where its median has and no run of either tree reads as one of the other's. A list says nothing
+ * of it, as small sites read tens of times over from run to run.
  *
  * An unlisted site that most windows have, in too few samples to tell a step's from chance, is in
  * doubt: the program is run with longer windows, up to `LONGER`'s last, until it is clear whether
@@ -62,12 +65,12 @@
  * rung for each record from one rung for a batch. Counted in a run of its own, in node alone.
  *
  *     node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]
- *         [--sleeps]
+ *         [--sleeps] [--before <tree>]
  */
 
 import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { launch, shutdown } from '../lib/browser.mjs';
@@ -130,6 +133,10 @@ const SURE = 1;
  * a small object in one run and does without it in the next, by how it optimised.
  */
 const GONE = 100;
+/** Bytes a step under which a site is no debt, whatever it was: a few samples a window. */
+const DEBT_FROM = 20;
+/** A debt's owner till somebody is named. */
+const NOBODY = 'nobody yet';
 /** What an accusation of boxed numbers calls them, and that of a listed site not there. */
 const NUMBERS = 'bytes of boxed numbers';
 const GONE_SAID = 'take it off (--write)';
@@ -443,6 +450,53 @@ const waitsOf = ({ waits, numbersWaits })=>({
 /** A list's `sometimes`, of a thread that has any. @param {[string, number][]} sites */
 const sometimesOf = sites=>(sites.length > 0 ? { sometimes: Object.fromEntries(sites) } : {});
 
+/** A site's bytes a step in each run, the least first. @param {Record<string, Measured>[]} runs
+ * @param {string} thread @param {string} site */
+const readings = (runs, thread, site)=>runs.map(run=>run[thread]?.sites.get(site)?.bytes ?? 0)
+    .sort((a, b)=>a - b);
+
+/**
+ * The sites that grew from one tree's runs to another's: every reading past all of the former,
+ * and by more than one that had none could be told from chance. `was` is the former median.
+ * @param {Record<string, Measured>[]} before @param {Record<string, Measured>[]} now
+ * @returns {Record<string, Record<string, number>>}  by thread, what each site was
+ */
+export function grown(before, now){
+    /** @type {Record<string, Record<string, number>>} */
+    const found = {};
+    for (const thread of new Set(now.flatMap(run=>Object.keys(run))))
+    {
+        for (const site of new Set(now.flatMap(run=>[...run[thread]?.sites.keys() ?? []])))
+        {
+            const was = readings(before, thread, site), is = readings(now, thread, site);
+            if (is[0] > /** @type {number} */ (was.at(-1)) && is[is.length >> 1] > DEBT_FROM)
+            {
+                (found[thread] ??= {})[site] = Number(shown(was[was.length >> 1]));
+            }
+        }
+    }
+    return found;
+}
+
+/**
+ * A list with what grew among its debts, the owner of each to be named by hand, and every debt it
+ * had that did not grow a site again.
+ * @param {Record<string, Listed>} listed @param {ReturnType<typeof grown>} by
+ * @returns {Record<string, Listed>}
+ */
+export const inDebt = (listed, by)=>Object.fromEntries(Object.entries(listed)
+    .map(([thread, { sites, sometimes = {}, debts = {}, ...rest }])=>{
+        const grew = by[thread] ?? {};
+        const all = { ...sometimes, ...heldOf({ sites, debts, numbers: 0 }) };
+        const owes = Object.keys(grew).filter(site=>all[site] !== undefined).sort();
+        const without = (/** @type {string[]} */ names)=>Object.fromEntries(names
+            .filter(site=>!owes.includes(site)).sort().map(site=>[site, all[site]]));
+        return [thread, { sites: without(Object.keys({ ...sites, ...debts })),
+            ...sometimesOf(Object.entries(without(Object.keys(sometimes)))),
+            ...owes.length > 0 ? { debts: Object.fromEntries(owes.map(site=>[site, { bytes: all[site],
+                was: grew[site], owner: debts[site]?.owner ?? NOBODY }])) } : {}, ...rest }];
+    }));
+
 /**
  * A thread's sites, those that were debts apart from the rest: one no more than it was is paid.
  * @param {[string, number][]} sites @param {Record<string, Debt>} [debts]
@@ -561,15 +615,16 @@ const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-coun
  * One pass of a scenario, in a node of its own: each thread's windows.
  * @param {string} scenario @param {'objects' | 'numbers'} what
  * @param {Place} place @param {number} [longer]  how many times longer the windows are
+ * @param {string} [tree]  whose engine and scene run: this one's
  * @returns {Promise<Record<string, Window[]>>}
  */
-async function runOf(scenario, what, place, longer = 1){
-    const run = [fileURLToPath(new URL(PLACES[place].run, import.meta.url)), scenario, what,
+async function runOf(scenario, what, place, longer = 1, tree = REPO_ROOT){
+    const run = [join(tree, 'tools/checks', PLACES[place].run), scenario, what,
         String(longer)];
     const flags = what === 'objects' ? NAMED : [];
     return JSON.parse((await promisify(execFile)(process.execPath,
         place === 'chrome' ? [...run, ...flags] : [...flags, ...run],
-        { cwd: REPO_ROOT, maxBuffer: 1 << 28 })).stdout);
+        { cwd: tree, maxBuffer: 1 << 28 })).stdout);
 }
 
 /**
@@ -604,11 +659,12 @@ const sleepsOf = async scenario=>sleepLines(JSON.parse((await promisify(execFile
 /**
  * A scenario measured, both passes, one after the other: they time nothing but would take
  * the processor from each other's executors.
- * @param {string} scenario @param {Place} [place] @returns {Promise<Record<string, Measured>>}
+ * @param {string} scenario @param {Place} [place] @param {string} [tree]
+ * @returns {Promise<Record<string, Measured>>}
  */
-export async function measure(scenario, place = 'node'){
-    const objects = await runOf(scenario, 'objects', place);
-    const numbers = await runOf(scenario, 'numbers', place);
+export async function measure(scenario, place = 'node', tree = undefined){
+    const objects = await runOf(scenario, 'objects', place, 1, tree);
+    const numbers = await runOf(scenario, 'numbers', place, 1, tree);
     const waits = (/** @type {Window[] | undefined} */ windows)=>windows?.[0]?.waits === undefined
         ? undefined : windows.map(one=>one.waits ?? 0).sort((a, b)=>a - b)[windows.length >> 1];
     return Object.fromEntries(Object.keys(objects).map(thread=>[thread, {
@@ -682,15 +738,22 @@ async function accused(scenario, listed, place){
     return { measured: both, found };
 }
 
-/** What `--write` goes by. @param {string} scenario @param {Place} place */
-async function rewritten(scenario, place){
+/** What `--write` goes by; of the tree before too, turn about, where one is named.
+ * @param {string} scenario @param {Place} place @param {string | null} before */
+async function rewritten(scenario, place, before){
     /** @type {Record<string, Measured>[]} */
     const runs = [];
+    /** @type {Record<string, Measured>[]} */
+    const former = [];
     for (let run = 0; run < WRITTEN_BY; run++)
     {
+        if (before !== null)
+        {
+            former.push(await measure(scenario, place, before));
+        }
         runs.push(await measure(scenario, place));
     }
-    return { measured: medianOf(runs), runs, found: /** @type {string[]} */ ([]) };
+    return { measured: medianOf(runs), runs, former, found: /** @type {string[]} */ ([]) };
 }
 
 /** @param {Place} [place] @returns {Record<string, Record<string, Listed>>} */
@@ -721,6 +784,12 @@ if (isMain(import.meta.url))
     const place = argv.includes('--chrome') ? 'chrome' : 'node';
     const listed = baseline(place);
     const writes = argv.includes('--write') || argv.includes('--anew');
+    const asked = argv.indexOf('--before');
+    const before = asked < 0 ? null : resolve(argv.splice(asked, 2)[1] ?? '');
+    if (before !== null && !argv.includes('--anew'))
+    {
+        throw new Error('--before <tree> is for --anew');
+    }
     const named = argv.filter(arg=>!arg.startsWith('--'));
     for (const scenario of named.length > 0 ? named : Object.keys(listed))
     {
@@ -728,12 +797,17 @@ if (isMain(import.meta.url))
         {
             throw new Error(`no scenario ${scenario}: one of ${Object.keys(listed).join(', ')}`);
         }
-        const { measured, runs, found: held } = writes ? await rewritten(scenario, place)
-            : { runs: [], ...await check(scenario, listed[scenario], place) };
+        const { measured, runs, former, found: held } = writes
+            ? await rewritten(scenario, place, before)
+            : { runs: [], former: [], ...await check(scenario, listed[scenario], place) };
         if (writes)
         {
             listed[scenario] = argv.includes('--anew') ? anew(runs, listed[scenario])
                 : shrink(measured, listed[scenario]);
+            if (before !== null)
+            {
+                listed[scenario] = inDebt(listed[scenario], grown(former, runs));
+            }
         }
         const found = writes ? judge(measured, listed[scenario]) : held;
         process.exitCode = found.length > 0 ? 1 : process.exitCode;

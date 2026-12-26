@@ -7,8 +7,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    agreed, anew, decide, doubted, judge, medianOf, owed, refuseOutside, seesWhatItMade,
-    settled, shrink, sleepLines, whose,
+    agreed, anew, decide, doubted, grown, inDebt, judge, medianOf, owed, refuseOutside,
+    seesWhatItMade, settled, shrink, sleepLines, whose,
 } from './check-garbage.mjs';
 import { ofKnown } from './garbage-windows.mjs';
 
@@ -198,6 +198,25 @@ test('a list written again keeps a debt one until it is what it was', ()=>{
         shrink(medianOf(runs(bytes)), owing(100, 10)).engine;
     assert.equal(shrunk(20).debts?.[RUN].bytes, 20);
     assert.deepEqual([shrunk(9).debts, shrunk(9).sites[RUN]], [undefined, 9]);
+});
+
+test('a site has grown where no run of either tree reads as the other\'s, not by its largest', ()=>{
+    const runs = (/** @type {number[]} */ ...bytes)=>bytes.map(one=>({
+        engine: thread(one > 0 ? { [RUN]: one } : {}) }));
+    const was = runs(18, 0, 4, 150, 9);
+    assert.deepEqual(grown(was, runs(148, 16, 20, 30, 12)), {}, 'the ranges overlap');
+    assert.deepEqual(grown(was, runs(160, 170, 155, 190, 165)), { engine: { [RUN]: 9 } });
+    assert.deepEqual(grown(runs(0, 0, 0), runs(80, 90, 85)), { engine: { [RUN]: 0 } });
+    assert.deepEqual(grown(runs(0, 0, 0), runs(8, 9, 8)), {}, 'too little to tell');
+});
+
+test('what grew goes among the debts with nobody named, a debt that did not is a site again', ()=>{
+    const listed = owing(100, 10);
+    const { sites, debts } = inDebt(listed, { engine: { 'big a.js': 3000 } }).engine;
+    assert.deepEqual([sites, debts], [{ [RUN]: 100 },
+        { 'big a.js': { bytes: 4000, was: 3000, owner: 'nobody yet' } }]);
+    assert.deepEqual(inDebt(listed, { engine: { [RUN]: 12 } }).engine.debts,
+        { [RUN]: { bytes: 100, was: 12, owner: 'the bridge' } });
 });
 
 test('what is owed is told with whose it is and what it was', ()=>{
