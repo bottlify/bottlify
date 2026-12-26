@@ -164,7 +164,7 @@ export function createBridgeModule(){
              * own dispatcher, parking and vtables.
              *
              * @type {{ dispatcher: any, parking: any, callbacks: any, vtables: any,
-             *          failure: Error | null, disposed: boolean,
+             *          failure: Error | null, disposed: boolean, awaitedCalls: () => any[],
              *          drive: { steps: number, parked: number, ms: number, worstMs: number,
              *              worst: string, call: string, calls: number, callMs: number,
              *              worstCallMs: number, worstCall: string, inPlace: number } }}
@@ -176,6 +176,8 @@ export function createBridgeModule(){
                 vtables: null,
                 failure: null,
                 disposed: false,
+                // What the other executors waited for, for the report alone.
+                awaitedCalls: ()=>cpu.awaitedCalls(),
                 // The steps run from the sentinel (`drive`): outside every
                 // crossing's phase, and so, unmeasured, taken for the guest's.
                 drive: { steps: 0, parked: 0, ms: 0, worstMs: 0, worst: '', call: '', calls: 0,
@@ -1446,6 +1448,7 @@ export function createBridgeModule(){
                 },
                 whole: ()=>({
                     ...instance.dispatcher.diagnostics(),
+                    awaited: instance.dispatcher.awaited(instance.awaitedCalls()),
                     recentDetailed: instance.dispatcher.detailed(DETAILED_IN_TABLE),
                     // The order calls arrived in, not just how many of each.
                     // A program stuck between two functions, or one that took

@@ -2526,6 +2526,7 @@ export function createHarness(canvas, how = {}){
             // how many: the ring above is the last few thousand calls, which a
             // thread waiting in a loop fills by itself.
             byFunction: metrics('bridge').byFunction ?? [],
+            awaited: metrics('bridge').awaited ?? [],
             recent: (metrics('bridge').recentDetailed ?? []).slice(-LIMITS.calls)
                 .map((/** @type {any} */ call)=>({ ...call, fromName: where(call.from >>> 0) })),
             // Named rather than left to `scalars`, which keeps only numbers and
