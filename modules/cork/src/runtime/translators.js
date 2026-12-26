@@ -12,7 +12,7 @@
 import { bufferReaching } from '@bottlify/cellar';
 import { turning } from '@bottlify/cellar/advanced';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
-import { createBatchRooms, namedRanges, rangesNamed } from './batch-rooms.js';
+import { createBatchRooms, namedRanges, noStretch, rangesNamed } from './batch-rooms.js';
 import { batchOf, batchWords, isBatch, readAnswer, writeRequest } from './batch-record.js';
 import { anyOk } from './batch-rows.js';
 import { addFirstCalls } from './compiled-ahead.js';
@@ -20,6 +20,7 @@ import { ANY_TOP, keyOf } from './entries.js';
 import { takesOver } from './publish.js';
 import { AGAINS } from './queue.js';
 import { RUST_BYTES, addEmitters, lacksRoom } from './emitters.js';
+import { ASKED_MS, newAsk, placeOrAsk } from './spare-pages.js';
 import { AGAIN_MS } from './table-room.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
 import { createAheadCompiler } from './ahead-compiler.js';
@@ -310,41 +311,27 @@ export function createTranslators(state){
      * A worker's translation workspace, a range of the run's memory this thread takes
      * for it; none where the run has no room, counted in `refused`: it begins once there is
      * (`attachTranslator`).
-     * @param {boolean} own
+     * @param {boolean} own @param {import('./spare-pages.js').Ask} ask
      * @returns {number | null}
      */
-    const workerWorkspace = own=>{
-        if (runOfWorkspace === null)
-        {
-            return null;
-        }
-        try
-        {
-            // An owned worker has no loan word. Keep its exact job past the tables.
-            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES + (own ? 4 : 0),
-                { name: 'emit' });
-        }
-        catch (e){
-            refused[`worker workspace: ${String(e).slice(0, 120)}`] = 1;
-            return null;
-        }
+    const workerWorkspace = (own, ask)=>{
+        // An owned worker has no loan word. Keep its exact job past the tables.
+        const at = runOfWorkspace === null ? null
+            : placeOrAsk(runOfWorkspace, WORKER_WORKSPACE_BYTES + (own ? 4 : 0), ask);
+        at === null && runOfWorkspace !== null && (refused['worker workspace: no room'] = 1);
+        return at;
     };
     /** Where a worker's trial emitter lies (`emitRust`), or none: the worker then emits without.
+     * @param {import('./spare-pages.js').Ask} ask
      * @returns {import('./emitters.js').RustRoom | null} */
-    const rustPlace = ()=>{
+    const rustPlace = ask=>{
         if (settings.emitRust === false || runOfWorkspace === null)
         {
             return null;
         }
-        try
-        {
-            return { at: runOfWorkspace.place(RUST_BYTES, { name: 'emit' }), bytes: RUST_BYTES,
-                wide: emitLayout.address === 'i64' };
-        }
-        catch (e){
-            refused[`emitter in Rust: ${String(e).slice(0, 120)}`] = 1;
-            return null;
-        }
+        const at = placeOrAsk(runOfWorkspace, RUST_BYTES, ask);
+        at === null && (refused['emitter in Rust: no room'] = 1);
+        return at === null ? null : { at, bytes: RUST_BYTES, wide: emitLayout.address === 'i64' };
     };
     /**
      * A batch under way lacks room: a range more, its own until it is answered.
@@ -413,7 +400,8 @@ export function createTranslators(state){
         // The Rust makes a module nowhere else; for a store that keeps its bytes they are copied.
         const whole = settings.emitRust === 'alone', keeps = !borrows(store);
         const room = pending.room = whole || !keeps
-            ? batchRooms.forBatch(relink.jobs.length + (first?.request.count ?? 0), whole)
+            ? batchRooms.forBatch(relink.jobs.length + (first?.request.count ?? 0), whole,
+                translator.stretch)
             : null;
         if (translator.progress)
         {
@@ -640,6 +628,7 @@ export function createTranslators(state){
             /** @type {NonNullable<typeof runOfWorkspace>} */ (runOfWorkspace).give(
                 translator.workspace);
             translator.workspace = null;
+            batchRooms.giveOwn(translator.stretch);
             if (translator.rust !== null)
             {
                 runOfWorkspace?.give(translator.rust.at);
@@ -756,7 +745,7 @@ export function createTranslators(state){
         }
         /** @type {Translator} */
         const translator = { adapter, own, ready: false, pending: null, leaving: false,
-            workspace: null, rust: null, asked: new Map(),
+            workspace: null, rust: null, stretch: noStretch(), asked: new Map(),
             stored: rt.storeHere()?.recordIndex };
         awaitingLend = false;
         translators.push(translator);
@@ -764,6 +753,8 @@ export function createTranslators(state){
         let workspace = null;
         /** @type {Int32Array | undefined} */
         let current;
+        const since = performance.now();
+        const asks = { workspace: newAsk(), rust: newAsk() };
         // Loading as far as anyone asks until the run has room for its tables: begun with none,
         // each of its batches failed for as long as it was there.
         const begin = ()=>{
@@ -771,11 +762,13 @@ export function createTranslators(state){
             {
                 return;
             }
-            translator.workspace = workerWorkspace(own);
-            translator.rust = translator.workspace === null ? null : rustPlace();
-            // By the Rust alone it is as useless without a place for that.
-            const roomless = translator.workspace === null
-                || translator.rust === null && settings.emitRust === 'alone';
+            translator.workspace = workerWorkspace(own, asks.workspace);
+            translator.rust = translator.workspace === null ? null : rustPlace(asks.rust);
+            // By the Rust alone it is as useless without a place for that; beside the JavaScript
+            // it is waited for as long as places are asked for.
+            const roomless = translator.workspace === null || translator.rust === null
+                && (settings.emitRust === 'alone'
+                    || settings.emitRust !== false && performance.now() - since < ASKED_MS);
             if (roomless && runOfWorkspace !== null)
             {
                 translator.workspace !== null && runOfWorkspace.give(translator.workspace);
@@ -924,6 +917,7 @@ export function createTranslators(state){
     const closeTranslators = ()=>{
         workerClosed = true;
         aheadCompiler?.close();
+        batchRooms.close();
         for (const translator of [...translators])
         {
             dropTranslator(translator);

@@ -13,7 +13,8 @@
 
 import { PAGE_BYTES, bufferReaching } from '@bottlify/cellar';
 import { RECORD_ROOM } from './cache.js';
-import { giveSpare, sharesPages, spareCount, takeSpare } from './spare-pages.js';
+import { giveSpare, newAsk, placeNow, placeOrAsk, sharesPages, spareCount, takeSpare }
+    from './spare-pages.js';
 
 /** @typedef {import('../emit/workspace.js').WorkspaceRun} WorkspaceRun */
 
@@ -22,6 +23,16 @@ import { giveSpare, sharesPages, spareCount, takeSpare } from './spare-pages.js'
 const LENT_MOST = 4 << 20;
 /** The most runs of pages a batch is lent: each is a walk of the page account. */
 const RUNS_MOST = 8;
+
+/** A translator's own stretch for its batch's module: most are a tenth of it, and what does not
+ * fit is a batch of its own, the next. */
+const STRETCH_BYTES = 512 << 10;
+
+/** The stretch a translator's batches have with none of the run's free, placed as it is first
+ * wanted: where it lies, -1 for not yet, whether a batch has it, and whether its translator went.
+ * @typedef {{ at: number, out: boolean, gone: boolean }} Stretch */
+/** @returns {Stretch} */
+export const noStretch = ()=>({ at: -1, out: false, gone: false });
 
 /** @type {boolean | undefined} */
 let compiles;
@@ -212,9 +223,15 @@ class Pieces {
  */
 export function createBatchRooms(run, refused, clock = ()=>0){
     /** By where each begins: its end, and the puts still reading it.
-     * `placed`: given back as a place of the run's.
-     * @type {Map<number, { end: number, reads: Promise<unknown>[], placed?: boolean }>} */
+     * `placed`: given back as a place of the run's; `own`: a translator's, which keeps it.
+     * @type {Map<number, { end: number, reads: Promise<unknown>[], placed?: boolean,
+     *     own?: Stretch }>} */
     const lent = new Map();
+    /** The stretch wanted and not found, how long and its ask, and the one that came for it:
+     * the next batch has it. */
+    let wants = 0, asked = newAsk();
+    /** @type {Uint8Array | null} */
+    let kept = null;
     /** The bytes the last batches needed and their jobs, each batch weighing less than the
      * next. Begun as eight jobs of 32 KiB: the first batch of a run can be its largest. */
     let made = 8 * (32 << 10), making = 8;
@@ -282,43 +299,90 @@ export function createBatchRooms(run, refused, clock = ()=>0){
         counts.longestMs = Math.max(counts.longestMs, took);
         return ranges;
     };
-    /** Adds a range of `bytes` where none lent is as long. @param {Uint8Array[]} ranges
-     * @param {number} bytes */
-    const lendWhole = (ranges, bytes)=>{
+    /** Adds a range of `bytes` where none lent is as long: a stretch free now, or the
+     * translator's own; the run is asked for one where neither is as long as a region needs.
+     * @param {Uint8Array[]} ranges @param {number} bytes @param {Stretch} own */
+    const lendWhole = (ranges, bytes, own)=>{
         const placed = longestOf(ranges) >= bytes ? null : place(bytes);
         placed !== null && ranges.push(placed);
+        const its = longestOf(ranges) >= Math.min(bytes, STRETCH_BYTES) ? null : ownOf(own);
+        its !== null && ranges.push(its);
+        longestOf(ranges) < Math.max(least, PAGE_BYTES) && lacks(Math.max(least, PAGE_BYTES));
     };
     /** @param {Uint8Array} range */
     const giveNow = ({ byteOffset: at })=>{
-        const { end, placed } = /** @type {{ end: number, placed?: boolean }} */ (lent.get(at));
+        const { end, placed, own } = /** @type {NonNullable<ReturnType<typeof lent.get>>} */ (
+            lent.get(at));
         lent.delete(at);
+        if (own !== undefined)
+        {
+            own.out = false;
+            own.gone && giveOwn(own);
+            return;
+        }
         placed === true ? /** @type {WorkspaceRun} */ (run).give(at)
             : giveSpare(/** @type {WorkspaceRun} */ (run), at, end - at);
     };
-    /** A stretch the run makes room for, as its own places are, where none free is so long: half as
-     * much until there is one, or none where `whole`.
+    /** @param {number} at @param {number} size @param {Stretch} [own] */
+    const lentAt = (at, size, own = undefined)=>{
+        lent.set(at, { end: at + size, reads: [], placed: true, own });
+        counts.ranges++;
+        counts.bytes += size;
+        return new Uint8Array(bufferReaching(/** @type {WorkspaceRun} */ (run).memory, at + size),
+            at, size);
+    };
+    /** A stretch free now where none lent is so long: half as much until there is one, or none
+     * where `whole`. The run is asked for what is lacked (`came`), and nobody stands for it.
      * @param {number} bytes @param {boolean} [whole] @returns {Uint8Array | null} */
     const place = (bytes, whole = false)=>{
-        for (let size = Math.ceil(bytes / PAGE_BYTES) * PAGE_BYTES; sharesPages(run)
-            && size >= PAGE_BYTES; size = Math.ceil(size / 2 / PAGE_BYTES) * PAGE_BYTES)
+        const came = kept;
+        if (came !== null && came.length >= bytes)
         {
-            try
+            kept = null;
+            return came;
+        }
+        for (let size = Math.ceil(bytes / PAGE_BYTES) * PAGE_BYTES; sharesPages(run);
+            size = Math.ceil(size / 2 / PAGE_BYTES) * PAGE_BYTES)
+        {
+            const at = placeNow(run, size);
+            if (at !== null)
             {
-                const at = run.place(size, { name: 'emit' });
-                lent.set(at, { end: at + size, reads: [], placed: true });
-                counts.ranges++;
-                counts.bytes += size;
-                return new Uint8Array(bufferReaching(run.memory, at + size), at, size);
+                return lentAt(at, size);
             }
-            catch (e){
-                if (/** @type {any} */ (e)?.name !== 'RoomRefused' || whole || size === PAGE_BYTES)
-                {
-                    refused(String(e));
-                    return null;
-                }
+            if (whole || size === PAGE_BYTES)
+            {
+                break;
             }
         }
         return null;
+    };
+    /** Of a stretch lacked, that long, the run is asked. @param {number} bytes */
+    const lacks = bytes=>{
+        asked = wants === 0 ? newAsk() : asked;
+        wants = Math.max(wants, bytes);
+    };
+    /** @param {Stretch} own */
+    const giveOwn = own=>{
+        own.gone = true;
+        if (own.at >= 0 && !own.out)
+        {
+            /** @type {WorkspaceRun} */ (run).give(own.at);
+            own.at = -1;
+        }
+    };
+    /** A translator's own stretch, where no batch has it. @param {Stretch} own */
+    const ownOf = own=>{
+        if (own.out || !sharesPages(run))
+        {
+            return null;
+        }
+        own.at = own.at < 0 ? placeNow(run, STRETCH_BYTES) ?? -1 : own.at;
+        if (own.at < 0)
+        {
+            return null;
+        }
+        own.out = true;
+        return lentAt(own.at, STRETCH_BYTES, own);
     };
     /**
      * Gives a range back after this turn, in which its batch is published, and after the
@@ -372,12 +436,13 @@ export function createBatchRooms(run, refused, clock = ()=>0){
         /** Ranges for a worker's batch: twice what the last ones needed a job, as one
          * region can make ten times another's bytes. Null where nothing is free.
          * @param {number} jobs @param {boolean} [whole]  its module lies nowhere else: half of
-         *     that at least is to be in one range, free or not */
-        forBatch(jobs, whole = false){
+         *     that at least is to be in one range
+         * @param {Stretch} [own]  the translator's */
+        forBatch(jobs, whole = false, own = noStretch()){
             const wanted = Math.min(LENT_MOST, Math.max(least,
                 Math.ceil(2 * jobs * made / making)));
             const ranges = lend(wanted, RUNS_MOST);
-            whole && lendWhole(ranges, Math.max(least, wanted / 2));
+            whole && lendWhole(ranges, Math.max(least, wanted / 2), own);
             counts.batches++;
             counts.none += ranges.length === 0 ? 1 : 0;
             return ranges.length === 0 ? null : ranges;
@@ -389,7 +454,36 @@ export function createBatchRooms(run, refused, clock = ()=>0){
         },
         /** One range more for a batch under way, of `bytes` at least, or null.
          * @param {number} bytes */
-        more: bytes=>place(bytes, true),
+        more(bytes){
+            const range = place(bytes, true);
+            range === null && lacks(bytes);
+            return range;
+        },
+        /** Whether a batch that lacked a stretch may be asked for again: one is here now, or none
+         * was lacked. */
+        came(){
+            if (wants === 0 || kept !== null || run === null)
+            {
+                return true;
+            }
+            const size = Math.ceil(wants / PAGE_BYTES) * PAGE_BYTES;
+            const at = placeOrAsk(run, size, asked);
+            if (at !== null)
+            {
+                kept = lentAt(at, size);
+                wants = 0;
+                return true;
+            }
+            return false;
+        },
+        /** A translator goes: its stretch is the run's again, once its last batch is published. */
+        giveOwn,
+        /** Nothing is asked for any more. */
+        close(){
+            kept !== null && giveBack(kept);
+            kept = null;
+            wants = 0;
+        },
         /** The worker's answer is here: what its batch needed in all, and how much of it
          * went into arrays of its own.
          * @param {Uint8Array[] | null | undefined} ranges @param {number} jobs

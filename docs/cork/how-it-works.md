@@ -81,6 +81,10 @@ pages free at that moment, an eighth of them at most, in as many as eight runs: 
 the program's frames or the cache, and none is waited for. What does not fit, and every batch
 where no page is to spare, the engine does not compile from shared memory or the store keeps the
 arrays it is put (it does not say `lent`), goes into arrays of its own, each handed over once.
+The Rust emitter makes a module nowhere but in the run's memory, so there one stretch is needed:
+the longest free, else 512 KiB the translator keeps. Where neither is, the run is asked for it and
+looked at again each 10 ms, the program going on; the thread stands for it only after an ask the
+run did not take in 30 ms or did not meet in a second.
 
 A pool loan has a word for the current job. A runtime’s own worker keeps that word
 after its tables and reports progress at job boundaries on a clock. A silent worker loses its batch after the timeout and two event loop turns.
