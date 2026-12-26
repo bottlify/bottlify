@@ -287,7 +287,7 @@ const LEFT = {
         '- 66 67 f2 f3 fs gs': 'cli sti',
     },
     64: {
-        '- 66 67 f2 f3 fs gs rex.w': 'cli sgdt sidt sldt smsw sti str',
+        '- 66 67 f2 f3 fs gs rex.w': 'cli sti',
     },
 };
 

@@ -927,8 +927,13 @@ impl Former {
 
     /// Whether the emitter has code for an instruction: at 32 bits for every one that is met.
     fn translates(&self, one: &Ins) -> bool {
-        // A call or a return of 16 bits, a word on the stack, is the interpreters'.
-        if self.asked.long { translates_long(one) } else { !one.narrow || !matches!(one.op, CALL | RET) }
+        if self.asked.long {
+            return translates_long(one);
+        }
+        // A call or a return of 16 bits, a word on the stack, is the interpreters', and so is what
+        // the system's tables answer.
+        !matches!(one.op, SGDT | SIDT | SLDT | STR | SMSW)
+            && (!one.narrow || !matches!(one.op, CALL | RET))
     }
 
     /// The places the run was seen to go to from an instruction, where it was looked at.

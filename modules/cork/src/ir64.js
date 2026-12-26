@@ -34,7 +34,7 @@ import { CS, SELECTORS, SS, USER_FLAGS } from './decode/table.js';
 import { AF, CF, DF, OF, PF, SF, ZF } from './decode/flag-bits.js';
 import { flagsDefined } from './decode/flag-word.js';
 import { Fault, Unsupported, WORK_ELEMENTS, chargeWork, condition } from './ir.js';
-import { cpuidLeaf, topologyOf } from './cpuid.js';
+import { SYSTEM_TABLES_64, cpuidLeaf, systemWord, topologyOf } from './cpuid.js';
 import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
 import { evaluateX87, fxrstor, fxsave, isX87Op } from './ir-x87.js';
 
@@ -871,6 +871,26 @@ function integer(instruction, state, next){
             setRegister(state, 1, 4, BigInt(answer.ecx >>> 0));
             setRegister(state, 2, 4, BigInt(answer.edx >>> 0));
             setRegister(state, 3, 4, BigInt(answer.ebx >>> 0));
+            break;
+        }
+        case 'sgdt':
+        case 'sidt':
+        {
+            const { limit, base } = op === 'sgdt' ? SYSTEM_TABLES_64.gdt : SYSTEM_TABLES_64.idt;
+            const at = operandAddress64(state, operands[0]);
+            state.memory.write(at, 2, BigInt(limit));
+            state.memory.write(at + 2n, 8, base);
+            break;
+        }
+        case 'sldt':
+        case 'str':
+        case 'smsw':
+        {
+            const value = BigInt(systemWord(SYSTEM_TABLES_64, op));
+            const [dst] = operands;
+            dst.kind === 'reg' && !instruction.prefixes.operand
+                ? setRegister(state, /** @type {number} */ (dst.reg), 4, value)
+                : write(state, instruction, dst, value & 0xffffn);
             break;
         }
         case 'rdtsc':

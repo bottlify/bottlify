@@ -3918,10 +3918,13 @@ export function hashOfPlan(read, { spans, named, tables, helpers }){
     return laneText(2) + laneText(0);
 }
 
+/** What the interpreters alone do: a program asks for the system's tables once if ever. */
+const SYSTEM_STORES = new Set(['sgdt', 'sidt', 'sldt', 'str', 'smsw']);
 /** Whether 32-bit code's instruction is the emitter's: not a call or a return of 16 bits, a word
- * on the stack, which the interpreters alone do.
+ * on the stack, nor a store of the system's.
  * @param {import('./decode/decoder.js').Instruction} instruction */
-const translatesShort = ({ op, prefixes })=>!prefixes.operand || op !== 'call' && op !== 'ret';
+const translatesShort = ({ op, prefixes })=>!(prefixes.operand && (op === 'call' || op === 'ret'))
+    && !SYSTEM_STORES.has(op);
 
 /**
  * How an instruction ends a block, or null when it does not.

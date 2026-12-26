@@ -122,13 +122,20 @@ IMPORT("portOut") void hostPortOut(u32 port, u32 size, u32 value);
  * program may read of the system's tables (SYSTEM_TABLES in cpuid.js). */
 static const u8 SELECTORS[6] = { 0x10, 0x08, 0x10, 0x10, 0x18, 0x10 };
 #define CODE_SELECTOR 0x08u
-#ifndef LONG
+#ifdef LONG
+#define GDT_LIMIT 0x7fu
+#define GDT_BASE 0xfffff80000b95000ull
+#define IDT_LIMIT 0xfffu
+#define IDT_BASE 0xfffff80000b95080ull
+#define TASK_SELECTOR 0x40u
+#define MACHINE_STATUS 0x80050033u
+#else
 #define GDT_LIMIT 0x3ffu
 #define GDT_BASE 0x8003f000u
 #define IDT_LIMIT 0x7ffu
 #define IDT_BASE 0x8003f400u
 #define TASK_SELECTOR 0x28u
-#define MACHINE_STATUS 0x3bu
+#define MACHINE_STATUS 0x80010033u
 #endif
 /* One byte into a CRC-32C (the reflected polynomial), as the processor's crc32 takes it. */
 static inline u32 crcByte(u32 crc, u32 byte)
@@ -4230,6 +4237,9 @@ static u32 runInteger(u32 budget)
 #define RM_WRITE(size, v) do { u64 _v = (v); \
             if (isReg) setRegOf((u32)ea, size, rex, _v); \
             else { WRITE_CHECK(ea, size); store(GA(ea), size, _v); } } while (0)
+        /* A register is written whole, memory a word, with the operand-size prefix a register's too. */
+#define SYSTEM_WORD(v) do { if (isReg && !operand16) setRegOf((u32)ea, 4, rex, (v)); \
+            else RM_WRITE(2, (v) & 0xffff); } while (0)
         /* An operand read to be written back, by an instruction a `lock` may stand before: nothing
          * of the program's state changes between the two, as the instruction may run again. */
         u64 held = 0;
@@ -5166,7 +5176,7 @@ static u32 runInteger(u32 budget)
             }
             /* SSE's, but where a repeat says nothing: the integer cases below. */
             if (rep && (!((op2 >= 0x18 && op2 <= 0x1f) || (op2 >= 0x40 && op2 <= 0x4f)
-                || (op2 >= 0x80 && op2 <= 0xcf && op2 != 0xc2) || op2 == 0x0b || op2 == 0x0d
+                || (op2 >= 0x80 && op2 <= 0xcf && op2 != 0xc2) || op2 <= 0x01 || op2 == 0x0b || op2 == 0x0d
                 || op2 == 0x31) || op2 == 0xae)) goto simd;
             if (op2 >= 0x80 && op2 <= 0x8f)
             {
@@ -5201,6 +5211,27 @@ static u32 runInteger(u32 budget)
                 MODRM(0);
                 if (len > 15) LEAVE(W_UNSUPPORTED);
                 break;
+            case 0x00:
+            {
+                /* sldt str */
+                MODRM(0);
+                if (ext > 1) LEAVE(W_UNSUPPORTED);
+                SYSTEM_WORD(ext == 0 ? 0 : TASK_SELECTOR);
+                break;
+            }
+            case 0x01:
+            {
+                /* sgdt sidt smsw */
+                MODRM(0);
+                if (ext == 4) { SYSTEM_WORD(MACHINE_STATUS); break; }
+                if (ext > 1 || isReg) LEAVE(W_UNSUPPORTED);
+                /* Two stores, the second's fault after the first. */
+                WRITE_CHECK(ea, 2);
+                store(GA(ea), 2, ext == 0 ? GDT_LIMIT : IDT_LIMIT);
+                WRITE_CHECK(ea + 2, 8);
+                store(GA(ea + 2), 8, ext == 0 ? GDT_BASE : IDT_BASE);
+                break;
+            }
             case 0x0b: case 0xb9:
                 FAULT(6);
             case 0xa0: case 0xa8:
@@ -5531,6 +5562,7 @@ done:
 #undef PAGE_CHECK
 #undef WRITE_CHECK
 #undef RM_READ
+#undef SYSTEM_WORD
 #undef RM_WRITE
 #undef RMW_READ
 #undef RMW_WRITE
@@ -5676,6 +5708,8 @@ static u32 runInteger(u32 budget)
             WRITE_CHECK(_at, 4); setGuest32(_at, _v); regs[4] = _at; } while (0)
 #define POP_AT(out, width) do { u32 _at = regs[4]; \
             READ_CHECK(_at, width); out = load(_at, width); regs[4] = _at + (width); } while (0)
+/* A register is written whole, memory a word, with the operand-size prefix a register's too. */
+#define SYSTEM_WORD(v) RM_WRITE(isReg && opsize == 4 ? 4 : 2, isReg && opsize == 4 ? (v) : (v) & 0xffff)
 /* A transfer's place: EIP is cut to 16 bits with an operand of 16. */
 #define GO_TO(to) do { target = (to); if (opsize != 4) target &= 0xffff; jumped = 1; } while (0)
 /* TF is set from the next instruction on: the host looks at it before that one. */
@@ -6698,14 +6732,14 @@ static u32 runInteger(u32 budget)
                 /* sldt str */
                 MODRM();
                 if (greg > 1) LEAVE(W_UNSUPPORTED);
-                RM_WRITE(2, greg == 0 ? 0 : TASK_SELECTOR);
+                SYSTEM_WORD(greg == 0 ? 0 : TASK_SELECTOR);
                 break;
             }
             case 0x01:
             {
                 /* sgdt sidt smsw */
                 MODRM();
-                if (greg == 4) { RM_WRITE(2, MACHINE_STATUS); break; }
+                if (greg == 4) { SYSTEM_WORD(MACHINE_STATUS); break; }
                 if (greg > 1 || isReg) LEAVE(W_UNSUPPORTED);
                 WRITE_CHECK(ea, 6);
                 setGuest16(ea, greg == 0 ? GDT_LIMIT : IDT_LIMIT);

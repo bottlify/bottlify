@@ -173,19 +173,32 @@ export function cpuidLeaves({ processors, processor }){
 }
 
 /**
- * What the system-table stores answer, as 32-bit Windows has them: the
- * interrupt and global descriptor tables where its kernel keeps them, no
- * local table, the task register's selector, and CR0 with paging, write
- * protection and the FPU's bits set. A program that compares the tables'
- * bases with a virtual machine's finds a machine of its own.
+ * What the system-table stores answer, as 32-bit Windows has them: the interrupt and global
+ * descriptor tables where its kernel keeps them, no local table, the task register's selector,
+ * and CR0 with paging, write protection and the FPU there and this thread's (MP set, EM and TS
+ * clear). A program that compares the tables' bases with a virtual machine's finds a machine of
+ * its own.
  */
 export const SYSTEM_TABLES = Object.freeze({
     idt: Object.freeze({ limit: 0x7ff, base: 0x8003f400 }),
     gdt: Object.freeze({ limit: 0x3ff, base: 0x8003f000 }),
     ldt: 0,
     tr: 0x28,
-    cr0: 0x8001003b,
+    cr0: 0x80010033,
 });
+
+/** The same of 64-bit Windows, whose tables' bases are 8 bytes. */
+export const SYSTEM_TABLES_64 = Object.freeze({
+    idt: Object.freeze({ limit: 0xfff, base: 0xfffff80000b95080n }),
+    gdt: Object.freeze({ limit: 0x7f, base: 0xfffff80000b95000n }),
+    ldt: 0,
+    tr: 0x40,
+    cr0: 0x80050033,
+});
+
+/** What SLDT, STR or SMSW stores in a register of 32 bits; memory and one of 16 take its low word.
+ * @param {typeof SYSTEM_TABLES | typeof SYSTEM_TABLES_64} tables @param {string} op */
+export const systemWord = ({ ldt, tr, cr0 }, op)=>(op === 'sldt' ? ldt : op === 'str' ? tr : cr0);
 
 /**
  * The answer to one leaf and subleaf; four zeros where the table has none.

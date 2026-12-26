@@ -2815,6 +2815,7 @@ export function createWin32Module(){
             const seh64 = unwinder
                 ? createSeh64({
                     guest,
+                    isMapped,
                     unwinder,
                     ...hearsDebugger,
                     longState: ()=>cpuRegisters.long(),
