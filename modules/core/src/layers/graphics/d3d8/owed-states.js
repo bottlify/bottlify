@@ -5,16 +5,13 @@
  */
 
 /**
- * The states a device that only records takes from its command ring without making the calls: the
- * device that draws makes them from the same ring, and here they are asked for seldom, by a
- * getter, a state block, a reset. Each record's words are laid where the last ones of the same
- * state lie, in the ring's order, and `settle` makes the calls owed, one a state, before anything
- * that may read them.
+ * The states a device that only records takes from its command ring without making the calls,
+ * which are asked for here seldom: by a getter, a state block, a reset. A record's words are laid
+ * over the last ones of the same state, and `settle` makes the calls owed, one a state, before
+ * anything that may read them. What a draw reads here (a clear's scissor) is made at once.
  *
- * What a draw reads here (`reportProcessorReads`, a clear's scissor) is made at once, or every
- * draw would settle. Textures, which no draw reads here, are owed to the end of the run alone: a
- * device keeps a texture bound alive past the program's last Release, and none comes within a
- * run (`HeldBindings`).
+ * Textures are owed to the end of the run alone: a device keeps a texture bound alive past the
+ * program's last Release, and none comes within a run (`HeldBindings`).
  */
 
 import { keptNumber } from '../../../system/kept-numbers.js';
