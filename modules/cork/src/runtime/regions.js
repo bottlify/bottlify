@@ -112,18 +112,23 @@ export function createRegions(state){
      * @type {Map<number, Uint32Array>}  granule g's starts at g, its ends at GRANULES + 1 + g
      */
     const pageExtents = new Map();
+    /** What a piece adds to the extents: 1 of a region that comes, -1 of one that goes. */
+    let extentSign = 1;
+    /** @param {number} page @param {number} from @param {number} to */
+    const countExtent = (page, from, to)=>{
+        let tally = pageExtents.get(page);
+        if (tally === undefined)
+        {
+            tally = new Uint32Array(2 * GRANULES + 2);
+            pageExtents.set(page, tally);
+        }
+        tally[from] += extentSign;
+        tally[GRANULES + 1 + to] += extentSign;
+    };
     /** @param {RegionRecord} record @param {1 | -1} sign */
     const countExtents = (record, sign)=>{
-        rt.facts.granules(record.facts, (page, from, to)=>{
-            let tally = pageExtents.get(page);
-            if (tally === undefined)
-            {
-                tally = new Uint32Array(2 * GRANULES + 2);
-                pageExtents.set(page, tally);
-            }
-            tally[from] += sign;
-            tally[GRANULES + 1 + to] += sign;
-        });
+        extentSign = sign;
+        rt.facts.granules(record.facts, countExtent);
     };
 
     /**

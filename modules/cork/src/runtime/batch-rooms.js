@@ -52,6 +52,8 @@ function compilesShared(range){
 /** Lends a batch under way one range more, of so many bytes at least, or null.
  * @typedef {(bytes: number) => Uint8Array | null} Lend */
 
+/** Of a range no put reads. @type {never[]} */
+const NO_READS = [];
 /** The stretch a module is made in where it is to lie (`RustModule`), out of a batch's pieces.
  * @implements {Required<import('../emit-rust-module.js').ModuleRoom>} */
 class ModulePlace {
@@ -304,17 +306,34 @@ export function createBatchRooms(run, refused, clock = ()=>0){
      * @param {Uint8Array} range
      */
     const giveBack = range=>{
-        queueMicrotask(async()=>{
-            await Promise.all(lent.get(range.byteOffset)?.reads ?? []);
-            try
-            {
-                giveNow(range);
-            }
-            catch (e){
-                // A run closed meanwhile took its ranges with it.
-                refused(String(e));
-            }
-        });
+        // One turn's go back together: a batch has several.
+        going.push(range) === 1 && queueMicrotask(giveGoing);
+    };
+    /** @type {Uint8Array[]} */
+    const going = [];
+    const giveGoing = ()=>{
+        while (going.length > 0)
+        {
+            const range = /** @type {Uint8Array} */ (going.pop());
+            const reads = lent.get(range.byteOffset)?.reads ?? NO_READS;
+            reads.length === 0 ? giveOrSay(range) : giveOnceRead(range, reads);
+        }
+    };
+    /** @param {Uint8Array} range @param {Promise<unknown>[]} reads */
+    const giveOnceRead = async(range, reads)=>{
+        await Promise.all(reads);
+        giveOrSay(range);
+    };
+    /** @param {Uint8Array} range */
+    const giveOrSay = range=>{
+        try
+        {
+            giveNow(range);
+        }
+        catch (e){
+            // A run closed meanwhile took its ranges with it.
+            refused(String(e));
+        }
     };
     return {
         /** Room for a module made on this thread and published in this turn.

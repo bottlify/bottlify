@@ -472,7 +472,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @typedef {{ batch: number[], next: number, formed: any[],
  *     ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
- *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
+ *     known?: Map<string, Candidate> | null, asked?: number[], askedMode?: number,
  *     asking?: boolean, firsts?: any[] | null, stored?: number,
  *     absent?: boolean }} Forming
  */

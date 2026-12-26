@@ -185,6 +185,9 @@ export function createTranslators(state){
     const translatorDemand = ()=>rt.emittedHereMs + wanted;
     /** The top a formed region's blocks will be entries at. @param {any} one */
     const coveredTop = one=>(usesX87(one.region) ? one.entryTop : ANY_TOP);
+    /** @param {{ first?: boolean, cached?: object | null }} one @param {string} [which] */
+    const passedOver = ({ first, cached }, which)=>which !== undefined
+        && (which === 'stored' ? cached === null : first !== false);
     /**
      * Where the blocks of formed regions will be entries once they are published: at
      * any top, or at its entry's where one has x87 in it -- a block whose stack
@@ -192,13 +195,14 @@ export function createTranslators(state){
      * once the region is published. One list for them all, made at its length.
      * @param {{ region: import('./summary.js').SummedRegion, entryTop: number,
      *     first?: boolean, cached?: object | null }[]} ones
-     * @param {boolean} [stored]  of those the store answered alone
+     * @param {'stored' | 'formed'} [which]  of those the store answered alone, or of those a
+     *     translator formed first
      */
-    const coverKeys = (ones, stored = false)=>{
+    const coverKeys = (ones, which = undefined)=>{
         let count = 0;
         for (let i = 0; i < ones.length; i++)
         {
-            if (stored && ones[i].cached === null)
+            if (passedOver(ones[i], which))
             {
                 continue;
             }
@@ -210,7 +214,7 @@ export function createTranslators(state){
         for (let i = 0, k = 0; i < ones.length; i++)
         {
             const one = ones[i];
-            if (stored && one.cached === null)
+            if (passedOver(one, which))
             {
                 continue;
             }
@@ -505,7 +509,7 @@ export function createTranslators(state){
         {
             ({ metas, batch } = rt.formedApart(metas, pending.first.fresh,
                 pending.store, batch, data.formed));
-            covers = covers.concat(cover(coverKeys(metas.filter(one=>one.first === false))));
+            covers = covers.concat(cover(coverKeys(metas, 'formed')));
         }
         const answer = { metas, batch, covers, large: data.large };
         if (anyOk(batch.rows))

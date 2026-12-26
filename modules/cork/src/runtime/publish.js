@@ -30,7 +30,7 @@ import { RELAXED_READS, REFUSALS, UNSUPPORTED, addCounted, anyOk, relaxedX87Read
     okCount, refuseRow, rowMessage, rowOk } from './batch-rows.js';
 import { packWords } from './cache.js';
 import { NamedModules } from './named-modules.js';
-import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportOf, listHas, placeOf }
+import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportNameOf, exportOf, listHas, placeOf }
     from './record-words.js';
 import { summaryOf } from './summary.js';
 import { SUMMARY_PARTS, crtOf, emptyAt, outside, ownPageAt, pagesFrom, throughStack }
@@ -43,8 +43,10 @@ import { usesX87 } from './variants.js';
 /** @typedef {import('./state.js').Waiting} Waiting */
 /** @typedef {import('./state.js').Publishing} Publishing */
 
-/** @type {RegionRecord[]} */
+/** No list of any kind: never written. @type {any[]} */
 const NONE = [];
+/** Nor any module of a batch that has none to compile. @type {Map<any, any>} */
+const NO_MODULES = new Map();
 /** Whether a region that waits to be published takes the place of one that runs, or moves it.
  * @param {Waiting} waiting */
 export const takesOver = ({ one, relink })=>relink !== undefined || one.replaces !== undefined;
@@ -629,9 +631,9 @@ export function createPublish(state, onPublished){
             addFirstCalls(counts.firstCalls, firstCallsOf(batch.bodies, [], Infinity).firstCalls);
         }
         /** @type {any[]} */
-        const apart = [];
+        let apart = NONE;
         /** @type {import('./emit-jobs.js').EmitJob[]} */
-        const apartJobs = [];
+        let apartJobs = NONE;
         for (let i = 0; i < metas.length; i++)
         {
             if (rowOk(rows, i))
@@ -661,6 +663,11 @@ export function createPublish(state, onPublished){
                 // hottest functions, `relinkBatch`).
                 refused[`formed apart at ${metas[i].region.entry.toString(16)}`] = 1;
                 counts.formedApart++;
+                if (apart === NONE)
+                {
+                    apart = [];
+                    apartJobs = [];
+                }
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
@@ -963,6 +970,12 @@ export function createPublish(state, onPublished){
         }
     };
 
+    /** @param {Waiting[]} waiting @param {string[]} large @returns {Waiting[]} */
+    const largeOf = (waiting, large)=>{
+        const those = new Set(large);
+        return waiting.filter(({ words, at })=>those.has(exportOf(words, at)));
+    };
+
     /**
      * Of a module's regions those to publish now: one with a large function waits, alone, for
      * a translator to compile it (`publishCompiled`). The rest do not wait for it, nor does
@@ -972,8 +985,7 @@ export function createPublish(state, onPublished){
      * @param {string[]} large
      */
     const compiledFirst = (waiting, compiled, large)=>{
-        const those = new Set(compiled === null ? [] : large);
-        const held = waiting.filter(({ words, at })=>those.has(exportOf(words, at)));
+        const held = compiled === null || large.length === 0 ? NONE : largeOf(waiting, large);
         if (compiled === null || held.length === 0)
         {
             return waiting;
@@ -987,8 +999,10 @@ export function createPublish(state, onPublished){
         }
         counts.waitedCompiled += held.length;
         publishCompiled(held, compiled).catch(()=>{});
-        return waiting.filter(one=>!uncompiled.has(one));
+        return stillWaiting(waiting);
     };
+    /** @param {Waiting[]} waiting */
+    const stillWaiting = waiting=>waiting.filter(one=>!uncompiled.has(one));
 
     /** @param {Waiting[]} held @param {WebAssembly.Module} module */
     const publishCompiled = async(held, module)=>{
@@ -1083,12 +1097,13 @@ export function createPublish(state, onPublished){
      *     (`coveredOut`)
      */
     const publishLater = (waiting, covers = [])=>{
+        // A translator's answer has its instance: nothing is to compile, and nothing kept of it.
         /** @type {Publishing['compile']} */
-        const compile = [];
+        let compile = NONE;
         /** Each module's exports to compile ahead. @type {Map<string | object, string[]>} */
-        const named = new Map();
+        let named = NO_MODULES;
         /** @type {Publishing['compiled']} */
-        const compiled = new Map();
+        let compiled = NO_MODULES;
         let alone = false;
         for (let i = 0; i < waiting.length; i++)
         {
@@ -1097,6 +1112,11 @@ export function createPublish(state, onPublished){
             if (instance !== null || source === undefined || bytes === undefined)
             {
                 continue;
+            }
+            if (named === NO_MODULES)
+            {
+                named = new Map();
+                compiled = new Map();
             }
             let ahead = named.get(source);
             if (ahead === undefined)
@@ -1109,7 +1129,7 @@ export function createPublish(state, onPublished){
                 }
                 else
                 {
-                    compile.push({ source, bytes, ahead });
+                    (compile = compile === NONE ? [] : compile).push({ source, bytes, ahead });
                 }
             }
             // One the program asked for, or one it runs that another executor relinked.
@@ -1118,8 +1138,9 @@ export function createPublish(state, onPublished){
                 ahead.push(exportOf(words, at));
             }
         }
-        toPublish.push({ waiting, next: 0, ready: compile.length === 0, compile, started: [],
-            compiled, instances: new Map(), covers, alone });
+        toPublish.push({ waiting, next: 0, ready: compile.length === 0, compile,
+            started: compile === NONE ? NONE : [], compiled,
+            instances: compiled === NO_MODULES ? NO_MODULES : new Map(), covers, alone });
         queueMicrotask(rt.sendNext);
     };
 
@@ -1292,6 +1313,12 @@ export function createPublish(state, onPublished){
         ones.forEach(madeWithRoom);
         return null;
     };
+    /** @param {any} one */
+    const readsOf = one=>one.region.reads ?? one.region.pages;
+    /** @param {any} one */
+    const jobAgain = one=>relinkJob(one.region, one, precisionJob(one));
+    /** The first exports of a module, as many. @param {number} count */
+    const exportsOf = count=>Array.from({ length: count }, (_, at)=>exportNameOf(at));
     /** @param {import('./emit-jobs.js').EmitJob[]} jobs */
     const emittedHere = jobs=>/** @type {NonNullable<typeof rt.emitter>} */ (rt.emitter)
         .emitBatch(jobs, emitLayout, found, emitOptions());
@@ -1388,7 +1415,7 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting, cover(coverKeys(formed, true)));
+            publishLater(waiting, cover(coverKeys(formed, 'stored')));
         }
         /** Those to be made; those a translator forms first, past them. @type {any[]} */
         const unbuilt = [];
@@ -1422,16 +1449,15 @@ export function createPublish(state, onPublished){
         }
         if (translator !== null)
         {
-            const metas = firsts.length === 0 ? unbuilt : [...unbuilt, ...firsts];
+            const metas = firsts.length === 0 ? unbuilt
+                : unbuilt.length === 0 ? firsts : [...unbuilt, ...firsts];
             // Keep the entries covered until publication, even while the worker is busy.
             /** @type {Pending} */
             const pending = { id: ++workerRequest, metas, store,
-                at: performance.now(),
-                ...firsts.length > 0 ? { first: rt.askOf(firsts) } : {},
+                at: performance.now(), first: firsts.length > 0 ? rt.askOf(firsts) : undefined,
                 alone: rt.postingAlone,
                 // Made anew while the program runs it.
-                ...rt.postingAlone
-                    ? { ahead: metas.map((_, at)=>`r${at}`) } : {},
+                ahead: rt.postingAlone ? exportsOf(metas.length) : undefined,
                 covers: cover(coverKeys(metas)) };
             for (const one of unbuilt)
             {
@@ -1452,10 +1478,10 @@ export function createPublish(state, onPublished){
                     noteWay(starts[i], 'sent');
                 }
             }
-            const { given, transfer } = rt.pagesFor(unbuilt.map(one=>one.region.reads
-                ?? one.region.pages));
+            const { given, transfer } = rt.pagesFor(unbuilt.length === 0 ? NONE
+                : unbuilt.map(readsOf));
             rt.postBatch(translator, pending, {
-                jobs: unbuilt.map(one=>relinkJob(one.region, one, precisionJob(one))),
+                jobs: unbuilt.length === 0 ? NONE : unbuilt.map(jobAgain),
                 ...given, form: formOptions,
             }, transfer);
             return published;
