@@ -193,9 +193,10 @@ const ANSWERING_LOOK_MS = 2;
  * guest thread sat blocked behind the one waiting on it.
  *
  * The sleep is short because it is not what ends the wait -- a host call
- * answering does, and that wakes the loop at once. It only bounds how long
- * the guest's own deadlines and the sound ring go unattended: the ring holds
- * two hundred milliseconds and the pump runs on every look.
+ * answering does, and that wakes the loop at once, and a deadline the machine
+ * knows ends it in time (`nextDeadlineMs`). It only bounds how long what has
+ * neither goes unattended: a page's input where no bell brings it, and the
+ * sound ring, which holds two hundred milliseconds and is pumped at every look.
  */
 export const IDLE_LOOK_MS = 4;
 

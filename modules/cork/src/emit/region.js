@@ -67,7 +67,7 @@ import {
     planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
     registersChanged,
     stackWindow,
-    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
+    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedOpen,
 } from './memory.js';
 import { RegisterValues } from './register-values.js';
 import { KeptList, emptyPlaces } from '../kept-list.js';
@@ -2413,8 +2413,10 @@ export class RegionEmitter extends Reused {
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
         this.hasFixedOperands = !(frameFallback & 2) && (this.frames !== null ? this.use.fixed
-            : this.layout.runBase !== undefined && this.use.fixedReads >= FIXED_READS
-                && readsWrapped(context));
+            : this.layout.runBase !== undefined && readsWrapped(context)
+                // Each case of a switch reads its own word of the table (`fixedOpen`).
+                && (this.use.fixedReads >= FIXED_READS
+                    || this.use.switches && this.width.bits === 32));
         this.stackLowOffset = 0;
         this.stackHighOffset = 0;
         this.stackProofs = u8Table(this.region.blocks.length);
@@ -6918,7 +6920,6 @@ export class RegionEmitter extends Reused {
         this.blockIndex = index;
         this.startBytes(index);
         this.at = -1;
-        forgetAligned();
         // Until the next block starts, what is written is this block's: its
         // instructions and its ways out.
         this.b.written = this.blockWrites[index] ??= localSet();
@@ -7534,6 +7535,8 @@ export class RegionEmitter extends Reused {
      * @param {import('./memory.js').AccessSlots | null} plan
      */
     emitInstructions(block, index, plan){
+        // By copy of the block: one's tests are not run where another is entered.
+        forgetAligned();
         const windows = plan instanceof WindowPlan ? plan : null;
         windows?.begin(index);
         this.emitting = this.kept.emitting;
@@ -7852,8 +7855,8 @@ export class RegionEmitter extends Reused {
         if (table === undefined || next.instructions.length !== 1 || this.width.bits !== 32
             || this.x87.active || this.context.precise === true || !readsWrapped(this.context)
             || branch?.op !== 'ja' || compare?.op !== 'cmp'
-            || table.address + 4 * table.entries.length > fixedEnd(this)
-        || this.layout.space !== undefined)
+            || this.layout.space !== undefined
+            || !fixedOpen(this, table.address + 4 * table.entries.length))
         {
             return false;
         }

@@ -500,10 +500,10 @@ test('a worker owner\'s scratches and holds are held under its names, one past a
                 Object.entries({ blit: 300_000, resource: 50_000, large: 20 << 20 })
                     .map(([name, length])=>[name, { held: 1, bytes: grainsOf(length),
                         most: grainsOf(length) }])),
-            spare: { rooms: 0, bytes: 0, asked: { resource: 1, large: 1 },
+            spare: { rooms: 1, bytes: 1024, asked: { blit: 2, resource: 1, large: 1 },
                 taken: { blit: 2, resource: 1, large: 1 } } });
-        assert.deepEqual(said.during.holding, { holds: 3, bytes: heldBytes },
-            'the owner counts what its scratches hold');
+        assert.deepEqual(said.during.holding, { holds: 4, bytes: heldBytes + 1024 },
+            'the owner counts what its scratches hold, and the room the first outgrew, a spare');
         assert.deepEqual(said.after, { holds: 0, bytes: 0 });
         assert.deepEqual(said.released, { bodies: 0, bytes: 0, waiting: 0 });
         assert.deepEqual(run.under(served.prefix),

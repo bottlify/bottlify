@@ -25,6 +25,53 @@ class NoRoom extends Error {
     }
 }
 
+/** @type {any[]} */
+const NOTHING = [];
+
+/** What a call took, its list never shortened: one emptied and filled again makes its store anew. */
+class Taken {
+    /** @type {(number | (() => void) | undefined)[]} */
+    #all = [];
+    #count = 0;
+
+    /** @param {number | (() => void)} one */
+    push(one){
+        this.#all[this.#count++] = one;
+    }
+
+    pop(){
+        return this.#count === 0 ? undefined : this.#all[--this.#count];
+    }
+
+    /** @param {Taken} others */
+    all(others){
+        for (let index = 0; index < others.#count; index++)
+        {
+            this.push(/** @type {number | (() => void)} */ (others.#all[index]));
+        }
+    }
+
+    /** One given back within its call. @param {number} address */
+    drop(address){
+        for (let at = this.#count - 1; at >= 0; at--)
+        {
+            if (this.#all[at] === address)
+            {
+                this.#all.copyWithin(at, at + 1, this.#count--);
+                return;
+            }
+        }
+    }
+
+    empty(){
+        this.#all.fill(undefined, 0, this.#count);
+        this.#count = 0;
+    }
+}
+
+/** More than the kinds there are (`held-by.js`). */
+const KINDS = 32;
+
 /** Where the addresses of a device given no heap start: nothing lies there to write to. */
 const NOWHERE = 0x40000000;
 /** The most bytes a length says whole; a product of sizes past it is no length. */
@@ -44,28 +91,34 @@ export function createRoom({ allocate: take, free: giveBack, lost }){
      * What the call being made took, given back if it is refused: an address, or how to give
      * back what is none.
      *
-     * @type {(number | (() => void))[] | null}
+     * @type {Taken | null}
      */
     let taken = null;
+    /** Its list, and one for each call made inside another. @type {Taken[]} */
+    const lists = [];
+    let depth = 0;
     /** The kinds a refusal was told of. @type {Set<string>} */
     const told = new Set();
     /** What the bytes given out are for, for the report. */
     const by = createHeldBy();
-    /** @type {Map<number, { kind: string, bytes: number }>} */
+    /**
+     * Each block given out: its bytes, and its kind's place in `named` below them. One number,
+     * as a program may take and give back thousands a second.
+     *
+     * @type {Map<number, number>}
+     */
     const kinds = new Map();
+    /** @type {string[]} */
+    const named = [];
     /** @param {number} address */
     const free = address=>{
         const one = kinds.get(address);
-        if (one)
+        if (one !== undefined)
         {
             kinds.delete(address);
-            by.gave(one.kind, one.bytes);
+            by.gave(named[one % KINDS], Math.floor(one / KINDS));
         }
-        const at = taken === null ? -1 : taken.lastIndexOf(address);
-        if (at >= 0)
-        {
-            taken?.splice(at, 1);
-        }
+        taken?.drop(address);
         if (take && address !== 0)
         {
             giveBack?.(address);
@@ -73,7 +126,12 @@ export function createRoom({ allocate: take, free: giveBack, lost }){
     };
     /** @param {number} address @param {string} kind @param {number} bytes */
     const counted = (address, kind, bytes)=>{
-        kinds.set(address, { kind, bytes });
+        let place = named.indexOf(kind);
+        if (place < 0)
+        {
+            place = named.push(kind) - 1;
+        }
+        kinds.set(address, bytes * KINDS + place);
         by.took(kind, bytes);
         return address;
     };
@@ -108,19 +166,20 @@ export function createRoom({ allocate: take, free: giveBack, lost }){
          * What `make` answers, or `refused` where the heap has no room for all of it.
          *
          * @template T @template R
-         * @param {() => T} make @param {R} refused
+         * @param {(...given: any[]) => T} make @param {R} refused
          * @param {string} [what]  what the program asked for and does without, for the report
+         * @param {any} [on] @param {any[]} [given]  what `make` is called on and with
          * @returns {T | R}
          */
-        whole(make, refused, what){
+        whole(make, refused, what, on, given = NOTHING){
             const outer = taken;
-            /** @type {NonNullable<typeof taken>} */
-            const mine = [];
+            const mine = lists[depth] ??= new Taken();
+            depth++;
             taken = mine;
             try
             {
-                const made = make();
-                outer?.push(...mine);
+                const made = make.apply(on, given);
+                outer?.all(mine);
                 return made;
             }
             catch (e){
@@ -148,6 +207,8 @@ export function createRoom({ allocate: take, free: giveBack, lost }){
             }
             finally
             {
+                mine.empty();
+                depth--;
                 taken = outer;
             }
         },
@@ -165,6 +226,6 @@ export function makeWhole(room, device, names){
     {
         const make = device[name];
         device[name] = (/** @type {any[]} */ ...args)=>
-            room.whole(()=>make.apply(device, args), E_OUTOFMEMORY, name);
+            room.whole(make, E_OUTOFMEMORY, name, device, args);
     }
 }

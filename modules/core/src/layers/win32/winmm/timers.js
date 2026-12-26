@@ -6,6 +6,7 @@
 
 import { createDeadlines } from '../../../system/deadlines.js';
 import { JOB_TRAP_BYTES, RUN, jobLoopCode, writeJob } from '../common/job-loop.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /** SetThreadPriority's relative value for the highest priority there is. */
 const THREAD_PRIORITY_TIME_CRITICAL = 15;
@@ -287,7 +288,8 @@ export function createTimerService(deps){
             const id = nextId++;
             /** @type {Timer} */
             const timer = {
-                id, due: deps.timeNow() + delay, period: (flags & TIME_PERIODIC) ? delay : 0,
+                id, due: dueAfter(deps.timeNow(), delay),
+                period: (flags & TIME_PERIODIC) ? delay : 0,
                 target, user, flags, when, slot: -1,
             };
             timers.set(id, timer);

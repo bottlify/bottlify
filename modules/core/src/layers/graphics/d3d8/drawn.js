@@ -7,6 +7,7 @@
 import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DSHADE } from './constants.js';
 import { inGuestAlone } from '../internal/held-by.js';
 import { widenGuestBounds } from '../internal/index-bounds.js';
+import { ringTally } from '../seam/ring-tally.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
 const DYNAMIC = 0x200;
@@ -39,6 +40,10 @@ const DYNAMIC = 0x200;
 export function reportDynamicReads(drawsFrom, streams, first, count, indices, startIndex = 0,
     indexCount = 0, indexed = undefined)
 {
+    if (ringTally.on)
+    {
+        ringTally.drew(whatIsWritten(streams, indices));
+    }
     if (indexed && indices && namedRange(streams, count, indices, startIndex, indexCount,
         indexed))
     {
@@ -64,6 +69,18 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
         reportClamped(drawsFrom, indices, startIndex * size, (startIndex + indexCount) * size);
     }
 }
+
+/**
+ * Which of a draw's buffers the program may be writing, in words for a count of draws: one of
+ * none needs the engine's device for no byte of them.
+ *
+ * @param {readonly ({ buffer: any } | undefined)[]} streams @param {any} indices
+ */
+const whatIsWritten = (streams, indices)=>{
+    const vertices = streams.some(stream=>stream?.buffer && mayBeWritten(stream.buffer));
+    const order = !!indices && mayBeWritten(indices);
+    return vertices ? order ? 'vertices and indices' : 'vertices' : order ? 'indices' : 'none';
+};
 
 /** Whether the program may write a buffer now: a dynamic one, or one it holds locked. @param {any} buffer */
 const mayBeWritten = buffer=>(buffer.usage & DYNAMIC) !== 0 || buffer.locks?.count > 0;

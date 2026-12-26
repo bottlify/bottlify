@@ -12,7 +12,7 @@
  */
 
 import { D3DERR_INVALIDCALL } from '../../d3d8/constants.js';
-import { FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, SHADOW, TEXTURE } from '../block.js';
+import { COMMAND, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, SHADOW, TEXTURE } from '../block.js';
 import { relaid } from './volatile.js';
 import { assemble, imm32 } from '../../../../system/x86.js';
 
@@ -171,6 +171,12 @@ export const X64 = Object.freeze({
  * @typedef {number[] | { label: string } | { jcc: number, to: string, near?: boolean }
  *     | Wide} Part
  */
+
+/** What runs nearly always, and what it leaves for: laid after the routine's return, it jumps
+ * back. @typedef {{ hot: Part[], cold: Part[] }} Roads */
+/** What a routine keeps of its call; or, given the code that proves the call no error, both: one
+ * that knows that by what it keeps leaves the proof to the rest.
+ * @typedef {readonly Part[] | ((proved: Roads) => Roads)} Mirror */
 
 /**
  * `op reg, argument` or `op argument, reg` - the ModR/M form of `opcode` with
@@ -393,6 +399,38 @@ export const EBX = 3;
 export const ESI = 6;
 export const EDI = 7;
 
+/**
+ * Room for a record of `length` bytes taken in the ring of the block in ECX, EAX its address and
+ * the call's slot written; to `full` with nothing taken where there is none. EDX is its own.
+ * `lock cmpxchg`, so two threads never take the same bytes, and a host that empties the ring
+ * meanwhile is seen.
+ *
+ * @param {number} slot @param {number} length @param {string} full @returns {Part[]}
+ */
+export const recordCode = (slot, length, full)=>[
+    { label: `reserve or ${full}` },
+    [0x8b, 0x81, ...imm32(SHADOW.COMMAND_HEAD)],             // mov eax, [ecx+HEAD]
+    [0x8d, 0x90, ...imm32(length)],                          // lea edx, [eax+length]
+    [0x3b, 0x91, ...imm32(SHADOW.COMMAND_BYTES)],            // cmp edx, [ecx+COMMAND_BYTES]
+    { jcc: 0x77, to: full, near: true },                     // ja full
+    [0xf0, 0x0f, 0xb1, 0x91, ...imm32(SHADOW.COMMAND_HEAD)], // lock cmpxchg [ecx+HEAD], edx
+    { jcc: 0x75, to: `reserve or ${full}`, near: true },     // jne reserve
+    [0x03, 0x81, ...imm32(SHADOW.COMMANDS)],                 // add eax, [ecx+COMMANDS]
+    [0xc7, 0x00, ...imm32(slot)],                            // mov dword [eax], slot
+];
+
+/**
+ * The record at EAX made whole: its length last, with `xchg` - an atomic store on several
+ * executors, so a host that reads it finds the record's words, and the bytes the program wrote
+ * before the call, there with it.
+ *
+ * @param {number} length @returns {Part[]}
+ */
+export const wholeCode = length=>[
+    [0xba, ...imm32(length)],                                // mov edx, length
+    [0x87, 0x50, COMMAND.BYTES],                             // xchg [eax+BYTES], edx
+];
+
 /** A getter's prologue: a block the ring may have made stale is the host's too. */
 /** @param {Width} [width] */
 export const getterPrologue = (width = I386)=>prologue('slow', FLAG_SLOW_PATH | FLAG_STALE, width);
@@ -400,13 +438,13 @@ export const getterPrologue = (width = I386)=>prologue('slow', FLAG_SLOW_PATH | 
 /**
  * The prologue of a function rather than a method: the block is the calling
  * thread's, in its TEB where Windows keeps the thread's current OpenGL
- * context (`GlContext`), written by the host when a context is made current.
+ * context (`GlContext`), written by the host when a context is made current. Every call of
+ * the thread asks this, some twenty-six thousand a frame, so it asks no more: a block there has
+ * its ring for good and no `FLAG_SLOW_PATH`, which `pointThread` (`seam/shadow.js`) sees to.
  *
  *     mov ecx, fs:[TEB_GL_CONTEXT]
  *     test ecx, ecx
  *     jz slow                     ; no context current: the host's
- *     test dword [ecx], 1
- *     jnz slow
  *
  * @param {string} [slow]
  * @returns {(number[] | { jcc: number, to: string })[]}
@@ -415,8 +453,6 @@ export const threadPrologue = (slow = 'slow')=>[
     [0x64, 0x8b, 0x0d, ...imm32(TEB_GL_CONTEXT)],            // mov ecx, fs:[disp]
     [0x85, 0xc9],                                            // test ecx, ecx
     { jcc: 0x74, to: slow },                                 // jz slow
-    [0xf7, 0x01, ...imm32(FLAG_SLOW_PATH)],                  // test dword [ecx], 1
-    { jcc: 0x75, to: slow },                                 // jnz slow
 ];
 
 /**

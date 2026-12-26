@@ -49,7 +49,8 @@ test('all mirrors read the same uptime and date through a host clock adjustment'
     host.pass(30_000);
     clock.advance(100);
     assert.equal(first[0], 100.75);
-    assert.equal(first[1], 31_000);
+    // The host's to the tick: the date and the uptime go on moving at the same ones.
+    assert.equal(first[1], 30_999.75);
     assert.equal(mirrors, 4);
 });
 
@@ -154,6 +155,32 @@ test('a wait nobody has to sit through is skipped, but never past real time', ()
     assert.equal(clock.skipTo(500), false, 'with nothing left, the machine has to wait');
     assert.equal(clock.diagnostics().overtaken, 1, 'and says it refused');
     assert.equal(clock.diagnostics().skippedMs, 40);
+});
+
+test('the system time moves at the ticks the milliseconds since boot do', ()=>{
+    // A wait of 50 ms ends at a tick: by a system time that moved between two it was 49.
+    let host = 1000.7;
+    let date = 1000.7;
+    const clock = createClock({ now: ()=>host, date: ()=>date });
+    const apart = ()=>Math.floor(clock.wallClock()) - Math.floor(clock.virtualTime());
+    const before = apart();
+    for (let step = 0; step < 40; step++)
+    {
+        host += 0.3;
+        clock.advance(0.3);
+        assert.equal(apart(), before, `at ${clock.virtualTime()}`);
+    }
+    // Nor after the date is held to the host's, set by a fraction too.
+    date += 5000.4;
+    clock.advance(150);
+    const after = apart();
+    assert.ok(Math.abs(clock.wallClock() - date) <= 1, 'the host\'s date to a tick');
+    assert.ok(after > before + 4000);
+    for (let step = 0; step < 40; step++)
+    {
+        clock.advance(0.3);
+        assert.equal(apart(), after);
+    }
 });
 
 test('the machine\'s clock has fractions of a millisecond and is not set back with the date', t=>{

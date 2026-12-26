@@ -2763,7 +2763,7 @@ const ALIGNED = {
     form: new Int32Array(ALIGNED_KEPT), low: new Float64Array(ALIGNED_KEPT),
 };
 
-/** A block's code begins: nothing is known of what its registers hold. */
+/** A copy of a block's code begins: nothing is known of what its registers hold. */
 export function forgetAligned(){
     ALIGNED.upTo = -1;
 }
@@ -4342,6 +4342,16 @@ export function placedIn(e, pointer){
  */
 export const fixedEnd = e=>(e.frames !== null && e.layout.wrap === undefined ? 2 ** 32
     : e.layout.ramSize);
+
+/**
+ * Whether what the code reads at addresses of its own up to `end` may be read with no look of
+ * its own. Flat over a run that is where the function's entry looks (`reaches`): past the run's
+ * top the memory may hold nothing, and a read there is a trap that ends the engine.
+ *
+ * @param {E} e @param {number} end
+ */
+export const fixedOpen = (e, end)=>(e.frames === null && e.layout.runBase !== undefined
+    ? e.reaches(end) : end <= fixedEnd(e));
 
 /** Pushes no place, for a helper handed none: 0, a memory64's i64. @param {E} e */
 export function noPlace(e){

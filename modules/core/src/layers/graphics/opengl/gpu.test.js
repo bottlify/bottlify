@@ -3682,7 +3682,7 @@ test('a ranged draw starts at its first vertex by the base vertex, not in the or
     await r.swap();
     const draws = r.gpu.of('drawIndexed').map((/** @type {any} */ call)=>call.args);
     assert.deepEqual(draws[0], [6, 1, 0, 0], 'from vertex two, which the copy starts at');
-    assert.deepEqual(draws[1], [6, 1, 0, 0]);
+    assert.deepEqual(draws[1], [6, 1, 6, 0], 'its six indices lie after the first\'s');
     const orders = r.gpu.of('writeBuffer')
         .filter(w=>/gl-scratch-indices/.test(w.buffer.descriptor.label))
         .map(w=>[...new Uint32Array(w.bytes.buffer, w.bytes.byteOffset, 6)]);
@@ -3986,8 +3986,9 @@ test('an instanced draw with a divided array: a slot that steps by instance, mov
     await r.swap();
 
     const indexed = r.gpu.of('drawIndexed');
-    assert.deepEqual(indexed.map(d=>d.args), [[3, 2, 0, 1], [3, 2, 0, 1]],
-        'two instances each, the base vertex as WebGPU\'s, and the draws kept apart');
+    assert.deepEqual(indexed.map(d=>d.args), [[3, 2, 0, 1], [3, 2, 3, 1]],
+        'two instances each, the second\'s indices after the first\'s, the base vertex as'
+            + ' WebGPU\'s, and the draws kept apart');
     const slots = r.gpu.of('setVertexBuffer').slice(0, 2);
     assert.deepEqual(slots.map(s=>s.offset), [0, 0x204],
         'the divided slot starts at the base instance\'s element');
@@ -4405,6 +4406,18 @@ test('indices handed as a part of a source reach the GPU from where the part beg
                 new ByteWindow(records, 6, 6));
             context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 6);
         }, [2, 0, 1]],
+        // A driver reads them wherever they lie.
+        ['a store at a place inside an index', ()=>{
+            context.glBufferSubDataARB(GL.ELEMENT_ARRAY_BUFFER, 7, 6,
+                new ByteWindow(records, 6, 6));
+            context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 7);
+        }, [2, 0, 1]],
+        ['a store of words at a place inside one', ()=>{
+            context.glBufferDataARB(GL.ELEMENT_ARRAY_BUFFER, 20, 0, GL.STATIC_DRAW);
+            context.glBufferSubDataARB(GL.ELEMENT_ARRAY_BUFFER, 5, 12,
+                Uint8Array.of(2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0));
+            context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 5);
+        }, [2, 0, 1]],
     ];
     for (const [name, draw, expected] of draws)
     {
@@ -4413,11 +4426,18 @@ test('indices handed as a part of a source reach the GPU from where the part beg
         assert.equal(context.glGetError(), GL.NO_ERROR, name);
         await r.swap();
         // Each draw's three indices, one after another.
-        const given = r.gpu.of('setIndexBuffer').flatMap((/** @type {any} */ bound)=>{
+        /** @type {any} */
+        let bound = null;
+        const given = r.gpu.calls.flatMap((/** @type {any} */ call)=>{
+            bound = call.op === 'setIndexBuffer' ? call : bound;
+            if (call.op !== 'drawIndexed')
+            {
+                return [];
+            }
             const buffer = bound.buffer.bytes;
-            const at = buffer.byteOffset + bound.offset;
-            return [...(bound.format === 'uint32' ? new Uint32Array(buffer.buffer, at, 3)
-                : new Uint16Array(buffer.buffer, at, 3))];
+            const of = bound.format === 'uint32' ? Uint32Array : Uint16Array;
+            return [...new of(buffer.buffer, buffer.byteOffset + bound.offset
+                + call.args[2] * of.BYTES_PER_ELEMENT, 3)];
         });
         assert.deepEqual(given, expected, name);
     }

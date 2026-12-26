@@ -1173,7 +1173,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                     return mapped ? 'the store does not answer' : false;
                 } }), true, 'the mapping stands');
             mapped = true;
-            const { mappings, roomWaits } = h.framesFigures();
+            const [mappings, roomWaits] = [h.fileMappings(), h.roomWaits()];
             assert.deepEqual([mappings.count, mappings.missed, mappings.left, roomWaits.count],
                 [1, 1, 1, 0], JSON.stringify(waited));
             assert.equal(waited.length, 1, 'one wait');
@@ -1782,7 +1782,16 @@ test('code away on the translator as the run is holed comes back as none that wr
             {
                 await new Promise(resolve=>setImmediate(resolve));
             }
+            // In the last, back before the switch, which has it go: the program comes to it anew.
+            const waits = lap === 9 ? starts : [];
+            while (waits.some(at=>cork.entryOf(at, 0) < 0) && Date.now() < until)
+            {
+                await turn();
+                await cork.translatePending();
+            }
+            const back = starts.filter(at=>cork.entryOf(at, 0) >= 0);
             cork.runHoled();
+            back.forEach(at=>cork.noteHot(at, 0, 64));
             while (starts.some(at=>cork.entryOf(at, 0) < 0) && Date.now() < until)
             {
                 await turn();

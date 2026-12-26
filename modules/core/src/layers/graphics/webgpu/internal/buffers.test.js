@@ -266,7 +266,8 @@ test('what a frame writes into the copies buffers keep is counted, and the write
     assert.deepEqual(copied, { frame: 112, sameOver: 1, sameOverBytes: 32 }, 'a change renames');
     assert.equal(dynamic.renames, 1);
     const store = new Uint8Array(256);
-    fill(made({ label: 'its own store', source: ()=>store }), 0, 64, LockFlags.NONE, 0x22);
+    fill(made({ label: 'its own store', store: { data: store, size: 256 } }), 0, 64,
+        LockFlags.NONE, 0x22);
     assert.equal(copied.frame, 112);
 });
 
@@ -686,25 +687,12 @@ test('a buffer\'s copy on the processor lies in the run cache, held from its fir
     assert.equal(dynamic.held.shadow, 0, 'let go with the buffer');
 });
 
-test('a delayed upload reads the size of its own shadow after the caller shrinks its store', ()=>{
-    const gpu = createFakeDevice();
-    let size = 12;
-    const dynamic = createDynamicBuffer({ room: testScratch('dynamic'), device: gpu.device,
-        queue: gpu.queue, size, usage: 0x2c, label: 'shadow', sourceSize: ()=>size });
-    const lock = dynamic.lock(0, 12, LockFlags.NOOVERWRITE);
-    lock.data.fill(71);
-    dynamic.unlock(lock);
-    size = 4;
-    assert.equal(dynamic.flush(), 12);
-    assert.deepEqual([...gpu.of('writeBuffer')[0].bytes], new Array(12).fill(71));
-});
-
-test('a buffer read from its source keeps no shadow and sends what an unlock names at once', ()=>{
+test('a buffer read from its store keeps no shadow and sends what an unlock names at once', ()=>{
     // An OpenGL store: ten bytes in a backing of twelve, its last word partial.
     const gpu = createFakeDevice();
     const store = Uint8Array.from({ length: 512 }, (_, i)=>i + 1);
     const dynamic = createDynamicBuffer({ device: gpu.device, queue: gpu.queue, size: 12,
-        usage: 0x2c, label: 'store', source: ()=>store, sourceSize: ()=>10 });
+        usage: 0x2c, label: 'store', store: { data: store, size: 10 } });
     assert.equal(dynamic.held.shadow, 0, 'no copy beside the store');
     const lock = dynamic.lock(6, 4, LockFlags.NOOVERWRITE);
     assert.equal(lock.data.buffer, store.buffer, 'the lock is a view on the store');
@@ -724,7 +712,7 @@ test('a buffer read from its source keeps no shadow and sends what an unlock nam
     store.set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     dynamic.unlock(dynamic.lock(0, 2, LockFlags.DISCARD));
     assert.deepEqual(sent().slice(2), [[0, 1, 2, 3, 4, 5, 6, 7, 8], [8, 9, 10, 0, 0]]);
-    assert.throws(()=>dynamic.rewrite(0, new Uint8Array(4)), /source/);
+    assert.throws(()=>dynamic.rewrite(0, new Uint8Array(4)), /its store/);
 });
 
 test('replacing a client range between draws allocates only its physical backings', async()=>{
@@ -912,3 +900,32 @@ test('bytes taken in from memory leave the buffer as bytes rewritten do: over ra
     }
     assert.ok(renamed > 3 && same > 3, `${renamed} renames, ${same} found the same`);
 });
+
+test('a buffer made after another was let go of begins as one never used, and that one is refused',
+    ()=>{
+        const gpu = createFakeDevice();
+        const frames = { presents: 0, submits: 0, aside: 0 };
+        const made = (/** @type {string} */ label)=>createDynamicBuffer({ device: gpu.device,
+            queue: gpu.queue, room: testScratch('dynamic'), size: 64, usage: 0x2c, label, frames });
+        const asNew = made('new').diagnostics();
+        const first = made('first');
+        for (let k = 0; k < 5; k++)
+        {
+            const lock = first.lock(0, 64, k % 2 ? LockFlags.DISCARD : LockFlags.NONE);
+            lock.data.fill(9);
+            first.unlock(lock);
+            first.markRead(0, 32);
+        }
+        const kept = first.lock(8, 8, LockFlags.NOOVERWRITE);
+        const gone = first.gpu;
+        first.release(()=>{});
+        const second = made('second');
+        assert.deepEqual({ ...second.diagnostics(), id: 0, label: '' },
+            { ...asNew, id: 0, label: '' });
+        assert.deepEqual([...second.lock(0, 64, LockFlags.NONE).data], new Array(64).fill(0));
+        assert.equal(first.gpu, gone, 'a frame recorded before still finds what it drew from');
+        assert.throws(()=>first.unlock(kept), /without a matching lock/);
+        assert.throws(()=>first.lock(0, 4, LockFlags.NONE), TypeError);
+        assert.throws(()=>first.markRead(0, 4), TypeError);
+        assert.equal(second.diagnostics().renames, 0);
+    });

@@ -25,6 +25,7 @@ import { KEYEDEVENT_WAIT, KEYEDEVENT_WAKE, MODIFY_STATE, QUERY_STATE, allows,
 import { dueInMs, FILETIME_EPOCH_MS } from './due-time.js';
 import { STATUS } from '../ntdll/status.js';
 import { wholeAddress } from '../common/pointers.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /** EVENT_TYPE: a manual-reset event, an auto-reset one. */
 const NOTIFICATION_EVENT = 0;
@@ -373,7 +374,7 @@ export function createSyncNatives(host){
             {
                 return STATUS.TIMEOUT;
             }
-            deadline = kernel.timeNow() + ms;
+            deadline = dueAfter(kernel.timeNow(), ms);
         }
         if (!watchingTimeouts)
         {
@@ -771,8 +772,8 @@ export function createSyncNatives(host){
                     return STATUS.INVALID_PARAMETER_MIX;
                 }
                 const was = timer.signalled ? 1 : 0;
-                const due = kernel.timeNow() + dueInMs(
-                    guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock());
+                const due = dueAfter(kernel.timeNow(), dueInMs(
+                    guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock()));
                 const thread = host.currentThread();
                 const fired = wholeAddress(routine) === 0 || !host.queueApc ? null : ()=>{
                     const filetime = BigInt(Math.floor(kernel.clock.wallClock()

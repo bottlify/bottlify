@@ -86,11 +86,21 @@ export const ENDLESS = {
         graphics: true,
         settle: 9000,
     },
+    // A level walked through: a buffer and a texture made for each draw, those of before deleted.
+    'gl-makes': { program: ()=>glFramesProgram({ frames, draws: 16, makes: true }),
+        graphics: true },
     d3d8: { program: ()=>d3d8FramesProgram({ frames, draws }), graphics: true },
     d3d9: { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true }),
         graphics: true },
     d3d11: { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0 }),
         graphics: true },
+    // As gl-makes: a buffer and a texture made for each draw, those of before let go of.
+    'd3d8-makes': { program: ()=>d3d8FramesProgram({ frames, draws: 16, makes: true }),
+        graphics: true },
+    'd3d9-makes': { program: ()=>framesProgram({ frames, draws: 16, queries: 0, immediate: true,
+        makes: true }), graphics: true },
+    'd3d11-makes': { program: ()=>d3d11FramesProgram({ frames, draws: 16, queries: 0, saves: 0,
+        makes: true }), graphics: true },
     // Its draws through a geometry shader: compute passes before each.
     'd3d11-geometry': { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0,
         geometry: true }), graphics: true },

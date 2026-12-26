@@ -77,6 +77,9 @@ import {
     textureCreateResult,
 } from './validity.js';
 
+/** These calls answer nothing a program reads. */
+const refusedNowhere = ()=>{};
+
 /**
  * @typedef {import('./render.js').SubresourceData} SubresourceData
  * @typedef {import('./render.js').Box} Box
@@ -160,6 +163,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {() => number} [now]  Milliseconds, for a timestamp query.
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *     without it a block-compressed texture is decoded on the processor.
+ * @property {boolean} [astcTextures]  Whether it samples ASTC and not BC: BC1 to BC3 are kept as
+ *     ASTC's blocks (`webgpu/internal/astc.js`).
  * @property {boolean} [depthClipControl]  Whether the GPU device can leave depth
  *     unclipped, as a rasterizer state with DepthClipEnable FALSE asks.
  * @property {boolean} [formatsTier1]  Whether the GPU has texture-formats-tier1: the
@@ -169,9 +174,8 @@ const PREDICATE_QUERIES = new Set([
  *     (`remote/d3d10.js`).
  * @property {{ dumpFrames: number, written?: (lines: string[], frame: number) => void }} [liveDump]
  *     Frames the renderer writes down on asking (`app.debug.dumpFrames`).
- * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
- *     Told of every frame a swap chain's present queues; what it answers is
- *     what the present waits on before it answers the program.
+ * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]  counts what a swap
+ *     chain's present queues, and holds one past the bound
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
  *     the resources a program maps, which a map then hands out as they are.
@@ -815,6 +819,7 @@ function createDevice(options = {}){
         divergence: options.divergence,
         occlusionCounted: options.occlusionCounted,
         compressedTextures: textureOptions.compressed,
+        astcTextures: options.astcTextures,
         depthClipControl: options.depthClipControl ?? false,
         formatsTier1: options.formatsTier1,
         rg11b10Renderable: options.rg11b10Renderable,
@@ -822,6 +827,7 @@ function createDevice(options = {}){
         holds: options.holds,
         featureLevel: options.featureLevel,
         liveDump: options.liveDump,
+        frames: options.frames,
         side: options.side,
     });
     const statistics = createDrawStatistics();
@@ -1345,8 +1351,7 @@ function createDevice(options = {}){
         indexCount: /** @type {number | undefined} */ (undefined), startIndex: 0, baseVertex: 0,
         instanceCount: /** @type {number | undefined} */ (undefined), startInstance: 0 };
     /**
-     * A direct draw. The passes before one through a tessellator or a geometry shader may read
-     * what it asked after it returns, and are given their own.
+     * A direct draw: whoever draws it reads what it asked before it returns.
      *
      * @param {number} vertexCount @param {number} startVertex
      * @param {number | undefined} indexCount @param {number} startIndex @param {number} baseVertex
@@ -1362,8 +1367,7 @@ function createDevice(options = {}){
         directDraw.baseVertex = baseVertex;
         directDraw.instanceCount = instanceCount;
         directDraw.startInstance = startInstance;
-        const { gs, hs, ds } = state.pipeline.stages;
-        draw(gs.shader || hs.shader || ds.shader ? { ...directDraw } : directDraw);
+        draw(directDraw);
     };
 
     /**
@@ -2320,7 +2324,7 @@ function createDevice(options = {}){
             {
                 return;
             }
-            renderer.clearRenderTargetView(view, Array.from(color));
+            renderer.clearRenderTargetView(view, color);
         },
 
         /**
@@ -2692,15 +2696,9 @@ function createDevice(options = {}){
             return renderer.present(backBuffer);
         },
 
-        /**
-         * What a present waits on, once its frame is queued, before it answers
-         * the program; null when it may answer at once.
-         *
-         * @param {Promise<void>} submitted  settled when the frame is on the queue
-         * @returns {Promise<void> | null}
-         */
-        frameQueued(submitted){
-            return options.backend ? options.frameQueued?.(submitted) ?? null : null;
+        /** What a present waits on, its frame queued, before it answers; null for nothing. */
+        presentHeld(){
+            return options.backend ? options.frames?.held() ?? null : null;
         },
 
         /**
@@ -2724,7 +2722,7 @@ function createDevice(options = {}){
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects, from, to){
-            return D3D10_COMMANDS.runCommands(this, records, objects, ()=>{}, from, to);
+            return D3D10_COMMANDS.runCommands(this, records, objects, refusedNowhere, from, to);
         },
 
         /** @returns {Promise<void>} settled when every presented frame has been submitted */

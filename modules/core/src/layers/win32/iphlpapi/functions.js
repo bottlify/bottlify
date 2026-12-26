@@ -35,6 +35,7 @@
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
 import { IP_ADDR_STRING, createIphlpapiTables, fromIpAddr } from './tables.js';
 import { wholeAddress } from '../common/pointers.js';
+import { SOCKET_ADDRESS } from '../wsock32/constants.js';
 import { guidBytes } from '../../../system/guid.js';
 import { struct, union } from '../../../system/layout.js';
 import { bufferPort, verifyGuestRange } from '../../../system/port.js';
@@ -57,8 +58,6 @@ const AF_UNSPEC = 0;
 const AF_INET = 2;
 const AF_INET6 = 23;
 
-/** ws2def.h's SOCKET_ADDRESS: a sockaddr's address and its length. */
-const SOCKET_ADDRESS = struct([['lpSockaddr', 'ptr'], ['iSockaddrLength', 'i32']]);
 /** The head of each of iptypes.h's list entries: 64 bits aligned, a length and a flags or an index. */
 const ENTRY_HEAD = (/** @type {string} */ second)=>union([['Alignment', 'u64'],
     [['Length', 'u32'], [second, 'u32']]]);

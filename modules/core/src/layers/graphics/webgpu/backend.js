@@ -5,10 +5,13 @@
  */
 
 import { errorText } from '../../../system/error-text.js';
+import { createOcclusionRooms } from './internal/occlusion-rooms.js';
 import { createDeviceAnswers } from './internal/device-answers.js';
 import { textureBytes } from './ledger.js';
 import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
-import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './internal/bindings.js';
+import {
+    createBindingCache, createGoneResources, createUniformPool, dynamicOffsetsOf, ownsItsViews,
+} from './internal/bindings.js';
 import { BlocksBound, createBindingSets } from './internal/binding-sets.js';
 import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
 import { createGpuTimer } from './internal/gputime.js';
@@ -55,6 +58,8 @@ const BufferUsage = {
     QUERY_RESOLVE: 0x0200,
 };
 
+/** @type {number[]} */
+const NO_COUNTS = [];
 /** The most occlusion queries a frame counts: WebGPU's own limit on one set. */
 const OCCLUSION_CAPACITY = 4096;
 
@@ -166,6 +171,8 @@ export function createBackend(options){
         enabled: import.meta.BOTTLIFY_DIAGNOSTICS !== false });
     const answers = createDeviceAnswers({ device, say: options.late,
         after: options.answersLateAfter });
+    const occlusionRooms = createOcclusionRooms({ device, usage: BufferUsage, answers,
+        most: OCCLUSION_CAPACITY });
     const shaders = createShaderCache({ device, answers });
     /** @param {any} descriptor @returns {Promise<any>} */
     const renderPipeline = descriptor=>answers.of(device.createRenderPipelineAsync(descriptor),
@@ -280,6 +287,8 @@ export function createBackend(options){
     // frame was a descriptor churn the device did not always keep up with.
     const cache = createBindingCache({ device, frames: everyone });
     const sets = createBindingSets({ frames: everyone });
+    /** What was bound and is destroyed. */
+    const goneResources = createGoneResources([cache, sets]);
     /**
      * A set's group for this layout and these blocks (`Pass.bindSet`), in the order the draws
      * that list their entries have them.
@@ -289,14 +298,30 @@ export function createBackend(options){
      * @param {any} first @param {number} firstAt @param {any} second @param {number} secondAt
      */
     const findSet = (index, layout, set, first, firstAt, second, secondAt)=>{
-        const entries = [];
-        first && entries.push({ binding: firstAt, resource: first });
-        set.entries.forEach(entry=>entries.push(entry));
-        second && entries.push({ binding: secondAt, resource: second });
+        const { length } = set.resources;
+        while (setEntries.length < length + 2)
+        {
+            setEntries.push({ binding: 0, resource: null });
+        }
+        let count = 0;
+        if (first !== null)
+        {
+            setEntries[count].binding = firstAt;
+            setEntries[count++].resource = first;
+        }
+        set.entriesInto(setEntries, count);
+        count += length;
+        if (second !== null)
+        {
+            setEntries[count].binding = secondAt;
+            setEntries[count++].resource = second;
+        }
         const before = cache.created();
-        set.keep(layout, first, second, cache.get(layout, entries, undefined, index));
+        set.keep(layout, first, second, cache.get(layout, setEntries, undefined, index, count));
         profiler.countBindGroup(cache.created() > before);
     };
+    /** What `findSet` finds a group by, as many as the longest had. @type {{ binding: number, resource: any }[]} */
+    const setEntries = [];
     /**
      * Blocks as the entries of their group, each given its slot in the uniform ring: one list
      * of each length, written over, as the group is found from them at once.
@@ -483,6 +508,7 @@ export function createBackend(options){
                 forgetCarries(gpu);
                 uploads.wrote(gpu);
                 onScreen?.overwriting(gpu);
+                goneResources.add(gpu);
                 gpu.destroy();
             }
         }
@@ -527,6 +553,9 @@ export function createBackend(options){
         }
     };
     const carries = createCarries(device);
+    /** What each dynamic buffer is made with. */
+    const bufferMaker = { device, queue: settledQueue, onUpload: bufferUploaded, carry: carries.add,
+        copied, touched };
     /**
      * The bytes the touched buffers owe the GPU, sent; then the contents renames kept, copied old
      * backing to new, which leave those bytes alone.
@@ -663,11 +692,19 @@ export function createBackend(options){
 
     /** @param {any} descriptor */
     const createTexture = descriptor=>{
-        const texture = device.createTexture(descriptor);
+        const texture = ownsItsViews(device.createTexture(descriptor));
         profiler.count('surfacesCreated');
         return texture;
     };
 
+    /** A surface's texture and view as they are asked for, read at the call and filled again. */
+    const EXTENT = { width: 0, height: 0, depthOrArrayLayers: 1 };
+    const TEXTURE = { label: '', dimension: /** @type {string | undefined} */ (undefined),
+        size: EXTENT, mipLevelCount: 1, format: '', usage: 0,
+        viewFormats: /** @type {readonly string[] | undefined} */ (undefined),
+        asked: /** @type {string | undefined} */ (undefined) };
+    const VIEW = { label: '', format: /** @type {string | undefined} */ (undefined),
+        dimension: /** @type {string | undefined} */ (undefined) };
     /**
      * A surface over a texture there is already, as `createSurface` describes one.
      *
@@ -676,17 +713,27 @@ export function createBackend(options){
      */
     const surfaceOver = (texture, descriptor)=>{
         const { label = 'surface', mipLevelCount = 1 } = descriptor;
-        const dimension = descriptor.dimension === undefined ? {}
-            : { dimension: descriptor.dimension };
+        VIEW.label = label;
+        VIEW.format = undefined;
+        VIEW.dimension = descriptor.dimension;
+        const view = texture.createView(VIEW);
         // The same texels read through their sRGB twin, decoded to linear
         // before filtering: what a sampler asked to read sRGB is given.
-        const srgb = /** @type {string[] | undefined} */ (descriptor.viewFormats)
-            ?.find(format=>format.endsWith('-srgb'));
+        let srgbView;
+        for (let index = 0; index < (descriptor.viewFormats?.length ?? 0); index++)
+        {
+            const format = descriptor.viewFormats[index];
+            if (srgbView === undefined && format.endsWith('-srgb'))
+            {
+                VIEW.label = `${label}-srgb`;
+                VIEW.format = format;
+                srgbView = texture.createView(VIEW);
+            }
+        }
         return {
             texture,
-            view: texture.createView({ label, ...dimension }),
-            ...(srgb ? { srgbView: texture.createView({ label: `${label}-srgb`, format: srgb,
-                ...dimension }) } : {}),
+            view,
+            srgbView,
             width: descriptor.width,
             height: descriptor.height,
             format: descriptor.format,
@@ -701,38 +748,29 @@ export function createBackend(options){
      * @returns {import('./contract.js').Surface}
      */
     const createSurface = descriptor=>{
-        const label = descriptor.label === undefined ? 'surface' : descriptor.label;
-        const mipLevelCount = descriptor.mipLevelCount === undefined ? 1 : descriptor.mipLevelCount;
         // A cube map is six layers of one texture and a view that says so; a
         // sampler given a plain 2D view of it reads one face and the shader
         // that declared a cube fails to bind. A volume is a texture of three
         // dimensions, its depth where the layers would be.
         const volume = descriptor.dimension === '3d';
-        const layers = volume
-            ? descriptor.depth ?? 1
-            : descriptor.layers === undefined ? 1 : descriptor.layers;
-        const texture = createTexture({
-            label,
-            ...(volume ? { dimension: '3d' } : {}),
-            size: {
-                width: descriptor.width,
-                height: descriptor.height,
-                depthOrArrayLayers: layers,
-            },
-            // The whole chain a program supplies, so a sampler can filter
-            // between levels: a far surface sampled from its top level alone
-            // aliases, and aliasing moves with every fraction of a texel the
-            // camera moves.
-            mipLevelCount,
-            format: descriptor.format,
-            usage: descriptor.usage === undefined
-                ? TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING
-                    | TextureUsage.COPY_SRC
-                : descriptor.usage,
-            ...(descriptor.viewFormats?.length ? { viewFormats: descriptor.viewFormats } : {}),
-            // For the ledger alone; WebGPU reads no such member.
-            ...(descriptor.asked ? { asked: descriptor.asked } : {}),
-        });
+        TEXTURE.label = descriptor.label === undefined ? 'surface' : descriptor.label;
+        TEXTURE.dimension = volume ? '3d' : undefined;
+        EXTENT.width = descriptor.width;
+        EXTENT.height = descriptor.height;
+        EXTENT.depthOrArrayLayers = (volume ? descriptor.depth : descriptor.layers) ?? 1;
+        // The whole chain a program supplies, so a sampler can filter
+        // between levels: a far surface sampled from its top level alone
+        // aliases, and aliasing moves with every fraction of a texel the
+        // camera moves.
+        TEXTURE.mipLevelCount = descriptor.mipLevelCount ?? 1;
+        TEXTURE.format = descriptor.format;
+        TEXTURE.usage = descriptor.usage ?? TextureUsage.RENDER_ATTACHMENT
+            | TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_SRC;
+        TEXTURE.viewFormats = descriptor.viewFormats?.length ? descriptor.viewFormats
+            : undefined;
+        // For the ledger alone; WebGPU reads no such member.
+        TEXTURE.asked = descriptor.asked;
+        const texture = createTexture(TEXTURE);
         return surfaceOver(texture, descriptor);
     };
 
@@ -795,6 +833,8 @@ export function createBackend(options){
         }
         return sizing;
     };
+    /** What a compute pass is begun with, written over for each. */
+    const COMPUTE = { label: '' };
     /** Each location's colour attachment, written over by the next pass. @type {any[]} */
     const passAttachments = [];
     /**
@@ -841,7 +881,12 @@ export function createBackend(options){
             /** @type {any} */
             this.indexBound = null;
             this.indexFormat = '';
-            this.indexOffset = -1;
+            this.indexOffset = 0;
+            /** Where a draw's indices begin, by `setIndexBuffer`: bound no sooner than it draws. */
+            /** @type {any} */
+            this.indices = null;
+            this.indicesFormat = '';
+            this.indicesOffset = 0;
             /** The colour it blends by, no number until it is given one. */
             this.blendNow = new Float64Array(4).fill(NaN);
             /** @type {any[]} */
@@ -1240,16 +1285,26 @@ export function createBackend(options){
 
         /** @param {any} buffer @param {string} format @param {number} [offset] */
         setIndexBuffer(buffer, format, offset = 0){
-            const gpu = buffer.gpu === undefined ? buffer : buffer.gpu;
-            if (this.indexBound === gpu && this.indexFormat === format
-                && this.indexOffset === offset)
+            // A draw counts in indices: a place inside one would be cut to the one before.
+            if (offset % (format === 'uint32' ? 4 : 2) !== 0)
             {
-                return;
+                throw new RangeError(`indices of ${format} at byte ${offset}, inside an index`);
             }
-            this.indexBound = gpu;
-            this.indexFormat = format;
-            this.indexOffset = offset;
-            this.raw.setIndexBuffer(gpu, format, offset);
+            this.indices = buffer.gpu === undefined ? buffer : buffer.gpu;
+            this.indicesFormat = format;
+            this.indicesOffset = offset;
+        }
+
+        /** Binds the draw's index buffer where it is another. @param {number} offset */
+        bindIndices(offset){
+            if (this.indexBound !== this.indices || this.indexFormat !== this.indicesFormat
+                || this.indexOffset !== offset)
+            {
+                this.indexBound = this.indices;
+                this.indexFormat = this.indicesFormat;
+                this.indexOffset = offset;
+                this.raw.setIndexBuffer(this.indices, this.indicesFormat, offset);
+            }
         }
 
         /**
@@ -1281,33 +1336,24 @@ export function createBackend(options){
         }
 
         /**
-         * As `draw` passes its arguments.
+         * The buffer is bound from its start and the draw says where its indices begin: draws
+         * out of one buffer, a ring or a level's, each bound it anew for its place alone.
          *
          * @param {number} count @param {number} [instances] @param {number} [first]
          * @param {number} [baseVertex] @param {number} [firstInstance]
          */
-        drawIndexed(count, instances, first, baseVertex, firstInstance){
+        drawIndexed(count, instances = 1, first = 0, baseVertex = 0, firstInstance = 0){
             profiler.countDraw();
             this.counted();
-            if (firstInstance !== undefined)
+            this.bindIndices(0);
+            const from = first + this.indicesOffset / (this.indicesFormat === 'uint32' ? 4 : 2);
+            if (firstInstance !== 0)
             {
-                this.raw.drawIndexed(count, instances, first, baseVertex, firstInstance);
-            }
-            else if (baseVertex !== undefined)
-            {
-                this.raw.drawIndexed(count, instances, first, baseVertex);
-            }
-            else if (first !== undefined)
-            {
-                this.raw.drawIndexed(count, instances, first);
-            }
-            else if (instances !== undefined)
-            {
-                this.raw.drawIndexed(count, instances);
+                this.raw.drawIndexed(count, instances, from, baseVertex, firstInstance);
             }
             else
             {
-                this.raw.drawIndexed(count);
+                this.raw.drawIndexed(count, instances, from, baseVertex);
             }
         }
 
@@ -1322,6 +1368,8 @@ export function createBackend(options){
             if (indexed)
             {
                 this.counted();
+                // Its first index is the GPU's to read: the buffer is bound at its place.
+                this.bindIndices(this.indicesOffset);
                 this.raw.drawIndexedIndirect(buffer, offset);
             }
             else
@@ -1331,14 +1379,17 @@ export function createBackend(options){
         }
 
         end(){
+            // Left open by a draw that threw inside it. The GPU refuses a pass that ends so, and
+            // the frame's whole submit with it, other devices' uploads among it.
+            this.query >= 0 && this.endOcclusionQuery();
             this.raw.end();
             // Bound to nothing, and good for no call; what it drew into may still be asked.
-            this.raw = this.occlusion = this.pipeline = this.indexBound = null;
+            this.raw = this.occlusion = this.pipeline = this.indexBound = this.indices = null;
             this.encoder = null;
             this.vertexBound.fill(null);
             this.groupsBound.fill(null);
             this.indexFormat = '';
-            this.indexOffset = -1;
+            this.indexOffset = 0;
         }
     }
     /** The one pass, open or ended. */
@@ -1446,6 +1497,7 @@ export function createBackend(options){
         uploads.flush();
         uploads.wrote(texture);
         onScreen?.overwriting(texture);
+        goneResources.add(texture);
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
@@ -1478,6 +1530,7 @@ export function createBackend(options){
     /** @param {{ gpu: any }} backing */
     const backingGone = ({ gpu })=>{
         forgetCarries(gpu);
+        goneResources.add(gpu);
         gpu.destroy();
     };
 
@@ -1521,15 +1574,21 @@ export function createBackend(options){
         }
         between.frames = between.most = 0;
     };
-    /**
-     * Its occlusion queries: one set, made by the first pass that counts, its slots handed out
-     * in order across passes.
-     *
-     * @type {{ set: any, used: number, readback: any, joined?: number[] } | null}
-     */
-    let occlusion = null;
-    /** Who asked what they counted, told the set at the end. @type {{ occlusion: any } | null} */
+    /** What it counts occlusion in, `used` slots of it so far; null while no pass of it does. */
+    let occlusion = /** @type {typeof COUNTED | null} */ (null);
+    const COUNTED = { set: /** @type {any} */ (null), used: 0,
+        joined: /** @type {number[] | undefined} */ (undefined) };
+    /** Who asked what they counted, told where it lies at the end.
+     * @type {{ room: import('./internal/occlusion-rooms.js').Room | null,
+     *     joined?: number[] } | null} */
     let occlusionAsked = null;
+    /** Who is told what they counted once it is read, and with what (`occlusionCounts`).
+     * @type {import('./internal/occlusion-rooms.js').Told | null} */
+    let countsTo = null;
+    /** @type {import('./internal/occlusion-rooms.js').Failed | null} */
+    let countsFailed = null;
+    /** @type {any} */
+    let countsBy = null;
 
     const closeCurrentPass = ()=>{
         if (!currentPass)
@@ -1634,12 +1693,20 @@ export function createBackend(options){
         dispatch(work){
             closeCurrentPass();
             uploads.ran();
+            COMPUTE.label = work.label ?? 'dispatch';
             const pass = /** @type {any} */ (encoder)
-                .beginComputePass({ label: work.label ?? 'dispatch' });
+                .beginComputePass(COMPUTE);
             pass.setPipeline(work.pipeline);
-            (work.groups ?? [{ layout: work.layout, entries: work.entries ?? [] }])
-                .forEach((group, slot)=>pass.setBindGroup(slot,
-                    cache.get(group.layout, group.entries, work.label)));
+            for (let slot = 0; slot < (work.groups?.length ?? 0); slot++)
+            {
+                const { layout, entries } = /** @type {NonNullable<typeof work.groups>} */ (
+                    work.groups)[slot];
+                pass.setBindGroup(slot, cache.get(layout, entries, work.label));
+            }
+            if (!work.groups)
+            {
+                pass.setBindGroup(0, cache.get(work.layout, work.entries ?? [], work.label));
+            }
             if (Array.isArray(work.grid))
             {
                 pass.dispatchWorkgroups(work.grid[0], work.grid[1], work.grid[2]);
@@ -1717,12 +1784,10 @@ export function createBackend(options){
             profiler.phaseBegin('passes');
             if (descriptor.occlusion && !occlusion)
             {
-                occlusion = {
-                    set: device.createQuerySet({ label: `occlusion#${frame.index}`,
-                        type: 'occlusion', count: OCCLUSION_CAPACITY }),
-                    used: 0,
-                    readback: null,
-                };
+                occlusion = COUNTED;
+                occlusion.set = occlusionRooms.set();
+                occlusion.used = 0;
+                occlusion.joined = undefined;
             }
             currentPass = beginPass(encoder, descriptor,
                 descriptor.occlusion ? occlusion : null, timing);
@@ -1731,32 +1796,31 @@ export function createBackend(options){
         },
 
         /**
-         * What every occlusion query of the frame counted, by slot, for
+         * What every occlusion query of the frame counted, by slot, in a list
+         * the next frame that takes its room writes over: for
          * a reader after `end`: the set is resolved and copied out as
          * the frame's last commands.
          *
          * @returns {() => Promise<number[]>}
          */
         occlusionResults(){
-            // Asked of a frame while later ones are recorded: the request keeps the set.
-            const asked = occlusionAsked ??= { occlusion: null };
-            return async()=>{
-                const readback = asked.occlusion?.readback;
-                if (!readback)
-                {
-                    return [];
-                }
-                // Given back whatever becomes of the read: a lost device answers none.
-                const counts = await mappedRead(answers, readback.buffer, mapped=>[
-                    ...new BigUint64Array(mapped.buffer, mapped.byteOffset, readback.count)]
-                    .map(Number));
-                const { joined = [] } = asked.occlusion;
-                for (let at = 0; at < joined.length; at += 2)
-                {
-                    counts[joined[at]] += counts[joined[at + 1]];
-                }
-                return counts;
-            };
+            // Asked of a frame while later ones are recorded: the request keeps the room.
+            const asked = occlusionAsked ??= { room: null };
+            return ()=>new Promise((resolve, reject)=>(asked.room
+                ? occlusionRooms.read(asked.room, asked.joined, resolve, reject) : resolve([])));
+        },
+
+        /**
+         * `occlusionResults` for who reads them at every frame: `told` the counts and `by`, or
+         * `failed`, functions its caller keeps, once this frame's have come back.
+         *
+         * @param {import('./internal/occlusion-rooms.js').Told} told
+         * @param {import('./internal/occlusion-rooms.js').Failed} failed @param {any} by
+         */
+        occlusionCounts(told, failed, by){
+            countsTo = told;
+            countsFailed = failed;
+            countsBy = by;
         },
 
         /**
@@ -1985,19 +2049,13 @@ export function createBackend(options){
             frame.ended = true;
             closeCurrentPass();
 
-            /** @type {any} */
-            let resolved = null;
-            if (occlusion && occlusion.used > 0 && occlusionAsked)
+            const room = occlusion && occlusion.used > 0 && (occlusionAsked || countsTo)
+                ? occlusionRooms.resolve(encoder, occlusion.used) : null;
+            const joined = occlusion?.joined;
+            if (occlusionAsked)
             {
-                occlusionAsked.occlusion = occlusion;
-                const size = occlusion.used * 8;
-                resolved = device.createBuffer({ label: 'occlusion-resolve', size,
-                    usage: BufferUsage.QUERY_RESOLVE | BufferUsage.COPY_SRC });
-                const readback = device.createBuffer({ label: 'occlusion', size,
-                    usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST });
-                encoder.resolveQuerySet(occlusion.set, 0, occlusion.used, resolved, 0);
-                encoder.copyBufferToBuffer(resolved, 0, readback, 0, size);
-                occlusion.readback = { buffer: readback, count: occlusion.used };
+                occlusionAsked.room = room;
+                occlusionAsked.joined = joined;
             }
 
             timing?.resolve(encoder);
@@ -2031,6 +2089,15 @@ export function createBackend(options){
                 list.fill(null);
                 uploads.submitted();
             }
+            if (countsTo)
+            {
+                const told = countsTo;
+                const failed = /** @type {import('./internal/occlusion-rooms.js').Failed} */ (
+                    countsFailed);
+                const by = countsBy;
+                countsTo = countsFailed = countsBy = null;
+                room ? occlusionRooms.read(room, joined, told, failed, by) : told(NO_COUNTS, by);
+            }
             timing?.settle();
             profiler.count('submits');
             profiler.phaseEnd('submit');
@@ -2042,8 +2109,6 @@ export function createBackend(options){
             {
                 stagingBuffers.pop().destroy();
             }
-            resolved?.destroy();
-            occlusion?.set.destroy();
 
             // Counted by the cut and not by the submit: a frame that
             // replays no recording, or one sent ahead of its present,
@@ -2207,18 +2272,9 @@ export function createBackend(options){
          * @returns {any}
          */
         createDynamicBuffer(descriptor, owner){
-            const buffer = createDynamicBuffer({
-                device,
-                queue: settledQueue,
-                room: descriptor.gpuOnly || descriptor.source ? undefined
-                    : options.scratches?.('webgpu/dynamic-buffer'),
-                ...descriptor,
-                onUpload: bufferUploaded,
-                carry: descriptor.keep === false ? undefined : carries.add,
-                frames: owner.frames,
-                copied,
-                touched,
-            });
+            const buffer = createDynamicBuffer(descriptor, bufferMaker,
+                descriptor.gpuOnly || descriptor.store ? undefined
+                    : options.scratches?.('webgpu/dynamic-buffer'), owner.frames);
             dynamicBuffers.set(buffer, owner);
             return buffer;
         },
@@ -2566,6 +2622,7 @@ export function createBackend(options){
             // any frame's list, so dropping the queue without destroying them
             // first would leak one per queued copy.
             uploads.dispose();
+            occlusionRooms.close();
             spareStaging?.buffer.destroy();
             spareStaging = null;
             between.buffer?.destroy();

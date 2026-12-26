@@ -359,6 +359,10 @@ const EMITTED = {
     312: '2daa6d8ea17b927b',
     // A string compare's answer in ecx is a register written; a pushad moves the stack window.
     313: '56f17f80f68cc7ee',
+    // Each copy of a loop's body tests its vectors' alignment; a predicted call meets a copy.
+    314: 'd9345f0919701747',
+    // An import's slot and a switch's table are looked at in flat code; none is in these images.
+    315: 'd9345f0919701747',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };
@@ -581,6 +585,11 @@ function digest(){
     hash.update('compared in ecx:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
         ramSize: 2 << 20, code: [0xb9, 8, 0, 0, 0, 0x66, 0x0f, 0x3a, 0x63, 0xc0, 0x0c, 0xf3, 0xa4,
             0xf4] }).wasm);
+    // In a loop written more than once, off a boundary or on one, at 64 bits:
+    // 1: movaps xmm1, [rax]; movaps [rax+32], xmm1; add rax, 16; dec ecx; jnz 1b; hlt.
+    hash.update('aligned in a loop:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, bits: 64, code: [0x0f, 0x28, 0x48, 0, 0x0f, 0x29, 0x48, 0x20,
+            0x48, 0x83, 0xc0, 0x10, 0xff, 0xc9, 0x75, 0xf0, 0xf4] }).wasm);
     // A push past a pushad, across a frame's start where the block is entered just above one, its
     // stack untested: pushad; push ecx; pop ebx; popad; hlt.
     hash.update('past a pushad:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,

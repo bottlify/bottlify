@@ -673,3 +673,22 @@ test('a group is the one a plain table of names would give, whatever was asked b
         assert.ok(reused > 0 && letGo > 0, `seed ${seed}: ${reused} found, ${letGo} let go`);
     }
 });
+
+test('a group goes by the numbers of what it binds, not by a buffer\'s offset or size', ()=>{
+    const { device } = createFakeDevice();
+    const cache = createBindingCache({ device });
+    const layout = device.createBindGroupLayout({ entries: [] });
+    const [view, buffer] = [{}, { descriptor: { size: 1 << 20 } }];
+    const entries = [{ binding: 0, resource: { buffer, offset: 1 << 16, size: 1 << 17 } },
+        { binding: 1, resource: view }];
+    layout.descriptor.entries = entries.map(({ binding })=>({ binding }));
+    const group = cache.get(layout, entries);
+    cache.dropNaming(new Set([1 << 16, 1 << 17]));
+    assert.equal(cache.get(layout, entries), group);
+    cache.dropNaming(new Set([resourceId(buffer)]));
+    assert.equal(cache.held(), 0);
+    const again = cache.get(layout, entries);
+    assert.notEqual(again, group);
+    cache.dropNaming(new Set([resourceId(view)]));
+    assert.notEqual(cache.get(layout, entries), again);
+});

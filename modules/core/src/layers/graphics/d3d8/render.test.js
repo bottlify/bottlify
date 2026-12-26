@@ -2433,7 +2433,7 @@ test('recorded: an indexed strip is drawn as a strip from the program\'s own ind
     // list on the processor and wrote it to the ring.
     const { draws, bound, primitives } = await indexedStrip([3, 2, 1, 0]);
     assert.deepEqual(draws[0], [4, 1, 0, 7], 'four indices of the strip, base kept');
-    assert.deepEqual(draws[1], [3, 1, 0, 7], 'a list draws from the bound buffer');
+    assert.deepEqual(draws[1], [3, 1, 1, 7], 'a list from the bound buffer, at its place');
     assert.match(bound[0].buffer.descriptor.label, /^indices#/, 'the program\'s own buffer');
     assert.equal(bound[0].format, 'uint16');
     assert.deepEqual(primitives.map((/** @type {any} */ p)=>[p.topology, p.stripIndexFormat]),
@@ -2536,7 +2536,7 @@ test('states without number in a frame that never ends are let go of at a bound'
         assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20), D3D_OK);
     }
     assert.equal(device.diagnostics().prepared.built, MOST + 1);
-    assert.equal(device.diagnostics().preparedDropped, MOST);
+    assert.equal(device.diagnostics().preparedDropped, 2 * MOST, 'each with its pieces');
 });
 
 test('the last uniform block can go without a draw from another run', async()=>{
@@ -5937,3 +5937,89 @@ test('the report counts a default buffer by its being dynamic, and the copy kept
     fixed.release();
     assert.match(h.device.diagnostics().held, /buffer-default-static 0: 0\.00 MiB/);
 });
+
+test('a fixed-function draw is prepared of its textures over pieces others share, as if alone',
+    async()=>{
+        // The pieces are found by the state and what the textures are like: every draw of a seeded
+        // program against the same draw on a device that has drawn nothing else.
+        const formats = [D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5, D3DFMT.L8, D3DFMT.A8];
+        /** @type {{ kind: 'flat' | 'cube' | 'volume', format: number, levels: number }[]} */
+        const like = Array.from({ length: 14 }, (_, index)=>({ kind: index % 5 === 3 ? 'cube'
+            : index % 5 === 4 ? 'volume' : 'flat', format: formats[(index * 3) % formats.length],
+        levels: 1 + index % 3 }));
+        /** @param {any} device */
+        const texturesOf = device=>like.map(({ kind, format, levels })=>{
+            /** @type {{ texture?: any }} */
+            const out = {};
+            assert.equal(kind === 'cube'
+                ? device.CreateCubeTexture(8, levels, 0, format, D3DPOOL.MANAGED, out)
+                : kind === 'volume'
+                    ? device.CreateVolumeTexture(8, 8, 8, levels, 0, format, D3DPOOL.MANAGED, out)
+                    : device.CreateTexture(8, 8, levels, 0, format, D3DPOOL.MANAGED, out), D3D_OK);
+            return out.texture;
+        });
+        let seed = 7;
+        /** @param {number} below */
+        const next = below=>{
+            seed = Math.imul(seed, 1103515245) + 12345 | 0;
+            return (seed >>> 16) % below;
+        };
+        // Few states and many textures, so that most draws find pieces made for others.
+        const states = Array.from({ length: 8 }, ()=>({ factor: next(3), alphaTest: next(2),
+            lit: next(3) > 0, stages: [0, 1].map(()=>({ op: [D3DTOP.SELECTARG1, D3DTOP.MODULATE,
+                D3DTOP.ADD][next(3)], bias: next(4) === 0 ? 0x3f800000 : 0,
+            arg: next(3) === 0 ? D3DTA.TFACTOR : D3DTA.TEXTURE })) }));
+        const draws = Array.from({ length: 160 }, ()=>({ state: states[next(states.length)],
+            light: next(3), stages: [0, 1].map(()=>(next(5) === 0 ? null
+                : { texture: next(like.length), lod: next(4) === 0 ? 1 : 0 })) }));
+        const fvf = FVF.XYZ | FVF.NORMAL | (1 << FVF.TEXCOUNT_SHIFT);
+        /** @param {any} device @param {any[]} textures @param {typeof draws[number]} draw */
+        const drawn = (device, textures, draw)=>{
+            assert.equal(device.SetVertexShader(fvf), D3D_OK);
+            device.SetRenderState(D3DRS.LIGHTING, draw.state.lit ? 1 : 0);
+            device.SetRenderState(D3DRS.TEXTUREFACTOR, draw.state.factor);
+            device.SetRenderState(D3DRS.ALPHATESTENABLE, draw.state.alphaTest);
+            assert.equal(device.SetLight(0, light8({ Range: 1 + draw.light })), D3D_OK);
+            assert.equal(device.LightEnable(0, true), D3D_OK);
+            draw.stages.forEach((stage, index)=>{
+                const texture = stage ? textures[stage.texture] : null;
+                texture?.SetLOD(stage?.lod ?? 0);
+                assert.equal(device.SetTexture(index, texture), D3D_OK);
+                const { op, arg, bias } = draw.state.stages[index];
+                device.SetTextureStageState(index, D3DTSS.COLOROP, op);
+                device.SetTextureStageState(index, D3DTSS.COLORARG1, arg);
+                device.SetTextureStageState(index, D3DTSS.ALPHAARG1, arg);
+                device.SetTextureStageState(index, D3DTSS.MIPMAPLODBIAS, bias);
+            });
+            assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(96), 32),
+                D3D_OK);
+        };
+        /** @param {typeof draws} program */
+        const played = async program=>{
+            const h = harness({ gpu: { quiet: true } });
+            const textures = texturesOf(h.device);
+            assert.equal(h.device.BeginScene(), D3D_OK);
+            program.forEach(draw=>drawn(h.device, textures, draw));
+            assert.equal(h.device.EndScene(), D3D_OK);
+            await h.present();
+            const commands = h.device.diagnostics().lastFrame.filter(
+                (/** @type {any} */ command)=>command.kind === 'draw');
+            return commands.map((/** @type {any} */ command)=>({
+                key: pipelineKey(command.state), block: [...command.uniforms.floats],
+                sampled: command.stageBindings.map((/** @type {any} */ bound)=>
+                    [bound.placeholder, textures.indexOf(bound.texture),
+                        bound.record?.format ?? null]),
+                // What each stage of the shader is declared to sample, and the view bound for it.
+                fits: command.stageBindings.every((/** @type {any} */ bound,
+                    /** @type {number} */ stage)=>(command.state.stages[stage].dimension ?? '2d')
+                    === (bound.placeholder ? '2d' : { flat: '2d', cube: 'cube', volume: '3d' }[
+                        like[textures.indexOf(bound.texture)].kind])) }));
+        };
+        const together = await played(draws);
+        assert.equal(together.length, draws.length);
+        for (let index = 0; index < draws.length; index++)
+        {
+            assert.ok(together[index].fits, `draw ${index}`);
+            assert.deepEqual(together[index], (await played([draws[index]]))[0], `draw ${index}`);
+        }
+    });

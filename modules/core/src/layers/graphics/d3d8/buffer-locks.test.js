@@ -6,17 +6,17 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createBufferLocks } from './buffer-locks.js';
+import { BufferLocks } from './buffer-locks.js';
 import { D3DLOCK } from './constants.js';
 
 /** A buffer's locks over a renderer that writes down what it is told. */
 function locks(){
     /** @type {string[]} */
     const told = [];
-    const held = createBufferLocks({
+    const held = new BufferLocks({
         length: 1024,
-        lock: (offset, length, flags)=>told.push(`lock ${offset}+${length} ${flags}`),
-        unlock: ()=>told.push('unlock'),
+        locked: (offset, length, flags)=>told.push(`lock ${offset}+${length} ${flags}`),
+        unlocked: ()=>told.push('unlock'),
     });
     return { held, told };
 }

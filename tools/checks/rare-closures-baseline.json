@@ -106,8 +106,10 @@
   "a list to set variables from",
   "an empty default of callGuest",
   "diagnostics",
+  "drive",
   "enter",
-  "holdForFault"
+  "holdForFault",
+  "useHeap"
  ],
  "modules/core/src/layers/bridge/replay.js": [
   "trapFor"
@@ -243,8 +245,7 @@
  ],
  "modules/core/src/layers/graphics/d3d10/geometry.js": [
   "indirectBounds",
-  "pieces",
-  "prepare"
+  "pieces"
  ],
  "modules/core/src/layers/graphics/d3d10/gpuformats.js": [
   "an empty default of gpuRenderable",
@@ -295,6 +296,7 @@
   "prepare"
  ],
  "modules/core/src/layers/graphics/d3d10/tessellator.js": [
+  "minimumPrimitives",
   "quadFactors",
   "triFactors"
  ],
@@ -376,7 +378,6 @@
   "(anonymous)",
   "GetVolumeLevel",
   "an empty default of stageCascade",
-  "builtDraw",
   "describeConstants",
   "drawFields",
   "drawText",
@@ -432,7 +433,6 @@
  ],
  "modules/core/src/layers/graphics/d3d9/resources.js": [
   "GetDC",
-  "an empty default of volumeUpdate",
   "packColour",
   "volumeFor"
  ],
@@ -928,7 +928,6 @@
   "filledLater",
   "freed",
   "methodOf",
-  "serviceOf",
   "viewsInto"
  ],
  "modules/core/src/layers/graphics/remote/ring-fixtures.js": [
@@ -1010,23 +1009,16 @@
   "CreateVertexShader",
   "Reset",
   "an empty default of Present",
-  "attach",
-  "attachTexture",
-  "handBack",
   "readArrayOf"
  ],
  "modules/core/src/layers/graphics/seam/d3d9.js": [
-  "CreateTexture",
-  "CreateVolumeTexture",
   "GetDC",
   "Reset",
   "an empty default of Present",
   "an empty default of askedOf",
   "an empty default of textureFamily",
   "an empty default of writeCaps",
-  "attachBuffer",
-  "fullScreenUnlikeAnyMode",
-  "publishOwned"
+  "fullScreenUnlikeAnyMode"
  ],
  "modules/core/src/layers/graphics/seam/d3dcompiler.js": [
   "handler",
@@ -1103,8 +1095,7 @@
   "an empty default of touchedFirst"
  ],
  "modules/core/src/layers/graphics/seam/routines/proof.js": [
-  "an empty default of proofCode",
-  "proofCode"
+  "an empty default of proofCode"
  ],
  "modules/core/src/layers/graphics/seam/shader-validator.js": [
   "Instruction",
@@ -1116,7 +1107,6 @@
   "an empty default of renderStateOf",
   "an empty default of samplerStateOf",
   "an empty default of stageStateOf",
-  "attachBuffer",
   "copiedBytes",
   "copy8",
   "filling",
@@ -1150,7 +1140,6 @@
  ],
  "modules/core/src/layers/graphics/webgpu/backend.js": [
   "(anonymous)",
-  "an empty default of (anonymous)",
   "an empty default of beginFrame"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/changed.js": [
@@ -1303,7 +1292,6 @@
   "dibPatternBrush",
   "enumerateFaces",
   "glyphIndices",
-  "handler",
   "handler",
   "handler",
   "handler",
@@ -1678,8 +1666,7 @@
   "lengthSet",
   "read",
   "readNamed",
-  "truncateOrFetch",
-  "whenHere"
+  "truncateOrFetch"
  ],
  "modules/core/src/layers/win32/kernel32/wow64-files.js": [
   "(anonymous)"
@@ -2299,6 +2286,7 @@
   "an empty default of prepareModule",
   "an empty default of prepareModule",
   "emitHoistedLoop",
+  "entryBlockKnown",
   "finishModule"
  ],
  "modules/cork/src/emit/width.js": [
@@ -2407,7 +2395,6 @@
   "pagesOf"
  ],
  "modules/cork/src/runtime/translators.js": [
-  "(anonymous)",
   "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"

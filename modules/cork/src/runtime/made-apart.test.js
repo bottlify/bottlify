@@ -44,11 +44,11 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                 join: ()=>run.join() };
             /** Translates the pieces at `starts` and runs each: what is left in the registers,
              * and the runtime's figures. @param {any} from @param {number[]} starts */
-            const ran = async(from, starts)=>{
+            const ran = async(from, starts, config = {})=>{
                 const m = machine({ store: from, kept, bundleId: 'gate', worker: true,
                     batchRegions: 6, maxBatchRegions: 6, relinkAfter: 0, moduleBytes,
                     // None of the last machine's modules to take in place of the store's.
-                    sharedModuleBytes: 0 },
+                    sharedModuleBytes: 0, ...config },
                 // Functions are compiled ahead only for a range placed nowhere.
                 { now: ()=>performance.now(), placed: true });
                 try
@@ -96,6 +96,10 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                 assert.ok(apart.compiledAhead >= wanted.length, `${apart.compiledAhead} compiled`
                     + ` ahead of ${wanted.length}: ${JSON.stringify(apart.same.refused)}`);
                 assert.equal(here.madeApart, 0);
+                const none = await ran(store, wanted, { firstCallBytes: Infinity });
+                assert.deepEqual([none.madeApart > 0, none.compiledAhead], [true, 0],
+                    'none compiled ahead where a first call compiles nothing');
+                assert.deepEqual(none.left, here.left);
                 assert.equal(apart.same.cacheHits, wanted.length);
                 assert.deepEqual(apart.same, here.same);
                 assert.deepEqual(apart.left, here.left);

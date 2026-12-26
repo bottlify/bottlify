@@ -8,6 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFakeDevice, takeRefusals } from './checked-device.fixture.js';
 
+/** A layout of one buffer. */
+const ONE_BUFFER = [{ binding: 0, visibility: 3, buffer: { type: 'uniform' } }];
+
 const SIZE = { width: 4, height: 4 };
 
 test('a submit that names a destroyed object, however it names it, is refused whole', ()=>{
@@ -47,7 +50,7 @@ test('a submit that names a destroyed object, however it names it, is refused wh
             const pass = encoder.beginRenderPass({ colorAttachments: [
                 { view: target.createView(), loadOp: 'load', storeOp: 'store' }] });
             const bind = (/** @type {any} */ resource)=>device.createBindGroup({
-                layout: device.createBindGroupLayout({ entries: [] }),
+                layout: device.createBindGroupLayout({ entries: ONE_BUFFER }),
                 entries: [{ binding: 0, resource }] });
             names({ encoder, pass, bind, texture, buffer, other });
             const commands = encoder.finish();

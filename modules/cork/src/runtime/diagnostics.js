@@ -217,7 +217,11 @@ export function createDiagnostics(state){
         // without sampling (`quiet`).
         predictDue: 0, predictNoShare: 0, predictReformsOut: 0, predictNotFormed: 0,
         predictNoRegion: 0, predictHeld: 0, predictQuiet: 0,
+        // Translations this thread did not make for want of a page for their tables.
+        noTables: 0,
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
+        // Modules the wasm engine refused, and the regions they were refused for.
+        refusedModules: 0, refusedRegions: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
         formedApart: 0, formedOther: 0, absorbed: 0,
@@ -285,7 +289,8 @@ export function createDiagnostics(state){
         // always agree.
         relinks: 0, relinked: 0, modulesDropped: 0,
         adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
-        relinkBytes: 0, unrunLetGo: 0, lightened: { steps: 0, regions: 0, dead: 0 },
+        relinkBytes: 0, unrunLetGo: 0, unrunCameBack: 0,
+        lightened: { steps: 0, regions: 0, dead: 0 },
         merges: 0, merged: 0, reforms: 0, copied: 0,
         // Whence a relink's or merge's functions came: taken from the store's modules, or why
         // emitted again (`BuiltBatch.how`).
@@ -316,7 +321,7 @@ export function createDiagnostics(state){
         workerBusyMs: 0, inFlightMs: 0, behindMs: 0, queueMax: 0,
         // With `timings`: the worker's busy time by part - emitting, encoding,
         // compiling its modules, and hashing and packing them for the store.
-        workerEmitMs: 0, workerEncodeMs: 0, workerCompileMs: 0, workerPackMs: 0,
+        workerEmitMs: 0, workerEncodeMs: 0, compileMs: 0, workerPackMs: 0,
     };
     /**
      * The engine thread's long holds, host milliseconds: what a guest thread
@@ -717,6 +722,8 @@ export function createDiagnostics(state){
             batchRooms: rt.batchRooms.figures(),
             // Regions no entry ever reached, let go as a relink began.
             unrunLetGo: counts.unrunLetGo,
+            // Of those, how many the program came to after, each counted once.
+            unrunCameBack: counts.unrunCameBack,
             // Gathered modules built again without their dead functions (`lightenStep`).
             lightened: { ...counts.lightened },
             merges: counts.merges,
@@ -780,7 +787,8 @@ export function createDiagnostics(state){
             workerBusyMs: counts.workerBusyMs,
             workerEmitMs: counts.workerEmitMs,
             workerEncodeMs: counts.workerEncodeMs,
-            workerCompileMs: counts.workerCompileMs,
+            // From a translator's answer until the engine had its module, waits and all.
+            compileMs: counts.compileMs,
             workerPackMs: counts.workerPackMs,
             inFlightMs: counts.inFlightMs,
             behindMs: counts.behindMs,
@@ -901,8 +909,11 @@ export function createDiagnostics(state){
             entryBytes: entries.bytes(),
             // What the regions were formed of (`region-facts.js`), the same way.
             factBytes: rt.facts.bytes(),
+            noTables: counts.noTables,
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
+            refusedModules: counts.refusedModules,
+            refusedRegions: counts.refusedRegions,
             formedApart: counts.formedApart,
             formedOther: counts.formedOther,
             // Regions that gave way to a larger one with all of their entries.
@@ -941,7 +952,7 @@ export function createDiagnostics(state){
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
             // Batches back and not yet published, regions whose large function is compiled now.
-            publishing: rt.toPublish.length + rt.uncompiled.size,
+            publishing: rt.compiling.size + rt.toPublish.length + rt.uncompiled.size,
             prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
                 reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
                 noRegion: counts.predictNoRegion, held: counts.predictHeld,
