@@ -297,6 +297,37 @@ test('a process idle past its rest gives back its first worker, sleepers past on
     }
 });
 
+test('one that emits nothing itself keeps its first once it had work for it, not those that joined',
+    async()=>{
+        const { pool, seen, add, windowOf, demands } = fakePool(4,
+            { capacity: 4, restAfterMs: 1000, keepsFirst: true });
+        const idle = async()=>{
+            for (let n = 0; n < 5; n++)
+            {
+                await windowOf(500, { 1: [0, 0], 2: [0], 3: [0] });
+            }
+        };
+        try
+        {
+            await add(1, true);
+            await add(2, true);
+            await add(3, true);
+            await windowOf(500, { 1: [0.95], 2: [0], 3: [0] });
+            assert.equal(seen.get(1)?.lent.length, 2, 'a second joined the busy one');
+            await idle();
+            assert.deepEqual(pool.diagnostics().byProcess, { 1: 1, 2: 0, 3: 0 },
+                'the first translated and keeps one; the others never did');
+            demands.set(2, 1);
+            await idle();
+            assert.deepEqual(pool.diagnostics().byProcess, { 1: 1, 2: 1, 3: 0 },
+                'one that asked is lent one, and keeps it');
+        }
+        finally
+        {
+            await pool.dispose();
+        }
+    });
+
 test('a process that cannot say what it emitted keeps its first worker', async()=>{
     const { pool, seen, add, windowOf } = fakePool(4, { restAfterMs: 1000 });
     try

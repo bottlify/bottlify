@@ -27,6 +27,8 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from '../../../tools/lib/common.mjs';
 import { CPUID_LEAVES, SYSTEM_TABLES } from '../src/cpuid.js';
 import * as table from '../src/decode/table.js';
+import { LOCKABLE, LONG_OPS, LONG_SIMD_LEFT, LONG_SIMD_QUAD, STRING_OPS, X87_LEFT }
+    from '../src/emit/long-ops.js';
 import { CMPXCHG16B, LONG_BRANCHES, LONG_INVALID, LONG_STACK, MOVSXD, XCHG_R8 }
     from '../src/decode/decoder.js';
 import { CRT_EFFECTS, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
@@ -239,6 +241,17 @@ function stateLines(bits){
         '};', ''];
 }
 
+/** What `translatesLong` asks of an operation, by the name the Rust has for each. The jumps, sets
+ * and moves by a condition are among its own.
+ * @type {[string, Set<string>][]} */
+const LONG_FACTS = [['OWN', new Set([...LONG_OPS, 'jcc', 'setcc', 'cmovcc'])], ['LOCKED', LOCKABLE],
+    ['X87_LEFT', X87_LEFT], ['STRING', STRING_OPS], ['SIMD_LEFT', LONG_SIMD_LEFT],
+    ['SIMD_QUAD', LONG_SIMD_QUAD]];
+
+/** Numbers as lines of a table's rows. @param {number[]} values */
+const rowLines = values=>Array.from({ length: Math.ceil(values.length / 24) }, (_, k)=>
+    `        ${values.slice(24 * k, 24 * k + 24).join(', ')},`);
+
 /** The number of an opcode of long mode's lists by its text: `Ins::opcode` of `decode.rs`.
  * @param {string} text  a byte, one after `0f`, either with a group's row */
 function numberOf(text){
@@ -346,6 +359,12 @@ export function tablesOf(){
         `    pub const MOVSXD: u16 = ${refer(MOVSXD)};`,
         `    pub const XCHG_R8: u16 = ${refer(XCHG_R8)};`,
         `    pub const CMPXCHG16B: u16 = ${refer(CMPXCHG16B)};`,
+        '    /// Of each operation, as bits, what decides whether the emitter has it (`long-ops.js`).',
+        ...LONG_FACTS.map(([name], bit)=>`    pub const ${name}: u8 = ${1 << bit};`),
+        `    pub static OPS: [u8; ${names.length}] = [`,
+        ...rowLines(names.map(name=>LONG_FACTS.reduce((all, [, ops], bit)=>
+            (ops.has(name) ? all | 1 << bit : all), 0))),
+        '    ];',
         '}', '',
     ];
     // A routine is a call's, made one as the region is formed.
