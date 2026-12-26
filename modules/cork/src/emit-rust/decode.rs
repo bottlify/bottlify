@@ -414,6 +414,12 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
 
 /// The same of long mode's code, where `long`: `eip` is its place in its 4 GiB.
 pub fn decode_by<R: FnMut(u32) -> u8>(read: &mut R, eip: u32, long: bool) -> Decoded {
+    if long { decode_as::<R, true>(read, eip) } else { decode_as::<R, false>(read, eip) }
+}
+
+/// Each width has a decoder of its own: asked as it ran, the width cost 32-bit code a sixth more.
+fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> Decoded {
+    let long = WIDE;
     let mut c = Cursor { read, from: eip, at: eip, over: false, modrm: -1, held: None,
         reach: Reach::Word, rex: 0 };
     let (mut lock, mut rep, mut repne, mut narrow, mut near) = (false, false, false, false, false);
