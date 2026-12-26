@@ -25,7 +25,8 @@
  * UTF-16, which the file keeps as UTF-16 or UTF-8 (see widetext.js).
  */
 
-import { fileRange, truncateTo, writeAt } from '../kernel32/vfs.js';
+import { diskFull, fileRange, truncateTo, writeAt } from '../kernel32/vfs.js';
+import { ROOM_TRIES } from '../../../system/byte-range.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from '../kernel32/console.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { EACCES, EBADF, EEXIST, EINVAL, EMFILE, ENOENT, ENOSPC } from './globals.js';
@@ -43,6 +44,8 @@ import { cdecl, variadic } from './cdecl.js';
 
 /** `_open` flags, at msvcrt's values (fcntl.h). */
 /** The system error a read or write without the access answers. */
+/** A frame of the program's memory: bytes of two need not lie next to each other. */
+const FRAME = 0x10000;
 const ERROR_ACCESS_DENIED = 5;
 
 const O_WRONLY = 0x0001;
@@ -813,15 +816,15 @@ export function createDescriptors(host){
     let translating = null;
 
     /**
-     * @typedef {{ file: Descriptor, done: number, output: TextOutput | null }} Transfer
+     * @typedef {{ file: Descriptor, done: number, output: TextOutput | null,
+     *     own: Uint8Array | null, copied: boolean, taken: number, full: boolean,
+     *     short: boolean }} Transfer
+     *     `own`: a frame's bytes copied (`copied`); `taken`: how many of the frame's are done with;
+     *     `full`, `short`: how the last write ended
      * @param {Transfer} state @param {number} offset @param {Uint8Array} bytes
      */
     const transfer = (state, offset, bytes)=>{
         const file = state.file;
-        if (offset === 0 && file.append)
-        {
-            file.position = sizeOf(file);
-        }
         if (!state.output && state.done !== offset)
         {
             return state;
@@ -844,6 +847,95 @@ export function createDescriptors(host){
         }
         return state;
     };
+    /**
+     * A part of a frame of the program's bytes, lent for this call alone: written from where it
+     * lies, or copied where its line ends are to be turned, which takes many writes.
+     *
+     * @param {Transfer} state @param {number} offset @param {Uint8Array} bytes
+     */
+    const takeLent = (state, offset, bytes)=>{
+        const { file } = state;
+        if (state.taken !== offset)
+        {
+            return state;
+        }
+        const turns = state.output || file.unicode || (file.text && bytes.includes(LF));
+        if (state.copied || (turns && offset === 0))
+        {
+            state.own ??= spareFrame ?? new Uint8Array(FRAME);
+            spareFrame = null;
+            state.own.set(bytes, offset);
+            state.copied = true;
+            state.taken += bytes.length;
+        }
+        else if (!turns)
+        {
+            try
+            {
+                const wrote = host.files.write(file.node, file.position + offset, bytes, true);
+                state.taken += wrote;
+                state.short = wrote < bytes.length;
+            }
+            catch (e){
+                if (!diskFull(e))
+                {
+                    throw e;
+                }
+                state.full = true;
+            }
+        }
+        return state;
+    };
+    /** A frame's room for the bytes turned, kept between calls. @type {Uint8Array | null} */
+    let spareFrame = null;
+
+    /**
+     * The program's bytes put a frame at a time, as WriteFile does: a write refused for room is
+     * made again once it lets go of them, as the room is made of the program's own pages.
+     *
+     * @param {Transfer} state @param {import('../common/guest.js').Guest} guest
+     * @param {number} address @param {number} length
+     */
+    const putGuest = (state, guest, address, length)=>{
+        const { file } = state;
+        const { files } = host;
+        for (let done = 0, asked = 0; done < length;)
+        {
+            const piece = Math.min(length - done, FRAME - (address + done) % FRAME);
+            state.taken = 0;
+            state.copied = state.full = state.short = false;
+            guest.foldBytes(address + done, piece, takeLent, state);
+            if (state.copied)
+            {
+                transfer(state, done, /** @type {Uint8Array} */ (state.own)
+                    .subarray(0, state.taken));
+            }
+            else
+            {
+                file.position += state.taken;
+                file.ahead = null;
+                state.done += state.taken;
+                files.putOwed?.(file.node);
+            }
+            done += state.taken;
+            if (state.short || state.output?.short)
+            {
+                break;
+            }
+            // Nothing of the program's memory is held here: by its address it is lent anew.
+            asked = state.full && state.taken === 0 ? asked + 1 : 0;
+            if (state.full && (asked > ROOM_TRIES || files.makeRoom?.(file.node) !== true))
+            {
+                files.sayFull?.(file.node);
+                break;
+            }
+        }
+        if (state.own)
+        {
+            spareFrame = state.own;
+            state.own = null;
+        }
+    };
     /** @param {Uint8Array} bytes */
     const writeBlock = bytes=>store(/** @type {Descriptor} */ (translating), bytes);
 
@@ -855,17 +947,22 @@ export function createDescriptors(host){
      */
     const putFile = (file, length, source, address = 0)=>{
         /** @type {Transfer} */
-        const state = { file, done: 0, output: null };
+        const state = { file, done: 0, output: null, own: null, copied: false,
+            taken: 0, full: false, short: false };
         const before = translating;
         try
         {
+            if (file.append)
+            {
+                file.position = sizeOf(file);
+            }
             if (source instanceof Uint8Array)
             {
                 transfer(state, 0, source);
             }
             else
             {
-                source.foldBytes(address, length, transfer, state);
+                putGuest(state, source, address, length);
             }
             return state.done + (state.output?.finish() ?? 0);
         }

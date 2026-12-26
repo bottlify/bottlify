@@ -6,7 +6,8 @@
 
 /**
  * A program that fills its bottle writes a file and writes over it, pieces of which went to the
- * disk meanwhile (`test/fixtures/src/full-write.c`). The bytes it writes are lent out of its own
+ * disk meanwhile (`test/fixtures/src/full-write.c`, and by the C library's calls
+ * `full-fwrite.c`). The bytes it writes are lent out of its own
  * memory, so no room is made of that under them: the write lets go of them, has it made and goes
  * on. Nothing is refused and nothing is lost, and the file is what was written last.
  */
@@ -21,8 +22,16 @@ const MiB = 1 << 20;
 const RAM = 128 * MiB;
 const QUOTA = 4096 * MiB;
 
-for (const name of ['full-write', 'full-write64'])
+/** The lines the programs print. */
+const CHECKS = {
+    WriteFile: ['the bottle is filled', 'the file is written', 'and written over',
+        'each byte is the one written last', 'the rest is as it was written'],
+    fwrite: ['bytes are written', 'and text', 'the bytes are those written',
+        'the text is that written'],
+};
+for (const name of ['full-write', 'full-write64', 'full-fwrite', 'full-fwrite64'])
 {
+    const library = name.startsWith('full-fwrite');
     for (const { cores, flatSpace, fill } of [{ cores: 1, flatSpace: false, fill: 118 },
         { cores: 1, flatSpace: true, fill: 140 }, { cores: 3, flatSpace: false, fill: 140 },
         { cores: 3, flatSpace: true, fill: 118 }])
@@ -56,9 +65,7 @@ for (const name of ['full-write', 'full-write64'])
             });
             const code = await app.run({ timeoutMs: 100_000 });
             assert.deepEqual(lost, []);
-            assert.deepEqual(said.trim().split(/\r?\n/), ['the bottle is filled',
-                'the file is written', 'and written over', 'each byte is the one written last',
-                'the rest is as it was written']
+            assert.deepEqual(said.trim().split(/\r?\n/), CHECKS[library ? 'fwrite' : 'WriteFile']
                 .map(line=>`ok   ${line}`));
             assert.equal(code, 0);
             // Held memory cannot go to the disk: the limit of it and what is under way.
