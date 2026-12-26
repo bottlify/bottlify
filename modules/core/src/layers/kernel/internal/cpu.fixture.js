@@ -16,6 +16,8 @@ import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 export const oneExecutorCpu = Object.freeze({
     // No long copy in a fake's slice.
     sliceWork: ()=>0,
+    standsStill: ()=>false,
+    stillRan: ()=>0,
     ...stackByEsp,
     readReg32: ()=>0,
     layout: { memorySize: 16 << 20 },

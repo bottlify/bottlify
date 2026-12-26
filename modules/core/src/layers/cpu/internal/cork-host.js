@@ -43,6 +43,7 @@ import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { createLeftInstructions } from './left-instructions.js';
+import { createStillLoop } from './still-loop.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
@@ -4136,6 +4137,7 @@ export function createCorkHost(config){
         // eip or stop the machine; an address with an entry is translated code
         // and a different register file.
         shouldStop: ()=>interpreter.trapped.length > 0 || feedDue || translateDue || hooks.once
+            || broughtLate
             || (!long && wasmSwitch)
             || ((long ? interpreter.rflags : interpreter.eflags) & TF) !== 0
             || runtime.entryOf(long ? Number(interpreter.rip) : interpreter.eip, x87Top()) >= 0,
@@ -4416,7 +4418,13 @@ export function createCorkHost(config){
         // retries through settle and reopened with the full fault address.
         if (frames && !long)
         {
-            state.frameAway = (/** @type {number} */ frame)=>faultIn(frame, true);
+            state.frameAway = (/** @type {number} */ frame)=>{
+                const came = faultIn(frame, true);
+                // Brought back inside the instruction, which goes on: a chunk of these took a
+                // quarter of a second, no look at the clock among them.
+                broughtLate ||= came && sliceOver();
+                return came;
+            };
         }
         if (!long)
         {
@@ -4611,6 +4619,17 @@ export function createCorkHost(config){
         return (flags.get(pageOf(address)) & PAGE_INACCESSIBLE) === 0;
     };
 
+    /** Whether a page was brought back past the slice's time: the range ends at its next run. */
+    let broughtLate = false;
+    /** Whether the last range ended at an access whose page is here only now: it is to be made
+     * again, and a step that retired nothing for it is no slice that gets nowhere. */
+    let madeAgain = false;
+    /** `madeAgain`, once. */
+    const isMadeAgain = ()=>{
+        const was = madeAgain;
+        madeAgain = false;
+        return was;
+    };
     /**
      * What either JavaScript interpreter's range leaves: the state written
      * back, its count in the block's word, a fault or a no-tier instruction
@@ -4644,6 +4663,7 @@ export function createCorkHost(config){
                     // still: once the hold is over the access is made again.
                     if (reopened(fault.address < 0 ? fault.address >>> 0 : fault.address))
                     {
+                        madeAgain = true;
                         return retired;
                     }
                     // Its frame not back yet: the slice ends here and the access is made
@@ -4732,6 +4752,48 @@ export function createCorkHost(config){
             section?.leave();
         }
     };
+    const stillLoop = createStillLoop({ eip,
+        decode: at=>{
+            try
+            {
+                return engine.decode(codeByte, at, long ? { bits: 64 } : undefined);
+            }
+            catch {
+                // Bytes that are no instruction, or not to be had: nothing proved.
+                return null;
+            }
+        },
+        step: ()=>interpretRange(eip(), 1, true),
+        words: into=>{
+            for (let reg = 0; reg < (long ? 16 : 8); reg++)
+            {
+                const at = inBlock.regs + reg * (long ? 8 : 4);
+                into[reg * 2] = blockView.getUint32(at, true);
+                into[reg * 2 + 1] = long ? blockView.getUint32(at + 4, true) : 0;
+            }
+            into[32] = eflagsWord();
+        } });
+    /**
+     * Whether the thread on the processor goes round and waits for another's write
+     * (`still-loop.js`), `most` instructions of it run to tell.
+     *
+     * @param {number} most
+     */
+    const standsStill = most=>{
+        if (halted || trapFlag() || eip() < runsFrom)
+        {
+            return false;
+        }
+        section?.enter();
+        try
+        {
+            return stillLoop.stands(most);
+        }
+        finally
+        {
+            section?.leave();
+        }
+    };
     /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
     const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
@@ -4788,6 +4850,8 @@ export function createCorkHost(config){
         // Set where an access a tier left at was made here: a fault raised halts instead. It
         // counts as one, so the slice ends, and no longer than a slice may take.
         let retried = false;
+        madeAgain = false;
+        broughtLate = false;
         while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
             // What ran as part of an instruction, a long copy, is of the turn's budget too.
@@ -4803,7 +4867,7 @@ export function createCorkHost(config){
                     break;
                 }
             }
-            if (retried && sliceOver())
+            if (broughtLate || retried && sliceOver())
             {
                 break;
             }
@@ -4859,7 +4923,7 @@ export function createCorkHost(config){
                 remaining -= forced;
                 ran += forced;
                 jumpedIn = false;
-                if (forced === 0 && eip() === at)
+                if (forced === 0 && eip() === at && !(retried = isMadeAgain()))
                 {
                     break;
                 }
@@ -4985,7 +5049,9 @@ export function createCorkHost(config){
                     }
                     remaining -= forced;
                     ran += forced;
-                    if (forced === 0 && eip() === at)
+                    // A page it met is here now (`madeAgain`): a turn ended at each had a
+                    // thread whose memory is out run eight instructions a turn.
+                    if (forced === 0 && eip() === at && !(retried = isMadeAgain()))
                     {
                         break;
                     }
@@ -5028,7 +5094,7 @@ export function createCorkHost(config){
                 runtime.forcedStep(at, x87Top(), 'interpreter retired nothing');
                 remaining -= forced;
                 ran += forced;
-                if (forced === 0 && eip() === at)
+                if (forced === 0 && eip() === at && !isMadeAgain())
                 {
                     break;
                 }
@@ -5377,6 +5443,9 @@ export function createCorkHost(config){
         /** The slices the word interrupted. */
         interrupts: ()=>interrupts,
         runSlice,
+        standsStill,
+        /** Instructions the last `standsStill` ran. */
+        stillRan: ()=>stillLoop.ran(),
         /** The work the last slice did past the instructions it retired: long copies. */
         sliceWork: ()=>sliceWork,
         /**
