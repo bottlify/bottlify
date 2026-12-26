@@ -74,6 +74,12 @@ function paddedTail(source, offset, alignment, end = source.length){
  * reuses its spares long before this.
  */
 export const SPARE_FRAMES = 30;
+/**
+ * And the frames after which the spares of one renamed all the while that none of its renames took
+ * go: a battle's heaviest frame left Call of Duty 4 more in spares than in buffers. Long enough
+ * that a frame somewhat heavier than those about it makes none anew.
+ */
+export const SPARES_JUDGED = 120;
 
 /**
  * Grows a range to the alignment on both sides. Never inward: a byte the guest
@@ -358,6 +364,13 @@ class BufferState {
     changes = 0;
     // The submits counted at the last rename, and the spares given back.
     renamedAt = 0;
+    /** The fewest spares free that a rename left since they were last judged, -1 before one, and
+     * when that was. */
+    leastFree = -1;
+    judgedAt = 0;
+    /** How many of them no frame to come reads, as counted at that many submits. */
+    freeNow = 0;
+    countedAt = -1;
     sparesFreed = 0;
     // Count trips to the GPU process separately from the bytes sent.
     writes = 0;
@@ -411,6 +424,8 @@ class BufferState {
         this.generation = this.renames = this.changes = this.renamedAt = this.sparesFreed = 0;
         this.writes = this.written = this.discards = this.hazards = this.overwrites = 0;
         this.lockedBytes = this.marked = this.locks = this.wholeLocks = 0;
+        this.leastFree = this.countedAt = -1;
+        this.judgedAt = this.freeNow = 0;
         this.dirtyStart = this.dirtyEnd = this.readIn = -1;
         this.readCount = this.readAt = 0;
         this.held = this.shadowOf = null;
@@ -695,6 +710,7 @@ class DynamicBuffer {
         this.#live = ready ?? this.#allocate();
         this.#state.renames++;
         this.#state.renamedAt = this.#frames.submits;
+        this.#leftFree(ready !== null);
         // Nothing has read the replacement yet.
         this.#state.readIn = -1;
         this.#state.readCount = 0;
@@ -718,6 +734,47 @@ class DynamicBuffer {
         }
         this.#state.dirtyStart = 0;
         this.#state.dirtyEnd = this.#capacity;
+    }
+
+    /**
+     * How many of its spares no frame to come reads: the first ones, as they were retired.
+     * Counted once a submit, and by one less at each taken since.
+     */
+    #free(){
+        const state = this.#state;
+        const { submits } = this.#frames;
+        if (state.countedAt !== submits)
+        {
+            state.countedAt = submits;
+            state.freeNow = 0;
+            while (state.freeNow < state.retired.length
+                && state.retired[state.freeNow].at < submits)
+            {
+                state.freeNow++;
+            }
+        }
+        return state.freeNow;
+    }
+
+    /** A rename took a spare, or found none. @param {boolean} took */
+    #leftFree(took){
+        const state = this.#state;
+        if (took && state.countedAt === this.#frames.submits)
+        {
+            state.freeNow--;
+        }
+        const free = this.#free();
+        state.leastFree = state.leastFree < 0 ? free : Math.min(state.leastFree, free);
+    }
+
+    /** @param {number} count  spares free, the oldest, given back to the GPU */
+    #freeSpares(count){
+        for (let k = 0; k < count; k++)
+        {
+            this.#state.retired.shift()?.gpu.destroy?.();
+            this.#state.sparesFreed++;
+        }
+        this.#state.countedAt = -1;
     }
 
     /** @param {number} offset @param {number} length @param {number} flags */
@@ -1185,13 +1242,16 @@ class DynamicBuffer {
             }
         }
         this.#state.readCount = kept;
-        if (submits - this.#state.renamedAt >= SPARE_FRAMES)
+        const state = this.#state;
+        if (submits - state.renamedAt >= SPARE_FRAMES)
         {
-            while (this.#state.retired.length && this.#state.retired[0].at < submits)
-            {
-                this.#state.retired.shift()?.gpu.destroy?.();
-                this.#state.sparesFreed++;
-            }
+            this.#freeSpares(this.#free());
+        }
+        else if (submits - state.judgedAt >= SPARES_JUDGED)
+        {
+            this.#freeSpares(Math.min(Math.max(0, state.leastFree), this.#free()));
+            state.leastFree = -1;
+            state.judgedAt = submits;
         }
     }
 

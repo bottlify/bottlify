@@ -8,7 +8,7 @@ import { GuestSpan } from '../../internal/guest-span.js';
 import { portOver } from '../../../memory/pointers.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LockFlags, SPARE_FRAMES, alignOutward, createCarries, createDynamicBuffer }
+import { LockFlags, SPARES_JUDGED, SPARE_FRAMES, alignOutward, createCarries, createDynamicBuffer }
     from './buffers.js';
 import { createFakeDevice } from './checked-device.fixture.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
@@ -246,6 +246,36 @@ test('a spare a rename left goes back to the GPU once the buffer has not renamed
     }
     assert.equal(ring.held.sparesFreed, 0, 'a buffer renamed every frame keeps its spare');
     assert.equal(ring.held.spares, 1);
+});
+
+test('the spares of a buffer renamed all the while are as many as its frames need of late', ()=>{
+    const { gpu, dynamic } = buffer(4096);
+    /** @param {number} renames */
+    const frame = renames=>{
+        for (let k = 0; k < renames; k++)
+        {
+            fill(dynamic, 0, 16, LockFlags.DISCARD);
+        }
+        dynamic.endFrame();
+    };
+    const made = ()=>gpu.of('createBuffer').length;
+    frame(40);
+    assert.equal(dynamic.held.spares, 40, 'the heaviest frame');
+    for (let k = 0; k < SPARES_JUDGED * 2; k++)
+    {
+        frame(3);
+    }
+    assert.ok(dynamic.held.spares <= 4, `${dynamic.held.spares} spares for three renames a frame`);
+    const before = made();
+    for (let k = 0; k < SPARES_JUDGED * 4; k++)
+    {
+        // Every tenth frame is heavier: its spares are asked for within the time they are judged.
+        frame(k % 10 === 9 ? 6 : 3);
+    }
+    assert.ok(made() - before <= 4, `${made() - before} made in a steady scene`);
+    assert.ok(dynamic.held.spares <= 7);
+    assert.equal(dynamic.renames, 40 + SPARES_JUDGED * 6 + SPARES_JUDGED * 4 * 3
+        + SPARES_JUDGED * 4 / 10 * 3);
 });
 
 test('what a frame writes into the copies buffers keep is counted, and the writes that changed'
