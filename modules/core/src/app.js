@@ -863,6 +863,7 @@ async function openTranslationPool(options){
             return worker;
         },
         run: /** @type {import('@bottlify/cellar').MemoryHandle} */ (options.run),
+        keepsFirst: config.emitRust === 'alone',
         perProcess: cork.poolPerProcess ?? translatorsBeside(processorsFor({
             executors: options.cpu?.cores }), host),
         capacity: cork.poolCapacity ?? translatorsInRun(host),
@@ -1946,6 +1947,7 @@ async function buildApp(options){
     // Where the counters stood when the frame being measured began.
     const retiredAtFrameStart = { value: 0 };
     const interpretedAtFrameStart = { value: 0 };
+    const modulesAtFrameStart = { value: 0 };
     const translateAtFrameStart = { value: 0 };
     const exitsAtFrameStart = { value: 0 };
     const writtenAtFrameStart = { value: 0 };
@@ -2336,7 +2338,8 @@ async function buildApp(options){
         callerImage, dataFiles, deviceCursor, display, dllNotifications,
         engineCode, events, exitsAtFrameStart, fetchBundleBlocks, findModule, foreground, framed,
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
-        interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
+        interpretedAtFrameStart, modulesAtFrameStart,
+        journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
         programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
         showCursor,

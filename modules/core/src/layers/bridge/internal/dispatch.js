@@ -2353,6 +2353,32 @@ class Dispatcher {
         };
     }
 
+    /** A function's name by its number, called yet or not. @param {number} id */
+    namedBy(id){
+        return this.functions[id]?.name ?? this.placedName(id) ?? this.pending[id]?.name;
+    }
+
+    /**
+     * What the executors waited for this thread in (`cpu.awaitedCalls`), by name: the calls, the
+     * time from asking to the answer read, and the longest. Past the handler's own time
+     * (`byFunction`) it is the way there and back, this thread's turn waited for in it.
+     *
+     * @param {{ id: number, calls: number, ms: number, longestMs: number }[]} rows
+     */
+    awaited(rows){
+        /** @type {Map<number, { calls: number, ms: number, longestMs: number }>} */
+        const byId = new Map();
+        for (const { id, calls, ms, longestMs } of rows)
+        {
+            const one = byId.get(id) ?? { calls: 0, ms: 0, longestMs: 0 };
+            byId.set(id, { calls: one.calls + calls, ms: one.ms + ms,
+                longestMs: Math.max(one.longestMs, longestMs) });
+        }
+        return [...byId].sort(([, a], [, b])=>b.ms - a.ms).map(([id, { calls, ms, longestMs }])=>
+            `${this.namedBy(id) ?? `call ${id}`} ${calls} calls ${
+                ms.toFixed(1)}ms, the longest ${longestMs.toFixed(2)}ms`);
+    }
+
     /**
      * Keeps the functions named out of the ring of recent calls, or none with
      * an empty list: a debugging aid for reading what a program did around
@@ -2371,8 +2397,7 @@ class Dispatcher {
         const length = Math.max(this.functions.length, this.pending.length);
         for (let id = 0; id < length; id++)
         {
-            const name = this.functions[id]?.name ?? this.placedName(id)
-                ?? this.pending[id]?.name;
+            const name = this.namedBy(id);
             const bare = name?.slice(name.indexOf('!') + 1) ?? '';
             if (name && (wanted.has(bare) || wanted.has(bare.replace(/[AW]$/, ''))))
             {

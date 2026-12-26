@@ -301,7 +301,7 @@ fn too_small_for(arena: &mut Arena, walk: &Walk, left: &Left, block: &Block) -> 
     let mut cut: Vek<u64> = arena.list(region.targets.n + region.blocks.len());
     for one in walk.blocks() {
         region.each_way(one, |way| {
-            if index.get(way) < 0 && !left.stops.items().contains(&(way as u32))
+            if index.get(way) < 0 && !u32::try_from(way).is_ok_and(|way| left.stops.items().contains(&way))
                 && !cut.items().contains(&way) {
                 cut.push(way);
             }
