@@ -96,7 +96,7 @@ import { describeNeed, describeWakes,
     describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeLongAnswers, describeReadSwitches, liveWriteWatch,
+    describeAwaitedAnswers, describeReadSwitches, liveWriteWatch,
     parseWriteWatches } from '../lib/run-report.mjs';
 import { describeMadeTwice } from '../lib/made-twice.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -1771,6 +1771,12 @@ function describe(result, context, calls, symbols){
     if (graphics)
     {
         say(`  graphics: created=[${graphics.created.join(' ')}]`);
+        const drawsLeft = Object.entries(graphics.openglDrawsLeft ?? {});
+        if (drawsLeft.length > 0)
+        {
+            say(`    OpenGL draws the ring left to the host: ${drawsLeft.map(
+                ([why, left])=>`${why}: ${left.calls} (${left.elements})`).join('; ')}`);
+        }
         if (graphics.openglMs)
         {
             say(`    OpenGL host time, estimated: playing the ring ${graphics.openglMs.ring} ms,`
@@ -2206,7 +2212,7 @@ function describe(result, context, calls, symbols){
         say('');
     }
 
-    for (const line of describeLongAnswers(result.bridge?.longAnswers))
+    for (const line of describeAwaitedAnswers(result.bridge?.awaitedAnswers))
     {
         say(`  ${line}`);
     }

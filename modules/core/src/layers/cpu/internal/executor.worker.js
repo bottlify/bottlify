@@ -27,7 +27,7 @@ import { portTranslator, translatorInbox } from '../../../system/translator-loan
 import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
-import { Asked, longAnswers } from './long-answers.js';
+import { Asked, awaitedAnswers } from './awaited-answers.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -46,7 +46,7 @@ import { tellOpen } from '../../../system/link-tell.js';
  *     for all its executors' turns (`Bell`)
  * @property {import('../../../system/placed-words.js').PlacedWords} [unbroken]  the routines no
  *     slice ends inside
- * @property {import('../../../system/placed-words.js').PlacedWords} [longAnswers]  the
+ * @property {import('../../../system/placed-words.js').PlacedWords} [awaitedAnswers]  the
  *     process's table of what was waited long for
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
  * @property {boolean} [store]  the process answers for the run's translation store
@@ -221,7 +221,7 @@ function framesAcross(link){
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken,
-    longAnswers: longPlaced, store, cache, records, interpreter }, here)
+    awaitedAnswers: awaitedPlaced, store, cache, records, interpreter }, here)
 {
     const link = side.open(here.parent);
     opened = link;
@@ -322,6 +322,18 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         return retired;
     };
+    /** Says what its interpreters and its translator did so far (`WORK_WORDS`). */
+    const tellWork = ()=>{
+        if (import.meta.BOTTLIFY_DIAGNOSTICS === false)
+        {
+            return;
+        }
+        const counters = host.cork().counters();
+        words.store(Word.INTERPRETED, host.interpretedSteps() | 0);
+        words.store(Word.MODULES, counters.modules | 0);
+        words.store(Word.TRANSLATED, counters.translateMs * 1000 | 0);
+        words.store(Word.EXITS, counters.exits.untranslated + counters.exits.budget | 0);
+    };
     /**
      * A run that ended inside a routine no slice ends inside runs on to its
      * end, as on the process's own executor: the thread goes back to the
@@ -343,14 +355,17 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         return retired;
     };
-    const long = longPlaced === undefined ? null : longAnswers(longPlaced);
+    const awaited = awaitedPlaced === undefined ? null : awaitedAnswers(awaitedPlaced);
     /** A wait for the process's answer, in its own account. @param {number} asked  a trap, or of
      * `Asked` @param {number} ms */
     const noteWaited = (asked, ms)=>{
         const us = Math.round(ms * 1000);
         spent.answerWaitMs += ms;
         spent.answerWaits[underUs(us)]++;
-        long?.note(asked, us);
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+        {
+            awaited?.note(asked, us);
+        }
     };
     const waitForAnswer = ()=>link.waitWords();
     host.onTrap((/** @type {number} */ value)=>{
@@ -481,6 +496,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             {
                 time.fedAt = time.sliceEnd;
                 host.formPending();
+                tellWork();
             }
         }
         spent.slicesMs += performance.now() - time.chained;
@@ -492,6 +508,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             host.clearFault();
         }
         bellWords.add(Bell.RUNNING, -1);
+        tellWork();
         link.reply[0] = retired;
         link.reply[1] = (host.halted() ? Said.HALTED : 0) | (fault !== null ? Said.FAULTED : 0);
         // Answer before forming code so the process can schedule the next thread.

@@ -37,7 +37,7 @@ const DETAILED_IN_TABLE = 256;
 /** The hooks the published table (`bridge.hooks`) has rows for; a sidecar binds a few. */
 const HOOK_ROWS = 64;
 
-/** What an executor waited for that is no function's call (`Asked`, cpu's `long-answers.js`). */
+/** What an executor waited for that is no function's call (`Asked`, cpu's `awaited-answers.js`). */
 const NO_CALL = /** @type {Record<number, string>} */ ({ [-1]: '(a held page)', [-2]: '(a fault)',
     [-3]: '(calls past the table)' });
 
@@ -167,7 +167,7 @@ export function createBridgeModule(){
              * one machine in a worker needs two at once -- so each run keeps its
              * own dispatcher, parking and vtables.
              *
-             * @type {{ longAnswers: () => any[] | null,
+             * @type {{ awaitedAnswers: () => any[] | null,
              *          dispatcher: any, parking: any, callbacks: any, vtables: any,
              *          failure: Error | null, disposed: boolean,
              *          drive: { steps: number, parked: number, ms: number, worstMs: number,
@@ -175,8 +175,8 @@ export function createBridgeModule(){
              *              worstCallMs: number, worstCall: string, inPlace: number } }}
              */
             const state = {
-                /** The calls executors waited long for, by name; null with one executor. */
-                longAnswers: ()=>cpu.longAnswers()?.map((/** @type {any} */ row)=>{
+                /** The calls executors waited for, by name; null with one executor. */
+                awaitedAnswers: ()=>cpu.awaitedAnswers()?.map((/** @type {any} */ row)=>{
                     const { asked, ...figures } = row;
                     return { name: NO_CALL[asked] ?? (asked === state.callbacks.sentinel()
                         ? '(a callback\'s return)' : state.dispatcher.nameOfTrap(asked)
@@ -1431,7 +1431,7 @@ export function createBridgeModule(){
                 status: 'ready',
                 metrics: {
                     ...instance.dispatcher.figures(),
-                    longAnswers: instance.longAnswers(),
+                    awaitedAnswers: instance.awaitedAnswers(),
                     // Per-hook, not folded into `hot`: a hook's own share of the
                     // trace is one line among thousands, and whether it is
                     // answering the call or falling through to the guest is

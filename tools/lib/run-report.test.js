@@ -11,7 +11,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
-    describeLinks, describeLongAnswers, describeReadSwitches,
+    describeLinks, describeAwaitedAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
@@ -686,16 +686,17 @@ test('a stretch not translated is told with what came before it, and none is sai
     assert.match(describeStretches({})[0], /not measured/);
 });
 
-test('the calls an executor waited long for are told by name, and their absence by why', ()=>{
-    const rows = [{ name: 'USER32.dll!PeekMessageA', count: 3, ms: 33, worstMs: 21.5 },
-        { name: '(a fault)', count: 1, ms: 8, worstMs: 8 }];
-    assert.deepEqual(describeLongAnswers(rows), [
-        'answers of 5 ms or more: 4, 0.04 s waited (call, times, ms in all, the longest):',
-        '  USER32.dll!PeekMessageA 3 33 21.5', '  (a fault) 1 8 8.0']);
-    assert.equal(describeLongAnswers(rows, 1).at(-1), '  and 1 calls more');
-    assert.deepEqual(describeLongAnswers([]), ['answers of 5 ms or more: none']);
-    assert.match(describeLongAnswers(null)[0], /not measured \(one executor\)/);
-    assert.match(describeLongAnswers(undefined)[0], /not measured \(the report has none\)/);
+test('the calls an executor waited for are told by name, and their absence by why', ()=>{
+    const rows = [{ name: 'USER32.dll!PeekMessageA', count: 3, ms: 28, worstMs: 21.5, long: 2 },
+        { name: '(a fault)', count: 1, ms: 0.04, worstMs: 0.04, long: 0 }];
+    assert.deepEqual(describeAwaitedAnswers(rows), [
+        'calls executors waited on: 4, 0.03 s waited, 2 for 5 ms or more (call, times, ms in all,'
+            + ' the longest, of 5 ms or more):',
+        '  USER32.dll!PeekMessageA 3 28.0 21.50 2', '  (a fault) 1 0.0 0.04 0']);
+    assert.equal(describeAwaitedAnswers(rows, 1).at(-1), '  and 1 calls more');
+    assert.deepEqual(describeAwaitedAnswers([]), ['calls executors waited on: none']);
+    assert.match(describeAwaitedAnswers(null)[0], /not measured \(one executor, or/);
+    assert.match(describeAwaitedAnswers(undefined)[0], /not measured \(the report has none\)/);
 });
 
 test('the switches of reads are told by reason with those that came back', ()=>{

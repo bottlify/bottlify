@@ -19,7 +19,7 @@
  * stacks need no carrying.
  */
 
-import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, framesPrefix, lookFor,
+import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, WORK_WORDS, Word, framesPrefix, lookFor,
     signalStopped, stampUs } from './executor-channel.js';
 import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
@@ -187,7 +187,7 @@ const SILENT_MS = 60_000;
  *     config: Omit<import('./cork-host.js').CorkHostConfig, 'engine' | 'memory' | 'executor'>,
  *     workerUrl?: URL, open?: typeof openWorker, bell?: ReturnType<typeof createBell>,
  *     unbroken?: import('../../../system/placed-words.js').PlacedWords,
- *     longAnswers?: import('../../../system/placed-words.js').PlacedWords,
+ *     awaitedAnswers?: import('../../../system/placed-words.js').PlacedWords,
  *     store?: import('../engine.js').TranslationStore | null,
  *     cache?: { join: import('../../cache/module.js').Join,
  *         space: import('../../cache/module.js').CacheSpace } | null,
@@ -203,7 +203,7 @@ const SILENT_MS = 60_000;
  *     worker is opened (`openWorker`, one a test watches); config: the
  *     configuration it was made with; bell: the one its executors share, when it waits on several;
  *     unbroken: the routines no slice ends inside (`unbroken.js`), the process's table;
- *     longAnswers: the process's table of its long answers (`long-answers.js`);
+ *     awaitedAnswers: the process's table of its long answers (`awaited-answers.js`);
  *     store: the run's translation store, which the executor's translator asks through here;
  *     cache: the run's cache as this process reaches it (`join`, and its `STORE_SPACE`
  *     space), where a record of the store the executor asks for is put once and read in place;
@@ -216,7 +216,7 @@ const SILENT_MS = 60_000;
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
     workerUrl = new URL('./executor.worker.js', import.meta.url), open = openWorker,
     bell = createBell(run), unbroken = undefined,
-    longAnswers = undefined, store = null, cache = null, account,
+    awaitedAnswers = undefined, store = null, cache = null, account,
     storeFailed })
 {
     const room = host.makeRoomFor?.(index) ?? null;
@@ -414,6 +414,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     let ending = false;
     /** What the slices taken so far retired, together. */
     const taken = { retired: 0 };
+    /** Each of `WORK_WORDS` as last read, and what they came to, past a word's 2^32. */
+    const told = WORK_WORDS.map(()=>({ word: 0, all: 0 }));
     /** The scheduler reads a slice before it starts another. @type {RemoteSlice} */
     const slice = { instructions: 0, halted: false, stopped: false, fault: null };
     /** What `step` runs its answers in, while it pumps the link. @type {(reply: () => void) => void} */
@@ -554,7 +556,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /** @param {import('../engine.js').WasmInterpreterModule | null} interpreter */
         const attach = interpreter=>run.attach(worker.raw, {
             extra: { engineUrl, memory, state: statePlaced, bell: bell.placed, unbroken,
-                longAnswers, interpreter,
+                awaitedAnswers, interpreter,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 records: sharedRecords(store, joined),
                 // Where its pages lie, and in a space its process's own range.
@@ -810,6 +812,19 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         },
         /** What it has retired since it opened: the slices taken, and the one out so far. */
         retired: ()=>taken.retired + executor.retiredSoFar(),
+        /**
+         * What its interpreters or its translator did since it opened, at most a slice and
+         * `FEED_MS` old. Zero in a build without diagnostics.
+         *
+         * @param {number} kind  one of `WORK_WORDS`
+         */
+        work(kind){
+            const one = told[WORK_WORDS.indexOf(kind)];
+            const word = state.load(kind) >>> 0;
+            one.all += (word - one.word) >>> 0;
+            one.word = word;
+            return one.all;
+        },
         /**
          * Its translator's diagnostics, asked on its link and answered between its runs of
          * guest code. A slice out has its side pumped by `step`; between slices nothing

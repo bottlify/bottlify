@@ -234,29 +234,33 @@ export const describeReadSwitches = ({ readSwitchesBy: by })=>
             `${why} ${switched}, came back ${returned}`).join('; ')}`;
 
 /**
- * The calls the executors past the process's own waited 5 ms or more for the process to answer,
- * the longest in all first: the names behind the last buckets of `answers by wait`.
+ * The calls the executors past the process's own waited for the process to answer, the longest in
+ * all first. Past the handler's own time (`byFunction`) a wait is the way there and back, and the
+ * process's thread busy meanwhile.
  *
- * @param {{ name: string, count: number, ms: number, worstMs: number }[] | null | undefined} rows
- *     the bridge's `longAnswers`; null where the process runs on one executor
+ * @param {{ name: string, count: number, ms: number, worstMs: number, long: number }[]
+ *     | null | undefined} rows  the bridge's `awaitedAnswers`; null where the process runs on one
+ *     executor
  * @param {number} [most]  rows told
  * @returns {string[]}
  */
-export function describeLongAnswers(rows, most = 20){
+export function describeAwaitedAnswers(rows, most = 20){
     if (!rows)
     {
-        return [`answers of 5 ms or more: not measured (${rows === null
-            ? 'one executor' : 'the report has none'})`];
+        return [`calls executors waited on: not measured (${rows === null
+            ? 'one executor, or a build without diagnostics' : 'the report has none'})`];
     }
     if (rows.length === 0)
     {
-        return ['answers of 5 ms or more: none'];
+        return ['calls executors waited on: none'];
     }
-    const sum = (/** @type {'count' | 'ms'} */ of)=>rows.reduce((all, row)=>all + row[of], 0);
-    return [`answers of 5 ms or more: ${sum('count')}, ${(sum('ms') / 1000).toFixed(2)} s waited`
-        + ' (call, times, ms in all, the longest):',
-    ...rows.slice(0, most).map(({ name, count, ms, worstMs })=>
-        `  ${name} ${count} ${ms.toFixed(0)} ${worstMs.toFixed(1)}`),
+    const sum = (/** @type {'count' | 'ms' | 'long'} */ of)=>
+        rows.reduce((all, row)=>all + row[of], 0);
+    return [`calls executors waited on: ${sum('count')}, ${(sum('ms') / 1000).toFixed(2)} s waited,`
+        + ` ${sum('long')} for 5 ms or more (call, times, ms in all, the longest,`
+        + ' of 5 ms or more):',
+    ...rows.slice(0, most).map(({ name, count, ms, worstMs, long })=>
+        `  ${name} ${count} ${ms.toFixed(1)} ${worstMs.toFixed(2)} ${long}`),
     ...rows.length > most ? [`  and ${rows.length - most} calls more`] : []];
 }
 

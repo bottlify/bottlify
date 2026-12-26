@@ -12,8 +12,9 @@ import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
 import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/executor.js';
+import { WORK_WORDS, Word } from './internal/executor-channel.js';
 import { STORE_SPACE } from './internal/store-relay.js';
-import { LONG_ANSWER_WORDS, longAnswers } from './internal/long-answers.js';
+import { AWAITED_WORDS, awaitedAnswers } from './internal/awaited-answers.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
 import { wholeAddress } from '../../system/address.js';
 import { placeWords } from '../../system/placed-words.js';
@@ -207,6 +208,26 @@ const retiredBy = remotes=>{
  */
 const retiredEverywhere = instance=>instance.host.instructionCount()
     + retiredBy(instance.remotes) + retiredBy(instance.lostRemotes) + instance.retiredClosed;
+
+/** @param {any[]} remotes @param {number} kind */
+const workBy = (remotes, kind)=>{
+    let total = 0;
+    for (let i = 0; i < remotes.length; i++)
+    {
+        total += remotes[i].work?.(kind) ?? 0;
+    }
+    return total;
+};
+
+/**
+ * What the executors beside the process's own did of a kind (`WORK_WORDS`), those closed and
+ * lost among them: a program's main thread may run on any of them.
+ *
+ * @param {{ remotes: any[], lostRemotes: any[], workClosed: Map<number, number> }} instance
+ * @param {number} kind
+ */
+export const workBeside = (instance, kind)=>workBy(instance.remotes, kind)
+    + workBy(instance.lostRemotes, kind) + (instance.workClosed.get(kind) ?? 0);
 
 /** What a zone's pool says when nothing here can measure it. */
 const NOT_MEASURED = 'not measured';
@@ -548,7 +569,7 @@ export function createCpuModule(){
              *          contexts: ReturnType<typeof contextStore>,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
-             *          longAnswers: ReturnType<typeof longAnswers> | null,
+             *          awaitedAnswers: ReturnType<typeof awaitedAnswers> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          afterTrap: (() => void) | null,
              *          awaited: (() => boolean) | null,
@@ -562,6 +583,7 @@ export function createCpuModule(){
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
              *          ranAtOnce: number,
              *          closing: Map<number, Promise<void>>, retiredClosed: number,
+             *          workClosed: Map<number, number>,
              *          opened: { index: number, asked: number, open: number }[],
              *          closedIdle: number,
              *          stretches: ReturnType<typeof stretchRecorder> | null,
@@ -600,6 +622,7 @@ export function createCpuModule(){
                 // How many were closed while idle, and what they retired, still the process's.
                 closedIdle: 0,
                 retiredClosed: 0,
+                workClosed: new Map(),
                 // The timer that closes idle executors, while any is open.
                 bell: null,
                 // What the process placed in the run's memory for its life, given back
@@ -610,7 +633,7 @@ export function createCpuModule(){
                 // The routines no slice ends inside, as every other executor reads them:
                 // placed once the process has others.
                 unbroken: null,
-                longAnswers: null,
+                awaitedAnswers: null,
                 beforeTrap: null,
                 afterTrap: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
@@ -868,7 +891,8 @@ export function createCpuModule(){
             if (settings.executors > 1)
             {
                 state.unbroken = unbrokenTable(placeWords(forLife, UNBROKEN_WORDS));
-                state.longAnswers = longAnswers(placeWords(forLife, LONG_ANSWER_WORDS));
+                state.awaitedAnswers = import.meta.BOTTLIFY_DIAGNOSTICS === false ? null
+                    : awaitedAnswers(placeWords(forLife, AWAITED_WORDS));
             }
 
             /** @type {(id: number) => void} */
@@ -1003,6 +1027,11 @@ export function createCpuModule(){
                 executorsHeld();
                 state.closedIdle++;
                 state.retiredClosed += remote.retired();
+                for (const kind of WORK_WORDS)
+                {
+                    state.workClosed.set(kind, (state.workClosed.get(kind) ?? 0)
+                        + (remote.work?.(kind) ?? 0));
+                }
                 state.closedRows.set(index, closedRow(state, remote));
                 state.remoteFigures.delete(index);
                 state.remoteAnswered.delete(index);
@@ -1323,7 +1352,7 @@ export function createCpuModule(){
                             ...(settings.executorWorker
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken?.placed,
-                            longAnswers: state.longAnswers?.placed,
+                            awaitedAnswers: state.awaitedAnswers?.placed,
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
@@ -2048,7 +2077,7 @@ export function createCpuModule(){
                 },
                 /** What the executors waited long for this thread to answer, by its trap or
                  * `Asked`; null where the process runs on this thread alone. */
-                longAnswers: ()=>state.longAnswers?.rows() ?? null,
+                awaitedAnswers: ()=>state.awaitedAnswers?.rows() ?? null,
                 /**
                  * Tells this executor's translator when another executor waits
                  * for this one's answer: it stops forming at the next region and
@@ -2575,10 +2604,12 @@ export function createCpuModule(){
                     started();
                     return retiredEverywhere(state);
                 },
-                compiledModules: ()=>started().compiledModules(),
-                interpretedSteps: ()=>started().interpretedSteps(),
+                compiledModules: ()=>started().compiledModules()
+                    + workBeside(state, Word.MODULES),
+                interpretedSteps: ()=>started().interpretedSteps()
+                    + workBeside(state, Word.INTERPRETED),
                 /**
-                 * Milliseconds the translator has spent on this thread, all told:
+                 * Milliseconds the translators have spent on the executors' threads, all told:
                  * forming, lookup, emitting, encoding, storing, instantiating and
                  * publishing regions, which a slice pays for inside the guest's
                  * time. Null where it is not measured: no translator, or its
@@ -2586,7 +2617,8 @@ export function createCpuModule(){
                  */
                 translateMs: ()=>{
                     const counters = state.cork?.counters?.();
-                    return counters?.timed ? counters.translateMs : null;
+                    return counters?.timed ? counters.translateMs
+                        + workBeside(state, Word.TRANSLATED) / 1000 : null;
                 },
                 /**
                  * Times translated code has left for the runtime, all told: at a
@@ -2595,7 +2627,8 @@ export function createCpuModule(){
                  */
                 translatedExits: ()=>{
                     const exits = state.cork?.counters?.().exits;
-                    return exits ? exits.untranslated + exits.budget : 0;
+                    return (exits ? exits.untranslated + exits.budget : 0)
+                        + workBeside(state, Word.EXITS);
                 },
                 hostWrittenBytes: ()=>started().hostWrittenBytes(),
                 /**
