@@ -96,7 +96,7 @@ class Made {
     /** @returns {ReadonlyMap<string, number>} */
     get relaxedReads(){
         const { words, view } = this;
-        const from = words[12] >>> 2;
+        const from = words[12];
         return words[13] === 0 ? NO_COUNTS
             : new Map(Array.from({ length: words[13] }, (_, k)=>[
                 opcodeText(view[from + 2 * k]), view[from + 2 * k + 1]]));
@@ -105,7 +105,7 @@ class Made {
     #refused(){
         const { words, view } = this;
         return words[Answer.REFUSALS_LENGTH] === 0 ? NONE_REFUSED
-            : refusedOf(view, words[Answer.REFUSALS] >>> 2, words[Answer.REFUSALS_LENGTH]);
+            : refusedOf(view, words[Answer.REFUSALS], words[Answer.REFUSALS_LENGTH]);
     }
 
     get unsupported(){ return this.#refused().unsupported; }
@@ -116,8 +116,8 @@ class Made {
     writeRow(rows, row){
         const { words, view } = this;
         rows.begun(row, this.entryTop, words[Answer.INSTRUCTIONS]);
-        rows.pairsThere(LABELS, view, words[Answer.LABELS] >>> 2, words[Answer.LABELS_LENGTH] / 2);
-        const cut = words[34] >>> 2, pairs = words[32] >>> 2;
+        rows.pairsThere(LABELS, view, words[Answer.LABELS], words[Answer.LABELS_LENGTH] / 2);
+        const cut = words[34], pairs = words[32];
         for (let k = 0; k < words[35]; k++)
         {
             rows.once(CUT, view[cut + k]);
@@ -131,7 +131,7 @@ class Made {
             view[pairs + k] !== 0xffffffff && rows.once(CLOSED, view[pairs + k]);
         }
         const apart = this.checks ? words[Answer.PRIVATE_LENGTH] : 0;
-        apart > 0 && rows.pairsThere(PRIVATE, view, words[Answer.PRIVATE] >>> 2, apart / 2);
+        apart > 0 && rows.pairsThere(PRIVATE, view, words[Answer.PRIVATE], apart / 2);
         if (words[Answer.REFUSALS_LENGTH] + words[13] + words[37] > 0)
         {
             rows.counted(row, this);
@@ -156,7 +156,7 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
     const { exports, words } = rust;
     let { bytes } = rust;
     let view = new Uint32Array(bytes.buffer);
-    const config = exports.config_at() >>> 2;
+    const config = exports.config_at() >>> 0;
     const told = { taken: none(), left: none(), formed: none(), why: /** @type {Map<string, number>} */ (new Map()),
         layers: /** @type {Map<string, number>} */ (new Map()) };
     /** @param {Map<string, number>} map @param {string} name */
@@ -263,9 +263,7 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
                 throw e;
             }
             rust.again();
-            return words[0] !== 0 ? WHY[words[0]] : `fault: ${words[3] === 0 ? e.message
-                : `${String.fromCharCode(...bytes.subarray(words[2], words[2] + words[3]))}:${
-                    words[1]}`}`;
+            return words[0] !== 0 ? WHY[words[0]] : `fault: ${rust.fellAt() ?? e.message}`;
         }
         return words[0] === 0 ? null : WHY[words[0]];
     };

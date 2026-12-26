@@ -101,7 +101,8 @@ impl Arena {
 
     /// A table whose items hold whatever lay there.
     pub fn room<E: Copy>(&mut self, count: usize) -> T<E> {
-        let align = align_of::<E>();
+        // A word's at least: where it lies is told by one (`told`).
+        let align = align_of::<E>().max(4);
         let at = (self.used + align - 1) & !(align - 1);
         let end = at + count * size_of::<E>();
         if end > self.top {
@@ -158,6 +159,18 @@ impl Place for usize {
     }
 }
 
+/// A place in the memory as JavaScript and this tell it each other: by the word of 32 bits that is
+/// there, so that one word names any place, of a memory of 64-bit addresses (16 GiB at most) too.
+pub fn told<E>(p: *const E) -> u32 {
+    debug_assert!(p as usize & 3 == 0);
+    (p as usize >> 2) as u32
+}
+
+/// And back.
+pub fn place<E>(word: u32) -> *mut E {
+    ((word as usize) << 2) as *mut E
+}
+
 /// A table of the arena: a place and a length, copied as a number is. Two copies are the same
 /// table; the region that took it is the only one that reads it, on one thread.
 pub struct T<E> {
@@ -211,8 +224,20 @@ impl<E: Copy> T<E> {
         unsafe { core::ptr::copy(from.p, self.p.add(at), from.len()) };
     }
 
+    /// Where it lies, as JavaScript is told it (`told`).
     pub fn address(&self) -> u32 {
-        self.p as usize as u32
+        told(self.p)
+    }
+
+    /// Whether another begins in it.
+    pub fn holds<F>(&self, other: T<F>) -> bool {
+        self.items().as_ptr_range().contains(&(other.p as *const E))
+    }
+
+    /// The same bytes as `count` of another kind, aligned as those are.
+    pub fn of<F: Copy>(&self, count: usize) -> T<F> {
+        assert!(count * size_of::<F>() <= self.len() * size_of::<E>());
+        T { p: self.p as *mut F, n: count as u32 }
     }
 }
 
