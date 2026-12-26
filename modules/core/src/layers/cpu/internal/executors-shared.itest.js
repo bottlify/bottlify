@@ -118,8 +118,12 @@ for (const worker of [false, true])
             }
             const second = await remote.diagnostics();
             assert.ok(second);
-            assert.equal(second.missNoRecord, 0, `the second formed ${second.missNoRecord} regions`
-            + ` the first had stored (${second.cacheHits} taken from the store)`);
+            // A translator's batch keeps no region another of it has whole (`absorb`,
+            // first-batch.js): the driver's loop, asked for by its head and by its start, is stored
+            // by the start alone, and its head, come to first, is formed here. No function is.
+            assert.ok(second.missNoRecord <= (worker ? 1 : 0), `the second formed ${
+                second.missNoRecord} regions the first had stored (${second.cacheHits} taken`
+                + ' from the store)');
             assert.ok(second.cacheHits > 0);
         }
         finally
