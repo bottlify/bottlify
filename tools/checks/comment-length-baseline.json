@@ -999,7 +999,7 @@
  "modules/core/src/layers/win32/wintrust/roots.js": 1,
  "modules/core/src/layers/win32/wintrust/subject.js": 2,
  "modules/core/src/layers/win32/wsock32/constants.js": 2,
- "modules/core/src/layers/win32/wsock32/functions.js": 10,
+ "modules/core/src/layers/win32/wsock32/functions.js": 9,
  "modules/core/src/layers/win32/wsock32/loopback.js": 1,
  "modules/core/src/layers/win32/wsock32/sockaddr.js": 3,
  "modules/core/src/layers/win32/wsock32/sockets.js": 3,

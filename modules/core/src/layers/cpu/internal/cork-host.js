@@ -2119,8 +2119,9 @@ export function createCorkHost(config){
      * has no room.
      *
      * @param {number} from @param {number} to @param {string} [caller]
+     * @param {number[]} [fresh]  filled with the spans of frames given now, upwards
      */
-    const backRange = (from, to, caller)=>{
+    const backRange = (from, to, caller, fresh)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const first = frameOf(from);
         const end = Math.ceil(to / 0x10000);
@@ -2174,10 +2175,12 @@ export function createCorkHost(config){
             for (let i = 0; i < earlier.length; i += 2)
             {
                 openBacked(earlier[i], earlier[i + 1]);
+                fresh?.push(earlier[i] * 0x10000, earlier[i + 1] * 0x10000);
             }
         }
         counts(caller)[0] += wanted;
         openBacked(low, high);
+        fresh?.push(low * 0x10000, high * 0x10000);
         return true;
     };
     /**
@@ -3529,9 +3532,10 @@ export function createCorkHost(config){
         tscLooks = 1;
         tscBudget = budget ?? 0;
         const at = now();
-        // What else says the time moves with the count a program was told: the shared page,
-        // the block, the deadlines. Not on another executor, which has no clock to credit.
-        if (guestClock !== null && creditGuest !== null && originMs + at - moved[1] / 1000 >= 1)
+        // What else says the time moves as the count comes to another millisecond: the shared
+        // page, the block, the deadlines. Not on another executor, which has no clock to credit.
+        if (guestClock !== null && creditGuest !== null && Math.floor(moved[0] / 1000 + originMs
+            + at - moved[1] / 1000) > Math.floor(moved[0] / 1000))
         {
             creditGuest();
         }
@@ -5494,11 +5498,13 @@ export function createCorkHost(config){
         /** The tab's account as the run holds it now: the engine's parts, the translations. */
         tabMemory: ()=>tab.figures(),
         /**
-         * The space's frames as Cellar counts them (`Frames.figures`), with this thread's
-         * waits for their pages and its mappings of files; null where none.
+         * The space's frames as Cellar counts them (`Frames.figures`); null where none.
          */
-        framesFigures: ()=>(frames === null ? null : { ...frames.figures(),
-            roomWaits: { ...roomWaits, refused: roomsRefused }, mappings: { ...mappings } }),
+        framesFigures: ()=>frames?.figures() ?? null,
+        /** This thread's waits for the frames' pages; null with no frames. */
+        roomWaits: ()=>(frames === null ? null : { ...roomWaits, refused: roomsRefused }),
+        /** And its mappings of files. */
+        fileMappings: ()=>(frames === null ? null : { ...mappings }),
         /** The eager flags word. */
         getEflags: eflagsWord,
         /** The x87 stack's top, for the runtime's entry lookup. */
@@ -6227,8 +6233,10 @@ export function createCorkHost(config){
          * frames backed, or within a memory of its own.
          *
          * @param {number} from @param {number} to @param {string} [caller]
+         * @param {number[]} [fresh]  as `backRange` fills it
          */
-        back: (from, to, caller)=>(mapped ? backRange(from, to, caller) : to <= held),
+        back: (from, to, caller, fresh)=>(mapped ? backRange(from, to, caller, fresh)
+            : to <= held),
         /**
          * Backs [from, to), whole frames none backed yet, with `source` (`sourceRange`):
          * each frame filled by it when first touched. False where the memory is no space
@@ -6844,16 +6852,28 @@ export function createCorkHost(config){
         {
             moved[1] = Math.round(times[MACHINE_MS] * 1000);
         }
-        // Each where it is read: the one or the other is a number made.
+        // Each where it is read: the one or the other is a number made. Down, so that its
+        // millisecond is the one a call answers.
         if (times)
         {
-            moved[0] = Math.round(times[UPTIME_MS] * 1000);
+            moved[0] = Math.floor(times[UPTIME_MS] * 1000);
         }
         else
         {
-            moved[0] = Math.round(guestClock() * 1000);
+            moved[0] = Math.floor(guestClock() * 1000);
         }
         shared?.publish(moved);
+        // The counter is there with it: a read that takes no look at the host's clock told a
+        // time before the one a call had just answered. A tick short, which the next read adds.
+        moved[TSC_SAMPLE] = Math.ceil(moved[0] / 1000 * TICKS_PER_MS) - 1;
+        if (shared !== null)
+        {
+            shared.later(moved, TSC_SAMPLE, LAST_TSC);
+        }
+        else if (moved[LAST_TSC] < moved[TSC_SAMPLE])
+        {
+            moved[LAST_TSC] = moved[TSC_SAMPLE];
+        }
     };
     // The record a region left is folded into the flags word first, the same
     // state said whole: a saved context's word is what GetThreadContext answers

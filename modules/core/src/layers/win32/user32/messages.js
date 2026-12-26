@@ -25,6 +25,7 @@
  */
 import { wholeAddress } from '../common/pointers.js';
 import { createDeadlines } from '../../../system/deadlines.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /** The message that ends a message loop. */
 export const WM_PAINT = 0x000f;
@@ -1561,11 +1562,11 @@ export function createMessageQueue(options = {}){
             // Set again, it keeps its place among the timers due with it.
             if (was)
             {
-                timerDeadlines.move(timer.slot, timeNow() + period);
+                timerDeadlines.move(timer.slot, dueAfter(timeNow(), period));
             }
             else
             {
-                timerDeadlines.add(timeNow() + period, timer.slot);
+                timerDeadlines.add(dueAfter(timeNow(), period), timer.slot);
             }
         },
 
@@ -1639,11 +1640,11 @@ export function createMessageQueue(options = {}){
             // Asked again, it keeps its place among the messages due with it.
             if (was)
             {
-                laterDeadlines.move(entry.slot, timeNow() + delay);
+                laterDeadlines.move(entry.slot, dueAfter(timeNow(), delay));
             }
             else
             {
-                laterDeadlines.add(timeNow() + delay, entry.slot);
+                laterDeadlines.add(dueAfter(timeNow(), delay), entry.slot);
             }
         },
 

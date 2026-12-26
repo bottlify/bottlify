@@ -7,6 +7,7 @@
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /**
  * The thread pool API: pools, cleanup groups and the callback objects a
@@ -670,7 +671,7 @@ export function createThreadpoolApi(core){
             }
             item.clock ??= kernel.createTimer({ name: 'thread pool timer' });
             item.armed = true;
-            kernel.armTimer(item.clock, kernel.timeNow() + core.dueIn(due >>> 0),
+            kernel.armTimer(item.clock, dueAfter(kernel.timeNow(), core.dueIn(due >>> 0)),
                 period >>> 0, ()=>run(item, [item.context, item.handle]));
             return was;
         },

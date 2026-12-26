@@ -149,7 +149,7 @@ export const EXPORTS_SINCE = Object.freeze({
     },
     'WS2_32.dll': {
         '6.0': names(`
-        WSASendMsg inet_ntop inet_pton`),
+        WSAPoll WSASendMsg inet_ntop inet_pton`),
     },
     'IPHLPAPI.dll': {
         '6.0': names(`

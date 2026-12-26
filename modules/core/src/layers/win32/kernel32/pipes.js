@@ -54,6 +54,7 @@ import { allows, mappedAccess } from './access.js';
 import { wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { foldName } from '../../../system/text.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -2967,7 +2968,7 @@ export function createNamedPipes(host){
             pipe.waiters.push({ ctx, thread });
             waitedOn.add(pipe);
             kernel.block(thread, `pipe ${pipe.name}`, wait === NMPWAIT_WAIT_FOREVER
-                ? undefined : { deadline: kernel.timeNow() + wait, result: 0 });
+                ? undefined : { deadline: dueAfter(kernel.timeNow(), wait), result: 0 });
             return host.park();
         }
         // The time-out is a timer of the guest's clock, which the waiter
@@ -2983,7 +2984,7 @@ export function createNamedPipes(host){
         pipe.waiters.push(waiter);
         if (timer)
         {
-            kernel.armTimer(timer, kernel.timeNow() + wait, 0, ()=>{
+            kernel.armTimer(timer, dueAfter(kernel.timeNow(), wait), 0, ()=>{
                 const at = pipe.waiters.indexOf(waiter);
                 if (at !== -1)
                 {
@@ -3762,7 +3763,7 @@ export function createNamedPipes(host){
         pipe.waiters.push({ ctx, thread, block: block >>> 0 });
         waitedOn.add(pipe);
         kernel.block(thread, `pipe ${pipe.name}`,
-            { deadline: kernel.timeNow() + wait, result: STATUS.IO_TIMEOUT });
+            { deadline: dueAfter(kernel.timeNow(), wait), result: STATUS.IO_TIMEOUT });
         return { parked: host.park() };
     };
 
