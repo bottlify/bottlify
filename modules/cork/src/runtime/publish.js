@@ -469,10 +469,12 @@ export function createPublish(state, onPublished){
         // It stands: what is asked for again from here on is asked anew.
         cameOf(eip, one.entryTop);
         const returned = goneRegions.cameBack(record, one.came);
-        if (!record.linked && !(returned && one.came !== undefined))
+        if (!record.linked
+            && !(returned && (one.came !== undefined || rt.cameTo.has(record.entry))))
         {
-            // A step toward the next relink. Not one this run let go of and the store gave back:
-            // a relink lets go of what was not entered yet, and each return asked for another.
+            // A step toward the next relink. Not one this run let go of that the store gave back,
+            // or that had never been entered: each return of what a relink let go of asked for
+            // another.
             regionsGathered++;
         }
         const spans = rt.madeLog === null ? [] : rt.facts.spans(record.facts);
