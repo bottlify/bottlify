@@ -39,6 +39,7 @@ import { bufferReaching, joined } from '@bottlify/cellar';
 import { ListedProcesses } from '../system/process-directory.js';
 import { askSystem, remoteSystem } from '../system-link.js';
 import { createSharedViews } from '../layers/win32/kernel32/shared-views.js';
+import { diagnosticsSummary } from '../events.js';
 import { answersInParts } from '../system/answer-parts.js';
 import { linkSide } from '../system/run-link.js';
 import { translatorInbox } from '../system/translator-loans.js';
@@ -237,6 +238,8 @@ export async function serveProcess(start, here, handlers, link, built, loans, in
     const plainTables = (final = false, whole = final)=>plainOf(()=>tables(whole), message=>[
         { name: 'diagnostics', status: 'error', metrics: { error: message } },
     ], final);
+    /** What the run keeps of them once it is over: its exit waits for no more to cross. */
+    const lastTables = ()=>diagnosticsSummary(plainTables(true));
     handlers.parts = inParts.handlers;
     handlers.report = inParts.all({
         // Its counts, or `whole` with what takes a walk (`debug.tables`).
@@ -407,17 +410,17 @@ export async function serveProcess(start, here, handlers, link, built, loans, in
             if (/** @type {any} */ (e)?.reason === 'stopped')
             {
                 // The run stopped it, and says so itself.
-                result = { code: STOPPED_CODE, diagnostics: plainTables(true), systemLibraries: [],
+                result = { code: STOPPED_CODE, diagnostics: lastTables(), systemLibraries: [],
                     journal: journalOf(app, options) };
                 return result;
             }
             // A run that failed is read as one that ended: what it did up to
             // the failure is what is asked of it next.
             result = Object.assign(e instanceof Error ? e : new Error(String(e)),
-                { diagnostics: plainTables(true) });
+                { diagnostics: lastTables() });
             throw result;
         }
-        result = { code, diagnostics: plainTables(true),
+        result = { code, diagnostics: lastTables(),
             // What an installer's output is sorted against, read while the
             // machine that knows it still stands.
             systemLibraries: plainOf(()=>app.systemLibraries?.() ?? []),
@@ -514,6 +517,7 @@ const bind = (listen, send)=>{
             inParts)).finally(async()=>{
             channel.close();
             await serving;
+            inParts.end();
         });
     }).catch((/** @type {any} */ e)=>{
         // A failed join or a lost link must still end the parent's wait.

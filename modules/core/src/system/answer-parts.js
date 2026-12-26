@@ -17,17 +17,33 @@ import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
 
 /** A part, half the least a link of the engine's gathers (an executor's, 64 KiB). */
 export const PART_BYTES = 32 * 1024;
-/** The answers held for who asked: one left there by an asker that went is dropped by later ones. */
-const HELD_MOST = 8;
+/** An answer whose asker has not come back for so long is let go: it went without a word. */
+export const QUIET_MS = 30_000;
 
 /** @typedef {{ held: number, length: number, bytes: Uint8Array }} FirstPart  `held`: what the
  *     rest is asked for by, zero where there is none */
 
+/** @typedef {Pick<import('@bottlify/cellar').Link, 'call'>
+ *     & Partial<Pick<import('@bottlify/cellar').Link, 'tell' | 'closed'>>} Asked */
+
 /** Its answers of one side: `answer` in a handler, `handlers` among the side's as `parts`. */
-export function answersInParts(){
-    /** @type {Map<number, Uint8Array>} */
+export function answersInParts(quietMs = QUIET_MS){
+    /** Each answer being taken, encoded, and the clock on its asker. No longer than that.
+     * @type {Map<number, { bytes: Uint8Array, quiet: any }>} */
     const held = new Map();
     let last = 0;
+    /** @param {number} id */
+    const drop = id=>{
+        clearTimeout(held.get(id)?.quiet);
+        held.delete(id);
+    };
+    /** @param {number} id */
+    const waited = id=>{
+        const quiet = setTimeout(()=>held.delete(id), quietMs);
+        // It keeps no thread of Node's from its end.
+        /** @type {any} */ (quiet).unref?.();
+        return quiet;
+    };
     const side = {
         /** @param {unknown} value @returns {FirstPart} */
         answer(value){
@@ -39,25 +55,42 @@ export function answersInParts(){
             {
                 return { held: 0, length: bytes.length, bytes: first };
             }
-            held.set(++last, bytes);
-            held.delete(last - HELD_MOST);
+            held.set(++last, { bytes, quiet: waited(last) });
             return { held: last, length: bytes.length, bytes: first };
         },
         handlers: {
             /** @param {number} id @param {number} at */
             next(id, at){
-                const bytes = held.get(id);
-                if (bytes === undefined)
+                const one = held.get(id);
+                if (one === undefined)
                 {
                     throw new Error('it is held no more');
                 }
+                const { bytes } = one;
                 const part = bytes.subarray(at, at + PART_BYTES);
+                clearTimeout(one.quiet);
                 if (at + part.length >= bytes.length)
                 {
                     held.delete(id);
                 }
+                else
+                {
+                    one.quiet = waited(id);
+                }
                 return part;
             },
+            /** Its asker wants no more of it. */
+            drop,
+        },
+        /** The link is over, and every talk on it. */
+        end: ()=>held.forEach((_, id)=>drop(id)),
+        /** The bytes held for those that ask now. */
+        heldBytes(){
+            let sum = 0;
+            held.forEach(({ bytes })=>{
+                sum += bytes.length;
+            });
+            return sum;
         },
         /** Every handler of a target answering so: each is asked by `callInParts`.
          * @param {Record<string, (...args: any[]) => any>} target
@@ -72,7 +105,7 @@ export function answersInParts(){
  * The whole of an answer whose first part came. One broken off is an error that says how much of
  * it came, never a part of it.
  *
- * @param {Pick<import('@bottlify/cellar').Link, 'call'>} link @param {FirstPart} first
+ * @param {Asked} link @param {FirstPart} first
  * @returns {Promise<any>}
  */
 export async function wholeOf(link, { held, length, bytes: first }){
@@ -91,6 +124,7 @@ export async function wholeOf(link, { held, length, bytes: first }){
             part = await link.call('parts', 'next', [held, at]);
         }
         catch (e){
+            link.closed?.() === false && link.tell?.('parts', 'drop', [held]);
             throw new Error(`an answer of ${length} bytes broke off at ${at}: ${
                 e instanceof Error ? e.message : String(e)}`, { cause: e });
         }
@@ -103,7 +137,7 @@ export async function wholeOf(link, { held, length, bytes: first }){
 /**
  * A call answered in parts.
  *
- * @param {Pick<import('@bottlify/cellar').Link, 'call'>} link
+ * @param {Asked} link
  * @param {string} target @param {string} method @param {unknown[]} args
  */
 export const callInParts = async(link, target, method, args)=>

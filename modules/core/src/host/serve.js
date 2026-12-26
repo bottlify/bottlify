@@ -407,6 +407,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         // close its end before dropping the worker's last reference to the run.
         const placed = pageLink;
         placed.link.whenReleased()?.then(()=>{
+            inParts.end();
             if (pageLink === placed)
             {
                 pageLink = null;
