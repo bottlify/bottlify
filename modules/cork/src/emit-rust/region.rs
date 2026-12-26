@@ -611,9 +611,6 @@ pub fn translate_kept(arena: &mut Arena, config: Config, formed: &Region, copies
 fn emit_region(arena: &mut Arena, config: Config, formed: &Region, copies: bool,
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
-    if config.width.bits == 64 {
-        return (Why::LongFunction, formed.entry);
-    }
     let (mut e, function, copies) = match emit_formed(arena, formed, config, copies) {
         Ok(made) => made,
         Err(why) => return why,
@@ -2947,7 +2944,7 @@ impl<'a> Emitter<'a> {
 
     fn carry_from(&mut self, record: Record) {
         self.b.get(local::FLAGS).i32(!(CF as i32)).op(op::AND);
-        emit_flag(&mut self.b, record, CF);
+        emit_flag(&mut self.b, record, CF, self.cfg.width.bits == 64);
         self.b.op(op::OR).set(local::FLAGS);
     }
 
@@ -3062,22 +3059,23 @@ impl<'a> Emitter<'a> {
 
     fn push_read(&mut self, what: u32, condition: bool) {
         let read = if condition { emit_condition } else { emit_flag };
+        let long = self.is_long();
         if self.pending.is_none() {
             if let Some(hint) = self.block_hint() {
                 self.b.get(local::KIND).i32(hint.code()).op(op::EQ);
                 self.open_if(name::ANY, I32);
-                read(&mut self.b, hint, what);
+                read(&mut self.b, hint, what, long);
                 self.b.otherwise();
                 self.record_here();
                 self.push_record();
-                read(&mut self.b, Record::EAGER, what);
+                read(&mut self.b, Record::EAGER, what, long);
                 self.close();
                 return;
             }
             self.materialise();
         }
         let record = self.pending.unwrap_or(Record::EAGER);
-        read(&mut self.b, record, what);
+        read(&mut self.b, record, what, long);
     }
 
     pub fn record(&mut self, kind: u8, size: u8) {
@@ -3944,6 +3942,13 @@ impl<'a> Emitter<'a> {
             }
             if loose_move {
                 self.off_stack(frame_gone);
+                self.open_guard(name::ANY);
+                self.exit_at(one.eip as u64 + one.length as u64, exit::UNTRANSLATED, RARE);
+                self.close();
+            } else if self.cfg.space_bits > 32 && self.loose && moves_stack_anywhere(&one) {
+                // Accesses by the pointer go untested only while it is below 4 GiB.
+                let esp = self.register(4);
+                self.b.get(esp).i64(32).op(op::SHR_U_64).op(op::WRAP);
                 self.open_guard(name::ANY);
                 self.exit_at(one.eip as u64 + one.length as u64, exit::UNTRANSLATED, RARE);
                 self.close();

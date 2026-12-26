@@ -33,6 +33,7 @@ mod helpers;
 mod live;
 mod integer;
 mod locked;
+mod long;
 mod memory;
 mod mmx;
 mod module;

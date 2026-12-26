@@ -62,7 +62,6 @@ pub struct Width {
 
 /// Long mode's scratch past its upper registers: an i32, then three i64.
 pub const LONG_SCRATCH: u32 = 48;
-#[expect(dead_code, reason = "the integers of long mode")]
 pub const LONG_WIDE: u32 = 49;
 
 const LOCALS_32: [u8; 34] = [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32,
