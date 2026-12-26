@@ -317,7 +317,7 @@ export function createTranslators(state){
         }
         try
         {
-            return { at: runOfWorkspace.place(RUST_BYTES), bytes: RUST_BYTES };
+            return { at: runOfWorkspace.place(RUST_BYTES, { name: 'emit' }), bytes: RUST_BYTES };
         }
         catch (e){
             refused[`emitter in Rust: ${String(e).slice(0, 120)}`] = 1;
