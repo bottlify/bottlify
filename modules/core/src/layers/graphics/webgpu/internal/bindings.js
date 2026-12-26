@@ -29,9 +29,17 @@ import { Use, onNow } from '../../../cache/scratch.js';
 import { UniformBlock } from './kept-block.js';
 import { ObjectCache, generationOf } from './object-cache.js';
 
-/** @type {WeakMap<object, number>} */
-const identities = new WeakMap();
+/** Under which an object has its number: on the object itself, as a draw asks a dozen of them,
+ * and a WeakMap's look was most of what finding a bind group took. */
+const NUMBER = Symbol('resource number');
 let nextIdentity = 1;
+
+/** @param {any} resource @returns {number} */
+const numbered = resource=>{
+    const id = nextIdentity++;
+    Object.defineProperty(resource, NUMBER, { value: id });
+    return id;
+};
 
 /**
  * A stable per-object number, so a cache key can name a GPU object without
@@ -40,15 +48,7 @@ let nextIdentity = 1;
  * @param {object} resource
  * @returns {number}
  */
-export function resourceId(resource){
-    let id = identities.get(resource);
-    if (id === undefined)
-    {
-        id = nextIdentity++;
-        identities.set(resource, id);
-    }
-    return id;
-}
+export const resourceId = resource=>/** @type {any} */ (resource)[NUMBER] ?? numbered(resource);
 
 /**
  * The dynamic offsets a group's buffer bindings are bound at, in binding
@@ -176,11 +176,13 @@ export function createBindingCache(options){
 
     /** @param {any} resource @param {string} [kind] */
     const idOf = (resource, kind)=>{
-        if (fresh === '' && !identities.has(resource))
+        const id = resource[NUMBER];
+        if (id !== undefined)
         {
-            fresh = kind ?? kindOf(resource);
+            return id;
         }
-        return resourceId(resource);
+        fresh = fresh === '' ? kind ?? kindOf(resource) : fresh;
+        return numbered(resource);
     };
 
     /**
@@ -188,7 +190,7 @@ export function createBindingCache(options){
      * @param {any} layout @param {any[]} entries @returns {number}
      */
     const wordsOf = (layout, entries)=>{
-        const needed = 1 + entries.length * 5;
+        const needed = 1 + entries.length * 4;
         if (needed > words.length)
         {
             words = new Int32Array(Math.max(needed, words.length * 2));
@@ -200,36 +202,46 @@ export function createBindingCache(options){
         {
             const resource = entries[i].resource;
             words[at++] = entries[i].binding;
-            if (resource && typeof resource === 'object' && resource.buffer)
+            const buffer = resource.buffer;
+            if (buffer)
             {
                 // The dynamic offset is not part of the group: it is given at
                 // bind time, which is what lets one group serve every draw.
-                words[at++] = 1;
-                words[at++] = idOf(resource.buffer, 'buffer');
+                // Its number tells a buffer from all else, so no kind is said.
+                words[at++] = idOf(buffer, 'buffer');
                 words[at++] = resource.offset === undefined ? 0 : resource.offset;
                 words[at++] = resource.size === undefined ? -1 : resource.size;
             }
             else
             {
-                words[at++] = 0;
                 words[at++] = idOf(resource);
             }
         }
         return at;
     };
 
+    /** The group found last for each place, most often the next draw's too. @type {KeptGroup[]} */
+    const lastAt = [];
+
     return {
         /**
          * @param {any} layout an explicit bind-group layout, never 'auto'
          * @param {any[]} entries
          * @param {string} [label]
+         * @param {number} [place]  where it is bound: what was found there last is tried first
          */
-        get(layout, entries, label){
+        get(layout, entries, label, place = 0){
             if (!layout || typeof layout !== 'object')
             {
                 throw new Error('A bind group needs an explicit layout object');
             }
             const count = wordsOf(layout, entries);
+            const last = lastAt[place];
+            if (last !== undefined && sameWords(last.words, words, count))
+            {
+                stats.reused++;
+                return last.group;
+            }
             const hash = fnv1aKey(words, count);
             const first = groups.get(hash);
             for (let one = first; one !== undefined; one = one.next)
@@ -237,6 +249,7 @@ export function createBindingCache(options){
                 if (sameWords(one.words, words, count))
                 {
                     stats.reused++;
+                    lastAt[place] = one;
                     return one.group;
                 }
             }
@@ -265,6 +278,7 @@ export function createBindingCache(options){
                 first.next = made;
             }
             stats.created++;
+            lastAt[place] = made;
             return group;
         },
 

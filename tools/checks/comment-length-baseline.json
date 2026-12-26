@@ -339,7 +339,7 @@
  "modules/core/src/layers/graphics/vulkan/runtime.js": 2,
  "modules/core/src/layers/graphics/vulkan/spirv.js": 1,
  "modules/core/src/layers/graphics/vulkan/structs.js": 1,
- "modules/core/src/layers/graphics/webgpu/backend.js": 6,
+ "modules/core/src/layers/graphics/webgpu/backend.js": 5,
  "modules/core/src/layers/graphics/webgpu/contract.js": 5,
  "modules/core/src/layers/graphics/webgpu/features.js": 2,
  "modules/core/src/layers/graphics/webgpu/internal/astc.js": 1,
