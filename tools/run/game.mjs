@@ -32,7 +32,8 @@
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
- *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--as-shipped]
+ *                                  [--cpu-profile SECONDS] [--heap-profile [old] [--heap-only]]
+ *                                  [--as-shipped]
  *                                  [--profile-load]  (the window ends as the load does)
  *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
@@ -82,6 +83,7 @@ import { gpuTraceLines, takeGpuTrace } from '../lib/gpu-trace.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeNeed, describeWakes,
+    describeAway,
     describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeCauses, describeHeldTwice, describeLinks, describeMade, describeModuleLives,
     describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave,
@@ -94,7 +96,9 @@ import { describeNeed, describeWakes,
     describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeLongAnswers, describeReadSwitches, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
+    describeLongAnswers, describeReadSwitches, liveWriteWatch,
+    parseWriteWatches } from '../lib/run-report.mjs';
+import { describeMadeTwice } from '../lib/made-twice.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -450,6 +454,7 @@ function parse(argv){
         // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
         // frames have names in the Electron build of tools/run/electron-sym.mjs.
         nativeHeap: number('--native-heap', 0),
+        heapOnly: argv.includes('--heap-only'),
         heapProfile: argv.includes('--heap-profile')
             ? argv[argv.indexOf('--heap-profile') + 1] === 'old' ? 'old' : 'all'
             : null,
@@ -1149,6 +1154,8 @@ function describeCork(cork, say){
                         + ' instructions'});`
             + (cork.noRunFor ? ` one run asked for and not had: ${cork.noRunFor};` : '')
             + (cork.runHomes ? ` ${describeRun(cork)};` : '')
+            + (cork.stacksNamed ? ` ${cork.stacksNamed.apart} of ${cork.stacksNamed.all} thread`
+                + ' stacks not in one row;' : '')
             + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
             + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}${
                 cork.stacksTestedFor ? `: ${cork.stacksTestedFor}` : ''}`);
@@ -1349,7 +1356,11 @@ function describeCork(cork, say){
         + `  reads tested: ${cork.readSwitches ?? 'not measured'}`
         + `  stack code: ${cork.stackCode ?? 'not measured'}`
         + `  held entries: ${cork.heldEntries ?? 'not measured'}`
-        + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`);
+        + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`
+        + `  asking for closed pages: ${cork.framesClosed ?? 'not measured'}`
+        // What code made for the space's one run left as it lies outside, and who gave the run up.
+        + `  accesses past the run: ${cork.runMisses ?? 'not measured'}`
+        + `  regions on the frame table for them: ${cork.tabled ?? 'not measured'}`);
     if (typeof cork.translateMs === 'number')
     {
         say(`    translate ms: ${cork.translateMs.toFixed(1)}`
@@ -1560,6 +1571,7 @@ function describe(result, context, calls, symbols){
             one.cork)].filter(Boolean);
         say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
         say(`    ${describeHeldTwice(corks)}`);
+        describeMadeTwice(corks).forEach(line=>say(`    ${line}`));
         if (corks.every(cork=>cork.adoptedBytes !== undefined))
         {
             const sum = (/** @type {(cork: any) => number} */ of)=>(corks.reduce((total, cork)=>
@@ -1727,6 +1739,7 @@ function describe(result, context, calls, symbols){
     say('');
 
     say(`  ${describePageFile(result.layers)}`);
+    say(`  ${describeAway(result.layers)}`);
     if (result.cork)
     {
         describeCork({ ...result.cork, staleAt: result.staleAt, staleTrail: result.staleTrail },
@@ -1786,6 +1799,7 @@ function describe(result, context, calls, symbols){
                 + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms`
                 + ` for ${unlent ?? 'not measured'} bytes that could not be lent,`
                 + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
+            say(`      fenced for: ${graphics.fencedForWorker ?? 'not measured'}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`
                 + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms, the longest`
@@ -1941,7 +1955,13 @@ function describe(result, context, calls, symbols){
         // What the graphics worker's device holds at the end, by label: a
         // run that made and let go of several devices should hold one's.
         const gpuHeld = graphics.gpuMemory;
-        if (gpuHeld)
+        if (gpuHeld?.names)
+        {
+            say(`    GPU holds: buffers ${gpuHeld.buffers.count} (${gpuHeld.buffers.bytes} bytes),`
+                + ` textures ${gpuHeld.textures.count} (${gpuHeld.textures.bytes} bytes);`
+                + ` by name ${gpuHeld.names}`);
+        }
+        else if (gpuHeld)
         {
             const mb = (/** @type {number} */ bytes)=>(bytes / 2 ** 20).toFixed(1);
             say(`    GPU holds: buffers ${gpuHeld.buffers.count} (${mb(gpuHeld.buffers.bytes)} MB),`
@@ -2906,7 +2926,8 @@ export async function game(options){
             pressure: options.memoryPressure };
         /** @type {Awaited<ReturnType<typeof profileWorkers>> | null} */
         const profiler = options.cpuProfile > 0 && options.worker
-            ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
+            ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile,
+                cpu: !options.heapOnly }) : null;
         const copies = options.copies
             ? await watchCopies(cdp, sessionId, { allocations: options.allocations,
                 same: options.copiesSame }) : null;

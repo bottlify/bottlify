@@ -1865,7 +1865,7 @@ export function createHeapFunctions(host){
      * section's characteristics changed loads each at the same base with the
      * same stamp), and the header fields for an image mapped as a region.
      *
-     * @typedef {{ holder: object | null, stamp: string, pages: Map<number, number>,
+     * @typedef {{ holder: object | null, stamp: number[], pages: Map<number, number>,
      *     watch?: { take: (address: number, length: number) => number[] } | null,
      *     copied?: Set<number> }} ImageRecord
      * @type {Map<number, ImageRecord>}
@@ -1878,8 +1878,7 @@ export function createHeapFunctions(host){
      * elsewhere, or where the headers are no image's.
      *
      * @param {number} page
-     * @returns {{ base: number, layout: NonNullable<ReturnType<typeof imageLayout>>,
-     *     holder: object | null, kept: ImageRecord | null } | null}
+     * @returns {AskedImage | null}
      */
     const imageAt = page=>{
         const block = allocator.blockContaining(page);
@@ -1890,21 +1889,39 @@ export function createHeapFunctions(host){
         {
             return null;
         }
-        const layout = imageLayout(guest, base);
+        const asked = imagesAsked.get(base);
+        const layout = imageLayout(guest, base, asked?.layout);
         if (!layout || page >= base + layout.size)
         {
             return null;
         }
         const holder = block ?? null;
-        const kept = imageProtections.get(base);
-        return { base, layout, holder, kept: kept && kept.holder === holder
-            && kept.stamp === imageStamp(base) ? kept : null };
+        const record = imageProtections.get(base);
+        const kept = record && record.holder === holder && sameStamp(record.stamp, base)
+            ? record : null;
+        if (asked && asked.layout === layout && asked.holder === holder)
+        {
+            asked.kept = kept;
+            return asked;
+        }
+        const image = { base, layout, holder, kept };
+        imagesAsked.set(base, image);
+        return image;
     };
+    /**
+     * What each image was last found to be: a program that compares strings of its own image, or
+     * walks its memory, asks of the same few without end.
+     *
+     * @typedef {{ base: number, layout: import('./image-protection.js').ImageLayout,
+     *     holder: object | null, kept: ImageRecord | null }} AskedImage
+     * @type {Map<number, AskedImage>}
+     */
+    const imagesAsked = new Map();
 
     /**
      * The record of an image's own protections, made when first needed.
      *
-     * @param {NonNullable<ReturnType<typeof imageAt>>} image
+     * @param {AskedImage} image
      * @returns {ImageRecord}
      */
     const imageRecord = image=>{
@@ -1921,7 +1938,7 @@ export function createHeapFunctions(host){
      * the process's own, read-write (`writtenCopy`), as `takeCopies` makes a
      * view's. Only [from, to) is looked at.
      *
-     * @param {NonNullable<ReturnType<typeof imageAt>>} image
+     * @param {AskedImage} image
      * @param {number} from @param {number} to
      */
     const takeImageCopies = (image, from, to)=>{
@@ -1972,14 +1989,21 @@ export function createHeapFunctions(host){
      */
     const imageStamp = base=>{
         const nt = base + guest.u32(base + 0x3c);
-        return `${guest.u32(nt + 8)}:${guest.u32(nt + 24 + 64)}:${guest.u32(nt + 24 + 56)}`;
+        return [guest.u32(nt + 8), guest.u32(nt + 24 + 64), guest.u32(nt + 24 + 56)];
+    };
+    /** Whether the image at a base is of this stamp still.
+     * @param {number[]} stamp @param {number} base */
+    const sameStamp = (stamp, base)=>{
+        const nt = base + guest.u32(base + 0x3c);
+        return guest.u32(nt + 8) === stamp[0] && guest.u32(nt + 24 + 64) === stamp[1]
+            && guest.u32(nt + 24 + 56) === stamp[2];
     };
 
     /**
      * An image page's protection now: what VirtualProtect last gave it, else
      * its section's.
      *
-     * @param {NonNullable<ReturnType<typeof imageAt>>} image @param {number} page
+     * @param {AskedImage} image @param {number} page
      */
     const imageRun = (image, page)=>{
         const offset = page - image.base;
@@ -1987,7 +2011,7 @@ export function createHeapFunctions(host){
         return runs[firstEndingAfter(runs, offset)];
     };
 
-    /** @param {NonNullable<ReturnType<typeof imageAt>>} image @param {number} page */
+    /** @param {AskedImage} image @param {number} page */
     const imagePageProtection = (image, page)=>image.kept?.pages.get(page)
         ?? imageRun(image, page)?.protect ?? PAGE_NOACCESS;
 
@@ -2046,7 +2070,7 @@ export function createHeapFunctions(host){
      * one's protection.
      *
      * @template T
-     * @param {NonNullable<ReturnType<typeof imageAt>>} image @param {number} page
+     * @param {AskedImage} image @param {number} page
      * @param {RegionAnswer<T>} answer @param {any} out @param {number} [until]
      * @returns {T}
      */

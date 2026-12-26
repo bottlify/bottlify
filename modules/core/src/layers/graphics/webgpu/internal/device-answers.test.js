@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
 import { createDeviceAnswers } from './device-answers.js';
 
 const NEVER = new Promise(()=>{});
@@ -69,4 +70,49 @@ test('a thread that was busy is not a GPU that owes', async()=>{
     await asked;
     await passes(200);
     assert.deepEqual(said, []);
+});
+
+test('what is asked at every frame is said when one is owed for long, and not while they come',
+    async()=>{
+        /** @type {string[]} */
+        const said = [];
+        const answers = createDeviceAnswers({ device: {}, say: detail=>said.push(detail),
+            after: 60 });
+        const ends = answers.counted('the end of a frame');
+        // Always one or two owed, and none for long.
+        ends.asked();
+        for (let frame = 0; frame < 12; frame++)
+        {
+            ends.asked();
+            await passes(15);
+            ends.answered();
+        }
+        assert.deepEqual(said, []);
+        await passes(200);
+        assert.equal(said.length, 1);
+        assert.match(said[0], /owed the end of a frame for .* 0 answers more/);
+    });
+
+test('what is asked at every frame by number makes nothing a frame', async()=>{
+    const ends = createDeviceAnswers({ device: {} }).counted('the end of a frame');
+    const made = await bytesPerCall(()=>{
+        ends.asked();
+        ends.answered();
+    });
+    assert.ok(made < 2, `${made} bytes a frame`);
+});
+
+test('one asked by number and owed for long is said, and one answered is not', async()=>{
+    /** @type {string[]} */
+    const said = [];
+    const answers = createDeviceAnswers({ device: {}, say: detail=>said.push(detail), after: 40 });
+    const idle = answers.counted('an idle one');
+    idle.asked();
+    idle.answered();
+    await passes(100);
+    assert.deepEqual(said, []);
+    answers.counted('the end of a frame').asked();
+    await passes(150);
+    assert.equal(said.length, 1);
+    assert.match(said[0], /owed the end of a frame for .* 0 answers more/);
 });

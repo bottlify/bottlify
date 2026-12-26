@@ -105,7 +105,7 @@ import {
     fvfOfElements, validateElements,
 } from './declaration.js';
 import {
-    CONSTANT_FILE, SHADER_KIND, createConstantFile, createShader, parseShader, validateShader,
+    CONSTANT_FILE, SHADER_KIND, createConstantFile, createShader, readPassing, validateShader,
     versionOf,
 } from './shader.js';
 import {
@@ -115,6 +115,7 @@ import {
     D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults, isSampler,
 } from './samplerstates.js';
 import { copyFloats } from '../../../system/floats.js';
+import { unsignedOf } from '../../../system/kept-numbers.js';
 
 /** A clip plane never set. */
 const NO_PLANE = new Float32Array(4);
@@ -132,6 +133,8 @@ const USAGE_QUERY_FILTER = 0x00020000;
 const USAGE_QUERY_POSTPIXELSHADER_BLENDING = 0x00080000;
 /** What a draw through a vertex format reads: stream zero alone. */
 const STREAM_ZERO = Object.freeze([0]);
+/** No declaration bound: neither one nor a format it was made from. */
+const NO_DECLARATION = Object.freeze({ declaration: null, fvf: 0 });
 /** No elements, and no streams past the first, without a list made for each draw. */
 const NO_ELEMENTS = Object.freeze(/** @type {any[]} */ ([]));
 const NO_STREAMS = Object.freeze(/** @type {number[]} */ ([]));
@@ -389,6 +392,7 @@ export function createPalettes(holds){
  * @property {boolean} depthPlain      and as offscreen plain surfaces.
  * @property {number} [videoMemory]  Bytes GetAvailableTextureMem reports: the card's
  *           memory as the graphics layer gives every API.
+ * @property {boolean} [astcTextures]  Whether it keeps them as ASTC's, having no BC
  * @property {boolean} [compressedTextures]  Whether an upload keeps DXT blocks as BC
  *           on the GPU (true) or decodes them to `bgra8unorm` (false); every DXT
  *           format is creatable either way.
@@ -425,6 +429,7 @@ export const DEFAULT_CAPS = Object.freeze({
     // D24X8 and D24S8, the era's hardware ones. Not a cube map.
     depthTexture2d: true,
     compressedTextures: false,
+    astcTextures: false,
     depthCube: false,
     depthPlain: false,
     // Model 3, which the translator turns into a pipeline whole: predication,
@@ -1209,7 +1214,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      *
      * @type {{ declaration: any, fvf: number }}
      */
-    let vertexDeclaration = { declaration: null, fvf: 0 };
+    let vertexDeclaration = NO_DECLARATION;
     /**
      * What `stageProcessing` last answered, and the bindings it answered for:
      * the shader objects and the declaration record, each replaced, never
@@ -1322,6 +1327,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             storeCount: services.storeCount,
             verifyDynamic: services.verifyDynamic === true,
             compressedTextures: caps.compressedTextures,
+            astcTextures: caps.astcTextures,
             keepConstantBlocks: services.keepConstantBlocks,
             keepSampled: services.keepSampled,
             keepStates: services.keepStates,
@@ -2729,7 +2735,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         materialVersion++;
         clipPlanes = new Map();
         nPatchMode = 0;
-        vertexDeclaration = { declaration: null, fvf: 0 };
+        vertexDeclaration = NO_DECLARATION;
         vertexShader = null;
         pixelShader = null;
         vertexConstants.clear();
@@ -3283,16 +3289,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             // A program sets the value already there constantly; doing nothing
             // keeps a renderer's preparation of the state it already has.
-            if (!recording && renderStates.get(state) === value >>> 0)
+            if (!recording && renderStates.get(state) === unsignedOf(value))
             {
                 return D3D_OK;
             }
             if (recording)
             {
-                recording.renderStates.set(state, value >>> 0);
+                recording.renderStates.set(state, unsignedOf(value));
                 return D3D_OK;
             }
-            renderStates.set(state, value >>> 0);
+            renderStates.set(state, unsignedOf(value));
             return stateChanged(false);
         },
 
@@ -3469,16 +3475,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            if (!recording && stageStatesFor(stage).get(type) === value >>> 0)
+            if (!recording && stageStatesFor(stage).get(type) === unsignedOf(value))
             {
                 return D3D_OK;
             }
             if (recording)
             {
-                recording.stageStates.set((stage << 8) | type, value >>> 0);
+                recording.stageStates.set((stage << 8) | type, unsignedOf(value));
                 return D3D_OK;
             }
-            stageStatesFor(stage).set(type, value >>> 0);
+            stageStatesFor(stage).set(type, unsignedOf(value));
             return stateChanged(false);
         },
 
@@ -3511,16 +3517,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             if (!recording
-                && stageStatesFor(sampler).get(SAMPLER_STATE_KEY[type]) === value >>> 0)
+                && stageStatesFor(sampler).get(SAMPLER_STATE_KEY[type]) === unsignedOf(value))
             {
                 return D3D_OK;
             }
             if (recording)
             {
-                recording.samplerStates.set((sampler << 8) | type, value >>> 0);
+                recording.samplerStates.set((sampler << 8) | type, unsignedOf(value));
                 return D3D_OK;
             }
-            stageStatesFor(sampler).set(SAMPLER_STATE_KEY[type], value >>> 0);
+            stageStatesFor(sampler).set(SAMPLER_STATE_KEY[type], unsignedOf(value));
             return stateChanged(false);
         },
 
@@ -3879,7 +3885,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            const next = { declaration, fvf };
+            const next = declaration.asBound;
             if (recording)
             {
                 recording.vertexDeclaration = next;
@@ -3928,7 +3934,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            const next = { declaration: declaration ?? null, fvf: declaration?.fvf ?? 0 };
+            const next = declaration?.asBound ?? NO_DECLARATION;
             if (recording)
             {
                 recording.vertexDeclaration = next;
@@ -4497,7 +4503,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // A new target resets the viewport and the scissor to all of it,
             // so that one left over from a smaller target cannot stay latched.
             viewport = fullTarget({ width: target.Width, height: target.Height });
-            scissor = wholeOf(target);
+            // The device's own rectangle, written over as SetScissorRect does.
+            scissor.left = scissor.top = 0;
+            scissor.right = target.Width;
+            scissor.bottom = target.Height;
             drawStateVersion++;
             return D3D_OK;
         },
@@ -5600,7 +5609,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const version = versionOf(tokens[0]);
             // Read whole and of a version this device runs, it was refused for
             // a constant register past its version's last.
-            const past = version !== null && version.kind === kind && !parseShader(tokens).error
+            const past = version !== null && version.kind === kind && !readPassing(tokens).error
                 && (version.major < supported.major || (version.major === supported.major
                     && version.minor <= supported.minor) || (version.major === 2
                     && version.minor === 1 && supported.major >= 2));

@@ -30,7 +30,7 @@ import { createShares } from '../internal/sharing.js';
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
  *
  * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
- *     place: (bytes: number) => number, give: (at: number) => void,
+ *     place: (bytes: number, options?: { name?: string }) => number, give: (at: number) => void,
  *     entryBytes?: number,
  *     hot: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
@@ -178,6 +178,27 @@ export const lentOf = senders=>{
         }
     }
     return sum;
+};
+
+/**
+ * Every root's fences by why, the longest time first, as one line: a report drops a deeper
+ * structure.
+ *
+ * @param {{ fencedFor?: () => Record<string, import('./channel.js').FencedFor> }[]} senders
+ */
+export const fencedLine = senders=>{
+    /** @type {Map<string, import('./channel.js').FencedFor>} */
+    const sum = new Map();
+    for (const [why, one] of senders.flatMap(sender=>Object.entries(sender.fencedFor?.() ?? {})))
+    {
+        const all = sum.get(why) ?? { fences: 0, ms: 0, mostMs: -1, bytes: 0, kind: '' };
+        const longer = one.mostMs > all.mostMs ? one : all;
+        sum.set(why, { fences: all.fences + one.fences, ms: all.ms + one.ms,
+            mostMs: longer.mostMs, bytes: longer.bytes, kind: longer.kind });
+    }
+    return [...sum].sort(([, a], [, b])=>b.ms - a.ms).map(([why, one])=>
+        `${why} ${one.fences} (${one.ms.toFixed(1)} ms, at most ${one.mostMs.toFixed(1)}`
+            + ` for ${one.bytes} bytes${one.kind && ` of ${one.kind}`})`).join('; ') || 'none';
 };
 
 /**
@@ -372,7 +393,7 @@ const showing = connections=>{
  * @param {WorkerLink} link
  */
 const shownFor = (run, link)=>{
-    const at = run.place(SHOWN_BYTES);
+    const at = run.place(SHOWN_BYTES, { name: 'shown' });
     const shown = openShown(run.memory, at, true);
     link.link.tell('graphics', 'showing', [at]);
     return shown;
@@ -789,7 +810,7 @@ export function connectGraphicsWorker(options){
          */
         root(api, factory, services, cache){
             // Numbered across every connection on this thread's worker, as
-            // its messages name the root.
+            // what it shares is named by it.
             const id = ++rootsMade;
             roots++;
             // Joined to the run's cache, its one memory handed on by message. The
@@ -962,6 +983,8 @@ export function connectGraphicsWorker(options){
                     }
                     return sum;
                 }, /** @type {Record<string, number>} */ ({})),
+                /** Why calls waited for the played side to read what was not lent. */
+                fencedFor: fencedLine(senders),
                 sent: senders.reduce((sum, sender)=>{
                     /** @type {Record<string, number>} */
                     const one = sender.sent();

@@ -73,7 +73,8 @@ import { heldTable } from './metric-names.js';
  */
 
 /**
- * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer, place: (bytes: number) => number,
+ * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     growIfRoom: (at: number, bytes: number) => number,
  *     give: (at: number) => void }} run  where the tables lie
  * @param {(detail: string) => void} [refused]  told once a cell, a figure its table refused
@@ -109,7 +110,7 @@ export function createMetrics(run, refused = ()=>{}){
             used += bytes;
             return at;
         }
-        last = run.place(bytes);
+        last = run.place(bytes, { name: 'report' });
         places.push(last);
         used = bytes;
         return last;

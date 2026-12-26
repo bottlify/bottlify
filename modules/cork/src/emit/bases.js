@@ -163,7 +163,7 @@ export function importBases(m, layout){
  * @param {Bases} bases @param {Body} b
  */
 export const atState = (bases, b)=>(bases.stateBase === undefined
-    ? b.i32const(bases.moved === true ? RANGE : 0) : b.globalGet(bases.stateBase));
+    ? b.i32const(bases.moved === true ? RANGE : 0) : b.base(bases.stateBase));
 
 /**
  * The address a table's offset is taken from: 0, or the instance's tables.
@@ -171,7 +171,7 @@ export const atState = (bases, b)=>(bases.stateBase === undefined
  * @param {Bases} bases @param {Body} b
  */
 export const atTables = (bases, b)=>(bases.tablesBase === undefined
-    ? b.i32const(bases.moved === true ? RANGE : 0) : b.globalGet(bases.tablesBase));
+    ? b.i32const(bases.moved === true ? RANGE : 0) : b.base(bases.tablesBase));
 
 /**
  * An address computed from a table's offset, on the stack, moved to the
@@ -180,7 +180,7 @@ export const atTables = (bases, b)=>(bases.tablesBase === undefined
  * @param {Bases} bases @param {Body} b
  */
 export const intoTables = (bases, b)=>(bases.tablesBase !== undefined
-    ? b.globalGet(bases.tablesBase).op(I32_ADD)
+    ? b.base(bases.tablesBase).op(I32_ADD)
     : bases.moved === true ? b.addRange() : b);
 
 /**
@@ -189,7 +189,7 @@ export const intoTables = (bases, b)=>(bases.tablesBase !== undefined
  * @param {Bases} bases @param {Body} b
  */
 export const intoState = (bases, b)=>(bases.stateBase !== undefined
-    ? b.globalGet(bases.stateBase).op(I32_ADD)
+    ? b.base(bases.stateBase).op(I32_ADD)
     : bases.moved === true ? b.addRange() : b);
 
 /**

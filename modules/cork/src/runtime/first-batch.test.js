@@ -17,13 +17,17 @@ import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded
     from '../testing/seeded-pieces.js';
 import { moduleDigest } from './cache.js';
 import { PATIENCE_MS, createClaims, ticketOf } from './claims.js';
-import { formBatch } from './first-batch.js';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { eachKey, formBatch } from './first-batch.js';
+import { ANY_TOP, keyOf } from './entries.js';
+import { summaryOf } from './summary.js';
 import { relinkBatch, relinkPages } from './emit-built.js';
 import { createLiveBytes } from './live-bytes.js';
 import { ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
 import { PageRuns } from './page-runs.js';
 import { PageFlag } from './pages.js';
 import { formRegion } from '../region.js';
+import { resultOf, resultsOf } from '../testing/batch-results.fixture.js';
 
 /** @returns {Promise<any>} */
 const runOf = ()=>createMemory({ memory: { hot: 64 << 20 } });
@@ -345,20 +349,20 @@ test('what is written as a translator reads it costs a region, not an answer', (
         // when read anew where nothing was.
         const again = relinkBatch({ jobs, ram: { ...ram, pages: read }, form: { maxBlocks: 128 } },
             layout, { simd: true, tailCalls: true }, {}, undefined, over);
-        assert.ok(again.results.every(one=>one.ok || one.message !== 'changed'));
+        assert.ok(resultsOf(again).every(one=>one.ok || one.message !== 'changed'));
         // What a later writing changed is not emitted, and all the rest is.
-        const { results, module } = relinkBatch({ jobs, ram: { ...ram, pages: read },
+        const anew = relinkBatch({ jobs, ram: { ...ram, pages: read },
             form: { maxBlocks: 128 } }, layout, { simd: true, tailCalls: true });
-        if (results.every(one=>one.ok))
+        if (resultsOf(anew).every(one=>one.ok))
         {
-            assert.equal(moduleDigest(again.module), moduleDigest(module));
+            assert.equal(moduleDigest(again.module), moduleDigest(anew.module));
             unchanged++;
         }
         jobs.forEach((job, i)=>{
             const now = formRegion(createLiveBytes(ram, null).read, job.entry, { maxBlocks: 128,
                 stops: job.stops, translatable: address=>
                     /** @type {number[]} */ (job.formable).includes(address >>> 12) });
-            const result = results[i];
+            const result = resultOf(anew.rows, i);
             assert.equal(result.ok || result.message !== 'changed', now.hash === job.hash,
                 `round ${round}, the region at ${job.entry.toString(16)}`);
             changed += now.hash === job.hash ? 0 : 1;
@@ -367,6 +371,26 @@ test('what is written as a translator reads it costs a region, not an answer', (
     assert.ok(formed > 400 && changed > 20 && changed < formed / 2 + formed / 3,
         `${formed} regions formed, ${changed} written since`);
     assert.ok(unchanged >= 10, `${unchanged} batches with nothing written since`);
+});
+
+test('the keys a region has entries at are its blocks\', at its own top with x87 in it', async()=>{
+    const code = piece(3, 40, 7).code;
+    const region = formRegion(at=>code[at - 0x2000] ?? 0xf4, 0x2000, {});
+    const summary = summaryOf(region, 5);
+    const keysOf = (/** @type {boolean} */ x87)=>{
+        /** @type {number[]} */
+        const keys = [];
+        eachKey({ summary, entryTop: 5, x87 }, key=>keys.push(key));
+        return keys;
+    };
+    assert.ok(region.entries.length > 1);
+    assert.deepEqual(keysOf(true), region.entries.map(start=>keyOf(start, 5)));
+    assert.deepEqual(keysOf(false), region.entries.map(start=>keyOf(start, ANY_TOP)));
+    const first = { summary, entryTop: 5, x87: false };
+    let sum = 0;
+    const each = (/** @type {number} */ key)=>{ sum += key % 16; };
+    const made = await bytesPerCall(()=>eachKey(first, each));
+    assert.ok(made < 8 && sum > 0, `${made} bytes a region`);
 });
 
 test('a process of one executor, its stacks told as runs, forms what bits of them have formed',
@@ -432,7 +456,9 @@ test('a batch that failed half way leaves nothing of itself in the next', ()=>{
             stubs: progress === undefined ? [] : [2],
             claimed: { buffer: claimed.buffer, at: 0, length: claimed.length,
                 ticket: ticketOf(round), before: [] } } }, progress);
-    const whole = batch(0, [0x1000, 0x2000]);
+    // Copied: a batch's records are the next one's.
+    const whole = structuredClone((({ firsts, jobs, pages: read, stops })=>
+        ({ firsts, jobs, pages: read, stops }))(batch(0, [0x1000, 0x2000])));
     assert.deepEqual(whole.firsts.map(first=>'none' in first), [false, false]);
     claimed.fill(0);
     assert.throws(()=>batch(1, [0x2000, 0x1000], index=>{
@@ -446,4 +472,35 @@ test('a batch that failed half way leaves nothing of itself in the next', ()=>{
     assert.deepEqual([next.firsts, next.jobs, next.pages, next.stops],
         [whole.firsts, whole.jobs, whole.pages, whole.stops]);
     assert.equal(next.over.alone.size, 0);
+});
+
+test('a region entered on a stack\'s page is in a batch what it is alone, and formed again', ()=>{
+    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 12 });
+    const pages = pagesFor(layout, tablesSize(layout));
+    const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
+    const write = (/** @type {number} */ at, /** @type {number[]} */ code)=>
+        new Uint8Array(memory.buffer).set(code, layout.ramBase + at);
+    // Both call 0x2ff0, a leaf that goes on to the stack's page: inc eax; jmp 0x3010, and there
+    // inc eax; ret. Code off the stacks brings in none on them.
+    const OFF = 0x2f00, ON = 0x3100;
+    write(OFF, [0xe8, 0xeb, 0, 0, 0, 0xf4]);
+    write(ON, [0xe8, 0xeb, 0xfe, 0xff, 0xff, 0xf4]);
+    write(0x2ff0, [0x40, 0xe9, 0x1a, 0, 0, 0]);
+    write(0x3010, [0x40, 0xc3]);
+    const ram = relinkPages(memory.buffer, layout, []);
+    const form = { maxBlocks: 128 };
+    const batch = (/** @type {number[]} */ entries)=>{
+        const { jobs, pages: read } = formBatch({ ram, form,
+            jobs: entries.map(entry=>({ entry, entryTop: 0 })),
+            around: { buffer: memory.buffer, held: null, seen: null, stacks: { runs: [3, 4] },
+                stubs: [], most: entries.length, fresh: {}, claimed: null } });
+        const again = relinkBatch({ jobs, ram: { ...ram, pages: read }, form }, layout,
+            { simd: true, tailCalls: true });
+        return new Map(jobs.map(({ entry, hash }, k)=>[entry, { hash,
+            formedAgain: resultOf(again.rows, k).ok }]));
+    };
+    const alone = new Map([...batch([OFF]), ...batch([ON])]);
+    assert.ok([...alone.values()].every(({ formedAgain })=>formedAgain));
+    assert.deepEqual(batch([OFF, ON]), alone, 'the one off the stacks first');
+    assert.deepEqual(batch([ON, OFF]), new Map([...alone].reverse()), 'the one on them first');
 });

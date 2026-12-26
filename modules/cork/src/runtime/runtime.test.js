@@ -17,6 +17,7 @@ import { measuredCallDepth } from './stack-probe.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { threadCpuMs } from '../../../../tools/fixtures/cpu-time.mjs';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { RowWriter } from './batch-rows.js';
 
 /** Why a test of the entry hash cannot run here. */
 const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves for the host'
@@ -330,6 +331,17 @@ test('a forced step keeps the first registers met there, each with its page\'s f
     assert.deepEqual(m.runtime.diagnostics().forcedAt,
         [`0x${CODE.toString(16)} x2 top 0 held [5004/1 10/0]`]);
 });
+
+test('a forced step at an address met before makes nothing, and tells why it first came',
+    async()=>{
+        const m = machine();
+        const registers = ()=>[1];
+        const step = ()=>m.runtime.forcedStep(CODE, 0, 'untranslated', registers, 7);
+        step();
+        assert.ok(await bytesPerCall(step) < 4);
+        const [said] = m.runtime.diagnostics().forcedAt ?? [];
+        assert.match(said, /top 0 region ran nothing \(untranslated 7\) \[1\/0\]$/);
+    });
 
 test('a callee formed into its caller, entered by another, gets a region of its own', async()=>{
     // caller: mov ebx, ecx; mov edx, [ebx+4]; push eax; call callee; dec dword [ebx+0x100]; hlt
@@ -649,6 +661,41 @@ test('a region that leaves a block inside its loop to the host on purpose is for
     assert.equal(d.copied, 0, 'no copies of the region for its own deliberate exit');
     assert.equal(d.queued, 0);
     assert.equal(d.exitsByTarget[0]?.address, CODE + 0xb, 'the exits still counted');
+});
+
+test('two blocks that each leave held at their start are counted by what ran between, not by what'
+    + ' they retired', async()=>{
+    const m = machine();
+    // mov [ebx], eax; mov [ebx+4], esi; hlt, twice, ebx past the RAM: each region leaves at once.
+    const SECOND = CODE + 0x100;
+    for (const at of [CODE, SECOND])
+    {
+        m.write(at, [0x89, 0x03, 0x89, 0x73, 0x04, 0xf4]);
+        m.runtime.noteHot(at);
+    }
+    assert.equal(await m.runtime.translatePending(), 2);
+    m.setReg(3, 0x800000);
+    const words = new DataView(m.memory.buffer);
+    /** @param {number} times @param {number} between  the interpreter's, after each leave */
+    const leave = (times, between)=>{
+        for (let i = 0; i < times && m.runtime.diagnostics().windowsOwn === 0; i++)
+        {
+            for (const at of [CODE, SECOND])
+            {
+                const entry = m.runtime.entryOf(at);
+                if (entry >= 0)
+                {
+                    const { kind, retired } = m.runtime.run(entry, 1000);
+                    assert.deepEqual([kind, retired], ['untranslated', 0]);
+                }
+                words.setUint32(m.layout.counter,
+                    words.getUint32(m.layout.counter, true) + between, true);
+            }
+        }
+        return m.runtime.diagnostics().windowsOwn;
+    };
+    assert.equal(leave(200, 0), 0, 'nothing ran: each left for the instruction it stands at');
+    assert.equal(leave(70, 3), 1);
 });
 
 test('a region that leaves held now and then keeps its windows, one that does so often loses them',
@@ -1076,6 +1123,27 @@ test('an address a region formed nothing at is not queued again until its page m
     m.runtime.noteHot(CODE);
     assert.equal(await m.runtime.translatePending(), 1, 'the page moved: tried again');
 });
+
+test('a loop that begins with an instruction left to the interpreter is made once, not at each ask',
+    async()=>{
+        const m = machine();
+        // L: fxsave [ebx]; dec ecx; jnz L; hlt: the loop has no entry, what follows it has.
+        m.write(CODE, [0x0f, 0xae, 0x03, 0x49, 0x75, 0xfa, 0xf4]);
+        for (let i = 0; i < 8; i++)
+        {
+            m.runtime.noteHot(CODE, 0, 64);
+            await m.runtime.translatePending();
+        }
+        const { modules, regions, barren } = /** @type {any} */ (m.runtime.diagnostics());
+        assert.deepEqual({ modules, regions, barren }, { modules: 1, regions: 1, barren: 1 });
+        assert.ok(m.runtime.entryOf(CODE) < 0 && m.runtime.entryOf(CODE + 6) >= 0);
+        // Written, it is asked for again.
+        m.write(CODE, [0x90, 0x90, 0x90]);
+        m.runtime.codeWritten(CODE, 3);
+        m.runtime.noteHot(CODE, 0, 64);
+        await m.runtime.translatePending();
+        assert.ok(m.runtime.entryOf(CODE) >= 0);
+    });
 
 test('a candidate is barren on its own block, not on the lowest one the region holds',
     async()=>{
@@ -3732,6 +3800,41 @@ test('without tail calls into another instance, a transfer out of the module is 
     assert.equal(inside.left, (await run({}, false)).left, 'no transfer left the module');
 });
 
+test('without tail calls into another instance a guest call is a wasm call into it all the same:'
+    + ' the loop is not gone through, and the answers are the ordinary ones', async t=>{
+    if (!probeFeatures().tailCalls)
+    {
+        t.skip(NO_TAIL_CALLS);
+        return;
+    }
+    /** @param {Record<string, unknown>} config */
+    const run = async config=>{
+        const m = machine({ leafCalls: false, mergeAfter: 0, ...config });
+        m.write(CODE, callLoop(1000));
+        m.setReg(4, 0x80000);
+        for (const entry of [CODE + 14, CODE])
+        {
+            m.runtime.noteHot(entry);
+            assert.equal(await m.runtime.translatePending(), 1, 'a module each');
+        }
+        let left = 0;
+        let exit = m.runtime.run(m.runtime.entryOf(CODE), 1_000_000);
+        for (; exit.kind === 'untranslated' && left < 10_000; left++)
+        {
+            exit = m.runtime.run(m.runtime.entryOf(m.eip()), 1_000_000);
+        }
+        assert.equal(exit.kind, 'halt');
+        return { edx: m.reg(2), ecx: m.reg(1), esp: m.reg(4), counter: m.counter(), left };
+    };
+    const ordinary = await run({});
+    assert.equal(ordinary.edx, 1000);
+    assert.equal(ordinary.left, 0);
+    assert.deepEqual(await run({ crossTailCalls: false }), ordinary);
+    assert.deepEqual(await run({ crossTailCalls: false, callDepth: 1 }), ordinary, 'one deep');
+    const deep = await run({ crossTailCalls: false, dispatch: true });
+    assert.ok(deep.left >= 1000, `a placed module has no such call: ${deep.left}`);
+});
+
 test('a placed module whose regions have all gone gives its range of the table back', async t=>{
     if (!probeFeatures().tailCalls)
     {
@@ -4221,7 +4324,8 @@ test('an indirect call whose callees are spread is sampled until it comes due, t
     // formed in would not pay for the compares the other half of the calls make
     // (`calleesWorth`). Looked at once there are eight samples for each of those.
     const loop = spreadLoop(1600);
-    const { m, run, counted } = await profiledLoop({}, loop, 1600 + 25 * 2016);
+    const { m, run, counted } = await profiledLoop({ madeLog: true }, loop,
+        1600 + 25 * 2016);
     assert.equal(await counted(), 1600, 'every call counted while the profile is on');
     // The samples by hand, every callee as often as any other: the profile's own are
     // the last calls of each run of the loop, the same few callees every time.
@@ -4247,6 +4351,9 @@ test('an indirect call whose callees are spread is sampled until it comes due, t
     const d = m.runtime.diagnostics();
     assert.equal(d.reforms, 1);
     assert.equal(d.prediction?.quiet, 1);
+    const { minutes, wasm } = /** @type {any} */ (d).madeLog;
+    assert.deepEqual([minutes[0].quieted?.regions, minutes[0].calls, wasm.deaths.quieted?.regions,
+        wasm.deaths.calls], [1, undefined, 1, undefined], 'not for callees it got');
     assert.equal(await counted(), 0, 'formed again, the call is not counted');
     for (let i = 0; i < 16; i++)
     {
@@ -4347,15 +4454,16 @@ test('an indirect call whose callees cannot be formed in is quiet once it comes 
 
 /**
  * Three calls of one region, past `blocks` more, each site's callees noted by hand.
- * @param {number} reformWait @param {number} [blocks]
+ * @param {number} reformWait @param {number} [blocks] @param {object} [config]
  */
-async function threeSites(reformWait, blocks = 0){
+async function threeSites(reformWait, blocks = 0, config = {}){
     // CODE: call ebx; call esi; call edi; hlt: three sites of one region, and
     // callees `inc edx; ret` four bytes apart past it. The samples are written
     // into the profile by hand, a reading at a time, so the order sites come due
     // in is the test's and no clock decides it: A first with only its first
     // callee (a phase of the program), then B and C, then A's second callee.
-    const m = machine({ callTargets: true, predictAfter: 16, callReturn: false, reformWait });
+    const m = machine({ callTargets: true, predictAfter: 16, callReturn: false, reformWait,
+        ...config });
     const callee = (/** @type {number} */ k)=>CODE + 0x100 + 4 * k;
     // test eax, eax; jz past it: a block each.
     const from = CODE + 4 * blocks;
@@ -4441,16 +4549,19 @@ test('a large region is formed again for a callee, never only for a call to be q
     {
         return;
     }
-    for (const [blocks, reforms] of [[2, 1], [24, 0]])
+    // A region of a dozen blocks is small beside 128 of them, and not where 16 are the most.
+    for (const [maxRegionBlocks, blocks, reforms] of [[128, 2, 1], [128, 8, 1], [128, 24, 0],
+        [16, 1, 1], [16, 8, 0]])
     {
-        const { m, reading, callee, sites: [a, b], prediction } = await threeSites(1, blocks);
+        const { m, reading, callee, sites: [a, b], prediction } = await threeSites(1, blocks,
+            { maxRegionBlocks });
         // Too large to be formed in: tried once, then its call has nothing to gain.
         const large = CODE + 0x4000;
         m.write(large, [...new Array(3000).fill(0x42), 0xc3]);
         await reading(b, large);
         assert.equal(prediction().prediction.notFormed, 1);
         await reading(b, large);
-        assert.equal(prediction().reforms, reforms, `${blocks} blocks`);
+        assert.equal(prediction().reforms, reforms, `${blocks} blocks of ${maxRegionBlocks}`);
         await reading(a, callee(0));
         await reading(a, callee(0));
         const { quiet } = prediction().prediction;
@@ -5399,8 +5510,7 @@ function doubting(m, asking = ()=>{}){
             asked.push(data);
             asking(asked.length);
             queueMicrotask(()=>answer?.({ id: data.id, batch: { module: new Uint8Array(0),
-                results: data.relink.jobs.map(()=>({ ok: false, message: 'changed' })),
-                emitMs: 0, encodeMs: 0 } }));
+                rows: failedRows(data.relink.jobs.length), emitMs: 0, encodeMs: 0 } }));
         },
         onMessage: (/** @type {(data: any) => void} */ on)=>{
             answer = on;
@@ -5409,6 +5519,17 @@ function doubting(m, asking = ()=>{}){
         terminate: ()=>{},
     });
     return asked;
+}
+
+/** An answer whose every job formed another region. @param {number} count */
+function failedRows(count){
+    const writer = new RowWriter();
+    writer.begin(count);
+    for (let row = 0; row < count; row++)
+    {
+        writer.failed(row, 'changed');
+    }
+    return writer.end();
 }
 
 /** Asks for the region at an address, and waits for it. @param {ReturnType<typeof machine>} m

@@ -31,6 +31,19 @@ export function afterWait(host){
 }
 
 /**
+ * The caller of the call being answered, taken before it waits: what it is given runs as that
+ * caller's. For a handler of many waits, each step after one that asks who called.
+ *
+ * @param {Parameters<typeof afterWait>[0]} host
+ * @returns {<T>(step: () => T) => T}
+ */
+export function asCaller(host){
+    const thread = host.callerThread?.() ?? null;
+    const { answering } = host;
+    return step=>(thread !== null && answering ? answering(thread, step) : step());
+}
+
+/**
  * `afterWait` where there is a wait: apart, since what its step keeps is made on entry,
  * and most answers are here already.
  *
@@ -38,7 +51,6 @@ export function afterWait(host){
  * @param {Promise<any>} value @param {(answer: any) => any} then
  */
 function stepAfter(host, value, then){
-    const thread = host.callerThread?.() ?? null;
-    return value.then(answer=>(thread !== null && host.answering
-        ? host.answering(thread, ()=>then(answer)) : then(answer)));
+    const resumed = asCaller(host);
+    return value.then(answer=>resumed(()=>then(answer)));
 }

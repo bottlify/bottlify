@@ -29,7 +29,7 @@ import { digestBlocks, digestImage, digestRows } from './texel-digests.js';
 import {
     BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba, forgetRgba,
     isTextureComplete, keepRgba, levelKey, markDirty as markLevelDirty, noteBlocks,
-    noteFourthColour, ownRgba, replaceBytes, rgbaCache,
+    holdsFourthColour, noteFourthColour, ownRgba, replaceBytes, rgbaCache,
 } from './objects.js';
 import { GL_TEXTURE_SLOTS } from '../seam/block.js';
 import { collectDeleted, giveBackTexture } from './deleted-objects.js';
@@ -37,11 +37,11 @@ import { transform } from './matrix.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
 import {
     baseFormatOf, compressedBytes, conformTexels, copyTextureEnvironment, createTextureEnvironment,
-    decodeS3tc, imageBytes, imageRows, unpackImage,
+    decodeS3tc, encodeS3tc, imageBytes, imageRows, unpackImage,
 } from './texture.js';
 import { SIZED_FORMATS, TEX, modelTexelBytes, sizedFormatOf } from './formats.js';
 import {
-    clientBytes, decodeClient, decodeStorage, encodeStorage, packFromStorage, transferError,
+    clientBytes, convertStorage, decodeClient, encodeStorage, packFromStorage, transferError,
     unpackToStorage,
 } from './texture-transfer.js';
 import {
@@ -140,6 +140,23 @@ const BINDING_QUERY = Object.freeze({
     [GL.TEXTURE_2D_MULTISAMPLE]: GL.TEXTURE_BINDING_2D_MULTISAMPLE,
     [GL.TEXTURE_2D_MULTISAMPLE_ARRAY]: GL.TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY,
 });
+
+/**
+ * The blocks of an S3TC level this side holds: the ones given, or those the device will make of
+ * the texels it was given; null where the device has them alone.
+ *
+ * @param {import('./objects.js').TextureLevel} level @returns {Uint8Array | null}
+ */
+function blocksOf(level){
+    const blocks = level.compressed?.bytes;
+    if (blocks || !level.asked)
+    {
+        return blocks ?? null;
+    }
+    const { texels } = level;
+    return texels && encodeS3tc(texels, /** @type {number} */ (level.compressedFormat),
+        level.width, level.height);
+}
 
 /**
  * The targets each image call names, proxies included (OpenGL 4.6 section 8.5).
@@ -273,12 +290,18 @@ export function setSampling(target, parameter, values, clamp = false){
     }
 }
 
-/** @param {number[]} into @param {readonly number[]} values @param {boolean} clamp */
+/** A colour as it is given: taken whole out of a list of any kind, which read one by one
+ * makes a number of each. */
+const GIVEN_COLOUR = new Float64Array(4);
+
+/** @param {Float64Array} into @param {ArrayLike<number>} values @param {boolean} clamp */
 function setColour(into, values, clamp){
+    GIVEN_COLOUR.fill(0);
+    GIVEN_COLOUR.set(values);
     let changed = false;
     for (let k = 0; k < 4; k++)
     {
-        const value = clamp ? Math.min(1, Math.max(0, values[k])) : values[k];
+        const value = clamp ? Math.min(1, Math.max(0, GIVEN_COLOUR[k])) : GIVEN_COLOUR[k];
         if (!Object.is(into[k], value))
         {
             into[k] = value;
@@ -407,6 +430,23 @@ const S3TC_FORMATS = new Set([
     GL.COMPRESSED_RGB_S3TC_DXT1_EXT, GL.COMPRESSED_RGBA_S3TC_DXT1_EXT,
     GL.COMPRESSED_RGBA_S3TC_DXT3_EXT, GL.COMPRESSED_RGBA_S3TC_DXT5_EXT,
 ]);
+
+/**
+ * Which S3TC format a program that leaves the choice to the driver is given (1.3, 3.8.1).
+ *
+ * @type {ReadonlyMap<number, number>}
+ */
+const CHOSEN_BLOCKS = new Map([[GL.COMPRESSED_RGB, GL.COMPRESSED_RGB_S3TC_DXT1_EXT],
+    [GL.COMPRESSED_RGBA, GL.COMPRESSED_RGBA_S3TC_DXT5_EXT]]);
+/**
+ * The targets it is given for: the ones whose levels are S3TC images.
+ *
+ * @type {ReadonlySet<number>}
+ */
+const BLOCK_TARGETS = new Set([GL.TEXTURE_2D, GL.PROXY_TEXTURE_2D, GL.PROXY_TEXTURE_CUBE_MAP,
+    GL.TEXTURE_CUBE_MAP_POSITIVE_X, GL.TEXTURE_CUBE_MAP_NEGATIVE_X,
+    GL.TEXTURE_CUBE_MAP_POSITIVE_Y, GL.TEXTURE_CUBE_MAP_NEGATIVE_Y,
+    GL.TEXTURE_CUBE_MAP_POSITIVE_Z, GL.TEXTURE_CUBE_MAP_NEGATIVE_Z]);
 
 /** The sized entry of RGBA8, the layout of a legacy level's RGBA bytes. */
 const RGBA8 = /** @type {import('./formats.js').SizedFormat} */ (SIZED_FORMATS.get(GL.RGBA8));
@@ -1173,10 +1213,10 @@ export function installTextureCalls(context, kernel){
      * @param {number} height
      * @param {number} format
      * @param {number} type
-     * @param {boolean} [kept]  the level keeps them: made in the run's cache
-     * @returns {Uint8Array | null | 'refused' | 'no room'}
+     * @returns {Uint8Array | null | 'refused' | 'no room'} the texels, held in the run's cache:
+     *     the level's, or let go of by the caller (`letGoOf`)
      */
-    function readPixels(pixels, width, height, format, type, kept = false){
+    function readPixels(pixels, width, height, format, type){
         if (pixels === null || pixels === 0 || width === 0 || height === 0)
         {
             return null;
@@ -1212,9 +1252,7 @@ export function installTextureCalls(context, kernel){
             }
             return null;
         }
-        // Kept by the level: made where it is kept, in the run's cache.
-        const into = kept && kernel.keepTexels ? keptTexels('glTexImage', width * height * 4)
-            : undefined;
+        const into = keptTexels('glTexImage', width * height * 4);
         if (into === null)
         {
             return 'no room';
@@ -1486,6 +1524,10 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
+        if (border === 0 && BLOCK_TARGETS.has(target))
+        {
+            internal = CHOSEN_BLOCKS.get(internal) ?? internal;
+        }
         const keeping = keptFormatOf(internal, target, depth);
         if (keeping)
         {
@@ -1540,7 +1582,7 @@ export function installTextureCalls(context, kernel){
         // glTexImage2D holds the pixels as they were, not the pointer.
         const texels = pixels !== null && typeof pixels === 'object' && 'stored' in pixels
             ? pixels.stored
-            : legacyLayout ? readPixels(pixels, width, height, format, type, true)
+            : legacyLayout ? readPixels(pixels, width, height, format, type)
                 : readNewLayout(pixels, width, height, format, type);
         if (texels === 'no room')
         {
@@ -1559,6 +1601,8 @@ export function installTextureCalls(context, kernel){
             type, texels === 'refused' ? null : legacyLayout ? texels
                 : texels && { stored: texels }] : NO_ARGS))
         {
+            // The list keeps a copy.
+            texels instanceof Uint8Array && letGoOf(texels);
             return;
         }
         const image = /** @type {NonNullable<ReturnType<typeof imageTarget>>} */ (
@@ -1567,10 +1611,20 @@ export function installTextureCalls(context, kernel){
         {
             conformTexels(texels, baseFormat);
         }
-        image.texture.levels.set(levelKey(level, image.face), new Level({
-            width, height, internalFormat: internal, border, baseFormat,
-            texels: texels instanceof Uint8Array && kernel.keepTexels ? texels : null,
-        }));
+        const blocks = S3TC_FORMATS.has(internal);
+        givenFields.width = width;
+        givenFields.height = height;
+        givenFields.internalFormat = internal;
+        givenFields.border = border;
+        givenFields.baseFormat = baseFormat;
+        givenFields.texels = texels instanceof Uint8Array && kernel.keepTexels ? texels : null;
+        // Compressed for the program by the device that takes blocks (`gpu.js`).
+        givenFields.asked = blocks;
+        givenFields.compressedFormat = blocks ? internal : undefined;
+        givenFields.compressedBytes = blocks ? compressedBytes(internal, width, height)
+            : undefined;
+        image.texture.levels.set(levelKey(level, image.face), new Level(givenFields));
+        givenFields.texels = null;
         markDirty(image.texture, levelKey(level, image.face), null);
         kernel.shareGroup().used = true;
     }
@@ -1844,6 +1898,10 @@ export function installTextureCalls(context, kernel){
             ? pixels.stored
             : legacyLayout ? readPixels(pixels, width, height, format, type)
                 : readNewLayout(pixels, width, height, format, type);
+        if (texels === 'no room')
+        {
+            return;
+        }
         if (texels === 'refused')
         {
             diverge(`glTexSubImage2D with format ${format} and type ${type} was accepted and`
@@ -1853,16 +1911,20 @@ export function installTextureCalls(context, kernel){
             texels === 'refused' ? null : legacyLayout ? texels
                 : texels && { stored: texels }] : NO_ARGS))
         {
+            // The list keeps a copy.
+            texels instanceof Uint8Array && letGoOf(texels);
             return;
         }
         if (texels instanceof Uint8Array)
         {
             conformTexels(texels, existing.baseFormat);
-            if (!writeSubImage(name, existing, x0, y0, width, height, texels))
+            const written = writeSubImage(name, existing, x0, y0, width, height, texels);
+            letGoOf(texels);
+            if (written)
             {
-                return;
+                markDirty(image.texture, levelKey(level, image.face),
+                    { x: x0, y: y0, width, height });
             }
-            markDirty(image.texture, levelKey(level, image.face), { x: x0, y: y0, width, height });
         }
     }
 
@@ -2089,12 +2151,7 @@ export function installTextureCalls(context, kernel){
     function copyIntoSized(texture, key, level, box, x, y){
         const sized = /** @type {import('./formats.js').SizedFormat} */ (level.sized);
         const texels = framebufferTexels(x, y, box.width, box.height);
-        const values = decodeClient(texels, box.width, box.height, 1, GL.RGBA, GL.UNSIGNED_BYTE,
-            { alignment: 1, rowLength: 0, skipRows: 0, skipPixels: 0, swapBytes: false });
-        if (values)
-        {
-            writeSizedBox(texture, key, level, box, encodeStorage(values, sized));
-        }
+        writeSizedBox(texture, key, level, box, convertStorage(texels, RGBA8, sized));
     }
 
     /**
@@ -2216,6 +2273,7 @@ export function installTextureCalls(context, kernel){
      * @param {number} height @param {Uint8Array} texels
      */
     function writeSubImage(name, level, xoffset, yoffset, width, height, texels){
+        level.asked = false;
         if (!kernel.keepTexels)
         {
             replaceBytes(level, 'compressed', null);
@@ -2534,6 +2592,16 @@ export function installTextureCalls(context, kernel){
             return;
         }
         const env = units[active].env;
+        if (parameter === GL.TEXTURE_ENV_COLOR)
+        {
+            if (values.length < 4)
+            {
+                setError(GL.INVALID_ENUM);
+                return;
+            }
+            setColour(env.colour, values, true);
+            return;
+        }
         const value = values[0];
         const combine = env.combine;
         switch (parameter)
@@ -2545,14 +2613,6 @@ export function installTextureCalls(context, kernel){
                     return;
                 }
                 env.mode = value;
-                return;
-            case GL.TEXTURE_ENV_COLOR:
-                if (values.length < 4)
-                {
-                    setError(GL.INVALID_ENUM);
-                    return;
-                }
-                setColour(env.colour, values, true);
                 return;
             case GL.COMBINE_RGB:
             case GL.COMBINE_ALPHA:
@@ -2993,6 +3053,11 @@ export function installTextureCalls(context, kernel){
         },
     });
 
+    /** What a level given as texels is made of, filled again by each (`texImage`). */
+    const givenFields = { width: 0, height: 0, internalFormat: 0, border: 0, baseFormat: 0,
+        texels: /** @type {Uint8Array | null} */ (null), asked: false,
+        compressedFormat: /** @type {number | undefined} */ (undefined),
+        compressedBytes: /** @type {number | undefined} */ (undefined) };
     /** What an S3TC level is made of, filled again by each (`s3tcLevel`). */
     const s3tcFields = { width: 0, height: 0, internalFormat: 0, border: 0, baseFormat: 0,
         texels: s3tcTexels, compressedFormat: 0, compressedBytes: 0,
@@ -3368,7 +3433,7 @@ export function installTextureCalls(context, kernel){
         }
         if (level.compressedFormat !== undefined)
         {
-            const bytes = level.compressed?.bytes;
+            const bytes = blocksOf(level);
             if (!bytes)
             {
                 return null;
@@ -3386,7 +3451,7 @@ export function installTextureCalls(context, kernel){
         const rgba = new Uint8Array(box.width * box.height * 4);
         copyBox(texels, RGBA8, level.width, level.height, box, rgba, 'read');
         const as = legacyRaw(level.internalFormat);
-        return as ? rawFromKept(encodeStorage(decodeStorage(rgba, RGBA8), as), as) : rgba;
+        return as ? rawFromKept(convertStorage(rgba, RGBA8, as), as) : rgba;
     }
 
     /**
@@ -3430,7 +3495,7 @@ export function installTextureCalls(context, kernel){
             {
                 return;
             }
-            const was = level.compressed?.bytes;
+            const was = blocksOf(level);
             if (was)
             {
                 bytes.set(was);
@@ -3449,7 +3514,7 @@ export function installTextureCalls(context, kernel){
         if (as)
         {
             const kept = rawIntoKept(raw, blankStorage(as, box.width, box.height, 1), as);
-            rgba = encodeStorage(decodeStorage(kept, as), RGBA8);
+            rgba = convertStorage(kept, as, RGBA8);
         }
         conformTexels(rgba, level.baseFormat);
         if (!writeSubImage('glCopyImageSubData', level, box.x, box.y, box.width, box.height, rgba))
@@ -3522,12 +3587,15 @@ export function installTextureCalls(context, kernel){
             return;
         }
         // The device copies between textures it holds in one form, and DXT1 has two there where
-        // it packs those with no fourth colour (`gpu.js` bcFormatOf): both go by the one's.
+        // it packs those with no fourth colour at any level (`gpu.js` bcFormatOf): both go by the
+        // one's.
+        const fourth = [source.texture, destination.texture].some(texture=>
+            texture && holdsFourthColour(texture));
         for (let k = 0; k < depth; k++)
         {
             const read = sliceOf(source, srcZ + k)?.level;
             const written = sliceOf(destination, dstZ + k)?.level;
-            if (read && written && (read.fourthColour || written.fourthColour))
+            if (fourth && read && written)
             {
                 noteFourthColour(read);
                 noteFourthColour(written);
@@ -3552,7 +3620,7 @@ export function installTextureCalls(context, kernel){
             }
             const holds = written.level.sized ? written.level.data
                 : written.level.compressedFormat !== undefined
-                    ? written.level.compressed?.bytes : written.level.texels;
+                    ? blocksOf(written.level) : written.level.texels;
             if (device && !holds)
             {
                 continue;
@@ -4571,7 +4639,7 @@ export function installTextureCalls(context, kernel){
             // The original's state is the view's, but for what makes it a view.
             const parameters = /** @type {TextureParameters} */ (from.parameters);
             texture.parameters = new TextureParameters(parameters.defaults, parameters);
-            texture.borderColour = [...from.borderColour];
+            texture.borderColour = from.borderColour.slice();
             texture.view = range;
             texture.levels = /** @type {any} */ (new ViewLevels(target, range));
             texture.dirty = /** @type {any} */ (new ViewDirty(target, range));
@@ -5223,7 +5291,7 @@ export function installTextureCalls(context, kernel){
             }
             // An S3TC level's blocks as they were given, where this side
             // holds them (or the run's cache does, `spill`).
-            const blocks = stored.compressed?.bytes;
+            const blocks = blocksOf(stored);
             if (blocks)
             {
                 return blocks;

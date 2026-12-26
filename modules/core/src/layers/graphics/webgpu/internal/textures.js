@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-
 /**
  * Texture upload, by the path that survives a paravirtualised driver chain.
  *
@@ -25,8 +24,14 @@
  * compressed texture report a false zero.
  */
 
+import { wordsOf } from '../../internal/buffer-words.js';
+import { BLOCK_BYTES, blocksToAstc } from './astc.js';
+
 /** `copyBufferToTexture` requires the source pitch to be a multiple of this. */
 export const COPY_BYTES_PER_ROW_ALIGNMENT = 256;
+/** The bytes before texels to be made blocks, which say what they are: a uniform binding's
+ * alignment. */
+export const ENCODE_HEAD = 256;
 
 /**
  * Block size by BC family (the part of the name before the first dash) or, for
@@ -179,20 +184,44 @@ function blockInfoOf(format){
  * Rows from `offset` in `data` into a mapped (zeroed) staging buffer at `at`, each at the pitch
  * a copy asks for.
  *
- * @param {Uint8Array} packed @param {number} at
+ * @param {Pick<Place, 'bytes' | 'words'>} staging @param {number} at
  * @param {Uint8Array} data @param {number} offset
  * @param {number} rows @param {number} bytesPerRow @param {number} alignedBytesPerRow
  */
-export function repackRows(packed, at, data, offset, rows, bytesPerRow, alignedBytesPerRow){
+export function repackRows(staging, at, data, offset, rows, bytesPerRow, alignedBytesPerRow){
     if (bytesPerRow === alignedBytesPerRow || rows === 1)
     {
-        putPart(packed, at, data, offset, rows * bytesPerRow);
+        putPart(staging.bytes, at, data, offset, rows * bytesPerRow);
+        return;
+    }
+    // Word by word, where they lie on words: a view for each row was a load's largest garbage.
+    const from = data.byteOffset + offset;
+    const into = staging.bytes.byteOffset + at;
+    if (((from | into | bytesPerRow | alignedBytesPerRow) & 3) === 0)
+    {
+        const words = wordsOf(data.buffer);
+        for (let row = 0; row < rows; row++)
+        {
+            rowOver(staging.words, into + row * alignedBytesPerRow >>> 2, words,
+                (from + row * bytesPerRow) / 4, bytesPerRow >>> 2);
+        }
         return;
     }
     for (let row = 0; row < rows; row++)
     {
-        putPart(packed, at + row * alignedBytesPerRow, data, offset + row * bytesPerRow,
+        putPart(staging.bytes, at + row * alignedBytesPerRow, data, offset + row * bytesPerRow,
             bytesPerRow);
+    }
+}
+
+/**
+ * @param {Uint32Array} into @param {number} at @param {Uint32Array} from @param {number} start
+ * @param {number} count
+ */
+function rowOver(into, at, from, start, count){
+    for (let k = 0; k < count; k++)
+    {
+        into[at + k] = from[start + k];
     }
 }
 
@@ -220,15 +249,46 @@ function putPart(into, at, from, start, length){
     }
 }
 
+/** @param {number} bytes  of a row @returns {number} as a copy's rows lie */
+const aligned = bytes=>Math.ceil(bytes / COPY_BYTES_PER_ROW_ALIGNMENT)
+    * COPY_BYTES_PER_ROW_ALIGNMENT;
+
+/** @typedef {{ buffer: any, offset: number, bytes: Uint8Array, words: Uint32Array }} Place */
+/**
+ * The texels staged there made blocks before the copy, `outPitch` bytes a row of them: answers
+ * the buffer they are in.
+ *
+ * @typedef {(staging: Place, request: any, columns: number, rows: number, pitch: number,
+ *     outPitch: number) => any} EncodeBlocks
+ */
+
+/**
+ * Rows of S3TC's blocks into a staging buffer as ASTC's, for a texture of those (`astc.js`).
+ *
+ * @param {import('./astc.js').BlockKind} kind @param {Place} staging
+ * @param {Uint8Array} data @param {number} offset @param {number} rows  of `columns` blocks each
+ * @param {number} columns @param {number} bytesPerRow @param {number} alignedBytesPerRow
+ */
+const transcodeRows = (kind, staging, data, offset, rows, columns, bytesPerRow,
+    alignedBytesPerRow)=>
+{
+    const into = (staging.bytes.byteOffset + staging.offset) / 4;
+    for (let row = 0; row < rows; row++)
+    {
+        blocksToAstc(kind, data, offset + row * bytesPerRow, staging.words,
+            into + row * alignedBytesPerRow / 4, columns);
+    }
+};
+
 /**
  * @param {Object} options
  * @param {Pick<import('../contract.js').GpuQueueLike, 'writeTexture'>} options.queue
- * @param {(bytes: number)=>{ buffer: any, offset: number, bytes: Uint8Array }} options.staging
- *     mapped room for an upload's rows, written before the next is asked for (`uploads.js`)
+ * @param {(bytes: number)=>Place} options.staging  mapped, written before the next is asked for
  * @param {(source: any, destination: any, size: any, direct: boolean)=>void} options.encodeCopy
  *     reads what it is handed at once; `direct`: such texels may also be written to the queue
+ * @param {EncodeBlocks} options.encodeBlocks
  * @param {(record: any)=>void} [options.onUpload]  told each upload, by a record filled again
- * @returns {(request: any)=>void}
+ * @returns {(request: any)=>void}  its `blocks`: S3TC's kind, for a texture of ASTC's
  */
 export function createTextureUploader(options){
     // One of each a queue write is given, filled again by every upload: a queue copies
@@ -253,12 +313,51 @@ export function createTextureUploader(options){
         }
     };
 
+    /**
+     * Plain texels sent as the blocks the GPU makes of them (`block-encoder.js`): one image, its
+     * rows after room for a head that tells the pass what they are.
+     *
+     * @param {any} request @param {number} columns @param {number} rows  of blocks
+     * @param {number} bytesPerBlock
+     */
+    const encoded = (request, columns, rows, bytesPerBlock)=>{
+        const { height, data } = request;
+        const bytesPerRow = request.bytesPerRow ?? request.width * 4;
+        const pitch = aligned(bytesPerRow);
+        const outPitch = aligned(columns * bytesPerBlock);
+        const bytes = ENCODE_HEAD + height * pitch;
+        const staging = options.staging(bytes);
+        repackRows(staging, staging.offset + ENCODE_HEAD, data, request.offset ?? 0, height,
+            bytesPerRow, pitch);
+        origin.x = request.origin?.x ?? 0;
+        origin.y = request.origin?.y ?? 0;
+        origin.z = request.origin?.z ?? 0;
+        destination.texture = request.texture;
+        destination.mipLevel = request.mipLevel ?? 0;
+        size.width = columns * 4;
+        size.height = rows * 4;
+        size.depthOrArrayLayers = 1;
+        source.buffer = options.encodeBlocks(staging, request, columns, rows, pitch, outPitch);
+        source.offset = 0;
+        source.bytesPerRow = outPitch;
+        source.rowsPerImage = rows;
+        options.encodeCopy(source, destination, size, false);
+        said(true, bytes, request.format);
+    };
+
     return function upload(request){
         const info = blockInfo(request.format);
         const columns = Math.ceil(request.width / info.blockWidth);
         const rows = Math.ceil(request.height / info.blockHeight);
+        if (request.encode !== undefined)
+        {
+            encoded(request, columns, rows, info.bytesPerBlock);
+            return;
+        }
+        // S3TC's blocks for a texture of ASTC's: read by their own size, written by the format's.
+        const blocks = /** @type {import('./astc.js').BlockKind | undefined} */ (request.blocks);
         const bytesPerRow = request.bytesPerRow === undefined
-            ? columns * info.bytesPerBlock
+            ? columns * (blocks === undefined ? info.bytesPerBlock : BLOCK_BYTES[blocks])
             : request.bytesPerRow;
         // A volume's slices, or an array's layers, one image after another.
         const layers = request.depthOrArrayLayers === undefined ? 1 : request.depthOrArrayLayers;
@@ -304,12 +403,20 @@ export function createTextureUploader(options){
             return;
         }
 
-        const alignedBytesPerRow = Math.ceil(bytesPerRow / COPY_BYTES_PER_ROW_ALIGNMENT)
-            * COPY_BYTES_PER_ROW_ALIGNMENT;
+        const alignedBytesPerRow = aligned(blocks === undefined ? bytesPerRow
+            : columns * info.bytesPerBlock);
         const bytes = rows * layers * alignedBytesPerRow;
         const staging = options.staging(bytes);
-        repackRows(staging.bytes, staging.offset, data, offset, rows * layers, bytesPerRow,
-            alignedBytesPerRow);
+        if (blocks === undefined)
+        {
+            repackRows(staging, staging.offset, data, offset, rows * layers, bytesPerRow,
+                alignedBytesPerRow);
+        }
+        else
+        {
+            transcodeRows(blocks, staging, data, offset, rows * layers, columns, bytesPerRow,
+                alignedBytesPerRow);
+        }
         source.buffer = staging.buffer;
         source.offset = staging.offset;
         source.bytesPerRow = alignedBytesPerRow;

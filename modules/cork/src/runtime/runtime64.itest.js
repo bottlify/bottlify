@@ -70,6 +70,27 @@ test('seeded long programs run in the shared runtime as interpreted', ifRoom(()=
     }
 }));
 
+test('a repeated string that leaves its region part-way leaves what the interpreter leaves', ifRoom(
+    ()=>{
+        // The string from a page's middle on past the data's end, then a pextrw into memory;
+        // short of it, over the elements that differ (`repne`) or the like (`repe`).
+        const strings = { 'repne cmpsw': 'f266a7', 'repne cmpsb': 'f2a6', 'repne cmpsd': 'f2a7',
+            'repne cmpsq': 'f248a7', 'repne scasb': 'f2ae', 'repne scasq': 'f248af',
+            'rep movsb': 'f3a4', 'rep movsq': 'f348a5', 'rep stosd': 'f3ab', 'rep lodsw': 'f366ad',
+            'rep lodsq': 'f348ad' };
+        const cases = Object.entries(strings).flatMap(([name, code])=>CORPUS.cases.slice(0, 40)
+            .map((/** @type {any} */ one, /** @type {number} */ i)=>{
+                const regs = [...one.regs];
+                regs[0] = '0123456789abcdef';
+                regs[1] = '879304e306edfbe4';
+                regs[6] = (0x10000730 + 8 * i).toString(16);
+                regs[7] = (0x10000650 + 8 * i).toString(16);
+                return { ...one, text: `${name} ${i}`, code: `${code}66440f3a150e04`, regs };
+            }));
+        const { failures } = compare(cases, { budget: 1000, makeRunner: runtime });
+        assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
+    }));
+
 test('calls and returns, switches among them, run in the shared runtime as'
     + ' interpreted', ifRoom(()=>{
     const cases = [...Object.entries(CALLS), ['switches', SWITCHES],

@@ -61,6 +61,10 @@
   answered from the bytes kept there, a loss said. `glGetCompressedTexImage`
   answers an S3TC level's blocks while they are held and refuses them (`GL_INVALID_OPERATION`, a
   loss said) once they were let go.
+- Texels given to `glTexImage2D` for an S3TC format, or for `GL_COMPRESSED_RGB` and
+  `GL_COMPRESSED_RGBA` (which become DXT1 and DXT5), are compressed by the GPU where it takes BC;
+  the blocks differ from any one Windows driver's. Such a level is no colour attachment
+  (`GL_FRAMEBUFFER_UNSUPPORTED`).
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
   GLSL 1.10 to 4.60. A feature the shader translator does not write fails the program's link
   with its reason. Doubles are single precision; a geometry shader's streams past 0 are not

@@ -13,8 +13,9 @@
  *
  * The format is read twice. `formatInGuest` first says whether every
  * conversion in it is one this code renders -- the integers of 32 bits and
- * fewer, a byte, a narrow string, a pointer, %n, %% and the letters msvcrt
- * writes as themselves -- and a format with anything else, a double, a
+ * fewer, a byte, a narrow string, a pointer, %n, %%, the %f of a value whose
+ * digits every runtime writes alike (`fixedTail`) and the letters msvcrt
+ * writes as themselves -- and a format with anything else, another double, a
  * 64-bit integer, a wide string or a counted one, goes to the host's printer
  * whole, before a byte is written. `printInto` then renders it as
  * `format.js` does, conversion for conversion: the same flags, the width and
@@ -74,16 +75,25 @@ const isInteger = (/** @type {number} */ c)=>(c === 100 || c === 105 || c === 11
 const isRendered = (/** @type {number} */ c)=>(isInteger(c) !== 0 || c === 99 || c === 115
     || c === 67 || c === 83 || c === 112 || c === 110 || c === 37 ? 1 : 0);
 
+/** The most places after the point a %f here has, those of a 32-bit integer. */
+const MOST_PLACES = 9;
+/** `fixedTail`'s answer for a double the host's printer writes. */
+const NOT_HERE = 0xffffffff;
+
 /**
- * 1 when every conversion of a format is one `printInto` renders, else 0.
+ * 1 when every conversion of a format is one `printInto` renders with these arguments, else 0.
  *
  * @guestCode cdecl
- * @param {Pick<Guest, 'u8' | 'pointerBytes'>} guest @param {ptr} format
+ * @param {Pick<Guest, 'u8' | 'u32' | 'pointerBytes'>} guest @param {ptr} format
+ * @param {ptr} list
  * @returns {u32}
  */
-export function formatInGuest({ u8, pointerBytes }, format){
+export function formatInGuest({ u8, u32, pointerBytes }, format, list){
     /** @type {ptr} */
     let at = format;
+    // The slots before the conversion looked at, for the double of a %f.
+    /** @type {u32} */
+    let taken = 0;
     for (;;)
     {
         const c = u8(at);
@@ -104,23 +114,36 @@ export function formatInGuest({ u8, pointerBytes }, format){
         }
         if (u8(at) === 42)
         {
+            taken++;
             at++;
         }
         while (isDigit(u8(at)) !== 0)
         {
             at++;
         }
+        let precision = 6;
         if (u8(at) === 46)
         {
             at++;
+            precision = 0;
             if (u8(at) === 42)
             {
+                if (taken < VA_LIST_SLOTS)
+                {
+                    precision = u32(list + taken * pointerBytes) | 0;
+                }
+                if (precision < 0)
+                {
+                    precision = 6;
+                }
+                taken++;
                 at++;
             }
             else
             {
                 while (isDigit(u8(at)) !== 0)
                 {
+                    precision = (Math.imul(precision, 10) + u8(at) - 48) | 0;
                     at++;
                 }
             }
@@ -210,11 +233,26 @@ export function formatInGuest({ u8, pointerBytes }, format){
         {
             return 0;
         }
-        // A double, %F and %a, which the runtimes read apart, and one no runtime knows,
+        if (conversion === 102)
+        {
+            // Eight bytes whatever its size letters say, in the window the host reads too.
+            if (taken > VA_LIST_SLOTS - 2
+                || fixedTail({ u32 }, list + taken * pointerBytes, precision >>> 0) === NOT_HERE)
+            {
+                return 0;
+            }
+            taken += pointerBytes === 8 ? 1 : 2;
+            continue;
+        }
+        // Another double, %F and %a, which the runtimes read apart, and one no runtime knows,
         // which a strict printer refuses: the host's.
         if (isRendered(conversion) === 0)
         {
             return 0;
+        }
+        if (conversion !== 37)
+        {
+            taken++;
         }
     }
 }
@@ -394,8 +432,12 @@ export function printInto({ u8, u32, ptr, setU8, setU32, pointerBytes }, buffer,
         let zeros = 0;
         let count = 0;
         let zeroable = 1;
-        // 0 a byte, 1 a string, 2 decimal, 3 octal, 4 hex, 5 HEX
+        // 0 a byte, 1 a string, 2 decimal, 3 octal, 4 hex, 5 HEX, 6 a double's digits
         let kind = 0;
+        // Of a double: the digits before its point, those after it, and how many each are.
+        /** @type {u32} */
+        let tail = 0;
+        let ahead = 0;
         /** @type {u32} */
         let value = 0;
         /** @type {ptr} */
@@ -520,6 +562,42 @@ export function printInto({ u8, u32, ptr, setU8, setU32, pointerBytes }, buffer,
             count = digits;
             zeroable = precision < 0 ? 1 : 0;
         }
+        else if (conversion === 102)
+        {
+            const places = precision < 0 ? 6 : precision;
+            /** @type {ptr} */
+            const where = list + taken * pointerBytes;
+            taken += pointerBytes === 8 ? 1 : 2;
+            value = wholePart({ u32 }, where);
+            tail = fixedTail({ u32 }, where, places >>> 0);
+            if (tail === POWERS[places])
+            {
+                tail = 0;
+                value = (value + 1) >>> 0;
+            }
+            if (u32(where + 4) >>> 31 !== 0)
+            {
+                prefix0 = 45;
+                prefixLength = 1;
+            }
+            else if (plus !== 0)
+            {
+                prefix0 = 43;
+                prefixLength = 1;
+            }
+            else if (space !== 0)
+            {
+                prefix0 = 32;
+                prefixLength = 1;
+            }
+            ahead = 1;
+            while (ahead < 10 && value >= POWERS[ahead])
+            {
+                ahead++;
+            }
+            kind = 6;
+            count = (ahead + places + (places !== 0 || alt !== 0 ? 1 : 0)) | 0;
+        }
         else if (conversion === 112)
         {
             if (taken < VA_LIST_SLOTS)
@@ -618,11 +696,17 @@ export function printInto({ u8, u32, ptr, setU8, setU32, pointerBytes }, buffer,
             {
                 byte = text === 0 ? NULL_TEXT[i] : u8(text + i);
             }
-            else if (kind === 2)
+            else if (kind === 6 && i === ahead)
+            {
+                byte = 46;
+                // From here on the digits are those after the point.
+                value = tail;
+            }
+            else if (kind === 2 || kind === 6)
             {
                 // The digit at this place: the power of ten subtracted as often as it goes.
                 /** @type {u32} */
-                let power = POWERS[(count - 1 - i) | 0];
+                let power = POWERS[((kind === 6 && i < ahead ? ahead : count) - 1 - i) | 0];
                 let d = 0;
                 while (value >= power)
                 {
@@ -673,7 +757,8 @@ export function printInto({ u8, u32, ptr, setU8, setU32, pointerBytes }, buffer,
  * @returns {i32}
  */
 export function vsprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, buffer, format, list){
-    if (buffer === 0 || format === 0 || formatInGuest({ u8, pointerBytes }, format) === 0)
+    if (buffer === 0 || format === 0
+        || formatInGuest({ u8, u32, pointerBytes }, format, list) === 0)
     {
         return host();
     }
@@ -696,7 +781,8 @@ export function vsprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, bu
 export function _vsnprintf({ u8, u32, ptr, setU8, setU32, teb, host, pointerBytes }, buffer,
     count, format, list)
 {
-    if (buffer === 0 || format === 0 || formatInGuest({ u8, pointerBytes }, format) === 0)
+    if (buffer === 0 || format === 0
+        || formatInGuest({ u8, u32, pointerBytes }, format, list) === 0)
     {
         return host();
     }
@@ -724,7 +810,7 @@ export function _vsnprintf({ u8, u32, ptr, setU8, setU32, teb, host, pointerByte
  * @returns {i32}
  */
 export function _vscprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, format, list){
-    if (format === 0 || formatInGuest({ u8, pointerBytes }, format) === 0)
+    if (format === 0 || formatInGuest({ u8, u32, pointerBytes }, format, list) === 0)
     {
         return host();
     }
@@ -748,7 +834,7 @@ export function _vsnprintf_s({ u8, u32, ptr, setU8, setU32, host, pointerBytes }
     count, format, list)
 {
     if (buffer === 0 || size === 0 || format === 0
-        || formatInGuest({ u8, pointerBytes }, format) === 0)
+        || formatInGuest({ u8, u32, pointerBytes }, format, list) === 0)
     {
         return host();
     }
@@ -791,7 +877,7 @@ export function vsprintf_s({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, 
     format, list)
 {
     if (buffer === 0 || size === 0 || format === 0
-        || formatInGuest({ u8, pointerBytes }, format) === 0
+        || formatInGuest({ u8, u32, pointerBytes }, format, list) === 0
         || printInto({ u8, u32, ptr, setU8, setU32, pointerBytes }, 0, 0, format, list, 0) >= size)
     {
         return host();
@@ -827,7 +913,7 @@ export function vsprintf_s({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, 
 export function __stdio_common_vsprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes,
     low64 }, options, buffer, count, format, locale, list)
 {
-    if (format === 0 || formatInGuest({ u8, pointerBytes }, format) === 0
+    if (format === 0 || formatInGuest({ u8, u32, pointerBytes }, format, list) === 0
         || buffer === 0 && count !== 0)
     {
         return host();
@@ -876,7 +962,7 @@ export function __stdio_common_vsprintf_s({ u8, u32, ptr, setU8, setU32, host, p
     options, buffer, size, format, locale, list)
 {
     if (buffer === 0 || size === 0 || format === 0
-        || formatInGuest({ u8, pointerBytes }, format) === 0
+        || formatInGuest({ u8, u32, pointerBytes }, format, list) === 0
         || printInto({ u8, u32, ptr, setU8, setU32, pointerBytes }, 0, 0, format, list, 0) >= size)
     {
         return host();
@@ -1657,4 +1743,111 @@ export function __stdio_common_vswprintf_s({ u16, u32, ptr, setU16, setU32, host
         format, list, 1);
     setU16(buffer + total * 2, 0);
     return total | 0;
+}
+
+/**
+ * The whole part of a double below 2^31, its sign aside.
+ *
+ * @guestCode cdecl
+ * @param {Pick<Guest, 'u32'>} guest @param {ptr} at
+ * @returns {u32}
+ */
+export function wholePart({ u32 }, at){
+    /** @type {u32} */
+    const low = u32(at);
+    /** @type {u32} */
+    const high = u32(at + 4);
+    const power = (((high >>> 20) & 0x7ff) - 1023) | 0;
+    /** @type {u32} */
+    const top = ((high & 0xfffff) | 0x100000) >>> 0;
+    if (power < 0)
+    {
+        return 0;
+    }
+    if (power <= 20)
+    {
+        return top >>> (20 - power);
+    }
+    return ((top << (power - 20)) | (low >>> (52 - power))) >>> 0;
+}
+
+/**
+ * The digits after a double's point as one integer, `places` of them, rounded: 10^places where
+ * they carry. NOT_HERE for the host's: over MOST_PLACES, past 2^31 or no number, over thirteen
+ * digits in all, or within 1/4096 of a tie, which the runtimes round apart: msvcrt from
+ * seventeen digits it made before, the universal one from the value.
+ *
+ * @guestCode cdecl
+ * @param {Pick<Guest, 'u32'>} guest @param {ptr} at @param {u32} places
+ * @returns {u32}
+ */
+export function fixedTail({ u32 }, at, places){
+    /** @type {u32} */
+    const low = u32(at);
+    /** @type {u32} */
+    const high = u32(at + 4);
+    const power = (((high >>> 20) & 0x7ff) - 1023) | 0;
+    if (power >= 31 || places > MOST_PLACES)
+    {
+        return NOT_HERE;
+    }
+    if (power < -32)
+    {
+        // Zero, or less than half of the last place there may be.
+        return 0;
+    }
+    if (places > 3 && wholePart({ u32 }, at) >= POWERS[(13 - places) | 0])
+    {
+        return NOT_HERE;
+    }
+    /** @type {u32} */
+    const top = ((high & 0xfffff) | 0x100000) >>> 0;
+    // The fraction in 64 bits: the mantissa, 52 of them below its first, moved by `shift`.
+    const shift = (power + 12) | 0;
+    /** @type {u32} */
+    let upper = top;
+    /** @type {u32} */
+    let lower = low;
+    if (shift >= 32)
+    {
+        upper = (low << (shift - 32)) >>> 0;
+        lower = 0;
+    }
+    else if (shift > 0)
+    {
+        upper = ((top << shift) | (low >>> (32 - shift))) >>> 0;
+        lower = (low << shift) >>> 0;
+    }
+    else if (shift < 0)
+    {
+        const down = (0 - shift) | 0;
+        upper = top >>> down;
+        lower = ((low >>> down) | (top << (32 - down))) >>> 0;
+    }
+    // By ten in four halves of 16 bits, what passes the top a digit each time.
+    let a = (upper >>> 16) | 0;
+    let b = upper & 0xffff;
+    let c = (lower >>> 16) | 0;
+    let d = lower & 0xffff;
+    /** @type {u32} */
+    let tail = 0;
+    for (let i = 0; i < (places | 0); i++)
+    {
+        d = Math.imul(d, 10);
+        c = (Math.imul(c, 10) + (d >>> 16)) | 0;
+        b = (Math.imul(b, 10) + (c >>> 16)) | 0;
+        a = (Math.imul(a, 10) + (b >>> 16)) | 0;
+        tail = (Math.imul(tail, 10) + (a >>> 16)) >>> 0;
+        d = d & 0xffff;
+        c = c & 0xffff;
+        b = b & 0xffff;
+        a = a & 0xffff;
+    }
+    /** @type {u32} */
+    const rest = ((a << 16) | b) >>> 0;
+    if (((rest - 0x7ff00000) >>> 0) < 0x200000)
+    {
+        return NOT_HERE;
+    }
+    return rest >= 0x80000000 ? (tail + 1) >>> 0 : tail;
 }

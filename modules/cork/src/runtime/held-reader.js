@@ -40,6 +40,16 @@ export function heldTables(entries, facts, buffer){
         facts: placesOf(facts.wordPages) };
 }
 
+/** Whether the tables lie where they were told to: a page of one never moves, and one is
+ * replaced only by a longer. @param {HeldTables} held
+ * @param {ReturnType<typeof import('./entries.js').createEntries>} entries
+ * @param {ReturnType<typeof import('./region-facts.js').createRegionFacts>} facts */
+export function sameTables(held, entries, facts){
+    const { keyMask, keys, rows } = entries.tables();
+    return held.keyMask === keyMask && held.keys.length === keys.length
+        && held.rows.length === rows.length && held.facts.length === facts.wordPages.length;
+}
+
 /** A page a reader cannot see: it holds nothing. */
 const NONE = new Uint32Array(PAGE_WORDS);
 /** The last reader's views, by page: the tables grow and seldom move, and a batch that made a

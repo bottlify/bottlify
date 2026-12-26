@@ -22,6 +22,7 @@
  */
 
 import { traced } from './ring-trace.js';
+import { keptNumber } from '../../../system/kept-numbers.js';
 import { intsOf, wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
@@ -132,7 +133,7 @@ export function commandRefusals(report){
  * @property {readonly number[]} [objects]
  * @property {number} [pointer]
  * @property {number} [bytes]
- * @property {{ arg: number, shift: number, most: number }} [count]
+ * @property {{ arg: number, shift: number, most: number, times?: number }} [count]
  * @property {{ arg: number, cases: readonly [number, number][], otherwise: number }} [choose]
  *     or a size chosen by an argument's value: the bytes of the case it equals, or `otherwise`
  * @property {{ arg: number, ranges: readonly [number, number][] }[]} [within]
@@ -168,6 +169,8 @@ export function commandRefusals(report){
  * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
  * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
+ * @property {import('../seam/routines/repeat.js').Repeat} [repeats]  the parameter it writes, for a
+ *     routine that leaves out what it holds already
  * @property {'twin' | 'block' | 'next'} [knownFrom]  where the side that records knows the
  *     call's effect from when it does not make it (`leftOut`); none: it makes the call
  * @property {string} [binds]  the kind of object it binds @property {string} [writes]  or the
@@ -219,7 +222,7 @@ export function commandWords(records){
 export function commandWord(all, index){
     if (all instanceof Uint32Array)
     {
-        return all[index];
+        return keptNumber(all, index);
     }
     if (all instanceof SpanWords)
     {
@@ -533,7 +536,7 @@ export function commandSet(slots, table){
         };
         run.call = {
             bytes: 0,
-            arg: index=>run.argWords[index],
+            arg: index=>keptNumber(run.argWords, index),
             argFloats: new Float32Array(args),
             argInts: run.argInts,
             argDoubles,

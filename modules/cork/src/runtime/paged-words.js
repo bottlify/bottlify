@@ -21,42 +21,65 @@ const PAGE_BYTES = PAGE_WORDS * 4;
 
 /** @typedef {import('./spare-pages.js').WorkspaceRun} WorkspaceRun */
 
+/** Whether a page is an array of the table's own. @param {Uint32Array} words */
+const own = words=>words.buffer instanceof ArrayBuffer;
+
+/**
+ * What a thread's tables view a run's memory through. A memory that grew answers another buffer,
+ * which an engine counts whole while a view of it lives: so all the tables have one, and where a
+ * page lies past it every page of theirs is viewed anew.
+ */
+class SharedPages {
+    /** @param {WorkspaceRun['memory']} memory */
+    constructor(memory){
+        this.memory = memory;
+        /** @type {ArrayBufferLike | null} */
+        this.over = null;
+        /** The pages of each table with one here. @type {Set<Uint32Array[]>} */
+        this.tables = new Set();
+    }
+
+    /** A view of the page at `at`, one of the table of `pages`. @param {number} at @param {Uint32Array[]} pages */
+    viewOf(at, pages){
+        this.tables.add(pages);
+        const end = at + PAGE_BYTES;
+        if (this.over === null || this.over.byteLength < end)
+        {
+            const over = bufferReaching(this.memory, end);
+            this.over = over;
+            this.tables.forEach(table=>table.forEach((words, i)=>{
+                table[i] = own(words) ? words
+                    : new Uint32Array(over, words.byteOffset, PAGE_WORDS);
+            }));
+        }
+        return new Uint32Array(this.over, at, PAGE_WORDS);
+    }
+
+    /** The table of `pages` is let go of; the last one lets the buffer go. @param {Uint32Array[]} pages */
+    leave(pages){
+        this.tables.delete(pages);
+        this.over = this.tables.size === 0 ? null : this.over;
+    }
+}
+
+/** This thread's, by the memory. @type {WeakMap<object, SharedPages>} */
+const sharedPages = new WeakMap();
+/** @param {WorkspaceRun} run */
+const sharedOf = ({ memory })=>{
+    const shared = sharedPages.get(memory) ?? new SharedPages(memory);
+    sharedPages.set(memory, shared);
+    return shared;
+};
+
 /** @param {WorkspaceRun | null | undefined} run */
 export function createPagedWords(run){
     /** @type {Uint32Array[]} */
     const pages = [];
-    /** @param {Uint32Array} words */
-    const own = words=>words.buffer instanceof ArrayBuffer;
-    /** Where the furthest of the pages in the run's memory ends. */
-    let end = 0;
-    /** The buffer they are all viewed through. @type {ArrayBufferLike | null} */
-    let over = null;
-    /**
-     * A view of the page at `at`. A memory that grew answers another buffer, which an engine
-     * counts whole while a view of it lives, so every page is viewed through one: where this
-     * one lies past it, the others are viewed anew.
-     *
-     * @param {number} at
-     */
-    const viewOf = at=>{
-        end = Math.max(end, at + PAGE_BYTES);
-        const buffer = over !== null && over.byteLength >= end ? over
-            : bufferReaching(/** @type {WorkspaceRun} */ (run).memory, end);
-        if (buffer !== over)
-        {
-            over = buffer;
-            for (let i = 0; i < pages.length; i++)
-            {
-                pages[i] = own(pages[i]) ? pages[i]
-                    : new Uint32Array(buffer, pages[i].byteOffset, PAGE_WORDS);
-            }
-        }
-        return new Uint32Array(buffer, at, PAGE_WORDS);
-    };
     /** One page more, of zeros. @returns {number} its number */
     const add = ()=>{
         const at = sharesPages(run) ? placeSpare(run, PAGE_BYTES) : null;
-        return pages.push(at === null ? new Uint32Array(PAGE_WORDS) : viewOf(at).fill(0)) - 1;
+        return pages.push(at === null ? new Uint32Array(PAGE_WORDS)
+            : sharedOf(/** @type {WorkspaceRun} */ (run)).viewOf(at, pages).fill(0)) - 1;
     };
     return {
         /** By number; word i is `pages[i >>> PAGE_SHIFT][i & PAGE_MASK]`. */
@@ -78,8 +101,8 @@ export function createPagedWords(run){
                     /** @type {WorkspaceRun} */ (run).give(words.byteOffset);
                 }
             }
+            run && sharedOf(run).leave(pages);
             run = null;
-            over = null;
         },
         /** The bytes in the run's memory, and in arrays of their own. */
         bytes(){

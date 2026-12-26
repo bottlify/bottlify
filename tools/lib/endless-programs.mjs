@@ -11,9 +11,11 @@
  */
 
 import { d3d7FramesProgram, ddrawFramesProgram } from '../fixtures/ddraw-frames-program.mjs';
+import { frameCallsProgram } from '../fixtures/frame-calls-program.mjs';
 import { d3d11FramesProgram } from '../fixtures/d3d11-frames-program.mjs';
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
+import { d3d9SceneProgram } from '../fixtures/d3d9-scene-program.mjs';
 import { LOAD_CALLS, loadRoundsProgram } from '../fixtures/load-rounds-program.mjs';
 import { FILE_CALLS, fileRoundsProgram } from '../fixtures/file-rounds-program.mjs';
 import { gdiDepthsProgram, gdiFramesProgram } from '../fixtures/gdi-frames-program.mjs';
@@ -41,6 +43,9 @@ export const ENDLESS = {
         step: { of: 'calls' } },
     // A game's input, round and round: both devices read, both clocks.
     input: { program: inputProgram, step: { of: 'calls', each: INPUT_CALLS } },
+    // What a game calls each frame beside its drawing: objects, messages, clocks, text.
+    'frame-calls': { step: { of: 'calls' },
+        program: ()=>frameCallsProgram({ only: process.env.ONLY }) },
     // A file read by 4 KB and written to another, round and round.
     files: { program: ()=>fileRoundsProgram(), step: { of: 'calls', each: FILE_CALLS } },
     // A game that loads: files opened, there and not there, read, blocks of the heap.
@@ -86,12 +91,21 @@ export const ENDLESS = {
         graphics: true },
     d3d11: { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0 }),
         graphics: true },
+    // Its draws through a geometry shader: compute passes before each.
+    'd3d11-geometry': { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0,
+        geometry: true }), graphics: true },
     // The same with their memory where a game's lies, each address a number V8 boxes.
     'gl-high': { program: ()=>glFramesProgram({ frames, draws, stream: true, high: true }),
         graphics: true },
     // No list has these two yet: the translator leaves their ring routines "held" for seconds,
     // for as long as the machine is busy (`forcedSteps`), so a run is in one of two states.
     'd3d8-high': { program: ()=>d3d8FramesProgram({ frames, draws, high: true }), graphics: true },
+    // A game's level: draws by many shaders, each with textures and samplers of its own.
+    'd3d9-scene': { program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96,
+        materials: 4 }), graphics: true, settle: 9000 },
+    // The same where a big game's memory lies: past 1 GiB each address is a number V8 boxes.
+    'd3d9-scene-high': { program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96,
+        materials: 4, high: true }), graphics: true, settle: 9000 },
     'd3d9-high': { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true,
         high: true }), graphics: true },
 };

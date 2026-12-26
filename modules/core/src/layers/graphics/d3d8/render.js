@@ -35,7 +35,9 @@
  * upload, in integer arithmetic that is the same on every machine.
  */
 
-import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
+import {
+    ByteWindow, GuestSpan, putBytes, putRows, sourceFields, viewOf,
+} from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { wordsOf } from '../internal/buffer-words.js';
 import { RESERVE_BYTES, SETTLE_FRAMES, Use } from '../../cache/scratch.js';
@@ -88,9 +90,11 @@ import {
     readsNormal, tailOf, coordinateTransformOf, vertexTailOf,
 } from '../webgpu/internal/fixedfunction.js';
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
+import { ASTC_BLOCKS, hasFourthColour } from '../webgpu/internal/astc.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
 import { COMMAND_BYTES, RECORDING_BYTES } from '../internal/recorded.js';
+import { onNow } from '../../cache/scratch.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
@@ -1049,14 +1053,15 @@ function atiBlocks(format, width, height, out){
  * @param {string} format
  * @returns {string[]}
  */
-export const srgbViewFormats = format=>(/^(rgba8unorm|bgra8unorm|bc[1237]-rgba-unorm)$/.test(format)
-    ? [`${format}-srgb`] : []);
+export const srgbViewFormats = format=>(
+    /^(rgba8unorm|bgra8unorm|bc[1237]-rgba-unorm|astc-4x4-unorm)$/.test(format)
+        ? [`${format}-srgb`] : []);
 
 /**
  * @param {number} format  D3DFMT
  * @param {number} width @param {number} height  the surface's base level
- * @param {boolean} compressedTextures  whether the device keeps BC blocks at all;
- *           off, every level decodes to `COLOR_FORMAT` regardless of alignment
+ * @param {boolean | 'astc'} compressedTextures  whether the device keeps BC blocks, or ASTC's made
+ *           of them; off, every level decodes to `COLOR_FORMAT` regardless of alignment
  * @param {boolean} [float32]  whether the device keeps 32-bit floats whole
  * @returns {string} the WebGPU format a surface of it is created as
  */
@@ -1079,7 +1084,7 @@ export function gpuFormatOf(format, width, height, compressedTextures, float32 =
     {
         const compressed = COMPRESSED_FORMAT[format];
         return compressed && compressedTextures && blockAligned(width, height)
-            ? compressed
+            ? compressedTextures === 'astc' ? ASTC_BLOCKS : compressed
             : COLOR_FORMAT;
     }
     const depth = DEPTH_FORMAT[format];
@@ -1089,6 +1094,9 @@ export function gpuFormatOf(format, width, height, compressedTextures, float32 =
     }
     return depth;
 }
+
+/** Whether a surface of a format is of blocks. @param {string} format */
+const keepsBlocksOf = format=>/^(bc|astc)/.test(format);
 
 /** @param {string} format a WebGPU depth format */
 const hasStencil = format=>format.endsWith('stencil8');
@@ -1559,7 +1567,24 @@ export function createUniformArena(floats, hold){
     const generation = count=>{
         const held = hold('d3d/uniforms', count * 4);
         // A hold starts on a block of the cache: aligned for floats.
-        return { held, floats: new Float32Array(held.bytes.buffer, held.bytes.byteOffset, count) };
+        const made = { held, floats: new Float32Array(held.bytes.buffer, held.bytes.byteOffset,
+            count) };
+        held.renewed = buffer=>{
+            made.floats = onNow(made.floats, buffer);
+            made === current && renewBlocks(buffer);
+        };
+        return made;
+    };
+    /** The blocks laid in the current one; those of one outgrown go with their frame.
+     * @param {ArrayBufferLike} buffer */
+    const renewBlocks = buffer=>{
+        for (const { blocks: laidOut } of blocks.values())
+        {
+            for (const block of laidOut)
+            {
+                block.floats = onNow(block.floats, buffer);
+            }
+        }
     };
     // A clear or a present needs a frame even when no draw can get uniforms.
     /** @type {ReturnType<typeof generation> | null} */
@@ -2969,7 +2994,7 @@ const CONSTANT_FACTORS = new Set([14, 15]);
  * carries none, and the pass keeps whatever the last one set.
  *
  * @param {any} model
- * @returns {{ blendConstant?: number }}
+ * @returns {{ blendConstant?: { r: number, g: number, b: number, a: number } }}
  */
 function blendConstantOf(model){
     const rs = (/** @type {number} */ state)=>model.renderStates.get(state) ?? 0;
@@ -2980,9 +3005,14 @@ function blendConstantOf(model){
     const separate = rs(D3DRS9.SEPARATEALPHABLENDENABLE) !== 0;
     const factors = [rs(D3DRS.SRCBLEND), rs(D3DRS.DESTBLEND),
         ...(separate ? [rs(D3DRS9.SRCBLENDALPHA), rs(D3DRS9.DESTBLENDALPHA)] : [])];
-    return factors.some(factor=>CONSTANT_FACTORS.has(factor))
-        ? { blendConstant: (model.renderStates.get(D3DRS9.BLENDFACTOR) ?? 0xffffffff) >>> 0 }
-        : {};
+    if (!factors.some(factor=>CONSTANT_FACTORS.has(factor)))
+    {
+        return {};
+    }
+    // As WebGPU takes it: 32 bits read out of a state at every draw are an object each time.
+    const argb = model.renderStates.get(D3DRS9.BLENDFACTOR) ?? 0xffffffff;
+    return { blendConstant: { r: (argb >>> 16 & 0xff) / 255, g: (argb >>> 8 & 0xff) / 255,
+        b: (argb & 0xff) / 255, a: (argb >>> 24) / 255 } };
 }
 
 /** The stencil render states, the same numbers in Direct3D 8 and 9. */
@@ -3482,6 +3512,8 @@ const CLEAR_STRIDE = 20;
  *     so this is what lets the same draw be removed from two runs and the
  *     frames compared -- which is the only way to see what one draw paints.
  * @property {boolean} [compressedTextures]
+ * @property {boolean} [astcTextures]  the device samples ASTC and not BC: DXT is kept as blocks of
+ *     it, but a texture with a texel of DXT1's fourth colour (`webgpu/internal/astc.js`)
  *     Whether a DXT surface uploads as BC blocks (true, when its base is also
  *     block-aligned) or decodes to `bgra8unorm` (false, the default). Never
  *     whether a DXT surface may be created -- that is the device's to say.
@@ -3526,6 +3558,15 @@ const uploadsOf = own=>({
             locks })=>({ id, label, size, writes, written, marked, renames, discards, locks })),
 });
 
+/** A texture not drawn with yet, or none. */
+const SAMPLED_PLAIN = Object.freeze({ ones: 0, compared: false, depthRead: false });
+/** @param {number} format @returns {import('./sampling.js').SampledAs} */
+const sampledAsFormat = format=>{
+    const depthRead = FORMAT_INFO[format]?.driver === 'INTZ';
+    return { ones: sampledOnes(format), depthRead,
+        compared: FORMAT_INFO[format]?.depth === true && !depthRead };
+};
+
 /**
  * @param {RendererOptions} options
  * @returns {any}
@@ -3560,7 +3601,7 @@ export function createRenderer(options){
      *     watch: { take: (address: number, length: number) => number[] },
      *     dirty: import('../webgpu/internal/changed.js').PageMarks,
      *     stale: import('../webgpu/internal/changed.js').PageMarks,
-     *     parts: Map<number, number[]> | undefined, storages: any[] }>}
+     *     parts: import('../webgpu/internal/changed.js').SentParts | undefined, storages: any[] }>}
      */
     const writtenPages = new WeakMap();
     /** @type {number[]} */
@@ -3653,13 +3694,17 @@ export function createRenderer(options){
             return before;
         }
         const tracked = { page, offset, gpu, watch,
+            // For the calls that take it whole: set after none, the field keeps the number as
+            // the object it is, and hands on that one.
+            address: /** @type {number | null} */ (null),
             dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
             stale: pageMarksOf(base, buffer.length, moved && !watch.brought),
-            /** @type {Map<number, number[]> | undefined} */
+            /** @type {import('../webgpu/internal/changed.js').SentParts | undefined} */
             parts: undefined,
             /** What was made of each storage of the buffer, the newest last. @type {any[]} */
             storages: moved ? known.storages : [] };
+        tracked.address = base;
         tracked.storages.push(tracked);
         if (tracked.storages.length > STORAGES_WATCHED)
         {
@@ -3747,7 +3792,8 @@ export function createRenderer(options){
     /** How many texture stages a fixed-function draw keeps (`app.debug.stageLimit`), -1 all. */
     const stageLimit = ()=>(typeof liveDump?.stageLimit === 'number' ? liveDump.stageLimit : -1);
     const probeTexture = options.probeTexture ?? null;
-    const compressedTextures = options.compressedTextures === true;
+    const compressedTextures = options.compressedTextures === true
+        || (options.astcTextures === true ? 'astc' : false);
     // A device made with `clip-distances` clips by the distances a vertex
     // stage gives it; every other draws a clipped primitive's fragments and
     // discards the ones a plane cuts away.
@@ -3815,15 +3861,15 @@ export function createRenderer(options){
     /** @type {WeakMap<object, any>} d3d8 texture -> { gpu, dirty, ... } */
     const textures = new WeakMap();
     /**
-     * The channels a bound texture samples as one that its GPU texture lacks,
-     * by its format (`sampledOnes`): what every path that samples it fills.
-     * Kept by the texture (`ones`): asked for each sampler of every shader
-     * draw, and the format table is keyed by four-character codes too.
+     * What a bound texture is sampled as, by its format, which it keeps: asked for each sampler
+     * of every shader draw, so told by its record whole.
      *
-     * @param {any} texture
-     * @returns {number}
+     * @param {any} texture @returns {import('./sampling.js').SampledAs}
      */
-    const onesOfTexture = texture=>(texture ? textures.get(texture)?.ones ?? 0 : 0);
+    const sampledAsOf = texture=>(texture ? textures.get(texture)?.sampledAs ?? SAMPLED_PLAIN
+        : SAMPLED_PLAIN);
+    /** The channels it samples as one that its GPU texture lacks. @param {any} texture */
+    const onesOfTexture = texture=>sampledAsOf(texture).ones;
     /** @type {WeakMap<object, number>} a level's surface -> which level it is */
     const surfaceLevels = new WeakMap();
     /** @type {WeakMap<object, number>} a cube face's surface -> which face it is */
@@ -5518,12 +5564,12 @@ export function createRenderer(options){
      * @returns {number}  how many numbers it wrote into `UNSENT_SPANS`, two a span
      */
     const unsentSpans = (tracked, source, from, to, low = from, high = to)=>{
-        let count = tracked.watch.brought?.(source.base, source.length, UNSENT_SPANS) ?? 0;
+        let count = tracked.watch.brought?.(tracked.address, source.length, UNSENT_SPANS) ?? 0;
         let found = 0;
         for (let index = 0; index < count; index += 2)
         {
-            const start = Math.max(UNSENT_SPANS[index], low);
-            const end = Math.min(UNSENT_SPANS[index + 1], high);
+            const start = Math.max(UNSENT_SPANS[index], low) | 0;
+            const end = Math.min(UNSENT_SPANS[index + 1], high) | 0;
             if (end > start)
             {
                 UNSENT_SPANS[found++] = start;
@@ -5531,11 +5577,11 @@ export function createRenderer(options){
                 if (tracked.dirty.size > 0)
                 {
                     // Sent with this: not again as a page written.
-                    writtenSpans(tracked, source.base, source.length, start, end);
+                    writtenSpans(tracked, source.length, start, end);
                 }
             }
         }
-        count = writtenSpans(tracked, source.base, source.length, from, to);
+        count = writtenSpans(tracked, source.length, from, to);
         for (let index = 0; index < count; index++)
         {
             UNSENT_SPANS[found++] = WRITTEN_SPANS[index];
@@ -5587,8 +5633,8 @@ export function createRenderer(options){
     const takeWritten = (source, gpu, tracked, from, to)=>{
         if (tracked.stale.size > 0)
         {
-            tracked.stale.take(Math.floor((source.base + from) / 4096),
-                Math.floor((source.base + to - 1) / 4096), tracked.dirty);
+            tracked.stale.take(tracked.page + Math.floor((tracked.offset + from) / 4096),
+                tracked.page + Math.floor((tracked.offset + to - 1) / 4096), tracked.dirty);
         }
         const count = unsentSpans(tracked, source, from, to, 0, source.length);
         if (count > 0)
@@ -5611,7 +5657,7 @@ export function createRenderer(options){
         // One in guest memory alone has no copy here: a later draw of the run may read it again.
         if (count > 0 && !system)
         {
-            tookIn?.(source.base, source.length);
+            tookIn?.(tracked.address, source.length);
         }
     };
 
@@ -5987,8 +6033,9 @@ export function createRenderer(options){
                 surfaces.set(surface, made);
                 return made;
             }
-            const format = gpuFormatOf(desc.Format, desc.Width, desc.Height, compressedTextures,
-                float32);
+            // ASTC's blocks are a texture's alone: whether DXT1's fourth colour comes is not known.
+            const format = gpuFormatOf(desc.Format, desc.Width, desc.Height,
+                compressedTextures === true, float32);
             made = backend.createSurface({
                 width: desc.Width,
                 height: desc.Height,
@@ -6013,14 +6060,12 @@ export function createRenderer(options){
         if (dirtyTargets.delete(surface))
         {
             const desc = describe(surface);
-            const keepsBlocks = COMPRESSED_FORMAT[desc.Format] !== undefined && compressedTextures
-                && blockAligned(desc.Width, desc.Height);
             uploadTexels(made, {
                 format: made.format,
                 mipLevel: 0,
                 width: desc.Width,
                 height: desc.Height,
-            }, true, surface.base, desc.Format, surface.pitch, keepsBlocks);
+            }, true, surface.base, desc.Format, surface.pitch, keepsBlocksOf(made.format));
         }
         return made;
     };
@@ -6208,6 +6253,7 @@ export function createRenderer(options){
         keepsBlocks = false, inspect = null)=>
     {
         const { width, height, mipLevel } = upload;
+        const blocks = upload.format === ASTC_BLOCKS ? S3TC_OF[format] : undefined;
         const rows = height * (upload.depth ?? 1);
         const info = FORMAT_INFO[format];
         const wide = info.wide;
@@ -6254,7 +6300,7 @@ export function createRenderer(options){
             }
             (frame.texels ??= []).push(key);
             frame.bytes += length;
-            frame.commands.push({ kind: 'upload', surface, ...upload, key });
+            frame.commands.push({ kind: 'upload', surface, ...upload, blocks, key });
             return;
         }
         /** @param {Uint8Array} data @param {number} top @param {number} tall */
@@ -6265,6 +6311,7 @@ export function createRenderer(options){
             width: upload.width,
             height: tall,
             data,
+            blocks,
             ...(upload.layer || upload.x || top ? { origin: { x: upload.x ?? 0,
                 y: top, z: upload.layer ?? 0 } } : {}),
             ...(upload.depth ? { depthOrArrayLayers: upload.depth } : {}),
@@ -6360,20 +6407,16 @@ export function createRenderer(options){
      * @param {Uint8Array} out @param {number} row @param {number} stride @param {number} rows
      */
     const packRows = (address, direct, out, row, stride, rows)=>{
+        if (direct)
+        {
+            putRows(out, 0, row, direct, 0, stride, row, rows);
+            return;
+        }
         const chunk = stride === row ? row * rows : row;
         const runs = stride === row ? 1 : rows;
         for (let run = 0; run < runs; run++)
         {
-            const offset = run * stride;
-            if (direct)
-            {
-                writeRange(out, run * row, runs === 1 ? direct
-                    : direct.subarray(offset, offset + row));
-            }
-            else
-            {
-                guest.snapshot(address + offset, chunk, out.subarray(run * row, run * row + chunk));
-            }
+            guest.snapshot(address + run * stride, chunk, out, run * row);
         }
     };
 
@@ -6860,6 +6903,43 @@ export function createRenderer(options){
     };
 
     /**
+     * Whether a level to go up has a texel of DXT1's fourth colour, which ASTC's blocks have no
+     * place for.
+     *
+     * @param {any} texture @param {any} record
+     */
+    const givenFourthColour = (texture, record)=>{
+        for (const subresource of record.dirtyLevels)
+        {
+            const level = subresource % record.levels;
+            const base = texture.levelBase(Math.floor(subresource / record.levels), level);
+            if (hasFourthColour(texelsFrom(base, record.format, levelExtent(record.width, level),
+                levelExtent(record.height, level), undefined, false, 4, true)))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** A texture kept as texels for good: one of blocks goes, and all it held goes up again.
+     * @param {any} record */
+    const decodedFromNow = record=>{
+        record.decoded = true;
+        if (record.gpu)
+        {
+            retiring.push(record.gpu);
+            record.gpu = null;
+            record.levelSurfaces = undefined;
+            record.dirty = true;
+            contentVersion++;
+            for (let subresource = 0; subresource < record.levels * record.faces; subresource++)
+            {
+                record.dirtyLevels.add(subresource);
+            }
+        }
+    };
+
+    /**
      * The GPU texture behind a d3d8 texture, with level zero uploaded if the
      * program has written it since the last draw that read it.
      *
@@ -6879,10 +6959,16 @@ export function createRenderer(options){
                 usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
             return record;
         }
+        if (compressedTextures === 'astc' && record.dirtyLevels.size > 0
+            && record.decoded !== true && S3TC_OF[record.format] === 'dxt1'
+            && givenFourthColour(texture, record))
+        {
+            decodedFromNow(record);
+        }
         if (!record.gpu)
         {
             const format = gpuFormatOf(record.format, record.width, record.height,
-                compressedTextures, float32);
+                record.decoded !== true && compressedTextures, float32);
             record.gpu = backend.createSurface({
                 width: record.width,
                 height: record.height,
@@ -6914,14 +7000,12 @@ export function createRenderer(options){
                 || (record.usedIn !== undefined && record.usedIn >= submittedFrames);
             frameStats.uploads++;
             record.uploads = (record.uploads || 0) + 1;
-            const gpuFormat = gpuFormatOf(record.format, record.width, record.height,
-                compressedTextures, float32);
+            const gpuFormat = record.gpu.format;
             // The base level's size, not each mip's, decides the whole
             // texture's path: WebGPU already refused (and gpuFormatOf already
             // fell back) on the base alone, so every level -- mips round down
             // further still -- follows the same choice.
-            const keepsBlocks = COMPRESSED_FORMAT[record.format] !== undefined
-                && compressedTextures && blockAligned(record.width, record.height);
+            const keepsBlocks = keepsBlocksOf(gpuFormat);
             for (const subresource of [...record.dirtyLevels].sort((left, right)=>left - right))
             {
                 const level = subresource % record.levels;
@@ -7674,19 +7758,16 @@ export function createRenderer(options){
      * @param {any} texture
      * @returns {boolean}
      */
-    const comparedTexture = texture=>!!texture
-        && FORMAT_INFO[textures.get(texture)?.format]?.depth === true
-        && !depthReadTexture(texture);
+    const comparedTexture = texture=>sampledAsOf(texture).compared;
     /**
      * Whether a texture is a depth buffer whose depth is read as it is (D3DFMT INTZ).
      *
      * @param {any} texture
      * @returns {boolean}
      */
-    const depthReadTexture = texture=>!!texture
-        && FORMAT_INFO[textures.get(texture)?.format]?.driver === 'INTZ';
-    const { samplingOf } = createSamplings({ onesOf: onesOfTexture, compared: comparedTexture,
-        depthRead: depthReadTexture });
+    const depthReadTexture = texture=>sampledAsOf(texture).depthRead;
+    const { samplingOf } = createSamplings({ sampledAsOf,
+        keeps: keepStates && options.keepSampled !== false });
 
     /**
      * The sampler of a depth read as it is: the stage's addressing and no filter, which WebGPU
@@ -7861,7 +7942,7 @@ export function createRenderer(options){
         }
         else
         {
-            samplerBindings = samplerBindingsOf(model, pieces, samplerPlan);
+            samplerBindings = samplerBindingsOf(model, samplerPlan);
             drawSampled.keepList(samplerBindings, samplerPlan, srgbHonoured.value, lodOf);
         }
         const arena = ensureFrame().arena;
@@ -7941,15 +8022,13 @@ export function createRenderer(options){
     };
 
     /**
-     * The textures, views and samplers a shader draw binds, as the list its
-     * pieces handed out last when every one of them is the same -- a draw's
-     * command keeps the list, and the list is never written into -- or a new
-     * one.
+     * The textures, views and samplers a shader draw binds, in the list every such draw of as
+     * many fills again: `record` copies them into its command.
      *
-     * @param {RenderModel} model @param {any} pieces @param {any[]} samplerPlan
+     * @param {RenderModel} model @param {any[]} samplerPlan
      * @returns {any[]}
      */
-    const samplerBindingsOf = (model, pieces, samplerPlan)=>{
+    const samplerBindingsOf = (model, samplerPlan)=>{
         for (let index = 0; index < samplerPlan.length; index++)
         {
             const planned = samplerPlan[index];
@@ -7977,89 +8056,41 @@ export function createRenderer(options){
             boundViews[index] = view;
             boundSamplers[index] = sampler;
         }
-        return boundBindings(pieces, samplerPlan);
+        return boundBindings(programBindings, samplerPlan);
     };
 
     /**
-     * `boundTextures`, `boundViews` and `boundSamplers` as the bindings of a plan: the list its
-     * pieces handed out last where it is the same, one of the plan's last, or a new one.
+     * `boundTextures`, `boundViews` and `boundSamplers` as the bindings of a plan.
      *
-     * @param {any} pieces @param {any[]} samplerPlan
+     * @param {any[][]} lists  the lists written over, one of each length
+     * @param {any[]} samplerPlan
      * @returns {any[]}
      */
-    const boundBindings = (pieces, samplerPlan)=>{
-        const last = pieces.samplerBindings;
-        let same = last !== null && last.length === samplerPlan.length;
-        for (let index = 0; same && index < samplerPlan.length; index++)
+    const boundBindings = (lists, samplerPlan)=>{
+        const bindings = bindingListOf(lists, samplerPlan.length);
+        for (let index = 0; index < bindings.length; index++)
         {
-            same = last[index].texture === boundTextures[index]
-                && last[index].view === boundViews[index]
-                && last[index].sampler === boundSamplers[index];
+            const planned = samplerPlan[index];
+            const texture = boundTextures[index];
+            const bound = bindings[index];
+            bound.stage = planned.stage;
+            bound.binding = planned.binding;
+            bound.texture = texture;
+            bound.record = texture ? textures.get(texture) : null;
+            bound.view = boundViews[index];
+            bound.sampler = boundSamplers[index];
+            bound.placeholder = !texture;
         }
-        if (same)
-        {
-            return last;
-        }
-        // A list these bindings were given lately, under this plan: a scene's draws move
-        // among a few textures, and a list made at each change was a draw's garbage.
-        let recent = madeBindings.get(samplerPlan);
-        if (recent === undefined)
-        {
-            recent = { lists: [], next: 0 };
-            madeBindings.set(samplerPlan, recent);
-        }
-        let made = keptBindingsOf(recent.lists, samplerPlan.length);
-        if (made === undefined)
-        {
-            made = samplerPlan.map((/** @type {any} */ planned, /** @type {number} */ index)=>({
-                stage: planned.stage,
-                binding: planned.binding,
-                texture: boundTextures[index],
-                record: boundTextures[index] ? textures.get(boundTextures[index]) : null,
-                view: boundViews[index],
-                sampler: boundSamplers[index],
-                placeholder: !boundTextures[index],
-            }));
-            recent.lists[recent.next] = made;
-            recent.next = (recent.next + 1) % BINDING_LISTS_KEPT;
-        }
-        pieces.samplerBindings = made;
-        return made;
+        return bindings;
     };
     /**
-     * The last lists `samplerBindingsOf` made under each plan, at most
-     * `BINDING_LISTS_KEPT`, the oldest replaced first: a list for every set of
-     * textures met would grow with the scene's textures to the power of its
-     * samplers.
-     *
-     * @type {WeakMap<object, { lists: any[][], next: number }>}
+     * The last shader draw's bindings, and those of the last through one shader and the fixed
+     * function: apart, as `drawSampled` answers with the first's while nothing changed.
+     * @type {any[][]}
      */
-    const madeBindings = new WeakMap();
-    const BINDING_LISTS_KEPT = 16;
-    /**
-     * The kept list whose first `count` bindings are `boundTextures`,
-     * `boundViews` and `boundSamplers`, if one is.
-     *
-     * @param {any[][]} lists @param {number} count @returns {any[] | undefined}
-     */
-    const keptBindingsOf = (lists, count)=>{
-        for (let at = 0; at < lists.length; at++)
-        {
-            const list = lists[at];
-            let index = 0;
-            while (index < count && list[index].texture === boundTextures[index]
-                && list[index].view === boundViews[index]
-                && list[index].sampler === boundSamplers[index])
-            {
-                index++;
-            }
-            if (index === count)
-            {
-                return list;
-            }
-        }
-        return undefined;
-    };
+    const programBindings = [];
+    /** @type {any[][]} */
+    const mixedBindings = [];
     /**
      * The constants the last draw laid, each stage's and the fixed function's block, which a
      * draw of the same bits reads again; off, every draw takes blocks of its own.
@@ -8243,9 +8274,10 @@ export function createRenderer(options){
      * @type {any[]}
      */
     const NO_TEXTURES = /** @type {any[]} */ (/** @type {unknown} */ (Object.freeze([])));
-    /** @returns {{ source: any, vertexBlocks: UniformBlock[], pixelBlocks: UniformBlock[], samplerBindings: any[], held: any }} */
+    /** @returns {{ source: any, vertexBlocks: UniformBlock[], pixelBlocks: UniformBlock[],
+     *     samplerBindings: any[], held: any, bindingLists: any[][] }} */
     const blankProgram = ()=>({ source: null, vertexBlocks: [], pixelBlocks: [],
-        samplerBindings: [], held: null });
+        samplerBindings: [], held: null, bindingLists: [] });
     /** @type {PreparedDraw} */
     const throughShaders = { version: undefined, contentVersion: 0, stride: 0, topology: '',
         state: /** @type {any} */ (null), uniforms: EMPTY_BLOCK, template: null,
@@ -8531,10 +8563,8 @@ export function createRenderer(options){
             // The bytecode itself, for a frame dump to name what a draw ran.
             tokens: { vertex: /** @type {any} */ (program.vertexShader)?.tokens ?? null,
                 pixel: /** @type {any} */ (pixelShader)?.tokens ?? null },
-            // The bindings handed out last, and the recording and index of the
-            // pipeline in it: kept with the pieces, where a draw's own
-            // preparation is made for it alone.
-            samplerBindings: null,
+            // The recording the pipeline was asked for in, and its index there: kept with the
+            // pieces, where a draw's own preparation is made for it alone.
             pipelineKey: null,
             usedAt: 0,
             recordedIn: 0,
@@ -8625,7 +8655,7 @@ export function createRenderer(options){
             boundViews[index] = texture ? stageViewOf(texture, model, index) : placeholderView();
             boundSamplers[index] = plan[index].sampler;
         }
-        const samplerBindings = boundBindings(pieces, plan);
+        const samplerBindings = boundBindings(mixedBindings, plan);
         const arena = ensureFrame().arena;
         formVertexConstants(model, program, pieces.vertex);
         const vertexBlocks = layConstants(program.vertexConstants, pieces.vertex, keptVertex,
@@ -8743,8 +8773,7 @@ export function createRenderer(options){
             sampling: cascade.textures.map(texture=>texture !== null),
             // The textures the draw being prepared samples, by stage.
             sampled: [],
-            samplerBindings: null,
-            plan: cascade.stages.map((stage, index)=>({ stage: index, binding: undefined,
+            plan: cascade.stages.map((stage, index)=>({ stage: index, binding: index * 2,
                 sampler: stage.dimension === 'shadow'
                     ? comparisonSamplerFor(model.stageStates(index))
                     : samplerFor(model.stageStates(index)) })),
@@ -9606,8 +9635,9 @@ export function createRenderer(options){
             program.source = from.source;
             copyList(program.vertexBlocks, from.vertexBlocks);
             copyList(program.pixelBlocks, from.pixelBlocks);
-            // The same list its stages bind.
-            program.samplerBindings = bindings;
+            // The command's own, the list prepared being the next draw's too.
+            program.samplerBindings = command.stageBindings
+                = keptBindings(program.bindingLists, bindings);
             program.held = from.held;
         }
         // Copied into the command's own bindings: the geometry's are the
@@ -9757,6 +9787,34 @@ export function createRenderer(options){
         ownIndices: { gpu: /** @type {any} */ (null), offset: 0, format: '' },
         ownProgram: blankProgram(),
     });
+    /**
+     * The list of `count` bindings among `lists`, made the first time and written over from
+     * then on.
+     *
+     * @param {any[][]} lists @param {number} count
+     */
+    const bindingListOf = (lists, count)=>{
+        // Of that length alone: every command has lists of its own.
+        return lists[count] ??= Array.from({ length: count }, ()=>({ stage: 0, binding: 0,
+            texture: null, record: null, view: null, sampler: null, placeholder: false }));
+    };
+    /** @param {any[][]} lists  a command's @param {readonly any[]} from */
+    const keptBindings = (lists, from)=>{
+        const into = bindingListOf(lists, from.length);
+        for (let index = 0; index < from.length; index++)
+        {
+            const own = into[index];
+            const bound = from[index];
+            own.stage = bound.stage;
+            own.binding = bound.binding;
+            own.texture = bound.texture;
+            own.record = bound.record;
+            own.view = bound.view;
+            own.sampler = bound.sampler;
+            own.placeholder = bound.placeholder;
+        }
+        return into;
+    };
     /** @template T @param {T[]} into @param {readonly T[]} from */
     const copyList = (into, from)=>{
         if (into.length !== from.length)
@@ -10017,33 +10075,32 @@ export function createRenderer(options){
     const fixedUniformSlot = { buffer: null, offset: 0, size: 0, dynamicOffset: 0 };
 
     /**
-     * A shader draw's samplers as the entries of its group, made once for each
-     * list of bindings, which a draw that binds what the one before bound
-     * shares with it. They are kept on the list itself (`groupEntries`), as a
-     * fixed-function draw's are: a WeakMap beside the lists cost a lookup a
-     * draw and an entry for each new list, which the collector then had to
-     * clear.
+     * A shader draw's samplers as the entries of its group: one list per length, written for
+     * each draw, as the group is looked up and made from them at once.
      *
-     * @param {{ view: any, sampler: any, binding?: number }[]} samplerBindings
+     * @param {{ view: any, sampler: any, binding: number }[]} samplerBindings
      */
     const samplerEntriesOf = samplerBindings=>{
-        const held = /** @type {{ groupEntries?: { binding: number, resource: any }[] }} */ (
-            /** @type {unknown} */ (samplerBindings));
-        let entries = held.groupEntries;
-        if (entries === undefined)
+        while (samplerEntryLists.length <= samplerBindings.length)
         {
-            entries = [];
-            for (let index = 0; index < samplerBindings.length; index++)
-            {
-                const bound = samplerBindings[index];
-                const binding = bound.binding ?? index * 2;
-                entries.push({ binding, resource: bound.view },
-                    { binding: binding + 1, resource: bound.sampler });
-            }
-            held.groupEntries = entries;
+            samplerEntryLists.push(Array.from({ length: samplerEntryLists.length * 2 },
+                ()=>({ binding: 0, resource: null })));
+        }
+        const entries = samplerEntryLists[samplerBindings.length];
+        for (let index = 0; index < samplerBindings.length; index++)
+        {
+            const bound = samplerBindings[index];
+            const view = entries[index * 2];
+            const sampler = entries[index * 2 + 1];
+            view.binding = bound.binding;
+            view.resource = bound.view;
+            sampler.binding = bound.binding + 1;
+            sampler.resource = bound.sampler;
         }
         return entries;
     };
+    /** @type {{ binding: number, resource: any }[][]} */
+    const samplerEntryLists = [];
 
     /** @type {WeakMap<object, number>} */
     const surfaceIds = new WeakMap();
@@ -11398,7 +11455,7 @@ export function createRenderer(options){
                 id: `t${nextTextureId++}`,
                 // The frame whose draws counted it (`frameStats.textures`).
                 countedIn: -1,
-                ones: sampledOnes(desc.format),
+                sampledAs: sampledAsFormat(desc.format),
                 ...desc,
             };
             textures.set(texture, entry);
@@ -11543,7 +11600,7 @@ export function createRenderer(options){
             const entry = textures.get(resource);
             const { format } = entry ?? { format: describe(resource).Format };
             const { width, height, levels } = share.size;
-            const stored = gpuFormatOf(format, width, height, compressedTextures, float32);
+            const stored = gpuFormatOf(format, width, height, compressedTextures === true, float32);
             const descriptor = { width, height, format: stored,
                 viewFormats: srgbViewFormats(stored),
                 ...narrowed(format), mipLevelCount: levels, label: 'shared',
@@ -11642,6 +11699,16 @@ export function createRenderer(options){
             if (!onGpu(source) || !onGpu(destination))
             {
                 return false;
+            }
+            // DXT1 has two forms on a device of ASTC, and what a copy brings is in no guest memory
+            // to be sent again in the other: a texture is of texels from its first copy on.
+            for (const surface of compressedTextures === 'astc' ? [source, destination] : [])
+            {
+                const given = textures.get(surface);
+                if (given && given.decoded !== true && S3TC_OF[given.format] === 'dxt1')
+                {
+                    decodedFromNow(given);
+                }
             }
             const from = surfaceFor(source);
             const into = surfaceFor(destination);
@@ -13198,10 +13265,9 @@ export function createRenderer(options){
         {
             pass.setStencilReference(stencil.ref);
         }
-        const constant = command.state?.blendConstant;
-        if (constant !== undefined)
+        if (command.state?.blendConstant !== undefined)
         {
-            pass.setBlendColour(constant);
+            pass.setBlendConstant(command.state.blendConstant);
         }
     }
 
@@ -13276,6 +13342,7 @@ export function createRenderer(options){
             width: command.width,
             height: command.height,
             data,
+            blocks: command.blocks,
             staging: true,
             ...(command.layer || command.x || command.y ? { origin: { x: command.x ?? 0,
                 y: command.y ?? 0, z: command.layer ?? 0 } } : {}),
@@ -13676,7 +13743,7 @@ export function createRenderer(options){
                 // The target as this draw left it. The copy closes the pass,
                 // so one that keeps what is there is opened for the rest.
                 command.check.snapshot = frame.snapshot(opened.target);
-                if (command.check.sampled && !String(command.check.sampled.format).startsWith('bc'))
+                if (command.check.sampled && !keepsBlocksOf(String(command.check.sampled.format)))
                 {
                     command.check.sampledShot = frame.snapshot(command.check.sampled);
                 }

@@ -36,11 +36,11 @@ function frame(gpu, next){
     const depths = ['depth24plus', 'depth24plus-stencil8'].map(format=>device.createTexture({
         size: { width: 64, height: 64 }, format, usage: 0x10, label: format }));
     const blocks = device.createTexture({ size: { width: 8, height: 8 },
-        format: 'bc1-rgba-unorm' });
+        format: 'bc1-rgba-unorm', usage: of([3, 3, 1]), mipLevelCount: 2 });
     const viewOf = (/** @type {any} */ texture)=>texture.createView(of([undefined,
         { baseMipLevel: 0, mipLevelCount: 1 }, { baseMipLevel: 1, mipLevelCount: 1 },
         { aspect: 'depth-only' }, { aspect: 'stencil-only' }]));
-    const buffers = [0, 1].map(()=>device.createBuffer({ size: 64, usage: 4 }));
+    const buffers = [0, 1].map(()=>device.createBuffer({ size: 64, usage: 12 }));
     next(6) === 0 && buffers[1].destroy();
     const face = { compare: 'always', passOp: of(['keep', 'replace']) };
     const pipeline = ()=>({ descriptor: { vertex: { buffers: new Array(next(3)).fill({}) },
@@ -67,9 +67,9 @@ function frame(gpu, next){
                 ()=>opened.draw(3), ()=>opened.setScissorRect(0, 0, 8, 8)])();
         }
         opened.end();
-        of([()=>encoder.copyBufferToBuffer(buffers[0], 0, buffers[1], 0, 16),
+        of([()=>encoder.copyBufferToBuffer(buffers[0], 0, buffers[1], 0, of([16, 16, 18])),
             ()=>encoder.copyTextureToTexture({ texture: blocks, origin: { x: of([0, 2]), y: 0 } },
-                { texture: blocks }, of([{ width: 4, height: 4 }, [2, 4]])),
+                { texture: blocks, mipLevel: 1 }, of([{ width: 4, height: 4 }, [2, 4]])),
             ()=>{}])();
     }
     queue.submit([encoders[1].finish(), encoders[0].finish()]);
@@ -91,7 +91,7 @@ test('the device that holds nothing refuses what the recording one does, word fo
         assert.deepEqual([still.stats.draws, still.stats.bindGroups, still.stats.submits],
             [records.stats.draws, records.stats.bindGroups, records.stats.submits]);
     }
-    assert.equal(kinds.size, 9, `each rule was met: ${[...kinds].join('; ')}`);
+    assert.equal(kinds.size, 11, `each rule was met: ${[...kinds].join('; ')}`);
 });
 
 test('a standing frame makes nothing in it', async()=>{
@@ -99,7 +99,8 @@ test('a standing frame makes nothing in it', async()=>{
     const target = device.createTexture({ size: { width: 64, height: 64 }, format: 'rgba8unorm',
         usage: 0x10 });
     const view = target.createView();
-    const buffer = device.createBuffer({ size: 256, usage: 4 });
+    const buffer = device.createBuffer({ size: 256, usage: 12 });
+    const other = device.createBuffer({ size: 256, usage: 12 });
     const pipeline = device.createRenderPipeline({ vertex: { buffers: [{ arrayStride: 16,
         attributes: [] }] } });
     const group = device.createBindGroup({ entries: [{ binding: 0, resource: { buffer } }] });
@@ -122,7 +123,7 @@ test('a standing frame makes nothing in it', async()=>{
         pass.end();
         shown.colorAttachments[0].view = screen.getCurrentTexture().createView();
         encoder.beginRenderPass(shown).end();
-        encoder.copyBufferToBuffer(buffer, 0, buffer, 128, 64);
+        encoder.copyBufferToBuffer(buffer, 0, other, 128, 64);
         list[0] = encoder.finish();
         queue.submit(list);
     }, { calls: 1000 });

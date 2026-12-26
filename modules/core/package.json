@@ -117,6 +117,7 @@
     "src/layers/win32/kernel32/collation.js",
     "src/layers/win32/kernel32/datetime-format.js",
     "src/layers/win32/kernel32/drives.js",
+    "src/layers/win32/kernel32/due-time.js",
     "src/layers/win32/kernel32/filetime.js",
     "src/layers/win32/kernel32/languages.js",
     "src/layers/win32/kernel32/lcmap.js",
@@ -212,6 +213,7 @@
     "src/layers/log/internal/journal.js",
     "src/layers/log/internal/shared-journal.js",
     "src/system/buffer-now.js",
+    "src/system/names-held.js",
     "src/process/module-table.js"
   ],
   "dependencies": {

@@ -1250,7 +1250,7 @@ export function stateList(values){
  * @property {'bool' | 'int' | 'enum' | 'float'} kind
  * @property {number[]} values
  * @property {boolean} [normalised]
- * @property {boolean} [counted]  its changes raise the context's version (`StateValues`)
+ * @property {import('../internal/mark.js').Mark | null} [counted]  what its changes raise (`StateValues`)
  */
 
 /**
@@ -1266,7 +1266,7 @@ export function createDefaultState(inputs){
             kind: entry.kind,
             values: stateList(resolveStateDefault(entry, inputs)),
             normalised: entry.normalised,
-            counted: false,
+            counted: null,
         });
     }
     return state;

@@ -29,7 +29,7 @@ import { pageFlagsAt } from './layout.js';
 import { inRuns } from './page-runs.js';
 import { GUEST_PAGE, PageFlag } from './pages.js';
 import { SUMMARY_PARTS, eachCall, summaryOf, usesX87 } from './summary.js';
-import { spansOf } from './region-words.js';
+import { BLOCKS, WIDTHS } from './region-words.js';
 
 /** A page code is never formed on. */
 const SHUT = PageFlag.VOLATILE | PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE;
@@ -94,9 +94,10 @@ export const compiledAs = ({ checked, precision, floats, frameFallback, ownWindo
  * @param {{ summary: import('./summary.js').RegionSummary, entryTop: number, x87: boolean }}
  *     first @param {(key: number) => void} each */
 export function eachKey({ summary, entryTop, x87 }, each){
-    for (const [start] of spansOf(summary, 0, SUMMARY_PARTS))
+    const top = x87 ? entryTop : ANY_TOP;
+    for (let i = 0; i < summary[BLOCKS]; i++)
     {
-        each(keyOf(start, x87 ? entryTop : ANY_TOP));
+        each(keyOf(summary[SUMMARY_PARTS + WIDTHS[BLOCKS] * i], top));
     }
 }
 
@@ -137,6 +138,19 @@ const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet(),
 const RUNS = [];
 /** @type {[string, number][]} */
 const NO_REFUSED = [];
+
+/** What is told of a region made and the job it is emitted by, in one: a batch's are the next
+ * one's too, as a translator writes the first out and emits by the second before it.
+ * @typedef {Extract<First, { hash: string }> & import('./emit-built.js').RelinkJob
+ *     & { formable: number[] }} Made */
+/** @returns {Made} */
+const newRecord = ()=>({ entry: 0, entryTop: 0, hash: '', x87: false, summary: NO_SUMMARY,
+    refused: NO_REFUSED, copies: false, checked: false, formable: [], frameFallback: undefined,
+    ownWindows: undefined, precision: undefined, floats: undefined, stops: undefined,
+    bases: undefined, missed: undefined, targets: undefined });
+const NO_SUMMARY = new Uint32Array(0);
+/** @type {Made[]} */
+const RECORDS = [];
 
 const NO_BYTES = new Uint8Array(0);
 
@@ -209,6 +223,7 @@ class Batch {
     job = null;
     entry = 0;
     onStubs = false;
+    apart = false;
 
     /** @param {Request} request @param {Claims | null} claims */
     begin(request, claims){
@@ -227,7 +242,7 @@ class Batch {
         this.words = stacks !== null && 'at' in stacks
             ? new Int32Array(around.buffer, stacks.at, LOW_PAGES / 32) : null;
         this.running = held === null ? null : { ...createHeldReader(held), switchOnce };
-        this.shared = formShared();
+        this.shared.clear();
         this.options = { ...form, records: false, once: true, translatable: this.translatable };
         this.surroundings.seen = this.marks === null ? null : this.ran;
         this.surroundings.running = this.running;
@@ -257,7 +272,6 @@ class Batch {
         this.running = this.job = this.surroundings.running = this.surroundings.known = null;
         this.bytes = NO_BYTES;
         this.options = {};
-        this.shared = formShared();
         this.all = [];
         this.firsts = [];
         this.made = [];
@@ -300,7 +314,7 @@ class Batch {
     formed = (told, first = false)=>{
         const { options } = this;
         const { targets, bases } = told;
-        options.shared = this.onStubs ? undefined : this.shared;
+        options.shared = this.apart ? undefined : this.shared;
         options.callTargets = targets === undefined ? undefined : new Map(targets);
         options.stops = told.stops;
         options.ran = told.ran;
@@ -388,31 +402,31 @@ class Batch {
         {
             PAGES.add(reads.at(i)) && this.pages.push(reads.at(i));
         }
-        /** @type {First} */
-        const first = { entry, entryTop, hash, x87, summary,
-            refused: refused.size === 0 ? NO_REFUSED : [...refused] };
-        /** @type {import('./emit-built.js').RelinkJob} */
-        const emitted = { entry, entryTop, hash, copies: job.copies === true,
-            formable: formable.toArray(), ...compiledAs(job, x87) };
-        if (given !== undefined)
+        const one = RECORDS[this.made.length] ??= newRecord();
+        one.entry = entry;
+        one.entryTop = entryTop;
+        one.hash = hash;
+        one.x87 = x87;
+        one.summary = summary;
+        one.refused = refused.size === 0 ? NO_REFUSED : [...refused];
+        one.copies = job.copies === true;
+        one.checked = x87 && job.checked === true;
+        one.frameFallback = job.frameFallback;
+        one.ownWindows = job.ownWindows;
+        one.precision = x87 ? job.precision : undefined;
+        one.floats = x87 ? job.floats : undefined;
+        one.stops = given;
+        one.bases = bases;
+        one.missed = missed;
+        one.targets = job.again?.targets;
+        one.formable.length = formable.size;
+        for (let i = 0; i < formable.size; i++)
         {
-            first.stops = emitted.stops = given;
+            one.formable[i] = formable.at(i);
         }
-        if (bases !== undefined)
-        {
-            first.bases = emitted.bases = bases;
-        }
-        if (missed !== undefined)
-        {
-            first.missed = missed;
-        }
-        if (job.again !== undefined)
-        {
-            emitted.targets = job.again.targets;
-        }
-        this.firsts.push(first);
+        this.firsts.push(one);
         this.from.push(index);
-        this.made.push(emitted);
+        this.made.push(one);
         releaseBlocks(region);
     }
 
@@ -436,7 +450,10 @@ class Batch {
                 continue;
             }
             this.onStubs = STUBS.has(entry >>> 12);
-            this.onStubs && alone.add(entry);
+            // One on a stub's page or a stack's may bring in other pages than the rest: what was
+            // found of a callee for them is not so for it.
+            this.apart = this.onStubs || this.onStack(entry >>> 12);
+            this.apart && alone.add(entry);
             if (again !== undefined)
             {
                 const { region, missed } = formAgain(this.formed, again);

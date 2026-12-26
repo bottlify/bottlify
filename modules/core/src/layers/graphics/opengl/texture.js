@@ -39,6 +39,7 @@ import { visitRecordRanges, visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes, sourceAt } from '../internal/guest-span.js';
 import {
     compressedBytes as s3tcCompressedBytes, createS3tcDecoder, decodeS3tc as decodeS3tcOf,
+    encodeS3tc as encodeS3tcOf,
 } from '../../media/internal/s3tc.js';
 
 /**
@@ -671,6 +672,19 @@ export function decodeS3tc(bytes, format, width, height, into){
 }
 
 /**
+ * An S3TC image of RGBA texels: the blocks the GPU makes of them (`webgpu/internal/
+ * block-encoder.js`).
+ *
+ * @param {Uint8Array} texels @param {number} format  an S3TC one
+ * @param {number} width @param {number} height
+ */
+export function encodeS3tc(texels, format, width, height){
+    const blocks = new Uint8Array(compressedBytes(format, width, height));
+    encodeS3tcOf(texels, S3TC_KIND[format], width, height, blocks);
+    return blocks;
+}
+
+/**
  * A texel coordinate brought into range by the wrap mode.
  *
  * @param {number} i
@@ -814,7 +828,7 @@ export function cubeFaceOf(x, y, z){
 /**
  * @typedef {Object} TextureEnvironment
  * @property {number} mode        GL_TEXTURE_ENV_MODE
- * @property {number[]} colour    GL_TEXTURE_ENV_COLOR, 0..1
+ * @property {Float64Array} colour    GL_TEXTURE_ENV_COLOR, 0..1
  * @property {number} lodBias     GL_TEXTURE_FILTER_CONTROL's GL_TEXTURE_LOD_BIAS (1.4)
  * @property {number} coordReplace  GL_POINT_SPRITE's GL_COORD_REPLACE (2.0)
  * @property {CombineState} combine
@@ -824,7 +838,7 @@ export function cubeFaceOf(x, y, z){
 export function createTextureEnvironment(){
     return {
         mode: GL.MODULATE,
-        colour: [0, 0, 0, 0],
+        colour: new Float64Array(4),
         // GL_TEXTURE_FILTER_CONTROL's GL_TEXTURE_LOD_BIAS (1.4), the unit's.
         lodBias: 0,
         // GL_POINT_SPRITE's GL_COORD_REPLACE (2.0).
@@ -850,7 +864,7 @@ export function createTextureEnvironment(){
  */
 export function copyTextureEnvironment(env){
     const c = env.combine;
-    return { ...env, colour: [...env.colour], combine: { ...c,
+    return { ...env, colour: Float64Array.of(...env.colour), combine: { ...c,
         sourceRgb: [...c.sourceRgb], sourceAlpha: [...c.sourceAlpha],
         operandRgb: [...c.operandRgb], operandAlpha: [...c.operandAlpha] } };
 }
@@ -936,8 +950,8 @@ export function applyTextureEnvironment(env, baseFormat, fragment, texel, primar
  * @param {readonly number[]} fragment
  * @param {readonly number[]} texel
  * @param {readonly number[]} primary
- * @param {readonly number[]} constant
- * @returns {readonly number[]}
+ * @param {ArrayLike<number>} constant
+ * @returns {ArrayLike<number>}
  */
 function combineSource(source, fragment, texel, primary, constant){
     switch (source)
@@ -955,7 +969,7 @@ function combineSource(source, fragment, texel, primary, constant){
 
 /**
  * @param {number} operand
- * @param {readonly number[]} colour
+ * @param {ArrayLike<number>} colour
  * @param {number} channel
  * @returns {number}
  */

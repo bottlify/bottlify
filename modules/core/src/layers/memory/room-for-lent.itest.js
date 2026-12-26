@@ -20,6 +20,7 @@ import { createCorkHost, loadHostEngine } from '../cpu/internal/cork-host.js';
 import { testAccount, testPageFile } from '../cpu/testing.fixture.js';
 import { createInPlace } from '../graphics/remote/in-place.js';
 import { createBorrower, createLender, placeLending } from '../graphics/remote/lending.js';
+import { captureTrace, formatTrace } from '../../trace.js';
 import { createPageHolds } from './internal/page-holds.js';
 
 const RAM = 64 << 20;
@@ -181,3 +182,35 @@ test('with no room for the copies either the wait ends, and says what was in the
             run.close();
         }
     });
+
+test('a report of the program waits for no page: what is not in memory is said not read', async()=>{
+    const one = await program();
+    const { run, host } = one;
+    try
+    {
+        // Every page is out to a reader that never ends, and the program stops here.
+        lendAll(one, { reads: ()=>0, kindOf: ()=>'other', claim: ()=>false,
+            readsInPlace: ()=>true, closed: ()=>false }, (at, lend)=>lend);
+        host.writeReg32('eax', AWAY);
+        host.writeReg32('ebx', LENT);
+        host.writeReg32('esp', AWAY + 0x100);
+        const trace = captureTrace(/** @type {any} */ ({ cpu: { ...host,
+            instructionCount: ()=>0 },
+        memory: { find: (/** @type {number} */ at)=>({ base: at, name: 'heap', kind: 'arena' }),
+            window: (/** @type {number} */ at, /** @type {number} */ length)=>
+                host.readPhysical(at, length),
+            readU32: (/** @type {number} */ at)=>new DataView(host.readPhysical(at, 4).slice()
+                .buffer).getUint32(0, true) },
+        kernel: { currentThread: ()=>null, diagnosticsSnapshot: ()=>[] },
+        bridge: { chain: ()=>[], recent: ()=>[], symbolize: ()=>null } }));
+        assert.equal(host.framesFigures().roomWaits.count, 0, 'no page was waited for');
+        const text = formatTrace(trace);
+        assert.match(text, /eax -> .*\n +not read: its page is not in memory/);
+        assert.match(text, /ebx -> .*\n +00 00 /, 'what is there is told');
+        assert.match(text, /stack[^]*0x0*1000100: not read/i);
+    }
+    finally
+    {
+        run.close();
+    }
+});

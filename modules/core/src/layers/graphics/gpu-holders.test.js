@@ -43,7 +43,8 @@ const LABELS = [
         'scratch:unbound-N', 'd3d10:unbound-vertices', 'd3d10:unbound-constants',
         'd3d10:unbound-buffer-view', 'd3d10:unbound-uav', 'd3d10:zero-word']],
     ['uniform ring', BUFFER, ['uniforms#N']],
-    ['staging', COPIES, ['reinterpreted', 'staging:uploads', 'occlusion-resolve',
+    ['staging', COPIES, ['reinterpreted', 'staging:uploads', 'staging:blocks',
+        'occlusion-resolve',
         'pass-times-resolve',
         'd3d10:ordered-write', 'd3d10:ordered-texels', 'd3d10:uav-clear-texels',
         'probe-copy']],
@@ -58,7 +59,7 @@ const LABELS = [
         'd3d11:geometry:N', 'd3d11:geometry:params', 'd3d11:geometry:args',
         'd3d11:stream-output:counters', 'd3d11:tessellation:N', 'd3d11:tessellation:params',
         'd3d11:tessellation:args', 'd3d11:tessellation:indirect', 'depth-read', 'depth-write',
-        'present-gamma', 'probe-indices', 'probe-block', 'probe-quad',
+        'present-gamma', 'long-pass', 'probe-indices', 'probe-block', 'probe-quad',
         ...['indirect-limit', 'vertices', 'places', 'starts', 'counts', 'offsets', 'indices',
             'points', 'constants', 'patches', 'domain', 'args', 'captured'].map(name=>
             `scratch:${name}`)]],

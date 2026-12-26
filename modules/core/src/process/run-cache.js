@@ -127,8 +127,15 @@ const COUNTED_SPACES = 24;
  */
 const BLOCKS_HOT = 32 * MIB;
 
-/** The spaces a run may bound: those that go to the disk and are read back from it. */
-const BOUNDED = [BLOCK_DIRECTORY, 'texels', 'translations'];
+/**
+ * And what a process in another thread keeps of the files it read (`volume-link.js`), read again
+ * across the link where it is wanted: copies of what the blocks hold, and bounded by nothing
+ * they were 289 MiB of a level's loading.
+ */
+const VOLUME_HOT = 8 * MIB;
+
+/** The spaces a run may bound: those that can be read again. */
+const BOUNDED = [BLOCK_DIRECTORY, 'volume', 'texels', 'translations'];
 
 /**
  * Cellar's bounds by prefix. A name none has would bound nothing, silently: an error.
@@ -144,8 +151,8 @@ function hotBounds(most = {}){
                 + ` ${BOUNDED.join(', ')}`);
         }
     }
-    return Object.fromEntries(Object.entries({ [BLOCK_DIRECTORY]: BLOCKS_HOT, ...most })
-        .map(([space, bytes])=>[`${space}/`, bytes]));
+    return Object.fromEntries(Object.entries({ [BLOCK_DIRECTORY]: BLOCKS_HOT,
+        volume: VOLUME_HOT, ...most }).map(([space, bytes])=>[`${space}/`, bytes]));
 }
 
 /**

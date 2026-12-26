@@ -15,6 +15,7 @@
 import { compareGuestBytes, guestBytesEqual } from '../../../system/port.js';
 import { IID_IUNKNOWN, IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { parseGuid } from '../../../system/guid.js';
+import { asCaller } from '../after-wait.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
@@ -371,6 +372,7 @@ export function createUnknownFunctions(host){
                 // The routine's own parameter: whole to it, on either thread.
                 const data = /** @type {number} */ (forwarded(args, 1));
                 const thread = host.callerThread();
+                const as = asCaller(host);
                 if ((flags & (CTF_THREAD_REF | CTF_PROCESS_REF | CTF_COINIT)) !== 0
                     || (callback >>> 0) !== 0)
                 {
@@ -386,11 +388,11 @@ export function createUnknownFunctions(host){
                     await host.call(callback, [data], thread);
                 }
                 const create = host.library?.('KERNEL32.dll')?.CreateThread;
-                const handle = create ? /** @type {number} */ (await create.handler([0, 0,
-                    routine, Number(data), 0, 0])) >>> 0 : 0;
+                const handle = create ? /** @type {number} */ (await as(()=>create.handler(
+                    [0, 0, routine, Number(data), 0, 0]))) >>> 0 : 0;
                 if (handle !== 0)
                 {
-                    await host.library?.('KERNEL32.dll')?.CloseHandle?.handler([handle]);
+                    await as(()=>host.library?.('KERNEL32.dll')?.CloseHandle?.handler([handle]));
                     return 1;
                 }
                 if ((flags & CTF_INSIST) !== 0)
@@ -538,6 +540,7 @@ export function createUnknownFunctions(host){
                     return E_NOINTERFACE;
                 }
                 const isUnknown = guestBytesEqual(guest.foldBytes, iid, IID_IUNKNOWN_BYTES);
+                const thread = host.callerThread();
                 for (let at = wholeAddress(entries); ; at += 8)
                 {
                     const entry = guest.u32(at);
@@ -549,7 +552,7 @@ export function createUnknownFunctions(host){
                     {
                         const found = (wholeAddress(base) + guest.u32(at + 4)) >>> 0;
                         guest.setPtr(out, found);
-                        await callMethod(found, SLOT_ADD_REF, [], host.callerThread());
+                        await callMethod(found, SLOT_ADD_REF, [], thread);
                         return S_OK;
                     }
                 }

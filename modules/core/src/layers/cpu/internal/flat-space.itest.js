@@ -111,8 +111,8 @@ async function run({ code, table }, last, cork, hot = RAM, { esp, before = [] } 
     const left = { fault, registers: REGISTERS.map(name=>h.readReg32(name) >>> 0),
         memory: AREAS.map(area=>Array.from({ length: 3 * SPAN / 4 },
             (_, i)=>h.readU32(area - SPAN + 4 * i))) };
-    const { framesMapped, readSwitches, stackFar } = h.corkDiagnostics();
-    return { left, framesMapped, readSwitches, stackFar };
+    const { framesMapped, readSwitches, stackLeft } = h.corkDiagnostics();
+    return { left, framesMapped, readSwitches, stackLeft };
 }
 
 /** Past what a bottle of `RAM` bytes reaches: low in the window and at its end. */
@@ -180,7 +180,7 @@ test('a program on a stack the run\'s memory does not reach ends as interpreted'
             const flat = await run(program, last, { flatSpace: true }, hot, stack);
             assert.deepEqual(flat.left, interpreted.left, `${told}: in ${hot}`);
             assert.equal(flat.framesMapped, false, told);
-            tested += flat.stackFar;
+            tested += flat.stackLeft;
         }
     }
     assert.ok(tested > 60, `${tested} programs had their stacks tested`);

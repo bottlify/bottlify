@@ -30,6 +30,10 @@ import { wholeAddress } from '../system/address.js';
  */
 export const pathKey = path=>path.replace(/\//g, '\\').replace(/\\{2,}/g, '\\').toLowerCase();
 
+/** Whether a library is named by a path, not by its bare name. No regular expression: one
+ * written in place is an object at every ask. @param {string} name */
+export const namesPath = name=>name.includes('\\') || name.includes('/');
+
 /**
  * @template {ModuleRecord} M
  * @param {{
@@ -181,7 +185,7 @@ export function createModuleTable({ keyOf, placesNamed, importsOf, onLoaded }){
             {
                 return main;
             }
-            return (/[\\/]/.test(name) ? atPath(name) : null) ?? byName.get(keyOf(name)) ?? null;
+            return (namesPath(name) ? atPath(name) : null) ?? byName.get(keyOf(name)) ?? null;
         },
         /**
          * Whether a load by this name is answered by `module`: a bare name by
@@ -194,7 +198,7 @@ export function createModuleTable({ keyOf, placesNamed, importsOf, onLoaded }){
          * @param {string} name @param {M | null | undefined} module
          * @param {string[]} [only]  A LoadLibraryEx search's places.
          */
-        answersPath: (name, module, only = undefined)=>!/[\\/]/.test(name)
+        answersPath: (name, module, only = undefined)=>!namesPath(name)
             || !module?.fromFile || !module.path
             || placesNamed(name, only).includes(pathKey(module.path)),
         /**

@@ -363,7 +363,7 @@ export function createInputModule(){
                 keyState: vk=>router.keyState(vk),
                 /** @param {number} vk */
                 asyncKeyState: vk=>router.asyncKeyState(vk),
-                keyboardState: ()=>router.keyboardState(),
+                keyboardState: (/** @type {Uint8Array} */ into)=>router.keyboardState(into),
                 cursor: ()=>router.cursor(),
                 /** @param {(x: number, y: number) => void} listener */
                 whenCursorMoves: listener=>router.whenCursorMoves(listener),

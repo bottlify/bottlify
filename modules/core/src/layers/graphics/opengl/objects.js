@@ -60,6 +60,13 @@ const MIPMAP_FILTERS = new Set([
 ]);
 
 /**
+ * The device copy a level lies in (`gpu.js` `settle`), and its place there.
+ *
+ * @typedef {{ copy: any, texture: any, format: string, kind: string, level: number,
+ *     face: number, asData: boolean }} LevelHome
+ */
+
+/**
  * @typedef {Object} TextureLevel
  * @property {number} width
  * @property {number} height
@@ -85,7 +92,11 @@ const MIPMAP_FILTERS = new Set([
  *           or null where this context keeps none
  * @property {boolean} [fourthColour]  whether a DXT1 level was given a block with a texel of its
  *           fourth colour (`noteBlocks`)
- * @property {(level: TextureLevel) => void} [releaseHome]  gives up this level's device copy
+ * @property {boolean} [asked]  whether it was given whole as texels in a format of blocks, for
+ *           the driver to compress, and not written in part since
+ * @property {LevelHome} [home]  where the device has it, until a carry moves it or it leaves
+ *           its texture
+ * @property {(level: TextureLevel) => void} [releaseHome]  gives that up
  * @property {TextureLevel} [source]  the level a texture view's level reads its bytes
  *           from (`texture-views.js`)
  */
@@ -136,8 +147,8 @@ export class Level
      * @param {{ width: number, height: number, depth?: number, internalFormat: number,
      *     border?: number, baseFormat: number, sized?: import('./formats.js').SizedFormat | null,
      *     compressedFormat?: number, compressedBytes?: number, source?: TextureLevel,
-     *     texels?: any, data?: any, compressed?: any }} fields  a byte kind a plain
-     *     value or a `LevelBytes`; absent, null
+     *     asked?: boolean, texels?: any, data?: any, compressed?: any }} fields  a byte kind a
+     *     plain value or a `LevelBytes`; absent, null
      */
     constructor(fields){
         this.width = fields.width;
@@ -151,6 +162,9 @@ export class Level
         this.compressedBytes = fields.compressedBytes;
         this.source = fields.source;
         this.fourthColour = false;
+        this.asked = fields.asked ?? false;
+        /** @type {TextureLevel['home']} */
+        this.home = undefined;
         /** @type {TextureLevel['releaseHome']} */
         this.releaseHome = undefined;
         /** @type {TextureLevel['blockWrites']} */
@@ -463,7 +477,7 @@ export class TextureLevels extends TextureMap
  * @property {number} target
  * @property {Map<number, number>} parameters
  * @property {number} parametersVersion  changes when the sampler needs deriving again
- * @property {number[]} borderColour
+ * @property {Float64Array} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
  * @property {TextureImage[]} images  what its image targets name (`imageOf`), by face
  * @property {number} knownAt  the count of texture edits the five below were found at:
@@ -473,6 +487,8 @@ export class TextureLevels extends TextureMap
  * @property {import('./formats.js').SizedFormat | null | undefined} baseSized  its base level's
  * @property {string} swizzle  as `swizzleCode`, with what its format's alpha asks
  * @property {boolean} compares  whether its comparison is on (GL_TEXTURE_COMPARE_MODE)
+ * @property {boolean} plain  whether its device copy went back from blocks to texels, where it
+ *           stays (`gpu.js` `madeFormatOf`)
  * @property {{ buffer: number, internal: number, offset: number, size: number | null,
  *     version: number }} [store]  a buffer texture's (3.1): the buffer object its texels
  *           are, in which format, over which range (null: to its end), and the
@@ -744,10 +760,11 @@ export function noteFourthColour(level){
  */
 function strayAlpha(texture){
     const base = baseLevelOf(texture);
-    if (!base || DXT1_ALPHA.get(base.internalFormat) !== false)
-    {
-        return false;
-    }
+    return !!base && DXT1_ALPHA.get(base.internalFormat) === false && holdsFourthColour(texture);
+}
+
+/** Whether any level of a texture was given a fourth colour. @param {TextureObject} texture */
+export function holdsFourthColour(texture){
     for (const level of texture.levels.values())
     {
         if ((level.source ?? level).fourthColour)
@@ -823,7 +840,7 @@ export function createTextureObject(name, target){
                 || target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY ? BUFFER_DEFAULTS
                 : TEXTURE_DEFAULTS),
         parametersVersion: 0,
-        borderColour: [0, 0, 0, 0],
+        borderColour: new Float64Array(4),
         levels: new TextureLevels(),
         images: [],
         dirty: new Map(),
@@ -833,6 +850,7 @@ export function createTextureObject(name, target){
         baseSized: null,
         swizzle: '',
         compares: false,
+        plain: false,
     };
 }
 
@@ -1254,7 +1272,7 @@ export function attachmentLayers(attachment){
  * whoever reads one reads the other the same way (`gpu.js` samplerFor).
  *
  * @typedef {{ name: number, parameters: Map<number, number>, parametersVersion: number,
- *     borderColour: number[] }} SamplerObject
+ *     borderColour: Float64Array }} SamplerObject
  */
 
 /**
