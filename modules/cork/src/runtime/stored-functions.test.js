@@ -209,6 +209,12 @@ for (const [how, config] of /** @type {const} */ ([['a translation worker', { wo
             const kept = { space: cacheSpace(run.reader, 'cork'), prefix: 'cork/',
                 join: ()=>run.join() };
             const starts = Array.from({ length: 12 }, (_, i)=>0x2000 + 0x1000 * i);
+            const { warm } = whole;
+            let warmed = 0;
+            whole.warm = key=>{
+                warmed++;
+                return /** @type {NonNullable<typeof warm>} */ (warm)(key);
+            };
             const m = machine({ store: whole, kept, bundleId: 'gate', batchRegions: 3,
                 maxBatchRegions: 3, relinkAfter: 4, relinkQuiet: 1 << 12, ...config },
             { now: ()=>performance.now() });
@@ -248,6 +254,7 @@ for (const [how, config] of /** @type {const} */ ([['a translation worker', { wo
                 const { relinkHow, relinked } = report();
                 assert.deepEqual(relinkHow, { taken: relinked });
                 assert.equal(relinked, starts.length);
+                assert.equal(warmed > 0, cold, `${warmed} asked back: those not in memory alone`);
                 assert.equal(run.figures().spaces.cork, undefined, 'no second copy kept');
             }
             finally
@@ -271,7 +278,7 @@ test('a function taken leaves little on the heap, its record read included', asy
     const each = (whole - records) / jobs.length;
     t.diagnostic(`${Math.round(each)} B a region, its record ${Math.round(records / jobs.length)}`);
     // 7,980 and 2,390 where each list, pair and body was an object of its own.
-    assert.ok(each < 3200, `${each} bytes a region`);
+    assert.ok(each < 1100, `${each} bytes a region`);
     assert.ok(records / jobs.length < 1500, `${records / jobs.length} bytes a record`);
 });
 

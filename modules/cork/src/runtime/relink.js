@@ -222,6 +222,10 @@ export function createRelink(state){
                 }
             }
         }
+        if (rt.uncompiled.size === 0)
+        {
+            return false;
+        }
         for (const one of rt.uncompiled)
         {
             if ((one.relink?.store ?? null) !== null)
@@ -231,6 +235,10 @@ export function createRelink(state){
         }
         return false;
     };
+    /** Whether the relink this runtime has is all published. */
+    const relinkDone = ()=>relinkQueue === null && adopting === null && !relinkOut();
+    /** Whether `relinkEnded` has anything to do. Asked at every turn, a relink taking minutes. */
+    const relinkPending = ()=>(claimed ? relinkDone() : rt.relinkPuts.length > 0);
     /**
      * The process's relink given back once this runtime's chunks are all published, and the
      * others told once their records are in the store. Not once every batch is in: an
@@ -243,7 +251,7 @@ export function createRelink(state){
             rt.relinkPuts.length = 0;
             return;
         }
-        if (relinkQueue === null && adopting === null && !relinkOut())
+        if (relinkDone())
         {
             claimed = false;
             const shared = /** @type {NonNullable<typeof codeShared>} */ (codeShared);
@@ -384,7 +392,7 @@ export function createRelink(state){
     const storedAt = (record, store)=>{
         const key = record.moduleKey;
         return key === undefined || !store?.recordIndex || !store.nameOf ? undefined
-            : { record: store.nameOf(rt.storeKey(rt.storedOf(record))), key,
+            : { record: store.nameOf(rt.keyOfRunning(record)), key,
                 module: store.nameOf(key) };
     };
     /**
@@ -401,18 +409,35 @@ export function createRelink(state){
         {
             return;
         }
-        const keys = new Set(chunk.flatMap(record=>(record.moduleKey === undefined ? []
-            : [rt.storeKey(rt.storedOf(record)), record.moduleKey])));
         const now = rt.nowMs();
-        const asked = coming = { chunk, out: keys.size, away: 0, at: now, since: now };
-        for (const key of keys)
+        const asked = coming = { chunk, out: 0, away: 0, at: now, since: now };
+        /** Those asked for: a module is named by many of the chunk. @type {Set<string> | null} */
+        let keys = null;
+        // The regions of a module mostly come together.
+        let last = '';
+        for (let i = 0; i < chunk.length; i++)
         {
+            const { moduleKey } = chunk[i];
+            if (moduleKey === undefined)
+            {
+                continue;
+            }
+            const key = rt.keyOfRunning(chunk[i]);
+            store.hot?.(key) === true || (keys ??= new Set()).add(key);
+            if (moduleKey !== last)
+            {
+                last = moduleKey;
+                store.hot?.(moduleKey) === true || (keys ??= new Set()).add(moduleKey);
+            }
+        }
+        keys?.forEach(key=>{
+            asked.out++;
             Promise.resolve(store.warm(key)).catch(()=>false).then(there=>{
                 asked.out--;
                 asked.away += there ? 0 : 1;
                 asked.at = rt.nowMs();
             });
-        }
+        });
     };
     /** Whether the next chunk waits for its records: while they come, and no longer than
      * `STORED_BACK_MS` without one more. @param {RegionRecord[] | undefined} chunk
@@ -1601,7 +1626,7 @@ export function createRelink(state){
         relinkStep,
         relinkEnded,
         relinkApplied,
-        relinkPending: ()=>claimed || rt.relinkPuts.length > 0,
+        relinkPending,
         readModules,
         profileAt,
         sampleCalls,

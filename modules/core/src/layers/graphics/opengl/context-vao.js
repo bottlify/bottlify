@@ -204,7 +204,7 @@ export function installVertexArrayCalls(context, kernel){
             bind(name);
             try
             {
-                return context[call](...args);
+                return context[call].apply(context, args);
             }
             finally
             {

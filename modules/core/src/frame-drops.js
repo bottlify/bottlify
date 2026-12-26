@@ -18,11 +18,9 @@
  * record does not account for at all -- and the part that grew the most
  * names the drop:
  *
- * - `translation`: the guest's time grew in a frame the translator
- *   instantiated more modules in than an ordinary one, spent more time
- *   translating on the engine's thread (`translateMs`), or ran more of its
- *   instructions interpreted:
- *   new code, met for the first time.
+ * - `translation`: the guest's time grew by new code, met for the first time: at least half of
+ *   it was spent translating on the threads the guest runs on (`translateMs`; where that is not
+ *   measured, the frame made more modules than an ordinary one), or interpreting.
  * - `guest work`: the guest's time grew with its instructions: the program
  *   did more that frame (a load, a spawn), and nothing of ours was slower.
  * - `guest slower`: the guest's time grew and its instructions did not: the
@@ -62,6 +60,12 @@
 /** Why a report of no frame with a time has no rates. */
 export const NO_TIMED_FRAME = 'not measured: no frame with a time - none was presented, or the'
     + ' process that presents could not be read';
+
+/**
+ * How many translated instructions one interpreted takes the time of: Doom 3 standing had 0.3 % of
+ * its thread's time in the interpreter and 0.01 % of its instructions (Chrome 159, a cloud VM).
+ */
+const INTERPRETED_COST = 30;
 
 /** A frame longer than this missed a 60 Hz display's refresh. */
 const MISSED_MS = 1000 / 60;
@@ -195,9 +199,11 @@ function causeOf(part, partGrew, frame, ordinary){
     }
     if (part === 'guest')
     {
-        if ((frame.compiles ?? 0) > ordinary.compiles
-            || (frame.notes?.translateMs ?? 0) > Math.max(1, 2 * ordinary.translateMs)
-            || (frame.notes?.interpreted ?? 0) > Math.max(1, 2 * ordinary.interpreted))
+        const translateMs = frame.notes?.translateMs;
+        const interpreted = (frame.notes?.interpreted ?? 0) - ordinary.interpreted;
+        if ((translateMs === undefined ? (frame.compiles ?? 0) > ordinary.compiles
+            : translateMs - ordinary.translateMs >= partGrew / 2)
+            || interpreted > 0 && interpreted * INTERPRETED_COST >= instructionsOf(frame))
         {
             return 'translation';
         }

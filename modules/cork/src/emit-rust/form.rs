@@ -9,17 +9,20 @@
 //! read from.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{decode, Called, Decoded, Ins, Operand, IMM, MEM, NONE, REG, REL,
-    Routine};
+use crate::decode::{decode, decode_by, Called, Decoded, Ins, Operand, IMM, MEM, NONE, MM, REG, REL,
+    Routine, XMM};
 use crate::helpers::{self, dword, helper_at, Bytes, Helper};
 use crate::live::Live;
 use crate::shape::{Block, Exit, Kind, Region, Table};
 use crate::sites::SITE_BLOCKS;
+use crate::x87_stack::is_x87;
 use crate::stops::{stops_of, Held};
 use crate::told::expand;
 use crate::tables::*;
 use crate::Why;
 
+#[path = "switch64.rs"]
+mod switch64;
 
 const REGION_BLOCKS: usize = 128;
 const REGION_BYTES: usize = 8192;
@@ -32,6 +35,8 @@ const SWITCH_ENTRIES: u32 = 1024;
 /// The calls formed as something else: some hundreds is the most met, and one past it is left for
 /// want of room.
 const CALLS: usize = 1024;
+/// Of long mode.
+const REGISTERS: usize = 16;
 /// The targets exits may name: two each, and those of the switches.
 const TARGETS: usize = 8 * BLOCK_LIMIT + 8 * SWITCH_ENTRIES as usize;
 
@@ -83,7 +88,7 @@ const BUCKETS: usize = 1024;
 /// What a region is formed under, as JavaScript tells it in words: the blocks and bytes it may
 /// have, where the marks of code that was jumped to lie, 0 for none kept, and their mask (a byte
 /// per four of code, wrapping), how many stops and the stops, how many pages and those no code is
-/// formed on, then `seen`.
+/// formed on, of long mode how many `bases` and they, then `seen`.
 #[derive(Clone, Copy)]
 pub struct Asked {
     pub blocks: usize,
@@ -101,24 +106,40 @@ pub struct Asked {
     pub live: bool,
     held: Option<Held>,
     once: bool,
+    /// Long mode's code; and what its registers held as it was formed first, a register and a
+    /// value each, which a switch's table may lie by.
+    pub long: bool,
+    bases: T<[u32; 2]>,
 }
 
 impl Asked {
     pub fn plain() -> Self {
         Asked { blocks: REGION_BLOCKS, bytes: REGION_BYTES, stops: T::none(), shut: T::none(),
-            ran: None, seen: T::none(), first: false, live: false, held: None, once: false }
+            ran: None, seen: T::none(), first: false, live: false, held: None, once: false,
+            long: false, bases: T::none() }
     }
 
     pub fn of(words: T<u32>) -> Self {
         let told = words;
-        // By bits: the first forming, `once`, `live`; then where the held tables are told, 0 for none.
+        // By bits: the first forming, `once`, `live`, `long`; then where the held tables are told, 0 for none.
         let (how, held) = (told[0], told[1] as usize as *mut u32);
         let words = told.part(2, told.len() - 2);
         let stops = words[4] as usize;
         let marks = words[2] as usize as *mut u8;
-        let seen = 6 + stops + words[5 + stops] as usize;
+        let shut = 6 + stops;
+        let mut seen = shut + words[5 + stops] as usize;
+        let long = how & 8 != 0;
+        let mut bases = T::none();
+        if long {
+            let count = words[seen] as usize;
+            let at = words.part(seen + 1, 2 * count).address() as usize;
+            bases = T::over(at as *mut [u32; 2], count);
+            seen += 1 + 2 * count;
+        }
         Asked { blocks: words[0] as usize, bytes: words[1] as usize, stops: words.part(5, stops),
-            shut: words.part(6 + stops, words[5 + stops] as usize),
+            shut: words.part(shut, words[5 + stops] as usize),
+            long,
+            bases,
             seen: words.part(seen, words.len() - seen),
             first: how & 1 != 0,
             once: how & 2 != 0,
@@ -134,12 +155,15 @@ pub struct Left {
     /// The stops it has, those it was told and what it found never to have run, in order.
     pub stops: Vek<u32>,
     /// Formed with those stops from the start, it would have gone on elsewhere: it is to be formed
-    /// again, the caps having cut it where one is or some code taken after it was left.
+    /// again, the caps having cut it where one is, or some code taken after it was left where the
+    /// order tells: by the caps, or by a switch, whose table is found by the blocks before it.
     pub moved: bool,
     /// The import stubs its calls go through, an address and a length, each once in order.
     pub stubs: Vek<[u32; 2]>,
     /// The opcodes no instruction was decoded of, in the order met, `ZEROS` for a page's fill.
     pub refused: T<u32>,
+    /// The registers a switch's table was looked for by, and their values, in order.
+    pub bases: T<[u32; 2]>,
 }
 
 /// Two instructions of zeros in a row, which are named by one's bytes.
@@ -197,8 +221,8 @@ impl Text {
 
     /// The instruction a region has at an address, a call of a stub as that through its slot; one
     /// made as a routine is the call it was.
-    fn one(&self, eip: u32, called: &[Called]) -> Ins {
-        let Decoded::One(one) = decode(&mut |address| self.byte(address), eip) else {
+    fn one(&self, eip: u32, called: &[Called], long: bool) -> Ins {
+        let Decoded::One(one) = decode_by(&mut |address| self.byte(address), eip, long) else {
             unreachable!()
         };
         match called.iter().find(|call| call.eip == eip) {
@@ -284,7 +308,7 @@ struct Former {
     granted: Vek<u32>,
     last_page: u32,
     seen: Vek<u32>,
-    work: Vek<u32>,
+    work: Vek<u64>,
     why: (Why, u32),
     depth: u32,
     calling: bool,
@@ -306,6 +330,8 @@ struct Former {
     judged: bool,
     open: bool,
     late: bool,
+    /// A switch's table was looked for, by the blocks formed before it.
+    sought: bool,
     capped: bool,
     /// Within a predicted callee, whose blocks and bytes are counted against room of their own.
     predicting: bool,
@@ -319,6 +345,8 @@ struct Former {
     /// records those take than calls.
     called: Vek<Called>,
     extra: usize,
+    /// `Left::bases`.
+    based: Vek<[u32; 2]>,
 }
 
 impl Former {
@@ -335,7 +363,7 @@ impl Former {
 
     /// The region's `k`th instruction as it was met.
     fn one(&self, k: u32) -> Ins {
-        self.text.one(self.ins[k], self.called.items())
+        self.text.one(self.ins[k], self.called.items(), self.asked.long)
     }
 
     fn read(&mut self, address: u32) -> u8 {
@@ -360,7 +388,8 @@ impl Former {
     }
 
     fn decode(&mut self, eip: u32) -> Decoded {
-        decode(&mut |address| self.read(address), eip)
+        let long = self.asked.long;
+        decode_by(&mut |address| self.read(address), eip, long)
     }
 
     fn ran(&self, address: u32) -> bool {
@@ -421,17 +450,17 @@ impl Former {
     }
 
     /// The ways on from a block in its function, `at` counting them; none past the last.
-    fn way(&self, block: usize, at: u32) -> Option<u32> {
+    fn way(&self, block: usize, at: u32) -> Option<u64> {
         let exit = self.exits[self.blocks[block].exit];
         match exit.kind {
             Kind::Fallthrough | Kind::Jcc | Kind::Jump | Kind::Loop => {
-                (at < exit.count as u32).then(|| self.targets[exit.first + at] as u32)
+                (at < exit.count as u32).then(|| self.targets[exit.first + at])
             }
             Kind::Indirect if exit.table > 0 => {
-                (at < exit.count as u32).then(|| self.targets[exit.first + at] as u32)
+                (at < exit.count as u32).then(|| self.targets[exit.first + at])
             }
-            Kind::Call | Kind::Trap => (at == 0).then_some(exit.next as u32),
-            Kind::Indirect if exit.calls => (at == 0).then_some(exit.next as u32),
+            Kind::Call | Kind::Trap => (at == 0).then_some(exit.next),
+            Kind::Indirect if exit.calls => (at == 0).then_some(exit.next),
             _ => None,
         }
     }
@@ -464,7 +493,7 @@ impl Former {
                 let mut k = 0;
                 while let Some(way) = self.way(block, k) {
                     k += 1;
-                    let to = self.find(way);
+                    let to = self.find_way(way);
                     if self.starts[to].block != 0 {
                         self.starts[to].noted |= OWN;
                     } else if !self.work.items().contains(&way) {
@@ -485,7 +514,7 @@ impl Former {
                 let mut k = 0;
                 while let Some(way) = self.way(block, k) {
                     k += 1;
-                    if way == self.entry || self.starts[self.find(way)].noted & BACK != 0 {
+                    if way == self.entry as u64 || self.starts[self.find_way(way)].noted & BACK != 0 {
                         self.starts[row].noted |= BACK;
                         grown = true;
                         break;
@@ -494,7 +523,7 @@ impl Former {
             }
         }
         if self.starts[entry].noted & BACK == 0
-            || self.work.items().iter().any(|&end| self.ran(end)) {
+            || self.work.items().iter().any(|&end| self.ran(end as u32)) {
             return false;
         }
         for block in 0..self.blocks.n {
@@ -512,7 +541,7 @@ impl Former {
             let mut k = 0;
             while let Some(way) = self.way(block, k) {
                 k += 1;
-                if self.waiting.items().contains(&way) {
+                if self.waiting.items().iter().any(|&start| start as u64 == way) {
                     self.starts[row].noted |= LEAVES;
                     leaving = true;
                 }
@@ -532,7 +561,7 @@ impl Former {
             let mut k = 0;
             while let Some(way) = self.way(block, k) {
                 k += 1;
-                self.goes_after_all(way);
+                u32::try_from(way).into_iter().for_each(|way| self.goes_after_all(way));
             }
             self.follow(self.blocks[block].exit, false);
         }
@@ -569,6 +598,11 @@ impl Former {
         at
     }
 
+    /// The row of a way's target, or 0: long mode's may lie past 4 GiB.
+    fn find_way(&self, to: u64) -> usize {
+        u32::try_from(to).map_or(0, |to| self.find(to))
+    }
+
     fn row(&mut self, address: u32) -> usize {
         let found = self.find(address);
         if found != 0 {
@@ -594,12 +628,12 @@ impl Former {
             as u32
     }
 
-    fn set_exit(&mut self, exit: u32, kind: Kind, next: u32, targets: &[u32]) {
+    fn set_exit(&mut self, exit: u32, kind: Kind, next: u32, targets: &[u64]) {
         let one = &mut self.exits[exit];
         *one = Exit { kind, calls: false, count: targets.len() as u16, next: next as u64, ..*one };
         let first = one.first as usize;
         for (k, &target) in targets.iter().enumerate() {
-            self.targets[first + k] = target as u64;
+            self.targets[first + k] = target;
         }
     }
 
@@ -607,22 +641,23 @@ impl Former {
     fn exit_of(&mut self, one: &Ins, exit: u32) -> bool {
         let next = one.next();
         let rel = one.n > 0 && one.ops[0].kind == REL;
-        let target = one.ops[0].value;
+        let target = one.ops[0].disp() as u64;
+        let after = next as u64;
         match one.op {
             _ if one.faults == TRAPS => self.set_exit(exit, Kind::Trap, next, &[]),
             _ if one.faults == INVALID => self.set_exit(exit, Kind::Fault, next, &[]),
-            LOOP | LOOPE | LOOPNE | JECXZ => self.set_exit(exit, Kind::Loop, next, &[target, next]),
+            LOOP | LOOPE | LOOPNE | JECXZ => self.set_exit(exit, Kind::Loop, next, &[target, after]),
             HLT => self.set_exit(exit, Kind::Hlt, next, &[]),
             JMP if rel => self.set_exit(exit, Kind::Jump, next, &[target]),
             JMP => self.set_exit(exit, Kind::Indirect, next, &[]),
-            CALL if rel && target == next && !one.narrow => return false,
+            CALL if rel && target == after && !one.narrow => return false,
             CALL if rel => self.set_exit(exit, Kind::Call, next, &[target]),
             CALL => {
                 self.set_exit(exit, Kind::Indirect, next, &[]);
                 self.exits[exit].calls = true;
             }
             RET => self.set_exit(exit, Kind::Ret, next, &[]),
-            JCC => self.set_exit(exit, Kind::Jcc, next, &[target, next]),
+            JCC => self.set_exit(exit, Kind::Jcc, next, &[target, after]),
             _ => return false,
         }
         true
@@ -663,7 +698,7 @@ impl Former {
                         | Kind::Hlt | Kind::Trap);
                 let count = exit.count as u32;
                 let place = if callees || table { target } else { count.wrapping_sub(target + 1) };
-                self.candidate = if resume { exit.next } else { self.targets[exit.first + place] } as u32;
+                let to = if resume { exit.next } else { self.targets[exit.first + place] };
                 if resume || target + 1 == count {
                     self.heads[queue] = next;
                     if next < 0 {
@@ -673,11 +708,20 @@ impl Former {
                     self.pending[at].target += 1;
                 }
                 self.cased = table && !callees;
-                self.falls = !callees && !table && self.candidate == exit.next as u32
+                self.falls = !callees && !table && to == exit.next
                     && matches!(exit.kind, Kind::Fallthrough | Kind::Jcc | Kind::Loop | Kind::Trap);
-                if resume || exit.cold & 1 << place == 0 {
-                    return true;
+                if !resume && exit.cold & 1 << place != 0 {
+                    continue;
                 }
+                // Long mode's branches may leave the 4 GiB a region's code lies in.
+                let Ok(to) = u32::try_from(to) else {
+                    if callees && exit.apart == 0 {
+                        self.exits[exit_at].apart = apart::SHAPE;
+                    }
+                    continue;
+                };
+                self.candidate = to;
+                return true;
             }
         }
         false
@@ -695,12 +739,14 @@ impl Former {
     fn looks_leaf(&mut self, target: u32, calls: bool, heated: bool) -> Result<(), u8> {
         self.seen.n = 0;
         self.work.n = 0;
-        self.work.push(target);
+        self.work.push(target as u64);
         let mut bytes = 0;
         let exit = 0;
         while self.work.n > 0 {
             self.work.n -= 1;
-            let start = self.work[self.work.n];
+            let Ok(start) = u32::try_from(self.work[self.work.n]) else {
+                return Err(if self.seen.n >= LEAF_BLOCKS { apart::BLOCKS } else { apart::SHAPE });
+            };
             if self.seen.items().contains(&start) {
                 continue;
             }
@@ -714,8 +760,8 @@ impl Former {
             let mut eip = start;
             loop {
                 let one = match self.decode(eip) {
-                    Decoded::One(one) => one,
-                    Decoded::Refused(_) => return Err(apart::SHAPE),
+                    Decoded::One(one) if self.translates(&one) => one,
+                    _ => return Err(apart::SHAPE),
                 };
                 bytes += one.length as usize;
                 if bytes > LEAF_BYTES {
@@ -729,7 +775,7 @@ impl Former {
                 match way.kind {
                     Kind::Jump | Kind::Jcc | Kind::Loop => {
                         for k in 0..way.count as u32 {
-                            let to = self.targets[way.first + k] as u32;
+                            let to = self.targets[way.first + k];
                             let far = way.kind == Kind::Jcc && cold(to, one.eip);
                             let hot = far && self.hot(one.eip, to);
                             self.heated |= hot;
@@ -763,7 +809,8 @@ impl Former {
     /// jumps there; or as it is.
     fn look_at_callee(&mut self, call: Ins) -> Callee {
         let operand = &call.ops[0];
-        if is_slot(operand) && !call.narrow {
+        let long = self.asked.long;
+        if is_slot(operand, long) && !call.narrow {
             if let Some((helper, target)) = self.helper_by_slot(operand.value, call.eip) {
                 return self.as_routine(&call, helper, target, operand.value, None);
             }
@@ -771,7 +818,7 @@ impl Former {
         if operand.kind != REL {
             return Callee::Itself(call);
         }
-        let target = operand.value;
+        let Ok(target) = u32::try_from(operand.disp()) else { return Callee::Itself(call) };
         if !self.translatable(target) {
             return Callee::Itself(call);
         }
@@ -780,14 +827,14 @@ impl Former {
         }
         let Decoded::One(jump) = self.decode(target) else { return Callee::Itself(call) };
         let slot = jump.ops[0];
-        if jump.op != JMP || jump.narrow || !is_slot(&slot) {
+        if jump.op != JMP || jump.narrow || !is_slot(&slot, long) {
             return Callee::Itself(call);
         }
         let stub = [target, jump.length as u32];
         if let Some((helper, target)) = self.helper_by_slot(slot.value, call.eip) {
             return self.as_routine(&call, helper, target, slot.value, Some(stub));
         }
-        Callee::Itself(self.by_stub(call))
+        Callee::Itself(if long { call } else { self.by_stub(call) })
     }
 
     /// A call of an import's stub, which jumps through its slot, as one through that slot
@@ -799,7 +846,7 @@ impl Former {
         }
         let Decoded::One(jump) = self.decode(target) else { return call };
         let slot = &jump.ops[0];
-        if jump.op != JMP || jump.narrow || !is_slot(slot) {
+        if jump.op != JMP || jump.narrow || !is_slot(slot, false) {
             return call;
         }
         self.stubs.push([target, jump.length as u32]);
@@ -817,8 +864,12 @@ impl Former {
         if self.ins.n + self.extra + more >= INSTRUCTION_LIMIT {
             return Callee::Full;
         }
-        let word = helper.word.filter(|_| kind.does != does::NONE)
-            .map_or(0, |at| dword(self, target.wrapping_add(at as u32)));
+        let word = helper.word.filter(|_| kind.does != does::NONE).map_or(0, |at| {
+            let at = target.wrapping_add(at as u32);
+            let word = dword(self, at);
+            // Long mode's is where it lies, from the instruction's end.
+            if kind.does == does::GSCOOKIE64 { word.wrapping_add(at).wrapping_add(4) } else { word }
+        });
         if let Some(stub) = stub {
             self.stubs.push(stub);
         }
@@ -843,8 +894,8 @@ impl Former {
     /// The function an import's slot holds, where it is a runtime's with an operation of its own:
     /// it, and where it lies.
     fn helper_by_slot(&mut self, slot: u32, eip: u32) -> Option<(Helper, u32)> {
-        let target = self.dword(slot);
-        if target == 0 || !self.translatable(target) {
+        let Some(target) = self.slot(slot) else { return None };
+        if !self.translatable(target) {
             return None;
         }
         self.helper_at(target, eip)
@@ -854,6 +905,19 @@ impl Former {
 
     fn dword(&mut self, at: u32) -> u32 {
         dword(self, at)
+    }
+
+    /// What an import's slot holds, none for nothing or an address past 4 GiB.
+    fn slot(&mut self, at: u32) -> Option<u32> {
+        if self.asked.long && self.dword(at.wrapping_add(4)) != 0 {
+            return None;
+        }
+        Some(self.dword(at)).filter(|&target| target != 0)
+    }
+
+    /// Whether the emitter has code for an instruction: at 32 bits for every one that is met.
+    fn translates(&self, one: &Ins) -> bool {
+        !self.asked.long || translates_long(one)
     }
 
     /// The places the run was seen to go to from an instruction, where it was looked at.
@@ -870,8 +934,9 @@ impl Former {
         None
     }
 
-    fn hot(&self, eip: u32, target: u32) -> bool {
-        self.seen_from(eip).is_some_and(|places| places.items().contains(&target))
+    fn hot(&self, eip: u32, target: u64) -> bool {
+        self.seen_from(eip).is_some_and(|places| places.items().iter()
+            .any(|&place| place as u64 == target))
     }
 
     /// The callees an indirect call is formed with: those it was seen to go to, or the leaf its
@@ -885,11 +950,11 @@ impl Former {
             places.items().iter().for_each(|&place| { self.targets.push(place as u64); });
         } else {
             let operand = &call.ops[0];
-            if operand.kind != MEM || operand.size != 4 || operand.base >= 0 || operand.index >= 0 {
+            if !is_slot(operand, self.asked.long) {
                 return;
             }
-            let target = self.dword(operand.value);
-            if target == 0 || self.stopped(target) || self.never_met(target)
+            let Some(target) = self.slot(operand.value) else { return };
+            if self.stopped(target) || self.never_met(target)
                 || self.is_leaf(target, false).is_err() {
                 return;
             }
@@ -938,7 +1003,7 @@ impl Former {
         let fresh = self.blocks[tail].exit;
         self.blocks[tail] = Forming { start: at, first: block.first + before,
             count: block.count - before, ..block };
-        self.set_exit(fresh, Kind::Fallthrough, at, &[at]);
+        self.set_exit(fresh, Kind::Fallthrough, at, &[at as u64]);
         self.blocks[index] = Forming { end: at, count: before, exit: fresh, ..block };
         if self.starts[self.find(block.start)].held {
             let row = self.find(at);
@@ -948,8 +1013,13 @@ impl Former {
         true
     }
 
-    /// The table an indirect jump goes by, where a mask before it bounds its index.
+    /// The table an indirect jump goes by, where its index is bounded.
     fn switch_table(&mut self, index: usize) -> bool {
+        self.sought = true;
+        if self.asked.long { self.switch_table_long(index) } else { self.switch_table_short(index) }
+    }
+
+    fn switch_table_short(&mut self, index: usize) -> bool {
         let block = self.blocks[index];
         let last = block.count - 1;
         let jump = self.one(block.first + last);
@@ -957,19 +1027,9 @@ impl Former {
         if operand.size != 4 || operand.base >= 0 || operand.index < 0 || operand.scale != 4 {
             return false;
         }
-        for k in (0..last).rev() {
-            let one = self.one(block.first + k);
-            let (into, by) = (&one.ops[0], &one.ops[1]);
-            if one.op == AND && into.is_reg(4) && into.reg == operand.index && by.kind == IMM {
-                let count = by.value.wrapping_add(1);
-                if count == 0 || count > SWITCH_ENTRIES {
-                    return false;
-                }
-                return self.take_table(&jump, count);
-            }
-            if !(plain(&one) && into.reg != operand.index) {
-                break;
-            }
+        if let Some(mask) = self.masked(&block, operand.index, last) {
+            let count = mask.wrapping_add(1);
+            return count != 0 && count <= SWITCH_ENTRIES && self.take_table(&jump, count);
         }
         // Else by a compare in a block that branches here: of the index itself, or of the memory a
         // `mov` at this block's start loads it from. Writes to other registers may stand between.
@@ -981,12 +1041,39 @@ impl Former {
         }
         let tested = if loads { load.ops[1] }
             else { Operand { kind: REG, size: 4, reg: operand.index, ..NONE } };
-        let held = if loads { tested.base } else { operand.index };
+        let Some(count) = self.bound_of(&block, &tested, |a, b| a == b) else { return false };
+        self.take_table(&jump, count)
+    }
+
+    /// The mask an index has its low bits taken by in its own block, before the instruction at
+    /// `up_to` and with writes to other registers alone past it.
+    fn masked(&self, block: &Forming, index: i8, up_to: u32) -> Option<u32> {
+        for k in (0..up_to).rev() {
+            let one = self.one(block.first + k);
+            let (into, by) = (&one.ops[0], &one.ops[1]);
+            if one.op == AND && into.kind == REG && into.size >= 4 && into.reg == index
+                && by.kind == IMM {
+                return Some(by.value);
+            }
+            if !(plain(&one) && into.reg != index) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// How many entries a compare of `tested` leaves a switch, in a block that branches to this
+    /// one, with nothing that writes what it is made of between.
+    fn bound_of(&self, block: &Forming, tested: &Operand, same: fn(&Operand, &Operand) -> bool)
+        -> Option<u32>
+    {
+        let start = block.start as u64;
+        let held = if tested.kind == MEM { tested.base } else { tested.reg };
         for k in 0..self.blocks.n {
             let guard = self.blocks[k];
             let way = self.exits[guard.exit];
-            let falls = way.next as u32 == block.start;
-            let jumps = way.count > 0 && self.targets[way.first] as u32 == block.start;
+            let falls = way.next == start;
+            let jumps = way.count > 0 && self.targets[way.first] == start;
             if way.kind != Kind::Jcc || !falls && !jumps {
                 continue;
             }
@@ -1001,19 +1088,16 @@ impl Former {
                 BELOW if jumps => 0,
                 _ => continue,
             };
-            if compare.op != CMP || compare.ops[1].kind != IMM {
-                continue;
-            }
-            if compare.ops[0] != tested
+            if compare.op != CMP || compare.ops[1].kind != IMM || !same(tested, &compare.ops[0])
                 || !self.preserves(&guard, at + 1..last, held, tested.index) {
                 continue;
             }
             let count = compare.ops[1].value as u64 + above;
             if count > 0 && count <= SWITCH_ENTRIES as u64 {
-                return self.take_table(&jump, count as u32);
+                return Some(count as u32);
             }
         }
-        false
+        None
     }
 
     /// Whether a block's instructions of a range write other registers alone.
@@ -1022,24 +1106,30 @@ impl Former {
     {
         range.all(|k| {
             let one = self.one(block.first + k);
-            plain(&one) && one.ops[0].reg != first && one.ops[0].reg != second
+            plain(&one) && (first < 0 || one.ops[0].reg != first)
+                && (second < 0 || one.ops[0].reg != second)
         })
+    }
+
+    /// Whether there is room for one table more, of `count` entries; else the region is left.
+    fn has_room(&mut self, count: u32, eip: u32) -> bool {
+        let room = self.table_entries.n + count as usize <= self.table_entries.t.len()
+            && self.tables.n < self.tables.t.len();
+        if !room {
+            self.nope(Why::Room, eip);
+        }
+        room
     }
 
     /// The `count` entries of the table a jump goes through, read as data.
     fn take_table(&mut self, jump: &Ins, count: u32) -> bool {
-        let operand = jump.ops[0];
-        if self.table_entries.n + count as usize > self.table_entries.t.len()
-            || self.tables.n == self.tables.t.len() {
-            self.nope(Why::Room, jump.eip);
+        if !self.has_room(count, jump.eip) {
             return false;
         }
+        let operand = jump.ops[0];
         let first = self.table_entries.n as u32;
         for k in 0..count {
-            let at = operand.value.wrapping_add(4 * k);
-            let entry = (0..4).fold(0, |entry, byte| {
-                entry | (self.read(at.wrapping_add(byte)) as u32) << (8 * byte)
-            });
+            let entry = self.dword(operand.value.wrapping_add(4 * k));
             self.table_entries.push(entry);
         }
         self.tables.push(Table { index: operand.index as u8, address: operand.value, first,
@@ -1070,7 +1160,7 @@ impl Former {
                 || self.depth == 0 && eip != self.entry 
                     && (self.stopped(eip) || self.waiting.items().contains(&eip)
                         || self.unmet.items().contains(&eip))) {
-                self.set_exit(exit, Kind::Fallthrough, eip, &[eip]);
+                self.set_exit(exit, Kind::Fallthrough, eip, &[eip as u64]);
                 self.follow(exit, false);
                 return false;
             }
@@ -1092,7 +1182,12 @@ impl Former {
                 }
             };
             let end = eip as u64 + one.length as u64;
-            if end > u32::MAX as u64 {
+            if end > 1 << 32 {
+                // Across the end of the 4 GiB: the interpreter's.
+                self.set_exit(exit, Kind::Cut, eip, &[]);
+                return false;
+            }
+            if end == 1 << 32 {
                 self.nope(Why::Forming, eip);
                 return false;
             }
@@ -1110,8 +1205,12 @@ impl Former {
                         continue;
                     }
                 }
-            } else if one.op == CALL {
+            } else if one.op == CALL && !self.asked.long {
                 one = self.by_stub(one);
+            }
+            if !self.translates(&one) {
+                self.set_exit(exit, Kind::Cut, eip, &[]);
+                return false;
             }
             // Two instructions of zeros in a row are a page's fill, not code.
             if one.length == 2 && self.zeros(eip) {
@@ -1142,8 +1241,9 @@ impl Former {
                 continue;
             }
             let kind = self.exits[exit].kind;
-            if kind == Kind::Indirect && one.op == JMP && one.ops[0].kind == MEM
-                && one.ops[0].index >= 0 && self.switch_table(index) {
+            // Not an import's fixed slot. Of long mode a table's entry is made an address first.
+            let indexed = if one.ops[0].kind == MEM { one.ops[0].index >= 0 } else { self.asked.long };
+            if kind == Kind::Indirect && one.op == JMP && indexed && self.switch_table(index) {
                 let number = self.tables.n as u8;
                 let table = self.tables[number - 1];
                 let first = self.targets.n;
@@ -1161,7 +1261,7 @@ impl Former {
                 if self.depth > 0 && kind == Kind::Jcc {
                     let way = self.exits[exit];
                     self.exits[exit].cold = (0..2u32).fold(0, |bits, k| {
-                        let target = self.targets[way.first + k] as u32;
+                        let target = self.targets[way.first + k];
                         bits | ((cold(target, one.eip) && !self.hot(one.eip, target)) as u8) << k
                     });
                     // Named with no target, its samples showed it cold: sampled no more.
@@ -1196,13 +1296,16 @@ impl Former {
                 }
             }
         }
-        let past = self.capped
+        let past = self.sought || self.capped
             || self.starts.n - 1 > self.asked.blocks.min(BLOCK_LIMIT) || bytes >= self.asked.bytes;
         let cut = |block: &Forming| self.exits[block.exit].kind == Kind::Cut
             && stops.items().binary_search(&block.end).is_ok();
         let stubs = filled(arena.settle(self.stubs.t.part(0, self.stubs.n)));
         let refused = arena.settle(self.refused.t.part(0, self.refused.n));
-        Left { stops, stubs, refused, moved: self.late && past || full && self.blocks.items().iter().any(cut) }
+        let mut bases = arena.settle(self.based.t.part(0, self.based.n));
+        bases.items_mut().sort_unstable();
+        let moved = self.late && past || full && self.blocks.items().iter().any(cut);
+        Left { stops, stubs, refused, bases, moved }
     }
 
     fn run(&mut self, entry: u32) -> (usize, bool) {
@@ -1308,9 +1411,44 @@ impl Former {
 }
 
 /// A dword at an address of its own, as an import's slot is.
-fn is_slot(operand: &Operand) -> bool {
-    operand.kind == MEM && operand.size == 4 && operand.base < 0 && operand.index < 0
-        && !operand.segmented() && !operand.short()
+fn is_slot(operand: &Operand, long: bool) -> bool {
+    operand.kind == MEM && operand.size == if long { 8 } else { 4 } && operand.base < 0
+        && operand.index < 0 && !operand.segmented() && !operand.short()
+        // `call [rip + d]`, within the 4 GiB its code lies in.
+        && (!long || operand.long() && (0..=(1 << 32) - 8).contains(&operand.disp()))
+}
+
+/// Whether the emitter has code for one of long mode (`translatesLong` of `long-ops.js`): a block
+/// ends before any other, which the interpreter runs.
+fn translates_long(one: &Ins) -> bool {
+    let (is, operands) = (long::OPS[one.op as usize], one.operands());
+    let own = |fact: u8| is & fact != 0;
+    let flat = || operands.iter().all(|one| one.kind != MEM || one.long() && !one.segmented());
+    if one.lock && (!own(long::LOCKED) || !one.memory)
+        || matches!(one.op, JMP | CALL) && operands[0].kind != REL && operands[0].size != 8 {
+        return false;
+    }
+    if is_x87(one) {
+        return !own(long::X87_LEFT) && flat();
+    }
+    if own(long::SIMD_QUAD) || one.names(XMM) || one.names(MM) {
+        let quad = operands.iter().any(|one| one.is_reg(8));
+        if own(long::SIMD_LEFT) || quad && !own(long::SIMD_QUAD) {
+            return false;
+        }
+    } else if own(long::STRING) {
+        return flat();
+    } else if one.op == OUT {
+        return operands[0].kind == REG && operands[1].size == 4;
+    } else if !own(long::OWN) {
+        return false;
+    }
+    operands.iter().all(|operand| match operand.kind {
+        REG => operand.size > 0,
+        XMM | MM | IMM | REL => true,
+        MEM => operand.long() || one.op == LEA,
+        _ => false,
+    })
 }
 
 /// The conditions a switch's bound is tested by, as a `jcc`'s last four bits.
@@ -1333,13 +1471,13 @@ const INT3: u16 = 0xcc;
 
 /// Whether a conditional branch of a callee goes too far to be followed: to code kept apart for
 /// being seldom run.
-fn cold(target: u32, eip: u32) -> bool {
+fn cold(target: u64, eip: u32) -> bool {
     (target as i64 - eip as i64).abs() > COLD_REACH
 }
 
 /// Whether an instruction writes a register and nothing else but flags.
 fn plain(one: &Ins) -> bool {
-    matches!(one.op, MOV | MOVZX | MOVSX | LEA | ADD | SUB | AND | OR | XOR | INC | DEC | NOT | NEG
+    matches!(one.op, MOV | MOVZX | MOVSX | MOVSXD | LEA | ADD | SUB | AND | OR | XOR | INC | DEC | NOT | NEG
         | SHL | SHR | SAR | IMUL) && one.ops[0].kind == REG && !(one.op == IMUL && one.n == 1)
 }
 
@@ -1391,7 +1529,11 @@ pub fn form_first(arena: &mut Arena, text: Text, entry: u32, top: u32, asked: As
     let mark = arena.mark();
     let (mut region, mut left) = form(arena, text, entry, asked, true)?;
     let unmet = if asked.ran.is_none() { 0 } else { (left.stops.n - asked.stops.len()) as u32 };
-    let mut again = Asked { ran: None, ..asked };
+    // What a switch's table lies by is the program's as the region was formed first.
+    let mut bases = [[0; 2]; REGISTERS];
+    let count = left.bases.len();
+    bases[..count].copy_from_slice(left.bases.items());
+    let mut again = Asked { ran: None, bases: T::over(bases.as_mut_ptr(), count), ..asked };
     if left.moved {
         arena.back_to(mark);
         again.stops = arena.settle(left.stops.t.part(0, left.stops.n));
@@ -1453,6 +1595,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
         judged: false,
         open: false,
         late: false,
+        sought: false,
         capped: false,
         predicting: false,
         predicted_blocks: 0,
@@ -1461,6 +1604,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
         stubs: working(arena, 2 * CALLS),
         called: working(arena, CALLS),
         extra: 0,
+        based: working(arena, REGISTERS),
         candidate: entry,
     };
     // Row 0 is no start, and exit 0 the one a leaf's instructions are looked at with.
@@ -1483,7 +1627,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
         let Exit { first, count, .. } = block.exit;
         let mut targets = f.targets.items()[first as usize..][..count as usize].iter();
         if block.exit.kind == Kind::Indirect && block.exit.predicted
-            && !targets.any(|&target| f.starts[f.find(target as u32)].block != 0) {
+            && !targets.any(|&target| f.starts[f.find_way(target)].block != 0) {
             block.exit = Exit { predicted: false, count: 0, ..block.exit };
         }
     }
@@ -1503,7 +1647,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
     }
     for k in 0..f.tables.n {
         let table = f.tables[k];
-        lanes.code(&mut f, table.address, table.address + 4 * table.count);
+        lanes.code(&mut f, table.address, table.address + table.bytes());
     }
     // The slots its calls were formed as a routine through, then each stub and routine once, by
     // its address: their bytes decide the code as the region's own do.
@@ -1511,7 +1655,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
     while let Some(next) = f.called.items().iter().filter_map(|call| call.routine)
         .map(|routine| routine.slot).filter(|&next| next > slot).min() {
         slot = next;
-        lanes.code(&mut f, slot, slot.wrapping_add(4));
+        lanes.code(&mut f, slot, slot.wrapping_add(if asked.long { 8 } else { 4 }));
     }
     f.stubs.t.items_mut()[..f.stubs.n].sort_unstable();
     let met = core::mem::replace(&mut f.stubs.n, 0);
@@ -1531,7 +1675,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
     };
     blocks.items().iter().for_each(|block| span(block.start as u32, block.end as u32));
     f.stubs.items().iter().for_each(|&[at, length]| span(at, at + length));
-    f.tables.items().iter().for_each(|table| span(table.address, table.address + 4 * table.count));
+    f.tables.items().iter().for_each(|table| span(table.address, table.address + table.bytes()));
     pages.items().iter().for_each(|&page| add_page(&mut f.reads, page));
     merge(&mut f.spans);
     let length = f.spans.items().iter().map(|span| span[1] as usize).sum();
@@ -1548,7 +1692,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
     let targets = with_room(arena, f.targets.items());
     let mut region = Region {
         entry,
-        long: false,
+        long: asked.long,
         blocks,
         ins: Vek::none(),
         called: arena.settle(f.called.t.part(0, f.called.n)),
@@ -1579,10 +1723,10 @@ impl Region {
             let mut eip = block.start as u32;
             block.first = self.ins.n as u32;
             while eip != block.end as u32 {
-                let one = text.one(eip, self.called.items());
+                let one = text.one(eip, self.called.items(), self.long);
                 match self.called.items().iter().find(|call| call.eip == eip) {
                     Some(&Called { routine: Some(routine), .. }) => {
-                        let _ = expand(&mut self.ins, &one, routine);
+                        let _ = expand(&mut self.ins, &one, routine, self.long);
                     }
                     _ => { self.ins.push(one); }
                 }

@@ -293,8 +293,8 @@ export const SETTINGS = {
     // A window of `enteredMs` at 430 million instructions a second.
     tableWait: { kind: 'debug', value: 2 ** 33,
         doc: 'Instructions of translated code after which a running region that went to the frame'
-            + ' table is tried flat again, its pages home by then or not; four times as many after'
-            + ' each time it went back (0: it stays).' },
+            + ' table is tried flat again, if a frame came home to the run since; four times as'
+            + ' many after each time it went back (0: it stays).' },
     formDepth: { kind: 'debug', value: FORM_DEPTH,
         doc: 'Levels of callees formed in that may keep direct calls of their own (0: leaves'
             + ' alone); 2 and 3 measured slower.' },

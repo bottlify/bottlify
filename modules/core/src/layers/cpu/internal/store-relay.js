@@ -18,7 +18,7 @@
 import { bufferReaching } from '@bottlify/cellar';
 import { neededBy, reportingWrites, writeInput } from './store-writes.js';
 import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
-import { asFramed, namesUnder } from './translation-store.js';
+import { asFramed, hotIn, namesUnder } from './translation-store.js';
 
 /**
  * The names of the run's cache the process puts those records under, read by
@@ -375,11 +375,33 @@ export function storeClient({ call, tell }, frames){
             let seeded = false;
             const scratch = cacheSpace(reader, STORE_SPACE);
             const { memory } = joined.shared;
-            record = async(key, bytes, framed)=>{
-                const frame = framed ? asFramed(framed) : frames.framing(bytes);
+            /** @param {string} key @param {import('../engine.js').Framed} frame */
+            const writeOne = async(key, frame)=>{
                 // A link closed meanwhile writes nothing: the run is ending.
                 const at = await call('room', [key, frame.length]).catch(()=>-1);
                 writeRoom(memory, at, frame.length, frame.write, 'recorded', key);
+            };
+            /** By key, this executor's last writing of it, until it is through.
+             * @type {Map<string, Promise<void>>} */
+            const writing = new Map();
+            // A region made again is written over its record, which may be on its way still:
+            // after it then, for a name under way takes no other. One written over before its
+            // turn came is left out.
+            record = (key, bytes, framed)=>{
+                const frame = framed ? asFramed(framed) : frames.framing(bytes);
+                const before = writing.get(key);
+                /** @type {Promise<void>} */
+                const own = (before === undefined ? writeOne(key, frame)
+                    : before.catch(()=>{}).then(()=>(writing.get(key) === own
+                        ? writeOne(key, frame) : undefined)))
+                    .finally(()=>{
+                        if (writing.get(key) === own)
+                        {
+                            writing.delete(key);
+                        }
+                    });
+                writing.set(key, own);
+                return own;
             };
             // Each read gets its own name. A replaceable record can change
             // while another executor is still compiling from its room.
@@ -487,6 +509,7 @@ export function storeClient({ call, tell }, frames){
             store.recordIndex = joined.shared;
             store.nameOf = nameOf;
             store.warm = key=>call('warm', [key]).catch(()=>false);
+            store.hot = hotIn(reader, nameOf);
         },
     };
 }

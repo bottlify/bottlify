@@ -3652,10 +3652,11 @@ test('a tight loop run with no frame to feed the translator is translated in its
         `translated share ${h.cork().counters().translatedShare}`);
 });
 
-test('a program runs on an engine with no interpreter in JavaScript, not one told to use it',
+test('an engine with no interpreter in JavaScript runs a program, and refuses one told to use it',
     ()=>{
-        const apart = Object.fromEntries(Object.entries(engine).filter(([name])=>![
-            'interpret', 'blockState', 'interpret64', 'blockState64', 'forgetRuns'].includes(name)));
+        const inJs = ['interpret', 'blockState', 'interpret64', 'blockState64', 'forgetRuns'];
+        const apart = Object.fromEntries(Object.entries(engine)
+            .filter(([name])=>!inJs.includes(name)));
         assert.equal(Object.keys(apart).length, Object.keys(engine).length - 5);
         for (const bits of [32, 64])
         {

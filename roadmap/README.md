@@ -12,6 +12,8 @@
   measured, and the layers left (a plan).
 - **[`rust-emitter-64.md`](rust-emitter-64.md):** 64 bits in the Rust emitter: what is shared, the pieces and how each is
   judged (a plan).
+- **[`no-translation-store.md`](no-translation-store.md):** what leaves the tree with the translation store, and what rests
+  on it past the start (a plan).
 - **[`runtime-in-wasm.md`](runtime-in-wasm.md):** what of the translator's runtime on the engine's thread could follow the
   emitter into wasm, what must stay JavaScript, and why it was not taken.
 - **[`code-maps.md`](code-maps.md):** regions formed by a map of the image's functions: why it is so, what was measured, what is open.

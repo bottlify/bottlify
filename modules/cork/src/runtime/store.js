@@ -23,8 +23,7 @@ import { formationOf } from '../region-told.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { turning } from '@bottlify/cellar/advanced';
 import { Cut, cutWorth } from './cut-module.js';
-import { same } from './stored-functions.js';
-import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
+import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion, same,
     unpackRegion } from './cache.js';
 import { pieceKeys } from './record-frame.js';
 import { regionOfSummary } from './standing-region.js';
@@ -156,6 +155,11 @@ export function createStore(state){
      *     byHash?: boolean, replaces?: { byHash?: boolean } }} one */
     const storeKey = one=>regionKey(one)
         + ((one.byHash ?? one.replaces?.byHash) === true ? `/${one.region.hash}` : '');
+    /** `storeKey` of a running region (`storedOf`), asked for each a relink takes: with nothing
+     * made of it. @param {import('./state.js').RegionRecord} record */
+    const keyOfRunning = ({ entry, entryTop, anyTop, loose, wrapped, flat, byMap, byHash, hash })=>
+        keyFor(entry, entryTop, anyTop === true, loose, wrapped, flat, byMap)
+            + (byHash === true ? `/${hash}` : '');
     /**
      * The key to ask for a formed region's own version (`storeKey`) where the record under
      * its key is of other bytes, or null.
@@ -1579,6 +1583,7 @@ export function createStore(state){
         besideKey,
         shapeOf,
         storedOf,
+        keyOfRunning,
         summaryKept,
         summaryStored,
         cutBatches,
