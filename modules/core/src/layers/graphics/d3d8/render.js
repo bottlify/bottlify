@@ -10279,7 +10279,8 @@ export function createRenderer(options){
         {
             preparedCache.forEach(dropUnused);
         }
-        if (fixedPiecesKept.size > PIECES_KEPT)
+        // Its key has the target's number: a target made each frame leaves an entry each.
+        if (fixedPiecesKept.size > PREPARED_KEPT)
         {
             fixedPiecesKept.forEach(dropUnused);
         }
@@ -11046,6 +11047,8 @@ export function createRenderer(options){
             // Refreshing the counters lets the next unchanged draw take the
             // cheap path above.
             sendOwed(cached.textures);
+            // Drawn with too: a new texture of this state is to find them.
+            /** @type {FixedPieces} */ (cached.pieces).usedAt = cached.usedAt;
             cached.version = version;
             cached.stride = stride;
             cached.topology = topology;

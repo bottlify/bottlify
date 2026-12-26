@@ -2516,7 +2516,7 @@ test('a frame of any number of states prepares each once, and states no frame dr
     {
         await frame(0, 10);
     }
-    assert.equal(device.diagnostics().preparedDropped, STATES - 10);
+    assert.equal(device.diagnostics().preparedDropped, 2 * (STATES - 10), 'each with its pieces');
     assert.equal(await frame(0, KEPT), KEPT - 10);
     for (let f = 0; f < 20; f++)
     {
