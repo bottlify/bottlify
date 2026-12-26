@@ -42,11 +42,10 @@ const leftOut = classes=>(classes.size === 0 ? 0 : (classes.has('x87') ? 1 << 26
 
 /** Why the Rust has no code for a context, or null. @param {any} context */
 export function leftFor(context){
-    const { layout, given } = context;
+    const { layout } = context;
     const long = context.width.bits === 64;
     if (layout.stackSafe === undefined || layout.regs + (long ? 128 : 32) !== layout.eip
-        || layout.nanFirst !== layout.regs + 1024
-        || given.runBase === undefined && context.flat === true)
+        || layout.nanFirst !== layout.regs + 1024)
     {
         return 'layout';
     }
@@ -202,7 +201,7 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
         const { math } = context;
         const topology = topologyOf(layout);
         common = (flat ? 1 : 0) | (context.hash ? 2 : 0) | (context.looseStacks ? 4 : 0)
-            | (!flat && context.given.runBase !== undefined ? 8 : 0)
+            | (context.given.runBase !== undefined ? 8 : 0)
             | (layout.placed === true ? 16 : 0) | (context.moved === true ? 128 : 0)
             | (context.features.defaultNaNNegative ? 0 : 2048)
             | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0)
