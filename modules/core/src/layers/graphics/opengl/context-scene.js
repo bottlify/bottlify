@@ -388,13 +388,12 @@ export function createSceneBuilder(kernel){
     /**
      * @param {number} target
      * @param {'vertex' | 'fragment'} kind
-     * @param {boolean} enabled  its cap
+     * @param {boolean} enabled  its cap, with no GLSL program in the assembly ones' place
      * @returns {import('./pipeline.js').SceneProgram | null}
      */
     const stage = (target, kind, enabled)=>{
         const programsSide = side.programs;
-        // A GLSL program in use takes the place of the assembly ones.
-        if (!programsSide || !enabled || side.glslExecutable?.())
+        if (!programsSide || !enabled)
         {
             return null;
         }
@@ -777,8 +776,10 @@ export function createSceneBuilder(kernel){
         const programsSide = side.programs;
         const glsl = side.glslExecutable?.() ?? null;
         const programs = built.programs;
-        programs.vertex = stage(GL.VERTEX_PROGRAM_ARB, 'vertex', now.vertexProgram);
-        programs.fragment = stage(GL.FRAGMENT_PROGRAM_ARB, 'fragment', now.fragmentProgram);
+        programs.vertex = stage(GL.VERTEX_PROGRAM_ARB, 'vertex',
+            glsl === null && now.vertexProgram);
+        programs.fragment = stage(GL.FRAGMENT_PROGRAM_ARB, 'fragment',
+            glsl === null && now.fragmentProgram);
         programs.glsl = glsl;
         const programmed = programs.vertex !== null || programs.fragment !== null
             || glsl !== null;

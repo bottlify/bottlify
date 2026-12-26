@@ -36,6 +36,13 @@ const framesOf = (mode, seed, ...how)=>{
         .map(match=>match[2]);
 };
 
+test('vertices and indices a program appends draw by draw, lent joined, are the bytes the device'
+    + ' asks the GPU to take', ()=>{
+    const played = framesOf('remote', 4, '--stream', 'appended');
+    assert.equal(played.length, 4, 'every frame hashed');
+    assert.deepEqual(played, framesOf('direct', 4, '--stream', 'appended'));
+});
+
 for (const seed of [1, 2, 3])
 {
     test(`Direct3D 9 frames played from a recorded ring ask the GPU what the device asked,`

@@ -60,6 +60,8 @@ export const GATES = [
     { name: 'high', limitS: 900 }, // 194 to 199
     { name: 'blocks', limitS: 900 }, // 2
     { name: 'modules', limitS: 300 }, // 2
+    { name: 'bottle', limitS: 600 },
+    { name: 'kept', limitS: 900 },
 ];
 
 /** The other `cdp:*`, and why each is none. @type {Record<string, string>} */

@@ -45,6 +45,7 @@ import { createShareGroup } from './objects.js';
 import { giveBackGroup, giveBackList } from './deleted-objects.js';
 import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState, stateList }
     from './state.js';
+import { Mark } from '../internal/mark.js';
 import { StateValues } from './state-values.js';
 import {
     DEFAULT_VERSION, shadingLanguageVersion, versionState, versionString,
@@ -344,6 +345,11 @@ const EMPTY_BYTES = new Uint8Array(0);
 
 /** @typedef {import('./kernel.js').ContextKernel} ContextKernel */
 
+/** How many of a context's errors are traced to the call that raised them. */
+const CAUSES = 64;
+/** The GL call of a stack, its methods' names being the calls'. @param {string} stack */
+const callIn = stack=>/\bgl[A-Z]\w*/.exec(stack)?.[0] ?? 'a call';
+
 /**
  * @param {GlContextOptions} [options]
  */
@@ -451,18 +457,26 @@ export function createGlContext(options = {}){
     /** @type {Set<string>} */
     const diverged = new Set();
 
-    /** @param {number} code */
-    const setError = code=>{
-        if (error === GL.NO_ERROR)
+    /** What raised the error kept, for a report: the first `CAUSES` of a context alone are looked
+     * for, as a program may raise one at every draw. */
+    let cause = '';
+    let causes = 0;
+    /** @param {number} code @param {string} [detail]  what of its arguments was refused */
+    const setError = (code, detail = '')=>{
+        if (error !== GL.NO_ERROR)
         {
-            error = code;
+            return;
         }
+        error = code;
+        cause = causes++ < CAUSES ? `${callIn(new Error().stack ?? '')}${detail}` : 'a call';
     };
 
     /** @param {number} query @returns {import('./state.js').StateRecord} */
     const record = query=>{
         return /** @type {any} */ (state.get(query));
     };
+
+    const stencilFace = record(GL.ACTIVE_STENCIL_FACE_EXT);
 
     /** What writes the state's values and counts their changes. */
     const states = new StateValues();
@@ -1067,6 +1081,8 @@ export function createGlContext(options = {}){
             error = GL.NO_ERROR;
             return code;
         },
+        /** The call that raised the error last taken, for a report. */
+        errorCause: ()=>cause,
         /** One taken put back, for a caller that reads the context itself. @param {number} code */
         putError(code){
             error = code;
@@ -2239,11 +2255,7 @@ export function createGlContext(options = {}){
         glColor4fv(v){
             if ((!compiling && !core) || enter('glColor4f', v[0], v[1], v[2], v[3]))
             {
-                const colour = numbersOf(GL.CURRENT_COLOR, 4);
-                for (let k = 0; k < 4; k++)
-                {
-                    colour[k] = v[k];
-                }
+                states.taken(record(GL.CURRENT_COLOR), 4, v);
             }
         },
         /** @param {ArrayLike<number>} v */
@@ -2257,10 +2269,7 @@ export function createGlContext(options = {}){
         glNormal3fv(v){
             if ((!compiling && !core) || enter('glNormal3f', v[0], v[1], v[2]))
             {
-                const normal = numbersOf(GL.CURRENT_NORMAL, 3);
-                normal[0] = v[0];
-                normal[1] = v[1];
-                normal[2] = v[2];
+                states.taken(record(GL.CURRENT_NORMAL), 3, v);
             }
         },
 
@@ -2578,7 +2587,7 @@ export function createGlContext(options = {}){
      * @param {number} value
      */
     function setStencilFace(frontQuery, backQuery, value){
-        if (record(GL.ACTIVE_STENCIL_FACE_EXT).values[0] === GL.BACK)
+        if (stencilFace.values[0] === GL.BACK)
         {
             states.one(/** @type {import('./state.js').StateRecord} */ (
                 extStencilBack.get(backQuery)), value);
@@ -2636,7 +2645,7 @@ export function createGlContext(options = {}){
         }
         if (width < 0 || height < 0)
         {
-            setError(GL.INVALID_VALUE);
+            setError(GL.INVALID_VALUE, ` of ${width} by ${height}`);
             return false;
         }
         setFour(query, x, y, width, height);
@@ -2809,15 +2818,33 @@ export function createGlContext(options = {}){
     const keptCurrent = { color: notYet(4), secondary: notYet(4), normal: notYet(3),
         texCoords: [], fogCoord: notYet(1), version: 0 };
     let keptTexCoordsVersion = -1;
+    /** Raised by each write of the others, and what it was when they were copied. */
+    const currentMoved = new Mark();
+    let keptMoved = -1;
+    /**
+     * In a typed list from the start: read from lists of two kinds, a float is a number made.
+     *
+     * @param {number} query @param {number} length
+     */
+    const currentRecord = (query, length)=>{
+        const counted = states.counted(record(query), currentMoved);
+        states.typedOf(counted, length);
+        return counted;
+    };
+    const currents = { color: currentRecord(GL.CURRENT_COLOR, 4),
+        secondary: currentRecord(GL.CURRENT_SECONDARY_COLOR, 4),
+        normal: currentRecord(GL.CURRENT_NORMAL, 3),
+        fogCoord: currentRecord(GL.CURRENT_FOG_COORDINATE, 1) };
 
     /** @param {Float64Array} own @param {ArrayLike<number>} values @returns {number} 1 where they differed */
     const copyChanged = (own, values)=>{
         let changed = 0;
         for (let k = 0; k < values.length; k++)
         {
-            if (own[k] !== values[k])
+            const value = values[k];
+            if (own[k] !== value)
             {
-                own[k] = values[k];
+                own[k] = value;
                 changed = 1;
             }
         }
@@ -2833,9 +2860,14 @@ export function createGlContext(options = {}){
     function currentAttributes(){
         const now = keptCurrent;
         const { texCoords, texCoordsVersion } = kernel.side;
-        let changed = copyChanged(now.color, numbersOf(GL.CURRENT_COLOR, 4))
-            | copyChanged(now.secondary, numbersOf(GL.CURRENT_SECONDARY_COLOR, 4))
-            | copyChanged(now.normal, numbersOf(GL.CURRENT_NORMAL, 3));
+        if (keptMoved === currentMoved.version && keptTexCoordsVersion === texCoordsVersion)
+        {
+            return now;
+        }
+        keptMoved = currentMoved.version;
+        let changed = copyChanged(now.color, currents.color.values)
+            | copyChanged(now.secondary, currents.secondary.values)
+            | copyChanged(now.normal, currents.normal.values);
         if (keptTexCoordsVersion !== texCoordsVersion)
         {
             keptTexCoordsVersion = texCoordsVersion;
@@ -2844,7 +2876,7 @@ export function createGlContext(options = {}){
                 changed |= copyChanged(now.texCoords[unit] ??= notYet(4), texCoords[unit]);
             }
         }
-        changed |= copyChanged(now.fogCoord, numbersOf(GL.CURRENT_FOG_COORDINATE, 1));
+        changed |= copyChanged(now.fogCoord, currents.fogCoord.values);
         if (changed !== 0)
         {
             now.version++;

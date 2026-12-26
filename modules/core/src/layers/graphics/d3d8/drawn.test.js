@@ -11,6 +11,7 @@ import {
     reportProcessorReads,
 } from './drawn.js';
 import { D3DFMT_INDEX, D3DPT } from './constants.js';
+import { ringPlay, ringTally } from '../seam/ring-tally.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const DYNAMIC = 0x200;
@@ -362,4 +363,31 @@ test('the indices of strips are handed over where the restart value is among wha
         }
     }
     assert.ok(named > 100 && clean > 100, `${named} named it, ${clean} did not`);
+});
+
+test('a count of draws tells which of their buffers the program may be writing', ()=>{
+    const kept = { usage: 0, length: 64, base: 0 };
+    const written = { usage: DYNAMIC, length: 64, base: 0 };
+    const locked = { usage: 0, length: 64, base: 0, locks: { count: 1 } };
+    /** @param {any[]} buffers @param {any} [indices] */
+    const drawn = (buffers, indices)=>reportDynamicReads(()=>{},
+        buffers.map(buffer=>({ buffer, stride: 16 })), 0, 1, indices, 0, 3);
+    drawn([written]);
+    ringPlay(true);
+    try
+    {
+        drawn([kept]);
+        drawn([kept, null], kept);
+        drawn([kept, written], kept);
+        drawn([kept], locked);
+        drawn([written], written);
+        assert.deepEqual(ringTally.draws, { none: 2, vertices: 1, indices: 1,
+            'vertices and indices': 1 });
+    }
+    finally
+    {
+        ringPlay(false);
+    }
+    drawn([kept]);
+    assert.deepEqual(ringTally.draws, {}, 'off, none is counted');
 });

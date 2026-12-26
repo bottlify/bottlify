@@ -752,9 +752,9 @@
     "sometimes": {
      "commandWord modules/core/src/layers/graphics/d3d8/commands.js": 5.61
     },
-    "numbers": 1230,
-    "waits": 1.06,
-    "numbersWaits": 1.77
+    "numbers": 1010,
+    "waits": 0.875,
+    "numbersWaits": 0.904
    },
    "graphics": {
     "sites": {
@@ -784,7 +784,7 @@
     "sometimes": {
      "frameShown modules/core/src/layers/graphics/webgpu/internal/shader-text.js": 2.21
     },
-    "numbers": 769
+    "numbers": 388
    }
   },
   "load": {

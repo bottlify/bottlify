@@ -161,6 +161,29 @@ export function copyFloats(to, at, from, start = 0, count = from.length - start)
     }
 }
 
+/**
+ * The same, answering whether it wrote another value than was there, a NaN counted as another: a
+ * program sets much of what it draws with to what it was.
+ *
+ * @param {Float32Array} to @param {number} at
+ * @param {ArrayLike<number>} from @param {number} count
+ */
+export function putFloats(to, at, from, count){
+    let k = 0;
+    // As numbers, a zero by its sign too: a look at the words costs a search for them.
+    while (k < count && to[at + k] === from[k]
+        && (from[k] !== 0 || Object.is(to[at + k], from[k])))
+    {
+        k++;
+    }
+    if (k === count)
+    {
+        return false;
+    }
+    copyFloats(to, at, from, 0, count);
+    return true;
+}
+
 /** Whether two arrays of floats hold the same bits. @param {Float32Array} a @param {Float32Array} b */
 export function sameFloats(a, b){
     const one = wordsOf(a);

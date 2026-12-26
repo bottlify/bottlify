@@ -187,10 +187,10 @@ export function createBindingCache(options){
 
     /**
      * The key's words for `layout` and `entries`, how many.
-     * @param {any} layout @param {any[]} entries @returns {number}
+     * @param {any} layout @param {any[]} entries @param {number} length @returns {number}
      */
-    const wordsOf = (layout, entries)=>{
-        const needed = 1 + entries.length * 4;
+    const wordsOf = (layout, entries, length)=>{
+        const needed = 1 + length * 4;
         if (needed > words.length)
         {
             words = new Int32Array(Math.max(needed, words.length * 2));
@@ -198,7 +198,7 @@ export function createBindingCache(options){
         let at = 0;
         fresh = '';
         words[at++] = idOf(layout, 'layout');
-        for (let i = 0; i < entries.length; i++)
+        for (let i = 0; i < length; i++)
         {
             const resource = entries[i].resource;
             words[at++] = entries[i].binding;
@@ -229,13 +229,14 @@ export function createBindingCache(options){
          * @param {any[]} entries
          * @param {string} [label]
          * @param {number} [place]  where it is bound: what was found there last is tried first
+         * @param {number} [length]  how many of the entries it is of, the first
          */
-        get(layout, entries, label, place = 0){
+        get(layout, entries, label, place = 0, length = entries.length){
             if (!layout || typeof layout !== 'object')
             {
                 throw new Error('A bind group needs an explicit layout object');
             }
-            const count = wordsOf(layout, entries);
+            const count = wordsOf(layout, entries, length);
             const last = lastAt[place];
             if (last !== undefined && sameWords(last.words, words, count))
             {
@@ -261,7 +262,7 @@ export function createBindingCache(options){
             const group = options.device.createBindGroup({
                 label,
                 layout,
-                entries: entries.map(entry=>({
+                entries: entries.slice(0, length).map(entry=>({
                     binding: entry.binding,
                     resource: entry.resource && typeof entry.resource === 'object'
                         && entry.resource.buffer ? { ...entry.resource } : entry.resource,
@@ -329,8 +330,8 @@ const PAGE_BYTES = 1 << 20;
  * browser's collector alone.
  */
 const PAGES_A_BUFFER = 4;
-/** @param {number} size */
-const alignTo = size=>Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
+/** A whole number throughout: rounded as a fraction it was one on the heap. @param {number} size */
+const alignTo = size=>(size + UNIFORM_ALIGNMENT - 1) & -UNIFORM_ALIGNMENT;
 
 /**
  * @typedef {ReturnType<ReturnType<typeof createUniformPool>['recording']>} UniformRecording
@@ -604,6 +605,8 @@ export function createUniformPool(options){
     /** Those given back, for the recordings to come: one a frame, and its list, were garbage.
      * @type {Recorded[]} */
     const spareRecorded = [];
+    /** How many of them wait: the list is never shortened, or it makes its store anew each time. */
+    let spareCount = 0;
     /** The uniforms of one recording, whose pages are held until it is replayed. */
     class Recorded {
         /** Whether it is a recording's; given back, it is another's to come. */
@@ -672,7 +675,7 @@ export function createUniformPool(options){
             {
                 this.open = false;
                 this.bytes = 0;
-                spareRecorded.push(this);
+                spareRecorded[spareCount++] = this;
             }
         }
     }
@@ -704,7 +707,7 @@ export function createUniformPool(options){
         },
 
         recording(){
-            const made = spareRecorded.pop() ?? new Recorded();
+            const made = spareCount > 0 ? spareRecorded[--spareCount] : new Recorded();
             made.open = true;
             return made;
         },

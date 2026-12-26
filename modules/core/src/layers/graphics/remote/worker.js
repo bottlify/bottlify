@@ -88,7 +88,7 @@
  */
 
 import { whenLeaving } from '../../../system/leaving.js';
-import { bufferTotals } from '../buffer-totals.js';
+import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
 import { PLAYED_APIS } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -287,6 +287,8 @@ export function serveGraphics(scope, deps){
     let longPassesBy = null;
     /** What its dynamic buffers uploaded (`bufferTotals`). @type {(() => any) | null} */
     let uploadsBy = null;
+    /** And what they hold, by their labels (`buffersHeldLine`). @type {(() => string) | null} */
+    let buffersBy = null;
     /** What its texture uploads had under way. @type {(() => any) | null} */
     let underWayBy = null;
     /**
@@ -858,6 +860,7 @@ export function serveGraphics(scope, deps){
         shadersBy = ()=>backend.shaderStats();
         longPassesBy = ()=>backend.longPasses();
         uploadsBy = ()=>bufferTotals(backend.diagnostics());
+        buffersBy = ()=>buffersHeldLine(backend.diagnostics());
         underWayBy = ()=>backend.uploadFigures();
         return { device, backend, adapter: gpuFacts(adapter.info, device) };
     };
@@ -1041,7 +1044,7 @@ export function serveGraphics(scope, deps){
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
-                frameQueued,
+                frames: latency.frames,
             });
         }
         else if (api === 'd3d10')
@@ -1062,7 +1065,7 @@ export function serveGraphics(scope, deps){
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
-                frameQueued,
+                frames: latency.frames,
             });
         }
         else if (api === 'opengl')
@@ -1105,7 +1108,7 @@ export function serveGraphics(scope, deps){
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
                 onDeviceLost,
-                frameQueued,
+                frames: latency.frames,
                 occlusionCounted,
                 gamma: options.gamma ? { applies: ()=>true, set: ()=>{} } : undefined,
             });
@@ -1128,6 +1131,7 @@ export function serveGraphics(scope, deps){
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 longPass: longPassesBy?.() ?? null,
+                buffersHeld: buffersBy?.() ?? null,
                 uploads: uploadsBy?.() ?? null, uploadsUnderWay: underWayBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: `${heldLine([backendRooms, ...roomsOpen]

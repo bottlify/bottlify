@@ -68,6 +68,9 @@
   "src/layers/audio/module.js": {
    "host -> guest (writeMemory)": 2
   },
+  "src/layers/bridge/internal/arguments.js": {
+   "block copied (.slice)": 3
+  },
   "src/layers/bridge/internal/dispatch.js": {
    "block into block (.set)": 1
   },
@@ -518,7 +521,6 @@
   },
   "src/layers/graphics/webgpu/backend.js": {
    "block copied (.slice)": 2,
-   "block into a JS array ([...])": 1,
    "guest -> host (readMemory)": 1,
    "guest read use": 1
   },

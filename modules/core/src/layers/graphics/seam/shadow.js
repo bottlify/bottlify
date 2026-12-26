@@ -65,6 +65,7 @@ import {
 import { RECT_BYTES, usagesOf } from './routines/command.js';
 import { indexedBytes } from '../d3d8/commands.js';
 import { ringTally } from './ring-tally.js';
+import { TEB_GL_CONTEXT } from './routines/assemble.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
 import { transformInto } from './structs.js';
 
@@ -94,6 +95,23 @@ function spareIndex(guest, block, value){
 export function placeCommandRing(block, ring, guest, bytes = COMMAND_RING_BYTES){
     guest.fill(ring, 0, bytes);
     guest.set32s(block + SHADOW.COMMANDS, [ring, bytes]);
+}
+
+/**
+ * Points a thread's routines at the block of the OpenGL context current on it, 0 for none: the
+ * one writer of that word. They ask nothing of the block but that it is there
+ * (`threadPrologue`), so one with no ring, or that wants the host's way, is not shown: its calls
+ * stay the host's.
+ *
+ * @param {GuestPort} guest @param {number} teb @param {number} block
+ * @returns {boolean} whether the block is one a routine may write
+ */
+export function pointThread(guest, teb, block){
+    const ready = block === 0 || (guest.u32(block + SHADOW.COMMANDS) !== 0
+        && guest.u32(block + SHADOW.COMMAND_BYTES) !== 0
+        && (guest.u32(block + SHADOW.FLAGS) & FLAG_SLOW_PATH) === 0);
+    guest.set32(teb + TEB_GL_CONTEXT, ready ? block : 0);
+    return ready;
 }
 
 const nothing = ()=>{};

@@ -30,6 +30,11 @@ test('a number list holds what an array would, and filled again makes nothing', 
     assert.equal(list.length, model.length);
     assert.equal(list.at(7), model[7]);
     assert.ok(list.includes(2 ** 40) && !list.includes(-1));
+    list.remove(3, 4);
+    model.splice(3, 4);
+    list.remove(list.length - 2, 2);
+    model.length -= 2;
+    assert.deepEqual(list.slice(), model);
     list.clear();
     assert.ok(!list.includes(2 ** 40), 'what is past its length is not in it');
     const fill = ()=>{

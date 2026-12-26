@@ -22,6 +22,7 @@ import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { D3D_OK } from '../d3d9/constants.js';
 import { sharedGuest } from './lending.fixture.js';
 import { STASH_BYTES } from './lending.js';
+import { lendPlay, lendTally } from './lend-tally.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 
 /** A seeded generator. @param {number} seed */
@@ -757,6 +758,93 @@ async function runInRuns(seed, runs){
     }
     return { asked: asked - closing, allowed, checks: sender.drawChecks() };
 }
+
+/**
+ * What the last of some runs of draws lent as dynamic, each draw read as the memory held it:
+ * buffers lent whole first, then stored to whole before each run.
+ *
+ * @param {number[]} lengths  the buffers', one after another in the memory
+ * @param {[number, number, number][][]} runs  of each draw the buffer, from, to
+ */
+async function lentInRun(lengths, ...runs){
+    const shared = await sharedGuest({ ramBytes: 1 << 20 });
+    const engine = watches();
+    let free = 0x10000;
+    const services = { guest: shared.guest, watchWrites: engine.watchWrites,
+        allocate: (/** @type {number} */ bytes)=>{
+            const at = free;
+            free += bytes;
+            return at;
+        } };
+    /** @type {Uint8Array[][]} */
+    const seen = [[]];
+    const factory = (/** @type {any} */ use)=>{
+        const device = /** @type {any} */ (toy(seen)(use));
+        device.commands = (/** @type {number[][]} */ records, /** @type {any[]} */ objects)=>{
+            for (const [object, from, to] of records)
+            {
+                device.Draw(objects[object], from, to);
+            }
+            return D3D_OK;
+        };
+        return device;
+    };
+    const played = playedDirect3D(factory, { ...deviceRooms(), ...services, backend: {},
+        writeBack: nothingWrittenBack, borrower: shared.borrower });
+    const { sender } = carriedTo(played, { lending: shared.lent });
+    const root = recordedDirect3D(factory, { ...deviceRooms(), ...services,
+        holdPages: shared.holdPages }, sender);
+    const buffers = lengths.map(length=>{
+        /** @type {{ buffer?: any }} */
+        const out = {};
+        root.CreateBuffer(length, out);
+        return out.buffer;
+    });
+    root.commands(buffers.map((buffer, at)=>[at, 0, buffer.length]), buffers);
+    let lent = { lends: 0, bytes: 0 };
+    for (const [number, draws] of runs.entries())
+    {
+        for (const { base, length } of buffers)
+        {
+            shared.writing(base, length);
+            for (let at = 0; at < length; at++)
+            {
+                shared.ram[base + at] = ((base + at) * 31 >>> 3) + number & 0xff;
+            }
+            engine.stored(base, length);
+        }
+        seen[0].length = 0;
+        lendPlay(true);
+        root.commands(draws, buffers);
+        const { lends, bytes } = lendTally.kinds.dynamic;
+        lendPlay(false);
+        lent = { lends, bytes };
+        assert.deepEqual(seen[0], draws.map(([object, from, to])=>shared.ram.slice(
+            buffers[object].base + from, buffers[object].base + to)),
+        'every draw read the program\'s bytes');
+    }
+    return lent;
+}
+
+test('what a run draws of a buffer piece after piece is lent as one, the buffers by turns',
+    async()=>{
+        /** @type {[number, number, number][]} */
+        const draws = Array.from({ length: 40 }, (_, k)=>[k & 1, (k >> 1) * 96,
+            (k >> 1) * 96 + 96]);
+        assert.deepEqual(await lentInRun([0x3000, 0x3000], draws),
+            { lends: 2, bytes: 40 * 96 });
+    });
+
+test('two buffers that touch are lent apart, and so are pieces with a gap or past 64 KiB',
+    async()=>{
+        assert.equal((await lentInRun([0x1000, 0x1000], [[0, 0xf00, 0x1000], [1, 0, 0x100]]))
+            .lends, 2, 'a buffer takes in a lend that lies in it whole');
+        assert.equal((await lentInRun([0x1000, 0x1000], [[1, 0, 0x100]],
+            [[0, 0xf00, 0x1000], [1, 0, 0x100]])).lends, 2, 'nor by the place of a run before');
+        assert.equal((await lentInRun([0x3000], [[0, 0, 96], [0, 100, 196]])).lends, 2);
+        assert.equal((await lentInRun([0x18000], [[0, 0, 0xc000], [0, 0xc000, 0x18000]])).lends,
+            2, 'a lend is copied into one room, which a long one may not find');
+    });
 
 test('a run of draws asks the write watch of a page once, and sends what the program and the'
     + ' device wrote', async()=>{

@@ -1257,6 +1257,7 @@
   "core/src/layers/graphics/webgpu/internal/kept-block.js",
   "core/src/layers/graphics/webgpu/internal/latency.js",
   "core/src/layers/graphics/webgpu/internal/object-cache.js",
+  "core/src/layers/graphics/webgpu/internal/occlusion-rooms.js",
   "core/src/layers/graphics/webgpu/internal/pipeline.js",
   "core/src/layers/graphics/webgpu/internal/profiler.js",
   "core/src/layers/graphics/webgpu/internal/run-screen.js",
