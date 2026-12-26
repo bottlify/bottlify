@@ -299,9 +299,10 @@ export function engineContractProblem(engineModule, url){
  * @property {'frame' | 'slice'} [feed]  When the sampler's hot buckets become candidates:
  *     once a frame (the default, paced by presentation) or after every slice, for a run
  *     that has no frames -- a test in a process without a presenter.
- * @property {boolean} [worker]  Emit and encode off the engine thread, in a translation
+ * @property {boolean | 'here'} [worker]  Emit and encode off the engine thread, in a translation
  *     worker. Default: on wherever a `Worker` exists (a page); a process without one uses
- *     `worker_threads` only when `workerUrl` is named. `false` emits inline.
+ *     `worker_threads` only when `workerUrl` is named. `false` emits inline; 'here' has the
+ *     translator by the Rust on the engine thread, for tests in Node.
  * @property {string} [workerUrl]  The `translator.worker.js` URL. Default: the file beside
  *     the runtime. Named explicitly by a test process, or a bundler that moves it.
  * @property {{ posted: { buffer: SharedArrayBuffer, index: number },

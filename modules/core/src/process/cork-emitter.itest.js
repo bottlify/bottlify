@@ -38,7 +38,7 @@ test('a setting the Rust does not answer to is one that brings the emitter in Ja
             }
             tried++;
             const config = { worker: true, hotThreshold: 2, [name]: other };
-            const byRust = withEmitter({ config }, 'x86').config?.emitRust === 'alone';
+            const byRust = withEmitter({ config }, 'x86', 1).config?.emitRust === 'alone';
             const app = await createApp({ executable: program.slice(), windows: 'winxp',
                 imagePath: 'C:\\program.exe', cpu: { cores: 1 },
                 cork: { config: { ...config, emitRust: 'alone' } } });

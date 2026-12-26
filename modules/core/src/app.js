@@ -839,7 +839,8 @@ async function openTranslationPool(options){
     {
         return null;
     }
-    const wanted = config.translators === undefined && onWorkers(config);
+    const wanted = config.translators === undefined && config.worker !== 'here'
+        && onWorkers(config);
     if (!wanted)
     {
         return null;
@@ -4012,7 +4013,8 @@ function firstMachine({ machine, memorySize = 0, executable }){
  */
 async function startApp(options, onFailure){
     const runMachine = firstMachine(options);
-    options = { ...options, cork: withEmitter(options.cork, runMachine) };
+    options = { ...options, cork: withEmitter(options.cork, runMachine,
+        options.memorySize ?? defaultMemorySize()) };
     // The Windows the program was made for where the run names none, chosen once for
     // the whole run, so a process it starts runs on the same one.
     /** @type {{ windows: any, because: string, raised?: string }} */

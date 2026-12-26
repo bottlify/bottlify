@@ -48,6 +48,7 @@ export { mapFramesThrough, wrappedAddress } from './runtime/layout.js';
 export { slotOf } from './runtime/entries.js';
 export { translatorWorkerUrl };
 export { giveRustEmitter } from './emit-rust-file.js';
+export { loadTranslatorHere } from './runtime/translator-here.js';
 /** How a translation's record is kept: compressed, laid and read back. */
 export * as recordFrames from './runtime/record-frame.js';
 
