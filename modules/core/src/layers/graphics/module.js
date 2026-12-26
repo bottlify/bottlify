@@ -1998,14 +1998,21 @@ export function createGraphicsModule(){
                 ringTrace: (/** @type {number | undefined} */ count)=>ringTrace(count),
 
                 /**
-                 * Where the play of the Direct3D 8 and 9 rings goes on this thread, what the
-                 * program asked for, and which of the lends to the graphics worker were too many
-                 * (`ring-tally.js`, `lend-tally.js`), told from now on while `on`: a debugging
+                 * Where the play of the Direct3D 8 and 9 rings goes on this thread and what the
+                 * program asked for (`ring-tally.js`), told from now on while `on`: a debugging
                  * switch.
                  *
                  * @param {boolean} [on]
                  */
-                ringPlay: (/** @type {boolean | undefined} */ on)=>[...ringPlay(on), ...lendPlay(on)],
+                ringPlay: (/** @type {boolean | undefined} */ on)=>ringPlay(on),
+
+                /**
+                 * Which of the lends to the graphics worker were too many (`lend-tally.js`), told
+                 * from now on while `on`: apart from `ringPlay`, whose times it would be in.
+                 *
+                 * @param {boolean} [on]
+                 */
+                lendPlay: (/** @type {boolean | undefined} */ on)=>lendPlay(on),
 
                 /**
                  * Turns the draw check on or off as the program runs: each draw
