@@ -1435,13 +1435,14 @@ export function createCpuModule(){
                     // and no crossing of this one's thread -- or put off to
                     // the next back edge where the scheduler says so.
                     state.host.onInterrupt?.(()=>{
-                        const answered = state.beforeTrap?.(false);
+                        const answered = state.beforeTrap?.(false) !== false;
                         state.afterTrap?.();
                         return answered;
                     });
                     state.host.onTrap((/** @type {number} */ id)=>{
-                        state.beforeTrap?.(true);
-                        const answer = dispatch(id);
+                        // The thread ended meanwhile: nobody makes this call any more.
+                        const answer = state.beforeTrap?.(true) === null ? undefined
+                            : dispatch(id);
                         state.afterTrap?.();
                         return answer;
                     });
