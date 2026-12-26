@@ -36,7 +36,7 @@
 
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
-import { LAYERED_TARGETS, createBufferObject, createTextureObject } from './objects.js';
+import { LAYERED_TARGETS } from './objects.js';
 import { clientLayout } from './texture-transfer.js';
 
 /** A cube map's faces, in the order a 3D call's z counts them. */
@@ -253,7 +253,7 @@ export function installDirectStateCalls(context, kernel){
             const names = group.textures.reserve(count);
             for (const name of names)
             {
-                group.textures.define(name, createTextureObject(name, target));
+                group.textures.make(name, target);
             }
             group.used = names.length > 0 || group.used;
             return names;
@@ -620,7 +620,7 @@ export function installDirectStateCalls(context, kernel){
             const names = group.buffers.reserve(count);
             for (const name of names)
             {
-                group.buffers.define(name, createBufferObject(name));
+                group.buffers.make(name);
             }
             group.used = names.length > 0 || group.used;
             return names;

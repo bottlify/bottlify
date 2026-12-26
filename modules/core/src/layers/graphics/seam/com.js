@@ -35,11 +35,34 @@ import { createComPublisher } from '../../bridge/com-seam.js';
  */
 
 /**
+ * What the descriptions of a kind of object say for every one of it, read once: what each is told
+ * at the end, and the kind's `settles` and `state`.
+ *
+ * @typedef {{ released: NonNullable<InterfaceDescriptor['released']>[],
+ *     settles: InterfaceDescriptor['settles'], state: InterfaceDescriptor['state'] }} Kind
+ */
+/** By its descriptions. @type {WeakMap<object, Kind>} */
+const kinds = new WeakMap();
+/** @param {ReadonlyMap<string, InterfaceDescriptor>} declared @returns {Kind} */
+const kindOf = declared=>{
+    let kind = kinds.get(declared);
+    if (kind === undefined)
+    {
+        const all = [...declared.values()];
+        kind = { released: all.flatMap(one=>one.released ?? []),
+            settles: all.find(one=>one.settles)?.settles, state: all.find(one=>one.state)?.state };
+        kinds.set(declared, kind);
+    }
+    return kind;
+};
+
+/**
  * How an API's object is counted: as it counts itself.
  */
 class CountedByTheApi {
     #shared;
     #seat;
+    #kind;
     /** Whether the latest release ended the object, which the bridge asks next. */
     #gone = false;
 
@@ -54,6 +77,7 @@ class CountedByTheApi {
     constructor(shared, seat){
         this.#shared = shared;
         this.#seat = seat;
+        this.#kind = kindOf(seat.declared);
         const { counter } = seat.api;
         if (counter?.shared === true)
         {
@@ -80,15 +104,23 @@ class CountedByTheApi {
         {
             /** @type {CountedByTheApi} */ (unbound.pop()).endUnbound();
         }
-        this.#seat.api.settleGuestRefs?.(this.#seat.pointers);
+        const { api, pointers } = this.#seat;
+        const { settles } = this.#kind;
+        if (settles === undefined)
+        {
+            api.settleGuestRefs?.(pointers);
+            return;
+        }
+        settles(api, pointers);
     }
 
     #finish(){
-        const { api, declared, pointers } = this.#seat;
+        const { api, pointers } = this.#seat;
         this.#gone = true;
-        for (const descriptor of declared.values())
+        const { released } = this.#kind;
+        for (let index = 0; index < released.length; index++)
         {
-            descriptor.released?.(api, pointers);
+            released[index](api, pointers);
         }
         this.#seat.forgetAll();
     }
@@ -139,10 +171,15 @@ class CountedByTheApi {
 
     /**
      * Where a method that runs in the guest finds the object's memory:
-     * the object's own answer, or nothing for an object that keeps none.
+     * its kind's answer, the object's own, or nothing for an object that keeps none.
      */
     guestState(){
         const { api } = this.#seat;
+        const { state } = this.#kind;
+        if (state !== undefined)
+        {
+            return state(api);
+        }
         return typeof api.guestState === 'function' ? api.guestState() : 0;
     }
 
@@ -227,7 +264,7 @@ class CountedByTheApi {
         }
         else if (left === 0 && api.counter?.held > 0)
         {
-            this.#awaitDeviceUnbound(api.counter);
+            this.#awaitLetGo();
         }
         return left;
     }
@@ -242,10 +279,10 @@ class CountedByTheApi {
 
     /**
      * Direct3D 8's and 9's: the device keeps one it binds past the program's last Release, and
-     * unbinding it is no call of the program's on it. @param {any} counter
+     * unbinding it is no call of the program's on it.
      */
-    #awaitDeviceUnbound(counter){
-        counter.whenUnbound = ()=>this.#afterUnbind();
+    #awaitLetGo(){
+        this.#seat.api.counter.whenUnbound = ()=>this.#afterUnbind();
     }
 
     #afterUnbind(){

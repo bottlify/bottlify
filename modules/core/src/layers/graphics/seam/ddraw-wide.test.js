@@ -29,7 +29,7 @@ import { SURFACE_DESC, SURFACE_DESC2, readSurfaceDesc, writeSurfaceDesc } from
 import { createGraphicsLibraries } from './exports.js';
 import {
     IID_IDirect3D, IID_IDirect3D3, IID_IDirect3D7, IID_IDirect3DTexture,
-    IID_IDirectDraw4, IID_IDirectDraw7, IID_IDirectDrawGammaControl,
+    IID_IDirectDraw4, IID_IDirectDraw7, IID_IDirectDrawSurface7, IID_IDirectDrawGammaControl,
 } from './iids.js';
 import { D3DVIEWPORT2, EXECUTEBUFFERDESC, TRANSFORMDATA } from './structs-legacy.js';
 import { BLTFX, D3DVERTEXBUFFERDESC } from './structs.js';
@@ -272,8 +272,9 @@ const INTERFACES = [
         GetAttachedSurface: depthAttached, EnumAttachedSurfaces: depthAttached,
     } },
     { name: 'a managed IDirectDrawSurface7', slots: SURFACE, only: ['GetPriority'],
-        make: process=>surfaceOf(process, draw7(process), DDSCAPS_TEXTURE, SURFACE_DESC2,
-            DDSCAPS2_TEXTUREMANAGE) },
+        // Made through IDirectDraw4: a 64-bit IDirectDraw7 makes no texture.
+        make: process=>asked(process, surfaceOf(process, draw4(process), DDSCAPS_TEXTURE,
+            SURFACE_DESC2, DDSCAPS2_TEXTUREMANAGE), IID_IDirectDrawSurface7) },
     { name: 'IDirectDrawPalette', slots: IDIRECTDRAWPALETTE_SLOTS, make: from(draw7,
         IDIRECTDRAW7_SLOTS, 'CreatePalette', DDPCAPS_8BIT, process=>
             placed(process, Array(256).fill(0)), OUT, 0) },
@@ -518,7 +519,7 @@ const ENUMERATIONS = /** @type {[string, (process: WideProcess) => number,
         ['the surfaces there are', process=>{
             const ddraw = draw7(process);
             surfaceOf(process, ddraw);
-            surfaceOf(process, ddraw, DDSCAPS_TEXTURE);
+            surfaceOf(process, ddraw, DDSCAPS_OFFSCREENPLAIN);
             return ddraw;
         }, IDIRECTDRAW7_SLOTS, 'EnumSurfaces', (at, context)=>[0x11, 0, context, at], 124],
         ['Direct3D 7 devices', d3d7, IDIRECT3D7_SLOTS, 'EnumDevices',

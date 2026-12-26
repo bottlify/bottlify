@@ -1112,6 +1112,8 @@ export function createGraphicsModule(){
                     // A context is current on one thread at a time, and another
                     // thread's MakeCurrent or DeleteContext of it is ERROR_BUSY.
                     currentThread: ()=>bridge.callerThread()?.id ?? 0,
+                    onThreadEnd: listener=>kernel.onThreadEnd((/** @type {any} */ thread)=>
+                        listener({ id: thread.id, teb: thread.tebAddress ?? 0 })),
                     // The debug callback (4.3) runs on the thread whose call
                     // made the message.
                     /** @param {{ entry: number, args: number[] }} guestCall */

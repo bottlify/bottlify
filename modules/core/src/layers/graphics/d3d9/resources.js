@@ -251,7 +251,7 @@ class Count {
      * one too few and freed while a thread still held it.
      *
      * @param {number} step  1 or -1
-     * @returns {{ was: number, now: number }}
+     * @returns {number}  what it was
      */
     #move(step){
         for (;;)
@@ -259,18 +259,18 @@ class Count {
             const was = this.value >>> 0;
             if (was === 0 && step < 0)
             {
-                return { was, now: 0 };
+                return 0;
             }
             const now = (was + step) >>> 0;
             const cell = this.#cell;
             if (cell?.exchange === undefined)
             {
                 this.#store(now);
-                return { was, now };
+                return was;
             }
             if ((cell.exchange(was, now) >>> 0) === was)
             {
-                return { was, now };
+                return was;
             }
         }
     }
@@ -302,21 +302,22 @@ class Count {
         // The first reference is whoever's step took the count from 0: the
         // guest's AddRef takes it too for a count with an owner, and moves
         // the owner's as this does, once for the one crossing.
-        const { was, now } = this.#move(1);
+        const was = this.#move(1);
         if (was === 0)
         {
             this.#options.onFirstRef?.();
             this.#options.owner?.addRef();
         }
-        return now;
+        return (was + 1) >>> 0;
     }
 
     release(){
-        const { was, now: left } = this.#move(-1);
+        const was = this.#move(-1);
         if (was === 0)
         {
             return 0;
         }
+        const left = was - 1;
         if (left === 0)
         {
             this.#options.onZero?.();
@@ -509,26 +510,6 @@ const COUNTED = {
  */
 const counted = body=>Object.setPrototypeOf(body, COUNTED);
 
-/** A buffer's prototype: `COUNTED`'s, and how many of its locks are held, which nest. */
-const COUNTED_BUFFER = {
-    __proto__: COUNTED,
-    /** @this {{ locks: { count: number } }} */
-    get lockCount(){
-        return this.locks.count;
-    },
-};
-
-/**
- * A buffer as `counted` makes a resource, with `lockCount` read off its
- * `locks` (`createBufferLocks`).
- *
- * @template T
- * @param {T} body
- * @returns {NoInfer<T> & { readonly refCount: number, readonly destroyed: boolean,
- *     readonly lockCount: number }}
- */
-export const countedBuffer = body=>Object.setPrototypeOf(body, COUNTED_BUFFER);
-
 /**
  * The video memory a device reports as available: what it starts with, less
  * the bytes of the default-pool resources the program holds. A program that
@@ -546,18 +527,13 @@ export function createVideoMemory(total){
     const textures = new Map();
     return {
         /**
-         * A resource made in `pool`, holding `bytes`; what it answers gives
-         * them back, once its last reference has gone.
+         * A resource made in `pool`, holding `bytes`, or, once its last reference has gone, as
+         * many less.
          *
          * @param {number} pool @param {number} bytes
-         * @returns {() => void}
          */
-        take(pool, bytes){
-            const held = pool === D3DPOOL.DEFAULT ? bytes : 0;
-            used += held;
-            return ()=>{
-                used -= held;
-            };
+        counts(pool, bytes){
+            used += pool === D3DPOOL.DEFAULT ? bytes : 0;
         },
         /**
          * A texture's bytes in the program's memory, where every pool's lie, counted for a
@@ -613,7 +589,7 @@ export function chainBytes(format, width, height, depth, levels){
  *
  * @param {number} pool  D3DPOOL
  */
-export function createPriority(pool){
+function createPriority(pool){
     let priority = 0;
     return {
         /** @param {number} next @returns {number} */
@@ -1623,6 +1599,11 @@ class ResourceTexture {
         return this.counter.destroyed;
     }
 
+    /** Its top level's width, height and depth; null for a cube, whose faces are given whole. */
+    get extent(){
+        return this.cube ? null : [this.#how.width, this.#how.height, 1];
+    }
+
     /** Its lower levels are the device's to make, and the program sees the top one alone. */
     get autoGen(){
         return (this.#how.usage & D3DUSAGE.AUTOGENMIPMAP) !== 0;
@@ -2270,6 +2251,7 @@ export function createVolumeTexture(options){
         width: options.width,
         height: options.height,
         depth: options.depth,
+        extent: [options.width, options.height, options.depth],
         type: D3DRTYPE.VOLUMETEXTURE,
         ...createPriority(options.pool),
         ...createAutoGenFilter(),

@@ -85,7 +85,7 @@ async function loadGarbage({ megabytes, interval, regions = 0 }){
     const heaps = await sampleHeaps({ interval, answerMs: 60_000 });
     const files = await countedBundle({ [FILES.level]: halfPacked(megabytes * MB),
         [FILES.textures]: halfPacked(megabytes * MB) }, { local: false, store: false });
-    const gpu = createFakeDevice({ workDone: true, quiet: true });
+    const gpu = createFakeDevice({ workDone: true, quiet: true, empty: true });
     const finishing = setInterval(()=>gpu.finish(), 1);
     Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });

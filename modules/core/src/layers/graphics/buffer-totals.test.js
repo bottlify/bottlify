@@ -18,7 +18,7 @@ test('the buffers held are told by their labels: what their owners have, our roo
     // A store of 1.5 MiB in a room of 2, as OpenGL makes one that grew.
     const store = new Uint8Array(3 << 19);
     backend.createDynamicBuffer({ label: 'gl-buffer:7', size: 2 << 20, usage: 0x28,
-        source: ()=>store, sourceSize: ()=>store.length });
+        store: { data: store, size: store.length } });
     backend.createDynamicBuffer({ label: 'gl-buffer:12', size: 1 << 20, usage: 0x28 });
     backend.createDynamicBuffer({ label: 'scratch', size: 1 << 19, usage: 0x28 });
     assert.equal(buffersHeldLine(backend.diagnostics()),

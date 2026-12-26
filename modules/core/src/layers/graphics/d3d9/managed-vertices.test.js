@@ -50,7 +50,7 @@ function countedRooms(refused){
     const copies = new Map();
     return { copies, services: { ...rooms, scratches: (/** @type {string} */ name)=>{
         const room = rooms.scratches(name);
-        return { shown: room.shown, release: ()=>{
+        return { shown: ()=>room.shown(), release: ()=>{
             copies.delete(room);
             room.release();
         }, bytes: (/** @type {number} */ length)=>{

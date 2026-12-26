@@ -21,7 +21,6 @@
  * read of it on this side waits for the device's copy (`readBuffer`).
  */
 
-import { heard } from '../webgpu/internal/object-cache.js';
 import {
     GLSL_BLOCK_BINDING, GLSL_COMPUTE_BINDING, GLSL_COUNTER_BINDING, GLSL_IMAGE_BINDING,
     GLSL_STORAGE_BINDING, samplerTypeOf, textureLayoutOf,
@@ -269,8 +268,9 @@ export function createGlCompute(services){
     const { backend } = services;
     /** @type {WeakMap<object, Map<string, ReturnType<typeof generateGlslCompute>>>} */
     const generated = new WeakMap();
-    /** @type {Map<string, Promise<{ gpu: any, layouts: any[] }>>} */
-    const pipelines = new Map();
+    /** @type {import('../webgpu/internal/object-cache.js').ObjectCache<string,
+     *     Promise<{ gpu: any, layouts: any[] }>>} */
+    const pipelines = backend.createCache('pipeline');
     let nextModule = 0;
     /** @type {WeakMap<object, number>} */
     const moduleIds = new WeakMap();
@@ -322,7 +322,7 @@ export function createGlCompute(services){
                 });
                 return { gpu, layouts };
             })();
-            pipelines.set(key, heard(promise));
+            pipelines.set(key, promise);
         }
         return promise;
     };

@@ -101,7 +101,7 @@ const app = await createApp({ executable, imagePath: placement.imagePath,
     device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
         adapter: { vendor: 'fake', architecture: '', description: 'stand-in' },
         ...asked.worker ? { openWorker: graphicsThread({ frames: 'none' }, undefined,
-            { features, empty: true }).openWorker } : {} } });
+            { features }).openWorker } : {} } });
 let ended = '';
 app.run({ maxTurns: Infinity }).then((/** @type {number} */ code)=>{
     ended = `it exited ${code}`;

@@ -266,13 +266,13 @@
      "sweepNext cellar/src/keeper.js": 4.94,
      "sweepRecords cellar/src/keeper.js": 4.52
     },
-    "numbers": 2460,
+    "numbers": 1530,
     "waits": 0.333,
     "numbersWaits": 0.333
    },
    "graphics": {
     "sites": {
-     "(no JS caller)": 4.59
+     "(no JS caller)": 2.41
     },
     "numbers": 0
    }
@@ -366,13 +366,13 @@
      "coming cellar/src/pages.js": 7.12,
      "rowOffset modules/core/src/layers/graphics/gdi/surface.js": 16.5
     },
-    "numbers": 2210,
+    "numbers": 1410,
     "waits": 0.333,
     "numbersWaits": 0.333
    },
    "graphics": {
     "sites": {
-     "(no JS caller)": 6.97
+     "(no JS caller)": 5.28
     },
     "numbers": 0
    }
@@ -411,9 +411,9 @@
      "make modules/core/src/layers/graphics/remote/replay.js": 3.63,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 6.42
     },
-    "numbers": 975,
-    "waits": 0.772,
-    "numbersWaits": 0.963
+    "numbers": 1070,
+    "waits": 0.756,
+    "numbersWaits": 0.801
    },
    "graphics": {
     "sites": {
@@ -433,7 +433,7 @@
      "forget modules/core/src/layers/graphics/opengl/level-spill.js": 3.01,
      "make modules/core/src/layers/graphics/opengl/commands.js": 3.13
     },
-    "numbers": 590
+    "numbers": 732
    }
   },
   "d3d8": {
@@ -461,12 +461,14 @@
      "woken cellar/src/bell.js": 34.5
     },
     "sometimes": {
-     "commandWord modules/core/src/layers/graphics/d3d8/commands.js": 5.17,
-     "make modules/core/src/layers/graphics/d3d8/commands.js": 2.4
+     "commandWord modules/core/src/layers/graphics/d3d8/commands.js": 1.02,
+     "longNow cellar/src/pages.js": 0.948,
+     "reportClamped modules/core/src/layers/graphics/d3d8/drawn.js": 1.27,
+     "sweepNext cellar/src/keeper.js": 1.86
     },
-    "numbers": 732,
-    "waits": 4.51,
-    "numbersWaits": 4.62
+    "numbers": 436,
+    "waits": 0.973,
+    "numbersWaits": 0.982
    },
    "graphics": {
     "sites": {
@@ -488,7 +490,7 @@
     "sometimes": {
      "over cellar/src/ring.js": 2.29
     },
-    "numbers": 602
+    "numbers": 501
    }
   },
   "d3d9": {
@@ -512,9 +514,13 @@
      "timedSync modules/core/src/layers/graphics/seam/shadow.js": 6.37,
      "woken cellar/src/bell.js": 8.39
     },
-    "numbers": 494,
-    "waits": 4.19,
-    "numbersWaits": 4.41
+    "sometimes": {
+     "enterRegion modules/cork/src/emit/region.js": 1.58,
+     "takingOver modules/cork/src/runtime/translators.js": 0.724
+    },
+    "numbers": 338,
+    "waits": 0.969,
+    "numbersWaits": 0.971
    },
    "graphics": {
     "sites": {
@@ -537,7 +543,10 @@
      "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2,
      "weigh modules/core/src/layers/graphics/webgpu/ledger.js": 1.86
     },
-    "numbers": 725
+    "sometimes": {
+     "settleRooms modules/core/src/layers/graphics/d3d8/render.js": 23.8
+    },
+    "numbers": 562
    }
   },
   "gl-high": {
@@ -576,9 +585,9 @@
      "storesAsked modules/core/src/layers/graphics/opengl/context-arrays.js": 11.5,
      "unwrapInto modules/core/src/layers/graphics/remote/replay.js": 13.3
     },
-    "numbers": 1640,
-    "waits": 0.711,
-    "numbersWaits": 0.864
+    "numbers": 1260,
+    "waits": 0.814,
+    "numbersWaits": 0.822
    },
    "graphics": {
     "sites": {
@@ -597,7 +606,7 @@
     "sometimes": {
      "forget modules/core/src/layers/graphics/opengl/level-spill.js": 3.67
     },
-    "numbers": 602
+    "numbers": 505
    }
   },
   "gl-lists": {
@@ -649,7 +658,7 @@
      "record modules/core/src/layers/graphics/opengl/context.js": 61.3,
      "seenOf cellar/src/same-memory.js": 18.4
     },
-    "numbers": 719
+    "numbers": 438
    }
   },
   "heap": {
@@ -962,7 +971,7 @@
      "wholeAddress modules/core/src/system/address.js": 0.393,
      "writing modules/core/src/layers/memory/internal/page-holds.js": 0.143
     },
-    "numbers": 52.3
+    "numbers": 50.7
    }
   }
  }

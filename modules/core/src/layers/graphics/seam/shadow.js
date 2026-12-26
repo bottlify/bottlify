@@ -1421,6 +1421,18 @@ export function createShadow(deps){
         }
     };
 
+    /** A dynamic buffer's spares into its block, and its moves told of. @param {number} block
+     * @param {ShadowBuffer} buffer */
+    const dynamicPlaced = (block, buffer)=>{
+        (buffer.storages ?? []).filter(storage=>storage !== buffer.base)
+            .slice(0, BUFFER.SPARE_COUNT).forEach((storage, slot)=>{
+                guest.set32(block + BUFFER.SPARES + slot * 4, storage);
+                guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 1);
+            });
+        buffer.renamed = left=>leftBehind(block, left);
+        lockedInGuest.add(block);
+    };
+
     /**
      * A DISCARD of a dynamic buffer came to the host under draws the ring
      * held, or over lent bytes: the buffer gets another storage, which the
@@ -2231,18 +2243,16 @@ export function createShadow(deps){
             {
                 return 0;
             }
-            const spares = (buffer.storages ?? []).filter(storage=>storage !== buffer.base)
-                .slice(0, BUFFER.SPARE_COUNT);
-            guest.set32s(block, [0, buffer.base, buffer.length, 0, 0, 0, 0, owner,
-                0, 0, spares[0] ?? 0, spares[1] ?? 0, spares.length > 0 ? 1 : 0,
-                spares.length > 1 ? 1 : 0]);
+            guest.fill(block, 0, BUFFER.SIZE);
+            guest.set32(block + BUFFER.BASE, buffer.base);
+            guest.set32(block + BUFFER.LENGTH, buffer.length);
+            guest.set32(block + BUFFER.DEVICE, owner);
             blocks.set(block, { buffer, hostLocked: false });
-            buffer.renamed = left=>leftBehind(block, left);
-            // A dynamic buffer is the kind a program holds locked while it
+            // The kind that moves between storages, and that a program holds locked while it
             // draws from it, from its very first lock.
             if (((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0)
             {
-                lockedInGuest.add(block);
+                dynamicPlaced(block, buffer);
             }
             blockOf.set(buffer, block);
             return block;
@@ -2338,7 +2348,8 @@ export function createShadow(deps){
             guest.set32(block + TEXTURE.LEVEL_COUNT, texture.levels ?? 1);
             guest.set32(block + TEXTURE.COUNT, count);
             // No extent, no dirty region in the guest: an empty one refuses them all.
-            guest.set32s(block + TEXTURE.DEVICE, [owner, ...extent]);
+            guest.set32(block + TEXTURE.DEVICE, owner);
+            guest.set32s(block + TEXTURE.DEVICE + 4, extent);
             textureBlocks.set(texture, { block });
             keepFor(texture, block, TEXTURE.SIZE);
             return block;

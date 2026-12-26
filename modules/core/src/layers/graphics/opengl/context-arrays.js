@@ -24,7 +24,7 @@ import { GL } from './constants.js';
 import {
     ArrayRecord, INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
 } from './arrays.js';
-import { EMPTY_STORE, createBufferObject, widenWritten } from './objects.js';
+import { EMPTY_STORE, NO_NAMES, widenWritten } from './objects.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
 import { clientBytes, transferError, unpackToStorage } from './texture-transfer.js';
 import { TEXTURE_COORDS } from './state.js';
@@ -146,6 +146,7 @@ const BINDING_QUERIES = new Map([
     [GL.TEXTURE_BUFFER, GL.TEXTURE_BUFFER],
     [GL.TRANSFORM_FEEDBACK_BUFFER, GL.TRANSFORM_FEEDBACK_BUFFER_BINDING],
 ]);
+const BOUND_QUERIES = [...BINDING_QUERIES.values()];
 
 /**
  * The words of one indirect command (OpenGL 4.6 section 10.4): an arrays
@@ -422,6 +423,10 @@ export function installArrayCalls(context, kernel){
     /** The coordinate arrays, each with its unit's enable. */
     const texCoordPointers = Array.from({ length: TEXTURE_COORDS },
         ()=>new ArrayRecord(shapes, 4, GL.FLOAT));
+    /** Every one of them, for a buffer deleted under it. */
+    const everyArray = [...Object.values(pointers), ...texCoordPointers];
+    /** What each of `BOUND_QUERIES` has bound. */
+    const bindings = BOUND_QUERIES.map(record);
     // The other named arrays' enables are the context's state, and count the same.
     for (const name of ['vertex', ...SOURCE_ARRAYS, 'edgeFlag', 'index'])
     {
@@ -2774,16 +2779,16 @@ export function installArrayCalls(context, kernel){
 
         // --- GL_ARB_vertex_buffer_object ---
 
-        /** @param {number} count @returns {number[]} */
+        /** @param {number} count @returns {number[]}  `reserve`'s */
         glGenBuffersARB(count){
             if (!enter('glGenBuffersARB', count))
             {
-                return [];
+                return NO_NAMES;
             }
             if (count < 0)
             {
                 setError(GL.INVALID_VALUE);
-                return [];
+                return NO_NAMES;
             }
             return kernel.shareGroup().buffers.reserve(count);
         },
@@ -2810,7 +2815,7 @@ export function installArrayCalls(context, kernel){
                     setError(GL.INVALID_OPERATION);
                     return;
                 }
-                group.buffers.define(name, createBufferObject(name));
+                group.buffers.make(name);
                 group.used = true;
             }
             if (target === GL.QUERY_BUFFER && name !== 0)
@@ -2828,8 +2833,9 @@ export function installArrayCalls(context, kernel){
                 return;
             }
             const group = kernel.shareGroup();
-            for (const name of names)
+            for (let k = 0; k < names.length; k++)
             {
+                const name = names[k];
                 const object = name === 0 ? undefined : group.buffers.objects.get(name);
                 if (!object)
                 {
@@ -2837,20 +2843,22 @@ export function installArrayCalls(context, kernel){
                 }
                 giveBackBuffer(object);
                 group.buffers.remove(name);
-                for (const query of BINDING_QUERIES.values())
+                for (let at = 0; at < bindings.length; at++)
                 {
-                    if (record(query).values[0] === name)
+                    if (bindings[at].values[0] === name)
                     {
-                        setValue(query, 0);
+                        setValue(BOUND_QUERIES[at], 0);
                     }
                 }
-                for (const pointer of [...Object.values(pointers), ...texCoordPointers])
+                for (let at = 0; at < everyArray.length; at++)
                 {
-                    if (pointer.buffer === name)
+                    if (everyArray[at].buffer === name)
                     {
-                        pointer.buffer = 0;
+                        everyArray[at].buffer = 0;
                     }
                 }
+                // Another context may be in a call with it.
+                group.contexts <= 1 && group.buffers.letGo(object);
             }
         },
 

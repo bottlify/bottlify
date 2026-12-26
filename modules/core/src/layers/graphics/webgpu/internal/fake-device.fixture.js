@@ -174,6 +174,19 @@ function sizeRefusal(dimension, size, limits){
 }
 
 /**
+ * A dictionary's members that were given, as WebGPU reads them at the call.
+ *
+ * @param {any} from @returns {any}
+ */
+const members = from=>{
+    if (!from || typeof from !== 'object')
+    {
+        return from;
+    }
+    return Object.fromEntries(Object.entries(from).filter(([, value])=>value !== undefined));
+};
+
+/**
  * Why WebGPU refuses a texture descriptor, or null.
  *
  * @param {any} descriptor @param {Set<string>} features
@@ -434,8 +447,14 @@ export function createFakeDevice(options = {}){
         texture.levels = new Map([['0:0', texture.bytes]]);
     };
 
-    /** @param {any} descriptor */
-    const createTexture = descriptor=>{
+    /** @param {any} asked  the caller's to fill again, as a browser reads it at the call */
+    const createTexture = asked=>{
+        // Quiet, the least a copy may be: what it makes is counted as its caller's.
+        const descriptor = quiet ? { ...asked } : members(asked);
+        if (!Array.isArray(asked.size))
+        {
+            descriptor.size = { ...asked.size };
+        }
         const textureRefused = textureRefusal(descriptor, features, limits);
         if (textureRefused)
         {
@@ -460,7 +479,8 @@ export function createFakeDevice(options = {}){
         {
             keepTexels(texture, extentOf(descriptor.size), kept);
         }
-        texture.createView = (/** @type {any} */ viewDescriptor)=>{
+        texture.createView = (/** @type {any} */ asks)=>{
+            const viewDescriptor = quiet ? asks : members(asks);
             // WebGPU: a view's levels and layers lie within its texture's.
             const levels = (viewDescriptor?.baseMipLevel ?? 0)
                 + (viewDescriptor?.mipLevelCount ?? 1);
@@ -703,9 +723,18 @@ export function createFakeDevice(options = {}){
         };
         pass.setBlendConstant = (/** @type {any} */ color)=>
             record('setBlendConstant', { color: { ...color } });
-        pass.beginOcclusionQuery = (/** @type {number} */ index)=>
+        /** Whether a query of the pass is open: they do not nest, and end before it does. */
+        let asking = false;
+        pass.beginOcclusionQuery = (/** @type {number} */ index)=>{
+            hold(asking ? 'beginOcclusionQuery: the query before is open' : null);
+            asking = true;
             record('beginOcclusionQuery', { index });
-        pass.endOcclusionQuery = ()=>record('endOcclusionQuery', {});
+        };
+        pass.endOcclusionQuery = ()=>{
+            hold(asking ? null : 'endOcclusionQuery: no query is open');
+            asking = false;
+            record('endOcclusionQuery', {});
+        };
         /** The pipeline set, and the vertex slots given a buffer. @type {any} */
         let bound = null;
         /** The scissor and the groups set, for a program the test runs (`options.programs`). */
@@ -833,7 +862,10 @@ export function createFakeDevice(options = {}){
             indexed.set(indices, encoder);
             record('drawIndexedIndirect', { buffer, offset });
         };
-        pass.end = ()=>record('endPass', {});
+        pass.end = ()=>{
+            hold(asking ? 'end: an occlusion query of the pass is open' : null);
+            record('endPass', {});
+        };
         if (quiet)
         {
             // What a draw sets, checked as above and logged nowhere: a run measuring the
@@ -868,23 +900,6 @@ export function createFakeDevice(options = {}){
      * @param {any} given
      */
     const passDictionary = given=>{
-        /** @param {any} from */
-        const members = from=>{
-            if (!from || typeof from !== 'object')
-            {
-                return from;
-            }
-            /** @type {any} */
-            const into = {};
-            for (const [key, value] of Object.entries(from))
-            {
-                if (value !== undefined)
-                {
-                    into[key] = value;
-                }
-            }
-            return into;
-        };
         const descriptor = members(given);
         if (Array.isArray(given.colorAttachments))
         {
@@ -1175,8 +1190,12 @@ export function createFakeDevice(options = {}){
             return querySet;
         },
         createPipelineLayout: recorder('createPipelineLayout'),
-        /** @param {any} descriptor */
-        createBindGroup: descriptor=>{
+        /** @param {any} asked */
+        createBindGroup: asked=>{
+            const descriptor = quiet ? asked : members(asked);
+            descriptor.entries = quiet ? asked.entries : asked.entries?.map(
+                (/** @type {any} */ entry)=>({ ...entry, resource: entry.resource?.buffer
+                    ? { ...entry.resource } : entry.resource }));
             // WebGPU's rule a renderer has to keep: a buffer binding is no
             // smaller than its layout says the shader reads. A real device
             // refuses the frame the group is used in; this one refuses the

@@ -37,11 +37,14 @@ import { ANSI_PAGE, OEM_PAGE } from '../kernel32/locale.js';
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import {
-    BITMAP, BITMAPINFOHEADER, GCP_RESULTS, LF_FACESIZE, LOGFONT, colorEntryBytes, ddbStride,
-    dibStride, isDibHeaderSize, logFontBytes, readBitmapInfoHeader, readLogBrush, readLogFont,
-    readLogPalette, readLogPen, paletteEntryToPixel, writePoint, writeSize, writeTextMetrics,
+    BITMAPINFOHEADER, BITMAP_LAYOUT, D3DKMT_CREATEDCFROMMEMORY, D3DKMT_DESTROYDCFROMMEMORY,
+    D3DKMT_OPENADAPTERFROMDEVICENAME, D3DKMT_OPENADAPTERFROMHDC, GCP_RESULTS, LF_FACESIZE, LOGFONT,
+    colorEntryBytes, ddbStride, dibStride, isDibHeaderSize, logFontBytes, readBitmapInfoHeader,
+    readLogBrush, readLogFont, readLogPalette, readLogPen, paletteEntryToPixel, writePoint,
+    writeSize, writeTextMetrics,
 } from './structs.js';
 import { readRect } from '../user32/structs.js';
+import { read, write } from '../../../system/layout.js';
 import { floatBits } from '../../../system/floats.js';
 import { writeRecords } from '../../../system/records.js';
 import { paired } from '../common/text.js';
@@ -788,6 +791,14 @@ export function createGdiFunctions(host){
             return previous;
         },
     });
+
+    /**
+     * A field of a declared structure of 32-bit numbers, handles and pointers.
+     *
+     * @param {number} at @param {import('../../../system/layout.js').Table} fields
+     * @param {string} name
+     */
+    const numberIn = (at, fields, name)=>Number(read(guest, at, fields, name));
 
     /**
      * A LOGFONT with everything the guest did not say filled in. The stock fonts
@@ -2937,11 +2948,17 @@ export function createGdiFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const [memory, format, width, height, pitch, device, colors] =
-                    [0, 4, 8, 12, 16, 20, 24].map(at=>guest.u32(wholeAddress(desc) + at));
-                const layout = KMT_FORMATS.get(format);
+                const at = wholeAddress(desc);
+                const fields = D3DKMT_CREATEDCFROMMEMORY.at(guest.pointerSize);
+                const memory = numberIn(at, fields, 'pMemory');
+                const width = numberIn(at, fields, 'Width');
+                const height = numberIn(at, fields, 'Height');
+                const pitch = numberIn(at, fields, 'Pitch');
+                const colors = numberIn(at, fields, 'pColorTable');
+                const layout = KMT_FORMATS.get(numberIn(at, fields, 'Format'));
                 // The device DC the memory is to be compatible with is required.
-                if (!layout || !dcOf(device) || memory === 0 || width === 0 || height === 0
+                if (!layout || !dcOf(numberIn(at, fields, 'hDeviceDc')) || memory === 0
+                    || width === 0 || height === 0
                     || pitch < Math.ceil((width * layout.bitCount) / 8)
                     || (layout.bitCount <= 8 && colors === 0))
                 {
@@ -2961,7 +2978,8 @@ export function createGdiFunctions(host){
                 });
                 const dc = createContext(0, 'memory');
                 select(dc, bitmap);
-                guest.set32s(desc + 28, [dc.hdc, bitmap]);
+                write(guest, at, fields, 'hDc', dc.hdc);
+                write(guest, at, fields, 'hBitmap', bitmap);
                 return 0;
             },
         },
@@ -2996,11 +3014,13 @@ export function createGdiFunctions(host){
             sig: 'NTSTATUS D3DKMTOpenAdapterFromDeviceName(D3DKMT_OPENADAPTERFROMDEVICENAME *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
-                if (wholeAddress(desc) === 0 || guest.u32(wholeAddress(desc)) === 0)
+                const at = wholeAddress(desc);
+                const fields = D3DKMT_OPENADAPTERFROMDEVICENAME.at(guest.pointerSize);
+                if (at === 0 || numberIn(at, fields, 'pDeviceName') === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                guest.set32s(desc + 4, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0]);
+                guest.set32s(at + fields.hAdapter, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0]);
                 return 0;
             },
         },
@@ -3036,12 +3056,14 @@ export function createGdiFunctions(host){
             sig: 'NTSTATUS D3DKMTOpenAdapterFromHdc(D3DKMT_OPENADAPTERFROMHDC *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
-                const dc = wholeAddress(desc) === 0 ? null : dcOf(guest.u32(wholeAddress(desc)));
+                const at = wholeAddress(desc);
+                const fields = D3DKMT_OPENADAPTERFROMHDC.at(guest.pointerSize);
+                const dc = at === 0 ? null : dcOf(numberIn(at, fields, 'hDc'));
                 if (!dc || dc.kind === 'memory')
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                guest.set32s(desc + 4, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0, 0]);
+                guest.set32s(at + fields.hAdapter, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0, 0]);
                 return 0;
             },
         },
@@ -3085,8 +3107,10 @@ export function createGdiFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const [hdc, bitmap] = [0, 4].map(at=>guest.u32(wholeAddress(desc) + at));
-                const dc = dcOf(hdc);
+                const fields = D3DKMT_DESTROYDCFROMMEMORY.at(guest.pointerSize);
+                const at = wholeAddress(desc);
+                const bitmap = numberIn(at, fields, 'hBitmap');
+                const dc = dcOf(numberIn(at, fields, 'hDc'));
                 if (dc)
                 {
                     destroyContext(dc);
@@ -3399,8 +3423,8 @@ export function createGdiFunctions(host){
                 {
                     return stockObject(NULL_PEN);
                 }
-                const [brushStyle, color, hatch] = [0, 4, 8]
-                    .map(at=>guest.u32(wholeAddress(brush) + at));
+                const { style: brushStyle, color, hatch } =
+                    readLogBrush(guest, wholeAddress(brush));
                 // A cosmetic pen is drawn in a colour, so its brush is solid;
                 // a geometric one takes a solid, hatched, pattern or DIB
                 // pattern brush, and a hollow one is no pen at all (Wine's
@@ -3662,18 +3686,15 @@ export function createGdiFunctions(host){
             sig: 'HBITMAP CreateBitmapIndirect(const BITMAP *pbm)',
             /** @param {number[]} args */
             handler: ([bitmap])=>{
-                if (wholeAddress(bitmap) === 0 || guest.u32(bitmap + BITMAP.bmType) !== 0)
+                const at = wholeAddress(bitmap);
+                const layout = BITMAP_LAYOUT.at(guest.pointerSize);
+                if (at === 0 || numberIn(at, layout, 'bmType') !== 0)
                 {
                     return 0;
                 }
-                const layout = guest.u32(bitmap + BITMAP.bmPlanes);
-                return table.CreateBitmap.handler([
-                    guest.u32(bitmap + BITMAP.bmWidth),
-                    guest.u32(bitmap + BITMAP.bmHeight),
-                    layout & 0xffff,
-                    layout >>> 16,
-                    guest.u32(bitmap + BITMAP.bmBits),
-                ]);
+                return table.CreateBitmap.handler([numberIn(at, layout, 'bmWidth'),
+                    numberIn(at, layout, 'bmHeight'), numberIn(at, layout, 'bmPlanes'),
+                    numberIn(at, layout, 'bmBitsPixel'), numberIn(at, layout, 'bmBits')]);
             },
         },
 

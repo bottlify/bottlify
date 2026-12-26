@@ -478,31 +478,29 @@ export function createDirect3D8Seam(
      * @type {WeakMap<any, ReturnType<typeof createShadow>>}
      */
     const shadows = new WeakMap();
-    /**
-     * The shadow of the device each buffer and texture belongs to, for the
-     * host's own lock and unlock to settle the guest's first, and for a
-     * release to make the calls in the ring that may still name the object.
-     *
-     * @type {WeakMap<object, ReturnType<typeof createShadow>>}
-     */
-    const resourceShadows = new WeakMap();
     /** @param {any} device */
     const shadowOf = device=>shadows.get(device) ?? null;
     const rings = createDeviceRings(pointer=>shadowOf(publisher.objectAt(pointer)));
 
     /**
-     * A resource's interface, whose methods the host makes after the calls
-     * the program made before them: those its device's command ring still
-     * holds are made first, as the device's own methods make them. A draw in
-     * the ring that samples a texture, or reads a buffer, then meets it as it
+     * A record in the device's ring may name an object of its: the ring is played before the
+     * count is touched on the host.
+     *
+     * @param {any} object @param {Set<number>} pointers  where it was published
+     */
+    const settles = (object, pointers)=>shadowOf(ownerOf(object))?.syncFor(object, pointers);
+    /**
+     * A resource's methods, which the host makes after the calls the program made before them:
+     * those its device's command ring still holds are made first, as before the device's own
+     * methods. A draw in the ring that samples a texture, or reads a buffer, then meets it as it
      * was rather than as the lock about to be taken leaves it.
      *
-     * @type {typeof describe}
+     * @param {Record<string, any> | undefined} methods
      */
-    const describeResource = (id, slots, methods, ...rest)=>describe(id, slots,
-        Object.fromEntries(Object.entries(methods ?? {}).map(([name, method])=>[name,
+    const playedFirst = methods=>methods && Object.fromEntries(
+        Object.entries(methods).map(([name, method])=>[name,
             (/** @type {any} */ object, /** @type {number[]} */ args)=>{
-                const shadow = resourceShadows.get(object) ?? shadowOf(ownerOf(object));
+                const shadow = shadowOf(ownerOf(object));
                 // Before the ring is played, which clears what sent it here.
                 if (name === 'Lock')
                 {
@@ -514,7 +512,29 @@ export function createDirect3D8Seam(
                 }
                 shadow?.sync(name);
                 return method(object, args);
-            }])), ...rest);
+            }]));
+    /**
+     * Where the object's device has a block.
+     *
+     * @param {(object: any, shadow: ReturnType<typeof createShadow>) => number} state
+     */
+    const inBlock = state=>(/** @type {any} */ object)=>{
+        const shadow = shadowOf(ownerOf(object));
+        return shadow ? state(object, shadow) : 0;
+    };
+    /**
+     * A resource's interface, its methods `playedFirst` and its count settled likewise (`settles`):
+     * the last reference's Release is always the host's. `state` is the block its guest routines
+     * read, made as it is published.
+     *
+     * @param {string} id @param {readonly any[]} slots @param {Record<string, any>} [methods]
+     * @param {Record<string, any>} [guests] @param {(object: any) => void} [released]
+     * @param {(object: any, shadow: ReturnType<typeof createShadow>) => number} [state]
+     * @returns {import('./com.js').InterfaceDescriptor}
+     */
+    const describeResource = (id, slots, methods, guests, released, state)=>({ settles,
+        state: state && inBlock(state),
+        ...describe(id, slots, playedFirst(methods), guests, released) });
     /**
      * The program let go of a resource. A call in the command ring that names
      * it is made now, while its pointer still resolves; after this the pointer
@@ -524,7 +544,7 @@ export function createDirect3D8Seam(
      */
     const retire = resource=>{
         privateData.released(resource);
-        (resourceShadows.get(resource) ?? shadowOf(ownerOf(resource)))?.forget(resource);
+        shadowOf(ownerOf(resource))?.forget(resource);
     };
     /**
      * @param {(at: number) => Uint8Array} code
@@ -555,21 +575,18 @@ export function createDirect3D8Seam(
     /**
      * A surface's description in a block of its own, for the guest's GetDesc
      * and the command routines that check what a surface is: nothing changes
-     * it while the surface lives. Made when the surface is first published,
-     * which writes the block's address one word past the interface.
+     * it while the surface lives.
      *
-     * @param {any} device @param {any} surface
+     * @param {any} surface @param {ReturnType<typeof createShadow>} shadow
      */
-    const describedSurface = (device, surface)=>{
-        surface.guestState ??= ()=>shadowOf(device)?.attachSurface(surface, at=>{
-            /** @type {{ desc?: any }} */
-            const held = {};
-            if (surface.GetDesc(held) === D3D_OK && held.desc)
-            {
-                fields.writeStruct(at, D3DSURFACE_DESC8, held.desc);
-            }
-        }) ?? 0;
-    };
+    const surfaceState = (surface, shadow)=>shadow.attachSurface(surface, at=>{
+        /** @type {{ desc?: any }} */
+        const held = {};
+        if (surface.GetDesc(held) === D3D_OK && held.desc)
+        {
+            fields.writeStruct(at, D3DSURFACE_DESC8, held.desc);
+        }
+    });
 
     /**
      * The levels the guest locks (`createLevelLocks`): this version's played
@@ -655,24 +672,10 @@ export function createDirect3D8Seam(
             ...levelGuests('texture') }
         : {});
 
-    /**
-     * A texture gets its block before it is handed out, for the same reason a
-     * buffer does: the block's address is written when the interface is
-     * published.
-     *
-     * @param {any} device @param {any} texture
-     * @param {number[]} [extent]  its top level's, which a dirty region in the guest may not leave
-     */
-    const attachTexture = (device, texture, extent)=>{
-        const shadow = shadowOf(device);
-        if (!shadow)
-        {
-            return;
-        }
-        resourceShadows.set(texture, shadow);
-        texture.guestState = ()=>shadow.attachTexture(texture, publisher.countCell?.(texture) ?? 0,
-            extent);
-    };
+    /** Its block, where the guest finds its levels and what its locks of them need.
+     * @param {any} texture @param {ReturnType<typeof createShadow>} shadow */
+    const textureState = (texture, shadow)=>shadow.attachTexture(texture,
+        publisher.countCell?.(texture) ?? 0, texture.extent ?? undefined);
 
     /**
      * A level's surface has been published, so the guest may answer with its
@@ -681,15 +684,10 @@ export function createDirect3D8Seam(
      * @param {any} texture @param {number} level @param {any} surface
      */
     const noteLevel = (texture, level, surface)=>{
-        const shadow = resourceShadows.get(texture);
+        const shadow = shadowOf(ownerOf(texture));
         if (!shadow)
         {
             return;
-        }
-        const device = ownerOf(texture);
-        if (device)
-        {
-            describedSurface(device, surface);
         }
         // Publishing is memoised, so this is the pointer the program now holds.
         shadow.noteLevel(texture, level,
@@ -722,20 +720,6 @@ export function createDirect3D8Seam(
         if (owner)
         {
             owners.set(object, owner);
-        }
-        // A record in the device's ring may name it -- or, for a level, a
-        // face or a volume, the container whose count it shares: the ring is
-        // played before its count is touched on the host, which the last
-        // reference's Release always is.
-        const device = ownerOf(object);
-        if (device)
-        {
-            object.settleGuestRefs ??= (/** @type {Set<number>} */ pointers)=>
-                shadowOf(device)?.syncFor(object, pointers);
-            if (interfaces === surfaceInterfaces)
-            {
-                describedSurface(device, object);
-            }
         }
         const pointer = publisher.publish(object, interfaces, id);
         guest.setPtr(out, pointer);
@@ -970,7 +954,7 @@ export function createDirect3D8Seam(
     }, guestsBut(levelGroup, allocate
         ? { GetDesc: (/** @type {{ trap: number }} */ { trap })=>
             placeCode(at=>getSurfaceDescCode(at, trap)), ...levelGuests('surface') }
-        : {}), retire)];
+        : {}), retire, surfaceState)];
 
     const textureMethods = {
         ...resourceMethods(D3DRTYPE.TEXTURE),
@@ -1036,7 +1020,7 @@ export function createDirect3D8Seam(
     // same methods: their slots are the front of the texture's own.
     const textureInterfaces = [
         describeResource(IID_IDirect3DTexture8, IDIRECT3DTEXTURE8_SLOTS, textureMethods,
-            textureGuests, retire),
+            textureGuests, retire, textureState),
         { ...describeResource(IID_IDirect3DBaseTexture8, IDIRECT3DBASETEXTURE8_SLOTS,
             textureMethods), sharedWith: IID_IDirect3DTexture8 },
         { ...describeResource(IID_IDirect3DResource8, IDIRECT3DRESOURCE8_SLOTS, textureMethods),
@@ -1091,7 +1075,7 @@ export function createDirect3D8Seam(
     };
     const cubeTextureInterfaces = [
         describeResource(IID_IDirect3DCubeTexture8, IDIRECT3DCUBETEXTURE8_SLOTS, cubeTextureMethods,
-            {}, retire),
+            {}, retire, textureState),
         { ...describeResource(IID_IDirect3DBaseTexture8, IDIRECT3DBASETEXTURE8_SLOTS,
             cubeTextureMethods), sharedWith: IID_IDirect3DCubeTexture8 },
         { ...describeResource(IID_IDirect3DResource8, IDIRECT3DRESOURCE8_SLOTS, cubeTextureMethods),
@@ -1221,7 +1205,7 @@ export function createDirect3D8Seam(
     const volumeTextureInterfaces = [
         describeResource(IID_IDirect3DVolumeTexture8, IDIRECT3DVOLUMETEXTURE8_SLOTS,
             volumeTextureMethods, guestsBut(levelGroup, allocate ? levelGuests('texture', true)
-                : {}), retire),
+                : {}), retire, textureState),
         { ...describeResource(IID_IDirect3DBaseTexture8, IDIRECT3DBASETEXTURE8_SLOTS,
             volumeTextureMethods), sharedWith: IID_IDirect3DVolumeTexture8 },
         { ...describeResource(IID_IDirect3DResource8, IDIRECT3DRESOURCE8_SLOTS,
@@ -1257,7 +1241,7 @@ export function createDirect3D8Seam(
     const bufferMethods = {
         /** @param {any} buffer @param {number[]} args */
         Lock: (buffer, [offset, size, out, flags])=>{
-            const shadow = resourceShadows.get(buffer);
+            const shadow = shadowOf(ownerOf(buffer));
             shadow?.settleBuffer(buffer);
             /** @type {{ pBits?: number }} */
             const locked = {};
@@ -1274,7 +1258,7 @@ export function createDirect3D8Seam(
         },
         /** @param {any} buffer */
         Unlock: (/** @type {any} */ buffer)=>{
-            const shadow = resourceShadows.get(buffer);
+            const shadow = shadowOf(ownerOf(buffer));
             shadow?.settleBuffer(buffer);
             const hr = buffer.Unlock();
             if (hr === D3D_OK)
@@ -1313,36 +1297,24 @@ export function createDirect3D8Seam(
         return out === 0 ? D3DERR_INVALIDCALL : hr;
     };
 
+    /** Its block, which its locks in the guest are kept in.
+     * @param {any} buffer @param {ReturnType<typeof createShadow>} shadow */
+    const bufferState = (buffer, shadow)=>shadow.attachBuffer(buffer);
+
     const vertexBufferInterfaces = [
         describeResource(IID_IDirect3DVertexBuffer8, IDIRECT3DVERTEXBUFFER8_SLOTS, {
             ...resourceMethods(D3DRTYPE.VERTEXBUFFER),
             ...bufferMethods,
             GetDesc: describeBuffer(D3DVERTEXBUFFER_DESC9),
-        }, bufferGuests, retire),
+        }, bufferGuests, retire, bufferState),
     ];
     const indexBufferInterfaces = [
         describeResource(IID_IDirect3DIndexBuffer8, IDIRECT3DINDEXBUFFER8_SLOTS, {
             ...resourceMethods(D3DRTYPE.INDEXBUFFER),
             ...bufferMethods,
             GetDesc: describeBuffer(D3DINDEXBUFFER_DESC9),
-        }, bufferGuests, retire),
+        }, bufferGuests, retire, bufferState),
     ];
-
-    /**
-     * A buffer the device just made gets its block before it is handed out,
-     * for the same reason the device does: the block's address is written
-     * when the interface is published.
-     *
-     * @param {any} device @param {any} buffer
-     */
-    const attach = (device, buffer)=>{
-        const shadow = shadowOf(device);
-        if (shadow)
-        {
-            resourceShadows.set(buffer, shadow);
-            buffer.guestState = ()=>shadow.attachBuffer(buffer);
-        }
-    };
 
     /** @param {number} pointer @returns {any} */
     const readRect = pointer=>(pointer === 0
@@ -1619,7 +1591,6 @@ export function createDirect3D8Seam(
                 format >>> 0, pool >>> 0, held);
             if (hr === D3D_OK && held.texture && out !== 0)
             {
-                attachTexture(device, held.texture, [width >>> 0, height >>> 0, 1]);
                 return handBack(held.texture, textureInterfaces, IID_IDirect3DTexture8,
                     out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -1647,7 +1618,6 @@ export function createDirect3D8Seam(
                 length >>> 0, usage >>> 0, fvf >>> 0, pool >>> 0, held);
             if (hr === D3D_OK && held.buffer && out !== 0)
             {
-                attach(device, held.buffer);
                 return handBack(held.buffer, vertexBufferInterfaces,
                     IID_IDirect3DVertexBuffer8, out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -1662,7 +1632,6 @@ export function createDirect3D8Seam(
                 length >>> 0, usage >>> 0, format >>> 0, pool >>> 0, held);
             if (hr === D3D_OK && held.buffer && out !== 0)
             {
-                attach(device, held.buffer);
                 return handBack(held.buffer, indexBufferInterfaces,
                     IID_IDirect3DIndexBuffer8, out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -2054,7 +2023,6 @@ export function createDirect3D8Seam(
                 format >>> 0, pool >>> 0, held);
             if (hr === D3D_OK && held.texture)
             {
-                attachTexture(device, held.texture);
                 return handBack(held.texture, cubeTextureInterfaces, IID_IDirect3DCubeTexture8,
                     out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -2077,7 +2045,6 @@ export function createDirect3D8Seam(
                 levels >>> 0, usage >>> 0, format >>> 0, pool >>> 0, held);
             if (hr === D3D_OK && held.texture)
             {
-                attachTexture(device, held.texture, [width >>> 0, height >>> 0, depth >>> 0]);
                 return handBack(held.texture, volumeTextureInterfaces,
                     IID_IDirect3DVolumeTexture8, out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -2464,7 +2431,7 @@ export function createDirect3D8Seam(
             // guest memory already; a lock it holds in the guest is settled
             // first, so the renderer sees one lock.
             const buffer = publisher.objectAt(destination);
-            resourceShadows.get(buffer)?.settleBuffer(buffer);
+            buffer && shadowOf(ownerOf(buffer))?.settleBuffer(buffer);
             return device.ProcessVertices(start >>> 0, index >>> 0, count >>> 0, buffer,
                 flags >>> 0);
         },

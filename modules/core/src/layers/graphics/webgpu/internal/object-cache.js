@@ -48,6 +48,36 @@ export function generationOf(kind){
     return Math.floor(GENERATION_KB / each);
 }
 
+/**
+ * What is left of a list by `next` without those `goes` answers true for: its first, or undefined.
+ *
+ * @param {any} list @param {(value: any) => boolean} goes
+ */
+const restOf = (list, goes)=>{
+    let first;
+    /** @type {any} */
+    let last;
+    for (let one = list; one !== undefined;)
+    {
+        const { next } = one;
+        if (!goes(one))
+        {
+            one.next = undefined;
+            if (last === undefined)
+            {
+                first = one;
+            }
+            else
+            {
+                last.next = one;
+            }
+            last = one;
+        }
+        one = next;
+    }
+    return first;
+};
+
 const NO_FRAMES = Object.freeze({ presents: 0, before: 0 });
 
 /** @template K, V */
@@ -103,6 +133,31 @@ export class ObjectCache {
         this.young.set(key, this.kind === 'pipeline' ? heard(value) : value);
         this.made++;
         return value;
+    }
+
+    /**
+     * Lets go of each value that `goes` answers true for. The values of one key are a list by
+     * `next`, as where the keys are hashes; a key whose list is empty goes too.
+     *
+     * @param {(value: any) => boolean} goes
+     */
+    cut(goes){
+        // By `forEach`: a walk by pairs makes a list of each.
+        for (const generation of [this.young, this.old])
+        {
+            generation.forEach((value, key)=>{
+                const first = restOf(value, goes);
+                if (first === undefined)
+                {
+                    generation.delete(key);
+                    this.gone++;
+                }
+                else if (first !== value)
+                {
+                    generation.set(key, first);
+                }
+            });
+        }
     }
 
     /** The older generation goes, the newer becomes it. */

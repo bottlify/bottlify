@@ -16,7 +16,8 @@
  * loading screen: a second thread computes that many rounds of 4096 turns and the frames go
  * on, a Sleep(1) between two, until it is done. `textures` and `shaders` are a level's: made
  * before the first frame and held, each texture of `LEVELS` levels, each level asked for, locked,
- * unlocked and released as a surface, each pixel shader of `SHADER_INSTRUCTIONS`.
+ * unlocked and released as a surface, each pixel shader of `SHADER_INSTRUCTIONS`. With `makes`
+ * each draw is of a buffer and a texture made for it (`d3d-made-draw.mjs`).
  *
  *     node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]
  *
@@ -26,8 +27,9 @@
 
 import { writeFileSync } from 'node:fs';
 import { IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS, IDIRECT3DSURFACE9_SLOTS,
-    IDIRECT3DTEXTURE9_SLOTS } from '../../modules/core/src/layers/graphics/d3d9/interfaces.js';
+    IDIRECT3DTEXTURE9_SLOTS, IDIRECT3DVERTEXBUFFER9_SLOTS } from '../../modules/core/src/layers/graphics/d3d9/interfaces.js';
 import { isMain } from '../lib/common.mjs';
+import { madeDraw, madeDrawData } from './d3d-made-draw.mjs';
 import { buildExe } from './make-pe.mjs';
 
 /** @param {number} value */
@@ -58,12 +60,12 @@ const SHADER = [0xffff0201, 0x0200001f, 0x80000000, 0xb00f0000,
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, immediate?: boolean,
  *     loading?: number, textures?: number, locked?: number, shaders?: number, drawn?: number,
- *     reserve?: number, high?: boolean }} [shape]  `reserve`, `buildExe`'s
+ *     reserve?: number, high?: boolean, makes?: boolean }} [shape]  `reserve`, `buildExe`'s
  * @returns {Uint8Array}
  */
 export function framesProgram({ frames = 600, draws = 300, queries = 1, immediate = false,
     loading = 0, textures = 0, locked = 0, shaders = 0, drawn = 0, reserve = 0,
-    high = false } = {})
+    high = false, makes = false } = {})
 {
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
@@ -96,6 +98,7 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
             rect: new Array(8).fill(0),
             shader: SHADER.flatMap(u32),
             vertices,
+            ...makes ? madeDrawData() : {},
         },
         code: (/** @type {{ iat: (name: string) => number, at: (name: string) => number,
             code: (offset: number) => number }} */
@@ -110,7 +113,9 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
             const query = (/** @type {string} */ name, /** @type {number[][]} */ args = [])=>[
                 0x8b, 0x35, ...u32(at('query')),
                 ...call(slotIn(IDIRECT3DQUERY9_SLOTS, name), args)];
-            const draw = [
+            const draw = makes ? madeDraw({ at, call, device, nine: true,
+                bufferSlot: name=>slotIn(IDIRECT3DVERTEXBUFFER9_SLOTS, name),
+                textureSlot: name=>slotIn(IDIRECT3DTEXTURE9_SLOTS, name) }) : [
                 ...device('SetRenderState', [push(60), [0x53]]), // TEXTUREFACTOR = ebx
                 ...device('SetTexture', [push(0), [0xff, 0x35, ...u32(at('texture'))]]),
                 ...device('DrawPrimitiveUP', [push(4), push(2), push(at('vertices')), push(20)]),

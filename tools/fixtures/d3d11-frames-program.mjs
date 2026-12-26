@@ -10,8 +10,9 @@
  * a present. A draw maps a constant buffer with DISCARD, updates another whole
  * (UpdateSubresource), binds both, a texture, a sampler, a vertex and an index buffer and calls
  * DrawIndexed. `saves` is what a layer drawn over a game does, and an engine that keeps no state
- * of its own: the pipeline read back by the getters, each reference given back. `frames` frames,
- * then ExitProcess(0), or a step's number where a call was refused.
+ * of its own: the pipeline read back by the getters, each reference given back. With `makes` a
+ * draw is of a vertex buffer and a texture with its view made for it, let go of bound.
+ * `frames` frames, then ExitProcess(0), or a step's number where a call was refused.
  *
  * What a real title calls is its own count (`live.mjs phases`): this one says what each of these
  * calls costs a frame, and that a routine carries it.
@@ -90,12 +91,13 @@ const SAVES = [
 
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, saves?: number,
- *     bits?: 32 | 64, clipsDepth?: boolean, geometry?: boolean }} [shape]  `clipsDepth`, its
- *     DepthClipEnable; `geometry`, every draw through a geometry shader that passes it on
+ *     bits?: 32 | 64, clipsDepth?: boolean, geometry?: boolean,
+ *     makes?: boolean }} [shape]  `clipsDepth`, its DepthClipEnable; `geometry`, every draw
+ *     through a geometry shader that passes it on; `makes`, of a buffer and a texture of its own
  * @returns {Uint8Array}
  */
 export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, saves = 1,
-    bits = 32, clipsDepth = true, geometry = false } = {})
+    bits = 32, clipsDepth = true, geometry = false, makes = false } = {})
 {
     const width = bits / 8;
     const vertexCode = colouredVertexShader();
@@ -109,7 +111,7 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
     const pointers = ['window', 'chain', 'device', 'context', 'back', 'target', 'depthTexture',
         'depthView', 'vertices', 'indices', 'mappedConstants', 'constants', 'texture', 'view',
         'sampler', 'raster', 'blend', 'depthState', 'vs', 'gs', 'ps', 'layout', 'query', 'got',
-        'got2'];
+        'got2', 'madeBuffer', 'madeTexture', 'madeView'];
     return widthProgram(bits, {
         imports,
         text: { staticClass: 'STATIC', position: 'POSITION', color: 'COLOR' },
@@ -221,6 +223,11 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
             at('layout'));
         device('CreateQuery', at('queryDesc'), at('query'));
 
+        if (makes)
+        {
+            w.address('vertexData');
+            w.keep('initial');
+        }
         w.label('frame');
         context('OMSetRenderTargets', 1, at('target'), held('depthView'));
         context('ClearRenderTargetView', held('target'), at('colour'));
@@ -247,11 +254,24 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
             context('UpdateSubresource', held('constants'), 0, 0, at('matrix'), 0, 0);
             context('VSSetConstantBuffers', 0, 1, at('mappedConstants'));
             context('PSSetConstantBuffers', 0, 1, at('constants'));
-            context('PSSetShaderResources', 0, 1, at('view'));
+            if (makes)
+            {
+                device('CreateBuffer', at('vertexDesc'), at('initial'), at('madeBuffer'));
+                device('CreateTexture2D', at('textureDesc'), 0, at('madeTexture'));
+                device('CreateShaderResourceView', held('madeTexture'), 0, at('madeView'));
+                w.method('madeTexture', RELEASE);
+            }
+            context('PSSetShaderResources', 0, 1, at(makes ? 'madeView' : 'view'));
             context('PSSetSamplers', 0, 1, at('sampler'));
-            context('IASetVertexBuffers', 0, 1, at('vertices'), at('stride'), at('zero'));
+            context('IASetVertexBuffers', 0, 1, at(makes ? 'madeBuffer' : 'vertices'),
+                at('stride'), at('zero'));
             context('IASetIndexBuffer', held('indices'), R16, 0);
             context('DrawIndexed', 6, 0, 0);
+            if (makes)
+            {
+                w.method('madeView', RELEASE);
+                w.method('madeBuffer', RELEASE);
+            }
         });
         for (let save = 0; save < saves; save++)
         {

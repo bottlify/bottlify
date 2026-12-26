@@ -245,8 +245,10 @@ test('a pass sends a buffer or a group it already holds once, and binds again in
         for (let draw = 0; draw < 3; draw++)
         {
             pass.setVertexBuffer(0, vertices, 0);
-            pass.setIndexBuffer(indices, 'uint16', 0);
+            // Another place in the buffer is the draw's to say.
+            pass.setIndexBuffer(indices, 'uint16', draw * 4);
             pass.setBindings(1, layout, [{ binding: 0, resource: view }]);
+            pass.drawIndexed(1);
         }
         assert.equal(gpu.count('setVertexBuffer'), 1);
         assert.equal(gpu.count('setIndexBuffer'), 1);
@@ -255,6 +257,7 @@ test('a pass sends a buffer or a group it already holds once, and binds again in
         // Another offset, format or block is another binding.
         pass.setVertexBuffer(0, vertices, 32);
         pass.setIndexBuffer(indices, 'uint32', 0);
+        pass.drawIndexed(1);
         const block = pass.uniforms(new Uint8Array(64));
         pass.setBindings(1, layout, [{ binding: 0, resource: block }]);
         pass.setBindings(1, layout, [{ binding: 0, resource: block }]);
@@ -267,10 +270,93 @@ test('a pass sends a buffer or a group it already holds once, and binds again in
         const next = frame.beginPass({ target: target(backend) });
         next.setVertexBuffer(0, vertices, 32);
         next.setIndexBuffer(indices, 'uint32', 0);
+        next.drawIndexed(1);
         assert.equal(gpu.count('setVertexBuffer'), 3);
         assert.equal(gpu.count('setIndexBuffer'), 3);
         frame.end();
     });
+
+test('a draw reads the indices it was given, wherever the buffer is bound from', ()=>{
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        let state = seed;
+        const random = (/** @type {number} */ below)=>{
+            state = state * 48271 % 0x7fffffff;
+            return state % below;
+        };
+        const { gpu, backend } = harness();
+        const buffers = [0, 1, 2].map(()=>gpu.device.createBuffer({ size: 4096, usage: 0x10 }));
+        const counts = gpu.device.createBuffer({ size: 256, usage: 0x100 });
+        /** What each draw was asked: the buffer, format, first byte, and the rest. @type {any[]} */
+        const asked = [];
+        const frame = backend.beginFrame();
+        let pass = frame.beginPass({ target: target(backend) });
+        let own = [buffers[0], 'uint16', 0];
+        pass.setIndexBuffer(...own);
+        for (let step = 0; step < 200; step++)
+        {
+            const kind = random(10);
+            if (kind < 5)
+            {
+                const format = random(4) === 0 ? 'uint32' : 'uint16';
+                const size = format === 'uint32' ? 4 : 2;
+                own = [buffers[random(8) === 0 ? 1 + random(2) : 0], format, random(100) * size];
+                pass.setIndexBuffer(...own);
+            }
+            else if (kind === 9 && random(4) === 0)
+            {
+                pass = frame.beginPass({ target: target(backend) });
+                pass.setIndexBuffer(...own);
+            }
+            else if (kind === 8)
+            {
+                pass.drawIndirect(counts, 0, true);
+                asked.push([...own, 'indirect']);
+            }
+            else
+            {
+                const [first, base, instance] = [random(50), random(9) - 4, random(3)];
+                const size = own[1] === 'uint32' ? 4 : 2;
+                pass.drawIndexed(3, 1, first, base, instance);
+                asked.push([own[0], own[1], own[2] + first * size, 3, 1, base, instance]);
+            }
+        }
+        frame.end();
+        /** @type {any} */
+        let bound = null;
+        /** @type {any[]} */
+        const read = [];
+        for (const call of gpu.calls)
+        {
+            if (call.op === 'setIndexBuffer')
+            {
+                bound = call;
+            }
+            else if (call.op === 'drawIndexed')
+            {
+                const [count, instances, first, base, instance = 0] = call.args;
+                read.push([bound.buffer, bound.format, (bound.offset ?? 0)
+                    + first * (bound.format === 'uint32' ? 4 : 2), count, instances, base,
+                instance]);
+            }
+            else if (call.op === 'drawIndexedIndirect')
+            {
+                read.push([bound.buffer, bound.format, bound.offset ?? 0, 'indirect']);
+            }
+        }
+        assert.deepEqual(read, asked, `seed ${seed}`);
+        assert.deepEqual(gpu.errors, []);
+    }
+});
+
+test('indices that begin inside an index are refused, and none is read from before them', ()=>{
+    const { gpu, backend } = harness();
+    const pass = backend.beginFrame().beginPass({ target: target(backend) });
+    const buffer = gpu.device.createBuffer({ size: 64, usage: 0x10 });
+    assert.throws(()=>pass.setIndexBuffer(buffer, 'uint16', 3), /uint16 at byte 3/);
+    assert.throws(()=>pass.setIndexBuffer(buffer, 'uint32', 6), /uint32 at byte 6/);
+    pass.setIndexBuffer(buffer, 'uint16', 6);
+});
 
 test('the binding cache survives a pass boundary and a frame boundary', ()=>{
     // A group names a layout, a view, a sampler and the uniform ring: nothing
@@ -1016,6 +1102,20 @@ test('occlusion queries count through the frame\'s query set, read once the fram
         backend.dispose();
         assert.equal(gpu.count('destroyQuerySet'), 1, 'the set goes with the backend');
     });
+
+test('a query left open by a draw that threw ends with its pass, and the frame is taken', ()=>{
+    // A frame ends whatever its replay came to, and the GPU refuses the whole of one that ends a
+    // pass in the middle of a query.
+    const { gpu, backend } = harness();
+    const frame = backend.beginFrame();
+    frame.beginPass({ target: target(backend), occlusion: true }).beginOcclusionQuery();
+    const next = frame.beginPass({ target: target(backend), occlusion: true });
+    next.beginOcclusionQuery();
+    frame.end();
+    assert.equal(gpu.count('endOcclusionQuery'), 2);
+    assert.deepEqual(gpu.errors, []);
+    backend.dispose();
+});
 
 test('a pass not opened for occlusion cannot count, and a frame that counts nothing makes no set',
     async()=>{

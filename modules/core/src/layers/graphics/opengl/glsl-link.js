@@ -1614,7 +1614,8 @@ function describe(struct){
  * @typedef {Object} Executable
  * @property {number} id  unique to the link, for a cache keyed by what a draw runs
  * @property {LinkedProgram} linked
- * @property {Uint8Array} store  held in the run's memory for the executable's life
+ * @property {import('../../cache/scratch.js').Held} held  its store's room in the run's memory
+ * @property {Uint8Array} store  empty once it is given back (`giveBackExecutable`)
  * @property {Float32Array} floats  the store's words
  * @property {Int32Array} ints
  * @property {Uint32Array} words

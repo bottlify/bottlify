@@ -11,6 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ARRAY_SHAPES } from './attributes.js';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
@@ -123,4 +124,42 @@ test('half float arrays (3.0, GL_ARB_half_float_vertex) are taken by the pointer
     assert.deepEqual(gl.glGetIntegerv(GL.TEXTURE_COORD_ARRAY_TYPE), [GL.HALF_FLOAT]);
     gl.glVertexAttribIPointer(2, 4, GL.HALF_FLOAT, 0, 0);
     assert.equal(gl.glGetError(), GL.INVALID_ENUM, 'not an integer type');
+});
+
+test('each array\'s size, type, stride and buffer come back with a client pop and with the vertex'
+    + ' array object they were set in', ()=>{
+    const gl = fixture();
+    const shapes = ()=>ARRAY_SHAPES.map(query=>[query, ...gl.glGetIntegerv(query)]);
+    /** @param {number} buffer @param {number} type @param {number} stride @param {number} more */
+    const point = (buffer, type, stride, more)=>{
+        gl.glBindBufferARB(GL.ARRAY_BUFFER, buffer);
+        gl.glVertexPointer(2 + more, type, stride, 0);
+        gl.glNormalPointer(type, stride, 0);
+        gl.glColorPointer(3 + more, type, stride, 0);
+        gl.glIndexPointer(type, stride, 0);
+        gl.glTexCoordPointer(1 + more, type, stride, 0);
+        gl.glEdgeFlagPointer(stride, 0);
+        gl.glSecondaryColorPointerEXT(3, type, stride, 0);
+        gl.glFogCoordPointerEXT(more ? GL.FLOAT : GL.DOUBLE, stride, 0);
+    };
+    const plain = shapes();
+    point(1, GL.DOUBLE, 40, 0);
+    const first = shapes();
+    first.forEach(([query, value], k)=>assert.ok(value !== plain[k][1]
+        || query === GL.SECONDARY_COLOR_ARRAY_SIZE || query === GL.COLOR_ARRAY_SIZE,
+    `0x${query.toString(16)} is set`));
+    gl.glPushClientAttrib(GL.CLIENT_VERTEX_ARRAY_BIT);
+    point(2, GL.FLOAT, 24, 1);
+    const second = shapes();
+    assert.notDeepEqual(second, first);
+    gl.glPopClientAttrib();
+    assert.deepEqual(shapes(), first);
+    const [object] = gl.glGenVertexArrays(1);
+    gl.glBindVertexArray(object);
+    point(2, GL.FLOAT, 24, 1);
+    gl.glBindVertexArray(0);
+    assert.deepEqual(shapes(), first);
+    gl.glBindVertexArray(object);
+    assert.deepEqual(shapes(), second);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
 });

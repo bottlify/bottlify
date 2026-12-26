@@ -295,6 +295,8 @@ const EMPTY_BYTES = new Uint8Array(0);
 /**
  * @typedef {Object} GlContextOptions
  * @property {ReturnType<typeof createShareGroup>} [shareGroup]
+ * @property {(group: ReturnType<typeof createShareGroup>) => void} [groupGone]  told of a share
+ *     group whose last context left it
  * @property {readonly string[]} [extensions]  what glGetString(GL_EXTENSIONS) reports
  * @property {import('./version.js').ContextVersion} [version]  the version, profile and
  *           flags the context was made for; `DEFAULT_VERSION` unless asked
@@ -379,7 +381,8 @@ export function createGlContext(options = {}){
             extensions.splice(at, 1);
         }
     }
-    let state = createDefaultState({ width: 0, height: 0, doubleBuffered: false });
+    // Its records are held by those who ask of them at each draw: none is ever another.
+    const state = createDefaultState({ width: 0, height: 0, doubleBuffered: false });
     for (const { query, ...entry } of versionState(version, extensions.length))
     {
         state.set(query, entry);
@@ -1020,6 +1023,7 @@ export function createGlContext(options = {}){
         /** @param {ReturnType<typeof createShareGroup>} group */
         adoptShareGroup(group){
             shareGroup.contexts--;
+            shareGroup.contexts === 0 && options.groupGone?.(shareGroup);
             shareGroup = group;
             shareGroup.contexts++;
         },
@@ -1047,12 +1051,14 @@ export function createGlContext(options = {}){
             destroyed = true;
             gpu?.detach?.(context);
             kernel.side.giveBackDefaults?.();
+            kernel.side.giveBackPrograms?.();
             giveBackList(compiling ?? undefined);
             compiling = null;
             shareGroup.contexts--;
             if (shareGroup.contexts === 0)
             {
                 giveBackGroup(kernel);
+                options.groupGone?.(shareGroup);
             }
             immediate?.release();
             immediate = null;

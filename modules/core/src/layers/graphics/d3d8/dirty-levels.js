@@ -18,6 +18,8 @@
 const CLEAN = 0;
 const PART = 1;
 const WHOLE = 2;
+/** All of it, which nobody has written yet. */
+const FRESH = 3;
 
 export class DirtyLevels {
     /** What each place is. @type {number[]} */
@@ -44,7 +46,7 @@ export class DirtyLevels {
     add(place, part = null){
         const before = this.#how[place];
         this.size += before === CLEAN ? 1 : 0;
-        if (!part || before === WHOLE)
+        if (!part || before === WHOLE || before === FRESH)
         {
             this.#how[place] = WHOLE;
             return;
@@ -67,6 +69,17 @@ export class DirtyLevels {
     addAll(){
         this.#how.fill(WHOLE);
         this.size = this.#how.length;
+    }
+
+    /** The same of a new texture's. */
+    addFresh(){
+        this.#how.fill(FRESH);
+        this.size = this.#how.length;
+    }
+
+    /** @param {number} place */
+    fresh(place){
+        return this.#how[place] === FRESH;
     }
 
     /** The first written place from `from` on, -1 for none. @param {number} from */

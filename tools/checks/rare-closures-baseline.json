@@ -378,7 +378,6 @@
   "(anonymous)",
   "GetVolumeLevel",
   "an empty default of stageCascade",
-  "builtDraw",
   "describeConstants",
   "drawFields",
   "drawText",
@@ -739,9 +738,6 @@
   "glPushAttrib",
   "programActive"
  ],
- "modules/core/src/layers/graphics/opengl/deleted-objects.js": [
-  "collectDeleted"
- ],
  "modules/core/src/layers/graphics/opengl/exports-debug.js": [
   "glGetDebugMessageLog",
   "show"
@@ -859,14 +855,8 @@
   "surfacesFor",
   "uploadWaiting"
  ],
- "modules/core/src/layers/graphics/opengl/level-spill.js": [
-  "takeBack"
- ],
  "modules/core/src/layers/graphics/opengl/matrix.js": [
   "a list to set variables from"
- ],
- "modules/core/src/layers/graphics/opengl/objects.js": [
-  "ownsBytes"
  ],
  "modules/core/src/layers/graphics/opengl/pipeline.js": [
   "flatten"
@@ -1010,23 +1000,16 @@
   "CreateVertexShader",
   "Reset",
   "an empty default of Present",
-  "attach",
-  "attachTexture",
-  "handBack",
   "readArrayOf"
  ],
  "modules/core/src/layers/graphics/seam/d3d9.js": [
-  "CreateTexture",
-  "CreateVolumeTexture",
   "GetDC",
   "Reset",
   "an empty default of Present",
   "an empty default of askedOf",
   "an empty default of textureFamily",
   "an empty default of writeCaps",
-  "attachBuffer",
-  "fullScreenUnlikeAnyMode",
-  "publishOwned"
+  "fullScreenUnlikeAnyMode"
  ],
  "modules/core/src/layers/graphics/seam/d3dcompiler.js": [
   "handler",
@@ -1103,8 +1086,7 @@
   "an empty default of touchedFirst"
  ],
  "modules/core/src/layers/graphics/seam/routines/proof.js": [
-  "an empty default of proofCode",
-  "proofCode"
+  "an empty default of proofCode"
  ],
  "modules/core/src/layers/graphics/seam/shader-validator.js": [
   "Instruction",
@@ -1116,7 +1098,6 @@
   "an empty default of renderStateOf",
   "an empty default of samplerStateOf",
   "an empty default of stageStateOf",
-  "attachBuffer",
   "copiedBytes",
   "copy8",
   "filling",
@@ -1302,7 +1283,6 @@
   "dibPatternBrush",
   "enumerateFaces",
   "glyphIndices",
-  "handler",
   "handler",
   "handler",
   "handler",

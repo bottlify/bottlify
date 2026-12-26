@@ -81,6 +81,7 @@ import { READS_STORES } from './context-arrays.js';
 import { labelAt } from '../internal/guest-text.js';
 import { toBase64 } from '../../../system/base64.js';
 import { sourceAt } from '../internal/guest-span.js';
+import { sizedList } from '../internal/sized-list.js';
 import { wholeAddress } from '../../../system/address.js';
 import { utf8 } from '../../../system/text.js';
 
@@ -510,6 +511,8 @@ const LIST_TYPES = new Map([
  * @property {() => void} [presented]  Told of every frame a program swaps.
  * @property {() => number} [currentThread]
  * @property {() => number} [currentTeb]
+ * @property {(listener: (thread: { id: number, teb: number }) => void) => void} [onThreadEnd]
+ *           `listener` told of each thread that ends, its TEB still there
  * @property {(teb: number) => boolean} [threadStands]  whether the thread of a TEB runs nowhere
  *     now and stands inside no routine of the ring's; not given, any may run
  *           The calling thread's TEB, where the routines of the command ring
@@ -1539,6 +1542,32 @@ export function createOpengl(services){
      * @returns {number}
      */
     const answer = result=>(typeof result === 'number' ? result : 0);
+    /** Names a context generated, into the program's memory where it gave some.
+     * @param {number} out @param {number[] | undefined} names */
+    const namesInto = (out, names)=>{
+        if (names !== undefined && names.length > 0 && wholeAddress(out) !== 0)
+        {
+            guest.set32s(wholeAddress(out), names);
+        }
+        return 0;
+    };
+    /** @type {number[][]} */
+    const nameLists = [];
+    /**
+     * The names a program deletes, in a list filled again by the next such call: who is given
+     * it keeps none.
+     *
+     * @param {number} list @param {number} count
+     */
+    const namesAt = (list, count)=>{
+        const at = wholeAddress(list);
+        const names = sizedList(nameLists, count > 0 && at !== 0 ? count : 0);
+        for (let k = 0; k < names.length; k++)
+        {
+            names[k] = guest.u32(at + k * 4);
+        }
+        return names;
+    };
     /**
      * An answer written once it is there: the drawing side's comes later (`ANSWERED`).
      *
@@ -1879,6 +1908,22 @@ export function createOpengl(services){
         writeQuery(out, /** @type {number[]} */ (answers), as);
         return 1;
     };
+
+    services.onThreadEnd?.(({ id, teb })=>{
+        if (!wgl.threadEnded(id))
+        {
+            return;
+        }
+        for (const [context, at] of tebsOf)
+        {
+            if (at === teb)
+            {
+                pointThread(guest, teb, 0);
+                tebsOf.delete(context);
+                noteShared();
+            }
+        }
+    });
 
     /**
      * wglMakeCurrent, and wglMakeContextCurrentARB with a DC to read from.
@@ -2333,15 +2378,10 @@ export function createOpengl(services){
 
         // --- texture objects ---
 
-        glGenTextures: ([count, out])=>call(context=>{
-            const names = context.glGenTextures(count | 0);
-            if (names.length > 0 && wholeAddress(out) !== 0)
-            {
-                guest.set32s(wholeAddress(out), names);
-            }
-        }),
+        glGenTextures: ([count, out])=>
+            namesInto(out, current()?.glGenTextures(count | 0)),
         glDeleteTextures: ([count, list])=>answer(current()?.glDeleteTextures(
-            (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0) : [])),
+            namesAt(list, count | 0))),
         glBindTexture: ([target, name])=>
             answer(current()?.glBindTexture(target >>> 0, name >>> 0)),
         glIsTexture: ([name])=>current()?.glIsTexture(name >>> 0) ?? GL.FALSE,
@@ -2476,15 +2516,10 @@ export function createOpengl(services){
 
         // --- GL_ARB_vertex_buffer_object ---
 
-        glGenBuffersARB: ([count, out])=>call(context=>{
-            const names = context.glGenBuffersARB(count | 0);
-            if (names.length > 0 && wholeAddress(out) !== 0)
-            {
-                guest.set32s(wholeAddress(out), names);
-            }
-        }),
+        glGenBuffersARB: ([count, out])=>
+            namesInto(out, current()?.glGenBuffersARB(count | 0)),
         glDeleteBuffersARB: ([count, list])=>answer(current()?.glDeleteBuffersARB(
-            (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0) : [])),
+            namesAt(list, count | 0))),
         glBindBufferARB: ([target, name])=>
             answer(current()?.glBindBufferARB(target >>> 0, name >>> 0)),
         glIsBufferARB: ([name])=>current()?.glIsBufferARB(name >>> 0) ?? GL.FALSE,
@@ -2503,15 +2538,10 @@ export function createOpengl(services){
 
         // --- GL_ARB_vertex_program and GL_ARB_fragment_program ---
 
-        glGenProgramsARB: ([count, out])=>call(context=>{
-            const names = context.glGenProgramsARB(count | 0);
-            if (names.length > 0 && wholeAddress(out) !== 0)
-            {
-                guest.set32s(wholeAddress(out), names);
-            }
-        }),
+        glGenProgramsARB: ([count, out])=>
+            namesInto(out, current()?.glGenProgramsARB(count | 0)),
         glDeleteProgramsARB: ([count, list])=>answer(current()?.glDeleteProgramsARB(
-            (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0) : [])),
+            namesAt(list, count | 0))),
         glIsProgramARB: ([name])=>current()?.glIsProgramARB(name >>> 0) ?? GL.FALSE,
         glBindProgramARB: ([target, name])=>
             answer(current()?.glBindProgramARB(target >>> 0, name >>> 0)),
