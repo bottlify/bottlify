@@ -180,7 +180,7 @@ function toy(sides){
             },
             /** Two of one count, as a texture and a level of it. @param {{ thing?: any }} out */
             CreateWhole(out){
-                const count = createReferenceCount();
+                const count = Object.assign(createReferenceCount(), { shared: true });
                 const shared = { counter: count, addRef: ()=>count.addRef(),
                     release: ()=>count.release(), get refCount(){
                         return count.value;
@@ -189,7 +189,6 @@ function toy(sides){
                     } };
                 const thing = Object.create(shared);
                 const part = Object.create(shared);
-                part.container = thing;
                 /** @param {{ part?: any }} handed */
                 thing.GetPart = handed=>{
                     count.addRef();

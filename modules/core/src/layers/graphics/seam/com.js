@@ -45,24 +45,22 @@ class CountedByTheApi {
 
     /**
      * @param {{ withdraw: (api: any) => void, cells: CountCells | null,
-     *     levels: WeakMap<object, CountedByTheApi[]>, unbound: CountedByTheApi[],
-     *     wholeOf: (api: any) => CountedByTheApi | null,
+     *     besides: WeakMap<object, CountedByTheApi[]>, unbound: CountedByTheApi[],
      *     settleOwed: () => unknown }} shared  `withdraw` removes every interface on a late
-     *     unbind; `levels` the published ones that share a container's count, `wholeOf` how the
-     *     container itself is counted; `settleOwed` makes the calls into the program a release
-     *     left owing (`createPublisher`'s `owe`)
+     *     unbind; `besides` the published ones that share a count, by it; `settleOwed` makes the
+     *     calls into the program a release left owing (`createPublisher`'s `owe`)
      * @param {import('../../bridge/com-seam.js').ComSeat} seat
      */
     constructor(shared, seat){
         this.#shared = shared;
         this.#seat = seat;
-        const { container, counter } = seat.api;
-        if (container && counter)
+        const { counter } = seat.api;
+        if (counter?.shared === true)
         {
-            const beside = shared.levels.get(container);
+            const beside = shared.besides.get(counter);
             if (beside === undefined)
             {
-                shared.levels.set(container, [this]);
+                shared.besides.set(counter, [this]);
             }
             else
             {
@@ -100,15 +98,12 @@ class CountedByTheApi {
      * them: the others published end with it, and nobody asks the bridge about those.
      */
     #finishBeside(){
-        const { api } = this.#seat;
-        if (api.counter?.destroyed !== true)
+        const { counter } = this.#seat.api;
+        if (counter?.shared === true && counter.destroyed)
         {
-            return;
+            this.#shared.besides.get(counter)?.forEach(one=>one.endBeside());
+            this.#shared.besides.delete(counter);
         }
-        const whole = api.container ?? api;
-        this.#shared.wholeOf(whole)?.endBeside();
-        this.#shared.levels.get(whole)?.forEach(one=>one.endBeside());
-        this.#shared.levels.delete(whole);
     }
 
     /** Its count ended through another object, if it has not itself. */
@@ -268,6 +263,7 @@ class CountedByTheApi {
  * @property {(cell: import('../d3d9/resources.js').CountCell | null) => void} place
  * @property {number} placed
  * @property {boolean} [destroyed]
+ * @property {boolean} [shared]  whether several objects are counted by it (a texture's)
  * @property {(() => void) | null} [whenUnbound]  told as an unbinding ends it, no Release
  */
 
@@ -418,8 +414,7 @@ export function createPublisher({ publishInterface, unpublishInterface, cells, c
         // ring played, records for the graphics thread) waits for the next AddRef or Release,
         // which is the program's own. No more than a device binds: each took a Release to get here.
         unbound: /** @type {CountedByTheApi[]} */ ([]),
-        levels: new WeakMap(), wholeOf: (/** @type {any} */ api)=>
-            /** @type {any} */ (publisher.adapterFor(api)?.counts) ?? null,
+        besides: new WeakMap(),
         cells: cells ?? null, settleOwed };
     const publisher = createComPublisher({
         publishInterface,
