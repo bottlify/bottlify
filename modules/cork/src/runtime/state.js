@@ -14,10 +14,11 @@
  * memory. Nothing here changes after the start.
  */
 
-import { CallStack } from '../emit/calls.js';
-import { TIER_SLOT } from '../emit/region.js';
+import { TIER_SLOT } from '../emit/module.js';
 import { features as probeFeatures } from '../wasm/features.js';
-import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
+import { needSimd } from '../wasm/need-simd.js';
+import { Body, ModuleBuilder, RANGE_IMPORT } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { widthOf } from '../emit/width.js';
 import { SHARED_MAX_PAGES, SHARED_MAX_PAGES_64 } from '../wasm/shared-import.js';
 import { createEntries } from './entries.js';
@@ -27,8 +28,9 @@ import { createSharedCode } from './shared-code.js';
 import { Tables, basesOf, closeFramesPastRam, placedLayout, tablesSize } from './layout.js';
 import { CACHE_VERSION } from './cache.js';
 import { formOptionsOf, formingKey } from './form-options.js';
-import { runtimeSettings } from './settings.js';
+import { refuseWithoutJavaScript, runtimeSettings } from './settings.js';
 import { sharedStoreOf } from './shared-modules.js';
+import { CallStack } from './state-places.js';
 
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').EngineEnv} EngineEnv */
 
@@ -71,6 +73,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         read = byte && (address=>byte(address + codeBase));
     }
     const settings = runtimeSettings(config);
+    refuseWithoutJavaScript(settings);
     // The version translations are kept under: the translator's own, or a higher one
     // the host asks for, which empties every store of a lower version. Never lower
     // than the emitter's -- a record of an older emitter is code that is wrong now.
@@ -95,6 +98,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     new DataView(memory.buffer).setInt32(layout.regs + CallStack.SHORT, CallStack.LIMIT
         - Math.max(1, Math.min(CallStack.LIMIT, Math.trunc(settings.callDepth))), true);
     const probed = features ?? probeFeatures();
+    // Here, where the host hears it: of a batch refused it hears a count.
+    needSimd(probed);
     // An arm64 host is known by its default NaN, whatever NaN the emitter makes for it.
     const found = probed.defaultNaNNegative || settings.exactNaN === true ? probed
         : { ...probed, defaultNaNNegative: true, armHost: true };
@@ -113,7 +118,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     // A memory64's range is an i64, past 4 GiB as may be, and the code's addresses offsets
     // from it (`Body.memory64`): the bases too.
     const wide = layout.address === 'i64';
-    const emitWidth = widthOf(emitLayout, found);
+    const emitWidth = widthOf(emitLayout);
     const rangeParam = emitWidth.range === undefined ? undefined
         : wide ? BigInt(rangeAt) : rangeAt;
     /** @param {number} at */
@@ -338,8 +343,6 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [flat]  compiled with guest memory addressed flat, no frame's entry read
  * @property {boolean} blocksSent  its blocks are in the store's map, sent by this runtime
  * @property {number} madeAt  the instructions translated code had run as it was published
- * @property {boolean} [byMap]  formed by its image's functions (`by-function.js`), and kept in
- *     the store as such (`regionKey`)
  * @property {boolean} [checked]  an x87 region whose entries test nothing of the stack's shape
  * @property {boolean} [copies]  its blocks inside its loops are entered through copies
  *     (`emitRegion`); without, they have no entry (`facts.closed`)
@@ -381,19 +384,19 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     room: what the run's memory lends it (`batch-rooms.js`)
  */
 /** @typedef {{ fresh: any, request: { jobs: Uint32Array, count: number }
- *     & Pick<Parameters<typeof import('./first-batch.js').formBatch>[0], 'ram' | 'around'>
+ *     & Pick<Parameters<typeof import('./first-batch.js').formBatchBy>[1], 'ram' | 'around'>
  *     }} FirstAsk
  *     fresh: how a region the translator adds is compiled; jobs: `first-rows.js` */
 
 /**
- * A translation worker: loaded once it has answered its first message (`ready`), with at
- * most one batch out (`pending`); one asked to go (`leaving`) takes no batch and goes when its
- * last one is back and its scan of an image (`scanning`) over.
+ * A translation worker: loaded once it has answered its first message (`ready`), with at most one
+ * batch out (`pending`); one asked to go (`leaving`) takes no batch, and goes once that is back.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, own: boolean, ready: boolean,
- *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
- *     asked: Map<number, (answer: any) => void>, stored?: object,
- *     pending: Pending | null, leaving: boolean, scanning?: boolean,
- *     toldCache?: boolean }} Translator
+ *     workspace: number | null, words?: import('./batch-record.js').RecordWords,
+ *     progress?: Int32Array,
+ *     rust: { at: number, bytes: number } | null,
+ *     asked: Map<number, (answer: any) => void>, stored?: object, pending: Pending | null,
+ *     leaving: boolean }} Translator
  */
 
 /**
@@ -465,7 +468,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @typedef {{ batch: number[], next: number, formed: any[],
  *     ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
- *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
+ *     known?: Map<string, Candidate> | null, asked?: number[], askedMode?: number,
  *     asking?: boolean, firsts?: any[] | null, stored?: number,
  *     absent?: boolean }} Forming
  */
@@ -479,6 +482,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @typedef {ReturnType<typeof baseState>} Base  the base alone: what a part takes of it is
  *     typed by this, which no part's own return is in
  * @typedef {ReturnType<typeof baseState>
+ *     & { emitter: import('./runtime.js').OwnEmitter,
+ *         former: ReturnType<typeof import('./own-forming.js').createOwnForming> | null,
+ *         usesX87: typeof import('./summary.js').usesX87,
+ *         summaryOf: typeof import('./summary.js').summaryOf }
  *     & ReturnType<typeof import('./diagnostics.js').createDiagnostics>
  *     & ReturnType<typeof import('./variants.js').createVariants>
  *     & ReturnType<typeof import('./queue.js').createQueue>
@@ -493,7 +500,6 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./table-room.js').createTableRoom>
  *     & ReturnType<typeof import('./relink.js').createRelink>
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
- *     & ReturnType<typeof import('./by-function.js').createByFunction>
  *     & ReturnType<typeof import('./forming.js').createForming>
  *     & Lent} State
  */

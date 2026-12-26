@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from './table.js';
+import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from './flag-bits.js';
 
 /** The flags an instruction's masks name, in the order of their bits in its word: `popf` too
  * is told by these, the others being the host's to change. */

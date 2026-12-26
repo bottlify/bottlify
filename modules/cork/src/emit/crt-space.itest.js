@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CORPUS, load, machine, run } from '../testing/long-machine.js';
-import { fingerprint } from '../helpers.js';
+import { fingerprint } from '../fingerprint.js';
 import { codeRangesAt, pageFlagsAt } from '../runtime/layout.js';
 import { CRT_DICTIONARY } from '../crt-dictionary.js';
 import { PageFlag } from '../runtime/pages.js';

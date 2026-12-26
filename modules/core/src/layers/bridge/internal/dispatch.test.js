@@ -2380,7 +2380,7 @@ test('an exception a handler raises on purpose goes to the guest the same way', 
 
 test('a frame chain through a region nothing may read ends there, rather than faulting', ()=>{
     // An EBP a program uses as a plain register, pointing into the engine's
-    // range of a growing memory: a sampled crossing's chain stopped the run.
+    // range: a sampled crossing's chain stopped the run.
     const regions = [
         { name: 'stack', base: 0x200000, size: 0x100000, access: 'rw' },
         { name: 'engine', base: 0x3c00000, size: 0x3de0000, access: 'none' },

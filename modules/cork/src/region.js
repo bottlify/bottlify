@@ -18,15 +18,19 @@
  * shape the emitter turns into one wasm function.
  */
 
+import { LEAF_BLOCKS, LEAF_BYTES, REGION_BLOCKS, REGION_BYTES, COLD_REACH, FORM_DEPTH }
+    from './region-limits.js';
+import { startLanes, mixBytes, mixWord, mixLanes, lanesText } from './region-hash.js';
 import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32Table,
     workspaceTranslation }
     from './emit/workspace.js';
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
-import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/decoder.js';
 import { flagsWritten } from './decode/flag-word.js';
 import { KeptList } from './kept-list.js';
 import { LeafNotes, Numbers } from './leaf-notes.js';
+import { formationOf, formedWith } from './region-told.js';
+import { readOf } from './runtime/standing-region.js';
 import { whole } from './whole.js';
 import { PageSet } from './page-set.js';
 import { switchTable64 } from './region-switch64.js';
@@ -140,7 +144,8 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  * @property {true} [full]  a cap left code out of it
  * @property {true} [moved]  what its stops form may be another: code was taken after it was
  *                                       left out (`ran`), and in the order they take it a cap
- *                                       may be met; or left out where a cap had cut a block
+ *                                       may be met, or a switch's table found; or left out where
+ *                                       a cap had cut a block
  * @property {{ bits: 32 | 64 }} [mode]  formed without records: the decoder's, to decode a
  *                                       block's again (`recorded`)
  */
@@ -148,18 +153,6 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
 /** Exits that end a block and are not followed into another block of this region. */
 const TERMINAL = new Set(['ret', 'indirect', 'call', 'trap', 'hlt', 'refused', 'fault']);
 
-/** The blocks of a region, at most, unless forming says otherwise (the runtime's
- * `maxRegionBlocks`). */
-export const REGION_BLOCKS = 128;
-const REGION_BYTES = 8192;
-/** The callee a direct call is formed into its caller with, at most: a leaf,
- * or one with direct calls of its own (formed one level deep; the runtime's
- * `leafBytes`). */
-const LEAF_BLOCKS = 16;
-export const LEAF_BYTES = 512;
-/** Levels of callees formed in that may keep direct calls of their own (the
- * runtime's `formDepth`). */
-export const FORM_DEPTH = 1;
 /** How large a callee formed into its caller may be, unless forming says otherwise. */
 const LEAF_LIMITS = Object.freeze({ blocks: LEAF_BLOCKS, bytes: LEAF_BYTES });
 /**
@@ -200,9 +193,6 @@ const DECODING = Object.freeze(new Exit(0));
  * them and left for the rest. */
 const PREDICTED_ROOM = Object.freeze({ blocks: 32 * LEAF_BLOCKS, bytes: 32 * LEAF_BYTES });
 const NO_ROOM = Object.freeze({ blocks: 0, bytes: 0 });
-/** How far a callee's conditional branch may reach and still be followed (`coldBranch`;
- * the runtime's `coldReach`). */
-export const COLD_REACH = 4096;
 
 /**
  * Leaf tests and forming must follow the same branches. A far error path can
@@ -1494,9 +1484,6 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
 /** What regions formed over the same bytes share. @typedef {LeafNotes} FormShared */
 
 const NO_PAGES = new PageSet();
-/** @type {{ callTargets?: Map<number, number[]>, stops?: number[],
- *     baseOf?: (reg: number) => number | null }} */
-const NO_FORMATION = Object.freeze({});
 
 /** A start gets a row only when a block or a whole callee has room for it. */
 const BLOCK_LIMIT = REGION_BLOCKS + PREDICTED_ROOM.blocks;
@@ -1788,53 +1775,6 @@ function extend(into, address, length){
     }
     into.push(address);
     into.push(address + length);
-}
-
-/**
- * The inputs to replay a region's formation, shared by the worker, the
- * relinker and the cache. Targets belong to the caller, stops and switch
- * bases to the region that used them.
- * @param {{ stops?: number[], bases?: [number, number][] }} region
- * @param {[number, number[]][]} [targets]
- */
-export function formationOf(region, targets){
-    if (targets === undefined && region.stops === undefined && region.bases === undefined)
-    {
-        return NO_FORMATION;
-    }
-    return {
-        ...targets === undefined ? {} : { targets },
-        ...region.stops === undefined ? {} : { stops: region.stops },
-        ...region.bases === undefined ? {} : { bases: region.bases },
-    };
-}
-
-/** The bases forming is told, by register. @param {[number, number][]} bases */
-export function basesBy(bases){
-    const known = new Map(bases);
-    return (/** @type {number} */ reg)=>known.get(reg) ?? null;
-}
-
-/**
- * What a region was formed with that its bytes do not say, as `formRegion` takes it: by
- * indirect call the callees formed in (`targets`), the code left out (`stops`), the switch
- * tables' bases (`bases`). Formed again from its record, job or shape it is the same region.
- *
- * @param {{ targets?: [number, number[]][], stops?: number[], bases?: [number, number][],
- *     ran?: (address: number) => boolean }} of  `ran`: of a region formed for the first time
- * @returns {{ callTargets?: Map<number, number[]>, stops?: number[],
- *     ran?: (address: number) => boolean, baseOf?: (reg: number) => number | null }}
- */
-export function formedWith({ targets, stops, bases, ran }){
-    if (targets === undefined && stops === undefined && bases === undefined
-        && ran === undefined)
-    {
-        return NO_FORMATION;
-    }
-    return { ...targets === undefined ? {} : { callTargets: new Map(targets) },
-        ...stops === undefined ? {} : { stops },
-        ...ran === undefined ? {} : { ran },
-        ...bases === undefined ? {} : { baseOf: basesBy(bases) } };
 }
 
 /** @returns {FormShared} */
@@ -2195,33 +2135,6 @@ function recordedBlocks(blocks, read, mode){
     return Array.from(blocks, block=>(unrecorded(block) ? new Recorded(block, decoded) : block));
 }
 
-/**
- * The bytes a region read (`sources`), as `read` answers: zeros past them.
- * @param {{ start: number, bytes: Uint8Array }[]} sources
- * @param {(address: number) => number} [past]
- */
-export function readOf(sources, past = undefined){
-    let [last] = sources;
-    return (/** @type {number} */ address)=>{
-        if (last === undefined || address < last.start || address >= last.start + last.bytes.length)
-        {
-            // A loop, not `find`: a callback each was an object a span crossed.
-            let k = 0;
-            while (k < sources.length && !(address >= sources[k].start
-                && address < sources[k].start + sources[k].bytes.length))
-            {
-                k++;
-            }
-            if (k === sources.length)
-            {
-                return past === undefined ? 0 : past(address);
-            }
-            last = sources[k];
-        }
-        return last.bytes[address - last.start];
-    };
-}
-
 /** What a region was formed by, or the bytes kept of it.
  * @param {Pick<Region, 'read' | 'sources'>} region */
 const readerOf = region=>region.read ?? readOf(region.sources ?? []);
@@ -2364,7 +2277,6 @@ export function formRegion(read, entry, options = {}){
 
 /** The formings no region holds. @type {ReturnType<typeof newForming>[]} */
 const IDLE = [];
-
 
 /** Keep the callbacks between walks, releasing their tables even if a reader throws. */
 function newForming(){
@@ -2729,6 +2641,8 @@ function newForming(){
     /** Whether one that waited was taken after all, and whether a cap left something out. */
     let late = false;
     let capped = false;
+    /** Whether a switch's table was looked for: it is found by the blocks met before it. */
+    let sought = false;
     /** The blocks and bytes a callee's are judged by, the least of the caps. */
     const leastRoom = { blocks: 0, bytes: 0 };
     /** Whether a cap was met, or may be with the same code taken in another order: not where
@@ -2930,6 +2844,7 @@ function newForming(){
             block.instructions.length = written;
         }
         looks.start(block, source, mode);
+        sought = true;
         return wide ? switchTable64(read, block, met, looks, switchEntries,
             told === undefined ? undefined : baseOf)
             : switchTable(read, block, met, looks, switchEntries);
@@ -3185,7 +3100,7 @@ function newForming(){
             }
         }
         callTargets = hotTargets;
-        translates = emitted ?? (wide ? translatesLong : undefined);
+        translates = emitted ?? (wide ? translatesLong : translatesShort);
         told = base;
         switchEntries = entriesFollowed;
         coldReach = reach;
@@ -3206,7 +3121,7 @@ function newForming(){
         ran = hasRun;
         waiting.length = shut.length = 0;
         judged = open = false;
-        late = capped = false;
+        late = capped = sought = false;
         leastRoom.blocks = Math.min(maxBlocks, BLOCK_LIMIT);
         leastRoom.bytes = maxBytes;
         first = entry;
@@ -3243,6 +3158,16 @@ function newForming(){
             const start = whole(candidate);
             /** @type {List | undefined} */
             let leaf;
+            if (wide && (start < 0 || start >= 2 ** 32))
+            {
+                // Long mode's branches may leave the 4 GiB a region's code lies in: nothing is
+                // formed there, and no stop names it.
+                if (calling)
+                {
+                    calling.apart ??= 'shape';
+                }
+                continue;
+            }
             if (calling)
             {
                 const probe = leafOf(start, depth <= formDepth);
@@ -3656,7 +3581,7 @@ function newForming(){
         {
             region.full = true;
         }
-        if (late && pastCaps() || full && cutAtStop(ordered, stopsKept))
+        if (late && (sought || pastCaps()) || full && cutAtStop(ordered, stopsKept))
         {
             region.moved = true;
         }
@@ -3918,23 +3843,7 @@ function hashBlocks(read, blocks, tables, helpers){
         mixLanes(0x48);
         mixBytes(read, address, address + length);
     }
-    return laneText(2) + laneText(0);
-}
-
-/** @param {(address: number) => number} read @param {number} start @param {number} end */
-export function mixBytes(read, start, end){
-    for (let address = start; address < end; address++)
-    {
-        mixLanes(read(address));
-    }
-}
-
-/** @param {number} word */
-export function mixWord(word){
-    for (let shift = 0; shift < 32; shift += 8)
-    {
-        mixLanes(word >>> shift & 0xff);
-    }
+    return lanesText();
 }
 
 /**
@@ -4006,68 +3915,16 @@ export function hashOfPlan(read, { spans, named, tables, helpers }){
             mixLanes(read(byte));
         }
     }
-    return laneText(2) + laneText(0);
+    return lanesText();
 }
 
-/**
- * `hashOfPlan`'s two lanes, FNV-1a's (0, 1) and the positioned one's (2, 3), each as
- * its high and low 16 bits, and the bytes mixed (4): a 32-bit lane held whole passes
- * a small integer's 31 bits, and every step of it was a number made anew where the
- * hashing is not optimised (a Chrome or Electron tab).
- */
-const LANES = new Int32Array(5);
-
-export function startLanes(){
-    LANES[0] = FNV_OFFSET >>> 16;
-    LANES[1] = FNV_OFFSET & 0xffff;
-    LANES[2] = POSITION_OFFSET >>> 16;
-    LANES[3] = POSITION_OFFSET & 0xffff;
-    LANES[4] = 0;
-}
-
-/**
- * `fnv1aStep` on lane `at`, in halves: times FNV_PRIME, 2^24 + 0x193, each part
- * under 2^26.
- * @param {number} at @param {number} unit  a byte
- */
-function stepLane(at, unit){
-    const high = LANES[at];
-    const low = LANES[at + 1] ^ unit;
-    const lowTimes = low * 0x193;
-    LANES[at + 1] = lowTimes & 0xffff;
-    LANES[at] = ((lowTimes >>> 16) + high * 0x193 + ((low & 0xff) << 8)) & 0xffff;
-}
-
-/** @param {number} byte */
-export function mixLanes(byte){
-    stepLane(0, byte);
-    // `positionStep`: the byte with its place's low byte.
-    stepLane(2, byte ^ LANES[4] & 0xff);
-    LANES[4] = LANES[4] + 1 & 0x3fffffff;
-}
-
-/** @param {number} at @returns {string} */
-export function laneText(at){
-    return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
-}
-
-/** Whether the lanes are those of a hash's text (`laneText` of the second, then the first): one
- * compared for every region met is made no text for. @param {string} hash @returns {boolean} */
-export function lanesAre(hash){
-    for (let k = 0; k < 16; k++)
-    {
-        const digit = LANES[(k >> 2) + 2 & 3] >>> 12 - 4 * (k & 3) & 15;
-        if (hash.charCodeAt(k) !== (digit < 10 ? 48 : 87) + digit)
-        {
-            return false;
-        }
-    }
-    return hash.length === 16;
-}
-
-/** The lanes as one number, 52 bits of their 64: what a look is told from a later one by. */
-export const lanesNumber = ()=>((LANES[2] << 4 | LANES[0] >>> 12) * 2 ** 32)
-    + ((LANES[3] << 16 | LANES[1]) >>> 0);
+/** What the interpreters alone do: a program asks for the system's tables once if ever. */
+const SYSTEM_STORES = new Set(['sgdt', 'sidt', 'sldt', 'str', 'smsw']);
+/** Whether 32-bit code's instruction is the emitter's: not a call or a return of 16 bits, a word
+ * on the stack, nor a store of the system's.
+ * @param {import('./decode/decoder.js').Instruction} instruction */
+const translatesShort = ({ op, prefixes })=>!(prefixes.operand && (op === 'call' || op === 'ret'))
+    && !SYSTEM_STORES.has(op);
 
 /**
  * How an instruction ends a block, or null when it does not.

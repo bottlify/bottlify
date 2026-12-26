@@ -19,9 +19,9 @@ import { formRegion } from '../region.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
-import {
-    Exit, emitRegion, enterRegion, finishModule, mathImports, prepareModule,
-} from '../emit/region.js';
+import { emitRegion } from '../emit/region.js';
+import { Exit, enterRegion, finishModule, prepareModule } from '../emit/module.js';
+import { mathImports } from '../emit/math-imports.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { translatesLong } from '../emit/integer.js';
 import { pageFlagsAt, writeStackBounds } from '../runtime/layout.js';

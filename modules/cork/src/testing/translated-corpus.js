@@ -27,25 +27,24 @@ const ONLY = new RegExp(process.env.CORPUS_ONLY ?? '', 'i');
  * One part of the corpus: the cases whose index is `part` modulo `of`.
  *
  * @param {number} part @param {number} of
- * @param {{ executor?: number, shared?: boolean, growing?: boolean, atomic?: boolean,
+ * @param {{ executor?: number, shared?: boolean, atomic?: boolean,
  *     placed?: boolean, flat?: boolean, corpus?: 'x86-corpus' | 'x86-floats' }} [where]
  *     the executor of a shared memory the machine is: its state and tables past the
  *     first's, as for every executor of a process but the first; shared: the code
- *     translated for the process's shared layout, run with this executor's bases; growing:
- *     a memory that grows (`ownLayout`'s `ramFloor`), its tables inside the RAM past the
- *     cases' pages, holding the RAM up to them; atomic: the regions in the atomic variant,
- *     as every executor of a process with more than one runs them; placed: the process's
- *     state and tables in a range of their own past the RAM, the code made for it at 0 and
- *     given the range's place as it is instantiated (`placedLayout`); flat: placed, and the
+ *     translated for the process's shared layout, run with this executor's bases; atomic: the
+ *     regions in the atomic variant, as every executor of a process with more than one runs
+ *     them; placed: the process's state and tables in a range of their own past the RAM, the
+ *     code made for it at 0 and given the range's place as it is instantiated
+ *     (`placedLayout`); flat: placed, and the
  *     RAM's frames in one run that the code addresses with no table read (`flatLayout`)
  */
 export function testTranslatedCorpus(part, of,
-    { executor = 0, shared = false, growing = false, atomic = false, flat = false,
+    { executor = 0, shared = false, atomic = false, flat = false,
         placed = flat, corpus = 'x86-corpus' } = {})
 {
     test(`translated code leaves what the processor left, on every case it translates in full`
         + ` (part ${part + 1} of ${of}${executor > 0 ? `, executor ${executor}` : ''}`
-        + `${shared ? ', the shared layout' : ''}${growing ? ', a growing memory' : ''}`
+        + `${shared ? ', the shared layout' : ''}`
         + `${atomic ? ', atomic' : ''}${placed ? ', the range of its process elsewhere' : ''}`
         + `${flat ? ', flat over a run' : ''}${corpus === 'x86-floats' ? ', the floats' : ''})`,
     ()=>{
@@ -53,7 +52,7 @@ export function testTranslatedCorpus(part, of,
             .filter(one=>ONLY.test(one.name));
         const started = Date.now();
         const result = judgeAll(cases, 'translated',
-            translatedTier({ executor, shared, growing, atomic, placed, flat }),
+            translatedTier({ executor, shared, atomic, placed, flat }),
             corpus === 'x86-corpus' ? undefined : []);
         const seconds = ((Date.now() - started) / 1000).toFixed(1);
         console.log(`translated: ${result.summary}, ${seconds} s`);

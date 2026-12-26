@@ -757,7 +757,7 @@
    "category": "translator",
    "browser": false,
    "question": "Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?",
-   "command": "node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] [--image FILE[@BASE]]... (FILE from game.mjs --stretch or stretch-trim.mjs)",
+   "command": "node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] (FILE from game.mjs --stretch or stretch-trim.mjs)",
    "tests": [],
    "sample": "frames9.stretch: 300 M instructions, 30 frames, 120 of the guest's 64 KB frames backed at its start\nmet as recorded: 42618 crossings\nthe program's code alone: 434 ms, 691 M instructions a second\na frame: 10.00 M instructions, the most 10.00; 11.83 ms, the longest 54.72\nnot in it: the engine's work at the crossings and between turns, 5180 of the recorded run's 5510 ms, and the graphics\nby the thousand of 300 M instructions:\n  calls: CALL_FORMED 0.00, CALL_PREDICTED 0.00, CALL_LINKED 18.10, CALL_REL 0.00, CALL_INDIRECT 18.10, CALL_LEFT 0.00, CALL_ELSEWHERE 0.00, EMPTY_RETURN 0.00\n  a callee was apart for: APART_UNPREDICTED 18.10, APART_MISSED 0.00, APART_TRANSLATED 0.00, APART_BLOCKS 0.00, APART_BYTES 0.00, APART_SHAPE 0.00, APART_NESTED 0.00, APART_FULL 0.00\n  returns: RET_FORMED 0.00, RET_TO_CALL 18.10, RET_LEFT 0.06\n  jumps back: JUMP_LOOP 18.06, JUMP_DISPATCH 0.00, JUMP_OUT 0.00\n  through the entry hash: TRANSFER 0.06",
    "source": "stretch-play.mjs frames9.stretch --ways, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-24",
@@ -827,20 +827,6 @@
    "sample": "inputs: translation zone, store a process (in memory, alone an executor), atomics with several executors; no translation worker, no disk\n32-bit, 1 executor, scale 0.25\n phase    published   held  alive  before    made modules  held KiB  made KiB\n load          1028   1028   1028    1029    1029      15       746       757\n menu          1286   1286   1286    1286    2574      35       930      1895\n level1        2057   2057   2057    2057    6675      71      1482      4842\n menu          2314   2314   2314    2314    6932      79      1679      5039\n level2        2058   2058   2058    2058   11162     117      1488      8097\n level1        4108   4236   4236    4236   13340     141      3054      9662\n peak held 4412 functions, 3184 KiB; peak alive before a collection 6544; made 13340 for 4364 published at most (3.06x); relinks 3, adoptions 0, let go cold 29; compiled in the process 13340 functions in 144 modules; 67.4 s of this machine\n32-bit, 2 executors, scale 0.25\n phase    published   held  alive  before    made modules  held KiB  made KiB\n load          2187   2199   2199    2199    4524      62      1567      3252\n menu          2703   2721   2721    2721    5047      91      2007      3703\n level1        4498   4504   4504   11831   14157     188      3219     10103\n menu          5010   5242   5242    5242   14895     206      3736     10620\n level2        4693   4709   4709   13905   23558     292      3316     16674\n level1        6763   6846   6846    6846   28322     373      4860     20084\n peak held 9615 functions, 6760 KiB; peak alive before a collection 13905; made 28322 for 9110 published at most (3.11x); relinks 8, adoptions 4, let go cold 77; compiled in the process 28322 functions in 375 modules; 212.0 s of this machine",
    "source": "live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21",
    "read": "Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.",
-   "kind": "instrument"
-  },
-  {
-   "path": "tools/translator/code-map.mjs",
-   "category": "translator",
-   "browser": false,
-   "question": "What does a scan of an image's code find before it runs - functions, blocks, loops - what does it cost, and which blocks that ran did it miss?",
-   "command": "node --import ./modules/cork/src/testing/workspace.preload.js tools/translator/code-map.mjs IMAGE... [--run 'vm 2'] [--json]",
-   "tests": [
-    "tools/translator/code-map.test.js"
-   ],
-   "sample": "bench-x87.exe: 32-bit, 121 KB of code: 632 functions, 630 known by data alone, 7808 blocks; the map 15880 bytes, 0.128 a byte of code\n  first and again: 96.6, 106.6 ms, the longest step 12.8, 12.3 ms of 871; 0.6 MB held on the way\n  ran 'spread 2': 4724 blocks, 0 not in the map (0.00 % of the runs), 0 of no function\nbench-x64.exe: 64-bit, 125 KB of code: 634 functions, 84 known by data alone, 7884 blocks; the map 16040 bytes, 0.125 a byte of code\n  first and again: 164.9, 63.5 ms, the longest step 18.4, 5.4 ms of 877; 0.2 MB held on the way\n  ran 'vm 2': 134 blocks, 9 not in the map (0.00 % of the runs), 0 of no function",
-   "source": "code-map.mjs on modules/cork/bench/bin/bench-x87.exe --run 'spread 2' and bench-x64.exe --run 'vm 2', two other runs beside it, Node 24.24.0 on a 4-core Linux VM, 2026-12-24",
-   "read": "A function known by data alone is one only a pointer names: it is to be formed from its start once code there has run. The longest step is what a translator's batch would wait for, the first figure with the scan's own code not compiled yet. Held is array buffers past what the file takes, looked at every 64 steps, so a peak between two looks is not in it. A block not in the map is formed as without one; its share of the runs says whether that matters. The blocks that ran are those of translated code: what stayed interpreted is not told.",
    "kind": "instrument"
   },
   {
@@ -968,7 +954,7 @@
    ],
    "sample": "calls512-scatter-x87        519 MIPS  noise ±27.8 %  work as recorded\nvcall-x87                  5365 MIPS  noise ±15.4 %  work as recorded\nvm-x87                     3803 MIPS  noise ±1.6 %  work as recorded\ncalls512-scatter-x64        631 MIPS  noise ±4.8 %  work as recorded\nvcall-x64                  3979 MIPS  noise ±2.7 %  work as recorded\nvm-x64                     2477 MIPS  noise ±2.1 %  work as recorded\ngeometric mean, 32-bit: 2196 MIPS\ngeometric mean, 64-bit: 1839 MIPS",
    "source": "node tools/bench/stand.mjs --only vm,vcall,calls512-scatter on cork 94512c08 with the stand, Node 22.22.0, a 4-core Xeon VM at 2.10 GHz, 2026-11-14",
-   "read": "Each workload runs on the guest's own clock, so its work (instructions, regions, every way between regions) is the same on any machine: \"as recorded\" is the translator doing what expected.json says; DIFFERS is the code, never the machine. MIPS is this machine's speed, the median of 7 rounds; noise is how far those rounds part (half their interquartile range): a difference inside it is not one this machine shows, and a second run can land outside it when the engine optimises otherwise (lua-x87 1290 and 2069 MIPS in two runs here). With --roots A,B a ratio column gives B against A round by round.",
+   "read": "Each workload runs on the guest's own clock, so its work (instructions, regions, every way between regions) is the same on any machine: \"as recorded\" is the translator doing what expected.json says; DIFFERS is the code, never the machine. MIPS is this machine's speed, the median of 7 rounds; noise is how far those rounds part (half their interquartile range): a difference inside it is not one this machine shows, and a second run can land outside it when the engine optimises otherwise (lua-x87 1290 and 2069 MIPS in two runs here). With --roots A,B a ratio column gives B against A round by round. Since 2026-12-26 every workload runs in a space, as a process does: MIPS from before, the sample's above among them, are of code no program runs any more and are not to be compared.",
    "kind": "instrument"
   },
   {
@@ -1043,6 +1029,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/emit-rust.mjs",
+   "category": "bench",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What does the trial emitter in Rust take to form, emit and encode a region beside the JavaScript one, cold and warm, in V8 and Safari's engine, and what garbage does each make?",
+   "command": "node tools/bench/emit-rust.mjs [--runs 5] [--engines node,bun] [--other TREE] [--json]",
+   "tests": [],
+   "sample": "860 regions, modules c53a2e306263c865\nnode js: ms a region, cold 1.239 [1.239 1.248 1.137], warm 0.906 [1.349 0.906 0.840]\nnode rust: ms a region, cold 0.190 [0.190 0.195 0.188], warm 0.159 [0.124 0.159 0.174]; its wasm made in 24 ms\nbun js: ms a region, cold 1.324 [1.324 1.331 1.324], warm 0.713 [0.713 0.740 0.592]\nbun rust: ms a region, cold 0.219 [0.219 0.211 0.225], warm 0.163 [0.146 0.163 0.179]; its wasm made in 18 ms\ngarbage a region, V8: js 64663 B, rust 4 B",
+   "source": "node tools/bench/emit-rust.mjs --runs 3 on cloud/emit-rust-trial, node 24.24.0 and bun 1.4.5, a 4-core Linux x64 VM with nothing else running, 2026-12-25",
+   "read": "Medians, then every run. The regions are 32-bit, of integer instructions alone, emitted a module each under the plainest options: not the product's options nor its batches, and the JavaScript forms once where a translator forms twice. Cold is the first turn over all the regions in a fresh process, none met twice; warm the median of the last three of ten turns. Compiling what is emitted is in neither arm; making the emitter's own wasm, once a thread, is told apart. The modules' hash is one for all the arms or the tool fails. A run differs from the next by up to a third: read the ratio. Garbage is what V8's heap grew by over one warm turn with no collection in it, buffers outside the heap left out."
+  },
+  {
    "path": "tools/bench/emit-stages.mjs",
    "category": "bench",
    "browser": false,
@@ -1093,14 +1091,14 @@
    "path": "tools/bench/region-garbage.mjs",
    "category": "bench",
    "browser": false,
-   "question": "What garbage does the engine's thread make to take in a translated region, and where?",
-   "command": "node tools/bench/region-garbage.mjs [--regions 3000] [--rows 40] [--only text]",
+   "question": "What garbage do the engine's thread and the translator's make of a translated region, and of a batch, and where?",
+   "command": "node tools/bench/region-garbage.mjs [--load whole,alone,relinked,stored] [--rust] [--regions 1000] [--rows 40] [--only text]",
    "tests": [
     "tools/bench/region-garbage.test.js"
    ],
-   "sample": "made: 9855 bytes a region, 8056 of them garbage\n garbage     made  site  (made by)\n     421      423  recordOf cellar/src/keeper.js:1255  (Int32Array, next, values)\n     419      428  formOn modules/cork/src/runtime/forming.js:487  (add, next, push)\n     356      358  keepBuilt modules/cork/src/runtime/publish.js:734  (then, catch)\n     266      267  standing modules/cork/src/runtime/first-asked.js:178\n\nfrom the store: 8772 bytes a region, 7194 of them garbage\n garbage     made  site  (made by)\n    1223     1225  formOn modules/cork/src/runtime/forming.js:487  (next, add, entries)\n     403      404  get pages modules/cork/src/runtime/summary.js:499  (Set)\n     351      351  hashOfSources modules/cork/src/runtime/summary.js:569  (toString, padStart)\n     329      329  laneText modules/cork/src/region.js:3982  (toString, padStart)",
-   "source": "region-garbage.mjs --rows 4 at a2589ea1f, Cellar 573215c, node 24.24.0, 4-core Linux VM, 2026-12-25",
-   "read": "Two loads of small regions, one formed and emitted by a translator beside the engine's thread, one taken from the store the first filled; bytes of objects a region, this thread's alone. `made` is all a site made, `garbage` what of it is not alive at the load's end. V8's sampling: a site moves by a tenth from run to run, and one under some 20 bytes is noise. It is V8's price: JavaScriptCore pays more for a Map or a Set emptied and filled again.",
+   "sample": "whole, the engine: 4014 bytes a region, 2493 of them garbage\n garbage     made  site  (made by)\n     234      234  firstOf modules/cork/src/runtime/first-asked.js:109\n     199      199  countExtents modules/cork/src/runtime/regions.js:116\n\nwhole, the translator: 1844 bytes a region, 1793 of them garbage\n garbage     made  site  (made by)\n     326      331  run modules/cork/src/emit-rust-former.js:264  (toString, padStart)\n     296      297  writeFirsts modules/cork/src/runtime/first-rows.js:212  (values, next, push)\n\nalone, the translator: 12778 bytes a region, 12732 of them garbage\n garbage     made  site  (made by)\n    3819     3857  (no JS caller)  ((V8 API), (native))\n    1191     1192  (anonymous) modules/cork/src/runtime/translating.js:173  (Set, from, filter)",
+   "source": "region-garbage.mjs --rust --rows 3 over 4ef0370abd with the translator's batch held, Cellar 86a7844, node 24.24.0, 4-core Linux VM, 2026-12-26; cut to three loads of eight and two rows each",
+   "read": "Loads of the regions of compiled programs, each on two threads: `whole` some fifty a batch, `alone` one a batch, so what it has over `whole` is a batch's own cost; `relinked` counts the relinks beside; `stored` comes from the store the load filled before. `--rust` is emitRust 'alone', without it the JavaScript's emitter. `made` is all a site made, `garbage` what of it is not alive at the load's end. V8's sampling: a site moves by a tenth from run to run, and one under some 20 bytes is noise; some 0.9 KB a batch on the engine's thread is the tool's own. It is V8's price: JavaScriptCore pays more for a Map or a Set emptied and filled again.",
    "kind": "instrument"
   },
   {
@@ -1611,6 +1609,17 @@
    "question": "Every emit option reaches the cache key",
    "command": "npm run check:boundaries",
    "tests": []
+  },
+  {
+   "path": "tools/checks/check-emit-places.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No emitter writes a place in the tables or the state page as a number",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-emit-places.test.js"
+   ]
   },
   {
    "path": "tools/checks/check-guest-pointers.mjs",
@@ -2396,6 +2405,15 @@
    ]
   },
   {
+   "path": "tools/checks/two-emitters.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "A second emitter answers as the JavaScript one: the module's bytes, the rows and the refusals of the digest's regions, at both widths, under every option, layout and host",
+   "command": "node tools/checks/two-emitters.mjs --other <module>",
+   "tests": []
+  },
+  {
    "path": "tools/checks/emit-digest.mjs",
    "category": "checks",
    "kind": "check",
@@ -2716,6 +2734,28 @@
    ]
   },
   {
+   "path": "tools/lib/guest-code.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Core's own guest code and its call stubs as programs for a translator's gates, at either width",
+   "command": "",
+   "tests": [
+    "tools/lib/guest-code.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/two-emitters.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The same batches down two emitters, everything they answer compared, an option read with one case alone told, and what is left where room runs out",
+   "command": "",
+   "tests": [
+    "tools/lib/two-emitters.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/region-pairs.mjs",
    "category": "lib",
    "kind": "library",
@@ -2957,17 +2997,6 @@
    "question": "a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)",
    "command": "",
    "tests": []
-  },
-  {
-   "path": "tools/lib/stretch-image.mjs",
-   "category": "lib",
-   "kind": "library",
-   "browser": false,
-   "question": "The images a recorded stretch ran, from their files: found in its memory by their code, or refused, and told to the translator.",
-   "command": "",
-   "tests": [
-    "tools/lib/stretch-image.test.js"
-   ]
   },
   {
    "path": "tools/lib/stretch-host.mjs",

@@ -663,9 +663,7 @@ export function createCpuModule(){
                 executorsUnopened: [],
                 lostRemotes: [],
                 loss,
-                // The store the executors this bundle's threads ran on at once are
-                // kept in, and what it holds, once read: none in a run that opens
-                // them all. And the most this run's threads ran on at once.
+                // The most other executors this run's threads ran on at once.
                 ranAtOnce: 0,
                 // The write watch over the host's page marks, made at the first watch.
                 writes: null,
@@ -1316,7 +1314,6 @@ export function createCpuModule(){
                         whileOutside: config?.whileOutside,
                         cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
                             cache.space(name, options), warmBody,
-                        cacheIndex: ()=>cache.join()?.shared,
                         bringBody, needBodies: cache.need });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {
@@ -1932,8 +1929,7 @@ export function createCpuModule(){
                  *
                  * @param {(at: number) => number} read @param {number} address
                  */
-                instructionAt: (read, address)=>state.engine.decode(read, address,
-                    { bits: settings.bits }),
+                instructionAt: (read, address)=>started().instructionAt(read, address),
                 /**
                  * A long-mode thread's state whole, as it stands on the
                  * processor: the sixteen general registers, the flags, the
@@ -2756,7 +2752,7 @@ export function createCpuModule(){
                     // it retired, so a run that makes no progress says where it sits.
                     recent: instance.host.recentSlices ? instance.host.recentSlices() : null,
                     recentStarts: instance.host.recentStarts ? instance.host.recentStarts() : null,
-                    // What the wasm interpreter left to the JavaScript one, by opcode.
+                    // The instructions the interpreter has no code for, by opcode.
                     leftInstructions: instance.host.leftInstructions?.() ?? null,
                     // Where the guest is right now. A thread that spins in guest
                     // code makes no host call, so nothing else in this report can

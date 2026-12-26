@@ -26,12 +26,15 @@
  * it, faults included.
  */
 
-import { EMPTY, ValType } from '../wasm/encoder.js';
+import { EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { I32, I64 } from './flags.js';
-import { Exit, LIBM, Local } from './region.js';
-import { MADE, belowFourGiB, fixedEnd, inFrame, placedIn, takeFrame, takeFrames, unarm }
+import { Exit, Local } from './module.js';
+import { LIBM } from './math-imports.js';
+import { belowFourGiB, fixedEnd, inFrame, placedIn, takeFrame, takeFrames, unarm }
     from './memory.js';
 import { THROUGH, prepare, readOp } from './integer.js';
+import { MADE } from './exit-vectors.js';
 import { registerLocal } from './width.js';
 import { atState, pageFlagsAt } from './bases.js';
 import { STORE_FLAGS } from '../runtime/pages.js';
@@ -62,10 +65,9 @@ const R8 = 8;
  * @returns {boolean} false where the region's build cannot take it
  */
 export function emitCrt(e, instruction){
-    if (e.context.undo !== undefined || (e.layout.codeBase ?? 0) !== 0)
+    if ((e.layout.codeBase ?? 0) !== 0)
     {
-        // A build that logs every store for an undo, or code past 4 GiB whose words
-        // are no 32-bit address: the call is made as it was.
+        // Code past 4 GiB, whose words are no 32-bit address: the call is made as it was.
         return false;
     }
     // Every address a call forms is below 4 GiB (`argument`).

@@ -2259,34 +2259,19 @@
   "shortString"
  ],
  "modules/cork/src/emit/memory.js": [
-  "a list to set variables from",
   "an empty default of emitStreamWindow",
   "an empty default of planRegion"
+ ],
+ "modules/cork/src/emit/module.js": [
+  "an empty default of prepareModule",
+  "an empty default of prepareModule",
+  "finishModule"
  ],
  "modules/cork/src/emit/region.js": [
   "an empty default of constructor",
   "an empty default of emitRegion",
-  "an empty default of prepareModule",
-  "an empty default of prepareModule",
   "emitHoistedLoop",
-  "entryBlockKnown",
-  "finishModule"
- ],
- "modules/cork/src/emit/width.js": [
-  "an empty default of widthOf"
- ],
- "modules/cork/src/emit/x87.js": [
-  "an empty default of addBcdHelper",
-  "an empty default of addF80Helpers"
- ],
- "modules/cork/src/runtime/batch-record.js": [
-  "an empty default of constructor",
-  "readRequest"
- ],
- "modules/cork/src/runtime/by-function.js": [
-  "(anonymous)",
-  "stoppedBy",
-  "withStarts"
+  "entryBlockKnown"
  ],
  "modules/cork/src/runtime/cache.js": [
   "an empty default of packRegion",
@@ -2305,9 +2290,9 @@
   "hotForms",
   "nanFirst"
  ],
- "modules/cork/src/runtime/emit-built.js": [
-  "an empty default of emitBatch",
-  "an empty default of relinkBatch"
+ "modules/cork/src/runtime/emit-jobs.js": [
+  "an empty default of emitBatchBy",
+  "an empty default of relinkBatchBy"
  ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"
@@ -2323,10 +2308,6 @@
  ],
  "modules/cork/src/runtime/held-rows.js": [
   "nameIn"
- ],
- "modules/cork/src/runtime/image-scans.js": [
-  "known",
-  "step"
  ],
  "modules/cork/src/runtime/layout.js": [
   "an empty default of longLayout"
@@ -2358,7 +2339,6 @@
  "modules/cork/src/runtime/relink.js": [
   "adopt",
   "bringBack",
-  "formedAnew",
   "relinkChunk"
  ],
  "modules/cork/src/runtime/shared-modules.js": [
@@ -2370,7 +2350,6 @@
  "modules/cork/src/runtime/store.js": [
   "compileStored",
   "lookUpOn",
-  "recordMissing",
   "storedModule",
   "summaryKept"
  ],
@@ -2378,7 +2357,6 @@
   "pagesOf"
  ],
  "modules/cork/src/runtime/translators.js": [
-  "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"
  ],

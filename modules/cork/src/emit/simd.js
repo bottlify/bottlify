@@ -25,15 +25,17 @@
  */
 
 import { LONG_WIDE, registerLocal } from './width.js';
-import { CF, OF, PF, SF, ZF, AF } from '../decode/table.js';
+import { CF, OF, PF, SF, ZF, AF } from '../decode/flag-bits.js';
 import { EMPTY } from '../wasm/encoder.js';
 import { SIMD } from '../wasm/simd.js';
 import { I32, I64 } from './flags.js';
-import { Exit, LOW_ALONE, LOW_ZERO, Local, MMX_HELD, MMX_TOP, MMX_WRITTEN_SHIFT, ZERO_VECTOR,
-    keepsFlags } from './region.js';
+import { LOW_ALONE, LOW_ZERO, ZERO_VECTOR, keepsFlags } from './region.js';
+import { Exit, Local, MMX_HELD, MMX_TOP, MMX_WRITTEN_SHIFT } from './module.js';
 import { STORE_ONLY, THROUGH, accessAddress, beginWrite, finishWrite, fixedAddress,
     prepare, readOp, writeReg } from './integer.js';
-import { alignedAlready, checkAccess, noteStore, ram, ramAt, RARE } from './memory.js';
+import { alignedAlready, alignedStream, asksBoundary, checkAccess, noteStore, onBoundary, ram,
+    ramAt } from './memory.js';
+import { RARE } from './exit-vectors.js';
 import { x87Forget, x87FromMmx, x87TopZero } from './x87.js';
 import { hasMm } from './x87-stack.js';
 import { atState } from './bases.js';
@@ -253,11 +255,6 @@ function emitForm(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands } = instruction;
     const dst = operands[0], src = operands[1], imm = operands[2];
-    if (!e.context.features.simd)
-    {
-        return false;
-    }
-
     const isMm = dst?.kind === 'mm' || src?.kind === 'mm';
 
     switch (op)
@@ -1866,9 +1863,6 @@ function validElements(e, instruction, words, vector, length, into){
 // --- operand access ---
 
 const STORED = Object.freeze({ store: true }), READ = Object.freeze({ store: false });
-/** The SSE instructions whose 16-byte memory operand need not be aligned. */
-const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'pcmpestri', 'pcmpestrm',
-    'pcmpistri', 'pcmpistrm']);
 
 /**
  * Computes a memory operand's address into `addr` (`prepare`, long mode's
@@ -1880,16 +1874,19 @@ const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'pcmpestri', '
  * @param {boolean} [through]  every access by `accessAddress` (`prepare`)
  */
 function prepareAddress(e, operand, store = false, through = false){
-    const aligned = operand.kind === 'mem' && operand.size === 16 && e.width.bits === 64
-        && !UNALIGNED.has(e.current.op);
+    const aligned = operand.kind === 'mem' && operand.size === 16
+        && asksBoundary(e) && onBoundary(e.current.op);
     // One at an address the code fixes is told now.
     const fixed = aligned ? fixedAddress(e, operand) : -1;
-    prepare(e, operand, through ? store ? STORE_ONLY : THROUGH
+    const tested = aligned && !(fixed >= 0 && fixed % 16 === 0) && !alignedStream(e)
+        && !alignedAlready(e, operand);
+    // The test asks for the address in its local, which `through` may leave unwritten.
+    prepare(e, operand, through && !tested ? store ? STORE_ONLY : THROUGH
         : store ? STORED : READ);
-    if (aligned && !(fixed >= 0 && fixed % 16 === 0) && !alignedAlready(e, operand))
+    if (tested)
     {
-        // Long mode's reference is the processor's: a legacy SSE instruction's
-        // 16-byte operand misaligned is #GP (the 32-bit emitter lets it through).
+        // The processor's #GP for a legacy SSE instruction's 16-byte operand misaligned:
+        // 32-bit code lets it through unless asked (`alignedVectors`).
         e.b.localGet(Local.addr).i32const(15).op(I32.and);
         e.openGuard('misaligned', EMPTY);
         e.exitBefore(e.current.eip, Exit.FAULT, 13);

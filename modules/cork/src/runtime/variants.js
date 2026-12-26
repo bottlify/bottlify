@@ -15,22 +15,19 @@
  */
 
 import {
-    FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, frameBits,
+    FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, frameBits,
 } from '@bottlify/cellar';
-import { planRegion, seamStop } from '../emit/memory.js';
-import { FrameFallback, regionMark } from '../emit/region.js';
-import { recorded } from '../region.js';
+import { regionMark } from '../emit/module.js';
+import { FrameFallback } from '../emit/module-options.js';
 import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf, framesHome } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
 import { PageRuns } from './page-runs.js';
 import { SharedSwitch } from './shared-code.js';
-import { usesX87 } from './summary.js';
 
 /** @typedef {import('../emit/region.js').X87Precision} X87Precision */
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
-export { usesX87 };
 
 /**
  * How often a region leaves held before it is translated again with each access
@@ -83,7 +80,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      * @returns {X87Precision}
      */
     const precisionOf = region=>{
-        if (settings.wideFirst !== true || !usesX87(region))
+        if (settings.wideFirst !== true || !rt.usesX87(region))
         {
             return 'mixed';
         }
@@ -169,6 +166,16 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         into.frameFallback = (frameFallbacks.size > 0 ? frameFallbacks.get(key) ?? 0 : 0)
             | (noStackRun ? 1 : 0);
         into.ownWindows = ownKeys.size > 0 && ownKeys.has(key);
+        return into;
+    };
+    /** `precisionJob` written into one of the caller's.
+     * @param {Parameters<typeof precisionJob>[0]} one
+     * @param {ReturnType<typeof precisionJob> & { checked?: boolean }} into */
+    const precisionInto = (one, into)=>{
+        into.precision = one.wide === true ? 'wide' : one.narrow === true ? 'narrow' : undefined;
+        into.floats = one.wide !== true && one.narrow === true && one.floats === true || undefined;
+        into.frameFallback = one.frameFallback || undefined;
+        into.ownWindows = one.ownWindows === true || undefined;
         return into;
     };
     /**
@@ -304,11 +311,10 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     /**
      * Whether a host has written the frame table to more than flat addressing finds
      * (`flatAddressing`): regions read each frame's entry from then on, and until then are
-     * made flat, with no table read. One-way: a run's table, once mapped, stays so.
+     * made flat, with no table read. One-way: a run's table, once mapped, stays so. A layout
+     * with no run (`inRun`) is read by its table from the start.
      */
-    let mapped = false;
-    /** A frame has a closed page while code is flat: its reads are tested (`readsChecked`). */
-    let closedUnderFlat = false;
+    let mapped = layout.runBase === undefined;
     /**
      * Whether a page of the space's run may have nothing under it (`inRun`): flat code tests
      * its reads until the host says none has (`runWhole`), then compares with the run's ends.
@@ -346,23 +352,10 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             codeShared?.raise(SharedSwitch.PAST_RUN);
         }
     };
-    const flatPageClosed = ()=>{
-        if (mapped || closedUnderFlat)
-        {
-            return;
-        }
-        closedUnderFlat = true;
-        codeShared?.raise(SharedSwitch.CLOSED_UNDER_FLAT);
-        if (!readsChecked && settings.checkReads !== false)
-        {
-            dropWrapped();
-        }
-    };
     /**
      * A host wrote frames [from, to) (`Runtime.framesWritten`), as it tells page flags. Past
      * what flat addressing finds, the flat regions go as code written over does and regions
-     * read the table from then on; another executor follows at its next slice. A closed page
-     * has flat code test its reads (`closedUnderFlat`), as a framed read faults there at once.
+     * read the table from then on; another executor follows at its next slice.
      *
      * @param {number} [from] @param {number} [to]  frames
      */
@@ -375,14 +368,10 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         {
             runPassed();
         }
-        const { flat, closed, at } = flatAddressing(memory, layout, from, to, settled);
+        const { flat, at } = flatAddressing(memory, layout, from, to, settled);
         if (!flat)
         {
             framesMapped(at);
-        }
-        else if (closed)
-        {
-            flatPageClosed();
         }
     };
     /** Everything mapped in the run has its memory, and will: the regions that test their
@@ -532,44 +521,12 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     };
     /** @param {RegionRecord} record */
     const stopAtSeam = record=>{
-        const region = rt.formAt(record.entry, record);
-        // Its entry block's records, decoded again: formed here, the region has none.
-        const block = recorded(region).blocks.find(one=>one.start === record.entry);
-        if (!block || region.hash !== record.hash)
+        const stop = rt.former?.seamOf(record) ?? -1;
+        if (stop >= 0)
         {
-            return;
-        }
-        const long = layout.bits === 64;
-        const plan = planRegion([block], { reach: false, readsTested: true, long,
-            masked: record.wrapped, codeBase: layout.codeBase ?? 0 });
-        const first = plan.blocks[0].get(0);
-        if (!first)
-        {
-            return;
-        }
-        const table = frameTableOf(memory, layout);
-        /** @param {number} index */
-        const reg = index=>index < 0 ? 0 : long
-            ? Number(view().getBigInt64(layout.regs + index * 8, true))
-            : view().getUint32(layout.regs + index * 4, true);
-        for (const group of first.checks)
-        {
-            const base = reg(group.base) + reg(group.index) * group.scale;
-            const start = long ? base + group.lo : (base + group.lo) >>> 0;
-            const frame = Math.floor(start / 65536);
-            if (frame < 0 || frame >= table.length
-                || !(frameBits(table, frame) & FRAME_SEAM))
-            {
-                continue;
-            }
-            const boundary = (frame + 1) * 65536 - start + group.lo;
-            const i = seamStop(group, boundary);
-            if (i > 0)
-            {
-                seamStops.set(keyOf(record.entry, record.entryTop), block.instructions[i].eip);
-                unpublish([record], 'form');
-                return record;
-            }
+            seamStops.set(keyOf(record.entry, record.entryTop), stop);
+            unpublish([record], 'form');
+            return record;
         }
     };
     // Set.forEach needs no iterator. Finish the scan before removing any records.
@@ -809,7 +766,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     };
     /** Whether a formed x87 region is to be translated checked.
      * @param {import('../region.js').Region} region @param {number} entryTop */
-    const checkedAt = (region, entryTop)=>usesX87(region)
+    const checkedAt = (region, entryTop)=>rt.usesX87(region)
         && (!settings.x87Shapes || checkedKeys.has(keyOf(region.entry, entryTop)));
     return {
         precisionAt,
@@ -820,15 +777,15 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         precisionNow,
         checkedKeys,
         precisionJob,
+        precisionInto,
         get readsChecked(){
             return readsChecked
-                || (closedUnderFlat || holed) && !mapped && settings.checkReads !== false;
+                || holed && !mapped && settings.checkReads !== false;
         },
         get mapped(){ return mapped; },
         get mappedAt(){ return mappedAt; },
         framesWritten,
         framesMapped,
-        flatPageClosed,
         runPassed,
         get pastRun(){ return pastRun; },
         runWhole,

@@ -32,7 +32,7 @@ const RAM = 2 << 20;
  * The machine a case runs in. precise: as exact as the processor, on unless asked for a game's;
  * memories: so many, taken in turn, an `again` good until its own is; the rest as
  * `testTranslatedCorpus` says.
- * @typedef {{ executor?: number, shared?: boolean, growing?: boolean, atomic?: boolean,
+ * @typedef {{ executor?: number, shared?: boolean, atomic?: boolean,
  *     placed?: boolean, flat?: boolean, precise?: boolean, memories?: number }} Where
  */
 
@@ -43,7 +43,7 @@ const RAM = 2 << 20;
  * @param {Where} [where]
  * @returns {(one: X86Case) => Ran & { again?: (calls: number) => Changed | null }}
  */
-export function translatedTier({ executor = 0, shared = false, growing = false, atomic = false,
+export function translatedTier({ executor = 0, shared = false, atomic = false,
     flat = false, placed = flat, precise = true, memories = 0 } = {})
 {
     /** @type {WebAssembly.Memory[]} */
@@ -51,12 +51,10 @@ export function translatedTier({ executor = 0, shared = false, growing = false, 
     let next = 0;
     return one=>{
         const slot = memories > 0 ? next++ % memories : -1;
-        const m = createTestMachine({ ramSize: growing ? 64 << 20 : RAM, precise,
+        const m = createTestMachine({ ramSize: RAM, precise,
             memory: taken[slot],
             executor, shared, atomic, processors: shared ? Math.max(2, executor + 1) : 1,
-            ...placed ? { rangeAt: RANGE_AT } : {}, ...flat ? { runAt: RUN_AT } : {},
-            ...growing ? { hashSlots: 1 << 12, growing: { tablesAt: 2 << 20, floor: 8 << 20 } }
-                : {} });
+            ...placed ? { rangeAt: RANGE_AT } : {}, ...flat ? { runAt: RUN_AT } : {} });
         if (slot >= 0)
         {
             taken[slot] = m.memory;
@@ -73,9 +71,9 @@ export function translatedTier({ executor = 0, shared = false, growing = false, 
             bytes.fill(0xff, frames, frames + 4096);
         }
         // The state where the machine keeps it, the case's bytes in its run.
-        const judged = flatLayout(m.layout);
+        const judged = flat ? flatLayout(m.layout) : m.layout;
         placeCase(view, judged, one);
-        const kept = placed || growing || executor > 0 ? null : spansOf(m.memory.buffer, m.layout);
+        const kept = placed || executor > 0 ? null : spansOf(m.memory.buffer, m.layout);
         const exit = m.runProgram(CORPUS_LAYOUT.CODE_AT, { budget: BUDGET });
         // The region entered marks itself where the process's range is.
         if (placed && exit.kind !== -2 && exit.kind !== -1
@@ -163,7 +161,7 @@ function againOf(spans, region, exit, outcome){
 
 /**
  * The interpreter in wasm over cork's own layout, the JavaScript interpreter taking every
- * instruction the tier leaves, as the cork host runs them, the tier `precise`.
+ * instruction the tier leaves, as the cork host runs them.
  *
  * @returns {{ run: (one: X86Case) => Ran, counts: { byTier: number, byJs: number } }}
  */
@@ -177,7 +175,7 @@ export function wasmTier(){
     const view = new DataView(memory.buffer);
     const tier = createWasmInterpreter({ memory, layout,
         statics: WASM_INTERPRETER_STATICS_AT, area, hotThreshold: 2,
-        trapPort: 0xb077, parkBase: 0x100000, precise: true });
+        trapPort: 0xb077, parkBase: 0x100000 });
     if (!tier)
     {
         throw new Error('the interpreter in wasm is not to be had here');

@@ -9,11 +9,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { MODE_64 } from '../decode/decoder.js';
 import { buildHelpersModule } from '../emit/helpers.js';
-import { enterRegion, mathImports } from '../emit/region.js';
+import { enterRegion } from '../emit/module.js';
+import { mathImports } from '../emit/math-imports.js';
 import { random } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
-import { readAnswer, readRequest, writeAnswer, writeRequest } from './batch-record.js';
-import { emitBatch, relinkBatch, relinkJob, relinkPages } from './emit-built.js';
+import { RecordWords, readAnswer, readRequest, writeAnswer, writeRequest }
+    from './batch-record.js';
+import { emitRegion } from '../emit/region.js';
+import { beginModule } from './built-module.js';
+import { emitBatch, relinkBatch } from './emit-built.js';
+import { emitBatchBy, relinkPages } from './emit-jobs.js';
+import { relinkJob } from './relink-job.js';
 import { frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, placedLayout,
     sharedLayout, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';
@@ -312,7 +318,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const page = entry >>> 12;
         const data = 0x5000;
         const code = new Uint8Array(4096);
-        const words = new Float64Array(256);
+        const words = new RecordWords(new Float64Array(256));
         const pages = pagesFor(state, tablesSize(state));
         const memory = new WebAssembly.Memory({ initial: pages });
         const shared = new SharedArrayBuffer(memory.buffer.byteLength);
@@ -320,7 +326,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const helpers = new WebAssembly.Instance(new WebAssembly.Module(
             buildHelpersModule(state).slice()), { env: { memory } }).exports;
         const env = { memory, ...helpers, ...mathImports(), trap: ()=>0, rdtsc: ()=>0 };
-        /** @param {import('./emit-built.js').BuiltBatch} built */
+        /** @param {import('./emit-jobs.js').BuiltBatch} built */
         const run = built=>{
             bytes.fill(0);
             bytes.set(code, state.ramBase + entry);
@@ -355,9 +361,11 @@ for (const bits of /** @type {const} */ ([32, 64]))
             new Uint8Array(shared).set(code, state.ramBase + entry);
             const live = { jobs: [job], form, ram };
             const taken = relinkBatch(live, state, FEATURES);
-            const request = structuredClone(writeRequest(words, i % 2 ? batch : live));
-            const across = relinkBatch(readRequest(words, request, form), state, FEATURES);
-            const reply = readAnswer(words, structuredClone(writeAnswer(words, across)));
+            const request = structuredClone(writeRequest(words, { id: i,
+                relink: i % 2 ? batch : live }));
+            const across = relinkBatch(readRequest(words, request, form).relink, state, FEATURES);
+            const { batch: reply } = readAnswer(words, structuredClone(writeAnswer(words,
+                { id: i, batch: across })));
             for (const one of [taken, reply])
             {
                 assert.deepEqual(one.module, fresh.module);
@@ -441,8 +449,25 @@ test('a batch says the options its functions were emitted under: alike for the s
             (_, i)=>[0x40, 0xf4][i] ?? 0xf4)]] }, state, FEATURES, { hash: true });
     assert.ok(module.length > 0);
     assert.equal(options, own);
-    const others = [said({ looseStacks: true }), said({ checkReads: true }), said({ flat: true }),
+    const others = [said({ looseStacks: true }), said({ checkReads: true }),
         said({ precise: true }), said({ atomic: true }), said({ hash: false }),
         said({ leaveOut: ['x'] }), said({}, { tailCalls: false })];
     assert.equal(new Set([own, ...others]).size, others.length + 1);
+});
+
+test('a region the emitter fails on after putting functions in leaves none of them', ()=>{
+    const jobs = [0x40, 0x41, 0x42].map(op=>({ entryTop: 0,
+        region: formRegion(at=>[op, 0xf4][at - 0x1000] ?? 0xf4, 0x1000, {}) }));
+    /** @type {typeof emitRegion} */
+    const failing = (context, region, told)=>{
+        const made = emitRegion(context, region, told);
+        if (region === jobs[1].region)
+        {
+            throw new Error('cut');
+        }
+        return made;
+    };
+    const { module } = emitBatchBy({ emitRegion: failing, beginModule }, jobs, layout, FEATURES,
+        OPTIONS);
+    assert.deepEqual(module, emitBatch([jobs[0], null, jobs[2]], layout, FEATURES, OPTIONS).module);
 });

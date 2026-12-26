@@ -781,8 +781,10 @@ export async function translatorOf({ corkConfig, engine }){
     }
     const { translatorWorkerUrl } = /** @type {any} */ (
         await import('../../modules/cork/src/index.js'));
-    process.env.SAFARI_TRANSLATOR = translatorWorkerUrl(corkConfig.emitRust);
-    return { workerUrl: new URL('tools/run/safari-name.worker.mjs', ROOT).href };
+    // Unsaid, the one a page's run has.
+    const { emitRust = 'alone' } = corkConfig;
+    process.env.SAFARI_TRANSLATOR = translatorWorkerUrl(emitRust);
+    return { emitRust, workerUrl: new URL('tools/run/safari-name.worker.mjs', ROOT).href };
 }
 
 /**

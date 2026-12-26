@@ -167,20 +167,6 @@ const GENERAL_PROTECTION = 13;
 const RETIRED = 0, LAST_WORD = 1, HOT = 2, DECAYED_AT = 3, WRITES = 4, WRITTEN_BYTES = 5;
 /** How many of those the diagnostics name. */
 const UNTIERED_KEPT = 16;
-/**
- * How far the JavaScript interpreter carries a process's hosts before the wasm
- * tier takes over, in their instructions (`wasmInterpreterAfter`'s default),
- * and what a jump target new to a host counts as. The tier's start -- its
- * module compiled, and the optimising compile the wasm engine gives its `run`
- * a few hundred instructions in, once a process -- costs more on one core than
- * the two to four thousand instructions a small program interprets before its
- * loops are translated; new code is what the JavaScript interpreter is slow at
- * (a decode and closures an instruction), so a loader or a table of many small
- * functions hands over within a few dozen new targets, a loop only once it has
- * run the whole stretch.
- */
-const WASM_AFTER = 8192;
-
 /** Instructions interpreted with esp off its stack and no memory under it (`stackLeft`) before
  * the process's stacks are tested instead: a program that counts in esp is no slower for it. */
 const ESP_ASTRAY = 2 ** 16;
@@ -201,11 +187,10 @@ const AGAIN_GAP_MS = 1000;
  * thread reading it as it is written.
  */
 const WORDWISE_BYTES = 256;
-const NEW_TARGET_WORK = 128;
 /** The names an engine module must export for this host. */
 const ENGINE_EXPORTS = Object.freeze([
     'createEngine', 'ownLayout', 'pagesFor', 'Tables', 'STATE_BLOCK_SIZE',
-    'interpret', 'blockState', 'eflagsOf', 'setEflags', 'executorLayout', 'executorBytes',
+    'eflagsOf', 'setEflags', 'executorLayout', 'executorBytes',
     'tablesSize', 'blockFields',
     'sharedCodeBytes', 'WASM_INTERPRETER_STATICS_AT', 'WASM_INTERPRETER_STATICS',
     'HOT_SLOTS',
@@ -269,8 +254,7 @@ const roomRefused = ()=>'no page for the frames of a process\'s space';
  * The images a space's process mapped from files (`mapFile`), in its own range past the
  * pages it keeps closed: a generation word and the frames the process was given
  * (`GIVEN_WORD`), then a slot an image - its serial (0 free), its description in words
- * (`writeMapped`), what is known of its code (`MAP_WORD`) and its clean frames
- * (`CLEAN_WORD`) - so every executor of the process
+ * (`writeMapped`) and its clean frames (`CLEAN_WORD`) - so every executor of the process
  * gives its own opening of the frames the image's source before it touches one.
  */
 const IMAGE_SLOTS = 128;
@@ -284,10 +268,6 @@ const CLEAN_WORD = IMAGE_SLOT_BYTES / 4 - 1;
 const WRITTEN = Object.freeze({ past: true });
 /** How one that may be written later is: refused, and said so, where there is no commit for it. */
 const REFUSABLE = Object.freeze({ refusal: true });
-/** The word before it: what the translators made of its code (the runtime's `imageMapped`). */
-const MAP_WORD = CLEAN_WORD - 1;
-/** How long a block of an image a translator scans is waited for. */
-const BLOCK_WAIT_MS = 5000;
 /** A range's clean frames once it is unmapped: far below 0, whoever subtracts from it late. */
 const UNMAPPED = -(2 ** 30);
 
@@ -513,12 +493,9 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     options?: { wait?: boolean }) => T | undefined,
  *     look?: (key: string) => 'hot' | 'cold' | null,
  *     put?: (key: string, bytes: Uint8Array) => boolean,
- *     waitFor?: (key: string, timeoutMs: number) => boolean,
- *     waitForAsync?: (key: string, timeoutMs: number) => Promise<boolean> }) | null}
+ *     waitFor?: (key: string, timeoutMs: number) => boolean }) | null}
  *     [cacheSpace]  A space of the run's cache by its name, read in place: where an image
  *     mapped from a file is read (`mapFile`)
- * @property {() => import('@bottlify/cellar').SharedIndex | undefined} [cacheIndex]  Where that
- *     cache lies, for a translator that reads an image's file there
  * @property {(space: string, key: string) => boolean | string | Promise<void>}
  *     [warmBody]  A body of a space an
  *     image's frame is filled from, brought back by the thread that can (an executor's,
@@ -666,6 +643,10 @@ const isSpaced = ({ engine, space, memorySize })=>space !== undefined && space >
  */
 export async function loadHostEngine(config, interpreter = null){
     const { engine, bits, space, run, cork } = config;
+    if (cork?.worker === 'here')
+    {
+        await engine.loadTranslatorHere(run?.address === 'i64');
+    }
     if (cork?.wasmInterpreter !== false)
     {
         await engine.loadInterpreter?.({ bits, ...isSpaced(config)
@@ -685,6 +666,10 @@ export function createCorkHost(config){
         codeBase = 0, hostAlias, memoryBudget, startup,
         memoryHolder, memoryRoom = null, onMemoryRefused, guestCharge, commitLimit = Infinity,
         space = memorySize, slotAt, executorAt, cleared = true, run: runMemory } = config;
+    if (corkConfig?.callReturn === false)
+    {
+        throw new Error('cpu: callReturn: false is for cork\'s own tests: no run is made with it');
+    }
     const long = bits === 64;
     /**
      * A space larger than the RAM (`space`): the memory is the run's (`run`), grown as its
@@ -740,12 +725,6 @@ export function createCorkHost(config){
     /** @param {number} address */
     const hostAt = address=>(address >= aliasFrom && address < aliasTo ? address + codeBase
         : address);
-    // Long mode (`long`): the 64-bit block, the shared runtime's regions at its width
-    // and the long-mode interpreter.
-    if (long && typeof engine?.interpret64 !== 'function')
-    {
-        throw new Error('cpu: a 64-bit process runs on an engine with a long-mode interpreter');
-    }
     // Where code may run from: a closed range runs nothing either.
     const runsFrom = Math.max(closedBelow, noExecuteBelow) >>> 0;
     for (const name of ENGINE_EXPORTS)
@@ -845,14 +824,19 @@ export function createCorkHost(config){
         throw new Error('cpu: this engine cannot measure watchWrites');
     }
     const traceBytes = ranges === undefined ? 0 : engine.writeTraceBytes(ranges, spaceTop);
+    // The interpreters in JavaScript, the reference the other is tested against: a program runs
+    // on them where it is told to, or has a write trace, which watches their stores.
+    if ((!wasmWanted || traceBytes)
+        && typeof (long ? engine.interpret64 : engine.interpret) !== 'function')
+    {
+        throw new Error('cpu: the engine has no interpreter in JavaScript, which'
+            + ` ${wasmWanted ? 'a write trace' : 'wasmInterpreter: false'} runs on`);
+    }
     const spaceFrames = spaceTop / 0x10000;
     const keptClosedWords = spaceFrames * 16 / 32;
     const keptClosedBytes = wordsBytes({ count: keptClosedWords });
-    /** What the process keeps in its own range past its tables: those bits, its images, and a
-     * bit a frame of theirs that is no longer the file's (`changedFrames`). */
-    const changedAt = keptClosedBytes + IMAGES_BYTES;
-    const changedWords = Math.ceil(spaceFrames / 32);
-    const keptBytes = changedAt + Math.ceil(changedWords / 16) * 64;
+    /** What the process keeps in its own range past its tables: those bits and its images. */
+    const keptBytes = keptClosedBytes + IMAGES_BYTES;
     /**
      * The space's frames' head (Cellar's `openFrames`) and its threads' quiet words, the
      * last pages of the process's own range: a slot of quiet for each thread of the run.
@@ -1423,15 +1407,6 @@ export function createCorkHost(config){
     /** The images' words (`IMAGE_SLOTS`), where the memory is a space. */
     const images = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
         keptAt + keptClosedBytes, IMAGES_BYTES / 4) : null;
-    /** By frame, whether one of an image was made its program's since it was mapped, or may be
-     * written with no word of it: a program writes no other, so what is known of the code from
-     * the file holds in the rest. */
-    const changedFrames = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
-        keptAt + changedAt, changedWords) : null;
-    /** @param {number} frame */
-    const noteChanged = frame=>{
-        Atomics.or(/** @type {Int32Array} */ (changedFrames), frame >>> 5, 1 << (frame & 31));
-    };
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(/** @type {NonNullable<typeof keptClosed>} */ (keptClosed)
         .load(page >>> 5) & (1 << (page & 31))) !== 0;
@@ -2036,7 +2011,6 @@ export function createCorkHost(config){
             }
             if (owned > 0)
             {
-                noteChanged(frame);
                 syncImages();
                 owns(rangeAt(frame));
             }
@@ -2423,25 +2397,14 @@ export function createCorkHost(config){
         const at = slotWord(slot);
         const uncharged = /** @type {NonNullable<typeof frames>} */ (frames).uncharged();
         const source = fileSource(image);
-        for (let frame = frameOf(from); frame < Math.ceil(to / 0x10000); frame++)
-        {
-            Atomics.and(/** @type {Int32Array} */ (changedFrames), frame >>> 5,
-                ~(1 << (frame & 31)));
-        }
-        source.owned.forEach(noteChanged);
-        if (slot === IMAGE_SLOTS || writeMapped(words, at + 1, MAP_WORD - 1, image) < 0
+        if (slot === IMAGE_SLOTS || writeMapped(words, at + 1, CLEAN_WORD - 1, image) < 0
             || !sourceRange(from, to, source,
                 { clean: words, cleanAt: at + CLEAN_WORD, whole }))
         {
             return false;
         }
-        Atomics.store(words, at + MAP_WORD, 0);
         Atomics.store(words, at, Atomics.add(words, 1, 1) + 1);
         Atomics.add(words, 0, 1);
-        if (whole)
-        {
-            tellImage(slot, image);
-        }
         const range = /** @type {SourcedRange} */ (sourced.get(frameOf(from)));
         range.slot = slot;
         if (whole)
@@ -2453,38 +2416,6 @@ export function createCorkHost(config){
         owns(range, uncharged + Atomics.load(range.clean, range.cleanAt)
             - /** @type {NonNullable<typeof frames>} */ (frames).uncharged());
         return true;
-    };
-    /**
-     * Tells the runtime of the image in slot `slot`, where its file and its map lie; the
-     * process's own executor, which reaches the run's keeper, may have it scanned.
-     *
-     * @param {number} slot @param {MappedFile} image
-     */
-    const tellImage = (slot, { layout: { base, size }, place })=>{
-        const words = /** @type {Int32Array} */ (images);
-        const at = slotWord(slot);
-        const serial = Atomics.load(words, at);
-        const shared = config.cacheIndex?.();
-        const maps = shared && bodies?.('code-maps', { disk: 'kept', idle: 'stay' });
-        runtime.imageMapped?.({ from: base, end: base + size, words, at: at + MAP_WORD,
-            changed: /** @type {Int32Array} */ (changedFrames),
-            live: ()=>Atomics.load(words, at) === serial,
-            ...maps?.look === undefined || maps.put === undefined ? {}
-                : { shared, place, maps: { look: maps.look, put: maps.put, with: maps.with },
-                    ...executor === 0 ? { bring: (/** @type {string} */ key)=>
-                        bringBlock(place.space, key) } : {} } });
-    };
-    /** Has a block of an image's file brought back, held up by nothing: whether it came.
-     * @param {string} named  the file's space @param {string} key */
-    const bringBlock = async(named, key)=>{
-        const reader = /** @type {NonNullable<typeof bodies>} */ (bodies)(named);
-        const warmed = config.warmBody?.(named, key) ?? false;
-        if (typeof warmed === 'boolean' && !warmed)
-        {
-            return await reader.waitForAsync?.(key, BLOCK_WAIT_MS) === true;
-        }
-        await warmed;
-        return typeof warmed !== 'string' && reader.with(key, ()=>true) === true;
     };
     /** The images' generation an executor last gave its opening, and theirs by serial. */
     let imagesSeen = 0;
@@ -2528,7 +2459,6 @@ export function createCorkHost(config){
                 sourced.set(first, { end, source, clean: images,
                     cleanAt: slotWord(slot) + CLEAN_WORD });
                 knownImages.set(one.serial, { first, slot });
-                tellImage(slot, one.image);
             }
         }
     };
@@ -3184,23 +3114,31 @@ export function createCorkHost(config){
     const parkBase = (config.thunkBase ?? 0x100000) >>> 0;
     const statics = stateBase + WASM_INTERPRETER_STATICS_AT;
     /**
-     * The interpreter tier in wasm (`interp-wasm.js`): the integer instruction
-     * set run straight from guest memory, the JavaScript interpreter taking
-     * what it leaves, once the JavaScript interpreter has carried the
-     * process's first stretch (`interpretRange`). It counts hotness in the
-     * same table and keeps the same ring of starts, in its area past the
-     * tables, from the first instruction; `wasmInterpreter: false` runs the
-     * JavaScript interpreter alone.
+     * The interpreter (`interp-wasm.js`): instructions run straight from guest memory, the
+     * counts of hot starts and the ring of recent ones in its area past the tables.
+     * `wasmInterpreter: false` runs the reference in JavaScript instead.
      *
      * @type {import('../engine.js').WasmInterpreter | null}
      */
     const wasmTier = wasmWanted
         ? engine.createWasmInterpreter({ memory, layout, area: wasmArea,
             statics, hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
-            precise: corkConfig?.precise === true, atomic: corkConfig?.atomic === true,
-            bring: bringBeside,
+            atomic: corkConfig?.atomic === true,
+            bring: bringBeside, rdtsc: (/** @type {number} */ budget)=>putTsc(budget),
+            // Made below: the machine's clock is theirs too.
+            ports: { read: (/** @type {number} */ port, /** @type {number} */ size)=>
+                ports.read(port, size),
+            write: (/** @type {number} */ port, /** @type {number} */ size,
+                /** @type {number} */ value)=>ports.write(port, size, value) },
+            playing: ()=>played,
             ...lowLayout === null ? {} : { lowHash: lowLayout.tables + Tables.HASH } })
         : null;
+    /** An instruction as the translator reads it; the reference's decoder where the reference
+     * runs. @type {(read: (at: number) => number, address: number) => any} */
+    const instructionAt = wasmTier === null
+        ? (read, address)=>engine.decode(read, address, { bits })
+        : engine.createInstructionReader({ memory, bits, address: layout.address,
+            at: wasmArea + engine.INSTRUCTION_READER_AT });
     // The wasm tier records offsets in its code block. With JavaScript alone
     // its statics are free and the ring can keep whole addresses.
     const starts = wasmTier?.starts ?? new Float64Array(stateBuffer, statics, 256).fill(0);
@@ -3219,8 +3157,7 @@ export function createCorkHost(config){
             ownStartAt = index + 1;
         }
     };
-    // Instructions the wasm tier retired: with the JavaScript interpreter's own
-    // count, what the feed's spacing is measured in.
+    // Instructions the interpreter retired: what the feed's spacing is measured in.
     let wasmRetired = 0;
     let halted = false;
     let stopped = false;
@@ -3705,8 +3642,7 @@ export function createCorkHost(config){
     const timings = import.meta.BOTTLIFY_DIAGNOSTICS !== false && corkConfig?.timings === true;
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings
         ? ()=>performance.now() : ()=>0;
-    const leftInstructions = import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings
-        ? createLeftInstructions(codeByte, long) : null;
+    const unknown = createLeftInstructions(codeByte, long);
 
     // A snapshot must not fault in a neighbouring frame or read the null frame for it.
     const trace = traceBytes ? engine.createWriteTrace({ memory, layout, ranges,
@@ -3898,7 +3834,7 @@ export function createCorkHost(config){
     }
     // The pages read through past a RAM short of them, mapped where they are kept
     // (`mapFramesThrough`).
-    if (layout.wrap === undefined && !mapped)
+    if (!mapped)
     {
         for (const [from, to] of readThrough)
         {
@@ -4080,29 +4016,11 @@ export function createCorkHost(config){
     };
     /** Whether the slice under way had the wall time one may have. */
     const sliceOver = ()=>now() - sliceCells[depth] >= sliceMs;
-    // The JavaScript interpreter's stretch before the wasm tier (WASM_AFTER).
-    // It is the process's, not the host's: the tier's start is paid once a
-    // process, so every host adds what it runs to the tier's one account, and
-    // a host made once the tier has started runs it from the first
-    // instruction. Once the stretch is spent the tier runs every range, and
-    // `wasmSwitch` ends the range it ran out in.
-    const wasmAfter = corkConfig?.wasmInterpreterAfter ?? WASM_AFTER;
-    let wasmDue = wasmTier !== null && (wasmAfter <= 0 || wasmTier.started());
-    let wasmSwitch = false;
     /** Counts one interpreted start and notes the address once it is hot.
      * @param {number} address
      */
     const countHot = address=>{
         const slot = (address >>> 2) & HOT_MASK;
-        if (hotCounts[slot] === 0 && !wasmDue && wasmTier !== null)
-        {
-            wasmTier.stretch.work += NEW_TARGET_WORK;
-            if (wasmTier.stretch.work >= wasmAfter)
-            {
-                wasmDue = true;
-                wasmSwitch = true;
-            }
-        }
         // Saturating: past 255 a start is as hot as it gets.
         if (hotCounts[slot] < 255)
         {
@@ -4208,18 +4126,104 @@ export function createCorkHost(config){
         halted = true;
     };
 
+    /** An access is to be made again, its page back: it retires nothing, so the slice's time is
+     * looked at before it goes on, or a sweep over pages put out would hold the thread. */
+    let retried = false;
     /** An access flat code left to the interpreter, which made it. @param {number} at */
     const noteStray = at=>runtime.runMissed?.(at);
     /**
-     * A fault translated code or the wasm tier left with, before the instruction: a #GP there
-     * is for a page the program cannot reach, whose address neither carries, so the
-     * instruction runs once more on the JavaScript interpreter, which raises it with the
-     * address, or runs it if the page was opened meanwhile.
+     * A fault an interpreter ended with, `access` the page's it is for: that is the page fault
+     * Windows raises, with the address its handler commits. True where the access is to be made
+     * again: its page was held for another thread's read, or its frame is back.
      *
-     * @param {number} vector @param {boolean} [flat]  translated code left with it
+     * @param {number} vector @param {{ address: number, write: boolean } | null} access
+     */
+    const raiseFault = (vector, access)=>{
+        if (access === null)
+        {
+            takeFault(vector);
+            return false;
+        }
+        const address = access.address < 0 ? access.address >>> 0 : access.address;
+        // Nothing runs there, as on Windows, rather than slides through zeroes.
+        if (address < runsFrom && address === eip())
+        {
+            takeFault(PAGE_FAULT);
+            return false;
+        }
+        runtime.closedReached?.();
+        if (reopened(address))
+        {
+            retried = true;
+            return true;
+        }
+        // Its frame not back yet: the slice ends here and the access is made
+        // again once what it waits for came (`frameComing`).
+        if (frameLater)
+        {
+            frameLater = false;
+            stopped = true;
+            return false;
+        }
+        takeFault(PAGE_FAULT, access);
+        return false;
+    };
+    /** An instruction no interpreter runs is answered as a processor answers one it does not know:
+     * an invalid-opcode fault the program's own handlers can take. */
+    const takeUnknown = ()=>{
+        const at = eip();
+        import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings && unknown.note(at);
+        if (untiered.length < UNTIERED_KEPT)
+        {
+            untiered.push(`0x${hex(codeByte(at), 2)} (${unknown.nameOf(at)}) at 0x${hex(at)}`);
+        }
+        takeFault(INVALID_OPCODE);
+    };
+    /** The interpreter's instructions counted, the block's word with them.
+     * @param {number} ran */
+    const countTier = ran=>{
+        wasmRetired += ran;
+        const word = blockView.getUint32(inBlock.counter, true);
+        blockView.setUint32(inBlock.counter, (word + ran) >>> 0, true);
+    };
+    /**
+     * What the interpreter stopped for, answered: false where the run is over with it.
+     *
+     * @param {NonNullable<typeof wasmTier>} tier @param {number} code  a `WasmExit`
+     */
+    const goesOnAfter = (tier, code)=>{
+        switch (code)
+        {
+            case WasmExit.BUDGET:
+                return true;
+            case WasmExit.CODE_WRITE:
+                invalidate(tier.exitValue(), tier.exitSize(), true);
+                return true;
+            case WasmExit.TRAP:
+                // After the port write.
+                raiseTrap(tier.exitValue());
+                return false;
+            case WasmExit.HALT:
+                halted = true;
+                return false;
+            case WasmExit.FAULT:
+                return raiseFault(tier.exitValue(), tier.fault()) && !sliceOver();
+            case WasmExit.UNSUPPORTED:
+                takeUnknown();
+                return false;
+            default:
+                return false;
+        }
+    };
+    /**
+     * A fault translated code left with, before the instruction: a #GP there is for a page the
+     * program cannot reach, whose address it does not carry, so the instruction runs once more
+     * interpreted, which raises it with the address, or runs it if the page was opened meanwhile.
+     *
+     * @param {number} vector
      * @returns {number}  the instructions run
      */
-    const takeTieredFault = (vector, flat = false)=>{
+    const takeTranslatedFault = vector=>{
         if (vector !== GENERAL_PROTECTION)
         {
             takeFault(vector);
@@ -4228,8 +4232,19 @@ export function createCorkHost(config){
         // Past the top its code was made to know, which may have risen since.
         followTop();
         const at = eip();
-        const ran = interpretJs(at, 1, true, false, false);
-        if (flat && spaceRun !== null && ran > 0)
+        let ran;
+        if (wasmTier === null || storesSeen !== undefined || trace)
+        {
+            ran = interpretJs(at, 1, true, false, false);
+        }
+        else
+        {
+            const code = wasmTier.run(1);
+            ran = wasmTier.retired();
+            countTier(ran);
+            goesOnAfter(wasmTier, code);
+        }
+        if (spaceRun !== null && ran > 0)
         {
             noteStray(at);
         }
@@ -4250,7 +4265,6 @@ export function createCorkHost(config){
         // and a different register file.
         shouldStop: ()=>interpreter.trapped.length > 0 || feedDue || translateDue || hooks.once
             || broughtLate
-            || (!long && wasmSwitch)
             || ((long ? interpreter.rflags : interpreter.eflags) & TF) !== 0
             || runtime.entryOf(long ? Number(interpreter.rip) : interpreter.eip, x87Top()) >= 0,
         onStep: (/** @type {number} */ at, /** @type {boolean} */ jumped)=>{
@@ -4284,61 +4298,18 @@ export function createCorkHost(config){
         // are kept compiled, the rest of its run, before the wasm tier goes on.
         once: false,
     };
-    /** Whether the wasm tier takes what is interpreted by now: it is started once the
-     * JavaScript interpreter has done `wasmAfter` units of work. Long mode's own interpreter is
-     * no faster start than the tier: none runs before it. */
-    const tierDue = ()=>{
-        if (!wasmDue && !long)
-        {
-            const tier = /** @type {NonNullable<typeof wasmTier>} */ (wasmTier);
-            if (wasmAfter > tier.stretch.work && !tier.started())
-            {
-                return false;
-            }
-            wasmDue = true;
-        }
-        wasmSwitch = false;
-        return true;
-    };
-
     /**
-     * What is interpreted before the tier is due, counted towards it.
+     * The interpreter over a whole budget, from `address` until it halts, faults, writes the trap
+     * port, whose handler can move eip or stop the machine, or reaches an address the translator
+     * has an entry for. Each jump's target is counted for hotness.
      *
-     * @param {NonNullable<typeof wasmTier>} tier @param {number} address
-     * @param {number} budget @param {boolean} force @param {boolean} jumpedIn
-     */
-    const interpretFirst = ({ stretch }, address, budget, force, jumpedIn)=>{
-        const retired = interpretJs(address, Math.min(budget, wasmAfter - stretch.work), force,
-            jumpedIn, false);
-        stretch.work += retired;
-        return retired;
-    };
-
-    /**
-     * The interpreter tier over a whole budget: the decoder and evaluator run
-     * over the block from `address` until it halts, faults, records a trap the
-     * host must answer, or reaches an address the translator has an entry for
-     * -- a boundary the interpreter must not cross, because translated code
-     * carries its own register file. One `syncIn` and one `syncOut` bracket the
-     * run rather than one per instruction, and each interpreted start is
-     * counted for hotness, so a run of cold code costs a translation on its
-     * second visit instead of a thousand syncs.
-     *
-     * A `Fault` from the evaluator builds the fault record and stops the
-     * machine; an instruction the evaluator has no model for is this engine's
-     * no-tier answer.
-     *
-     * With `force`, the first instruction runs whatever `shouldStop` answers:
-     * the host forces one step when a turn would otherwise retire nothing.
+     * With `force`, the first instruction runs whatever is there: the host forces one step when a
+     * turn would otherwise retire nothing (the wasm interpreter always does).
      * `jumpedIn` says `address` is where a region's untranslated exit went: a
      * jump's target, counted for hotness like one the interpreter took itself.
      * Any other range starts where an earlier one stopped -- mid-block, at the
      * slice's end or at a feed -- and a start counted there became a region
      * entered in the middle of another's block, a different set each run.
-     *
-     * The JavaScript interpreter runs the process's first stretch
-     * (`WASM_AFTER`) even where the wasm tier exists, a range cut where the
-     * stretch ends.
      *
      * @param {number} address @param {number} budget @param {boolean} [force]
      * @param {boolean} [jumpedIn]
@@ -4351,47 +4322,22 @@ export function createCorkHost(config){
             takeFault(PAGE_FAULT);
             return 0;
         }
-        // A forced step is one instruction, as the 32-bit one's is: long mode's
-        // JavaScript interpreter, a hundred times slower than the tier, run on to the next
-        // entry ran a self-patching routine's whole caller in it.
-        if (wasmTier === null || force)
+        if (wasmTier === null || storesSeen !== undefined)
         {
             return interpretJs(address, budget, force, jumpedIn, force && long);
         }
-        return tierDue() ? interpretWasm(wasmTier, address, budget, jumpedIn)
-            : interpretFirst(wasmTier, address, budget, false, jumpedIn);
+        return interpretWasm(wasmTier, address, budget, jumpedIn);
     };
 
     /**
-     * From an instruction a region left at with nothing run, on to the next entry. The wasm tier
-     * takes it as any other - an access over the end of a frame, which translated code leaves
-     * each time, it makes a byte at a time - and hands on what it has no instruction for: such a
-     * leave comes a thousand times a second, and the JavaScript interpreter makes garbage at each.
-     *
-     * @param {number} address @param {number} budget
-     * @returns {number}  the instructions run
-     */
-    const interpretPast = (address, budget)=>{
-        if (wasmTier === null || address < runsFrom)
-        {
-            return interpretRange(address, budget, true);
-        }
-        return tierDue() ? interpretWasm(wasmTier, address, budget, false)
-            : interpretFirst(wasmTier, address, budget, true, false);
-    };
-
-    /**
-     * The interpreter tier in wasm over a range, as `interpretRange` runs one:
-     * it stops where the JavaScript interpreter would -- a hot start noted, a
-     * start with an entry, a trap, a halt, a fault -- and hands each
-     * instruction it leaves to the JavaScript interpreter for one run of it.
+     * `interpretRange` on the interpreter in wasm.
      *
      * @param {NonNullable<typeof wasmTier>} tier
      * @param {number} address @param {number} budget @param {boolean} jumpedIn
      * @returns {number}
      */
     const interpretWasm = (tier, address, budget, jumpedIn)=>{
-        if (!tierInstalled)
+        if (!tierInstalled && !translateFirst)
         {
             // Started: an untranslated exit whose target has no region runs
             // the tier in place from now on, and goes on at the entry it stops
@@ -4400,109 +4346,75 @@ export function createCorkHost(config){
             runtime.interpretWith?.(tier.entry(), tier.entered);
         }
         setEip(address);
-        lastStart = address;
         if (jumpedIn)
         {
             countHot(address);
         }
         let retired = 0;
-        let tierRetired = 0;
         const worked = runtime.work();
-        // The first instruction runs whatever is due, as the JavaScript
-        // interpreter's first run does: the jump that brought the range here
-        // may have made its start hot and the feed due, and a range that
-        // retired nothing would be a forced step.
+        // The first instruction runs whatever is due: the jump that brought the
+        // range here may have made its start hot and the feed due, and a range
+        // that retired nothing would be a forced step.
         let first = true;
-        try
+        while (first || (!feedDue && !translateDue))
         {
-            while (first || (!feedDue && !translateDue))
+            const left = budget - retired - (runtime.work() - worked >>> 0);
+            if (left <= 0)
             {
-                const left = budget - retired - (runtime.work() - worked >>> 0);
-                if (left <= 0)
+                break;
+            }
+            // A candidate is waiting: back after the feed's spacing, to feed it.
+            const code = tier.run(first && (feedDue || translateDue) ? 1
+                : notedSinceFeed ? Math.min(left, FEED_MIN_STEPS) : left);
+            first = false;
+            const ran = tier.retired();
+            retired += ran;
+            countTier(ran);
+            const at = eip();
+            if (notedSinceFeed && feedLate())
+            {
+                translateDue = true;
+            }
+            if (code === WasmExit.HOT)
+            {
+                runtime.noteHot(at, x87Top(), tier.exitValue());
+                if (corkConfig?.feed === 'slice')
+                {
+                    feedDue = true;
+                }
+                else
+                {
+                    notedSinceFeed = true;
+                }
+            }
+            if (code === WasmExit.HOT || code === WasmExit.ENTRY)
+            {
+                if (runtime.entryOf(at, x87Top()) >= 0)
                 {
                     break;
                 }
-                // A candidate is waiting: back after the feed's spacing, to feed it.
-                const code = tier.run(first && (feedDue || translateDue) ? 1
-                    : notedSinceFeed ? Math.min(left, FEED_MIN_STEPS) : left);
-                first = false;
-                const ran = tier.retired();
-                retired += ran;
-                tierRetired += ran;
-                wasmRetired += ran;
-                const at = eip();
-                if (notedSinceFeed && feedLate())
-                {
-                    translateDue = true;
-                }
-                if (code === WasmExit.BUDGET || code === WasmExit.CODE_WRITE)
-                {
-                    if (code === WasmExit.CODE_WRITE)
-                    {
-                        invalidate(tier.exitValue(), tier.exitSize(), true);
-                    }
-                    continue;
-                }
-                if (code === WasmExit.HOT || code === WasmExit.ENTRY)
-                {
-                    if (code === WasmExit.HOT)
-                    {
-                        runtime.noteHot(at, x87Top(), tier.exitValue());
-                        if (corkConfig?.feed === 'slice')
-                        {
-                            feedDue = true;
-                        }
-                        else
-                        {
-                            notedSinceFeed = true;
-                        }
-                    }
-                    if (runtime.entryOf(at, x87Top()) >= 0)
-                    {
-                        break;
-                    }
-                    continue;
-                }
-                if (code === WasmExit.TRAP)
-                {
-                    // After the port write, as the JavaScript interpreter raises it.
-                    raiseTrap(tier.exitValue());
-                    break;
-                }
-                if (code === WasmExit.HALT)
-                {
-                    halted = true;
-                    break;
-                }
-                if (code === WasmExit.FAULT)
-                {
-                    takeTieredFault(tier.exitValue());
-                    break;
-                }
-                import.meta.BOTTLIFY_DIAGNOSTICS !== false && leftInstructions?.note(at);
-                retired += tierFallback(at, left, false, false, true);
+                continue;
+            }
+            if (code === WasmExit.UNSUPPORTED && trace)
+            {
+                // A store on a page the trace keeps armed.
+                retired += trace.runAs('wasm', ()=>interpretJs(at, 1, true, false, true));
                 if (halted || stopped || trapFlag() || runtime.entryOf(eip(), x87Top()) >= 0)
                 {
                     break;
                 }
                 // The run ended at a jump's target, which the JavaScript interpreter
-                // counts when it goes on there: counted here, where the wasm tier does.
+                // counts when it goes on there: counted here, where the wasm one does.
                 if (hooks.jumped === true)
                 {
                     noteStart(eip());
                     countHot(eip());
                 }
+                continue;
             }
-        }
-        finally
-        {
-            // The wasm tier's instructions count in the block's word as the
-            // JavaScript interpreter's do, a range that dies on a no-tier
-            // instruction included.
-            if (tierRetired > 0)
+            if (!goesOnAfter(tier, code))
             {
-                const word = blockView.getUint32(inBlock.counter, true);
-                blockView.setUint32(inBlock.counter, (word + tierRetired) >>> 0, true);
+                break;
             }
         }
         return retired;
@@ -4511,6 +4423,11 @@ export function createCorkHost(config){
     /** What `watchStores` has the interpreter's stores go through. @type {any} */
     let storesSeen;
     const openInterpreter = ()=>{
+        if (engine.blockState === undefined)
+        {
+            throw new Error('cpu: the engine has no interpreter in JavaScript, which'
+                + ' watched stores run on');
+        }
         const options = {
             writeTrace: storesSeen ?? trace,
             memory,
@@ -4632,12 +4549,28 @@ export function createCorkHost(config){
      */
     const stepOnce = at=>{
         const crossed = trapCrossings;
-        const state = interpreter ??= openInterpreter();
-        state.stepping = true;
-        state.shadow = false;
-        const ran = interpretRange(at, 1, true);
-        state.stepping = false;
-        if (ran > 0 && !halted && !state.shadow && trapCrossings === crossed)
+        /** @type {boolean} */
+        let shadow;
+        /** @type {number} */
+        let ran;
+        if (wasmTier === null || storesSeen !== undefined || trace)
+        {
+            const state = interpreter ??= openInterpreter();
+            state.stepping = true;
+            state.shadow = false;
+            ran = interpretJs(at, 1, true, false, true);
+            state.stepping = false;
+            ({ shadow } = state);
+        }
+        else
+        {
+            const code = wasmTier.step();
+            ran = wasmTier.retired();
+            shadow = wasmTier.shadowed();
+            countTier(ran);
+            goesOnAfter(wasmTier, code);
+        }
+        if (ran > 0 && !halted && !shadow && trapCrossings === crossed)
         {
             // Away as the exception is taken: a handler that wants another sets it again.
             setEflags(blockView, inBlock, eflagsWord() & ~TF);
@@ -4646,11 +4579,6 @@ export function createCorkHost(config){
         return ran;
     };
 
-    // Only the instruction handed back belongs to the tier. With no watch the
-    // ordinary dispatch and fallback stay in place, with no test at each exit.
-    /** @type {typeof interpretJs} */
-    const tierFallback = trace
-        ? at=>trace.runAs('wasm', ()=>interpretJs(at, 1, true, false, true)) : interpretJs;
     const runner = trace ? {
         /** @param {number} entry @param {number} budget */
         run(entry, budget){
@@ -4766,46 +4694,13 @@ export function createCorkHost(config){
                 address?: number, write?: boolean }} */ (thrown);
             if (typeof fault.vector === 'number')
             {
-                // An access to a page the program cannot reach is the page fault
-                // Windows raises, with the address its handler commits.
-                if (typeof fault.address === 'number')
-                {
-                    runtime.closedReached?.();
-                    // A page held for another thread's read is the program's
-                    // still: once the hold is over the access is made again.
-                    if (reopened(fault.address < 0 ? fault.address >>> 0 : fault.address))
-                    {
-                        madeAgain = true;
-                        return retired;
-                    }
-                    // Its frame not back yet: the slice ends here and the access is made
-                    // again once what it waits for came (`frameComing`).
-                    if (frameLater)
-                    {
-                        frameLater = false;
-                        stopped = true;
-                        return retired;
-                    }
-                    takeFault(PAGE_FAULT, { address: fault.address, write: fault.write === true });
-                }
-                else
-                {
-                    takeFault(fault.vector);
-                }
+                madeAgain = raiseFault(fault.vector, fault.address === undefined ? null
+                    : { address: fault.address, write: fault.write === true });
                 return retired;
             }
             if (typeof fault.op === 'string')
             {
-                // An instruction neither tier carries is answered as a
-                // processor answers one it does not know: an invalid-opcode
-                // fault the program's own handlers can take. Kept in the
-                // diagnostics, where it once stopped the whole engine.
-                const at = eip();
-                if (untiered.length < UNTIERED_KEPT)
-                {
-                    untiered.push(`0x${hex(codeByte(at), 2)} (${fault.op}) at 0x${hex(at)}`);
-                }
-                takeFault(INVALID_OPCODE);
+                takeUnknown();
                 return retired;
             }
             throw thrown;
@@ -4917,9 +4812,7 @@ export function createCorkHost(config){
         let putOff = false;
         // Each slice's first rdtsc reads the clocks (`readTsc`).
         tscLooks = 0;
-        // Set where an access a tier left at was made here: a fault raised halts instead. It
-        // counts as one, so the slice ends, and no longer than a slice may take.
-        let retried = false;
+        retried = false;
         madeAgain = false;
         broughtLate = false;
         while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
@@ -5036,7 +4929,7 @@ export function createCorkHost(config){
                     }
                     if (code === WasmExit.FAULT)
                     {
-                        ran += takeTieredFault(wasmTier.exitValue());
+                        raiseFault(wasmTier.exitValue(), wasmTier.fault());
                         remaining--;
                         retried = true;
                         continue;
@@ -5073,7 +4966,7 @@ export function createCorkHost(config){
                 }
                 if (exit.kind === 'fault')
                 {
-                    ran += takeTieredFault(exit.vector, true);
+                    ran += takeTranslatedFault(exit.vector);
                     remaining--;
                     retried = true;
                     continue;
@@ -5104,7 +4997,8 @@ export function createCorkHost(config){
                     // rather than spinning on the same entry. The registers
                     // are read before it, as the region found them.
                     forcedRegisters.set(reg32);
-                    const forced = interpretPast(at, remaining);
+                    // On to the next entry: such a leave comes a thousand times a second.
+                    const forced = interpretRange(at, remaining, true);
                     runtime.forcedStep(at, x87Top(), exit.kind, readForcedRegisters,
                         exit.vector);
                     if (exit.kind === 'untranslated' && exit.vector === LEFT_HELD
@@ -5159,7 +5053,7 @@ export function createCorkHost(config){
             if (stepped === 0 && eip() === at && !stopped)
             {
                 // A budget of zero, or a first instruction that retired
-                // nothing: force one instruction rather than spinning on it.
+                // nothing: forced on rather than spun on.
                 const forced = interpretRange(at, remaining, true);
                 runtime.forcedStep(at, x87Top(), 'interpreter retired nothing');
                 remaining -= forced;
@@ -5402,7 +5296,6 @@ export function createCorkHost(config){
             stacksNamed: { ...stacksNamed },
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,
-            ...wasmTier === null ? {} : { interpretedRelaxedReads: wasmTier.relaxedReads() },
             // What the JavaScript interpreter retired, a hundred times slower than the tier.
             interpretedByScript: interpreter?.retired ?? 0,
             // And by either interpreter, the tier in wasm's runs from translated code included.
@@ -6767,6 +6660,7 @@ export function createCorkHost(config){
         /** The state block, for the block-based context capture and the tests. */
         block: ()=>block,
         blockLayout: ()=>inBlock,
+        instructionAt,
         /** The host-built fault record, or null. */
         fault: ()=>lastFault,
         /**
@@ -6856,9 +6750,9 @@ export function createCorkHost(config){
         trapCrossings: ()=>trapCrossings,
         /** The I/O ports the program touched other than the trap port. */
         ports: ports.diagnostics,
-        /** What the wasm interpreter left to the JavaScript one, the most met first; null in a
-         * run that keeps no timings. */
-        leftInstructions: ()=>leftInstructions?.report() ?? null,
+        /** The instructions no interpreter has code for, the most met first; null in a run that
+         * keeps no timings. */
+        leftInstructions: ()=>(timings ? unknown.report() : null),
         /** The last thirty-two interpreted run starts (a jump's target, or where
          * straight-line code resumed) with their first bytes, oldest first, two
          * per string. */

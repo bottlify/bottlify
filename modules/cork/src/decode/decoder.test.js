@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { DecodeWorkspace, MODE_64, decode, decodeScratch } from './decoder.js';
 import { flagsRead, flagsUndefined, flagsWritten } from './flag-word.js';
 import { random } from '../testing/sequences.js';
-import { AF, ARITH_FLAGS, CF, OF, PF, SF, ZF } from './table.js';
+import { AF, ARITH_FLAGS, CF, OF, PF, SF, ZF } from './flag-bits.js';
 
 /** Decodes the bytes as if at `eip`. @param {number[]} bytes @param {number} [eip] */
 function at(bytes, eip = 0x401000){

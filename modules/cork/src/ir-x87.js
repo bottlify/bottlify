@@ -788,6 +788,16 @@ function tagWord(state){
     return word & 0xffff;
 }
 
+/** An image read from end to end, as the processor reads it before it changes anything: a fault
+ * names its first byte that is not there. @param {import('./ir.js').EvalState} state
+ * @param {number} where @param {number} length */
+function readWhole(state, where, length){
+    for (let i = 0; i < length; i += 2)
+    {
+        state.memory.read(where + i, 2);
+    }
+}
+
 /** The status word with the top folded into bits 11..13. @param {import('./ir.js').EvalState} state */
 function statusWord(state){
     return (state.status & ~0x3800 | state.top << 11) & 0xffff;
@@ -983,6 +993,7 @@ export function fxsave(state, where, xmms = 8){
  * @param {import('./ir.js').EvalState} state @param {number} where @param {number} [xmms]
  */
 export function fxrstor(state, where, xmms = 8){
+    readWhole(state, where, 512);
     state.control = state.memory.read(where, 2);
     const word = state.memory.read(where + 2, 2);
     state.status = word & ~0x3800;
@@ -1422,8 +1433,6 @@ function stepX87(instruction, state, address){
                 pops: boolean }} */ (ARITHMETIC_FORMS.get(op));
             const { kind, reversed, integer, pops } = form;
             const target = dst.kind === 'x87' ? Number(dst.reg) : 0;
-            const t1 = guard(state, src.kind === 'x87'
-                ? TWO_SOURCES[target][Number(src.reg)] : ONE_SOURCE[target], false);
             regWords(state, (state.top + target) & 7, left);
             if (src.kind === 'x87')
             {
@@ -1438,6 +1447,9 @@ function stepX87(instruction, state, address){
                 loadFloat(state, address(src), src.size);
                 right.set(scratchU32);
             }
+            // After memory is read: one that cannot be leaves the status word as it was.
+            const t1 = guard(state, src.kind === 'x87'
+                ? TWO_SOURCES[target][Number(src.reg)] : ONE_SOURCE[target], false);
             const a0 = leftFloat[0];
             const c0 = rightFloat[0];
             const a = reversed ? c0 : a0;
@@ -1481,8 +1493,8 @@ function stepX87(instruction, state, address){
             let c0;
             if (op === 'ficom' || op === 'ficomp')
             {
-                t1 = guard(state, ONE_SOURCE[0], false);
                 c0 = readInt(state, address(src), src.size);
+                t1 = guard(state, ONE_SOURCE[0], false);
             }
             else if (op === 'ftst')
             {
@@ -1501,9 +1513,9 @@ function stepX87(instruction, state, address){
             }
             else
             {
-                t1 = guard(state, ONE_SOURCE[0], false);
                 loadFloat(state, address(src), src.size);
                 c0 = scratchF[0];
+                t1 = guard(state, ONE_SOURCE[0], false);
             }
             regWords(state, state.top, left);
             if (op === 'fcompp' || op === 'fucompp' || src?.kind === 'x87')
@@ -1641,6 +1653,7 @@ function stepX87(instruction, state, address){
         {
             const restore = op === 'frstor';
             const where = address(src ?? dst);
+            readWhole(state, where, restore ? 108 : 28);
             state.control = state.memory.read(where, 2);
             const word = state.memory.read(where + 4, 2);
             state.status = word & ~0x3800;
@@ -1708,6 +1721,7 @@ function stepX87(instruction, state, address){
             // sign in the tenth byte's top bit; pushed as the double nearest.
             // The integer is summed exactly: past 2^53 a double rounds it once.
             const where = address(src);
+            readWhole(state, where, 10);
             let digits = 0n;
             for (let i = 8; i >= 0; i--)
             {

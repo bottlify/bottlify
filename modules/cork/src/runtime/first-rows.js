@@ -11,6 +11,7 @@
  * its count and what is in it, a list that can be absent its count plus one.
  */
 
+import { hexOf, hexWord } from '../hash.js';
 import { WordPage } from './record-words.js';
 
 /** @typedef {import('./first-batch.js').FirstJob} FirstJob */
@@ -22,7 +23,8 @@ const PRECISION_SHIFT = 8;
 const PRECISIONS = [undefined, 'wide', 'narrow', 'mixed'];
 
 /** What came of a job: a region, or why there is none. */
-const NONE = /** @type {const} */ (['', 'covered', 'nothing', 'unformed']);
+const NONE = /** @type {const} */ (['', 'covered', 'nothing', 'unformed',
+    'room']);
 
 const page = new WordPage();
 
@@ -161,8 +163,8 @@ export function putJob(entry, entryTop, checked, as, { copies, again, registers 
     }
 }
 
-/** The jobs' words, of their own. */
-export const endJobs = ()=>page.words.slice(0, page.next);
+/** The jobs' words, good until the next are begun. */
+export const endJobs = ()=>page.words.subarray(0, page.next);
 
 /** The jobs as the thread that forms them has them. @param {Uint32Array} words
  * @param {number} count @returns {FirstJob[]} */
@@ -204,7 +206,7 @@ export function readJobs(words, count){
 }
 
 /**
- * What came of a batch, for the engine's thread.
+ * What came of a batch, for the engine's thread: good until the next is written.
  *
  * @param {First[]} firsts @returns {{ words: Uint32Array, text: string[], count: number }}
  */
@@ -230,7 +232,8 @@ export function writeFirsts(firsts){
         {
             continue;
         }
-        page.put(text.push(first.hash) - 1);
+        page.put(hexWord(first.hash, 0));
+        page.put(hexWord(first.hash, 8));
         page.put(first.x87 ? 1 : 0);
         putAddresses(first.stops);
         putBases(first.bases);
@@ -243,7 +246,7 @@ export function writeFirsts(firsts){
         page.put(first.summary.length);
         page.copy(first.summary, 0, first.summary.length);
     }
-    return { words: page.words.slice(0, page.next), text, count: firsts.length };
+    return { words: page.words.subarray(0, page.next), text, count: firsts.length };
 }
 
 /** @typedef {ReturnType<typeof writeFirsts>} FirstRows */
@@ -287,7 +290,7 @@ export class FirstReader {
         {
             return;
         }
-        this.hash = text[row.take()];
+        this.hash = hexOf(row.take(), row.take());
         this.x87 = row.take() !== 0;
         this.stops = row.addresses();
         this.bases = row.bases();

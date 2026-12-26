@@ -13,7 +13,8 @@ import { formRegion } from '../region.js';
 import { ownLayout } from '../runtime/layout.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { closeTables, i32Table, openTables } from './workspace.js';
-import { emitRegion, finishModule, prepareModule } from './region.js';
+import { emitRegion } from './region.js';
+import { finishModule, prepareModule } from './module.js';
 
 test('a repeated workspace layout reuses its table headers', async t=>{
     // Counted here and asserted after: `assert.equal` itself makes 64 bytes until V8 has

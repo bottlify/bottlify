@@ -26,22 +26,24 @@ import { emitCrt } from './crt.js';
 import { LONG_WIDE, registerLocal, shiftCountMask } from './width.js';
 
 export { translatesLong } from './long-ops.js';
-import {
-    AF, ARITH_FLAGS, CF, DF, OF, PF, SELECTORS, SF, TF, USER_FLAGS, ZF,
-} from '../decode/table.js';
+import { SELECTORS, TF, USER_FLAGS } from '../decode/table.js';
+import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from '../decode/flag-bits.js';
 import { guestOf } from '../region.js';
-import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
-import { EMPTY, ValType } from '../wasm/encoder.js';
+import { cpuidLeaves, topologyOf } from '../cpuid.js';
+import { EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { localSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
-import { CallStack, sampleCall } from './calls.js';
-import { Exit, Local, STATE_PARAMS, controlName, keepsFlags } from './region.js';
+import { sampleCall } from './calls.js';
+import { controlName, keepsFlags } from './region.js';
+import { Exit, Local, STATE_PARAMS } from './module.js';
 import {
-    addressUnasked, armsKnown, belowFourGiB, checkAccess,
-    emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
-    stackLow, windowAddress, placedPointer, takeFrame, inFrame, placedIn, leadOf, fixedOpen,
-    isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
+    addressUnasked, armsKnown, belowFourGiB, checkAccess, emitStaleExit, leftUnwritten,
+    looseStackStore, noteStore, plannedDelta, stackAccess, stackLow, windowAddress, placedPointer,
+    takeFrame, inFrame, placedIn, leadOf, fixedOpen, isMm, wrapsRead, ram, ramAt,
 } from './memory.js';
+import { isXmm, registersChanged } from './register-values.js';
+import { RARE, TRAP_END_TURN } from './exit-vectors.js';
 import { Mechanism, NULL_RANGE } from '../runtime/layout.js';
 import { STORE_FLAGS } from '../runtime/pages.js';
 import { emitSimd } from './simd.js';
@@ -49,8 +51,10 @@ import { SIMD } from '../wasm/simd.js';
 import { atState, intoState, pageFlagsAt } from './bases.js';
 import { TransferPath } from '../runtime/entries.js';
 import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
-import { emitX87, topAfterCall, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
+import { emitX87, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
+import { topAfterCall } from './x87-track.js';
 import { isX87 } from './x87-stack.js';
+import { CallStack } from '../runtime/state-places.js';
 
 const I32_EXTRA = Object.freeze({
     clz: 0x67, ctz: 0x68, mul: 0x6c, divS: 0x6d, divU: 0x6e, remS: 0x6f, remU: 0x70,
@@ -151,9 +155,6 @@ function endTurnIfAsked(e){
     e.endBudget();
     e.close();
 }
-
-/** What the trap import answers when the turn is to end there. */
-export const TRAP_END_TURN = 2;
 
 /**
  * The class a run may leave out: x87, MMX (an mm operand) or SSE (an xmm operand),
@@ -661,19 +662,6 @@ export function emitInstruction(e, instruction, flagsLive){
                     e.close();
                 }
             }
-            return true;
-        }
-        case 'sgdt':
-        case 'sidt':
-        {
-            // Six bytes: the limit, then the base.
-            const table = instruction.op === 'sgdt' ? SYSTEM_TABLES.gdt : SYSTEM_TABLES.idt;
-            prepare(e, dst);
-            noteStore(e, 6);
-            b.localGet(Local.addr).i32const(table.limit)
-                .store('i32_16', ram(e));
-            b.localGet(Local.addr).i32const(table.base | 0)
-                .store('i32', ram(e, 2));
             return true;
         }
         case 'rdtsc':
@@ -1193,16 +1181,6 @@ function emitValueCase(e, instruction, flagsLive){
     const dst = operands[0], src = operands[1];
     switch (op)
     {
-        case 'sldt':
-        case 'str':
-        case 'smsw':
-        {
-            const value = instruction.op === 'sldt' ? SYSTEM_TABLES.ldt
-                : instruction.op === 'str' ? SYSTEM_TABLES.tr : SYSTEM_TABLES.cr0 & 0xffff;
-            prepare(e, dst, THROUGH);
-            writeOp(e, dst, value);
-            return true;
-        }
         case 'movzx':
         {
             prepare(e, src, THROUGH);
@@ -2114,7 +2092,7 @@ const SHARED_REACH = 4096;
  */
 function sharesBase(e, operand){
     const { base = -1, index = -1, segment = -1, addressSize, size, disp = 0 } = operand;
-    return operand.kind === 'mem' && e.frames === null && e.layout.runBase !== undefined
+    return operand.kind === 'mem' && e.frames === null
         && e.memPlan?.access != null && size <= 8 && (base >= 0 || index >= 0)
         && segment !== 4 && segment !== 5 && addressSize !== (isLong(e) ? 32 : 16)
         // Off rsp alone a loose module looks nowhere: as `stackOffset`, no thread's stack
@@ -4642,7 +4620,6 @@ function shortString(e, instruction){
     const esi = registerLocal(e, 6);
     const edi = registerLocal(e, 7);
     const movs = op === 'movs';
-    const simd = e.context.features.simd;
     // Each condition a branch to the bulk path of its own: one value of them
     // all was a flag made of every test, each time.
     e.open('bulk', EMPTY);
@@ -4677,13 +4654,13 @@ function shortString(e, instruction){
         b.localGet(registerLocal(e, 0));
         mask(e, size);
         b.op(I64.extendU).i64const(lanes).op(I64.mul).localSet(Local.t64);
-        if (simd && bytes >= 16)
+        if (bytes >= 16)
         {
             b.localGet(Local.t64).simd(SIMD.i64x2Splat).localSet(e.vecTempLocal(0));
         }
     }
     let at = 0;
-    const vectors = simd ? bytes - bytes % 16 : 0;
+    const vectors = bytes - bytes % 16;
     // Each run lies on its pointer's page, so in its frame: each pointer placed once.
     const to = placedPointer(e, edi, 'to');
     const from = movs ? placedPointer(e, esi, 'from') : -1;
@@ -5136,11 +5113,9 @@ function stringInstruction(e, instruction){
     const compare = op === 'cmps' || op === 'scas';
     if (repeat)
     {
-        const bulky = !long && (op === 'movs' || op === 'stos')
-            && e.context.undo === undefined && !fsSource;
+        const bulky = !long && (op === 'movs' || op === 'stos') && !fsSource;
         // Long mode's: pointers below 4 GiB (`bulkStringLong`).
-        const bulkyLong = long && (op === 'movs' || op === 'stos')
-            && e.context.undo === undefined;
+        const bulkyLong = long && (op === 'movs' || op === 'stos');
         e.open('done', EMPTY);
         if (bulky)
         {

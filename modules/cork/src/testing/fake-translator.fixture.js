@@ -35,3 +35,37 @@ export function fakeTranslator(progress = undefined){
         },
     };
 }
+
+/**
+ * The worker that compiles functions ahead (`openAhead`), a test's to answer for: what it was
+ * asked, each with the word sent back, and how many were opened and ended.
+ * @returns {{ open: () => Promise<import('../runtime/translator.js').WorkerAdapter>,
+ *     asked: { module: WebAssembly.Module, ahead: string[],
+ *         say: (compiledAhead: number, aheadError?: string) => void }[],
+ *     lose: () => void, workers: { opened: number, ended: number } }}
+ */
+export function fakeCompiler(){
+    /** @type {any[]} */
+    const asked = [];
+    const workers = { opened: 0, ended: 0 };
+    /** @type {(why: string) => void} */
+    let lost = ()=>{};
+    return {
+        asked, workers, lose: ()=>lost('gone'),
+        open: async()=>{
+            workers.opened++;
+            /** @type {(data: any) => void} */
+            let heard = ()=>{};
+            return {
+                post({ compile, module, ahead }){
+                    compile === undefined || asked.push({ module, ahead,
+                        say: (/** @type {number} */ compiledAhead, aheadError = '')=>
+                            heard({ compile, compiledAhead, aheadError }) });
+                },
+                onMessage(listener){ heard = listener; },
+                onLost(listener){ lost = listener; },
+                terminate(){ workers.ended++; },
+            };
+        },
+    };
+}

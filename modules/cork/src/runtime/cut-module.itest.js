@@ -18,7 +18,7 @@ import { MODE_64 } from '../decode/decoder.js';
 import { formRegion } from '../region.js';
 import { random } from '../testing/sequences.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 
 const IMAGE_BASE = 0x401000;
 const RAM = 6 << 20;

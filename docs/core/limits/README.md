@@ -7,6 +7,7 @@ event, an error. Neither stops the program.
 
 ## Programs
 
+- The browser's engine needs WebAssembly SIMD: without it the start is refused, naming it.
 - 32-bit x86 programs: a PE32 image for i386. A 64-bit (PE32+) image runs in its space, below
   4 GiB and past it, as far as console programs on msvcrt or
   vcruntime140 go, structured and C++ exceptions, floating-point arguments and results, and a window program's classes,

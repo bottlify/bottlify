@@ -18,10 +18,12 @@ import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded
 import { moduleDigest } from './cache.js';
 import { PATIENCE_MS, createClaims, ticketOf } from './claims.js';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
-import { eachKey, formBatch } from './first-batch.js';
+import { eachKey } from './first-batch.js';
+import { formBatch } from './first-forming.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { summaryOf } from './summary.js';
-import { relinkBatch, relinkPages } from './emit-built.js';
+import { relinkBatch } from './emit-built.js';
+import { relinkPages } from './emit-jobs.js';
 import { createLiveBytes } from './live-bytes.js';
 import { ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
 import { PageRuns } from './page-runs.js';
@@ -471,7 +473,7 @@ test('a batch that failed half way leaves nothing of itself in the next', ()=>{
     const next = batch(2, [0x1000, 0x2000]);
     assert.deepEqual([next.firsts, next.jobs, next.pages, next.stops],
         [whole.firsts, whole.jobs, whole.pages, whole.stops]);
-    assert.equal(next.over.alone.size, 0);
+    assert.equal(next.over.formed?.alone.size, 0);
 });
 
 test('a region entered on a stack\'s page is in a batch what it is alone, and formed again', ()=>{
@@ -503,4 +505,79 @@ test('a region entered on a stack\'s page is in a batch what it is alone, and fo
     assert.ok([...alone.values()].every(({ formedAgain })=>formedAgain));
     assert.deepEqual(batch([OFF, ON]), alone, 'the one off the stacks first');
     assert.deepEqual(batch([ON, OFF]), new Map([...alone].reverse()), 'the one on them first');
+});
+
+/** What a batch with no other beside it makes of the places asked for in some code at 0x2000: what
+ * is said of each, the entries of the regions emitted, and every start they have.
+ * @param {number[]} code @param {number[]} asked @param {number} maxBlocks */
+function madeOf(code, asked, maxBlocks){
+    const layout = ownLayout({ ramSize: 1 << 20 });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+    new Uint8Array(memory.buffer).set(code, layout.ramBase + 0x2000);
+    const { firsts, jobs } = formBatch({ jobs: asked.map(entry=>({ entry, entryTop: 0 })),
+        ram: relinkPages(memory.buffer, layout, []), form: { maxBlocks },
+        around: { buffer: memory.buffer, held: null, seen: null, stacks: null, stubs: [],
+            claimed: null, most: 64, fresh: {} } });
+    /** @type {Set<number>} */
+    const starts = new Set();
+    firsts.forEach(one=>'none' in one || eachKey(one, key=>starts.add(Math.floor(key / 16))));
+    return { said: firsts.map(one=>('none' in one ? one.none : '')),
+        entries: jobs.map(({ entry })=>entry), starts,
+        covered: firsts.filter(one=>'none' in one && one.none === 'covered')
+            .map(({ entry })=>entry) };
+}
+
+/** `test al, 1; jz past; inc eax`: two blocks, the next unit the third. */
+const UNIT = [0xa8, 1, 0x74, 1, 0x40];
+/** Units one after another, then `ret`. @param {number} count */
+const units = count=>[...Array.from({ length: count }, ()=>UNIT).flat(), 0xc3];
+
+test('a region whose every start another of its batch has is left to that one, whichever was asked'
+    + ' for first', ()=>{
+    const INSIDE = 0x2000 + 2 * UNIT.length;
+    /** @param {number[]} asked @param {number} maxBlocks */
+    const of = (asked, maxBlocks)=>{
+        const { said, entries } = madeOf(units(8), asked, maxBlocks);
+        return [said, entries];
+    };
+    assert.deepEqual(of([INSIDE, 0x2000], 128), [['covered', ''], [0x2000]]);
+    assert.deepEqual(of([0x2000, INSIDE], 128), [['', 'covered'], [0x2000]]);
+    // Cut short of its end, the larger has not all of it.
+    assert.deepEqual(of([INSIDE, 0x2000], 5), [['', ''], [INSIDE, 0x2000]]);
+});
+
+test('one that has another whole is left to a third only with the starts it took over', ()=>{
+    // The last units; from the third on, those with them; from the first, cut short of the last.
+    const last = 0x2000 + 6 * UNIT.length, middle = 0x2000 + 3 * UNIT.length;
+    const { said, entries, starts } = madeOf(units(8), [last, middle, 0x2000], 6);
+    assert.deepEqual([said, entries], [['covered', '', ''], [middle, 0x2000]]);
+    assert.ok([...madeOf(units(8), [last], 6).starts].every(start=>starts.has(start)));
+});
+
+test('an address said to be covered is a start of a region the batch emits', ()=>{
+    let covered = 0;
+    for (let seed = 1; seed <= 300; seed++)
+    {
+        const next = random(seed);
+        const pick = (/** @type {number} */ below)=>Math.floor(next() * below);
+        const count = 6 + pick(20);
+        const code = units(count);
+        // Some skip units ahead or go back: jz to another's start.
+        for (let k = 0; k < count; k++)
+        {
+            const to = pick(3) === 0 ? pick(count) : k + 1;
+            pick(2) === 0 && (code[UNIT.length * k + 3] = to * UNIT.length - k * UNIT.length - 4
+                & 0xff);
+        }
+        const asked = [...new Set(Array.from({ length: 2 + pick(6) }, ()=>0x2000
+            + UNIT.length * pick(count) + (pick(4) === 0 ? 4 : 0)))];
+        const made = madeOf(code, asked, 2 + pick(12));
+        for (const entry of made.covered)
+        {
+            assert.ok(made.starts.has(entry), `seed ${seed}: ${entry.toString(16)} of ${
+                asked.map(at=>at.toString(16))} is in none`);
+            covered++;
+        }
+    }
+    assert.ok(covered > 200, `${covered} covered`);
 });

@@ -41,7 +41,7 @@ import { readFile } from 'node:fs/promises';
 import { decode, MODE_64 } from '../../modules/cork/src/decode/decoder.js';
 import { applyRelocations, parsePe, readExports }
     from '../../modules/core/src/layers/loader/internal/pe.js';
-import { maskedFingerprint, QUICK_BYTES } from '../../modules/cork/src/helpers.js';
+import { maskedFingerprint, QUICK_BYTES } from '../../modules/cork/src/fingerprint.js';
 import { CRT_BODIES, CRT_DICTIONARY } from '../../modules/cork/src/crt-dictionary.js';
 import { isMain } from '../lib/common.mjs';
 

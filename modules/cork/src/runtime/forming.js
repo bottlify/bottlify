@@ -16,10 +16,10 @@
  * its lookups are out or its publication waits, so batches publish in order.
  */
 
-import { instructionCount, releaseBlocks } from '../region.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { KeySet } from './key-set.js';
-import { eachCall, startAt, startsOf, summaryOf, usesX87 } from './summary.js';
+import { startAt, startsOf } from './standing-region.js';
+import { eachCall } from './summary-words.js';
 import { reachesOf } from './block-profile.js';
 
 /**
@@ -52,9 +52,8 @@ export function createForming(state){
     } = /** @type {import('./state.js').Base} */ (state);
     const { HOT_BUCKET, barrenAdd, batchesOut, bringsIn,
         againDue, againStep, candidates, checkedAt, closedIn, compileOn,
-        counts, coveredOut, finishBatch, formAt,
-        formNew, formTogether, dropTranslator, freeTranslator, lookUpLater, lookUpOn, noteWay,
-        overdue, precisionFlags, askBefore, enqueue, prefetch, profileAt, publishOn,
+        counts, coveredOut, finishBatch, dropTranslator, freeTranslator, lookUpLater, lookUpOn,
+        noteWay, overdue, precisionFlags, askBefore, enqueue, prefetch, profileAt, publishOn,
         readModules, recordBefore, recordMissing, reformStep, refused, refusedWhy, regionOfRecord,
         relinkStep, sampleCalls, stampOf, storeHere, storedOwner, toPublish,
         translatable, translatorComes, translatorLoading, translatorReady, translators,
@@ -100,10 +99,11 @@ export function createForming(state){
     let owed = 0;
     /**
      * Whether a batch may go now: no store lookups out, nothing out that must
-     * be alone, and a translator free -- or none ready, the batch then
-     * emitted here as without a worker. A few may wait to be published, their modules
-     * compiled elsewhere: an answer comes between two frames, and one batch a frame was
-     * a second of frames for a scene's code. They are published in order all the same.
+     * be alone, and a translator free - or none ready, the batch then emitted here as
+     * without a worker, or one asked for where this thread emits nothing. A few may
+     * wait to be published, their modules compiled elsewhere: an answer comes between two
+     * frames, and one batch a frame was a second of frames for a scene's code. They are
+     * published in order all the same.
      */
     const batchMayGo = ()=>{
         if (storePending || toPublish.length >= PUBLISH_AHEAD)
@@ -143,7 +143,16 @@ export function createForming(state){
         credit[1] = now;
         return credit[0];
     };
-    const hasCompile = ()=>toPublish.some(batch=>batch.compile.length > 0);
+    const hasCompile = ()=>{
+        for (let i = 0; i < toPublish.length; i++)
+        {
+            if (toPublish[i].compile.length > 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     const sendNext = ()=>{
         if (toPublish[0]?.ready === true || hasCompile() || forming !== null
             || owed > 0 && candidates.queued > 0 && (storedMayGo() || batchMayGo()))
@@ -376,7 +385,7 @@ export function createForming(state){
         // (`relinkOne`). What they take over runs meanwhile, so they wait for a translator that
         // may come.
         const quiet = !rt.takingOver();
-        if (quiet && freeTranslator() === null && translatorComes())
+        if (quiet && freeTranslator() === null && (translatorComes() || rt.emitter === null))
         {
             if (!hasHot() && rt.takeRelinked(keeps))
             {
@@ -411,6 +420,18 @@ export function createForming(state){
         {
             return 0;
         }
+        if (rt.emitter === null && !translatorReady())
+        {
+            // This thread emits nothing: the ask is owed to the translator that comes, and the
+            // host's pool, which takes one back in quiet play, hears that one is wanted.
+            owed++;
+            rt.wantTranslator();
+            return 0;
+        }
+        if (rt.former === null && !mayAsk())
+        {
+            return 0;
+        }
         // A batch can wait for a loading translator. With none coming, bound inline work.
         const inline = !translatorReady();
         const loading = translatorLoading();
@@ -421,7 +442,7 @@ export function createForming(state){
         const wanted = Math.min(ceiling, candidates.queued < 2 * batchSize
             ? candidates.queued : Math.max(batchSize, candidates.queued >> 2));
         covered.clear();
-        forming = { batch: rt.withStarts(candidates.hottest(wanted), settings.maxBatchRegions),
+        forming = { batch: candidates.hottest(wanted),
             next: 0, formed: [], ceiling,
             takenAt: performance.now(),
             forTranslator: freeTranslator() !== null || holding() && loading,
@@ -458,7 +479,7 @@ export function createForming(state){
         {
             if (one.cached === null && (beside || one.noTables === true))
             {
-                releaseBlocks(one.region);
+                rt.former?.releaseBlocks(one.region);
                 continue;
             }
             const { entry } = one.region;
@@ -482,7 +503,7 @@ export function createForming(state){
     const covered = new KeySet();
     /** @param {any} region @param {number} entryTop */
     const coverWith = (region, entryTop)=>{
-        const top = usesX87(region) ? entryTop : ANY_TOP;
+        const top = rt.usesX87(region) ? entryTop : ANY_TOP;
         for (let i = startsOf(region) - 1; i >= 0; i--)
         {
             covered.add(keyOf(startAt(region, i), top));
@@ -528,8 +549,81 @@ export function createForming(state){
         refused[opcode] = (refused[opcode] ?? 0) + times;
     };
 
+    /** The forming on this thread, where a region is formed here. */
+    const own = ()=>/** @type {NonNullable<typeof rt.former>} */ (rt.former);
+    /** Whether the translator free now forms what the store has none of, asked where this thread
+     * forms nothing; that none ever will is said once. */
+    const mayAsk = ()=>{
+        const asks = rt.asksFirst();
+        if (!asks && freeTranslator() !== null && !rt.tablesAway() && !saidUnasked)
+        {
+            saidUnasked = true;
+            settings.onLoss?.('the program is left to the interpreter: this run\'s settings or its'
+                + ' memory keep its code from being formed on a translator, and this thread forms'
+                + ' none');
+        }
+        return asks;
+    };
+    let saidUnasked = false;
+    /** A candidate whose record is of other bytes, or that has none and was not asked for yet,
+     * goes with those a translator forms. @param {Forming} step @param {number} key */
+    const askOther = (step, key)=>{
+        const eip = Math.floor(key / 16);
+        if (!step.firsts)
+        {
+            candidates.land(eip, key % 16);
+            askLater(key, eip);
+            return;
+        }
+        step.firsts.push(rt.firstOf(eip, key % 16));
+        covered.add(key);
+    };
+
     /** The run's modes a store's keys say, as the candidates that wait were looked for. */
     let lookedModes = 0;
+    /** @param {any} record @param {number} eip @param {number} entryTop
+     * @param {ReturnType<NonNullable<typeof rt.former>['formTogether']>} together */
+    const formedHere = (record, eip, entryTop, together)=>{
+        const made = record === null ? own().formNew(eip, entryTop, together)
+            : own().formAt(eip, record.shape, together);
+        // Its summary is made here too, by tables of its own; kept, it is asked again.
+        rt.summaryOf(made, entryTop);
+        return made;
+    };
+    const noRegion = ()=>null;
+    /** For a run that profiles: a region formed here with no record, and how much of it ran.
+     * @param {any} region @param {number} eip @param {(address: number) => boolean} seen */
+    const noteFormedHere = (region, eip, seen)=>{
+        const callee = calleesBatched.has(eip);
+        const hulls = own().unrunHulls.filter(one=>one.entry !== eip
+            && eip >= one.from && eip < one.to);
+        const past = formedPast[hulls.some(one=>one.stops.has(eip)) ? 'stop'
+            : own().pastStops.has(eip) ? 'past' : hulls.length > 0 ? 'hull' : 'outside'];
+        past.regions++;
+        past.blocks += region.blocks.length;
+        past.bytes += region.blocks.reduce((/** @type {number} */ sum, /** @type {any} */ one)=>sum + one.end - one.start, 0);
+        for (const [at, reach] of reachesOf(region))
+        {
+            if (!formedReach.has(at))
+            {
+                const block = blockAt(region, at);
+                formedReach.set(at, [reach, seen(at), block === undefined ? 0
+                    : block.end - block.start, callee]);
+            }
+        }
+        for (const block of region.blocks)
+        {
+            if (!formedReach.has(block.start))
+            {
+                formedReach.set(block.start, [-1, seen(block.start),
+                    block.end - block.start, callee]);
+            }
+        }
+    };
+    /** @param {any} region @param {number} start */
+    const blockAt = (region, start)=>region.blocks.find((/** @type {any} */ block)=>
+        block.start === start);
+
     /**
      * Forms the batch `forming` holds from where it stopped, until it is whole
      * or the call has taken the credit, and then sends it on. A candidate is
@@ -551,8 +645,7 @@ export function createForming(state){
         const until = performance.now() + left;
         const first = step.next;
         const formedAt = clock();
-        // A diagnostic run with classes left out, or with an undo log the
-        // stored modules were built without, keeps no translations.
+        // A diagnostic run with classes left out keeps no translations.
         const store = storeHere();
         // A store that answers a turn later is asked for the candidates' records
         // before they are formed, and the step goes on when they are back.
@@ -566,10 +659,11 @@ export function createForming(state){
         }
         if (step.known === undefined)
         {
-            step.known = new Map();
-            if (store !== null && typeof store.getManyNow === 'function')
+            step.known = null;
+            if (store !== null)
             {
-                prefetch(step, store);
+                step.known = new Map();
+                typeof store.getManyNow === 'function' && prefetch(step, store);
             }
         }
         if (asks && askBefore(step, store, step.next, sendNext))
@@ -584,8 +678,9 @@ export function createForming(state){
         }
         // Nothing runs while this call forms, so its regions share what
         // decoding finds; the guest runs between two calls, which may write
-        // the code over.
-        const together = formTogether();
+        // the code over. Made with the first of them: most are a translator's.
+        /** @type {ReturnType<NonNullable<typeof rt.former>['formTogether']> | null} */
+        let together = null;
         for (; step.next < batch.length; step.next++)
         {
             if (step.next > first && (performance.now() >= until || waitedFor()) || asking())
@@ -607,7 +702,7 @@ export function createForming(state){
             // key and a file's name made to hear the same. Not beside other executors, whose
             // record may have come since.
             const none = !stays && codeShared === null
-                && candidates.isNotStored(eip, key % 16, rt.formsByMap(eip));
+                && candidates.isNotStored(eip, key % 16);
             stays ? candidates.looked(eip, key % 16) : candidates.unqueue(eip, key % 16);
             // A block of a region the store holds: that region is formed, which the
             // store answers, and has an entry here once published.
@@ -636,6 +731,7 @@ export function createForming(state){
                 if (!stays)
                 {
                     candidates.land(eip, entryTop);
+                    rt.hotWaits.left(eip, 'another region\'s');
                     owner >= 0 && rt.notSent(candidate);
                 }
                 continue;
@@ -646,7 +742,7 @@ export function createForming(state){
             {
                 if (step.absent === true && owner < 0)
                 {
-                    candidates.notStored(eip, entryTop, rt.formsByMap(eip));
+                    candidates.notStored(eip, entryTop);
                 }
                 continue;
             }
@@ -673,48 +769,36 @@ export function createForming(state){
                 covered.add(key);
                 continue;
             }
-            const region = rt.withTables(()=>{
-                const made = regionOfRecord(record, eip) ?? (record === null
-                    ? formNew(eip, entryTop, together) : formAt(eip, record.shape, together));
-                // Its summary is made here too, by tables of its own; kept, it is asked again.
-                summaryOf(made, entryTop);
-                return made;
-            }, ()=>null);
+            let region = regionOfRecord(record, eip);
+            if (region === null && rt.former === null)
+            {
+                if (record !== null)
+                {
+                    // Of other bytes: what a translator forms here now is kept in its place, for
+                    // a record beside it is found by the hash of a region formed first.
+                    counts.missChanged++;
+                    counts.missBytes++;
+                }
+                stays ? candidates.notStored(eip, entryTop)
+                    : askOther(step, key);
+                continue;
+            }
+            if (region === null)
+            {
+                together ??= own().formTogether();
+                region = rt.withTables(formedHere, noRegion, record, eip, entryTop, together);
+            }
+            else if (rt.withTables(rt.summaryOf, noRegion, region, entryTop) === null)
+            {
+                region = null;
+            }
             if (region === null)
             {
                 stays || rt.askWithRoom(eip, entryTop);
                 continue;
             }
-            const { seen } = rt;
-            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
-                && record === null)
-            {
-                const callee = calleesBatched.has(eip);
-                const hulls = rt.unrunHulls.filter(one=>one.entry !== eip
-                    && eip >= one.from && eip < one.to);
-                const past = formedPast[hulls.some(one=>one.stops.has(eip)) ? 'stop'
-                    : rt.pastStops.has(eip) ? 'past' : hulls.length > 0 ? 'hull' : 'outside'];
-                past.regions++;
-                past.blocks += region.blocks.length;
-                past.bytes += region.blocks.reduce((sum, one)=>sum + one.end - one.start, 0);
-                for (const [at, reach] of reachesOf(region))
-                {
-                    if (!formedReach.has(at))
-                    {
-                        const block = region.blocks.find(one=>one.start === at);
-                        formedReach.set(at, [reach, seen(at), block === undefined ? 0
-                            : block.end - block.start, callee]);
-                    }
-                }
-                for (const block of region.blocks)
-                {
-                    if (!formedReach.has(block.start))
-                    {
-                        formedReach.set(block.start, [-1, seen(block.start),
-                            block.end - block.start, callee]);
-                    }
-                }
-            }
+            import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && record === null
+                && rt.seen !== null && noteFormedHere(region, eip, rt.seen);
             // What the region calls directly lands in the same batch, so
             // the call and the return transfer without a miss -- each
             // callee at the top the call site has, which the tracker
@@ -727,7 +811,7 @@ export function createForming(state){
             // headed there rather than at the function's start.
             const asked = batch.length;
             caller[0] = eip;
-            eachCall(summaryOf(region, entryTop), entryTop, bringCallee);
+            eachCall(rt.summaryOf(region, entryTop), entryTop, bringCallee);
             if (batch.length > asked && store !== null && typeof store.getManyNow === 'function')
             {
                 prefetch(step, store, asked);
@@ -743,9 +827,9 @@ export function createForming(state){
             // region reaches code below the entry.
             // One a record stands for was stored with an entry that runs.
             const entryBlock = /** @type {import('./summary.js').SummedRegion} */ (region)
-                .summary !== undefined ? null : region.blocks.find(block=>block.start === eip);
+                .summary !== undefined ? null : blockAt(region, eip);
             if (entryBlock !== null
-                && (entryBlock === undefined || instructionCount(entryBlock) === 0))
+                && (entryBlock === undefined || own().instructionCount(entryBlock) === 0))
             {
                 // Barren, and not in flight: nothing will publish it, and the
                 // address may be asked for again once its page is written.
@@ -757,7 +841,7 @@ export function createForming(state){
             /** @type {any} */
             const one = { region, entryTop, candidate, stamp: stampOf(region), cached: null,
                 loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped,
-                byMap: rt.formsByMap(eip), checked: checkedAt(region, entryTop),
+                checked: checkedAt(region, entryTop),
                 unstored: none && owner < 0 };
             precisionFlags(region, entryTop, one);
             if (record !== null)
@@ -818,7 +902,7 @@ export function createForming(state){
             }
         }
         if (step.forTranslator && freeTranslator() === null
-            && (translators.some(one=>!one.leaving) || rt.awaitingLend))
+            && (translators.some(one=>!one.leaving) || rt.awaitingLend || rt.emitter === null))
         {
             // Whole, it waits for a translator: one was free when it was taken,
             // or loading, and while it formed a pool took that one back as
@@ -885,7 +969,7 @@ export function createForming(state){
             }
             finish(whole, store);
             sendNext();
-        }, step.known);
+        }, step.known ?? undefined);
         counts.lookupMs += clock() - lookupAt;
         return 0;
     };

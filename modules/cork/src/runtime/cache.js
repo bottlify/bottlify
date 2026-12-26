@@ -25,17 +25,19 @@
  * instruction count, the shape.
  */
 
-import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
+import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, hexOf, hexWord, positionStep }
+    from '../hash.js';
 import { BASES, CLOSED, CUT, ENTRY_TOP, EXPORT, FALLBACK, FLAGS, FROM, HASH, HEADER, INSTRUCTIONS,
     KEY, LABELS, LINKED, OPTIONS, PRIVATE, SHAPED, STOPS, TARGETS, VERSION, WORDS, WordPage,
     exportNameOf, lengthOf, numbersOf, pairsOf, placeOf } from './record-words.js';
-import { wholeSummary } from './summary.js';
+import { wholeSummary } from './summary-words.js';
 
 /**
  * Bumped whenever the emitter changes what it emits for the same bytes, or
- * the record's format changes: a record of another version is a miss.
+ * the record's format changes: a record of another version is a miss. A place in
+ * the tables or the state page needs no bump: it is in the layout's id (`PLACES`).
  */
-export const CACHE_VERSION = 315;
+export const CACHE_VERSION = 318;
 
 /** Why a function was not taken where its module's record is there and does not read: the
  * engine's thread has it let go (`spoiled`). */
@@ -54,11 +56,10 @@ const NONE = [];
  * the host's features and the settings that change the code it emits -- a
  * store taken with other ones must not answer.
  *
- * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
- *     armHost?: boolean }} features
+ * @param {{ tailCalls: boolean, defaultNaNNegative?: boolean, armHost?: boolean }} features
  * @param {string} variant  the emitting settings, as the runtime names them
  */
-const flagsOf = (features, variant)=>(features.simd ? 's' : '-') + (features.tailCalls ? 't' : '-')
+const flagsOf = (features, variant)=>(features.tailCalls ? 't' : '-')
     + (features.defaultNaNNegative ? 'n' : '-') + (features.armHost ? 'a' : '') + variant;
 
 /**
@@ -94,9 +95,19 @@ export function moduleDigest(bytes){
         low = fnv1aStep(low, bytes[i]);
         high = positionStep(high, bytes[i], i);
     }
-    return `${(high >>> 0).toString(16)}${(low >>> 0).toString(16).padStart(8, '0')}`
-        + `-${bytes.length.toString(16)}`;
+    return digestText(high, low, bytes.length);
 }
+
+/** What `moduleDigest` answers of so many bytes, from its two words.
+ * @param {number} high @param {number} low @param {number} length */
+export const digestText = (high, low, length)=>`${(high >>> 0).toString(16)}${
+    (low >>> 0).toString(16).padStart(8, '0')}-${length.toString(16)}`;
+
+/** The words `digestText` was made of: the lane of its first digits, and of the last eight.
+ * @param {string} digest */
+export const digestHigh = digest=>hexWord(digest, 0, digest.indexOf('-') - 8) >>> 0;
+/** @param {string} digest */
+export const digestLow = digest=>hexWord(digest, digest.indexOf('-') - 8) >>> 0;
 
 /**
  * The key a batch module's bytes are kept under: named by what they hash to,
@@ -273,18 +284,6 @@ function finish(key, options, shape, module, inPlace){
     return out;
 }
 
-/** Eight hexadecimal digits of a string as a word, 0 for none there. @param {string} digits
- * @param {number} from */
-function hexWord(digits, from){
-    let word = 0;
-    for (let i = from; i < from + 8 && i < digits.length; i++)
-    {
-        const code = digits.charCodeAt(i) | 0x20;
-        word = word << 4 | (code > 0x39 ? code - 0x57 : code - 0x30);
-    }
-    return word;
-}
-
 /** @param {number} at @param {string} hash  sixteen digits, or none */
 function putHash(at, hash){
     page.words[at] = hexWord(hash, 0);
@@ -292,8 +291,7 @@ function putHash(at, hash){
 }
 
 /** @param {Uint32Array} words @param {number} at */
-const hashAt = (words, at)=>words[at].toString(16).padStart(8, '0')
-    + words[at + 1].toString(16).padStart(8, '0');
+const hashAt = (words, at)=>hexOf(words[at], words[at + 1]);
 
 /** Whether the 16 digits `hashAt` answers are `hash`'s, told with no text made.
  * @param {Uint32Array} words @param {number} at @param {string} hash */
@@ -443,7 +441,7 @@ export class StoredRegion {
     }
 
     /** Whether what it was formed from and as is a relink's job: its flags, its bytes, and the
-     * lists where either has one. @param {import('./emit-built.js').RelinkJob} job */
+     * lists where either has one. @param {import('./emit-jobs.js').RelinkJob} job */
     isOf(job){
         const { words } = this;
         const flags = words[FLAGS];

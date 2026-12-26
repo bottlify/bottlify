@@ -6,10 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-    CF, FLAG_CLASSES, Group, ONE_BYTE, OF, PF, Prefixed, SF, SYS, TWO_BYTE, X87, ZF,
-    conditionReads, formsInUse,
-} from './table.js';
+import { FLAG_CLASSES, Group, ONE_BYTE, Prefixed, SYS, TWO_BYTE, X87, conditionReads, formsInUse }
+    from './table.js';
+import { CF, OF, PF, SF, ZF } from './flag-bits.js';
 
 /** The operand forms the decoder's resolver knows, by their first letter or whole name. */
 const KNOWN_FORMS = /^(E[bwvdqy]?|G[bwvdy]|M(b|w|d|q|dq|a|v|y)?|S[w]|Z[bvdy]|I(b|bs|w|z|v)|J[bz]|O[bv]|X[bv]|Y[bv]|P[q]|Q[q]|N[q]|V(ps|pd|ss|sd|dq|q|d)|W(ps|pd|ss|sd|dq|q|d|w)|U(ps|pd|dq|q)|AL|CL|AX|DX|eAX|EAX|ECX|EDX|XMM0|1|ES|CS|SS|DS|FS|GS|Xlat|ST0?|STi|m(16int|32int|64int|32fp|64fp|80fp|80bcd)|Menv|Msave)$/;

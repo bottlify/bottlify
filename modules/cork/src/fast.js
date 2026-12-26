@@ -18,7 +18,7 @@
  * through `evaluate`.
  */
 
-import { AF, CF, OF, PF, SF, ZF } from './decode/table.js';
+import { AF, CF, OF, PF, SF, ZF } from './decode/flag-bits.js';
 import { flagsDefined } from './decode/flag-word.js';
 import {
     MASK, Unsupported, addFlags, addressOf as stateAddress, condition, imulTruncated, logicFlags,
@@ -426,7 +426,7 @@ export function compileFast(instruction){
             // The target is read before the return address is pushed (a
             // memory operand relative to ESP names the caller's slot).
             const read = dst.kind === 'rel' ? null : reader(dst);
-            if (dst.kind !== 'rel' && !read)
+            if (dst.kind !== 'rel' && !read || instruction.prefixes.operand)
             {
                 return null;
             }
@@ -441,6 +441,11 @@ export function compileFast(instruction){
         }
         case 'ret':
         {
+            if (instruction.prefixes.operand)
+            {
+                // A word of the stack.
+                return null;
+            }
             const extra = operands.length === 1 ? /** @type {number} */ (dst.value) : 0;
             return state=>{
                 state.eip = state.memory.read(state.reg[4], 4);

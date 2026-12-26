@@ -20,7 +20,7 @@
  *   - the flag record's result and operands are i64 (`FlagLocals.wide`).
  */
 
-import { ValType } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 
 /**
  * @typedef {Object} Width
@@ -63,7 +63,7 @@ export const WIDTH_32 = Object.freeze({
 });
 
 /**
- * A process's own range (`placedLayout`) where the host has SIMD: eax, ecx and edx carried,
+ * A process's own range (`placedLayout`): eax, ecx and edx carried,
  * the last parameter (local 5) where the range lies (`Body.range`), and ebx past the vector
  * scratch, 40. Read from the module's global at every entry, the range cost the call-heavy
  * micro images 10 %; a parameter is a register.
@@ -111,12 +111,10 @@ export const LONG_WIDE = 49;
 
 /**
  * @param {{ bits?: 32 | 64, placed?: boolean }} layout
- * @param {{ simd?: boolean }} [features]  the host's: a placed layout carries its range
- *     only where the vector scratch is there for ebx to follow
  * @returns {Width}
  */
-export const widthOf = (layout, features = {})=>(layout.bits === 64 ? WIDTH_64
-    : layout.placed === true && features.simd === true ? WIDTH_32_PLACED : WIDTH_32);
+export const widthOf = layout=>(layout.bits === 64 ? WIDTH_64
+    : layout.placed === true ? WIDTH_32_PLACED : WIDTH_32);
 
 /**
  * The local a guest register lives in, in the region being emitted, whole: a low byte owed to

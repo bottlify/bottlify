@@ -94,6 +94,16 @@ const names = [];
  * @param {number} number */
 export const exportNameOf = number=>names[number] ??= `r${number}`;
 
+/** The number an export of a region is named by. @param {string} name */
+export function exportNumber(name){
+    let number = 0;
+    for (let i = 1; i < name.length; i++)
+    {
+        number = 10 * number + name.charCodeAt(i) - 48;
+    }
+    return number;
+}
+
 /** The export a record's words name, `r0` where they say none. @param {Uint32Array} words
  * @param {number} at */
 export const exportOf = (words, at)=>exportNameOf(Math.max(0, words[at + EXPORT] - 1));

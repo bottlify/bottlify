@@ -26,10 +26,12 @@
  * publishes code for bytes that changed while it was being compiled.
  */
 
-import { CallStack } from '../emit/calls.js';
-import { Exit, FrameFallback, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
-import { RANGE, SHAPE } from '../emit/x87.js';
-import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
+import { Exit, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/module.js';
+import { FrameFallback } from '../emit/module-options.js';
+import { RANGE, SHAPE } from '../emit/exit-vectors.js';
+import {
+    FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS,
+} from '../emit/exit-vectors.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { leaveWorkspace, placeWorkspaceIn } from '../emit/workspace.js';
 import { runReach } from './layout.js';
@@ -54,8 +56,9 @@ import { createPublish } from './publish.js';
 import { createTableRoom } from './table-room.js';
 import { createRelink } from './relink.js';
 import { createFirstAsked } from './first-asked.js';
-import { createByFunction } from './by-function.js';
+import { hasX87 } from './summary-words.js';
 import { createForming } from './forming.js';
+import { CallStack } from './state-places.js';
 
 // The translation worker's file, which a host opens for a pool of its own.
 export { translatorWorkerUrl } from './translators.js';
@@ -79,6 +82,7 @@ const KINDS = /** @type {ExitKind[]} */ (
 /** @typedef {import('./state.js').Publishing} Publishing */
 /** @typedef {import('./state.js').Lookup} Lookup */
 /** @typedef {import('./state.js').Forming} Forming */
+/** @typedef {import('./standing-region.js').SummedRegion} SummedRegion */
 
 /** An address no program has code at: a page Windows keeps. */
 const NOWHERE = 0xffffffff;
@@ -89,11 +93,31 @@ const FIRST_STEPS = 64;
 const FIRST_MODULES = 4;
 
 /**
+ * What forms and emits on this thread (`emit-built.js`), null where nothing does: that is the
+ * translators' alone then, and what is asked for with none free waits for one.
+ * @typedef {typeof import('./emit-built.js') | null} OwnEmitter
+ */
+
+/** Asked of a region where none is formed: what its summary says. @param {SummedRegion} region */
+const toldSummary = region=>/** @type {import('./standing-region.js').RegionSummary} */ (
+    region.summary);
+/** @param {SummedRegion} region */
+const toldX87 = region=>hasX87(toldSummary(region));
+
+/**
+ * @param {OwnEmitter} emitter
  * @param {Parameters<typeof baseState>[0]} env
  * @returns {Runtime & { pages: import('./pages.js').PageTable }}
  */
-export function createCorkRuntime(env){
+export function createRuntimeBy(emitter, env){
     const rt = /** @type {import('./state.js').State} */ (baseState(env));
+    join(rt, { emitter, usesX87: emitter?.usesX87 ?? toldX87,
+        summaryOf: emitter?.summaryOf ?? toldSummary });
+    if (emitter === null && rt.settings.translateFirst)
+    {
+        throw new Error('cork: translateFirst emits on the thread that runs the code, which has'
+            + ' no emitter here');
+    }
     const { layout, settings, codeShared, pages, table, resumable, entries, view,
         counterWord, profiling, rangeParam } = rt;
     if (settings.watchWrites?.length)
@@ -163,6 +187,7 @@ export function createCorkRuntime(env){
     const { openTranslator, coveredOut, attachTranslator, detachTranslator,
         closeTranslators
     } = join(rt, createTranslators(rt));
+    join(rt, { former: emitter === null ? null : emitter.createOwnForming(rt) });
     const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
     join(rt, createPublish(rt, env.onPublished));
     join(rt, createRelink(rt));
@@ -171,7 +196,6 @@ export function createCorkRuntime(env){
         openTranslator();
     }
     join(rt, createFirstAsked(rt));
-    join(rt, createByFunction(rt));
     const { translateNow } = join(rt, createForming(rt));
 
     /**
@@ -699,8 +723,6 @@ export function createCorkRuntime(env){
         },
         seedRecords,
         attachTranslator,
-        /** An image is mapped from its file, which a translator may scan (`image-scans.js`). */
-        imageMapped: rt.imageScans.mapped,
         translatedHere: rt.translatorDemand,
         detachTranslator,
         /** Executor `index`'s worker ended: it runs none of its modules. @param {number} index */

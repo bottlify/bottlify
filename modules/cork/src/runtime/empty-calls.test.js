@@ -42,7 +42,7 @@ const RETURN_ADDRESS = MAIN + 5 + 13;
 
 /** @param {Record<string, unknown>} config */
 async function run(config){
-    const m = createMachine({ ramSize: 8 << 20,
+    const m = await createMachine({ ramSize: 8 << 20,
         config: { hashSlots: 1 << 12, hotThreshold: 2, blockProfile: true, ...config } });
     try
     {

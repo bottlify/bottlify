@@ -24,7 +24,7 @@ import { NULL_RANGE, runReach, writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { mapOf } from '../runtime/transfer-checks.js';
 import { random } from '../testing/sequences.js';
-import { Exit } from './region.js';
+import { Exit } from './module.js';
 
 const RAM = 2 << 20;
 const RANGE_AT = 4 << 20;

@@ -8,9 +8,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { random } from '../testing/sequences.js';
-import { Body, EMPTY, ModuleBuilder, ValType } from '../wasm/encoder.js';
+import { Body, EMPTY, ModuleBuilder } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { I32 } from './flags.js';
-import { LIBM, mathImports } from './region.js';
+import { LIBM, LIBM_BYTES, mathImports } from './math-imports.js';
 
 /** What each kind is, by the operation it is named for. @type {Record<string, (x: number, y: number) => number>} */
 const MEANT = {
@@ -29,6 +30,34 @@ test('libm answers each kind as the function it is named for', ()=>{
         const y = values[(i * 7 + 3) % values.length];
         assert.ok(Object.is(libm(kind, x, y), MEANT[name](x, y)), `${name}(${x}, ${y})`);
     }));
+});
+
+test('libm\'s bytes are the module that calls Math by kind', t=>{
+    const m = new ModuleBuilder();
+    const { i32, f64 } = ValType;
+    const maths = Object.keys(MEANT).map(name=>name.slice(2));
+    const imports = maths.map(name=>m.importFunction('Math', name,
+        m.type({ params: name === 'pow' ? [f64, f64] : [f64], results: [f64] })));
+    const b = new Body();
+    for (let kind = 0; kind <= imports.length; kind++)
+    {
+        b.block(EMPTY);
+    }
+    b.localGet(0).brTable(imports.map((_, kind)=>kind), imports.length);
+    for (let kind = 0; kind < imports.length; kind++)
+    {
+        b.end();
+        if (maths[kind] === 'pow')
+        {
+            b.localGet(2);
+        }
+        b.localGet(1).call(imports[kind]).return();
+    }
+    b.end().unreachable();
+    m.function(m.type({ params: [i32, f64, f64], results: [f64] }), [], b, { exportAs: 'libm' });
+    const made = Buffer.from(m.toBytes()).toString('base64');
+    t.diagnostic(made);
+    assert.equal(LIBM_BYTES, made);
 });
 
 test('a call of libm from wasm makes no garbage', async t=>{

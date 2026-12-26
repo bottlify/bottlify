@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 
 /** Code at the end of one page, at the start of the next and of the one after. */
 const A = 0x500ff0;

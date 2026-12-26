@@ -97,15 +97,14 @@ test('a loan reports the last job in its own word and sends only the answer',
                 return { entry, entryTop: 0, hash: formRegion(()=>0xf4, entry).hash };
             });
             const words = batchWords(workspace);
-            const record = writeRequest(words, { jobs, form: setup.form,
-                pages: [[1, new Uint8Array(4096).fill(0xf4)]] });
-            port.postMessage({ id: 1, record, options: {} });
+            port.postMessage(writeRequest(words, { id: 1, relink: { jobs, form: setup.form,
+                pages: [[1, new Uint8Array(4096).fill(0xf4)]] } }));
             const [reply] = await once(port, 'message');
             assert.equal(reply.message, undefined);
             assert.equal(reply.compiled, undefined, 'a module made there is held there');
             assert.equal(loan.load(4), jobs.length);
             assert.equal(Atomics.load(ready.progress, 0), jobs.length);
-            const batch = readAnswer(words, reply.record);
+            const { batch } = readAnswer(words, reply);
             assert.equal(resultsOf(batch).length, jobs.length);
             assert.ok(resultsOf(batch).every(result=>result.ok));
             done();

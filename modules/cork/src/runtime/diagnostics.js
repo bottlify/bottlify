@@ -14,12 +14,9 @@
  * none of the journals.
  */
 
-import { copiesOf } from './copies.js';
 import { heldDigests, heldRows } from './held-rows.js';
 import { createTransferChecks } from './transfer-checks.js';
-import { formRegion, formedWith } from '../region.js';
-import { decode } from '../decode/decoder.js';
-import { emitBatch } from './emit-built.js';
+import { noEmitters } from './emitters.js';
 import { ANY_TOP } from './entries.js';
 import { COUNT } from './met-rows.js';
 import { EXIT_BACK, EXIT_FIRST, EXIT_HELD, EXIT_LAST, EXIT_TOPS, exitTime } from './queue.js';
@@ -29,7 +26,7 @@ import { Tables, frameRuns, hashSlotsOf } from './layout.js';
 import { blockCounts, mechanismCounts, reachRows, stopRows, topBlocks, transferTargets }
     from './block-profile.js';
 import { profileForms } from './profile-forms.js';
-import { NanRecord } from '../emit/x87.js';
+import { NanRecord } from './nan-record.js';
 
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').Runtime} Runtime */
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').ExitKind} ExitKind */
@@ -164,7 +161,12 @@ const formOf = record=>({ top: record.entryTop,
  */
 export function createDiagnostics(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codePages, emitLayout, entries, formHere, found, layout, memory, pages,
+    /** The code the running regions hold more than once, and why.
+     * @param {NonNullable<typeof rt.former>} former @param {number[][]} blocks */
+    const copiesNow = (former, blocks)=>former.copiesOf([...rt.regions].map(
+        ({ entry, targets, stops, bases })=>former.formAt(entry, { targets, stops, bases })),
+    new Map(blocks.map(([start, count])=>[start, count])), [...rt.regions].map(formOf));
+    const { codePages, emitLayout, entries, found, layout, memory, pages,
         profiling, read, settings, table, transfersCounted, view
     } = /** @type {import('./state.js').Base} */ (state);
     const transferChecks = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.checkTransfers
@@ -229,10 +231,6 @@ export function createDiagnostics(state){
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
         onceStops: 0,
-        // By the maps of the images' functions (`by-function.js`): the starts formed first; the
-        // hot blocks a map does not know, those at another x87 top, and those whose start has
-        // not run; the stops given regions, and to how many.
-        byFunction: { starts: 0, unknown: 0, otherTop: 0, notRun: 0, stops: 0, stopped: 0 },
         unrunStops: 0,
         formedBlocks: 0,
         formedHeld: 0,
@@ -322,6 +320,10 @@ export function createDiagnostics(state){
         // With `timings`: the worker's busy time by part - emitting, encoding,
         // compiling its modules, and hashing and packing them for the store.
         workerEmitMs: 0, workerEncodeMs: 0, compileMs: 0, workerPackMs: 0,
+        // With `emitRust`: what each emitter took on the workers, and why the Rust left the rest.
+        emitters: noEmitters(),
+        // Work that waited for a translator to be there, none lent or none loaded.
+        noTranslator: { ms: 0, longestMs: 0, times: 0 },
     };
     /**
      * The engine thread's long holds, host milliseconds: what a guest thread
@@ -335,8 +337,8 @@ export function createDiagnostics(state){
      * @type {Record<string, { times: number, longestMs: number }>} */
     const heldBy = {};
     /** Where an address asked for and not translated stands (`hotWaits`): the first that fits.
-     * @param {number} address */
-    const standingOf = address=>{
+     * @param {number} address @param {string} left  why it waits no more (`hotWaits.left`) */
+    const standingOf = (address, left)=>{
         const tops = Array.from({ length: 8 }, (_, top)=>top);
         const heat = Math.max(...tops.map(top=>rt.candidates.heatOf(address, top)));
         const barren = rt.barrenAt(address);
@@ -347,7 +349,7 @@ export function createDiagnostics(state){
                         : tops.some(top=>rt.entries.entryOf(address, top) >= 0)
                             ? 'has an entry of another\'s'
                             : rt.entries.isBlocked(address) ? 'a region\'s block with no entry'
-                                : 'turned away, not asked for since';
+                                : `not asked for since it was ${left || 'let go'}`;
     };
     /** @param {string} what @param {number} since @param {number} [floorMs] */
     const noteStall = (what, since, floorMs = 5)=>{
@@ -478,7 +480,8 @@ export function createDiagnostics(state){
                     : 'translated since';
             }
         }
-        if (typeof read === 'function' && 'refused' in decode(byte=>read(byte), address))
+        if (typeof read === 'function' && rt.former !== null
+            && 'refused' in rt.former.decode(byte=>read(byte), address))
         {
             return 'refused';
         }
@@ -513,9 +516,16 @@ export function createDiagnostics(state){
      * to take on every look at the diagnostics, so the answer stands for
      * `FORMS_EVERY_MS`.
      *
+     * Null where this thread has no emitter: not measured.
+     *
      * @param {[number, number, number, number][]} blocks  `blockCounts`
      */
     const hotForms = blocks=>{
+        const { emitter, former } = rt;
+        if (emitter === null || former === null)
+        {
+            return null;
+        }
         const now = performance.now();
         if (formsTaken !== null && now - formsTaken.at < FORMS_EVERY_MS)
         {
@@ -560,14 +570,13 @@ export function createDiagnostics(state){
                 break;
             }
             held += count;
-            jobs.push({ region: formRegion(read, record.entry, { ...formHere, records: true,
-                translatable: rt.formableFrom(record.entry), ...formedWith(record) }),
-            entryTop: record.entryTop, checked: record.checked === true,
-            copies: record.copies === true, ...rt.precisionJob(record) });
+            jobs.push({ region: former.formedNow(record, true),
+                entryTop: record.entryTop, checked: record.checked === true,
+                copies: record.copies === true, ...rt.precisionJob(record) });
         }
         const forms = { ...profileForms(jobs.map(job=>job.region), executions,
-            note=>emitBatch(jobs, emitLayout, found, { ...rt.emitOptions(), blockProfile: false,
-                countTransfers: false, timings: false, expansion: note })),
+            note=>emitter.emitBatch(jobs, emitLayout, found, { ...rt.emitOptions(),
+                blockProfile: false, countTransfers: false, timings: false, expansion: note })),
         held: total > 0 ? held / total : 0 };
         // Asked before anything ran, the answer costs nothing and is not one to keep.
         formsTaken = total > 0 ? { at: now, forms } : null;
@@ -790,6 +799,11 @@ export function createDiagnostics(state){
             // From a translator's answer until the engine had its module, waits and all.
             compileMs: counts.compileMs,
             workerPackMs: counts.workerPackMs,
+            // Said as zeroes too: none taken yet is not the same as not asked for.
+            ...settings.emitRust === false ? {} : { emitters: counts.emitters,
+                // By worker, the bytes of the program's memory its emitter lies in.
+                rustRooms: rt.translators.map(({ rust })=>rust?.bytes ?? 0) },
+            noTranslator: rt.translatorWaits(),
             inFlightMs: counts.inFlightMs,
             behindMs: counts.behindMs,
             queueMax: counts.queueMax,
@@ -837,6 +851,7 @@ export function createDiagnostics(state){
             heldBack: counts.heldBack,
             // Regions' functions a translator compiled before the program came to them.
             compiledAhead: counts.compiledAhead,
+            aheadWorkers: rt.aheadWorkers(),
             firstCalls: { ...counts.firstCalls, left: counts.leftToCall },
             waitedCompiled: counts.waitedCompiled,
             // Stored modules a translator read, cut and compiled (`makeStored`).
@@ -925,7 +940,6 @@ export function createDiagnostics(state){
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
-            byFunction: { ...counts.byFunction },
             // Code new regions did not take in because it never ran (`first-form.js`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
@@ -948,7 +962,6 @@ export function createDiagnostics(state){
             worker: /** @type {'ready' | 'loading' | 'none'} */ (rt.translatorReady() ? 'ready'
                 : rt.translatorLoading() ? 'loading' : 'none'),
             translators: rt.translators.length,
-            imageScans: rt.imageScans.figures(),
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
             // Batches back and not yet published, regions whose large function is compiled now.
@@ -987,7 +1000,7 @@ export function createDiagnostics(state){
                     ...rt.seen === null ? {} : { formedReach: reachRows(rt.formedReach,
                         new Map(blocks.map(([address, count])=>[address, count])), rt.seen),
                     formedPast: rt.formedPast,
-                    stopRows: stopRows(rt.unrunHulls,
+                    stopRows: stopRows(rt.former?.unrunHulls ?? [],
                         new Map(blocks.map(([address, count])=>[address, count]))) } }
                 : {}),
             // Transfers that left a placed module through the table, as it
@@ -1021,9 +1034,8 @@ export function createDiagnostics(state){
             // With `checkStale`, the regions still published whose bytes no
             // longer form as they did: translated code a write did not drop.
             ...(settings.checkStale ? { staleRegions: [...rt.regions]
-                .filter(record=>formRegion(read, record.entry, { ...formHere,
-                    translatable: rt.formableFrom(record.entry), ...formedWith(record) }).hash
-                    !== record.hash)
+                .filter(record=>rt.former !== null
+                    && rt.former.formedNow(record).hash !== record.hash)
                 .map(record=>`0x${record.entry.toString(16)}`) } : {}),
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
                 ? { storeTrace } : {}),
@@ -1043,11 +1055,8 @@ export function createDiagnostics(state){
                 ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance, {
                     fnOf: ({ slots })=>(slots.length > 0 ? entries.fnOf(slots[0]) : undefined),
                     ageOf: ({ entry })=>rt.entered.ageOf(entry) }) } : {},
-            ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
-                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
-            new Map((blocks || []).map(([start, count])=>[start, count])),
-            [...rt.regions].map(formOf)) }
-                : {},
+            ...spanned && settings.copyCauses && rt.former !== null
+                ? { copies: copiesNow(rt.former, blocks || []) } : {},
             // Pages of stubs: regions from elsewhere stop at them (`STUB_WRITES`).
             stubPages: [...rt.dropped.values()].filter(one=>one.costs >= rt.STUB_WRITES).length,
             // The top untranslated-exit targets over the whole run (or the

@@ -15,23 +15,26 @@
  * (`readOnAWay`): the first pass takes a dispatch to go anywhere, whatever label it was given.
  */
 
-import { CallStack } from './calls.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MODE_64 } from '../decode/decoder.js';
 import { formRegion } from '../region.js';
-import { ownLayout, placedLayout, sharedLayout } from '../runtime/layout.js';
+import { inRun, ownLayout, placedLayout, sharedLayout } from '../runtime/layout.js';
 import { nested, pool, program, stacked } from '../testing/long-machine.js';
 import { CODE, POOL, bodyOf, preambleOf, programBytes, random } from '../testing/sequences.js';
 import { decodeFunctions, readAfterMarksIn } from '../testing/wasm-liveness.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { UNWRITTEN_MARK } from './memory.js';
-import { emitRegion, finishModule, prepareModule } from './region.js';
+import { emitRegion } from './region.js';
+import { finishModule, prepareModule } from './module.js';
+import { CallStack } from '../runtime/state-places.js';
 
 const IMAGE_BASE = 0x401000;
 const RAM = 16 << 20;
+/** Where a flat program's RAM lies in the run's memory. */
+const RUN = { at: 2 * RAM, bytes: RAM };
 /** Regions an image gives, breadth first from its entry. */
 const REGIONS = 24;
 const CALLS = { hash: true, callReturn: true, looseStacks: true };
@@ -48,7 +51,8 @@ const placed = (/** @type {object} */ more)=>placedLayout(sharedLayout(ownLayout
  * @type {Record<32 | 64, Record<string, () => Variant>>} */
 const VARIANTS = {
     32: {
-        flat: ()=>({ layout: ownLayout({ ramSize: RAM }), options: { ...CALLS, flat: true } }),
+        flat: ()=>({ layout: inRun(ownLayout({ ramSize: RAM, ramBase: 0, stateAt: RAM }), RUN),
+            options: { ...CALLS, flat: true } }),
         framed: ()=>({ layout: ownLayout({ ramSize: RAM }), options: CALLS }),
         'in a space': ()=>({ layout: placed({}), options: { ...CALLS, atomic: true } }),
         'its deltas looked up': ()=>({ layout: ownLayout({ ramSize: RAM }), options: CALLS,
@@ -56,8 +60,6 @@ const VARIANTS = {
         precise: ()=>({ layout: ownLayout({ ramSize: RAM }), options: { precise: true } }),
     },
     64: {
-        flat: ()=>({ layout: ownLayout({ ramSize: RAM, bits: 64 }),
-            options: { ...CALLS, flat: true } }),
         framed: ()=>({ layout: ownLayout({ ramSize: RAM, bits: 64 }), options: CALLS }),
         'in a space': ()=>({ layout: placed({ bits: 64, space: 8 * 2 ** 30 }),
             options: { ...CALLS, atomic: true } }),

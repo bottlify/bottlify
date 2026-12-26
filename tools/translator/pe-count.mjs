@@ -199,11 +199,11 @@ const toldBy = ({ exits, regions, moduleBytes, prediction })=>{
     reforms: prediction?.reforms ?? null, callees: prediction?.callees ?? null };
 };
 
-/** The word past the state block that says how far a run reaches (cork's `WRAP_WORD`). */
-const WRAP_WORD = 4092;
+/** The word past the state block that says how far a run reaches (cork's `RUN_TOP_WORD`). */
+const RUN_TOP_WORD = 4092;
 
 /** Cork's settings for a count: the guest's clock, all of it on one thread. */
-const COUNTED = { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 };
+const COUNTED = { clock: 'virtual', worker: false };
 
 /**
  * Where a process's state block has what `causesOf` asks, by offsets from its start.
@@ -213,10 +213,10 @@ const COUNTED = { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 };
 const stateOf = (layout, pageFlags)=>{
     const { regs, xmm, flagRecord, bits = 32 } = layout;
     const fields = Object.values(layout).flatMap(at=>(typeof at === 'number' && at >= regs
-        && at < regs + WRAP_WORD ? [at - regs] : []));
+        && at < regs + RUN_TOP_WORD ? [at - regs] : []));
     const slots = (/** @type {number} */ from, /** @type {number} */ count, /** @type {number} */
         step)=>Array.from({ length: count }, (_, k)=>from - regs + k * step);
-    return { flags: pageFlags - regs, end: WRAP_WORD, state: [...fields,
+    return { flags: pageFlags - regs, end: RUN_TOP_WORD, state: [...fields,
         ...slots(regs, bits / 4, bits / 8), ...slots(xmm, bits / 4, 16),
         ...slots(flagRecord, 8, 4)] };
 };

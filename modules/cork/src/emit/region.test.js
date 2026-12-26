@@ -14,14 +14,14 @@ import { random } from '../testing/sequences.js';
 import { instructionsOf } from '../../../../tools/lib/wasm-code.mjs';
 import { formRegion, inlineReturns } from '../region.js';
 import { regionModule } from '../region-module.js';
-import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.js';
+import { Body, EMPTY, ModuleBuilder, leb128s64 } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { LocalSet } from '../wasm/local-set.js';
 import { ownLayout, placedLayout, sharedLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
-import {
-    Controls, Exit, Local, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
-    prepareModule,
-} from './region.js';
+import { Controls, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure }
+    from './region.js';
+import { Exit, Local, prepareModule } from './module.js';
 import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
 import { describeAccesses } from './memory.js';
 import { closeTables, listOf, openTables } from './workspace.js';
@@ -1380,7 +1380,7 @@ test('only an access\'s page test is hinted, and not inside another guard', t=>{
     assert.equal(emitter.guardAt, -1);
 });
 
-test('a state block without a flag record, or a 64-bit one without SIMD, is refused', ()=>{
+test('a state block without a flag record, or an engine without SIMD, is refused', ()=>{
     const host = { simd: true, tailCalls: true, defaultNaNNegative: false };
     const layout = ownLayout({ ramSize: 1 << 24, bits: 64 });
     assert.throws(()=>prepareModule(new ModuleBuilder(), { ...layout, flagRecord: -1 }, host, {}),
@@ -1388,8 +1388,11 @@ test('a state block without a flag record, or a 64-bit one without SIMD, is refu
     const narrow = ownLayout({ ramSize: 1 << 24 });
     assert.throws(()=>prepareModule(new ModuleBuilder(), { ...narrow, flagRecord: -1 }, host, {}),
         /needs a flag record/);
-    assert.throws(()=>prepareModule(new ModuleBuilder(), layout, { ...host, simd: false }, {}),
-        /needs SIMD/);
+    for (const of of [layout, narrow])
+    {
+        assert.throws(()=>prepareModule(new ModuleBuilder(), of, { ...host, simd: false }, {}),
+            /no WebAssembly SIMD/);
+    }
     prepareModule(new ModuleBuilder(), layout, host, {});
 });
 
@@ -1531,7 +1534,7 @@ test('prepared imports depend only on the ABI and stay independent of later decl
         const bits = flag() ? 32 : 64;
         const layout = { ...ownLayout({ bits, ramSize: (2 + i) << 20 }),
             placed: flag(), shared: flag() };
-        const features = { simd: bits === 64 || flag(), tailCalls: flag() };
+        const features = { simd: true, tailCalls: flag() };
         const options = { hash: flag(), trapPort: flag() ? 0x80 : undefined };
         const memory = { shared: flag(), maxPages: 512 + i };
         const first = new ModuleBuilder();

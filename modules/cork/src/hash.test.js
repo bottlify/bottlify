@@ -6,10 +6,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, fnv1aString, positionStep } from './hash.js';
+import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, fnv1aString,
+    hexOf, positionStep } from './hash.js';
 import { moduleDigest } from './runtime/cache.js';
-import { layoutId } from './runtime/layout.js';
-import { fingerprint, maskedFingerprint } from './helpers.js';
+import { PLACES, layoutId, placesHash } from './runtime/layout.js';
+import { fingerprint, maskedFingerprint } from './fingerprint.js';
 import { hashOfPlan, hashPlan, hashRegion } from './region.js';
 
 /** xorshift32: the same inputs every run. @param {number} seed */
@@ -42,9 +43,10 @@ function moduleDigestBefore(bytes){
         + `-${bytes.length.toString(16)}`;
 }
 
-/** runtime/layout.js. @param {Record<string, number | string>} fields */
+/** runtime/layout.js, with the places ahead of the fields, which it hashes since.
+ * @param {Record<string, number | string>} fields */
 function layoutIdBefore(fields){
-    let hash = 0x811c9dc5;
+    let hash = placesHash(PLACES);
     for (const key of Object.keys(fields).sort())
     {
         for (const char of `${key}=${fields[key]};`)
@@ -236,5 +238,14 @@ test('a region hashes as its plan does, walked without one', ()=>{
             entrySize: next(2) === 0 ? 8 : undefined }));
         const region = /** @type {any} */ ({ blocks, tables });
         assert.equal(hashRegion(read, region), hashOfPlan(read, hashPlan(region)));
+    }
+});
+
+test('two words are sixteen digits, their zeros and signs too', ()=>{
+    for (const [high, low] of [[0, 0], [0xffffffff, 1], [0x80000000, 0x0a0b0c0d], [-1, -2],
+        [0x1234567, 0x89abcdef]])
+    {
+        assert.equal(hexOf(high, low), [high, low].map(word=>
+            (word >>> 0).toString(16).padStart(8, '0')).join(''));
     }
 });

@@ -13,7 +13,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from '../machine.js';
-import { formRegion, formedWith } from '../region.js';
+import { formRegion } from '../region.js';
+import { formedWith } from '../region-told.js';
 
 const MAIN = 0x1000;
 const F = 0x3000;
@@ -38,7 +39,7 @@ const G_CODE = [0x83, 0xc3, 0x64, 0xc3];
 
 /** @param {Record<string, unknown>} config */
 async function run(config){
-    const m = createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, ...config } });
+    const m = await createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, ...config } });
     try
     {
         m.load(MAIN, MAIN_CODE);

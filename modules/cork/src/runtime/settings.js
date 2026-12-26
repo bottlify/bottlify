@@ -19,9 +19,9 @@
  */
 
 import { FIRST_CALL_BYTES } from './compiled-ahead.js';
-import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
-import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
+import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region-limits.js';
+import { CallStack } from './state-places.js';
 
 /**
  * @typedef {Object} Setting
@@ -42,12 +42,18 @@ export const SETTINGS = {
             + ' core for a process whose threads run on several executors over one memory.' },
     trapPort: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The I/O port whose `out` is the host\'s call.' },
-    worker: { kind: 'host', value: undefined,
+    worker: { kind: 'host', value: /** @type {boolean | 'here' | undefined} */ (undefined),
         shown: 'on where `Worker` exists, unless `feed` is `\'slice\'`',
         doc: 'Emit and compile in translation workers; `false` translates on the calling'
-            + ' thread.' },
+            + ' thread. `\'here\'`: the translator by the Rust a worker has, on this thread, for'
+            + ' tests in Node (`translator-here.js`).' },
     workerUrl: { kind: 'host', value: undefined, shown: 'beside the runtime',
         doc: 'Where `translator.worker.js` is, when a bundler moves it.' },
+    openAhead: { kind: 'test',
+        value: /** @type {(() => Promise<import('./translator.js').WorkerAdapter | null>) | undefined} */ (
+            undefined),
+        shown: '`ahead.worker.js`',
+        doc: 'Opens the worker that compiles functions ahead (`ahead-compiler.js`).' },
     // Translation workers the runtime opens itself, each with a batch of its
     // own out: a loading phase keeps one busy most of the time with work
     // queued behind its batch. 0 with a worker: none opened here, a host's
@@ -208,7 +214,8 @@ export const SETTINGS = {
     interpretRange: { kind: 'debug', value: /** @type {[number, number] | null} */ (null),
         shown: 'none', doc: '`[from, to)`: addresses left to the interpreter.' },
     wasmInterpreter: { kind: 'debug', value: undefined, shown: '`true`',
-        doc: '`false` runs the JavaScript interpreter alone (the core\'s host).' },
+        doc: '`false` runs what is not translated on the interpreter in JavaScript, the reference'
+            + ' the wasm one is tested against (the core\'s host).' },
     // Everything the translator relaxes for speed kept exact instead: off, what
     // the cheapest code leaves there; on, what the instruction model leaves.
     // Off, as games run: the tests and the hardware corpus turn it on.
@@ -225,25 +232,23 @@ export const SETTINGS = {
             + ' no table read; the frame table where none is had, and in a region that keeps'
             + ' missing the run. `false` keeps every process to the table; `true`, named, has the'
             + ' run on JavaScriptCore too.' },
-    // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
+    // Left unset, a read is compared with the run's ends (one branch for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on
     // (`readsFaulted`): a program that never goes near one pays nothing.
     checkReads: { kind: 'debug', value: /** @type {boolean | undefined} */ (undefined),
         shown: 'unset',
         doc: '`true` tests every read\'s pages from the start, `false` never closes a page;'
-            + ' unset, reads are wrapped into RAM until the program first faults on a closed'
-            + ' page, and tested from then on.' },
+            + ' unset, a read is compared with the ends of the run, or its frame looked up, until'
+            + ' the program first faults on a closed page, and its page tested from then on.' },
+    // Long mode always tests it (`prepareAddress` in emit/simd.js).
+    alignedVectors: { kind: 'debug', value: false,
+        doc: '`true` has 32-bit code fault, as a processor does, where the 16-byte operand of an'
+            + ' SSE instruction other than an unaligned move lies off its boundary.' },
     // A stack holds no code unless a program runs code there; the runtime
     // switches it off for good once translated code lies on one (`noteStack`).
     looseStacks: { kind: 'debug', value: true,
         doc: '`false` tests the pages of every store through `esp`.' },
-    // A call out of a region a wasm call, and the region going on after the
-    // `ret` that comes back to it, rather than a transfer through the entry
-    // hash each way (`callAndReturn` in emit/integer.js).
-    callReturn: { kind: 'debug', value: true,
-        doc: '`false` makes every call and return out of a region a transfer through the'
-            + ' entry hash.' },
     leafCalls: { kind: 'debug', value: true,
         doc: '`false` forms no leaf callee into its caller.' },
     // A region formed where others hold its code goes to them (`translated-once.js`).
@@ -251,19 +256,6 @@ export const SETTINGS = {
         doc: '`false` forms a region whole wherever other regions hold its code, rather than'
             + ' stopping where they have an entry outside the loops left once it stops at code'
             + ' that never ran.' },
-    // Regions by the functions a scan of the image found (`by-function.js`); with either, an
-    // image whose code runs hot is scanned (`image-scans.js`).
-    functionStarts: { kind: 'debug', value: false,
-        doc: '`true` forms a function from its start once code inside it runs hot, where a scan'
-            + ' of the program\'s image knows the function.' },
-    functionStops: { kind: 'debug', value: false,
-        doc: '`true` stops a region at a block of its function that another region holds, on no'
-            + ' loop of the function, where a scan of the program\'s image knows it.' },
-    // A tail of 132 bytes others held was entered from its function at each of a hot loop's
-    // calls: twice the transfers for 20 KB of wasm (`entities`, roadmap/trade-offs.md).
-    functionStopBytes: { kind: 'debug', value: 0,
-        doc: 'Bytes of code a region leaves to others by `functionStops` at least; less, and it'
-            + ' stops at none of those blocks.' },
     // A bytecode interpreter's loop was formed again for each case and each return into one.
     switchOnce: { kind: 'debug', value: true,
         doc: '`false` forms the loop round a switch again at each way into it, though little of'
@@ -279,7 +271,7 @@ export const SETTINGS = {
             + ' `memory.copy`).' },
     // An engine's own in place of a runtime's (`routineHelper`).
     helpersAlso: { kind: 'debug',
-        value: /** @type {readonly import('../helpers.js').KnownRoutine[] | undefined} */ (
+        value: /** @type {readonly import('../helper-list.js').KnownRoutine[] | undefined} */ (
             undefined),
         shown: 'none',
         doc: 'Routines told by their whole code, each a name, an operation and its bytes, and'
@@ -399,6 +391,26 @@ export const SETTINGS = {
             + ' has that, and `false`, none ever tested, is no game\'s. What the translator'
             + ' refuses is interpreted an instruction at a time, `interpretedFirst` in the'
             + ' diagnostics by why. All a region reaches is in it, not only what ran.' },
+    emitRust: { kind: 'test',
+        value: /** @type {boolean | 'counted' | 'layers' | 'alone'} */ (false),
+        doc: 'The emitter in Rust asked first for each region a translation worker emits,'
+            + ' the JavaScript taking what it leaves: the same modules (`emitters` in the'
+            + ' diagnostics). Each worker takes 1 MiB of the run\'s memory for it, and up to'
+            + ' 8 once a region needs them. `\'counted\'`: the JavaScript alone, counted'
+            + ' as with it;'
+            + ' `\'layers\'`: what the regions left need counted too, which makes garbage;'
+            + ' `\'alone\'`: neither the workers nor the threads that run the program load an'
+            + ' emitter in JavaScript (`index-rust.js`), which is what `@bottlify/core` asks for in'
+            + ' a page\'s run (decision A366); what waits for a'
+            + ' translator is interpreted meanwhile, and what the Rust has no code for is a loss'
+            + ' and the interpreter\'s, as is all of it where no translator can be opened.' },
+    // A call out of a region a wasm call, and the region going on after the
+    // `ret` that comes back to it, rather than a transfer through the entry
+    // hash each way (`callAndReturn` in emit/integer.js).
+    callReturn: { kind: 'test', value: true,
+        doc: '`false` makes every call and return out of a region a transfer through the'
+            + ' entry hash: the reference the JavaScript emitter\'s calls are held to. Refused'
+            + ' with `emitRust: \'alone\'`, and by Bottlify, which never runs so.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
@@ -549,8 +561,6 @@ export const SETTINGS = {
             + ' its code to the interpreter tier.' },
     sliceMs: { kind: 'test', value: undefined, shown: '8',
         doc: 'How long an interpreting slice may take.' },
-    wasmInterpreterAfter: { kind: 'test', value: undefined, shown: '8192',
-        doc: 'Work the JavaScript interpreter does before the wasm tier takes over.' },
     clock: { kind: 'test', value: /** @type {'host' | 'virtual' | undefined} */ (undefined),
         shown: '`host`',
         doc: 'The clock the cork host and the translator decide by. `virtual`: the'
@@ -591,6 +601,30 @@ export const DEFAULTS = valuesOf(SETTINGS);
  *     firstCallBytes?: number }>} */
 const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
     firstCallBytes: Infinity } };
+
+/** What only the emitter in JavaScript does, or the thread that runs the program with it: by
+ * setting, the values that ask for it.
+ * @type {Record<string, (value: any) => boolean>} */
+const BY_JAVASCRIPT = { callReturn: value=>value === false, formsApart: value=>value === false,
+    blockProfile: value=>value === true, leaveOut: value=>value?.length > 0,
+    interpretRange: value=>Boolean(value), traceStore: value=>value === true };
+
+/** A run by the Rust alone is refused what it has nobody for: with no region formed all of it was
+ * interpreted, and nothing said so. @param {Record<string, any>} settings */
+export function refuseWithoutJavaScript(settings){
+    if (settings.emitRust !== 'alone')
+    {
+        return;
+    }
+    for (const name in BY_JAVASCRIPT)
+    {
+        if (BY_JAVASCRIPT[name](settings[name]))
+        {
+            throw new Error(`cork: ${name}: ${settings[name]} is the JavaScript emitter's, which`
+                + ' emitRust: \'alone\' runs without');
+        }
+    }
+}
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){

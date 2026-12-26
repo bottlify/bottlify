@@ -17,7 +17,7 @@
  * after the operation.
  */
 
-import { CF, OF, PF, SF, ZF } from './decode/table.js';
+import { CF, OF, PF, SF, ZF } from './decode/flag-bits.js';
 import { flagsDefined } from './decode/flag-word.js';
 import { isDoubleNaN, isSingleNaN, narrowNaN, widenNaN } from './nan-bits.js';
 

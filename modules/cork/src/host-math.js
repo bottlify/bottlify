@@ -8,10 +8,15 @@
  * interpreter in wasm and translated code take in place of `Math`'s own.
  */
 
-import { Body, EMPTY, ModuleBuilder, ValType } from './wasm/encoder.js';
+/** `keepingSign`'s module, in base64: `Math.atan2`, and -0 for a zero of a `y` below zero.
+ * Bytes, as a thread that emits by the Rust has no encoder; `host-math.test.js` makes the same. */
+export const ATAN2_BYTES =
+    'AGFzbQEAAAABBwFgAnx8AXwCDgEETWF0aAVhdGFuMgAAAwIBAAYBAAcJAQVhdGFuMgABCQEACjQBMgEBfCAAIAEQ'
+    + 'ACICRAAAAAAAAAAAYSAARAAAAAAAAAAAY3EEQEQAAAAAAAAAgA8LIAIL';
 
-/** The wasm opcodes it is made of. */
-const F64_EQ = 0x61, F64_LT = 0x63, I32_AND = 0x71;
+/** A module kept as text. @param {string} base64 */
+export const moduleOf = base64=>new WebAssembly.Module(
+    Uint8Array.from(atob(base64), letter=>letter.charCodeAt(0)));
 
 /**
  * `host`, or over it where it loses the sign of a result that underflows - Chrome 159 answers
@@ -25,23 +30,8 @@ const F64_EQ = 0x61, F64_LT = 0x63, I32_AND = 0x71;
 export const signedAtan2 = host=>(Object.is(host(-5e-324, 3), -0) ? host : keepingSign(host));
 
 /** @param {(y: number, x: number) => number} host @returns {(y: number, x: number) => number} */
-export function keepingSign(host){
-    const { f64 } = ValType;
-    const m = new ModuleBuilder();
-    const type = m.type({ params: [f64, f64], results: [f64] });
-    const atan2 = m.importFunction('Math', 'atan2', type);
-    const y = 0, x = 1, angle = 2;
-    const b = new Body();
-    b.localGet(y).localGet(x).call(atan2).localTee(angle);
-    // Of x above zero alone: past it the angle is near pi, and no zero.
-    b.f64const(0).op(F64_EQ).localGet(y).f64const(0).op(F64_LT).op(I32_AND);
-    b.if(EMPTY).f64const(-0).return().end();
-    b.localGet(angle);
-    m.function(type, [f64], b, { exportAs: 'atan2' });
-    return /** @type {any} */ (new WebAssembly.Instance(new WebAssembly.Module(
-        /** @type {Uint8Array<ArrayBuffer>} */ (m.toBytes())), { Math: { atan2: host } }).exports
-        .atan2);
-}
+export const keepingSign = host=>/** @type {any} */ (
+    new WebAssembly.Instance(moduleOf(ATAN2_BYTES), { Math: { atan2: host } }).exports.atan2);
 
 /** This host's, with the sign. */
 export const atan2 = signedAtan2(Math.atan2);

@@ -19,9 +19,10 @@
 import { bufferNow } from './buffer-now.js';
 import { CallSamples } from './call-samples.js';
 import { storedIn } from './stored-functions.js';
-import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
+import { relinkPages } from './emit-jobs.js';
+import { relinkJob } from './relink-job.js';
 import { readableFrameOffset } from './pages.js';
-import { formAgain } from './first-form.js';
+import { CallProfile } from './state-places.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Placed} Placed */
@@ -170,7 +171,7 @@ export function createRelink(state){
     const { clock, codeBase, codeShared, emitLayout, entries, formOptions, found,
         layout, ramOf, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitOptions,
-        finishBatch, forgetClosed, formAt, freeTranslator, logOf, placedLive,
+        finishBatch, forgetClosed, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stampOf, translatorReady
     } = rt;
     /** The chunks of running regions a relink still has to gather, or null between
@@ -201,6 +202,9 @@ export function createRelink(state){
     // A partial adoption leaves batches holding functions that moved. A later lookup
     // can miss while we wait for the claim, but those batches still need a relink.
     let adoptionLeft = false;
+    /** Whether a region published goes to a module relinked here: one another runtime relinked is
+     * known by its key and stored nowhere. @param {{ store: any, key?: string } | undefined} to */
+    const ownRelink = to=>to !== undefined && (to.store !== null || to.key === undefined);
     /** Whether a region of a relink is with a translator, or back and not published: asked at
      * every batch published. */
     const relinkOut = ()=>{
@@ -216,7 +220,7 @@ export function createRelink(state){
             const { waiting } = rt.toPublish[i];
             for (let k = 0; k < waiting.length; k++)
             {
-                if ((waiting[k].relink?.store ?? null) !== null)
+                if (ownRelink(waiting[k].relink))
                 {
                     return true;
                 }
@@ -373,6 +377,11 @@ export function createRelink(state){
     const pagesFor = (pageSets, here = false)=>{
         if (here || isShared(ramOf.buffer))
         {
+            if (Array.isArray(pageSets) && pageSets.length === 0)
+            {
+                return { given: { ram: relinkPages(bufferNow(ramOf), layout, []) },
+                    transfer: [] };
+            }
             const pages = new Set();
             for (const set of pageSets)
             {
@@ -526,12 +535,17 @@ export function createRelink(state){
         {
             return nextPortion(store);
         }
-        if (adopting !== null || relinkQueue !== null || stored === storedSeen || store === null)
+        if (adopting !== null || relinkQueue !== null || stored === storedSeen)
         {
             return adopting !== null;
         }
         storedSeen = stored;
         quietElsewhere = true;
+        if (store === null)
+        {
+            // Its modules are kept nowhere to be taken: only that the program is quiet is known.
+            return false;
+        }
         const waiting = [...regions].filter(record=>!record.linked);
         if (waiting.length === 0)
         {
@@ -597,7 +611,7 @@ export function createRelink(state){
      * @returns {boolean} whether there is a queue: not where another's modules are taken first
      */
     const relinkBegins = store=>{
-        if (store !== null && !settings.relinkUnrun)
+        if (!settings.relinkUnrun)
         {
             // Not one the program had no time to come to: a relink may begin among new code.
             const since = rt.corkRetired - settings.relinkQuiet;
@@ -637,7 +651,7 @@ export function createRelink(state){
      * of translated code, the running regions go in chunks of `relinkRegions` to be
      * formed again and emitted into one module each -- on the worker if there is one.
      * One executor of a process relinks at a time (`claimRelink`), each first taking
-     * what the others relinked (`relinkedElsewhere`).
+     * what the others relinked (`relinkedElsewhere`), where a store keeps it.
      *
      * @param {any} store @returns {boolean} whether a chunk was taken this call
      */
@@ -673,7 +687,7 @@ export function createRelink(state){
             // shortcut: an executor whose thread went while relinking keeps the claim, and
             // the others relink no more, though a pool lends each a translator for it now and
             // then (`relinkDue`); a claim with an age, if a run shows it.
-            if (codeShared !== null && store !== null)
+            if (codeShared !== null)
             {
                 if (!codeShared.claimRelink())
                 {
@@ -1137,7 +1151,7 @@ export function createRelink(state){
      */
     const sampleCalls = ()=>{
         const words = view();
-        if (words.getUint32(profileAt, true) === 0)
+        if (words.getUint32(profileAt + CallProfile.ASKED, true) === 0)
         {
             // The count runs on from the reading before: begun again here, the
             // hash kept the same calls of every stretch that began at the same
@@ -1149,19 +1163,19 @@ export function createRelink(state){
             // there are is not the count's to say.
             for (let i = 0; i < 16; i++)
             {
-                words.setUint32(profileAt + 8 + i * 8, 0, true);
+                words.setUint32(profileAt + CallProfile.SITE + i * 8, 0, true);
             }
-            words.setUint32(profileAt, 1, true);
+            words.setUint32(profileAt + CallProfile.ASKED, 1, true);
             return;
         }
-        words.setUint32(profileAt, 0, true);
+        words.setUint32(profileAt + CallProfile.ASKED, 0, true);
         if (++readings % CALL_WINDOW === 0)
         {
             callSamples.sweep();
         }
         for (let i = 0; i < 16; i++)
         {
-            const site = words.getUint32(profileAt + 8 + i * 8, true);
+            const site = words.getUint32(profileAt + CallProfile.SITE + i * 8, true);
             if (site === 0)
             {
                 continue;
@@ -1171,7 +1185,7 @@ export function createRelink(state){
             {
                 continue;
             }
-            callSamples.add(words, profileAt + 8 + i * 8);
+            callSamples.add(words, profileAt + CallProfile.SITE + i * 8);
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
             {
                 const log = logOf(site);
@@ -1268,7 +1282,9 @@ export function createRelink(state){
             return { ...rt.firstOf(entry, entryTop), again, ...as };
         }
         const formedAt = clock();
-        const made = rt.withTables(()=>formAgain(told=>formAt(entry, told), again), ()=>null);
+        const { former } = rt;
+        const made = former === null ? null
+            : rt.withTables(former.anew, ()=>null, entry, again);
         counts.formingMs += clock() - formedAt;
         if (made === null)
         {
@@ -1284,7 +1300,7 @@ export function createRelink(state){
         noteFormedAnew(as);
         return { region, entryTop, stamp: stampOf(region), cached: null,
             ...precisionFlags(region, entryTop), loose: rt.loose, wrapped: !rt.readsChecked,
-            flat: !rt.mapped, byMap: record.byMap === true, checked: record.checked === true,
+            flat: !rt.mapped, checked: record.checked === true,
             ...as };
     };
     /** One formed again is counted, for its calls or with copies.
@@ -1470,7 +1486,7 @@ export function createRelink(state){
      */
     const reformStep = store=>{
         // A part left from the last batch is due even without new samples.
-        if (!reformDue() || !rt.mayHaveTables() && !rt.asksFirst())
+        if (!reformDue() || (rt.former === null || !rt.mayHaveTables()) && !rt.asksFirst())
         {
             return false;
         }
@@ -1547,7 +1563,7 @@ export function createRelink(state){
     const againStep = store=>{
         const formed = [];
         const apart = rt.asksFirst();
-        if (!apart && !rt.mayHaveTables())
+        if (!apart && (rt.former === null || !rt.mayHaveTables()))
         {
             return false;
         }
@@ -1615,6 +1631,10 @@ export function createRelink(state){
             return false;
         }
         const translator = freeTranslator();
+        if (translator === null && rt.emitter === null)
+        {
+            return false;
+        }
         // A region gone from the run before the relink is applied is dropped (`relinkOne`).
         const { given, transfer } = pagesFor(chunk.map(record=>rt.facts.reads(record.facts)),
             translator === null);
@@ -1639,8 +1659,8 @@ export function createRelink(state){
         }
         const relinkedAt = performance.now();
         storedHere ??= store?.recordIndex ? storedIn(store.recordIndex) : undefined;
-        const batch = rt.withTables(()=>relinkBatch(relink, emitLayout, found, emitOptions(),
-            storedHere), ()=>null);
+        const batch = rt.withTables(()=>/** @type {NonNullable<typeof rt.emitter>} */ (rt.emitter)
+            .relinkBatch(relink, emitLayout, found, emitOptions(), storedHere), ()=>null);
         if (batch === null)
         {
             return false;

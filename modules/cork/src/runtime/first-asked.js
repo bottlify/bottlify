@@ -16,17 +16,22 @@ import { FirstReader, beginJobs, endJobs, putJob } from './first-rows.js';
 import { keyOf } from './entries.js';
 import { heldTables, sameTables } from './held-reader.js';
 import { moveRow, rowMessage, rowOk } from './batch-rows.js';
-import { relinkPages } from './emit-built.js';
-import { instructionCount, releaseBlocks } from '../region.js';
+import { relinkPages } from './emit-jobs.js';
 import { createClaims, ticketOf } from './claims.js';
 import { PAGE_WORDS, createPagedWords } from './paged-words.js';
+import { AGAIN_MS } from './table-room.js';
 
 /** Of one not formed yet. @type {ReadonlySet<number>} */
 const NO_PAGES = new Set();
 
-/** Whether an address lies in one of these images. @param {{ from: number, end: number }[]} images
- * @param {number} address */
-const inOne = (images, address)=>images.some(({ from, end })=>address >= from && address < end);
+/** How many addresses are kept that a translator found nothing at. */
+const NOTHING_CAP = 1 << 12;
+/** One asked for with all it will be told of, written over as it is asked, formed and published:
+ * a field put past those an object is made with has it made longer, some at a time. */
+const FIRST = Object.freeze({ first: true, entryTop: 0, cached: null, waited: true, stamp: 0,
+    region: null, registers: undefined, wide: false, narrow: false, floats: false,
+    frameFallback: 0, ownWindows: false, loose: false, wrapped: false, flat: false,
+    checked: false });
 
 /** @param {any} state */
 export function createFirstAsked(state){
@@ -34,13 +39,17 @@ export function createFirstAsked(state){
     const { codeShared, emitLayout, entries, facts, layout, leaveOut, memory,
         profiling, ramOf, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
-    const { barrenAdd, counts, dropped, formAt, freeTranslator, candidates,
-        precisionJob, precisionNow, refused, seamStops, stackPages, stampOf } = rt;
+    const { barrenAdd, counts, dropped, freeTranslator, candidates,
+        precisionInto, precisionNow, refused, seamStops, stackPages, stampOf } = rt;
     const registers = layout.bits === 64 ? 16 : 0;
     const claimed = createPagedWords(settings.run);
     /** @type {ReturnType<typeof createClaims> | null} */
     let claims = null;
     let astray = false;
+    /** Where a translator found nothing, once. @type {Set<number>} */
+    const foundNothing = new Set();
+    /** How the job being put is compiled. */
+    const asOf = {};
     /** The batches asked of translators so far. */
     let asked = 0;
     /** Where the translators' claims lie, from the first batch asked of one; null where the
@@ -53,8 +62,14 @@ export function createFirstAsked(state){
             return null;
         }
         claims ??= createClaims(new Int32Array(buffer, at, length));
-        const before = rt.translators.flatMap(({ pending })=>
-            pending?.first?.request.around.claimed?.ticket ?? []);
+        /** @type {number[]} */
+        const before = [];
+        for (let k = 0; k < rt.translators.length; k++)
+        {
+            const { pending } = rt.translators[k];
+            const ticket = pending?.first?.request.around.claimed?.ticket;
+            ticket !== undefined && before.push(ticket);
+        }
         return { buffer, at, length, ticket: ticketOf(asked++), before };
     };
 
@@ -63,6 +78,10 @@ export function createFirstAsked(state){
      * @type {import('./held-reader.js').HeldTables | null} */
     let held = null;
     let allSeen = false;
+    let homeTried = -Infinity;
+    /** @param {import('./held-reader.js').HeldTables} tables */
+    const seesAll = ({ keys, rows, facts: words })=>!keys.includes(-1) && !rows.includes(-1)
+        && !words.includes(-1);
     /** Where the tables a translator reads lie; null where some are this thread's alone. */
     const tables = ()=>{
         const { run } = settings;
@@ -71,11 +90,30 @@ export function createFirstAsked(state){
             return null;
         }
         const { buffer } = run.memory;
-        if (held === null || held.buffer !== buffer || !sameTables(held, entries, facts))
+        if (held !== null)
+        {
+            // Grown, the memory has another: a page of a table lies where it did.
+            held.buffer = buffer;
+        }
+        if (held === null || !sameTables(held, entries, facts))
         {
             held = heldTables(entries, facts, buffer);
-            allSeen = !held.keys.includes(-1) && !held.rows.includes(-1)
-                && !held.facts.includes(-1);
+            allSeen = seesAll(held);
+        }
+        if (!allSeen && homeTried <= performance.now() - AGAIN_MS)
+        {
+            // A page the run had no room for once is this thread's alone, and where it forms
+            // nothing itself that is the end of its translating.
+            homeTried = performance.now();
+            if (entries.tablesHome() && facts.wordsHome())
+            {
+                held = heldTables(entries, facts, buffer);
+                allSeen = seesAll(held);
+            }
+            else
+            {
+                rt.lookWithRoom();
+            }
         }
         return allSeen ? held : null;
     };
@@ -103,7 +141,6 @@ export function createFirstAsked(state){
         one.loose = rt.loose;
         one.wrapped = !rt.readsChecked;
         one.flat = !rt.mapped;
-        one.byMap = rt.formsByMap(eip);
         one.checked = !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop));
         return one;
     };
@@ -111,9 +148,9 @@ export function createFirstAsked(state){
     /** A candidate as the batch carries it until it is formed; one that runs and is formed
      * again carries what for (`again`).
      * @param {number} eip @param {number} entryTop */
-    const firstOf = (eip, entryTop)=>({ first: true, entryTop, cached: null, waited: true,
-        stamp: 0, region: { entry: eip, entries: [eip], pages: NO_PAGES },
-        ...registers === 0 ? {} : { registers: registersNow() } });
+    const firstOf = (eip, entryTop)=>({ ...FIRST, entryTop,
+        region: { entry: eip, entries: [eip], pages: NO_PAGES },
+        registers: registers === 0 ? undefined : registersNow() });
 
     /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */
     const askOf = metas=>{
@@ -126,9 +163,7 @@ export function createFirstAsked(state){
                 stubs.push(page);
             }
         }
-        // A callee the translator adds is formed by the maps it is told of here, and no later one.
-        const mapped = rt.byRules ? rt.imageScans.told() : [];
-        const fresh = compileAsNow({ mapped }, -1, 0);
+        const fresh = compileAsNow({}, -1, 0);
         beginJobs();
         for (let i = 0; i < metas.length; i++)
         {
@@ -139,7 +174,7 @@ export function createFirstAsked(state){
             {
                 one.checked ||= one.replaces.checked === true;
             }
-            putJob(entry, one.entryTop, one.checked, precisionJob(one), one,
+            putJob(entry, one.entryTop, one.checked, precisionInto(one, asOf), one,
                 seamStops.get(keyOf(entry, one.entryTop)));
         }
         return { fresh, request: {
@@ -147,51 +182,62 @@ export function createFirstAsked(state){
             ram: relinkPages(bufferNow(ramOf), layout, []),
             around: { buffer: memory.buffer,
                 held: settings.translateOnce === false ? null : tables(),
-                images: settings.functionStops === true ? rt.imageScans.told() : [],
-                stopBytes: settings.functionStopBytes,
                 switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
                     : codeShared === null ? { runs: stackPages.bounds }
                         : { at: codeShared.stacksAt },
                 stubs, claimed: claimsPlace(),
-                fresh: { checked: fresh.checked, ...precisionJob(fresh) },
+                fresh: precisionInto(fresh, { checked: fresh.checked }),
                 most: settings.maxBatchRegions } } };
     };
 
+    /** No room to ask in: once there is. @param {number} entry @param {number} entryTop */
+    const notSaid = (entry, entryTop)=>{
+        rt.askWithRoom(entry, entryTop);
+        return false;
+    };
     /** Whether nothing is to be translated at an address, asked again here: its page may have
      * been shut, or half written, only as the translator read it.
      * @param {number} entry @param {number} entryTop */
-    const nothingAt = (entry, entryTop)=>rt.withTables(()=>{
-        const region = formAt(entry, {});
-        const own = region.blocks.find(block=>block.start === entry);
-        const nothing = own === undefined || instructionCount(own) === 0;
-        releaseBlocks(region);
-        return nothing;
-    }, ()=>{
-        rt.askWithRoom(entry, entryTop);
+    const nothingAt = (entry, entryTop)=>{
+        if (rt.former !== null)
+        {
+            return rt.withTables(rt.former.nothingAt, notSaid, entry, entryTop);
+        }
+        // Asked of a translator again, and taken at its word the second time.
+        const key = keyOf(entry, entryTop);
+        if (foundNothing.delete(key))
+        {
+            return true;
+        }
+        foundNothing.size >= NOTHING_CAP && foundNothing.clear();
+        foundNothing.add(key);
+        rt.askAgain({ region: { entry }, entryTop });
         return false;
-    });
+    };
 
     /**
      * The answer as a batch of regions formed here would have it: what was formed and is there
      * still, with its results. The rest are candidates again, or never one.
      * @param {any[]} metas  the batch's regions formed here, then those asked for
      * @param {any} fresh  how a callee it brought is compiled @param {any} store
-     * @param {import('./emit-built.js').BuiltBatch} batch
+     * @param {import('./emit-jobs.js').BuiltBatch} batch
      * @param {{ rows: import('./first-rows.js').FirstRows,
      *     stops: import('./first-batch.js').Formed['stops'] }} formed
-     * @returns {{ metas: any[], batch: import('./emit-built.js').BuiltBatch }}
+     * @returns {{ metas: any[], batch: import('./emit-jobs.js').BuiltBatch }}
      */
-    const formedApart = (metas, { mapped, ...fresh }, store, batch, { rows: firsts, stops })=>{
-        const kept = metas.filter(one=>one.first !== true);
+    const formedApart = (metas, fresh, store, batch, { rows: firsts, stops })=>{
+        const kept = [];
+        for (let i = 0; i < metas.length; i++)
+        {
+            metas[i].first !== true && kept.push(metas[i]);
+        }
         const known = kept.length;
         const { rows } = batch;
         let made = known;
         counts.onceStops += stops.held;
         counts.unrunStops += stops.unrun;
-        counts.byFunction.stops += stops.byMap.stops;
-        counts.byFunction.stopped += stops.byMap.stopped;
         const first = new FirstReader(firsts);
         /** @param {number} at */
         const take = at=>{
@@ -226,6 +272,12 @@ export function createFirstAsked(state){
                         barrenAdd(entry, entryTop, 'formed nothing');
                     }
                 }
+                else if (none === 'room')
+                {
+                    counts.emitters.again++;
+                    counts.noTables++;
+                    rt.askWithRoom(entry, entryTop);
+                }
                 return;
             }
             first.addRefused(refused);
@@ -253,9 +305,7 @@ export function createFirstAsked(state){
             }
             // What was asked for is what was formed from here on.
             const one = meta ?? { ...fresh };
-            const address = entry + (emitLayout.codeBase ?? 0);
             compiledFlags(one, x87);
-            one.byMap = meta === undefined ? inOne(mapped, address) : meta.byMap === true;
             one.first = one.waited = false;
             one.region = region;
             one.entryTop = entryTop;
@@ -279,7 +329,9 @@ export function createFirstAsked(state){
         one.floats = x87 && one.floats === true;
         one.checked = x87 && one.checked === true;
     };
-    return { asksFirst, firstOf, askOf, formedApart,
+    return { asksFirst,
+        /** Whether a translator does not see the tables for want of room (`tables`). */
+        tablesAway: ()=>held !== null && !allSeen, firstOf, askOf, formedApart,
         /** A key no region formed and unpublished covers any more. @param {number} key */
         unclaim: key=>claims?.release(key),
         /** No batch is out and none waits: nothing is claimed. */

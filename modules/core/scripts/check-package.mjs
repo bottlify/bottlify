@@ -51,8 +51,9 @@ export function packageProblems(files, manifest){
         'dist/vendor/manifest.json',
         // The translator, loaded by URL rather than exported: without it the
         // package starts no machine at all.
-        'dist/cork/index.js',
-        'dist/cork/translator.worker.js',
+        'dist/cork/index-rust.js',
+        'dist/cork/translator-rust.worker.js',
+        'dist/cork/ahead.worker.js',
         'LICENSE',
         'THIRD-PARTY-NOTICES.md',
     ];
@@ -61,6 +62,21 @@ export function packageProblems(files, manifest){
         if (!sizes.has(path))
         {
             problems.push(`${path}: not in the tarball`);
+        }
+    }
+    // The emitter in JavaScript is of a build of its own (`--javascript-emitter`), no package's.
+    for (const path of ['dist/cork/index.js', 'dist/cork/translator.worker.js'].filter(one=>
+        sizes.has(one)))
+    {
+        problems.push(`${path}: brings the emitter in JavaScript, which no run of a package has`);
+    }
+    // The emitter in Rust, a memory64's too, whose names carry their digests.
+    for (const name of ['cork-emit-rust', 'cork-emit-rust64'])
+    {
+        if (![...sizes].some(([path, size])=>size >= BINARY_MIN_BYTES
+            && new RegExp(`^dist/cork/${name}-[A-Z0-9]{8}\\.wasm$`).test(path)))
+        {
+            problems.push(`dist/cork/${name}-*.wasm: not in the tarball, or too small`);
         }
     }
     for (const path of OPTIONAL_VENDOR)
@@ -151,7 +167,7 @@ export function closureProblems(files, manifest, read){
 }
 
 /** A chunk's name in a built module: its hash is what tells it from a source file's. */
-const CHUNK_NAME = /\b(?:core|cork)-[\w.-]+?-[A-Z0-9]{8}\.js\b/g;
+const CHUNK_NAME = /\b(?:core|cork)-[\w.-]+?-[A-Z0-9]{8}\.(?:js|wasm)\b/g;
 
 /**
  * The chunks the built entries are split into that the tarball leaves out,
@@ -163,10 +179,10 @@ const CHUNK_NAME = /\b(?:core|cork)-[\w.-]+?-[A-Z0-9]{8}\.js\b/g;
  */
 export function chunkProblems(files, read = path=>readFileSync(join(ROOT, path), 'utf8')){
     const built = files.map(file=>file.path.replaceAll('\\', '/'))
-        .filter(path=>path.startsWith('dist/') && path.endsWith('.js'));
+        .filter(path=>path.startsWith('dist/') && /\.(?:js|wasm)$/.test(path));
     /** @type {Map<string, string>} */
     const named = new Map();
-    for (const path of built)
+    for (const path of built.filter(file=>file.endsWith('.js')))
     {
         for (const [name] of read(path).matchAll(CHUNK_NAME))
         {

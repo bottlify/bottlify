@@ -27,11 +27,13 @@
  * absolute address in `disp`.
  */
 
-import {
-    ByMod, CONDITIONS, DF, Group, I, ONE_BYTE, Prefixed, SYS, THREE_BYTE_38, THREE_BYTE_3A,
-    TWO_BYTE, X87,
-} from './table.js';
+import { MODE_64 } from './mode.js';
+import { ByMod, CONDITIONS, Group, I, ONE_BYTE, Prefixed, SYS, THREE_BYTE_38, THREE_BYTE_3A,
+    TWO_BYTE, X87 } from './table.js';
+import { DF } from './flag-bits.js';
 import { flagWordOf } from './flag-word.js';
+
+export { MODE_64 };
 
 /** The longest an instruction may be; the processor faults past it. */
 const MAX_LENGTH = 15;
@@ -143,30 +145,30 @@ export const LOCKABLE = new Set(['add', 'adc', 'and', 'btc', 'btr', 'bts', 'cmpx
  * call and jump, les/lds (the VEX prefixes there, and this processor has no
  * AVX), into, aam/aad and salc. 40..4F are REX prefixes and 63 is movsxd.
  */
-const LONG_INVALID = new Set([0x06, 0x07, 0x0e, 0x16, 0x17, 0x1e, 0x1f, 0x27, 0x2f, 0x37, 0x3f,
-    0x60, 0x61, 0x62, 0x82, 0x9a, 0xc4, 0xc5, 0xce, 0xd4, 0xd5, 0xd6, 0xea]);
+export const LONG_INVALID = new Set([0x06, 0x07, 0x0e, 0x16, 0x17, 0x1e, 0x1f, 0x27, 0x2f, 0x37,
+    0x3f, 0x60, 0x61, 0x62, 0x82, 0x9a, 0xc4, 0xc5, 0xce, 0xd4, 0xd5, 0xd6, 0xea]);
 
 /**
  * In long mode, the near branches: their operand size is 64 bits whatever
  * the prefixes say (as Intel's processors decode them), and their offset
  * stays 8 or 32 bits, sign-extended.
  */
-const LONG_BRANCHES = new Set(['e8', 'e9', 'eb', 'c2', 'c3', 'e0', 'e1', 'e2', 'e3', 'ff /2',
+export const LONG_BRANCHES = new Set(['e8', 'e9', 'eb', 'c2', 'c3', 'e0', 'e1', 'e2', 'e3', 'ff /2',
     'ff /4', ...Array.from({ length: 16 }, (_, cc)=>(0x70 + cc).toString(16)),
     ...Array.from({ length: 16 }, (_, cc)=>`0f ${(0x80 + cc).toString(16)}`)]);
 /**
  * In long mode, the stack operations: 64 bits by default, 16 with the
  * operand-size prefix, never 32.
  */
-const LONG_STACK = new Set(['68', '6a', '8f /0', 'ff /6', '9c', '9d', 'c8', 'c9', '0f a0', '0f a1',
-    '0f a8', '0f a9', ...Array.from({ length: 16 }, (_, reg)=>(0x50 + reg).toString(16))]);
+export const LONG_STACK = new Set(['68', '6a', '8f /0', 'ff /6', '9c', '9d', 'c8', 'c9', '0f a0',
+    '0f a1', '0f a8', '0f a9', ...Array.from({ length: 16 }, (_, reg)=>(0x50 + reg).toString(16))]);
 
 /** movsxd, which long mode puts where arpl was. */
-const MOVSXD = I('movsxd', 'Gv,Ed');
+export const MOVSXD = I('movsxd', 'Gv,Ed');
 /** 90 with REX.B: xchg r8, rax, no longer a nop. */
-const XCHG_R8 = I('xchg', 'eAX,Zv');
+export const XCHG_R8 = I('xchg', 'eAX,Zv');
 /** 0F C7 /1 with REX.W: the sixteen-byte compare and exchange. */
-const CMPXCHG16B = I('cmpxchg16b', 'Mdq', 'cmpxchg8b');
+export const CMPXCHG16B = I('cmpxchg16b', 'Mdq', 'cmpxchg8b');
 
 /**
  * What a table entry's forms need, worked out once an entry: whether they take
@@ -204,8 +206,6 @@ function newPlan(entry){
 }
 
 const MODE_32 = Object.freeze({ bits: /** @type {32 | 64} */ (32) });
-/** Long mode, for a 64-bit program. */
-export const MODE_64 = Object.freeze({ bits: /** @type {32 | 64} */ (64) });
 
 // The instruction being decoded: whose bytes, where it starts, how far it has
 // been read, its modrm byte once fetched (-1 before) and its memory operand
@@ -625,6 +625,7 @@ function decodeAt(eip){
     }
     /** A relative operand's displacement, until the instruction's end is known. */
     let relative = 0;
+    let shortTarget = false;
 
     for (let index = 0; index < plan.forms.length; index++)
     {
@@ -684,11 +685,9 @@ function decodeAt(eip){
                 break;
             case 'J':
             {
-                // The value `bs` or `zs` immediates take, as `immediate` reads them.
-                const size = long ? 4 : operandSize;
-                const displacement = sizeLetter === 'b'
-                    ? (size === 2 ? next() << 24 >> 24 & 0xffff : (next() << 24 >> 24) >>> 0)
-                    : size === 2 ? readU16(next) << 16 >> 16 : readU32(next) | 0;
+                // An operand of 16 bits cuts the target, and in long mode is ignored: as an Intel
+                // processor does both (Xeon, asked 2026-12-26).
+                shortTarget = operandSize === 2 && !long;
                 operand = scratch?.relative ?? { kind: 'rel', size: 0, target: 0 };
                 operand.size = long ? 8 : 4;
                 if (scratch)
@@ -697,8 +696,8 @@ function decodeAt(eip){
                 }
                 // The target is relative to the end of the instruction, which
                 // is known only once every byte is consumed: patched below.
-                // Signed in long mode, where the target is not taken mod 2^32.
-                relative = long ? displacement | 0 : displacement;
+                relative = sizeLetter === 'b' ? next() << 24 >> 24
+                    : shortTarget ? readU16(next) << 16 >> 16 : readU32(next) | 0;
                 break;
             }
             case 'O':
@@ -781,7 +780,9 @@ function decodeAt(eip){
         const operand = operands[index];
         if (operand.kind === 'rel')
         {
-            operand.target = long ? eip + length + relative : (eip + length + relative) >>> 0;
+            const target = eip + length + relative;
+            // Of long mode it is not taken mod 2^32.
+            operand.target = long ? target : shortTarget ? target & 0xffff : target >>> 0;
         }
         else if (operand.rip)
         {

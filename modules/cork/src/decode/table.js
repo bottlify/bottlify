@@ -1,3 +1,4 @@
+import { CF, PF, AF, ZF, SF, DF, OF, ARITH_FLAGS } from './flag-bits.js';
 /*
  * Copyright © 2026 Bottlify Project
  * Licensed under the Mozilla Public License, version 2.0
@@ -25,19 +26,11 @@
  * `null` is "not in the table"; `SYS` is "not user mode".
  */
 
-// The six arithmetic flags, DF, and the reads a condition code makes.
-export const CF = 1;
-export const PF = 1 << 2;
-export const AF = 1 << 4;
-export const ZF = 1 << 6;
-export const SF = 1 << 7;
-export const DF = 1 << 10;
 /** The trap flag: one instruction runs, then a debug exception. No tier but the host steps by it. */
 export const TF = 1 << 8;
-export const OF = 1 << 11;
+
 /** What `popf` and `iret` change in user mode: the status flags, TF, DF, NT, AC and ID. */
 export const USER_FLAGS = CF | PF | AF | ZF | SF | TF | DF | OF | 1 << 14 | 1 << 18 | 1 << 21;
-export const ARITH_FLAGS = CF | PF | AF | ZF | SF | OF;
 
 /** The code and the stack segment's index. */
 export const CS = 1;

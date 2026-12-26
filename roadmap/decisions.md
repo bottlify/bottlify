@@ -844,11 +844,7 @@ everywhere, for FMOD's mixer thread, which reads NULL+0x54 before its creator se
 and 3DMark2001 SE's getters on a null object. *2026-11-05, reads faulting 2026-11-20.* Under the
 frame table ([`mmu.md`](mmu.md)) a read past the RAM no longer wraps into it: its frame is the
 null frame with CHECK up, and the read faults; the read folding the wrap allowed went with it.
-*2026-12-03.* While the table is the identity (no space, or no host has mapped a frame
-elsewhere), translated code addresses the RAM flat and a read past it wraps into it again, as
-before the table; a frame with a closed page - the null range's among them - then has every
-read tested from the start, so a read through NULL still faults where the interpreter faults.
-*2026-12-13.* Flat over one run (`flatSpace`), each read is compared with the null range and
+*2026-12-03.* Flat over one run (`flatSpace`), each read is compared with the null range and
 the run's end, so those fault warm or cold, and a page the program closes itself (PAGE_NOACCESS,
 PAGE_GUARD) has every read tested from that call on. The gap left is memory never reserved, not
 committed or given back: the first read of the run to reach some, if already translated, finds
@@ -1783,6 +1779,20 @@ those flags again before it reads them. A division counts as reading every flag 
 translator, since a divide error's handler usually goes on elsewhere. Keeping every record alive
 up to every access that may fault would undo most of what the analysis saves. The long-mode gate
 compares the arithmetic flags at a divide error only. *2026-10-26.*
+
+**Temporary: 32-bit code's 16-byte SSE operand off its boundary does not fault.** A processor answers
+`movaps`, `movapd`, `movdqa`, `movntps` and the memory operand of a legacy SSE instruction at an
+address that is no multiple of 16 with #GP. Long mode tests it (`prepareAddress` of `emit/simd.js`,
+once for the operands off one pointer), 32-bit code nowhere: such a program goes on. It stands in for
+the same test at 32 bits, whose cost is not measured. The test is made if it takes up to 1 % of the
+guest's time on recordings dense in SSE; if more, this entry says how much and stays.
+The setting `alignedVectors` makes it. A loop that steps by a multiple of 16 is asked ahead of its
+turns, at 64 bits too: in dense loops 18-34 % came down to 0-5 %; games are not measured. *2026-12-26.*
+
+**cork needs an engine with WebAssembly SIMD, at 32 bits as at 64.** An engine without it is refused
+as the runtime is made, by name, where 32-bit code used to go on with its vectors left to the
+interpreter and its x87 and MMX meeting in modules no engine took: a way no gate ran.
+Browsers had SIMD before they had WebGPU, which a run needs too. *2026-12-26.*
 
 **An SSE operation on a NaN gives the NaN the host's engine gives.** Both translators compute
 float lanes in wasm and do not put the processor's choice of NaN back by hand: on an x86 host the
@@ -3077,6 +3087,10 @@ it ran on another executor a second time: in Doom 3's demo 78 % of one layout's 
 104 698) were translated under the other as well, guest code 3.48 times over against 2.0 inside a
 layout. The owner's ruling (2026-12-04): the translations' weight decides, not their speed. A
 process of one executor keeps its own layout as before. *2026-12-04.*
+A region another of its batch has whole is not emitted, so not stored by its own start: an executor
+that comes to that start first forms it once more, within a run (the store's map of blocks finds it
+in the next). Two threads of one SQLite, two executors, 3 runs an arm: regions formed 982 -> 899,
+wasm held 3,640 -> 3,367 KB. *2026-12-26.*
 
 **A297. Temporary: on the bundle's own thread an image's blocks are fetched before its frames
 are mapped.** An image mapped from a bundle file is backed by the file where its blocks lie in the
@@ -3663,6 +3677,38 @@ with the second process, and a run of one is the same threads and modules at 1, 
 peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and 784 at 2. What it
 gives up: beside a child the first program shares its thread with what the child asks of the run's
 system, as with 1. A process is not moved once it runs. *2026-12-25.*
+
+**A363. A run by the Rust alone keeps no translations, on the disk or in the run.** Unsaid,
+`cork.config.store` is `null` under `emitRust: 'alone'`, and what the bundle had kept before is let
+go of as the run opens the origin's store. Chrome, a game's second start to its level: 24 to 26 s
+with a store and without; the engine's thread translates for 0.66 to 0.71 s without against 1.2 to
+1.6, and the bottle holds 15 to 20 MB less of records. The price: a worker is busy for 8 s of that
+start rather than 3, and 1 to 7 MB more wasm is held. Executors make their own translations too:
+`vcthreads` on three took 1.73 and 1.86 s without a store, 1.92 and 1.95 with (Node, two runs each);
+a game's were not measured. A process translates again what the one before it did, and is no
+slower for it (`no-translation-store.md`). To be weighed on a phone before the store goes for good.
+A `store` that is named is kept as before. *2026-12-26.*
+
+**A364. SGDT, SIDT, SLDT, STR and SMSW answer a 64-bit program as Windows 7's kernel would, one
+answer for the whole run.** They are not privileged there, and what looks for a virtual machine asks
+them; until now they were no instruction in long mode. The bases (`0xfffff80000b95000` and `b95080`),
+the limits (`0x7f`, `0xfff`), the task selector `0x40` and CR0 `0x80050033` are plausible values
+(`SYSTEM_TABLES_64`, `cpuid.js`), not read from a Windows of ours: a program that holds them against
+one machine's finds another. 32-bit code has its own set as before, CR0 with TS clear now, as the FPU
+is the thread's. A register of 32 bits is written whole and memory a word, as a Xeon did on
+2026-12-26. With UMIP, which later Windows turns on, a processor refuses them; no version of ours
+does. Only the interpreters have them. *2026-12-26.*
+
+**A366. A page's run is translated by the Rust alone, and a package has no other emitter.** Decided
+once, at `createApp`'s entry (`process/cork-emitter.js`), as the pool, the engine's file, the store
+and the run's processes all go by it: `emitRust: 'alone'` where the run has translation workers. The
+emitter in JavaScript is the reference the Rust is held to, and is built in on request
+(`--javascript-emitter`): for a run with no such worker by its own words (`worker: false`, `feed:
+'slice'`), and one that names one of the few settings the Rust does not answer to (`JAVASCRIPT_ONLY`;
+`cork-emitter.itest.js` tries every setting). The sources in Node use it for their tests' sake: with
+the Rust forced on there, 775 runs of 965 of 32-bit programs ended before a worker had loaded, and
+were green with nothing translated. cork by itself translates on the thread that calls it, and keeps
+its own default. *2026-12-26.*
 
 **A369. A `_locale_t` of a named locale is its page's, and the functions that take one mostly the
 C locale's.** `_create_locale` describes a locale named by language, country and page as its

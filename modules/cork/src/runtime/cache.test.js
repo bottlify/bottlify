@@ -124,15 +124,15 @@ test('a record round-trips, and bytes of another version or shape are a miss', (
 
 test('the key changes with every input', ()=>{
     const base = {
-        version: 1, features: { simd: true, tailCalls: true }, layoutId: 'abc', bundleId: 'game',
+        version: 1, features: { tailCalls: true }, layoutId: 'abc', bundleId: 'game',
         entry: 0x401000, kept: '3-s',
     };
     const key = cacheKeys(base)(base.entry, base.kept);
-    assert.equal(key, 'cork/1st-/abc/game/401000/3-s');
+    assert.equal(key, 'cork/1t-/abc/game/401000/3-s');
     for (const change of [
-        { version: 2 }, { features: { simd: false, tailCalls: true } }, { layoutId: 'abd' },
+        { version: 2 }, { features: { tailCalls: false } }, { layoutId: 'abd' },
         { bundleId: 'other' }, { entry: 0x401001 }, { kept: '3' },
-        { features: { simd: true, tailCalls: true, defaultNaNNegative: true } },
+        { features: { tailCalls: true, defaultNaNNegative: true } },
         { variant: 'S' }, { variant: 'pb077' },
     ])
     {
@@ -185,10 +185,10 @@ test('a growing memory record reuses its capacity and exposes only the written b
 });
 
 test('a module\'s key sees its bytes past 32 bits, and the emitting settings', ()=>{
-    const of = { version: 1, features: { simd: true, tailCalls: true }, layoutId: 'abc',
+    const of = { version: 1, features: { tailCalls: true }, layoutId: 'abc',
         bundleId: 'game' };
     const key = moduleKey(of, new Uint8Array([1, 2, 3]));
-    assert.match(key, /^cork\/1st-\/abc\/game\/module\/[0-9a-f]{9,16}-3$/);
+    assert.match(key, /^cork\/1t-\/abc\/game\/module\/[0-9a-f]{9,16}-3$/);
     assert.notEqual(moduleKey(of, new Uint8Array([1, 2, 4])), key);
     assert.notEqual(moduleKey({ ...of, variant: 'S' }, new Uint8Array([1, 2, 3])), key);
 });

@@ -30,7 +30,7 @@
   "exports": {
     ".": "./src/index.js",
     "./wasm": "./src/wasm/encoder.js",
-    "./runtime": "./src/runtime/runtime.js",
+    "./runtime": "./src/runtime/cork-runtime.js",
     "./machine": "./src/machine.js"
   },
   "files": [
@@ -39,6 +39,7 @@
     "!src/**/*.itest.js",
     "!src/**/*.gz",
     "bin",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "dependencies": {

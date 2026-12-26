@@ -113,6 +113,20 @@ export function describeCodeMarks(cork){
 }
 
 /**
+ * How long code that waited for its translation had no translator to wait for, in one line
+ * (cork's `noTranslator`): none lent by the run's pool, or none loaded yet.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeNoTranslator(cork){
+    const one = cork?.noTranslator;
+    return one === undefined ? 'waits for a translator: not measured'
+        : `waits for a translator, none there: ${one.times}, ${one.ms.toFixed(0)} ms in all, the`
+            + ` longest ${one.longestMs.toFixed(0)} ms`;
+}
+
+/**
  * What each emitter took on the translation workers (cork's `emitRust`): of the regions and their
  * code's bytes the Rust's share, the time of both, and what the JavaScript had left to it by the
  * layers a region needs and by the first thing the Rust refused it for.
@@ -134,7 +148,8 @@ export function describeEmitters(cork){
         .map(([name, times])=>`${name} ${times}`).join(', ') || 'nothing';
     return [`emitted by the Rust: ${share('regions')}, ${share('bytes')} in ${taken.ms.toFixed(1)}`
         + ` ms; by the JavaScript in ${left.ms.toFixed(1)} ms`,
-    `left, by the layers a region needs: ${listed(layers)}`,
+    `left, by the layers a region needs: ${Object.keys(layers).length === 0 && left.regions > 0
+        ? 'not counted (emitRust: \'layers\')' : listed(layers)}`,
     `left, by the first refusal: ${listed(why)}`];
 }
 
@@ -310,10 +325,10 @@ export function describeHeldTwice(corks){
  *
  * @param {Pick<ReturnType<ReturnType<typeof
  *     import('../../modules/cork/src/runtime/made-log.js').createMadeLog>['report']>,
- *     'minutes' | 'often' | 'wasm'>} made
+ *     'minutes' | 'often' | 'wasm' | 'modules'>} made
  * @returns {string[]}
  */
-export function describeMade({ minutes, often, wasm }){
+export function describeMade({ minutes, often, wasm, modules }){
     const { made, dead } = wasm;
     return [...Object.entries(minutes).map(([minute, row])=>`minute ${minute}: ${
         Object.entries(row).map(([why, { regions, guest, stored }])=>`${why} ${regions}${
@@ -328,7 +343,14 @@ export function describeMade({ minutes, often, wasm }){
     ...Object.entries(wasm.deaths).sort(([, a], [, b])=>b.bytes - a.bytes).map(([why, one])=>
         `died, ${why}: ${one.regions} regions, ${mib(one.bytes)} MiB; never entered ${
             one.never}, ${mib(one.neverBytes)} MiB; not asked for ${
-            mib(one.alongBytes)}; moved before ${mib(one.againBytes)}`)];
+            mib(one.alongBytes)}; moved before ${mib(one.againBytes)}`),
+    `modules made ${modules.made}, gone ${modules.gone}, held ${modules.made - modules.gone}`,
+    ...Object.entries(modules.minutes).map(([minute, one])=>
+        `modules of minute ${minute}: made ${one.made}, gone ${one.gone}`),
+    ...Object.entries(modules.why).sort(([, a], [, b])=>b.modules - a.modules).map(([why, one])=>
+        `gone, its last region ${why}: ${one.modules} modules, ${mib(one.bytes)} MiB, ${
+            (one.regions / one.modules).toFixed(1)} regions each, ${one.single} of one region, ${
+            one.mixed} for several reasons, here ${(one.seconds / one.modules).toFixed(1)} s`)];
 }
 
 /**

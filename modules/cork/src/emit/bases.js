@@ -27,7 +27,8 @@
  * tables, whose addresses translated code takes from here alone.
  */
 
-import { RANGE_IMPORT, ValType } from '../wasm/encoder.js';
+import { RANGE_IMPORT } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import * as at from '../runtime/layout.js';
 
 /** i32.add. */
@@ -228,3 +229,11 @@ export function helperMemory(layout, locals, first){
 
 /** The type of a frame's delta a module holds: a memory64's i64. @param {StateLayout} layout */
 export const deltaType = layout=>(layout.entryBytes === 8 ? ValType.i64 : ValType.i32);
+
+/**
+ * The page indices of a layout's space, less one: a space's page index is kept
+ * inside its flags by it (`pageIndex`).
+ *
+ * @param {{ space?: number }} layout
+ */
+export const spacePagesMask = layout=>(layout.space ?? 2 ** 32) / 4096 - 1;

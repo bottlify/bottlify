@@ -66,7 +66,9 @@ flowchart LR
 A translator takes one batch at a time. Its [record](../../modules/cork/src/runtime/batch-record.js)
 uses the worker's shared workspace before and after emission. The worker reads the request
 before taking any tables. The executor copies the answer out before sending another batch.
-Numbers that do not fit travel in the same order in the message. Text travels as a list.
+The message itself is the batch's number: whatever lies in the run's memory is told by its place
+there. Only what is no number goes beside it - a reason, a store's name, bytes of an array's own -
+and the numbers that did not fit, in the same order.
 An answer has a [row](../../modules/cork/src/runtime/batch-rows.js) a region, laid out as a stored
 record's [words](../../modules/cork/src/runtime/record-words.js): publishing, a relink and the
 store read rows and records by the same functions, and make no object of a region on the way.
@@ -147,7 +149,7 @@ program never maps:
 0x05000   the program's memory from here on (1 GiB in Bottlify)
   end     cork's tables: one byte of flags for every 4 KiB page (closed, holds translated code,
           watched for writes, ...), where code lies in each page, the entry hash
-  past    with several executors, each other executor's state, undo ring and entry hash; the
+  past    with several executors, each other executor's state and entry hash; the
           page flags and the other tables stay the first's, one for all of them
 ```
 
@@ -159,7 +161,7 @@ Where the program's addresses go through a frame table to a RAM (Bottlify's defa
 its own range, and nothing of cork's lies in the program's space. A run puts that range wherever
 its memory has room, so a translation is made for the range at 0 (`placedLayout`): each address
 in it is an offset from where the range lies. A region function takes that place as its last
-parameter (`Width.range`, in place of carrying ebx, where the host has SIMD), so it stays in a
+parameter (`Width.range`, in place of carrying ebx), so it stays in a
 register across calls and transfers; what has no such parameter reads the module's first global
 (`RANGE_IMPORT`). The bytes, the key they are stored under and the compiled code
 are the same in every run and every process: a module is compiled from the store's bytes where

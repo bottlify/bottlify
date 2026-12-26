@@ -13,7 +13,7 @@
  */
 
 import { ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
-import { createCorkRuntime } from '../runtime/runtime.js';
+import { createCorkRuntime } from '../runtime/cork-runtime.js';
 
 /**
  * @param {Record<string, unknown>} config

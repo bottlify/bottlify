@@ -17,8 +17,9 @@
  */
 
 import { FNV_OFFSET, fnv1aString } from '../hash.js';
-import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, deltaOf, frameAt, frameBits,
+import { FRAME_CHECK, FRAME_OUT, deltaOf, frameAt, frameBits,
     frameDelta as entryDelta, isUnmapped, markSeams } from '@bottlify/cellar';
+import { STATE_PLACES } from './state-places.js';
 
 /** Bytes the state block takes in cork's own layout. */
 export const STATE_BLOCK_SIZE = 512;
@@ -67,8 +68,7 @@ const NULL_FRAME = MMU + (1 << 18);
 /**
  * Where the tables an executor has of its own begin (`executorLayout`), with the bytes the
  * stores into code pages since the runtime last looked span (the lowest address,
- * complemented so that zero is none, and one past the highest) and the undo ring a
- * differential build fills (a count, then entries of address, size and sixteen old bytes).
+ * complemented so that zero is none, and one past the highest).
  */
 const OWN = NULL_FRAME + (1 << 17);
 /**
@@ -78,11 +78,14 @@ const OWN = NULL_FRAME + (1 << 17);
  * empty slot holds address 0, a removed one all ones. It begins on a page, as a block of code
  * has whole pages of it (`slotOf`).
  */
-const HASH = Math.ceil((OWN + 16 + 4096 * 24) / 4096) * 4096;
+const HASH = Math.ceil((OWN + 16) / 4096) * 4096;
 /** The hash's formula (`slotOf` in entries.js): the bits of an address within a block of code
  * that keeps its entries together, the bits of a slot within the block's, the factor, and the
  * slots looked at one beside another before a search leaves the block. */
 export const HASH_BLOCK = 13, HASH_WITHIN = 1023, HASH_FACTOR = 0x9e3779b1, HASH_NEAR = 16;
+/** By the same factor, how far a product goes down to its slot of the block profile (`blockSlot`)
+ * and to its entered byte (`usedSlot`). */
+export const BLOCK_SHIFT = 12, USED_SHIFT = 14;
 
 export const Tables = Object.freeze({
     PAGE_FLAGS: 0,
@@ -92,10 +95,6 @@ export const Tables = Object.freeze({
     STALE_END: OWN + 4,
     // Transfers between regions through the hash, counted when a run asks.
     TRANSFERS: OWN + 12,
-    UNDO_HEAD: OWN + 8,
-    UNDO_RING: OWN + 16,
-    UNDO_ENTRIES: 4096,
-    UNDO_ENTRY: 24,
     CODE_RANGES,
     CODE_GRANULE_SHIFT: 5,
     USED,
@@ -130,6 +129,17 @@ export const Tables = Object.freeze({
     TRANSFER_SLOT: 8,
     BLOCK_PROFILE_SIZE: (1 << 20) * 12 + 32 * 8 + (1 << 20) * 8,
 });
+
+/** A slot of the entry hash (`Tables.HASH_SLOT`): the address, the region's place in the function
+ * table, the block's label, the x87 top it is for and what an empty function answers. */
+export const EntrySlot = Object.freeze({ KEY: 0, INDEX: 4, LABEL: 8, TOP: 10, EMPTY: 11 });
+
+/** A slot of the block profile (`Tables.BLOCK_SLOT`): the block's start, its executions, and
+ * whether another block shared the slot. */
+export const BlockSlot = Object.freeze({ START: 0, COUNT: 4, SHARED: 8 });
+
+/** A slot of the transfers' targets (`Tables.TRANSFER_SLOT`): the address and how many times. */
+export const TransferSlot = Object.freeze({ TARGET: 0, COUNT: 4 });
 
 /**
  * What a profiling run (`blockProfile`) counts beside its blocks, by the word
@@ -264,7 +274,7 @@ export const CALL_HASH = 0x9e3779b1;
  *
  * @param {number} address
  */
-export const blockSlot = address=>Math.imul(address, 0x9e3779b1) >>> 12;
+export const blockSlot = address=>Math.imul(address, HASH_FACTOR) >>> BLOCK_SHIFT;
 
 /**
  * Where the first executor's state page lies when guest RAM starts at the
@@ -276,14 +286,13 @@ export const blockSlot = address=>Math.imul(address, 0x9e3779b1) >>> 12;
 export const LOW_STATE = 4096;
 
 /**
- * Where in the first executor's state page a growing layout keeps the mask a
- * read left untested is wrapped by (`ramFloor`, `wrapIntoRam`): the page's last
- * word, past the state block, the NaN record, the interrupt word and the call
- * stack's return addresses (`CallStack`, to 3620 at its deepest), short of the
- * wasm interpreter's statics (`state-page.test.js` holds them apart). One word,
- * the process's: every executor reads it.
+ * Where in the first executor's state page the word lies that says how far a space's run
+ * reaches (`runTop`): the page's last, past the state block, the NaN record, the interrupt word
+ * and the call stack's return addresses (`CallStack`, to 3620 at its deepest), short of the
+ * wasm interpreter's statics (`state-page.test.js` holds them apart). One word, the process's:
+ * every executor reads it.
  */
-export const WRAP_WORD = 4092;
+export const RUN_TOP_WORD = 4092;
 
 /** Where in it the host puts the count an `rdtsc` answers (`layout.tsc`), past the executors'
  * words (`executorControls`). */
@@ -303,13 +312,6 @@ export const NULL_RANGE = 0x10000;
  * @param {number} top
  */
 export const runReach = top=>top - NULL_RANGE - WIDEST + 1;
-
-/**
- * What a growing memory holds past the RAM the wrap reaches: a read wrapped to
- * the RAM's last byte reads up to sixteen bytes on, and a field folded off a
- * wrapped sum (`wrappedFirst`) up to 64 KiB further.
- */
-export const WRAP_SLACK = 2 * PAGE;
 
 /**
  * Three Cellar words in each state page, followed by their wait count
@@ -336,7 +338,7 @@ function executorControls(state, processors){
  * limit one subtraction makes rather than a constant built in two.
  *
  * @param {{ ramSize: number, hashSlots?: number, processors?: number,
- *     ramBase?: number, bits?: 32 | 64, tablesAt?: number, ramFloor?: number,
+ *     ramBase?: number, bits?: 32 | 64, tablesAt?: number,
  *     space?: number, codeBase?: number, stateAt?: number, address?: 'i32' | 'i64',
  *     entryBytes?: 4 | 8 }} options
  *     `hashSlots`: the entry hash's, a power of two (`Tables.HASH_SLOTS` unless given);
@@ -351,10 +353,6 @@ function executorControls(state, processors){
  *     `tablesAt`: where the tables lie, a multiple of `PAGE`, when not past RAM -- inside
  *     the guest's space, in a range the host keeps from it, so the memory need not reach
  *     past RAM's end to hold them;
- *     `ramFloor`: a growing memory's (RAM at 0, a power of two up to `ramSize`, a power
- *     of two too): the RAM it always holds, and the mask an untested read is wrapped by
- *     then read from the process's word at `wrap` (`WRAP_WORD`), which the host sets to
- *     the RAM the memory holds now, less one, as it grows;
  *     `space`: long mode's address space past 4 GiB, a power of two up to 64 GiB
  *     (`spaceLayout`): every access through the frame table; `codeBase`: its 4 GiB block
  *     the code lies in, 0 by default; `tablesAt` there places a second block's tables;
@@ -364,7 +362,7 @@ function executorControls(state, processors){
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors = 1,
-    ramBase = PAGE, bits = 32, tablesAt, ramFloor, space = LOW_SPACE, codeBase = 0, stateAt,
+    ramBase = PAGE, bits = 32, tablesAt, space = LOW_SPACE, codeBase = 0, stateAt,
     address = 'i32', entryBytes = 4 })
 {
     if ((address === 'i64') !== (entryBytes === 8) || (address === 'i64' && stateAt === undefined))
@@ -374,11 +372,11 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
     }
     /** A memory64's fields, none in a memory32: its layouts and translations are what they were. */
     const wide = address === 'i64' ? { address, entryBytes: /** @type {8} */ (8) } : {};
-    if (stateAt !== undefined && (ramBase !== 0 || ramFloor !== undefined
+    if (stateAt !== undefined && (ramBase !== 0
         || stateAt % PAGE !== 0 || stateAt < 0 || (bits === 64 && space === LOW_SPACE)))
     {
         throw new Error(`cork: a state page at ${stateAt}, not a page of a layout whose RAM is`
-            + ' at 0 and does not grow (in long mode, a space\'s)');
+            + ' at 0 (in long mode, a space\'s)');
     }
     if (codeBase !== 0 && (space === LOW_SPACE || codeBase % LOW_SPACE !== 0 || codeBase < 0
         || codeBase >= space))
@@ -393,13 +391,6 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
     {
         throw new Error(`cork: tables at ${tablesAt}, not a page boundary`);
     }
-    if (ramFloor !== undefined && ((bits !== 32 && space !== LOW_SPACE) || ramBase !== 0
-        || (ramSize & ramSize - 1) !== 0 || (ramFloor & ramFloor - 1) !== 0
-        || ramFloor > ramSize || ramFloor < 2 * PAGE))
-    {
-        throw new Error(`cork: a growing layout's RAM is at 0 and a power of two from its`
-            + ` floor (${ramFloor}) to its ceiling (${ramSize})`);
-    }
     if (!(hashSlots >= 1 << 10 && hashSlots <= 1 << 26 && (hashSlots & (hashSlots - 1)) === 0))
     {
         throw new Error(`cork: ${hashSlots} entry hash slots is not a power of two`
@@ -413,8 +404,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
     if (bits === 64)
     {
         return space === LOW_SPACE
-            ? longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, processors, true,
-                wide)
+            ? longLayout(state, ramBase, ramSize, hashSlots, tablesAt, processors, true, wide)
             : spaceLayout(space, ramSize, hashSlots, codeBase, tablesAt, stateAt, processors, wide);
     }
     const fields = {
@@ -456,7 +446,6 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         tsc: state + TSC_COUNT,
         tables: tablesAt ?? (stateAt === undefined ? ramBase + ramSize : stateAt + PAGE),
         ...wide,
-        ...ramFloor === undefined ? {} : { ramFloor, wrap: state + WRAP_WORD },
         // The entry hash's slot is the top bits of eip times the golden ratio,
         // as many as the hash has slots for.
         hashShift: 32 - Math.log2(hashSlots),
@@ -488,22 +477,16 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
  * XMM registers and FS's and GS's bases as quadwords; the counter, the call
  * profile and `origin` past them, `nanFirst` past the block.
  *
- * A growing one (`tablesAt`, `ramFloor`) is laid out as the 32-bit one is:
- * the tables inside the guest's space, the RAM held up to a power of two read
- * from the wrap word; its ceiling may be the whole window, 4 GiB, where the
- * host keeps the window's last page from the guest (an engine range) rather
- * than the layout leaving it out of RAM.
- *
  * @param {number} state @param {number} ramBase @param {number} ramSize
- * @param {number} hashSlots @param {number} [tablesAt] @param {number} [ramFloor]
+ * @param {number} hashSlots @param {number} [tablesAt]
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
-function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, processors = 1,
+function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, processors = 1,
     stackBounds = false, wide = {})
 {
     // The last page of the 4 GiB window is never RAM: translated code finds a
     // store window that crosses 4 GiB by that page's INACCESSIBLE flag alone.
-    if (ramSize > (ramFloor === undefined ? 2 ** 32 - 4096 : 2 ** 32))
+    if (ramSize > 2 ** 32 - 4096)
     {
         throw new RangeError('cork: long mode\'s RAM leaves the last page of 4 GiB');
     }
@@ -536,7 +519,6 @@ function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, proc
         nanFirst: state + STATE_BLOCK_SIZE_64,
         tsc: state + TSC_COUNT,
         tables: tablesAt ?? ramBase + ramSize,
-        ...ramFloor === undefined ? {} : { ramFloor, wrap: state + WRAP_WORD },
         hashShift: 32 - Math.log2(hashSlots),
         ...wide,
         // As the 32-bit layout's: the word another executor asks through, the
@@ -588,7 +570,7 @@ function spaceLayout(space, ramSize, hashSlots, codeBase, tablesAt, stateAt, pro
     const pages = space / 4096;
     const mmu = base + PAGE * 2 + pages * 3;
     /** @type {Record<string, any>} */
-    const fields = { ...longLayout(stateAt ?? LOW_STATE, 0, 4096, hashSlots, undefined, undefined,
+    const fields = { ...longLayout(stateAt ?? LOW_STATE, 0, 4096, hashSlots, undefined,
         processors, true, wide), ramSize, space, pageFlags: base + PAGE,
     codeRanges: base + PAGE + pages, staleSpan: base + PAGE + pages * 3, mmu,
     tables: tablesAt ?? mmu + mmuBytes({ space, ...wide }) + PAGE, codeBase,
@@ -702,7 +684,7 @@ const SHUT_TO_FLAT = 1 | 128;
  * lands at the same distance from RAM's end whatever the size: the system's
  * shared page at 0x7FFE0000 in a RAM short of it at RAM's end less 128 KiB,
  * where the host keeps it (`readThrough`). The interpreters read a page given
- * to them that way through this; the emitter's `wrapIntoRam` is the same.
+ * to them that way through this.
  *
  * @param {number} address @param {number} ramSize
  */
@@ -828,8 +810,7 @@ export function inRun(layout, { at, bytes }){
     }
     /** @type {Record<string, any>} */
     const fields = { ...layout, runBase: at, runSize: bytes,
-        // A memory that lies in a run is no growing one: the word is free of the mask.
-        runTop: statePageOf(layout) + WRAP_WORD };
+        runTop: statePageOf(layout) + RUN_TOP_WORD };
     delete fields.id;
     return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
 }
@@ -841,11 +822,9 @@ export function inRun(layout, { at, bytes }){
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
-export const flatLayout = layout=>(layout.runBase === undefined ? layout
-    : { ...layout, ramBase: layout.runBase, ramSize: /** @type {number} */ (layout.runSize) });
-
-/** Every frame found where flat code looks, none with a closed page. */
-const FLAT = Object.freeze({ flat: true, closed: false });
+export const flatLayout = layout=>({ ...layout,
+    ramBase: /** @type {number} */ (layout.runBase),
+    ramSize: /** @type {number} */ (layout.runSize) });
 
 /** Whether every page of frame `frame` is closed to flat code.
  * @param {Uint8Array} flags @param {number} frame */
@@ -875,64 +854,35 @@ const foundInRun = (table, flags, frame, runFrames, runBase)=>
 const foundSettled = (settled, ...of)=>settled(()=>foundInRun(...of));
 
 /**
- * Whether flat addressing finds frames [from, to): each of the RAM at its own address, each past
- * it null or where a read wraps, in a run each in it or shut; and whether one has a closed page.
+ * Whether flat addressing finds frames [from, to) of a run's space: each in the run at its own
+ * place, or shut. A layout with no run is read by its frame table alone.
  * @param {WebAssembly.Memory} memory @param {number} [from] @param {number} [to]  frames
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
  *     entryBytes?: number, address?: string, pageFlags?: number, runBase?: number,
  *     runSize?: number }} layout
  * @param {(look: () => boolean) => boolean} [settled]  a look as no frame moves
- * @returns {{ flat: boolean, closed: boolean, at?: number }}  at: the first frame not found
+ * @returns {{ flat: boolean, at?: number }}  at: the first frame not found
  */
 export function flatAddressing(memory, layout, from = 0, to = Infinity, settled = look=>look()){
-    if (layout.space !== undefined && layout.runBase === undefined || layout.address === 'i64')
+    const { runBase } = layout;
+    if (runBase === undefined)
     {
-        return { flat: false, closed: false };
+        return { flat: false };
     }
     const table = frameTableOf(memory, layout);
-    const nullFrame = nullFrameOf(layout);
-    const last = Math.min(to, table.length);
-    let closed = false;
-    if (layout.runBase !== undefined)
-    {
-        const { runBase } = layout;
-        const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
-        const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
-        // Past 4 GiB flat code leaves by the address, whatever lies there.
-        const flagged = Math.min(last, LOW_SPACE / 0x10000);
-        for (let frame = Math.max(0, from); frame < flagged; frame++)
-        {
-            if (!foundInRun(table, flags, frame, runFrames, runBase)
-                && !foundSettled(settled, table, flags, frame, runFrames, runBase))
-            {
-                return { flat: false, closed, at: frame };
-            }
-        }
-        return FLAT;
-    }
-    const ramFrames = Math.ceil(layout.ramSize / 0x10000);
+    const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
+    // Past 4 GiB flat code leaves by the address, whatever lies there.
+    const last = Math.min(to, table.length, LOW_SPACE / 0x10000);
     for (let frame = Math.max(0, from); frame < last; frame++)
     {
-        const bits = frameBits(table, frame) & 0xffff;
-        const delta = entryDelta(table, frame);
-        const address = frame * 0x10000;
-        if (frame < ramFrames)
+        if (!foundInRun(table, flags, frame, runFrames, runBase)
+            && !foundSettled(settled, table, flags, frame, runFrames, runBase))
         {
-            const checked = (bits & FRAME_CHECK) !== 0;
-            if (delta !== 0 || (bits & ~(FRAME_CHECK | FRAME_CLOSED | FRAME_SEAM)) !== 0
-                || checked !== ((bits & FRAME_CLOSED) !== 0))
-            {
-                return { flat: false, closed, at: frame };
-            }
-            closed ||= checked;
-        }
-        else if (!((bits & FRAME_CHECK) !== 0 && ((address + delta) >>> 0) === nullFrame)
-            && delta !== ((wrappedAddress(address, layout.ramSize) - address) >>> 0))
-        {
-            return { flat: false, closed, at: frame };
+            return { flat: false, at: frame };
         }
     }
-    return { flat: true, closed };
+    return { flat: true };
 }
 
 /**
@@ -1075,7 +1025,7 @@ export const ENTERED_NOW = 1, ENTERED_EVER = 0x80;
  *
  * @param {number} eip
  */
-export const usedSlot = eip=>Math.imul(eip | 0, 0x9e3779b1) >>> 14;
+export const usedSlot = eip=>Math.imul(eip | 0, HASH_FACTOR) >>> USED_SHIFT;
 
 /**
  * Bytes an executor past the first keeps of a memory for its own, past the
@@ -1270,12 +1220,36 @@ export function placedLayout(layout, by = layout.place){
 export const basesOf = layout=>({ stateBase: layout.regs, tablesBase: layout.tables });
 
 /**
- * The identity of a layout, for cache keys: every field's value, hashed.
+ * Every place translated code reaches by an offset no field of a layout says, with the numbers it
+ * is worked out by: the tables', the state page's, and each constant of this module that the
+ * emitter takes (`layout.test.js` finds one left out).
+ */
+export const PLACES = Object.freeze({ Tables, EntrySlot, BlockSlot, TransferSlot,
+    STATE_PLACES, Mechanism, CALL_HASH, CALL_STRIDE, BLOCK_SHIFT, USED_SHIFT, ENTERED_NOW,
+    HASH_BLOCK, HASH_FACTOR, HASH_NEAR, HASH_WITHIN, NULL_RANGE, STACK_SLACK, WIDEST });
+
+/** Every number of a table of places by its name, hashed on. @param {object} places
+ * @param {number} [hash] @returns {number} */
+export function placesHash(places, hash = FNV_OFFSET){
+    for (const [name, value] of Object.entries(places))
+    {
+        hash = typeof value === 'object' ? placesHash(value, fnv1aString(`${name}:`, hash))
+            : fnv1aString(`${name}=${value};`, hash);
+    }
+    return hash;
+}
+
+const PLACES_HASH = placesHash(PLACES);
+
+/**
+ * The identity of a layout, for cache keys: every field's value hashed, and every place its code
+ * reaches by an offset of its own, so that a table moved is another layout.
  *
  * @param {Record<string, number | string>} fields
+ * @param {number} [places]  a test's
  */
-export function layoutId(fields){
-    let hash = FNV_OFFSET;
+export function layoutId(fields, places = PLACES_HASH){
+    let hash = places;
     for (const key of Object.keys(fields).sort())
     {
         hash = fnv1aString(`${key}=${fields[key]};`, hash);
@@ -1289,7 +1263,5 @@ export function layoutId(fields){
  * @param {number} bytes  the tables' and what lies past them
  */
 export function pagesFor(layout, bytes){
-    // A growing memory starts holding its floor's RAM and the slack past it.
-    const floor = layout.ramFloor === undefined ? 0 : layout.ramFloor + WRAP_SLACK;
-    return Math.ceil(Math.max(layout.tables + bytes, floor) / PAGE);
+    return Math.ceil((layout.tables + bytes) / PAGE);
 }

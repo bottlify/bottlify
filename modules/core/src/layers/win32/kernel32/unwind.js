@@ -6,7 +6,8 @@
 
 import { guestFields } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
-import { XMM as XMM_FIRST, callerFrameAt, registersAtEntry } from './routine-frames.js';
+import { XMM as XMM_FIRST, callerFrameAt, codeOf, registersAtEntry }
+    from './routine-frames.js';
 
 /**
  * x64 unwinding: how a 64-bit frame is taken off the stack without running
@@ -599,7 +600,8 @@ export function createUnwinder(host){
         const routine = host.routineOf?.(pc) ?? null;
         const { instructionAt } = host;
         const found = routine && instructionAt ? callerFrameAt(
-            at=>instructionAt(address=>guest.u8(address), at), routine, pc, { args }) : null;
+            at=>instructionAt(address=>codeOf(guest, routine, address), at), routine, pc,
+            { args }) : null;
         if (found === null)
         {
             return false;

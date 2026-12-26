@@ -203,7 +203,8 @@ test('an address is a quadword whole: what 4 GiB wraps or faults is read where i
     const crossing = directed([0x48, 0x8b, 0x08, 0xf4], { 0: BigInt(SPACE - 4) });
     assert.equal(crossing.tier.run(100), WasmExit.FAULT);
     const jump = directed([0xff, 0xe0], { 0: BigInt(SPACE + CORPUS.codeAt) });
-    assert.equal(jump.tier.run(100), WasmExit.UNSUPPORTED);
+    assert.equal(jump.tier.run(100), WasmExit.FAULT);
+    assert.deepEqual([jump.tier.exitValue(), jump.tier.fault()], [14, null]);
     assert.equal(jump.rip(), SPACE + CORPUS.codeAt);
     // add qword [rip + 1], 1; hlt; then the quadword: RIP-relative from the whole RIP.
     const add = directed([0x48, 0x83, 0x05, 1, 0, 0, 0, 0x01, 0xf4, 41, 0, 0, 0, 0, 0, 0, 0]);

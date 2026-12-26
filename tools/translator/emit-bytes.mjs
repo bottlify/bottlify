@@ -205,7 +205,7 @@ for (const file of files)
     const host = createCorkHost({ memoryBudget: createRunAccount(run), engine, memorySize: RAM,
         trapPort: 0xb077, entryVector: 0x7000, initialStack: 0x800000, stack: [0x700000, 0x810000],
         ...bits === 64 ? { bits: 64 } : {}, ...space > 0 ? { space, run } : {},
-        cork: { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 } });
+        cork: { clock: 'virtual', worker: false } });
     if (space > 0)
     {
         host.back(0, RAM);

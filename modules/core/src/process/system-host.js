@@ -17,6 +17,7 @@ import { cacheSpace } from '../layers/cache/module.js';
 import { fileBytes } from '../layers/loader/internal/pe.js';
 import { describeEvent, localProgramFile } from './libraries.js';
 import { programInPlaceOf, systemProgramImage } from '../layers/win32/programs/table.js';
+import { RUST_ONLY } from './cork-emitter.js';
 
 /**
  * Which process a page event goes to, by the run's window manager: the
@@ -58,17 +59,25 @@ export function inputRecipient(manager, event, cursor = null){
  * the workspace's own source otherwise.
  */
 const CORK = /** @type {{ env?: { BOTTLIFY_CORK?: string } }} */ (import.meta).env?.BOTTLIFY_CORK
-    ?? '../../../cork/src/index.js';
+    ?? '../../../cork/src/';
 
 /**
  * The translator to load for `cork`: what the caller named, else
- * the one built beside this module (see `CORK`).
+ * the one built beside this module (see `CORK`): that with no emitter in JavaScript where the
+ * run emits by the Rust alone. A package has no other (`build.mjs`): a run that asks for one there
+ * is refused, and told by what.
  *
- * @param {{ moduleUrl?: string } | undefined} asked
+ * @param {{ moduleUrl?: string, config?: { emitRust?: unknown } } | undefined} asked
  * @param {string} [here]
  */
 export function corkArtifacts(asked, here = import.meta.url){
-    return { moduleUrl: asked?.moduleUrl ?? new URL(CORK, here).href };
+    if (RUST_ONLY && asked?.moduleUrl === undefined && asked?.config?.emitRust !== 'alone')
+    {
+        throw new Error('cork.config asks for the emitter in JavaScript, which this package does'
+            + ` not have: it names ${Object.keys(asked?.config ?? {}).join(', ')}`);
+    }
+    return { moduleUrl: asked?.moduleUrl ?? new URL(CORK
+        + (asked?.config?.emitRust === 'alone' ? 'index-rust.js' : 'index.js'), here).href };
 }
 
 /**
@@ -76,7 +85,7 @@ export function corkArtifacts(asked, here = import.meta.url){
  * entry module says. The module is the one the machine loads to run, so the
  * name follows whichever translator the run has, with nothing to keep in step.
  *
- * @param {{ moduleUrl?: string } | undefined} cork
+ * @param {Parameters<typeof corkArtifacts>[0]} cork
  * @returns {Promise<string | undefined>}
  */
 export async function engineVersion(cork){
@@ -88,7 +97,7 @@ export async function engineVersion(cork){
  * What is wrong with the translator's settings, by the translator that is to run: one of another
  * version may read others. cold: once a run
  *
- * @param {{ moduleUrl?: string, config?: unknown } | undefined} cork
+ * @param {Parameters<typeof corkArtifacts>[0]} cork
  * @returns {Promise<string[]>}  none where its machine's own load of it is to say why it has none
  */
 export async function settingProblemsOf(cork){
@@ -102,7 +111,7 @@ export async function settingProblemsOf(cork){
  * reads and writes them by. Null for a module that is no engine of this core's: the
  * machine's own load of it says why.
  *
- * @param {{ moduleUrl?: string } | undefined} cork
+ * @param {Parameters<typeof corkArtifacts>[0]} cork
  * @returns {Promise<import('../layers/cpu/engine.js').RecordFrames | null>}
  */
 export async function recordFramesOf(cork){

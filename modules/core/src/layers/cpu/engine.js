@@ -59,10 +59,7 @@ export function engineContractProblem(engineModule, url){
  * @typedef {Object} StateLayout
  * @property {32 | 64} bits        The register width.
  * @property {number} ramBase      Wasm address of guest address 0.
- * @property {number} ramSize      The RAM's whole size: a growing layout's ceiling.
- * @property {number} [ramFloor]   A growing memory's (cork's `ownLayout`): the RAM it always
- *     holds; translated code wraps an untested read by the mask in its `wrap` word.
- * @property {number} [wrap]       Where that mask lies: the RAM the memory holds now, less one.
+ * @property {number} ramSize      The RAM's whole size.
  * @property {number} [space]      Long mode's address space when larger than 4 GiB: a power of
  *     two to 64 GiB, every access through the frame table, a frame's index from the whole address.
  * @property {number} [mmu]  Where the frame table lies, an entry a 64 KiB frame of the space.
@@ -207,9 +204,16 @@ export function engineContractProblem(engineModule, url){
  * The engine's own configuration, the `cork` object of the cpu layer's.
  *
  * @typedef {Object} EngineConfig
+ * @property {() => Promise<TranslatorPort | null>} [openAhead]  Test-only: opens the worker that
+ *     compiles functions ahead of their first call. Default: `ahead.worker.js`, beside the runtime.
  * @property {boolean} [translateFirst]  Test-only: code is translated before one instruction of
  *     it is interpreted, on the calling thread and with no store, and what the translator refuses
  *     is counted by why. Default false.
+ * @property {boolean | 'counted' | 'layers' | 'alone'} [emitRust]  Test-only: the emitter in
+ *     Rust asked first on the translation workers (`modules/cork/src/emit-rust`), or the JavaScript
+ *     counted as it is, or what is left counted by layer too, or the Rust with no JavaScript
+ *     emitter loaded, on the workers and on the threads that run the program. Default false; a
+ *     page's run is given 'alone' (`process/cork-emitter.js`).
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
  *     of a byte reaches it. Default 64.
@@ -299,9 +303,10 @@ export function engineContractProblem(engineModule, url){
  * @property {'frame' | 'slice'} [feed]  When the sampler's hot buckets become candidates:
  *     once a frame (the default, paced by presentation) or after every slice, for a run
  *     that has no frames -- a test in a process without a presenter.
- * @property {boolean} [worker]  Emit and encode off the engine thread, in a translation
+ * @property {boolean | 'here'} [worker]  Emit and encode off the engine thread, in a translation
  *     worker. Default: on wherever a `Worker` exists (a page); a process without one uses
- *     `worker_threads` only when `workerUrl` is named. `false` emits inline.
+ *     `worker_threads` only when `workerUrl` is named. `false` emits inline; 'here' has the
+ *     translator by the Rust on the engine thread, for tests in Node.
  * @property {string} [workerUrl]  The `translator.worker.js` URL. Default: the file beside
  *     the runtime. Named explicitly by a test process, or a bundler that moves it.
  * @property {{ posted: { buffer: SharedArrayBuffer, index: number },
@@ -337,6 +342,8 @@ export function engineContractProblem(engineModule, url){
  * @property {string} [bundleId]         The cache's namespace.
  * @property {boolean} [translate]       Test-only: false keeps the translator off, so a run
  *     is the interpreter tier's alone. Default true.
+ * @property {boolean} [alignedVectors]  32-bit code faults where a legacy SSE instruction's 16-byte
+ *     operand lies off its boundary, as a processor does and long mode's code. Default false.
  * @property {boolean} [crossTailCalls]  False keeps every tail call inside its instance, a
  *     transfer to another region entered by the runtime's loop, a guest call still a wasm call;
  *     `withoutFaultingTailCalls` sets it, where asked, for an iPhone whose WebKit faults on one
@@ -347,13 +354,9 @@ export function engineContractProblem(engineModule, url){
  *     thread's own native stack (a probe recursion, once per thread), 256 at most;
  *     `withoutFaultingTailCalls` names fewer where asked (HACK until iOS ships
  *     https://github.com/WebKit/WebKit/pull/76671).
- * @property {boolean} [wasmInterpreter]  Under cork alone, the interpreter tier's integer, x87
- *     and SSE instructions run in wasm (`interp-wasm.js`), the JavaScript interpreter taking
- *     the rest; false runs the JavaScript interpreter alone. Default true.
- * @property {number} [wasmInterpreterAfter]  How far the JavaScript interpreter carries a
- *     process's cork hosts, between them, before the wasm tier takes over: their instructions,
- *     a jump target new to a host counting as 128. Default 8192; 0 runs the wasm tier from the
- *     first instruction.
+ * @property {boolean} [wasmInterpreter]  What is not translated yet runs on the interpreter in
+ *     wasm (`interp-wasm.js`); false runs the reference in JavaScript, on an engine that has it.
+ *     Default true.
  * @property {number} [volatileAfter]  Writes that drop one page's code, within
  *     `volatileWindowMs` of each other, before the page is left to the interpreter. Default 8.
  * @property {number} [volatileWindowMs]  The window those writes are counted in. Default 100.
@@ -397,12 +400,6 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [leafCalls]  A small leaf callee formed into its caller. Default true.
  * @property {boolean} [translateOnce]  A region formed after others stops where they hold its
  *     code outside its own loops (`translated-once.js`). Default true.
- * @property {boolean} [functionStarts]  A function formed from its start once code inside it
- *     runs hot, where a scan of its image knows it. Default false.
- * @property {boolean} [functionStops]  A region stopped at a block of its function another
- *     region holds, on no loop of the function, by the same scan. Default false.
- * @property {number} [functionStopBytes]  The code a region leaves to others by those stops at
- *     least, or it has none. Default 0.
  * @property {boolean} [switchOnce]  A region that little of the loop round a switch fits ends
  *     at that switch where another region holds it. Default true.
  * @property {boolean} [formsApart]  A region no store holds is formed by the translator that
@@ -426,7 +423,7 @@ export function engineContractProblem(engineModule, url){
  *     Default 48.
  * @property {number} [callWindow]  The window a call's samples are counted in. Default 1024.
  * @property {boolean} [callReturn]  A call out of a region a wasm call, the region going on after
- *     the `ret`. Default true.
+ *     the `ret`. Default true; `false` is for cork's own tests, and a run refuses it.
  * @property {boolean} [doorstep]  A long-mode region entered by a wasm function that reads its
  *     registers: `false`, from JavaScript, each a bigint.
  * @property {boolean} [emptyCalls]  A call to a function that does nothing -- a `ret` or
@@ -516,10 +513,13 @@ export function engineContractProblem(engineModule, url){
  *     `budget` instructions; answers a `WasmExit`, with eip and the eager flags word back
  *     in the block
  * @property {() => number} retired     instructions the last run retired
- * @property {() => number} relaxedReads  x87 status words stored (`fnstsw`) while not
- *     `precise`: reads that may see what only `precise` keeps
  * @property {() => number} exitValue
  * @property {() => number} exitSize
+ * @property {() => { address: number, write: boolean } | null} fault  the access a #GP the last
+ *     run ended with is for: its lowest byte that cannot be reached. null of another cause
+ * @property {() => number} step        one instruction, or a repeated string's one round, as a
+ *     processor steps with TF set: a `WasmExit`
+ * @property {() => boolean} shadowed   whether the last one loaded SS, after which no trap comes
  * @property {() => (budget: number) => number} entry  the tier's own `enter`, a wasm function
  *     translated code calls at an untranslated exit with no region (`Runtime.interpretWith`):
  *     it counts the target as a jump's, runs from the state block's eip and answers the
@@ -530,11 +530,6 @@ export function engineContractProblem(engineModule, url){
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped
  * @property {(value: number) => void} setStartIndex
- * @property {() => boolean} started    whether the process has started the tier already (its
- *     module compiled at a first run), so a run costs no start
- * @property {{ work: number }} stretch  what the process's hosts have run on the JavaScript
- *     interpreter before the tier started, one record for every tier of the process, as the
- *     tier's start is paid once a process (`wasmInterpreterAfter`)
  */
 
 /** A record as a store keeps it: `write` lays its `length` bytes, the record borrowed till then.
@@ -789,8 +784,6 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [framesMapped]  Whether translated code reads the frame table now.
  * @property {number} [precisionSwitches]  Times an x87 entry went to another precision control,
  *     or from one to a test at every rounding operation.
- * @property {number} [interpretedRelaxedReads]  x87 status words the interpreter tier in wasm
- *     stored (`fnstsw`) while not `precise`: reads that may see a bit only `precise` keeps.
  * @property {boolean} [looseStacks]  Whether stores through esp alone go untested: until code
  *     is translated on a thread's stack (`noteStack`).
  * @property {string | null} [stacksTestedFor]  What switched that off, in words: the address of
@@ -1003,18 +996,6 @@ export function engineContractProblem(engineModule, url){
  * @property {(records: [string, Uint8Array][], nameOf: (key: string) => string)
  *     => [string, Uint8Array][]} [seedRecords]  Of a store's records (name, bytes), the ones
  *     a seed for this translator needs: its region records and the modules they name.
- * @property {(image: { from: number, end: number, words: Int32Array, at: number,
- *     changed: Int32Array, live: () => boolean, shared?: import('@bottlify/cellar').SharedIndex,
- *     place?: import('../../system/laid-image.js').BodiesPlace,
- *     maps?: { look: (key: string) => 'hot' | 'cold' | null,
- *         put: (key: string, map: Uint8Array) => boolean,
- *         with: <T>(key: string, read: (map: Uint8Array) => T) => T | undefined },
- *     bring?: (key: string) => Promise<boolean> }) => void} [imageMapped]  An image the
- *     process mapped from its file: its addresses, its word all executors share (`words` at
- *     `at`, 0 as it is mapped), a bit by 64 KiB of the space that are no longer the file's
- *     (`changed`) and whether it is mapped still; where the file lies in the
- *     run's cache (`shared`), and a space there for what a translator finds in it. The
- *     executor told what brings a block of the file back too may have it scanned.
  * @property {(adapter: TranslatorPort) => void} [attachTranslator]  A translation worker lent
  *     by the host's pool: it takes batches of its own once it has answered its first message.
  * @property {(adapter: TranslatorPort) => void} [detachTranslator]  The same worker asked

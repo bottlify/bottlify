@@ -270,7 +270,7 @@ for (const [when, end] of /** @type {const} */ ([
 }
 
 test('a hash written over with no slot left free fails the insert rather than probe for ever', ()=>{
-    // The hash lies in the guest's own space under a growing memory: a store that
+    // The hash lay in the guest's own space once: a store that
     // reached it (a stack walking off its end) leaves keys the map never put
     // there, and an open-addressed probe over a hash with no empty slot found
     // none and went round for ever, holding the engine's thread.

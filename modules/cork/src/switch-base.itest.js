@@ -16,9 +16,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MODE_64 } from './decode/decoder.js';
-import { formRegion, formedWith } from './region.js';
+import { formRegion } from './region.js';
+import { formedWith } from './region-told.js';
 import { regionModule } from './region-module.js';
-import { relinkBatch, relinkJob } from './runtime/emit-built.js';
+import { relinkBatch } from './runtime/emit-built.js';
+import { relinkJob } from './runtime/relink-job.js';
 import { ownLayout } from './runtime/layout.js';
 import { createCorkHost } from '../../core/src/layers/cpu/internal/cork-host.js';
 import { random } from './testing/sequences.js';

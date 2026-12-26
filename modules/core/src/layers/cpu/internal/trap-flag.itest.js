@@ -31,9 +31,9 @@ const TF = 0x100;
 /** The tiers a program can run on: the JavaScript interpreter's, the wasm one's, translated. */
 const TIERS = Object.freeze({
     'the first interpreter': { translate: false, wasmInterpreter: false },
-    'the wasm interpreter': { translate: false, wasmAfter: 0 },
-    'translated code': { hotThreshold: 2, wasmAfter: 0 },
-    'translated code in a space': { hotThreshold: 2, wasmAfter: 0, spaced: true },
+    'the wasm interpreter': { translate: false },
+    'translated code': { hotThreshold: 2 },
+    'translated code in a space': { hotThreshold: 2, spaced: true },
 });
 
 /** @param {number} value */
@@ -339,7 +339,7 @@ test('one executor steps the code another runs translated, which hears of none',
     const config = { memoryBudget: testAccount(), memorySize: MEMORY, trapPort: TRAP_PORT,
         entryVector: ENTRY_VECTOR, initialStack: STACK, closedBelow: 0x10000, executors: 2,
         run: testRun };
-    const cork = { hotThreshold: 2, wasmInterpreter: true, wasmAfter: 0, sliceMs: Infinity };
+    const cork = { hotThreshold: 2, wasmInterpreter: true, sliceMs: Infinity };
     const host = createCorkHost({ ...config, engine, cork });
     host.onTrap(()=>{});
     const remote = await createRemoteExecutor({ run: testRun, account: testAccountCalls, host,

@@ -13,8 +13,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
-import { formRegion, hashRegion, laneText, lanesAre, lanesNumber, mixLanes, startLanes }
-    from '../region.js';
+import { formRegion, hashRegion } from '../region.js';
+import { lanesText, lanesAre, lanesNumber, mixLanes, startLanes } from '../region-hash.js';
 import { machine, piece, random } from '../testing/seeded-pieces.js';
 import { createCodeWrites } from './code-writes.js';
 import { FRAME_CHECK } from '@bottlify/cellar';
@@ -22,7 +22,8 @@ import { mmuAt, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js
 import { PageFlag } from './pages.js';
 import { sharedCodeBytes } from './shared-code.js';
 import { baseState } from './state.js';
-import { regionOfSummary, sourcesOf, startAt, startsOf, summaryOf } from './summary.js';
+import { summaryOf } from './summary.js';
+import { regionOfSummary, sourcesOf, startAt, startsOf } from './standing-region.js';
 import { memoryTranslationStore } from './cache.js';
 
 const CODE = 0x2000, RAM = 1 << 20;
@@ -130,7 +131,8 @@ test('a look at a stored region copies none of its code', async()=>{
 function writesOver(base){
     const none = new Set();
     return createCodeWrites({ ...base, byPage: new Map(), counts: { invalidations: 0,
-        queueDrops: 0 }, candidates: { forget: ()=>0 }, watched: ()=>true, unpublish(){},
+        queueDrops: 0 }, candidates: { forget: ()=>0 }, hotWaits: { leftOn(){} },
+    watched: ()=>true, unpublish(){},
     bringsIn: none, readsFaulted: none, stackCodeSeen: none, stackPages: none,
     untestedFrom: new Map() });
 }
@@ -257,7 +259,7 @@ test('a hash is told from its lanes as from its text, a look\'s number moves wit
     const mixed = bytes=>{
         startLanes();
         bytes.forEach(mixLanes);
-        return laneText(2) + laneText(0);
+        return lanesText();
     };
     const seen = new Set();
     for (let round = 0; round < 300; round++)

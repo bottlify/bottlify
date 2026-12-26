@@ -60,7 +60,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { decode, isX87Opcode } from '../../modules/cork/src/decode/decoder.js';
 import { flagsDefined, flagsRead, flagsUndefined }
     from '../../modules/cork/src/decode/flag-word.js';
-import { CF, DF, OF, ZF } from '../../modules/cork/src/decode/table.js';
+import { CF, DF, OF, ZF } from '../../modules/cork/src/decode/flag-bits.js';
 import { CORPUS_LAYOUT, X87_STATUS, fillData, statusAfter } from
     '../../modules/cork/src/testing/x86-corpus.js';
 

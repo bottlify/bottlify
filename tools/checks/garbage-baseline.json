@@ -260,7 +260,8 @@
      "updateOf modules/core/src/layers/win32/user32/paint.js": 20.2,
      "viewOf modules/core/src/layers/graphics/gdi/surface.js": 334,
      "watchDispatch modules/core/src/layers/win32/user32/windows.js": 94.6,
-     "windowView modules/core/src/layers/graphics/gdi/screen.js": 755
+     "windowView modules/core/src/layers/graphics/gdi/screen.js": 755,
+     "enterRegion modules/cork/src/emit/module.js": 17.7
     },
     "sometimes": {
      "sweepNext cellar/src/keeper.js": 4.94,
@@ -445,7 +446,6 @@
      "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 244,
      "called modules/core/src/layers/graphics/remote/channel.js": 292,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 286,
-     "enterRegion modules/cork/src/emit/region.js": 7.84,
      "finish modules/core/src/layers/bridge/internal/callback.js": 61.3,
      "goOn modules/core/src/layers/graphics/remote/ring.js": 130,
      "lookAsync cellar/src/bell.js": 316,

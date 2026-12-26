@@ -32,6 +32,9 @@ export const DERIVED = [
         make: 'modules/core/scripts/build-compiler-version.mjs' },
     { files: /^modules\/core\/src\/process\/library-sizes\.js$/,
         make: 'modules/core/scripts/build-library-sizes.mjs' },
+    { files: new RegExp('^modules/cork/src/(?:emit-rust(?:\\.built\\.js|(?:64)?\\.wasm)'
+        + '|interp-rust(?:-m64)?\\.bytes\\.js|emit-rust/tables\\.rs)$'),
+    make: 'modules/cork/scripts/build-emit-rust.mjs --changed' },
     { files: /^tools\/README\.md$/, make: 'tools/checks/check-catalog.mjs --write' },
     // Its tables only: the page around them is written by hand, so a conflict there is a source's.
     { files: null, make: 'tools/checks/check-cork-settings.mjs --write' },

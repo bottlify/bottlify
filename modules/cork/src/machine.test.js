@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from './machine.js';
+import { features } from './wasm/features.js';
 import { DATA, POOL, bodyOf, random } from './testing/sequences.js';
 
 const CODE = 0x80000;
@@ -15,7 +16,7 @@ const CODE = 0x80000;
 const u32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff];
 
 test('a loop is translated as it runs, and halts with what the processor computes', async()=>{
-    const m = createMachine({ ramSize: 1 << 20 });
+    const m = await createMachine({ ramSize: 1 << 20 });
     const turns = 100_000;
     // mov ecx, n; L: add eax, ecx; dec ecx; jnz L; hlt
     m.load(0x1000, [0xb9, ...u32(turns), 0x01, 0xc8, 0x49, 0x75, 0xfb, 0xf4]);
@@ -30,7 +31,7 @@ test('a loop is translated as it runs, and halts with what the processor compute
 });
 
 test('int n stops the run past the instruction, and the caller answers it', async()=>{
-    const m = createMachine({ ramSize: 1 << 20 });
+    const m = await createMachine({ ramSize: 1 << 20 });
     // mov ecx, 1000; L: mov eax, ecx; int 0x80; add edi, eax; dec ecx; jnz L; hlt
     m.load(0x1000, [0xb9, ...u32(1000), 0x89, 0xc8, 0xcd, 0x80, 0x01, 0xc7, 0x49, 0x75, 0xf7,
         0xf4]);
@@ -60,7 +61,7 @@ test('int n stops the run past the instruction, and the caller answers it', asyn
 test('an exception stops the run at the instruction, translated or interpreted alike', async()=>{
     for (const translate of [true, false])
     {
-        const m = createMachine({ ramSize: 1 << 20, config: { translate } });
+        const m = await createMachine({ ramSize: 1 << 20, config: { translate } });
         // mov ecx, 100000; L: mov eax, 100; xor edx, edx; div ecx; add edi, eax; dec ecx;
         // jns L; hlt -- the last turn divides by zero.
         m.load(0x1000, [0xb9, ...u32(100_000), 0xb8, ...u32(100), 0x31, 0xd2, 0xf7, 0xf1,
@@ -77,7 +78,7 @@ test('an exception stops the run at the instruction, translated or interpreted a
 });
 
 test('a run stops at the instructions it was allowed and goes on from there', async()=>{
-    const m = createMachine({ ramSize: 1 << 20 });
+    const m = await createMachine({ ramSize: 1 << 20 });
     m.load(0x1000, [0xb9, ...u32(100_000), 0x01, 0xc8, 0x49, 0x75, 0xfb, 0xf4]);
     m.setReg('eip', 0x1000);
     let retired = 0;
@@ -101,7 +102,8 @@ test('a run stops at the instructions it was allowed and goes on from there', as
  * What a program can observe of a machine: the stop, the registers, the
  * flags, the x87 and XMM state and the data the pool's forms reach.
  *
- * @param {ReturnType<typeof createMachine>} m @param {import('./machine.js').MachineStop} stop
+ * @param {Awaited<ReturnType<typeof createMachine>>} m
+ * @param {import('./machine.js').MachineStop} stop
  */
 function observed(m, stop){
     const { layout } = m;
@@ -144,7 +146,7 @@ test('gate: seeded loops of the sequence pool leave the same machine translated 
         const data = Array.from({ length: 0x60 }, ()=>Math.floor(next() * 256));
         /** @param {Record<string, unknown>} config */
         const runOn = async config=>{
-            const m = createMachine({ ramSize: 4 << 20, config });
+            const m = await createMachine({ ramSize: 4 << 20, config });
             m.load(CODE, program);
             m.load(DATA, data);
             m.load(counter, u32(1000));
@@ -180,7 +182,7 @@ test('a return from a host call into x87 code gets an entry: the returns stop le
     const IAT = 0x12000;
     const X = 0x13000;
     const Y = 0x13010;
-    const m = createMachine({ ramSize: 1 << 20, trapPort: PORT });
+    const m = await createMachine({ ramSize: 1 << 20, trapPort: PORT });
     const code = [0xb9, ...u32(turns), 0xd9, 0xe8, 0xff, 0x15, ...u32(IAT),
         0xd9, 0x05, ...u32(X), 0xde, 0xc1, 0xd9, 0x1d, ...u32(Y), 0x49, 0x75, 0x00, 0xf4];
     code[code.length - 2] = (0x1005 - (0x1000 + code.length - 1)) & 0xff;
@@ -219,7 +221,8 @@ test('watching a loop leaves the same instructions, registers and memory as runn
     const address = 0x40004;
     /** @param {{ address: number, length: number }[]} [watchWrites] */
     const run = async watchWrites=>{
-        const m = createMachine({ ramSize: 1 << 20, config: { hotThreshold: 2, watchWrites } });
+        const m = await createMachine({ ramSize: 1 << 20,
+            config: { hotThreshold: 2, watchWrites } });
         m.load(address, [1]);
         // mov edi, address; mov ecx, 20; L: add [edi], ecx; dec ecx; jnz L; hlt
         m.load(CODE, [0xbf, ...u32(address), 0xb9, ...u32(20), 0x01, 0x0f, 0x49, 0x75, 0xfb, 0xf4]);
@@ -245,10 +248,43 @@ test('watching a loop leaves the same instructions, registers and memory as runn
     assert.equal(range.first[20].after, 'd3000000');
 });
 
-test('a malformed or out of space write watch fails before the program runs', ()=>{
+test('a malformed or out of space write watch fails before the program runs', async()=>{
     for (const [address, length] of [[-1, 1], [1, 0], [1, 2.5], [0xffffffff, 2]])
     {
-        assert.throws(()=>createMachine({ config: { watchWrites: [{ address, length }] } }),
+        await assert.rejects(createMachine({ config: { watchWrites: [{ address, length }] } }),
             /watchWrites/);
+    }
+});
+
+test('an engine without SIMD is refused as the machine is made, not a batch at a time', async()=>{
+    await assert.rejects(createMachine({ ramSize: 1 << 20,
+        features: { ...features(), simd: false } }), /no WebAssembly SIMD/);
+});
+
+test('calls made as transfers are refused where the JavaScript emitter is not there', async()=>{
+    await assert.rejects(createMachine({ ramSize: 1 << 20,
+        config: { emitRust: 'alone', callReturn: false } }), /callReturn: false/);
+});
+
+test('data in the first 64 KiB, and in the last bytes of the RAM, is the program\'s: only past'
+    + ' the RAM a read or a store faults, at its instruction', async()=>{
+    const RAM = 1 << 20;
+    // mov ecx, 5000; L: mov eax, [ebx]; mov [ebx], ecx; dec ecx; jnz L; hlt
+    const code = [0xb9, ...u32(5000), 0x8b, 0x03, 0x89, 0x0b, 0x49, 0x75, 0xf9, 0xf4];
+    for (const at of [0x10, 0x2000, 0xfffc, 0x10000, RAM - 32, RAM - 5, RAM - 4])
+    {
+        const m = await createMachine({ ramSize: RAM });
+        m.load(CODE, code);
+        m.setReg('ebx', at);
+        m.setReg('eip', CODE);
+        const { reason, translated } = await m.run();
+        assert.equal(reason, 'halt', at.toString(16));
+        assert.deepEqual([m.reg('eax'), [...m.read(at, 4)]], [2, u32(1)], at.toString(16));
+        assert.ok(translated > 15_000, `${translated} translated, at ${at.toString(16)}`);
+        m.setReg('ebx', RAM - 3);
+        m.setReg('eip', CODE);
+        const past = await m.run();
+        assert.deepEqual([past.reason, past.vector, m.reg('eip')], ['fault', 13, CODE + 5]);
+        await m.dispose();
     }
 });

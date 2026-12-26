@@ -1169,7 +1169,7 @@ From `wasm-record.mjs, the first 40 regions of each 32-bit image of the stand, C
 
 ### Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?
 
-[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] [--image FILE[@BASE]]... (FILE from game.mjs --stretch or stretch-trim.mjs)`
+[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] (FILE from game.mjs --stretch or stretch-trim.mjs)`
 
 ```
 frames9.stretch: 300 M instructions, 30 frames, 120 of the guest's 64 KB frames backed at its start
@@ -1249,21 +1249,6 @@ inputs: translation zone, store a process (in memory, alone an executor), atomic
 ```
 
 From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21`. Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.
-
-### What does a scan of an image's code find before it runs - functions, blocks, loops - what does it cost, and which blocks that ran did it miss?
-
-[`translator/code-map.mjs`](translator/code-map.mjs): `node --import ./modules/cork/src/testing/workspace.preload.js tools/translator/code-map.mjs IMAGE... [--run 'vm 2'] [--json]`
-
-```
-bench-x87.exe: 32-bit, 121 KB of code: 632 functions, 630 known by data alone, 7808 blocks; the map 15880 bytes, 0.128 a byte of code
-  first and again: 96.6, 106.6 ms, the longest step 12.8, 12.3 ms of 871; 0.6 MB held on the way
-  ran 'spread 2': 4724 blocks, 0 not in the map (0.00 % of the runs), 0 of no function
-bench-x64.exe: 64-bit, 125 KB of code: 634 functions, 84 known by data alone, 7884 blocks; the map 16040 bytes, 0.125 a byte of code
-  first and again: 164.9, 63.5 ms, the longest step 18.4, 5.4 ms of 877; 0.2 MB held on the way
-  ran 'vm 2': 134 blocks, 9 not in the map (0.00 % of the runs), 0 of no function
-```
-
-From `code-map.mjs on modules/cork/bench/bin/bench-x87.exe --run 'spread 2' and bench-x64.exe --run 'vm 2', two other runs beside it, Node 24.24.0 on a 4-core Linux VM, 2026-12-24`. A function known by data alone is one only a pointer names: it is to be formed from its start once code there has run. The longest step is what a translator's batch would wait for, the first figure with the scan's own code not compiled yet. Held is array buffers past what the file takes, looked at every 64 steps, so a peak between two looks is not in it. A block not in the map is formed as without one; its share of the runs says whether that matters. The blocks that ran are those of translated code: what stayed interpreted is not told.
 
 ### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
 
@@ -1407,7 +1392,7 @@ geometric mean, 32-bit: 2196 MIPS
 geometric mean, 64-bit: 1839 MIPS
 ```
 
-From `node tools/bench/stand.mjs --only vm,vcall,calls512-scatter on cork 94512c08 with the stand, Node 22.22.0, a 4-core Xeon VM at 2.10 GHz, 2026-11-14`. Each workload runs on the guest's own clock, so its work (instructions, regions, every way between regions) is the same on any machine: "as recorded" is the translator doing what expected.json says; DIFFERS is the code, never the machine. MIPS is this machine's speed, the median of 7 rounds; noise is how far those rounds part (half their interquartile range): a difference inside it is not one this machine shows, and a second run can land outside it when the engine optimises otherwise (lua-x87 1290 and 2069 MIPS in two runs here). With --roots A,B a ratio column gives B against A round by round.
+From `node tools/bench/stand.mjs --only vm,vcall,calls512-scatter on cork 94512c08 with the stand, Node 22.22.0, a 4-core Xeon VM at 2.10 GHz, 2026-11-14`. Each workload runs on the guest's own clock, so its work (instructions, regions, every way between regions) is the same on any machine: "as recorded" is the translator doing what expected.json says; DIFFERS is the code, never the machine. MIPS is this machine's speed, the median of 7 rounds; noise is how far those rounds part (half their interquartile range): a difference inside it is not one this machine shows, and a second run can land outside it when the engine optimises otherwise (lua-x87 1290 and 2069 MIPS in two runs here). With --roots A,B a ratio column gives B against A round by round. Since 2026-12-26 every workload runs in a space, as a process does: MIPS from before, the sample's above among them, are of code no program runs any more and are not to be compared.
 
 ### How much renderer CPU time, frame time and JS garbage do WebGPU queue writes and a mapped upload ring cost from shared memory?
 
@@ -1519,6 +1504,21 @@ bun 32-bit: ms a region, the first 1000 2.44, the same warm 0.68, others warm 0.
 
 From `node tools/bench/translator-ramp.mjs --runs 2, Node 24.24.0 and Bun 1.4.5, a 4-core VM with a test suite on it, 2026-12-25`. Forming and emitting alone, minified, one thread. The first number less the second is what code not compiled yet costs, once a translator's thread; the hundreds say how long it lasts. Load on the machine raises them all, so compare shares, or two trees by turns. --regions writes the same regions for another translator to be timed on.
 
+### What does the trial emitter in Rust take to form, emit and encode a region beside the JavaScript one, cold and warm, in V8 and Safari's engine, and what garbage does each make?
+
+[`bench/emit-rust.mjs`](bench/emit-rust.mjs): `node tools/bench/emit-rust.mjs [--runs 5] [--engines node,bun] [--other TREE] [--json]`
+
+```
+860 regions, modules c53a2e306263c865
+node js: ms a region, cold 1.239 [1.239 1.248 1.137], warm 0.906 [1.349 0.906 0.840]
+node rust: ms a region, cold 0.190 [0.190 0.195 0.188], warm 0.159 [0.124 0.159 0.174]; its wasm made in 24 ms
+bun js: ms a region, cold 1.324 [1.324 1.331 1.324], warm 0.713 [0.713 0.740 0.592]
+bun rust: ms a region, cold 0.219 [0.219 0.211 0.225], warm 0.163 [0.146 0.163 0.179]; its wasm made in 18 ms
+garbage a region, V8: js 64663 B, rust 4 B
+```
+
+From `node tools/bench/emit-rust.mjs --runs 3 on cloud/emit-rust-trial, node 24.24.0 and bun 1.4.5, a 4-core Linux x64 VM with nothing else running, 2026-12-25`. Medians, then every run. The regions are 32-bit, of integer instructions alone, emitted a module each under the plainest options: not the product's options nor its batches, and the JavaScript forms once where a translator forms twice. Cold is the first turn over all the regions in a fresh process, none met twice; warm the median of the last three of ten turns. Compiling what is emitted is in neither arm; making the emitter's own wasm, once a thread, is told apart. The modules' hash is one for all the arms or the tool fails. A run differs from the next by up to a third: read the ratio. Garbage is what V8's heap grew by over one warm turn with no collection in it, buffers outside the heap left out.
+
 ### How much JS heap and time does each translation stage cost per region, how many bytes of buffers are made and copied per wasm byte from emitting to stored, and how much a relink from stored modules costs beside one that emits?
 
 [`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write | --buffers]`
@@ -1598,27 +1598,28 @@ From `node tools/bench/heap-frames.mjs on core 63f3a738a with the heap's kept fr
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `node tools/bench/serve.mjs, then open the address it prints (this checkout); or node tools/bench/build.mjs --arm A=REV --arm B=. and serve or publish tools/bench/dist/ (two builds side by side); an arm takes ,callTargets=off (no predicted callees), compared by what it computes; its arm boxes (or ?arms=NAME,NAME) pick the arms run; its fields (or ?only=NAME,NAME and ?warmMs=N in the address) narrow the run to workloads by their names' beginnings and set the guest work before the rounds, at least (more for a workload of many regions)` and put what it prints here.
 
-### What garbage does the engine's thread make to take in a translated region, and where?
+### What garbage do the engine's thread and the translator's make of a translated region, and of a batch, and where?
 
-[`bench/region-garbage.mjs`](bench/region-garbage.mjs): `node tools/bench/region-garbage.mjs [--regions 3000] [--rows 40] [--only text]`
+[`bench/region-garbage.mjs`](bench/region-garbage.mjs): `node tools/bench/region-garbage.mjs [--load whole,alone,relinked,stored] [--rust] [--regions 1000] [--rows 40] [--only text]`
 
 ```
-made: 9855 bytes a region, 8056 of them garbage
+whole, the engine: 4014 bytes a region, 2493 of them garbage
  garbage     made  site  (made by)
-     421      423  recordOf cellar/src/keeper.js:1255  (Int32Array, next, values)
-     419      428  formOn modules/cork/src/runtime/forming.js:487  (add, next, push)
-     356      358  keepBuilt modules/cork/src/runtime/publish.js:734  (then, catch)
-     266      267  standing modules/cork/src/runtime/first-asked.js:178
+     234      234  firstOf modules/cork/src/runtime/first-asked.js:109
+     199      199  countExtents modules/cork/src/runtime/regions.js:116
 
-from the store: 8772 bytes a region, 7194 of them garbage
+whole, the translator: 1844 bytes a region, 1793 of them garbage
  garbage     made  site  (made by)
-    1223     1225  formOn modules/cork/src/runtime/forming.js:487  (next, add, entries)
-     403      404  get pages modules/cork/src/runtime/summary.js:499  (Set)
-     351      351  hashOfSources modules/cork/src/runtime/summary.js:569  (toString, padStart)
-     329      329  laneText modules/cork/src/region.js:3982  (toString, padStart)
+     326      331  run modules/cork/src/emit-rust-former.js:264  (toString, padStart)
+     296      297  writeFirsts modules/cork/src/runtime/first-rows.js:212  (values, next, push)
+
+alone, the translator: 12778 bytes a region, 12732 of them garbage
+ garbage     made  site  (made by)
+    3819     3857  (no JS caller)  ((V8 API), (native))
+    1191     1192  (anonymous) modules/cork/src/runtime/translating.js:173  (Set, from, filter)
 ```
 
-From `region-garbage.mjs --rows 4 at a2589ea1f, Cellar 573215c, node 24.24.0, 4-core Linux VM, 2026-12-25`. Two loads of small regions, one formed and emitted by a translator beside the engine's thread, one taken from the store the first filled; bytes of objects a region, this thread's alone. `made` is all a site made, `garbage` what of it is not alive at the load's end. V8's sampling: a site moves by a tenth from run to run, and one under some 20 bytes is noise. It is V8's price: JavaScriptCore pays more for a Map or a Set emptied and filled again.
+From `region-garbage.mjs --rust --rows 3 over 4ef0370abd with the translator's batch held, Cellar 86a7844, node 24.24.0, 4-core Linux VM, 2026-12-26; cut to three loads of eight and two rows each`. Loads of the regions of compiled programs, each on two threads: `whole` some fifty a batch, `alone` one a batch, so what it has over `whole` is a batch's own cost; `relinked` counts the relinks beside; `stored` comes from the store the load filled before. `--rust` is emitRust 'alone', without it the JavaScript's emitter. `made` is all a site made, `garbage` what of it is not alive at the load's end. V8's sampling: a site moves by a tenth from run to run, and one under some 20 bytes is noise; some 0.9 KB a batch on the engine's thread is the tool's own. It is V8's price: JavaScriptCore pays more for a Map or a Set emptied and filled again.
 
 ### How long does one write to the GPU stand while hundreds of pipelines are made, and which way of asking for them, or of writing, ends it?
 
@@ -1853,6 +1854,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-library-needs.mjs`](checks/check-library-needs.mjs) - Every library of the engine's another one calls at once is brought with it (`node tools/checks/check-library-needs.mjs`)
 - [`checks/check-required-calls.mjs`](checks/check-required-calls.mjs) - No layer calls a method of a layer it requires as if it might be missing (`node tools/checks/check-required-calls.mjs`)
 - [`checks/check-emit-options.mjs`](checks/check-emit-options.mjs) - Every emit option reaches the cache key (`npm run check:boundaries`)
+- [`checks/check-emit-places.mjs`](checks/check-emit-places.mjs) - No emitter writes a place in the tables or the state page as a number (`npm run check:boundaries`)
 - [`checks/check-guest-pointers.mjs`](checks/check-guest-pointers.mjs) - A handler faults on a bad guest pointer only as Windows does, and makes no host buffer of a wrong length first (`npm run check:boundaries`)
 - [`checks/check-gl-state-writes.mjs`](checks/check-gl-state-writes.mjs) - Is a value of an OpenGL context's state written anywhere but by its writer, past the version a draw's scene goes by? (`node tools/checks/check-gl-state-writes.mjs`)
 - [`checks/check-export-releases.mjs`](checks/check-export-releases.mjs) - Is every function Windows has only since a later release dated, so that no earlier Windows is given it? (`node tools/checks/check-export-releases.mjs`)
@@ -1907,6 +1909,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-method-signatures.mjs`](checks/check-method-signatures.mjs) - Every COM method is declared by its signature, which names the addresses it is handed whole; what is not yet is a baseline that only shrinks (`npm run check:boundaries`)
 - [`checks/check-signatures.mjs`](checks/check-signatures.mjs) - How many exports have no signature, name a type of no kind, take their variadic arguments by hand, or patch a parameter's width; each number only falls (--list says which) (`node tools/checks/check-signatures.mjs [--write] [--list [library]]`)
 - [`checks/check-decision-numbers.mjs`](checks/check-decision-numbers.mjs) - Each decision number is one heading, and every citation of one is carried (`npm run check:boundaries`)
+- [`checks/two-emitters.mjs`](checks/two-emitters.mjs) - A second emitter answers as the JavaScript one: the module's bytes, the rows and the refusals of the digest's regions, at both widths, under every option, layout and host (`node tools/checks/two-emitters.mjs --other <module>`)
 - [`checks/emit-digest.mjs`](checks/emit-digest.mjs) - The 32-bit translation is unchanged (--check against emit-digest.json) (`npm run check:boundaries`)
 - [`checks/check-emit-density.mjs`](checks/check-emit-density.mjs) - The wasm bytes a guest byte takes did not grow, at 32 and at 64 bits (against emit-density.json; --write keeps a gain) (`npm run check:boundaries`)
 - [`checks/check-catalog.mjs`](checks/check-catalog.mjs) - Every file under tools/ is in this catalog, in its category, and every instrument has a real sample (`npm run check:boundaries`)
@@ -1951,6 +1954,8 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/view-lengths.mjs`](lib/view-lengths.mjs) - In a node run (node --import), which functions of ours ask a view of a whole memory for its `length`, which V8 13.6 can take for a negative number from 2 GiB on? BOTTLIFY_VIEW_LENGTHS names the file they go to; its test holds core and cork to none.
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/emit-corpus.mjs`](lib/emit-corpus.mjs) - The image walk, seeded sequences and host options shared by the emit digest and translation benchmark
+- [`lib/guest-code.mjs`](lib/guest-code.mjs) - Core's own guest code and its call stubs as programs for a translator's gates, at either width
+- [`lib/two-emitters.mjs`](lib/two-emitters.mjs) - The same batches down two emitters, everything they answer compared, an option read with one case alone told, and what is left where room runs out
 - [`lib/region-pairs.mjs`](lib/region-pairs.mjs) - Two runtimes' live regions laid side by side, for two-writers.mjs
 - [`lib/wasm-code.mjs`](lib/wasm-code.mjs) - A wasm function's body read an instruction at a time: bytes by kind, runs of instructions that repeat, for live-wasm.mjs
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
@@ -1975,7 +1980,6 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
 - [`lib/thread-profile.mjs`](lib/thread-profile.mjs) - a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)
-- [`lib/stretch-image.mjs`](lib/stretch-image.mjs) - The images a recorded stretch ran, from their files: found in its memory by their code, or refused, and told to the translator.
 - [`lib/stretch-host.mjs`](lib/stretch-host.mjs) - A tree's bare cpu host, made to play a recorded stretch of a run.
 - [`lib/by-turns.mjs`](lib/by-turns.mjs) - The time of one program under two trees that run by turns, a process each.
 - [`lib/machine-causes.mjs`](lib/machine-causes.mjs) - What each machine instruction of translated code is for, by its shape and its neighbours' (pe-count's --causes)

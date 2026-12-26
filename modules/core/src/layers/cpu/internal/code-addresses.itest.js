@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import * as engine from '../../../../../cork/src/index.js';
-import { fingerprint } from '../../../../../cork/src/helpers.js';
+import { fingerprint } from '../../../../../cork/src/fingerprint.js';
 import { le } from '../../../../../cork/src/testing/frame-programs.js';
 import { testAccount, testPageFile } from '../testing.fixture.js';
 import { createCorkHost } from './cork-host.js';
@@ -67,7 +67,8 @@ const CASES = [1, 20, 300, 4000].flatMap((by, k)=>
     [0x81, 0xc3, ...le(by), 0xeb, (3 - k) * CASE]);
 
 /**
- * @param {string} name @param {32 | 64} bits @param {number} data @param {object} cork
+ * @param {string} name @param {32 | 64} bits @param {number} data
+ * @param {import('../engine.js').EngineConfig} cork
  */
 async function run(name, bits, data, cork){
     const memory = await createMemory({ memory: { hot: 2 ** 25, window: 2 ** 27 } });
@@ -80,51 +81,66 @@ async function run(name, bits, data, cork){
         cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, worker: false,
             clock: 'virtual', helpers: /** @type {any} */ ([strlen(bits)]),
             onLoss: (/** @type {string} */ said)=>losses.push(said), ...cork } });
-    for (const [from, to] of [[CODE, CODE + FRAME], STACK, [data, data + FRAME]])
+    try
     {
-        assert.ok(h.back(from, to));
+        for (const [from, to] of [[CODE, CODE + FRAME], STACK, [data, data + FRAME]])
+        {
+            assert.ok(h.back(from, to));
+        }
+        const wide = bits === 64;
+        /** @param {number} at @param {number} value */
+        const word = (at, value)=>h.writePhysical(data + at, Uint8Array.from(
+            [...le(value), ...wide && at === SLOT ? le(0) : []]));
+        const body = BODIES[name](bits, data);
+        // test edi, EVERY - 1; jnz past; out dx, al; dec edi; jnz the body; hlt
+        const code = [...body, 0xf7, 0xc7, ...le(EVERY - 1), 0x75, 1, 0xee, 0xff, 0xcf, 0x0f, 0x85];
+        code.push(...le(-(code.length + 4)), 0xf4);
+        h.writePhysical(CODE, Uint8Array.from(code));
+        h.writePhysical(ROUTINE, Uint8Array.from(STRLEN[bits]));
+        h.writePhysical(OTHER, Uint8Array.of(0xb8, 7, 0, 0, 0, 0xc3)); // mov eax, 7; ret
+        h.writePhysical(THUNK, Uint8Array.from([0xff, 0x25,
+            ...le(data + SLOT - (wide ? THUNK + 6 : 0))]));
+        word(SLOT, ROUTINE);
+        const cases = CODE + body.length - CASES.length;
+        [0, 1, 2, 3].forEach(k=>word(TABLE + 4 * k, cases + k * CASE));
+        h.writePhysical(data + TEXT, Uint8Array.from([...'the text'].map(one=>one.charCodeAt(0))));
+        let traps = 0;
+        h.onTrap(()=>{
+            // The frame put out; another function, another case; back as they were.
+            const turn = traps++ % 8;
+            turn === 2 && h.frames().evictNow(data, FRAME);
+            turn === 4 && (word(SLOT, OTHER), word(TABLE + 4, cases + 3 * CASE));
+            turn === 6 && (word(SLOT, ROUTINE), word(TABLE + 4, cases + CASE));
+        });
+        for (const [register, value] of Object.entries({ eax: 0, ebx: 0, edx: PORT, edi: TURNS,
+            esp: STACK[1] - 0x100, eip: CODE }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (register), value);
+        }
+        // A translator of the Rust's forms from the first turn on.
+        while (cork.emitRust !== undefined && h.corkDiagnostics().translatorsReady === 0)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        for (let slices = 0; slices < 4000 && !h.halted(); slices++)
+        {
+            h.runSlice(500);
+            h.cork().noteHot(CODE, 0);
+            await h.cork().translatePending();
+            cork.worker && await new Promise(resolve=>setTimeout(resolve, 2));
+        }
+        assert.ok(h.halted(), 'ended');
+        const left = { ebx: h.readReg32('ebx') >>> 0, traps };
+        const { oneRun, runMisses, tabled, translatedShare, crtFormed,
+            emitters } = h.corkDiagnostics();
+        return { left, losses, oneRun, runMisses, tabled, translatedShare, crtFormed, emitters };
     }
-    const wide = bits === 64;
-    /** @param {number} at @param {number} value */
-    const word = (at, value)=>h.writePhysical(data + at, Uint8Array.from(
-        [...le(value), ...wide && at === SLOT ? le(0) : []]));
-    const body = BODIES[name](bits, data);
-    // test edi, EVERY - 1; jnz past; out dx, al; dec edi; jnz the body; hlt
-    const code = [...body, 0xf7, 0xc7, ...le(EVERY - 1), 0x75, 1, 0xee, 0xff, 0xcf, 0x0f, 0x85];
-    code.push(...le(-(code.length + 4)), 0xf4);
-    h.writePhysical(CODE, Uint8Array.from(code));
-    h.writePhysical(ROUTINE, Uint8Array.from(STRLEN[bits]));
-    h.writePhysical(OTHER, Uint8Array.of(0xb8, 7, 0, 0, 0, 0xc3)); // mov eax, 7; ret
-    h.writePhysical(THUNK, Uint8Array.from([0xff, 0x25,
-        ...le(data + SLOT - (wide ? THUNK + 6 : 0))]));
-    word(SLOT, ROUTINE);
-    const cases = CODE + body.length - CASES.length;
-    [0, 1, 2, 3].forEach(k=>word(TABLE + 4 * k, cases + k * CASE));
-    h.writePhysical(data + TEXT, Uint8Array.from([...'the text'].map(one=>one.charCodeAt(0))));
-    let traps = 0;
-    h.onTrap(()=>{
-        // The frame put out; another function, another case; back as they were.
-        const turn = traps++ % 8;
-        turn === 2 && h.frames().evictNow(data, FRAME);
-        turn === 4 && (word(SLOT, OTHER), word(TABLE + 4, cases + 3 * CASE));
-        turn === 6 && (word(SLOT, ROUTINE), word(TABLE + 4, cases + CASE));
-    });
-    for (const [register, value] of Object.entries({ eax: 0, ebx: 0, edx: PORT, edi: TURNS,
-        esp: STACK[1] - 0x100, eip: CODE }))
+    finally
     {
-        h.writeReg32(/** @type {'eax'} */ (register), value);
+        // A translator left would keep the test's process.
+        await h.cork().flush();
+        memory.close();
     }
-    for (let slices = 0; slices < 4000 && !h.halted(); slices++)
-    {
-        h.runSlice(500);
-        h.cork().noteHot(CODE, 0);
-        await h.cork().translatePending();
-    }
-    assert.ok(h.halted(), 'ended');
-    const left = { ebx: h.readReg32('ebx') >>> 0, traps };
-    const { oneRun, runMisses, tabled, translatedShare, crtFormed } = h.corkDiagnostics();
-    memory.close();
-    return { left, losses, oneRun, runMisses, tabled, translatedShare, crtFormed };
 }
 
 for (const bits of /** @type {const} */ ([32, 64]))
@@ -136,14 +152,19 @@ for (const bits of /** @type {const} */ ([32, 64]))
         {
             test(`${name} ${where}, ${bits} bits: read as interpreted`, async()=>{
                 const wanted = await run(name, bits, data, { translate: false });
-                for (const checkReads of [undefined, true])
+                for (const how of /** @type {const} */ ([{}, { checkReads: true },
+                    // On a worker, which a clock that stands gets none of.
+                    { worker: true, emitRust: 'alone', clock: 'host' }]))
                 {
-                    const got = await run(name, bits, data, { checkReads });
+                    const got = await run(name, bits, data, how);
                     assert.deepEqual(got.left, wanted.left);
                     assert.deepEqual(got.losses, []);
+                    assert.equal((got.emitters?.taken?.regions ?? 0) > 0, 'emitRust' in how);
                     assert.equal((got.crtFormed.strlen ?? 0) > 0,
                         bits === 32 && name.includes('slot'), 'formed as the routine');
-                    assert.ok(got.translatedShare > 0.8, `${got.translatedShare} translated`);
+                    // A worker's answers come by the clock: less of so short a program.
+                    const least = 'worker' in how ? 0.3 : 0.8;
+                    assert.ok(got.translatedShare > least, `${got.translatedShare} translated`);
                     assert.ok(/** @type {number} */ (got.runMisses) < 60, `${got.runMisses} misses`);
                 }
             });

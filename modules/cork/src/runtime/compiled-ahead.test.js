@@ -13,6 +13,7 @@ import { formRegion } from '../region.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { compileFunctions, copiesOf, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch } from './emit-built.js';
+import { exportNameOf } from './record-words.js';
 import { inRun, ownLayout, placedLayout, sharedLayout } from './layout.js';
 
 // The engine's own answer, whether it has machine code of a function yet.
@@ -80,7 +81,7 @@ for (const [name, bits, layoutOf, options] of LAYOUTS)
         const [ahead, rest] = [functions.filter((_, at)=>at % 3 === 0),
             functions.filter((_, at)=>at % 3 !== 0)];
         // One the emitter refused has no export, and is passed over.
-        assert.equal(compileFunctions(module, memory, layout, HOST, [...ahead, 'r999']),
+        assert.equal(compileFunctions(module, memory, layout, [...ahead, 'r999']),
             ahead.length);
         assert.ok(bytes.every(one=>one === 0xa5), 'nothing written');
         assert.deepEqual((await leftToCompile(module, memory)).filter(one=>/^r\d+$/.test(one)),
@@ -102,17 +103,24 @@ for (const [name, bits, layoutOf, options] of LAYOUTS)
                 callReturn: true, memory: { shared: true, maxPages: 65536 },
                 firstCallBytes: LARGE, ...options });
             const module = new WebAssembly.Module(/** @type {any} */ (made));
-            const sized = new Map(bodies.map(one=>[one.name, one.bytes]));
+            /** @type {Map<string, number>} */
+            const sized = new Map();
+            for (let i = 0; i < bodies.length; i += 3)
+            {
+                const own = exportNameOf(bodies[i]);
+                sized.set(own, bodies[i + 1]);
+                bodies[i + 2] >= 0 && sized.set(copiesOf(own), bodies[i + 2]);
+            }
             const [done] = [...sized.keys()].filter(one=>sized.has(copiesOf(one))
                 && /** @type {number} */ (sized.get(copiesOf(one))) >= LARGE);
             const { large, firstCalls } = firstCallsOf(bodies, [done], LARGE);
             assert.ok(large.length >= 3 && !large.includes(done), `${large}`);
             assert.ok(large.some(one=>(sized.get(copiesOf(one)) ?? 0) >= LARGE), 'copies too');
-            const compiled = compileFunctions(module, memory, layout, HOST, [done, ...large]);
+            const compiled = compileFunctions(module, memory, layout, [done, ...large]);
             // What V8 says another thread would compile yet, by their names.
             const left = await leftToCompile(module, memory);
             assert.deepEqual(left.filter(one=>/** @type {number} */ (sized.get(one)) >= LARGE), []);
-            assert.equal(firstCalls.functions + compiled, bodies.length, 'each in one count');
+            assert.equal(firstCalls.functions + compiled, sized.size, 'each in one count');
             assert.ok(firstCalls.largest < LARGE);
         });
 }

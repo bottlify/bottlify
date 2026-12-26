@@ -10,17 +10,21 @@ import { Session } from 'node:inspector/promises';
 import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { parseArgs } from 'node:util';
 import { decode, decodeScratch, MODE_64 } from '../../modules/cork/src/decode/decoder.js';
-import { formRegion, REGION_BLOCKS } from '../../modules/cork/src/region.js';
+import { formRegion } from '../../modules/cork/src/region.js';
+import { REGION_BLOCKS } from '../../modules/cork/src/region-limits.js';
 import { ModuleBuilder } from '../../modules/cork/src/wasm/encoder.js';
 import { buildHelpersModule } from '../../modules/cork/src/emit/helpers.js';
-import { emitRegion, finishModule, mathImports, prepareModule } from '../../modules/cork/src/emit/region.js';
+import { emitRegion } from '../../modules/cork/src/emit/region.js';
+import { finishModule, prepareModule } from '../../modules/cork/src/emit/module.js';
+import { mathImports } from '../../modules/cork/src/emit/math-imports.js';
 import { ownLayout, PAGE } from '../../modules/cork/src/runtime/layout.js';
 import { workspaceRun, WORKER_WORKSPACE_BYTES } from '../../modules/cork/src/emit/workspace.js';
 import { batchWords, readAnswer, readRequest, transferOf, writeAnswer, writeRequest }
     from '../../modules/cork/src/runtime/batch-record.js';
 import { allOk, rowAt, rowOk } from '../../modules/cork/src/runtime/batch-rows.js';
 import { CACHE_VERSION, moduleDigest, packRegion, packWords } from '../../modules/cork/src/runtime/cache.js';
-import { relinkJob, relinkPages } from '../../modules/cork/src/runtime/emit-built.js';
+import { relinkPages } from '../../modules/cork/src/runtime/emit-jobs.js';
+import { relinkJob } from '../../modules/cork/src/runtime/relink-job.js';
 import { frame as framed } from '../../modules/cork/src/runtime/record-frame.js';
 import { storedFunctions } from '../../modules/cork/src/runtime/stored-functions.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
@@ -58,8 +62,8 @@ function mark(stage){
 /**
  * A batch as the store keeps it, framed: its module, and a record a region naming it.
  * @param {Map<string, Uint8Array>} bodies @param {string} key
- * @param {import('../../modules/cork/src/runtime/emit-built.js').BuiltBatch} batch
- * @param {import('../../modules/cork/src/runtime/emit-built.js').RelinkJob[]} list
+ * @param {import('../../modules/cork/src/runtime/emit-jobs.js').BuiltBatch} batch
+ * @param {import('../../modules/cork/src/runtime/emit-jobs.js').RelinkJob[]} list
  */
 function keepBatch(bodies, key, { module, rows, options }, list){
     bodies.set(key, framed(packRegion({ module, labels: [], cut: [], entryTop: 0,
@@ -464,12 +468,13 @@ function workload(bits, hooks){
                 for (const item of messages)
                 {
                     const { id, request, batch, compiled } = item;
-                    const record = writeRequest(words, request);
-                    port1.postMessage({ id, record, storeVersion: CACHE_VERSION,
-                        options: { checkReads: false, flat: true, looseStacks: true } });
+                    port1.postMessage(writeRequest(words, { id, relink: request,
+                        storeVersion: CACHE_VERSION, ownRam: request.ram?.buffer
+                            === run.memory.buffer,
+                        options: { checkReads: false, flat: true, looseStacks: true } }));
                     mark('worker');
                     const start = performance.now();
-                    const asked = readRequest(words, receive().record, form);
+                    const { relink: asked } = readRequest(words, receive(), form, run.memory);
                     worker += performance.now() - start;
                     mark('');
                     if (asked.jobs.length !== request.jobs.length)
@@ -478,18 +483,16 @@ function workload(bits, hooks){
                     }
                     mark('answer');
                     const writing = performance.now();
-                    const replyRecord = writeAnswer(words, batch);
+                    const sentBack = writeAnswer(words, { id, batch, busyMs: 1, packMs: 1 });
                     answerMs += performance.now() - writing;
                     mark('');
-                    port1.postMessage({ id, record: replyRecord, compiled,
-                        busyMs: 1, compileMs: 1, packMs: 1 }, transferOf(batch));
+                    port1.postMessage(sentBack, transferOf(batch));
                     mark('executor');
                     const sent = performance.now();
-                    const reply = receive();
-                    const answer = readAnswer(words, reply.record);
+                    const { batch: answer } = readAnswer(words, receive(), run.memory);
                     executor += performance.now() - sent;
                     mark('');
-                    if (!(reply.compiled instanceof WebAssembly.Module)
+                    if (!(compiled instanceof WebAssembly.Module)
                         || answer.rows.count !== asked.jobs.length)
                     {
                         throw new Error('delivery lost a result');

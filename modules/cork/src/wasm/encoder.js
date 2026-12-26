@@ -26,13 +26,9 @@
  * skips the section.
  */
 
+import { ValType } from './types.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
 import { functionReferences } from './calls.js';
-
-/** Value types, by their byte. */
-export const ValType = Object.freeze({
-    i32: 0x7f, i64: 0x7e, f32: 0x7d, f64: 0x7c, v128: 0x7b, funcref: 0x70,
-});
 
 /** The block type of a block that leaves nothing on the stack. */
 export const EMPTY = 0x40;
@@ -250,6 +246,8 @@ const SAID_IN_BODY = [];
 /** Of a body that calls nothing and hints at nothing, or one that came as bytes.
  * @type {number[]} */
 const NOWHERE = [];
+/** The hints of a body that has its own. */
+export const NONE_WRITTEN = NOWHERE;
 /** Lists for where calls are written and hints are, given back by the bodies and modules done
  * with: what is past their count is stale. */
 const SPARE_LISTS = /** @type {number[][]} */ ([]);
@@ -277,7 +275,6 @@ function kindOf(entry){
 
 /** What `functionReferences` fills. @type {number[]} */
 const named = [];
-
 
 /** The function index written at `at`. @param {Uint8Array} body @param {number} at */
 function indexAt(body, at){
@@ -1744,6 +1741,11 @@ export class ModuleBuilder {
         this.imports.push([...name(module), ...name(field), 0x01, ValType.funcref, 0x00,
             ...leb128u(min)]);
         return 0;
+    }
+
+    /** The index the next function gets. */
+    get nextFunction(){
+        return this.importedFunctions + this.functions.length;
     }
 
     /**

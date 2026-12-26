@@ -1407,8 +1407,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             // A large free total next to a small largest span is
             // fragmentation, and it is the reason an allocation fails while
             // the heap looks half empty.
-            // The block highest in the arena and whose it is: a growing memory reaches
-            // it however little lies below, and its owner says why it is there.
+            // The block highest in the arena and whose it is: its owner says why it is there.
             const ownerOf = (/** @type {any} */ owner)=>(owner === null || owner === undefined
                 ? 'none' : typeof owner === 'number' ? `0x${(owner >>> 0).toString(16)}`
                     : typeof owner === 'string' ? owner

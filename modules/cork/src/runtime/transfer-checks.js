@@ -7,7 +7,7 @@
 import { LABELS, PRIVATE, pairsOf } from './record-words.js';
 import { NO_FACTS } from './region-facts.js';
 import { hashOfWords } from './region-words.js';
-import { SUMMARY_PARTS } from './summary.js';
+import { SUMMARY_PARTS } from './summary-words.js';
 import { ANY_TOP, TransferPath, nextSlot, slotOf } from './entries.js';
 import { HASH_NEAR, Tables, hashSlotsOf } from './layout.js';
 import { PageFlag } from './pages.js';

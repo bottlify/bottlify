@@ -83,9 +83,7 @@ const runsHere = new Map();
 let most = 0;
 let high = 0;
 let spent = 0;
-let fixed = false;
-let limit = Infinity;
-const FULL = Symbol('optional tables full');
+const GIVEN_UP = Symbol('an analysis given up');
 
 /** The run had no page for a translation's tables: it is not made now (`runtime/table-room.js`).
  * The one refusal every table goes through, whatever the tables were for. */
@@ -156,7 +154,6 @@ export function atWorkspaceEnd(forget){
 
 function giveRangesBack(){
     placedIn = null;
-    fixed = false;
     const give = giveRange;
     const held = buffer === null ? -1 : base;
     dropViews();
@@ -270,17 +267,9 @@ export function workspaceMost(){
 }
 
 /**
- * The bytes of this thread's workspace where it cannot grow, a worker's at most: what a
- * table that may stop short is bounded by, whatever else the workspace holds by then.
- * @returns {number}
- */
-export function workspaceBound(){
-    return fixed ? Math.min(WORKER_WORKSPACE_BYTES, size) : WORKER_WORKSPACE_BYTES;
-}
-
-/**
- * Leave half a worker range for emission. If a speculative analysis runs
- * out, discard both ends of its allocation and use the ordinary checks.
+ * An analysis that may give up (`giveUp`): both ends of what it took are given back, and the
+ * region is emitted without it. When it does is its own to say, in what the region is made of:
+ * said by the room left here, one region's code was another in another translator.
  * What it is given goes on to it: a closure of each region's is garbage each leaves.
  * @template T, A, B, C
  * @param {(a: A, b: B, c: C) => T} build @param {A} [a] @param {B} [b] @param {C} [c]
@@ -290,15 +279,12 @@ export function optionalTables(build, a, b, c){
     const bottom = used;
     const end = top;
     const range = epoch;
-    const previous = limit;
-    const budget = Math.min(WORKER_WORKSPACE_BYTES, fixed ? top - used : Infinity) / 2;
-    limit = Math.min(previous, spent + used + size - top + budget);
     try
     {
         return build(/** @type {A} */ (a), /** @type {B} */ (b), /** @type {C} */ (c));
     }
     catch (e){
-        if (e !== FULL)
+        if (e !== GIVEN_UP)
         {
             throw e;
         }
@@ -306,10 +292,11 @@ export function optionalTables(build, a, b, c){
         top = range === epoch ? end : size;
         return null;
     }
-    finally
-    {
-        limit = previous;
-    }
+}
+
+/** Ends the analysis under way, which `optionalTables` answers null for. @returns {never} */
+export function giveUp(){
+    throw GIVEN_UP;
 }
 
 /**
@@ -324,10 +311,6 @@ function take(bytes, lasting = false){
         throw new Error('cork: a table taken outside a scope of tables (openTables)');
     }
     const whole = bytes + (ALIGN - 1) & ~(ALIGN - 1);
-    if (spent + used + size - top + whole > limit)
-    {
-        throw FULL;
-    }
     if (used + whole <= top)
     {
         if (lasting)
@@ -686,5 +669,4 @@ export function placeWorkerWorkspace(memory, offset, bytes){
         throw new Error(`cork: a translation wanted ${wanted} bytes of tables past the`
             + ` ${bytes} its worker was given`);
     }, ()=>{});
-    fixed = true;
 }

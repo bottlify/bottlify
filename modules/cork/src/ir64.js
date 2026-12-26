@@ -30,10 +30,11 @@
  * general register. MMX is not modelled yet.
  */
 
-import { AF, CF, CS, DF, OF, PF, SELECTORS, SF, SS, USER_FLAGS, ZF } from './decode/table.js';
+import { CS, SELECTORS, SS, USER_FLAGS } from './decode/table.js';
+import { AF, CF, DF, OF, PF, SF, ZF } from './decode/flag-bits.js';
 import { flagsDefined } from './decode/flag-word.js';
 import { Fault, Unsupported, WORK_ELEMENTS, chargeWork, condition } from './ir.js';
-import { cpuidLeaf, topologyOf } from './cpuid.js';
+import { SYSTEM_TABLES_64, cpuidLeaf, systemWord, topologyOf } from './cpuid.js';
 import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
 import { evaluateX87, fxrstor, fxsave, isX87Op } from './ir-x87.js';
 
@@ -694,13 +695,14 @@ function integer(instruction, state, next){
         }
         case 'push':
         {
-            const width = operands[0].kind === 'imm' ? size : operands[0].size;
+            const width = operands[0].kind === 'imm' || operands[0].kind === 'seg' ? size
+                : operands[0].size;
             push(state, read(state, instruction, operands[0]), width);
             break;
         }
         case 'pop':
         {
-            const width = operands[0].size;
+            const width = operands[0].kind === 'seg' ? size : operands[0].size;
             const value = state.memory.read(state.r[4], width);
             const moved = BigInt.asUintN(64, state.r[4] + BigInt(width));
             if (operands[0].kind === 'mem')
@@ -850,7 +852,8 @@ function integer(instruction, state, next){
                 state.trapped.push(value);
                 break;
             }
-            state.ports.write(port, operands[1].size, value);
+            // A port is a dword at most, whatever REX.W says.
+            state.ports.write(port, Math.min(operands[1].size, 4), value);
             break;
         }
         case 'in':
@@ -868,6 +871,26 @@ function integer(instruction, state, next){
             setRegister(state, 1, 4, BigInt(answer.ecx >>> 0));
             setRegister(state, 2, 4, BigInt(answer.edx >>> 0));
             setRegister(state, 3, 4, BigInt(answer.ebx >>> 0));
+            break;
+        }
+        case 'sgdt':
+        case 'sidt':
+        {
+            const { limit, base } = op === 'sgdt' ? SYSTEM_TABLES_64.gdt : SYSTEM_TABLES_64.idt;
+            const at = operandAddress64(state, operands[0]);
+            state.memory.write(at, 2, BigInt(limit));
+            state.memory.write(at + 2n, 8, base);
+            break;
+        }
+        case 'sldt':
+        case 'str':
+        case 'smsw':
+        {
+            const value = BigInt(systemWord(SYSTEM_TABLES_64, op));
+            const [dst] = operands;
+            dst.kind === 'reg' && !instruction.prefixes.operand
+                ? setRegister(state, /** @type {number} */ (dst.reg), 4, value)
+                : write(state, instruction, dst, value & 0xffffn);
             break;
         }
         case 'rdtsc':
@@ -1113,12 +1136,6 @@ function strings(instruction, state){
  */
 function simd(instruction, state){
     const { op, operands } = instruction;
-    if (op === 'emms' || operands.some(operand=>operand.kind === 'mm'))
-    {
-        mmx(instruction, state);
-        return;
-    }
-    const [dst, src] = operands;
     // A 16-byte memory operand of a legacy SSE instruction must be aligned,
     // but for the unaligned moves.
     const wide = operands.find(operand=>operand.kind === 'mem' && operand.size === 16);
@@ -1126,6 +1143,12 @@ function simd(instruction, state){
     {
         throw new Fault(13, instruction.eip);
     }
+    if (op === 'emms' || operands.some(operand=>operand.kind === 'mm'))
+    {
+        mmx(instruction, state);
+        return;
+    }
+    const [dst, src] = operands;
     /** @param {import('./decode/decoder.js').Operand} operand */
     const quadword = operand=>operand.kind !== 'xmm' && operand.size === 8;
     /** @param {import('./decode/decoder.js').Operand} operand */

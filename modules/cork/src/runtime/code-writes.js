@@ -16,12 +16,12 @@
  * `markWritten`) and the threads' stacks (`noteStack`) - all end here.
  */
 
-import { hashRegion } from '../region.js';
 import { createCodeGranules } from './code-granules.js';
 import { GUEST_PAGE, PageFlag, pageOf } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 import { PAGES } from './region-words.js';
-import { hashOfSources, ownPageAt, pagesFrom, sourcesOf as readBySummary } from './summary.js';
+import { sourcesOf as readBySummary } from './standing-region.js';
+import { hashOfSources, ownPageAt, pagesFrom } from './summary-words.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
@@ -176,6 +176,7 @@ export function createCodeWrites(state){
             counts.invalidations += cost;
         }
         counts.queueDrops += candidates.forget(page);
+        rt.hotWaits.leftOn(page, 'written');
         generation.set(page, (generation.get(page) ?? 0) + 1);
         // Only a write that cost a region counts towards volatility: the
         // loader placing an image writes a page many times before anything
@@ -254,7 +255,9 @@ export function createCodeWrites(state){
         {
             return hashOfSources(readsHere(), region.summary) !== region.looked;
         }
-        return hashRegion(read, region) !== region.hash;
+        // Formed here, with nothing told of it.
+        return /** @type {NonNullable<typeof rt.former>} */ (rt.former).hashRegion(read, region)
+            !== region.hash;
     };
     /** What forming read of a region, as it is now, for its record to keep.
      * @param {import('./summary.js').SummedRegion} region */
@@ -667,10 +670,6 @@ export function createCodeWrites(state){
         if ((raised & SharedSwitch.FRAMES_MAPPED) !== 0)
         {
             rt.framesMapped();
-        }
-        else if ((raised & SharedSwitch.CLOSED_UNDER_FLAT) !== 0)
-        {
-            rt.flatPageClosed();
         }
         looking = true;
         try

@@ -109,54 +109,82 @@ export class RowWriter {
         this.text = [];
     }
 
-    /** The words of a region begun: its header. @param {number} row @param {number} entryTop
-     * @param {number} instructions */
-    #head(row, entryTop, instructions){
+    /** Where the region being written begins, its header first. */
+    at = 0;
+
+    /** @param {number} row @param {number} entryTop @param {number} instructions */
+    begun(row, entryTop, instructions){
         const { page } = this;
-        const at = page.blank(HEADER);
+        const at = this.at = page.blank(HEADER);
         page.words[at + ENTRY_TOP] = entryTop;
         page.words[at + INSTRUCTIONS] = instructions;
         page.words[at + EXPORT] = row + 1;
-        return at;
+        page.words[2 * row] = at;
     }
 
-    /** @param {number} list @param {number} at @param {Iterable<number>} numbers */
-    #list(list, at, numbers){
+    /** The pairs of a list that lie as words already. @param {number} list
+     * @param {Uint32Array} words @param {number} from @param {number} pairs */
+    pairsThere(list, words, from, pairs){
         const { page } = this;
-        const from = page.next;
-        for (const number of numbers)
+        page.copy(words, from, from + 2 * pairs);
+        page.words[this.at + list] = pairs + (list === PRIVATE ? 1 : 0);
+    }
+
+    /** One more word of a list, the last being written, where it has it not yet.
+     * @param {number} list @param {number} word */
+    once(list, word){
+        const { page, at } = this;
+        const count = page.words[at + list];
+        for (let i = page.next - count; i < page.next; i++)
         {
-            page.put(number);
+            if (page.words[i] === word)
+            {
+                return;
+            }
         }
-        page.words[at + list] = page.next - from;
+        page.put(word);
+        page.words[at + list] = count + 1;
+    }
+
+    /** What was counted of a region, its last: nothing written where there is nothing.
+     * @param {number} row @param {Pick<Translated, 'x87RelaxedReads' | 'unsupported' | 'refusals'
+     *     | 'relaxedReads'>} counted */
+    counted(row, { x87RelaxedReads, unsupported, refusals, relaxedReads }){
+        const { page } = this;
+        const at = page.next;
+        page.put(x87RelaxedReads);
+        const any = this.#pairs(unsupported) + this.#pairs(refusals) + this.#pairs(relaxedReads);
+        if (any > 0 || x87RelaxedReads !== 0)
+        {
+            page.words[2 * row + 1] = at;
+        }
+        else
+        {
+            page.next = at;
+        }
     }
 
     /** @param {number} row @param {Translated} region  as emitted */
     emitted(row, region){
         const { page } = this;
-        const at = this.#head(row, region.entryTop, region.instructions);
-        page.putAll(region.labels);
-        page.words[at + LABELS] = region.labels.length / 2;
-        this.#list(CUT, at, region.cut);
-        this.#list(CLOSED, at, region.closed);
-        if (region.privateLabels)
+        const { labels, privateLabels } = region;
+        this.begun(row, region.entryTop, region.instructions);
+        page.putAll(labels);
+        page.words[this.at + LABELS] = labels.length / 2;
+        for (const label of region.cut)
         {
-            page.putAll(region.privateLabels);
-            page.words[at + PRIVATE] = region.privateLabels.length / 2 + 1;
+            this.once(CUT, label);
         }
-        const counted = page.next;
-        page.put(region.x87RelaxedReads);
-        const any = this.#pairs(region.unsupported) + this.#pairs(region.refusals)
-            + this.#pairs(region.relaxedReads);
-        if (any > 0 || region.x87RelaxedReads !== 0)
+        for (const start of region.closed)
         {
-            page.words[2 * row + 1] = counted;
+            this.once(CLOSED, start);
         }
-        else
+        if (privateLabels)
         {
-            page.next = counted;
+            page.putAll(privateLabels);
+            page.words[this.at + PRIVATE] = privateLabels.length / 2 + 1;
         }
-        page.words[2 * row] = at;
+        this.counted(row, region);
     }
 
     /** @param {Iterable<[string, number]>} pairs @returns {number} how many */
@@ -175,13 +203,13 @@ export class RowWriter {
      * @param {number} row @param {Uint32Array} words  the record's */
     taken(row, words){
         const { page } = this;
-        const at = this.#head(row, words[ENTRY_TOP], words[INSTRUCTIONS]);
+        this.begun(row, words[ENTRY_TOP], words[INSTRUCTIONS]);
+        const { at } = this;
         for (let list = LABELS; list <= PRIVATE; list++)
         {
             page.words[at + list] = words[list];
         }
         page.copy(words, HEADER, placeOf(words, 0, STOPS));
-        page.words[2 * row] = at;
     }
 
     /** @param {number} row @param {string} message */

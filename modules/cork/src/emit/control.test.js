@@ -16,9 +16,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { features } from '../wasm/features.js';
-import { Body, ModuleBuilder, ValType } from '../wasm/encoder.js';
+import { Body, ModuleBuilder } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { I32 } from './flags.js';
-import { Exit, TIER_ENTRY } from './region.js';
+import { Exit, TIER_ENTRY } from './module.js';
 import { ownLayout, sharedLayout } from '../runtime/layout.js';
 import { WasmExit } from '../interp-wasm.js';
 

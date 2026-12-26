@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { hexOf } from '../hash.js';
 import { random } from '../testing/seeded-pieces.js';
 import { FirstReader, beginJobs, endJobs, putJob, readJobs, writeFirsts } from './first-rows.js';
 
@@ -66,7 +67,8 @@ test('jobs and what came of them are read back as they were written, over seeded
                 [address(), some(address), ['full', 'cold'][pick(2)]]));
             const none = /** @type {const} */ (['covered', 'nothing', 'unformed'])[pick(8)];
             const at = { entry: address(), entryTop: pick(9), missed };
-            return none !== undefined ? { ...at, none } : { ...at, hash: `hash ${pick(1e6)}`,
+            return none !== undefined ? { ...at, none } : { ...at,
+                hash: hexOf(pick(2 ** 32), pick(9)),
                 x87: pick(2) === 0, stops: maybe(()=>some(address)), bases: maybe(()=>some(pair)),
                 refused: some(()=>/** @type {[string, number]} */ ([`op ${pick(3)}`, pick(9)])),
                 summary: Uint32Array.from(some(()=>pick(2 ** 32), 60)) };

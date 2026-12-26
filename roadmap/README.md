@@ -8,7 +8,14 @@
 - [The frame is shown where it is drawn](frame-shown-where-drawn.md) - plan: the canvas and the screen on the graphics thread, one presenter in two halves, in five steps.
 - **[`cork-plan.md`](cork-plan.md):** cork's speed taken back, then direct calls, function regions and tiers (a plan).
 - **[`translator-tables.md`](translator-tables.md):** the translator's stages over tables of words, so that translating leaves no garbage (a plan).
-- **[`code-maps.md`](code-maps.md):** regions formed by a map of the image's functions: why it is so, what was measured, what is open.
+- **[`rust-emitter.md`](rust-emitter.md):** the emitter as wasm built from Rust: what a trial of the integer part
+  measured, and the layers left (a plan).
+- **[`rust-emitter-64.md`](rust-emitter-64.md):** 64 bits in the Rust emitter: what is shared, the pieces and how each is
+  judged (a plan).
+- **[`no-translation-store.md`](no-translation-store.md):** what leaves the tree with the translation store, and what rests
+  on it past the start (a plan).
+- **[`runtime-in-wasm.md`](runtime-in-wasm.md):** what of the translator's runtime on the engine's thread could follow the
+  emitter into wasm, what must stay JavaScript, and why it was not taken.
 - **[`second-executor.md`](second-executor.md):** when a program gets a second executor (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.
 - **[`long-space-runs.md`](long-space-runs.md):** a 64-bit program's memory with no table look-up: what the table costs, the one run built in its place, and what is left for large reservations (a plan).

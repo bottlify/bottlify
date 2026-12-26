@@ -7,14 +7,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { machine, piece, random } from '../testing/seeded-pieces.js';
-import { fakeTranslator } from '../testing/fake-translator.fixture.js';
+import { fakeCompiler, fakeTranslator } from '../testing/fake-translator.fixture.js';
 import { spoiled } from '../testing/spoiled-module.fixture.js';
-import { HOST } from '../../../../tools/lib/emit-corpus.mjs';
 import { compileFunctions } from './compiled-ahead.js';
 import { relinkBatch } from './emit-built.js';
 import { EXPORTS, exportsAt, isRegion, sectionsOf } from './module-bytes.js';
 import { moduleDigest } from './cache.js';
 import { functionIn, soundPart } from './refused-module.js';
+import { expectInvalid } from '../testing/valid-modules.js';
+
+expectInvalid();
 
 const later = (/** @type {number} */ ms)=>new Promise(resolve=>setTimeout(resolve, ms));
 /** @param {Uint8Array} wasm */
@@ -31,8 +33,10 @@ const regionsIn = wasm=>exportsAt(wasm, /** @type {{ from: number }} */ (
 function program(config, change, made = {}){
     /** @type {string[]} */
     const losses = [];
+    const compiler = fakeCompiler();
     const m = machine({ worker: true, translators: 0, formsApart: false, relinkAfter: 0,
-        onLoss: (/** @type {string} */ said)=>losses.push(said), ...config }, made);
+        onLoss: (/** @type {string} */ said)=>losses.push(said), openAhead: compiler.open,
+        ...config }, made);
     const fake = fakeTranslator();
     m.runtime.attachTranslator?.(fake.adapter);
     let answered = 0;
@@ -46,18 +50,16 @@ function program(config, change, made = {}){
         {
             await m.runtime.translatePending();
             await later(1);
+            for (const { module, ahead, say } of compiler.asked.splice(0))
+            {
+                // As the worker does, in an instance of its own.
+                const functions = compileFunctions(module, m.memory, m.layout, ahead);
+                compiled.push({ ahead, functions });
+                say(functions);
+            }
             for (; answered < fake.batches.length; answered++)
             {
-                const { id, relink, layout, features, options, compile, module, ahead }
-                    = fake.batches[answered];
-                if (compile !== undefined)
-                {
-                    // As the worker does, in an instance of its own.
-                    compiled.push({ ahead, functions: compileFunctions(module, m.memory,
-                        m.layout, HOST, ahead) });
-                    fake.say({ compile, compiledAhead: ahead.length });
-                    continue;
-                }
+                const { id, relink, layout, features, options } = fake.batches[answered];
                 const batch = relinkBatch(relink, layout, features, options);
                 asked.push(relink.jobs.map((/** @type {any} */ job)=>job.entry));
                 const large = change(batch, relink.jobs, relink.from !== undefined) ?? [];

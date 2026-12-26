@@ -20,10 +20,11 @@
  * loop out of the run altogether.
  */
 
-import { DF } from '../decode/table.js';
-import { EMPTY, ValType } from '../wasm/encoder.js';
+import { DF } from '../decode/flag-bits.js';
+import { EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { I32, I64 } from './flags.js';
-import { Local, STATE_PARAMS } from './region.js';
+import { Local, STATE_PARAMS } from './module.js';
 import { registerLocal } from './width.js';
 import { arm, belowFourGiB, leadOf, ramAt, takeFrames, unarm } from './memory.js';
 import { pageFlagsAt } from './bases.js';

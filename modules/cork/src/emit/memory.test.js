@@ -13,13 +13,10 @@ import { random } from '../testing/sequences.js';
 import { closeTables, listOf, openTables, placeWorkerWorkspace, releaseWorkspace }
     from './workspace.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';
-import {
-    describeAccesses, planLoop, planRegion, readUndoLog, resetUndoLog, seamStop, spansOf,
-    wrappedAddress,
-} from './memory.js';
-import {
-    Exit, emitRegion, enterRegion, mathImports, planStructure, prepareModule,
-} from './region.js';
+import { describeAccesses, planLoop, planRegion, wrappedAddress } from './memory.js';
+import { emitRegion, planStructure } from './region.js';
+import { Exit, enterRegion, prepareModule } from './module.js';
+import { mathImports } from './math-imports.js';
 import { buildHelpersModule } from './helpers.js';
 import { formRegion, inlineReturns } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
@@ -33,10 +30,9 @@ const STACK = 0x80000;
 
 /**
  * @param {number[]} bytes
- * @param {{ regs?: Record<string, number>, mark?: [number, number, number][],
- *   undoLog?: boolean }} [start]
+ * @param {{ regs?: Record<string, number>, mark?: [number, number, number][] }} [start]
  */
-function run(bytes, { regs = {}, mark = [], undoLog = false } = {}){
+function run(bytes, { regs = {}, mark = [] } = {}){
     const m = createTestMachine();
     m.write(CODE, [...bytes, 0xf4]);
     m.setReg('esp', STACK);
@@ -56,7 +52,7 @@ function run(bytes, { regs = {}, mark = [], undoLog = false } = {}){
             m.pages.markRange(address, length, flag);
         }
     }
-    const exit = m.runProgram(CODE, { undoLog });
+    const exit = m.runProgram(CODE);
     return { m, exit };
 }
 
@@ -211,40 +207,6 @@ test('the other precise faults: a divide by zero, ud2; int3 and int n are left b
     const intn = run([0x90, 0xcd, 0x21]);
     assert.equal(intn.exit.kind, -2);
     assert.equal(intn.exit.eip, CODE + 1);
-});
-
-test('the undo log records every store with its old bytes, in order, and folds to spans', ()=>{
-    const m = createTestMachine();
-    m.write(0x3000, [1, 2, 3, 4, 5, 6, 7, 8]);
-    m.write(CODE, [
-        0xb8, 0x11, 0x11, 0x11, 0x11,       // mov eax, 0x11111111
-        0xa3, 0x00, 0x30, 0, 0,             // mov [0x3000], eax
-        0xa3, 0x04, 0x30, 0, 0,             // mov [0x3004], eax
-        0x66, 0xa3, 0x00, 0x30, 0, 0,       // mov [0x3000], ax
-        0x50,                               // push eax
-        0xf4,
-    ]);
-    m.setReg('esp', STACK);
-    const exit = m.runProgram(CODE, { undoLog: true });
-    assert.equal(exit.kind, Exit.HALT);
-    const { entries, wrapped } = readUndoLog(m.memory, m.layout);
-    assert.equal(wrapped, false);
-    assert.deepEqual(entries.map(e=>[e.address, e.size, [...e.old]]), [
-        [0x3000, 4, [1, 2, 3, 4]],
-        [0x3004, 4, [5, 6, 7, 8]],
-        [0x3000, 2, [0x11, 0x11]],
-        [STACK - 4, 4, [0, 0, 0, 0]],
-    ]);
-    assert.deepEqual(spansOf(entries),
-        [{ start: 0x3000, end: 0x3008 }, { start: STACK - 4, end: STACK }]);
-    resetUndoLog(m.memory, m.layout);
-    assert.equal(readUndoLog(m.memory, m.layout).entries.length, 0);
-    // A production translation logs nothing.
-    const plain = createTestMachine();
-    plain.write(CODE, [0xa3, 0x00, 0x30, 0, 0, 0xf4]);
-    plain.setReg('esp', STACK);
-    plain.runProgram(CODE);
-    assert.equal(readUndoLog(plain.memory, plain.layout).entries.length, 0);
 });
 
 test('a store wider than a granule notes code anywhere in it, and on the next page', ()=>{
@@ -919,31 +881,30 @@ test('a full planner gives back its rows and checks each access', async()=>{
     const next = random(0xb10c);
     try
     {
-        for (let trial = 0; trial < 3; trial++)
+        for (let trial = 0; trial < 6; trial++)
         {
+            const pairs = trial % 2 === 0 ? 600 : 2040;
             /** @type {number[]} */
             const bytes = [];
-            for (let i = 0; i < 600; i++)
+            for (let i = 0; i < pairs; i++)
             {
-                // mov [eax+disp], edx then mov eax, [eax]. Each pair
+                // mov [eax+disp], edx, or mov [eax], eax; then mov eax, [eax]. Each pair
                 // qualifies, but the next pair needs its own window.
-                bytes.push(0x89, 0x50, 4 + Math.floor(next() * 120), 0x8b, 0);
+                bytes.push(...pairs === 600 ? [0x89, 0x50, 4 + Math.floor(next() * 120)]
+                    : [0x89, 0x00], 0x8b, 0);
             }
             bytes.push(0xf4);
             const value = Math.floor(next() * 0x80000000);
-            for (const pages of [8, 1])
-            {
-                placeWorkerWorkspace(new WebAssembly.Memory({ initial: pages }), 0, pages << 16);
-                const plan = planRegion(regionOf(bytes).blocks);
-                assert.equal(plan.blocks[0].size, pages === 1 ? 0 : 1200);
-                const exit = againstInterpreter(m=>{
-                    m.write(CODE, bytes);
-                    m.write(0x4000, le(0x4000));
-                    m.setReg('eax', 0x4000);
-                    m.setReg('edx', value);
-                }, CODE, `trial ${trial}, ${pages} pages`);
-                assert.equal(exit.kind, Exit.HALT);
-            }
+            placeWorkerWorkspace(new WebAssembly.Memory({ initial: 8 }), 0, 8 << 16);
+            const plan = planRegion(regionOf(bytes).blocks);
+            assert.equal(plan.blocks[0].size, pairs === 600 ? 1200 : 0);
+            const exit = againstInterpreter(m=>{
+                m.write(CODE, bytes);
+                m.write(0x4000, le(0x4000));
+                m.setReg('eax', 0x4000);
+                m.setReg('edx', value);
+            }, CODE, `trial ${trial}, ${pairs} pairs`);
+            assert.equal(exit.kind, Exit.HALT);
         }
     }
     finally
@@ -1017,7 +978,7 @@ test('a distant access on one branch leaves the parent window open for its sibli
 test('reads at addresses the code fixes take the function\'s delta, not a window', ()=>{
     /** The windows checked in one block's code. @param {number[]} bytes */
     const windows = bytes=>[...planRegion(regionOf([...bytes, 0xf4]).blocks,
-        { masked: true, readsTested: true }).blocks[0].values()]
+        { masked: true }).blocks[0].values()]
         .flatMap(one=>one.checks ?? []).length;
     /** mov eax, [address] @param {number} address */
     const read = address=>[0xa1, ...new Uint8Array(Uint32Array.of(address).buffer)];
@@ -1028,23 +989,6 @@ test('reads at addresses the code fixes take the function\'s delta, not a window
     assert.equal(windows([...read(0x402000), ...write(0x402004)]), 1, 'a store tests its page');
     assert.equal(windows([...read(0x40fff8), ...read(0x40fffe)]), 1,
         'a read across its frame\'s end has no delta of the function\'s');
-});
-
-test('a seam follows the accesses of its window in instruction order', ()=>{
-    const plan = planRegion(regionOf([
-        0x8b, 0x03,                         // mov eax, [ebx]
-        0x8b, 0x0e,                         // mov ecx, [esi]
-        0x89, 0x43, 0x08,                   // mov [ebx+8], eax
-        0x89, 0x4e, 0x10,                   // mov [esi+16], ecx
-        0xf4,
-    ]).blocks);
-    const first = plan.blocks[0].get(0)?.checks[0];
-    const second = plan.blocks[0].get(1)?.checks[0];
-    assert.ok(first && second);
-    assert.equal(seamStop(first, 8), 2);
-    assert.equal(seamStop(second, 8), 3);
-    assert.equal(seamStop(first, 10), -1, 'the store itself straddles the seam');
-    assert.equal(seamStop(first, 12), -1, 'the entire group is below the seam');
 });
 
 test('a frame through esp and ebp, with the leave and ret closing it, is one window', ()=>{

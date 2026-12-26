@@ -92,7 +92,7 @@ function program(form, source, target){
  * @param {number[]} code @param {Record<string, unknown>} config
  */
 async function run(code, config){
-    const m = createMachine({ config: { hotThreshold: 2, ...config } });
+    const m = await createMachine({ config: { hotThreshold: 2, ...config } });
     try
     {
         m.load(CODE, code);
@@ -103,6 +103,8 @@ async function run(code, config){
         markFrameClosed(new Int32Array(m.memory.buffer, mmuAt(m.layout), 2 ** 16),
             nullFrameOf(m.layout), CLOSED >>> 16, true);
         m.runtime.framesWritten?.(CLOSED >>> 16, (CLOSED >>> 16) + 1);
+        // As a host says of a page its program closed: reads test their pages from now on.
+        m.runtime.runHoled?.();
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
         const stop = await m.run({ maxInstructions: 1_000_000 });
@@ -354,7 +356,7 @@ async function closedMidWalk(config){
     code.push(0x81, 0xf9, ...le(1000), 0x75, 0x07);         // cmp ecx, 1000; jne +7
     code.push(0x52, 0xba, ...le(port), 0xef, 0x5a);         // push edx; mov edx, port; out; pop edx
     code.push(0x49, 0x0f, 0x85, ...le(top - (code.length + 7)), 0xf4); // dec ecx; jnz top; hlt
-    const m = createMachine({ trapPort: port, config: { hotThreshold: 2, ...config } });
+    const m = await createMachine({ trapPort: port, config: { hotThreshold: 2, ...config } });
     try
     {
         m.load(CODE, code);
@@ -363,6 +365,8 @@ async function closedMidWalk(config){
         markFrameClosed(new Int32Array(m.memory.buffer, mmuAt(m.layout), 2 ** 16),
             nullFrameOf(m.layout), CLOSED >>> 16, true);
         m.runtime.framesWritten?.(CLOSED >>> 16, (CLOSED >>> 16) + 1);
+        // As a host says of a page its program closed: reads test their pages from now on.
+        m.runtime.runHoled?.();
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
         const first = await m.run({ maxInstructions: 1_000_000 });

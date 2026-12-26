@@ -170,7 +170,7 @@ export class ModuleFunctions {
      * written as `m` counts them: an import, of which a module holds only those it calls, by its
      * name, a function every module has first (the transfer) by its place after them.
      *
-     * @param {import('../wasm/encoder.js').ModuleBuilder} m @param {number} region
+     * @param {import('./emit-jobs.js').BatchModule['m']} m @param {number} region
      * @returns {number}  the region's own function in `m`, its copies' the one after; -1 for no
      *     such region, or one with an instruction whose length is not known
      */
@@ -199,12 +199,22 @@ export class ModuleFunctions {
             this.to.push(index);
         }
         // Asked of both before either is put, so a refusal leaves the module as it was.
+        let bytes = 0, marks = 0, calls = 0;
         for (let index = first; index < end; index++)
         {
-            if (this.referencesOf(index - imported) < 0)
+            const count = this.referencesOf(index - imported);
+            if (count < 0)
             {
                 return -1;
             }
+            // A renumbered call may be longer, four bytes at most.
+            bytes += new Bytes(wasm, this.codes[index - imported]).number() + 4 * count;
+            marks += this.hintsOf(index - imported);
+            calls += count;
+        }
+        if (m.holds?.(end - first, bytes, marks, calls) === false)
+        {
+            return -1;
         }
         for (let index = first; index < end; index++)
         {

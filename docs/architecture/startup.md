@@ -23,7 +23,7 @@ sequenceDiagram
   E->>S: WebSocket /relay, if networking is wanted
   Note over E,O: the engine's createApp, core/src/app.js
   E->>O: cork's translation directory
-  E->>S: /engine/cork/index.js
+  E->>S: /engine/cork/index-rust.js
   E->>E: layers in requires order
   E->>O: session: registry and files from last time
   E->>S: bundle header and table of contents (Range)

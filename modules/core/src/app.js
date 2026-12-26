@@ -62,7 +62,8 @@ import {
 import { createPageFile } from './layers/filesystem/internal/page-file.js';
 import { hasOriginRoot, openRunFolder, originRoot } from './layers/filesystem/internal/run-folder.js';
 import { keepOriginStorageWithin } from './storage-budget.js';
-import { resolveTranslationStore } from './layers/cpu/internal/translation-store.js';
+import { recordsPrefixOf, resolveTranslationStore, storeSpecOf }
+    from './layers/cpu/internal/translation-store.js';
 import { createClassTable } from './layers/win32/ole32/remote.js';
 import { remoteClassTable } from './com-link.js';
 import { createCallRepeats } from './call-repeats.js';
@@ -108,6 +109,7 @@ import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.j
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
+import { onWorkers, withEmitter } from './process/cork-emitter.js';
 import {
     corkArtifacts, engineVersion, settingProblemsOf, inputRecipient, journalEvents,
     recordFramesOf,
@@ -852,8 +854,8 @@ async function openTranslationPool(options){
     {
         return null;
     }
-    const wanted = config.translators === undefined
-        && (config.worker ?? (config.feed !== 'slice' && typeof globalThis.Worker === 'function'));
+    const wanted = config.translators === undefined && config.worker !== 'here'
+        && onWorkers(config);
     if (!wanted)
     {
         return null;
@@ -864,15 +866,21 @@ async function openTranslationPool(options){
         // The machine's own load of the same module says why; no pool for it.
         return null;
     }
-    const url = config.workerUrl ?? engine.translatorWorkerUrl?.() ?? null;
+    const url = config.workerUrl ?? engine.translatorWorkerUrl?.(config.emitRust) ?? null;
     if (url === null)
     {
         return null;
     }
     const host = globalThis.navigator?.hardwareConcurrency ?? 4;
     return createTranslatorPool({
-        open: ()=>openProcessWorker(url),
+        open: async()=>{
+            const worker = await openProcessWorker(url);
+            await engine.giveRustEmitter?.(worker, config.emitRust,
+                options.run?.address === 'i64');
+            return worker;
+        },
         run: /** @type {import('@bottlify/cellar').MemoryHandle} */ (options.run),
+        keepsFirst: config.emitRust === 'alone',
         perProcess: cork.poolPerProcess ?? translatorsBeside(processorsFor({
             executors: options.cpu?.cores }), host),
         capacity: cork.poolCapacity ?? translatorsInRun(host),
@@ -2266,8 +2274,7 @@ async function buildApp(options){
     // The translator's cache goes with the bundle's blocks: local by default,
     // the bundle's name its namespace, resolved here in the engine's own
     // thread as the block store is. Held here as well, for the bundle's seed.
-    const storeSpec = options.cork?.config?.store === undefined ? 'local'
-        : options.cork.config.store;
+    const storeSpec = storeSpecOf(options.cork?.config);
     const translationStore = await resolveTranslationStore(storeSpec,
         options.bundle?.id ?? options.id ?? 'bundle', /** @type {any} */ (options.cache)?.home,
         ()=>recordFramesOf(options.cork), detail=>reportDivergence('cork', detail, 'loss'));
@@ -4006,11 +4013,36 @@ function askAhead(options){
 }
 
 /**
+ * The machine every process of the run is on (`AppOptions.machine`): as the caller says, else as
+ * wide as the run's first program. A memory past 2 GiB is a 64-bit Windows's: only there does a
+ * 32-bit program get addresses past 2 GiB, under WOW64. An image that cannot be read here is left
+ * for its own build to refuse.
+ *
+ * @param {AppOptions} options @returns {'x86' | 'amd64'}
+ */
+function firstMachine({ machine, memorySize = 0, executable }){
+    if (machine !== undefined || memorySize > 2 ** 31)
+    {
+        return machine ?? 'amd64';
+    }
+    try
+    {
+        return executable && programImage(executable).bits === 64 ? 'amd64' : 'x86';
+    }
+    catch {
+        return 'x86';
+    }
+}
+
+/**
  * @param {AppOptions} options
  * @param {(close: () => any) => void} onFailure
  * @returns {Promise<any>}
  */
 async function startApp(options, onFailure){
+    const runMachine = firstMachine(options);
+    options = { ...options, cork: withEmitter(options.cork,
+        /** @type {any} */ (options.cpu)?.stretch === true) };
     // A process of the run has what the run was given, and the run has said it.
     const wrong = options.run ? [] : optionProblems(options)
         .concat(await settingProblemsOf(options.cork)); // cold: once a run
@@ -4300,6 +4332,9 @@ async function startApp(options, onFailure){
         memory: run.arena,
         pages: run.pages,
         store: await storeRootOf(options),
+        // What an earlier run kept of the bundle's translations goes where this one keeps none.
+        forget: storeSpecOf(options.cork?.config) === null
+            ? [recordsPrefixOf(options.bundle?.id ?? options.id ?? 'bundle')] : [],
         // Opened only where the origin's store is not the cache's disk.
         runFolder: ()=>openRunFolderOf(options, events),
         account: options.memoryBudget?.machine,
@@ -4409,8 +4444,7 @@ async function startApp(options, onFailure){
     // beside its paused parent's, and a second store opened on the same
     // directory cannot write while the first holds its records file's
     // synchronous handle -- the child stopped at its first append.
-    const runStoreSpec = options.cork?.config?.store === undefined ? 'local'
-        : options.cork.config.store;
+    const runStoreSpec = storeSpecOf(options.cork?.config);
     // Its records are bodies of the run's cache, kept for later runs in its store.
     const openedStore = await resolveTranslationStore(runStoreSpec,
         options.bundle?.id ?? options.id ?? 'bundle', runCache,
@@ -4435,30 +4469,6 @@ async function startApp(options, onFailure){
     const translationPool = await openTranslationPool(options);
     /** What a machine's translator is told where the run lends it its translators. */
     const lentConfig = translationPool ? { worker: true, translators: 0 } : {};
-
-    /**
-     * The machine every process of the run is on (`AppOptions.machine`): as
-     * the caller says, else as wide as the run's first program. A memory past
-     * 2 GiB is a 64-bit Windows's: only there does a 32-bit program get addresses
-     * past 2 GiB, under WOW64. An image that cannot be read here is left for its
-     * own build to refuse.
-     *
-     * @type {'x86' | 'amd64'}
-     */
-    const runMachine = options.machine ?? (()=>{
-        if ((options.memorySize ?? 0) > 2 ** 31)
-        {
-            return 'amd64';
-        }
-        try
-        {
-            return options.executable && programImage(options.executable).bits === 64
-                ? 'amd64' : 'x86';
-        }
-        catch {
-            return 'x86';
-        }
-    })();
 
     // The network is the run's, one link for every process; each process's
     // sockets are a view of it, so what arrives reaches the process it is for.

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {
     TRACED_KEYS, clearTranslations, createCacheTranslationStore,
     createMemoryDirectory, fileNameOf, namesUnder, packSeed, recordsPrefixOf,
-    resolveTranslationStore, unpackSeed,
+    resolveTranslationStore, storeSpecOf, unpackSeed,
 } from './translation-store.js';
 import { NoRoom } from '@bottlify/cellar';
 import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
@@ -484,6 +484,32 @@ test('clearing a bundle\'s translations lets them go as the next run opens the s
     assert.equal(createCacheTranslationStore(second, 'game', recordFrames).getNow('a'), null);
     second.close();
 });
+
+test('a run by the Rust alone keeps no translations, and lets go of the bundle\'s kept before it',
+    async()=>{
+        assert.deepEqual([undefined, {}, { emitRust: true }].map(storeSpecOf),
+            ['local', 'local', 'local']);
+        assert.equal(storeSpecOf({ emitRust: 'alone' }), null);
+        assert.equal(storeSpecOf({ emitRust: 'alone', store: 'local' }), 'local');
+        const opfs = fakeOpfs();
+        const first = await runOn(opfs.root);
+        for (const name of ['game', 'other'])
+        {
+            const store = createCacheTranslationStore(first, name, recordFrames);
+            await store.put('a', SMALL.slice());
+            await store.close();
+        }
+        first.close();
+        const alone = await openRunCache({ budget: 16 << 20, store: opfs.root,
+            forget: [recordsPrefixOf('game')], onLoss: detail=>assert.fail(detail) });
+        alone.close();
+        // Gone from the disk too, not from that run alone.
+        const next = await runOn(opfs.root);
+        assert.equal(createCacheTranslationStore(next, 'game', recordFrames).getNow('a'), null);
+        assert.deepEqual(createCacheTranslationStore(next, 'other', recordFrames).getNow('a'),
+            SMALL);
+        next.close();
+    });
 
 test('a store over a directory of its own keeps its records for the next one there', async()=>{
     const directory = createMemoryDirectory();

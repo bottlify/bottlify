@@ -145,7 +145,7 @@ for (const [bits, apart] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [
                 assert.ok(plain.batch.module.buffer instanceof ArrayBuffer);
                 // Every piece an array of its own: what a range holding all of it comes to.
                 const single = piecesOf(null);
-                const arms = [arm('here', rooms.here), arm('single', single.take)];
+                const arms = [arm('here', rooms.here), arm('single', length=>single.take(length))];
                 // Room for all of it, ranges it outgrows part of the way, and scraps.
                 for (const cut of [Infinity, fits * PAGE_BYTES, 5000])
                 {
@@ -155,7 +155,7 @@ for (const [bits, apart] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [
                         ? ranges.flatMap(range=>[range.subarray(0, 4096),
                             range.subarray(4096, 4096 + 20000), range.subarray(24096)])
                         : ranges.map(range=>range.subarray(0, cut)));
-                    const made = arm('pieces', pieces.take);
+                    const made = arm('pieces', length=>pieces.take(length));
                     arms.push(made);
                     assert.equal(pieces.needed, single.needed, 'as many bytes wherever they lie');
                     rooms.answered(ranges, jobs.length, pieces);
@@ -411,3 +411,46 @@ for (const lent of [true, false])
         }
     });
 }
+
+test('a module made in place has the longest stretch, and what is left of it is lent on', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true }).buffer;
+    const range = (/** @type {number} */ page, /** @type {number} */ pages)=>
+        new Uint8Array(memory, page * PAGE_BYTES, pages * PAGE_BYTES);
+    const pieces = piecesOf([range(0, 1), range(2, 4)]);
+    const place = pieces.whole();
+    assert.deepEqual([place?.at, place?.bytes], [2 * PAGE_BYTES, 4 * PAGE_BYTES]);
+    const module = new Uint8Array(memory, 2 * PAGE_BYTES + 128, 1000);
+    assert.equal(place?.ended?.(module), module);
+    assert.deepEqual([pieces.needed, pieces.short], [1128, false]);
+    assert.equal(pieces.take(2 * PAGE_BYTES).byteOffset, 2 * PAGE_BYTES + 1128);
+
+    const short = piecesOf([range(0, 1)]);
+    const small = short.whole();
+    assert.equal(small?.grow?.(5000), 0);
+    small?.ended?.(new Uint8Array(memory, 128, 8));
+    assert.deepEqual([short.needed, short.short], [PAGE_BYTES + 5000, true]);
+    assert.equal(piecesOf(null).whole(), null);
+
+    // A store that keeps what it is put is given bytes of its own.
+    const kept = piecesOf([range(0, 1)], true);
+    const copy = kept.whole()?.ended?.(new Uint8Array(memory, 128, 8));
+    assert.ok(copy?.buffer instanceof ArrayBuffer && copy.byteOffset === 128);
+});
+
+test('a batch whose module lies nowhere else is given a stretch, free pages or not', async()=>{
+    const run = await watchedRun({ none: true });
+    const rooms = createBatchRooms(/** @type {any} */ (run), assert.fail);
+    assert.equal(rooms.forBatch(1), null);
+    const ranges = rooms.forBatch(1, true);
+    assert.equal(ranges?.length, 1);
+    // One that was short has what it lacked, whole.
+    const other = rooms.forBatch(1, true);
+    rooms.answered(ranges, 1, { needed: 3 << 20, own: 0, short: true });
+    // Another worker's answer, of a batch that had less, takes nothing from that.
+    rooms.answered(other, 1, { needed: 8, own: 0 });
+    const next = rooms.forBatch(1, true);
+    assert.ok(next?.some(({ length })=>length >= 3 << 20));
+    rooms.answered(next, 1, { needed: 8, own: 0 });
+    await turn();
+    assert.equal(rooms.lent(), 0);
+});

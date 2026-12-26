@@ -9,12 +9,13 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { storesOnCode } from './code-granules.js';
 import { SharedSwitch, createSharedCode, sharedCodeBytes } from './shared-code.js';
+import { fakeCompiler } from '../testing/fake-translator.fixture.js';
 import { random } from '../testing/sequences.js';
 import { PAGE, Tables, frameTableOf, inRun, nullFrameOf, ownLayout, pageFlagsAt, pagesFor,
     tablesSize } from './layout.js';
-import { mapFrame, markFrameClosed } from '@bottlify/cellar';
+import { mapFrame } from '@bottlify/cellar';
 import { createCodeWrites } from './code-writes.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 import { PageFlag, createPageTable, readableFrameOffset } from './pages.js';
 import { unpackRegion } from './cache.js';
 import { relinkBatch } from './emit-built.js';
@@ -440,43 +441,43 @@ function sharedRuntimes(layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 1
     return { a, b, bytes, ram, layout, at };
 }
 
-test('closing a page under flat addressing replaces old reads on every executor', async()=>{
-    const { a, b, bytes, ram, layout } = sharedRuntimes();
-    const entry = 0x100000;
-    bytes.set([0xa1, 0x00, 0x10, 0x04, 0, 0xf4], entry);
-    const translate = async()=>{
+/** A space of 4 MiB whose first 2 lie in a run at the memory's second page. */
+const RUN = { at: 1 << 16, bytes: 2 << 20 };
+const inRunOf = ()=>inRun(ownLayout({ ramSize: 4 << 20, ramBase: 0, stateAt: 4 << 20,
+    hashSlots: 1 << 16 }), RUN);
+
+test('a frame put elsewhere than its place in the run has every executor read the table',
+    async()=>{
+        const layout = inRunOf();
+        const { a, b, bytes, ram } = sharedRuntimes(layout);
+        const table = frameTableOf(ram, layout);
+        const empty = nullFrameOf(layout);
+        for (let frame = 0; frame < RUN.bytes / PAGE; frame++)
+        {
+            mapFrame(table, empty, frame, RUN.at + frame * PAGE);
+        }
+        a.pages.clearRange(0, RUN.bytes, PageFlag.INACCESSIBLE);
+        a.framesWritten?.();
+        const entry = 0x100000;
+        // mov eax, [0x41000]; hlt
+        bytes.set([0xa1, 0x00, 0x10, 0x04, 0, 0xf4], RUN.at + entry);
         b.noteHot(entry);
         b.noteHot(entry);
         await b.translatePending();
         assert.ok(b.entryOf(entry) >= 0);
-    };
-    assert.ok(a.framesWritten && a.readsChecked && b.readsChecked);
-    await translate();
-    assert.equal(b.readsChecked(), false);
-    const table = frameTableOf(ram, layout);
-    const empty = nullFrameOf(layout);
-    a.pages.markRange(0x41000, 4096, PageFlag.INACCESSIBLE);
-    markFrameClosed(table, empty, 4, true);
-    a.framesWritten(4, 5);
-    b.takeCodeWrites();
-    assert.equal(a.readsChecked(), true);
-    assert.equal(b.readsChecked(), true);
-    assert.equal(b.entryOf(entry), -1);
-    assert.equal(b.diagnostics().framesMapped, false);
-    await translate();
-    b.takeCodeWrites();
-    assert.ok(b.entryOf(entry) >= 0, 'a repeated notification keeps the replacement');
-    mapFrame(table, empty, 7, 0x90000);
-    a.framesWritten(7, 8);
-    b.takeCodeWrites();
-    assert.equal(b.diagnostics().framesMapped, true);
-    assert.equal(b.readsChecked(), false, 'the frame table now checks the closed page');
-    assert.equal(b.entryOf(entry), -1);
-});
+        assert.equal(b.diagnostics().framesMapped, false);
+        a.framesWritten?.(7, 8);
+        b.takeCodeWrites();
+        assert.ok(b.entryOf(entry) >= 0, 'told of a frame at its place, it keeps the region');
+        mapFrame(table, empty, 7, RUN.at + 0x90000);
+        a.framesWritten?.(7, 8);
+        b.takeCodeWrites();
+        assert.equal(b.diagnostics().framesMapped, true);
+        assert.equal(b.entryOf(entry), -1);
+    });
 
 test('a stack that lies elsewhere has every executor test its stores while a page is away', ()=>{
-    const { a, b } = sharedRuntimes(inRun(ownLayout({ ramSize: 4 << 20, ramBase: 0,
-        stateAt: 4 << 20, hashSlots: 1 << 16 }), { at: 1 << 16, bytes: 2 << 20 }));
+    const { a, b } = sharedRuntimes(inRunOf());
     /** @param {{ stacksLoose?: () => boolean }[]} of */
     const loose = (...of)=>of.map(one=>one.stacksLoose?.());
     for (const one of [a, b])
@@ -985,55 +986,59 @@ for (const bits of /** @type {const} */ ([32, 64]))
         });
     }
 
-    test(`an executor that meets new code all the time relinks its own when another relinks,`
-        + ` ${bits}-bit`, async()=>{
+    for (const kept of [true, false])
+    {
+        test(`an executor that meets new code all the time relinks its own when another relinks,`
+        + ` ${kept ? '' : 'no store between them, '}${bits}-bit`, async()=>{
         // Doom 3's second executor never came to a quiet stretch of its own: it held 482
         // batch modules of its own code while the first, relinking, held 29.
-        const { a, b, place } = executorPair(bits, [{}, { relinkQuiet: 2 ** 30 }]);
-        /** @param {ReturnType<typeof createCorkRuntime>} who @param {number[]} entries */
-        const meet = async(who, entries)=>{
-            for (const entry of entries)
-            {
-                if (who.entryOf(entry) < 0)
+            const { a, b, place } = executorPair(bits, [{ quiet: 0 }, { quiet: 2 ** 30 }]
+                .map(({ quiet })=>({ relinkQuiet: quiet, ...kept ? {} : { store: null } })));
+            /** @param {ReturnType<typeof createCorkRuntime>} who @param {number[]} entries */
+            const meet = async(who, entries)=>{
+                for (const entry of entries)
                 {
-                    who.noteHot(entry);
-                    who.noteHot(entry);
+                    if (who.entryOf(entry) < 0)
+                    {
+                        who.noteHot(entry);
+                        who.noteHot(entry);
+                    }
                 }
-            }
-            await who.translatePending();
-        };
-        const shared = Array.from({ length: 16 }, (_, i)=>0x100000 + i * 64);
-        shared.forEach(place);
-        /** @type {number[]} */
-        const ownA = [];
-        /** @type {number[]} */
-        const ownB = [];
-        for (let turn = 0; turn < 40; turn++)
-        {
+                await who.translatePending();
+            };
+            const shared = Array.from({ length: 16 }, (_, i)=>0x100000 + i * 64);
+            shared.forEach(place);
+            /** @type {number[]} */
+            const ownA = [];
+            /** @type {number[]} */
+            const ownB = [];
+            for (let turn = 0; turn < 40; turn++)
+            {
             // The second meets a region of its own every turn, never quiet for 2^30; the
             // first, a few every eighth turn.
-            ownB.push(0x200000 + turn * 64);
-            place(ownB[turn], turn);
-            if (turn % 8 === 0)
-            {
-                for (let i = 0; i < 4; i++)
+                ownB.push(0x200000 + turn * 64);
+                place(ownB[turn], turn);
+                if (turn % 8 === 0)
                 {
-                    ownA.push(0x300000 + (turn * 4 + i) * 64);
-                    place(ownA[ownA.length - 1], i);
+                    for (let i = 0; i < 4; i++)
+                    {
+                        ownA.push(0x300000 + (turn * 4 + i) * 64);
+                        place(ownA[ownA.length - 1], i);
+                    }
                 }
+                await meet(a, [...shared, ...ownA]);
+                await meet(b, [...shared, ...ownB]);
+                await new Promise(resolve=>setTimeout(resolve, 0));
             }
-            await meet(a, [...shared, ...ownA]);
-            await meet(b, [...shared, ...ownB]);
-            await new Promise(resolve=>setTimeout(resolve, 0));
-        }
-        const [one, other] = [a.diagnostics(), b.diagnostics()];
-        assert.ok((one.relinks ?? 0) >= 3, `the first relinked ${one.relinks} times`);
-        assert.ok((other.relinks ?? 0) >= 1,
-            `the second relinked ${other.relinks} times as the first did`);
-        const { batch } = /** @type {NonNullable<typeof other.heldKinds>} */ (other.heldKinds);
-        assert.ok(batch.modules < ownB.length / 2,
-            `${batch.modules} batch modules held for ${ownB.length} regions of its own`);
-    });
+            const [one, other] = [a.diagnostics(), b.diagnostics()];
+            assert.ok((one.relinks ?? 0) >= 3, `the first relinked ${one.relinks} times`);
+            assert.ok((other.relinks ?? 0) >= 1,
+                `the second relinked ${other.relinks} times as the first did`);
+            const { batch } = /** @type {NonNullable<typeof other.heldKinds>} */ (other.heldKinds);
+            assert.ok(batch.modules < ownB.length / 2,
+                `${batch.modules} batch modules held for ${ownB.length} regions of its own`);
+        });
+    }
 }
 
 /**
@@ -1265,6 +1270,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             await one.translatePending();
             assert.equal(one.entryOf(entry) >= 0, formed);
             assert.equal(one.diagnostics().formingElsewhere, formed ? 0 : 1);
+            // What is left to the other is asked for again until its mark is old, a minute here.
+            await one.flush();
         }
     });
 }
@@ -1301,8 +1308,9 @@ test('a region left to another executor is asked for again with no word from the
 
 test('a relink is the executor\'s till its last region has moved, one that waits for its large'
     + ' function too', async()=>{
+    const compiler = fakeCompiler();
     const { a, at, ram, place } = executorPair(32,
-        [{ worker: true, translators: 0 }, {}], true);
+        [{ worker: true, translators: 0, openAhead: compiler.open }, {}], true);
     const other = createSharedCode(ram, at, 1);
     /** @type {any[]} */
     const posts = [];
@@ -1315,8 +1323,6 @@ test('a relink is the executor\'s till its last region has moved, one that waits
     answer({ ready: true });
     const entries = [0x100000, 0x100040, 0x100080];
     entries.forEach(place);
-    /** @type {any} */
-    let asked = null;
     /** Turns until `done`, each batch answered; of a relink, its first region is large.
      * @param {() => boolean} done */
     const turnsUntil = async done=>{
@@ -1325,13 +1331,8 @@ test('a relink is the executor\'s till its last region has moved, one that waits
             entries.filter(entry=>a.entryOf(entry) < 0).forEach(entry=>a.noteHot(entry, 0, 64));
             await a.translatePending();
             await new Promise(resolve=>setTimeout(resolve, 1));
-            for (const { id, compile, relink, layout, features, options, ahead } of posts.splice(0))
+            for (const { id, relink, layout, features, options, ahead } of posts.splice(0))
             {
-                if (compile !== undefined)
-                {
-                    asked = compile;
-                    continue;
-                }
                 const batch = relink && relinkBatch(relink, layout, features, options);
                 relink && answer({ id, batch, large: ahead === undefined ? [] : ['r0'] });
             }
@@ -1339,13 +1340,13 @@ test('a relink is the executor\'s till its last region has moved, one that waits
         assert.ok(done());
     };
     const relinked = ()=>a.diagnostics().relinked ?? 0;
-    await turnsUntil(()=>asked !== null && relinked() === entries.length - 1);
+    await turnsUntil(()=>compiler.asked.length > 0 && relinked() === entries.length - 1);
     await a.translatePending();
     assert.equal(other.claimRelink(), false, 'one has not moved yet');
     // A relink is let in over minutes, and the runtime is asked every turn meanwhile.
     const idle = a.translatePending();
     assert.equal(a.translatePending(), idle, 'no promise made while there is nothing to end');
-    answer({ compile: asked, compiledAhead: 1 });
+    compiler.asked[0].say(1);
     await turnsUntil(()=>relinked() === entries.length);
     await a.translatePending();
     assert.equal(other.claimRelink(), true);

@@ -118,7 +118,7 @@ function generate(seed){
  * @param {number[]} code @param {number} seed @param {Record<string, unknown>} config
  */
 async function runProgram(code, seed, config, maxInstructions = 4_000_000){
-    const m = createMachine({ ramSize: RAM, config: { hotThreshold: 2, ...config } });
+    const m = await createMachine({ ramSize: RAM, config: { hotThreshold: 2, ...config } });
     try
     {
         m.load(CODE, code);

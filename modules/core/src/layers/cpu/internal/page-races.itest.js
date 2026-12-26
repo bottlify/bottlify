@@ -63,7 +63,7 @@ for (const { name, change, tier, code, executors } of [
             initialStack: 0x300000, executors: 3,
             cork: { hashSlots: 1 << 16, sliceMs: Infinity,
                 ...tier === 'JavaScript' ? { wasmInterpreter: false }
-                    : { wasmInterpreterAfter: 0 } } };
+                    : {} } };
         const kept = new SharedArrayBuffer(0x10000);
         const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
             pageFile: keptIn(kept) });

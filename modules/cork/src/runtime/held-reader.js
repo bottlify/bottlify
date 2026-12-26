@@ -24,9 +24,10 @@ import { BLOCKS, holdsIn } from './region-words.js';
  *     facts: number[] }} HeldTables
  */
 
-/** @param {Uint32Array[]} pages */
-const placesOf = pages=>pages.map(words=>(words.buffer instanceof ArrayBuffer
-    || words.length !== PAGE_WORDS ? -1 : words.byteOffset));
+/** Where each lies: -1 for one the run had no room for, -2 for what is longer than a page, one
+ * region's facts, which to a reader holds nothing. @param {Uint32Array[]} pages */
+const placesOf = pages=>pages.map(words=>(words.length !== PAGE_WORDS ? -2
+    : words.buffer instanceof ArrayBuffer ? -1 : words.byteOffset));
 
 /**
  * @param {ReturnType<typeof import('./entries.js').createEntries>} entries
@@ -76,27 +77,48 @@ function viewsAt(buffer, places, kept){
     return kept;
 }
 
-/** Good until the next is made: a thread forms one batch at a time. @param {HeldTables} tables */
-export function createHeldReader({ buffer, keyMask, keys, rows, facts }){
-    const keyPages = viewsAt(buffer, keys, views[0]);
-    const rowPages = viewsAt(buffer, rows, views[1]);
-    const factPages = viewsAt(buffer, facts, views[2]);
-    const whole = keyPages.length * PAGE_WORDS > keyMask;
-    return {
-        /** The facts of the region with an entry at an address and top, or `NO_FACTS`.
-         * @param {number} address @param {number} top */
-        holderAt(address, top){
-            const row = whole ? rowIn(keyPages, rowPages, keyMask, address, top, ANY_TOP) : -1;
-            const at = row < 0 ? -1 : factsIn(rowPages, row);
-            return at < 0 || at >>> PAGE_SHIFT >= factPages.length ? NO_FACTS : at;
-        },
-        /** Whether that region holds the code at an address.
-         * @param {number} at @param {number} address */
-        holds(at, address){
-            const words = factPages[at >>> PAGE_SHIFT];
-            const first = (at & PAGE_MASK) + HEADER;
-            const blocks = words[(at & PAGE_MASK) + BLOCKS];
-            return blocks <= (PAGE_WORDS - first) / 2 && holdsIn(words, first, blocks, address);
-        },
+/** One a thread; what it answers by is asked for apart from it (`stopsOf`). */
+class HeldReader {
+    /** @type {Uint32Array[]} */
+    keys = [];
+    /** @type {Uint32Array[]} */
+    rows = [];
+    /** @type {Uint32Array[]} */
+    facts = [];
+    mask = 0;
+    whole = false;
+    /** What forming asks beside (`Running`). @type {boolean | undefined} */
+    switchOnce = undefined;
+
+    /** The facts of the region with an entry at an address and top, or `NO_FACTS`.
+     * @param {number} address @param {number} top */
+    holderAt = (address, top)=>{
+        const { rows, facts } = this;
+        const row = this.whole ? rowIn(this.keys, rows, this.mask, address, top, ANY_TOP) : -1;
+        const at = row < 0 ? -1 : factsIn(rows, row);
+        return at < 0 || at >>> PAGE_SHIFT >= facts.length ? NO_FACTS : at;
     };
+
+    /** Whether that region holds the code at an address.
+     * @param {number} at @param {number} address */
+    holds = (at, address)=>{
+        const words = this.facts[at >>> PAGE_SHIFT];
+        const first = (at & PAGE_MASK) + HEADER;
+        const blocks = words[(at & PAGE_MASK) + BLOCKS];
+        return blocks <= (PAGE_WORDS - first) / 2 && holdsIn(words, first, blocks, address);
+    };
+}
+
+const READER = new HeldReader();
+
+/** Good until the next is made: a thread forms one batch at a time. @param {HeldTables} tables
+ * @param {boolean} [switchOnce] */
+export function createHeldReader({ buffer, keyMask, keys, rows, facts }, switchOnce = undefined){
+    READER.keys = viewsAt(buffer, keys, views[0]);
+    READER.rows = viewsAt(buffer, rows, views[1]);
+    READER.facts = viewsAt(buffer, facts, views[2]);
+    READER.mask = keyMask;
+    READER.whole = keys.length * PAGE_WORDS > keyMask;
+    READER.switchOnce = switchOnce;
+    return READER;
 }

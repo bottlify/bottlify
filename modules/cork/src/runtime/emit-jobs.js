@@ -1,0 +1,382 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Emitting and encoding one region, with no memory of the machine: the work
+ * the runtime can hand to a translation worker.
+ *
+ * The emitter is pure over a formed region, the layout, the host's features
+ * and the options, so the same function runs inline in the runtime and in
+ * its workers -- one implementation, so the two cannot disagree. Which emitter
+ * it is they are handed (`emit-built.js`, `translator-rust.worker.js`). The
+ * result is everything `packRegion` and the runtime's publication need: the
+ * module bytes, the labels and their starts, the cut labels, the x87 top, the
+ * retired count, and what the emitter left out (folded into the run's refusal
+ * maps by the caller), all data a structured clone carries.
+ */
+
+import { digestOfText } from '../hash.js';
+import { RowWriter } from './batch-rows.js';
+import { ROOM } from './emitters.js';
+import { TRANSFER_CHECKS_VARIANT } from './cache.js';
+import { NoTables } from '../emit/workspace.js';
+import { HeldUnder } from './held-under.js';
+
+/**
+ * @typedef {Object} BuiltModule
+ * @property {Uint8Array} module   every region of the batch, one function each
+ * @property {import('./batch-rows.js').BatchRows} rows
+ *     one per job, in order: a region the emitter failed on is left out of the module
+ * @property {import('./compiled-ahead.js').Bodies} [bodies]  where it was emitted, its functions
+ * @property {number} emitMs @property {number} encodeMs
+ * @property {string} [digest]  `moduleDigest` of `module`, taken by a translation worker
+ * @property {Uint8Array} [packed]  its record (`packRegion`) @property {Uint8Array} [framed] kept
+ */
+
+/** What emits a region into a module, or throws why it has no code for it.
+ * @typedef {typeof import('../emit/region.js').emitRegion} EmitRegion */
+/** What forms a relink's regions, or throws why it does not.
+ * @typedef {typeof import('./relink-forming.js').relinkForming} RelinkForming */
+/**
+ * A batch's module being built: `m` takes the functions, `context` is what its regions are emitted
+ * under. `region` says whose the last ones are (-1 for no copies), their lengths `ownBytes` and
+ * `copiesBytes`; `end` answers the bytes, a record's room before them; `holds`, if there is room.
+ * @typedef {{ m: Pick<import('../wasm/encoder.js').ModuleBuilder, 'importedFunctions'
+ *         | 'functionFields' | 'whole'> & { functions: { length: number },
+ *         holds?: (functions: number, bytes: number, hints: number, calls: number) => boolean },
+ *     context: any, end: () => Uint8Array, ownBytes: number, copiesBytes: number,
+ *     region: (job: number, entry: number, own: number, copies: number) => void }} BatchModule
+ */
+/** @typedef {(layout: import('../../../core/src/layers/cpu/engine.js').StateLayout,
+ *     features: Parameters<typeof emitBatchBy>[3],
+ *     options: NonNullable<Parameters<typeof emitBatchBy>[4]>, jobs: number)
+ *         => BatchModule} BeginModule */
+/** What emits a batch: the regions, and the module they go into.
+ * @typedef {{ emitRegion: EmitRegion, beginModule: BeginModule }} Emits */
+/** @typedef {import('./relink-forming.js').FormedOver} FormedOver */
+/** What a batch's jobs were formed over just now on this thread: `formed` what the JavaScript read
+ * and found; `held`, by job, where the Rust holds its region and the bytes of its code (`hold` of
+ * `emit-rust-former.js`). @typedef {{ formed?: FormedOver, held?: (number | undefined)[] }} Over */
+
+/**
+ * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`);
+ * `how`: of a relink, whence each job's function came: `taken`, or `emitted: ` and why.
+ * @typedef {BuiltModule & { options: string, how?: string[] }} BuiltBatch
+ */
+
+/**
+ * What a module's region functions read of the module besides their region: the
+ * indices `prepareModule` hands out follow from these alone.
+ *
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
+ *     armHost?: boolean }} features
+ * @param {NonNullable<Parameters<typeof emitBatchBy>[4]>} options
+ */
+function contextKey(layout, features, options){
+    return JSON.stringify([layout.id ?? layout, features.tailCalls,
+        features.defaultNaNNegative === true, features.armHost === true,
+        options.hash === true, options.memory?.shared === true, options.memory?.maxPages,
+        options.trapPort ?? null, options.countTransfers === true, options.blockProfile === true,
+        options.wide === true, options.narrow === true,
+        options.precise === true, options.place === true, options.profileCalls === true,
+        options.atomic === true,
+        options.resume === true, options.callReturn === true,
+        options.looseStacks === true,
+        options.checkReads === true, options.flat === true, options.expansion != null,
+        options.alignedVectors === true,
+        options.crossTailCalls !== false, [...options.leaveOut ?? []].sort(),
+        ...options.watchWrites ? ['watchWrites'] : []])
+        + (options.checkTransfers ? '/' + TRANSFER_CHECKS_VARIANT : '');
+}
+
+/** `contextKey` as a record says it. */
+const keys = new HeldUnder((layout, features, options)=>
+    digestOfText(contextKey(layout, features, options)));
+
+/**
+ * Many regions in one module, one function each: a call from one region into
+ * another of the same module is a call within one compiled module, and V8's
+ * cost of a tail call into another module's function grows with how many
+ * modules there are -- 2000 regions a module each ran a chain of calls at
+ * 219 ns a call where one module of them ran it at 6.
+ *
+ * @param {Emits} by
+ * @param {({ region: import('../region.js').Region, entryTop: number, checked?: boolean,
+ *     frameFallback?: number, ownWindows?: boolean,
+ *     copies?: boolean, precision?: import('../emit/region.js').X87Precision,
+ *     floats?: boolean } | null)[]} jobs  null for changed bytes;
+ *     checked: an x87 region whose entries test nothing of the stack's shape;
+ *     copies: the blocks inside a structured region's loops are entered through copies of
+ *     them, where without they have no entry; precision: the precision control its x87 is
+ *     compiled for, the options' wide and narrow when not given; floats: compiled for
+ *     single, its arithmetic on floats (`emitRegion`)
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
+ *     armHost?: boolean }} features
+ * @param {{ hash?: boolean, trapPort?: number, countTransfers?: boolean,
+ *     blockProfile?: boolean, checkTransfers?: boolean, timings?: boolean, place?: boolean,
+ *     leaveOut?: Set<string> | string[], wide?: boolean, narrow?: boolean,
+ *     precise?: boolean, profileCalls?: boolean, resume?: boolean,
+ *     atomic?: boolean,
+ *     callReturn?: boolean, crossTailCalls?: boolean, firstCallBytes?: number,
+ *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
+ *     alignedVectors?: boolean,
+ *     memory?: { shared?: boolean, maxPages?: number },
+ *     expansion?: import('../emit/region.js').ExpansionNote | null,
+ *     progress?: (index: number) => void, room?: (length: number) => Uint8Array }}
+ *     [options]
+ *     room: gives the module its buffers (`batch-rooms.js`), its own without it;
+ *     progress: told the index of each job as its emitting begins (and, of a relink's, its
+ *     forming before that): a worker's sign of life to its runtime, and the job it is on;
+ *     timings: `emitMs` and `encodeMs` are measured (the runtime's `timings`), else 0;
+ *     precise: nothing relaxed (the runtime's `precise`); place: job i's function goes at
+ *     the module's range of the table plus i, a transfer into the range a direct tail call
+ *     and one out of it counted (`finishModule`); resume: a miss of the hash runs the
+ *     interpreter tier in wasm (`prepareModule`); memory: how the modules import the
+ *     memory, shared for a shared one
+ * @returns {BuiltBatch}
+ */
+export function emitBatchBy(by, jobs, layout, features, options = {}){
+    return emitJobs(by, jobs.length, index=>jobs[index], layout, features, options);
+}
+
+/** @typedef {NonNullable<Parameters<typeof emitBatchBy>[1][number]>} EmitJob */
+
+/** Those not writing a batch's rows now: a relink nested in another writes its own.
+ * @type {RowWriter[]} */
+const idleWriters = [];
+
+/**
+ * How a relink has its jobs' regions: `form` forms one, `emit` has the Rust form and emit it, null
+ * where it does not, `take` takes its function from a store or says why not.
+ * @typedef {{ form: (index: number) => import('../region.js').Region,
+ *     emit?: (index: number, context: import('../emit/region.js').ModuleContext,
+ *         options: NonNullable<Parameters<EmitRegion>[2]>)
+ *         => import('../emit/region.js').Translation | 'changed' | null,
+ *     take?: (index: number, options: string, m: BatchModule['m'])
+ *         => import('./stored-functions.js').TakenFunction | string }} Replay
+ */
+/**
+ * A relink forms one miss at a time so only one region needs to fit.
+ * @param {Emits} by
+ * @param {number} count @param {(index: number) => EmitJob | RelinkJob | null} jobAt
+ * @param {Replay} [replay]
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {Parameters<typeof emitBatchBy>[3]} features
+ * @param {NonNullable<Parameters<typeof emitBatchBy>[4]>} options
+ * @returns {BuiltBatch} */
+function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, options,
+    replay = undefined)
+{
+    const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true
+        ? ()=>performance.now() : ()=>0;
+    const built = beginModule(layout, features, options, count);
+    const { m, context } = built;
+    const emitAt = clock();
+    const under = keys.of(layout, features, options);
+    /** @type {string[] | undefined} */
+    const how = replay?.take && new Array(count).fill('emitted: failed');
+    /** @param {number} index @param {string} what */
+    const say = (index, what)=>{
+        if (how !== undefined)
+        {
+            how[index] = what;
+        }
+    };
+    const rows = idleWriters.pop() ?? new RowWriter();
+    rows.begin(count);
+    /** @param {number} index */
+    const changed = index=>{
+        say(index, 'emitted: changed');
+        rows.failed(index, 'changed');
+    };
+    /** @type {import('./compiled-ahead.js').Bodies} */
+    const bodies = [];
+    /** What the emitter is told of each region: one for them all.
+     * @type {NonNullable<Parameters<EmitRegion>[2]>} */
+    const told = { entryTop: 0, checked: false, copies: false, precision: undefined,
+        floats: false, frameFallback: 0, ownWindows: false };
+    /** @param {number} index */
+    const emit = index=>{
+        options.progress?.(index);
+        const job = jobAt(index);
+        if (job === null)
+        {
+            changed(index);
+            return;
+        }
+        const { entryTop, checked, copies, precision, floats, ownWindows, frameFallback } = job;
+        const { entry, hash } = 'region' in job ? job.region : job;
+        const before = m.functions.length;
+        try
+        {
+            const found = replay?.take?.(index, under, m);
+            let functionIndex;
+            let copiesIndex = -1;
+            if (typeof found === 'object')
+            {
+                functionIndex = found.index;
+                copiesIndex = found.copies;
+                rows.taken(index, found.words);
+                say(index, 'taken');
+            }
+            else
+            {
+                told.entryTop = entryTop;
+                told.checked = checked === true;
+                told.copies = copies === true;
+                told.precision = precision;
+                told.floats = floats === true;
+                told.frameFallback = frameFallback || 0;
+                told.ownWindows = ownWindows === true;
+                const apart = replay?.emit?.(index, context, told) ?? null;
+                const region = apart !== null ? null
+                    : 'region' in job ? job.region : replay?.form(index);
+                if (apart === 'changed' || apart === null && region?.hash !== hash)
+                {
+                    changed(index);
+                    return;
+                }
+                say(index, `emitted: ${found}`);
+                const translation = apart ?? emitRegion(context,
+                    /** @type {import('../region.js').Region} */ (region), told);
+                functionIndex = translation.functionIndex;
+                copiesIndex = translation.copiesIndex;
+                translation.writeRow !== undefined ? translation.writeRow(rows, index)
+                    : rows.emitted(index, translation);
+            }
+            // Named by its address, so a browser's CPU profile of the engine says which regions the
+            // time went to. Its region alone calls the copies: exported to be compiled ahead of
+            // that where it is worth it (`compileFunctions`).
+            built.region(index, entry, functionIndex, copiesIndex);
+            bodies.push(index, built.ownBytes, copiesIndex >= 0 ? built.copiesBytes : -1);
+        }
+        catch (e){
+            if (e instanceof NoTables)
+            {
+                throw e;
+            }
+            // Its loops' copies are put in before its own: left there they would be read back as
+            // the functions of the region before it (`ModuleFunctions`).
+            m.functions.length = before;
+            rows.failed(index, (e instanceof Error ? e.message : String(e)).slice(0, 160));
+        }
+    };
+    for (let index = 0; index < count; index++)
+    {
+        emit(index);
+    }
+    const encodedAt = clock();
+    // Room before the bytes for the record the store keeps them as (`packRegion`).
+    const module = built.end();
+    const made = rows.end();
+    idleWriters.push(rows);
+    return { module, rows: made, bodies, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
+        options: under, ...how ? { how } : {} };
+}
+
+/**
+ * The pages a relink forms over, read in place: the guest's memory (a
+ * SharedArrayBuffer when it went to a worker, so it is shared, not cloned),
+ * its live frame table and flags, and which pages the regions may read. A page
+ * the guest writes while they are formed fails the region's hash, or drops
+ * the region itself before the relink is applied (`relinkOne`).
+ *
+ * @typedef {ReturnType<typeof relinkPages>} RelinkPages
+ */
+
+/**
+ * The emitter works with offsets relative to the process or executor. Only
+ * the runtime has the absolute locations needed to read the original bytes.
+ * @param {ArrayBufferLike} buffer
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {number[]} pages
+ */
+export function relinkPages(buffer, layout, pages){
+    const { tables, mmu, pageFlags, entryBytes, ramBase, codeBase = 0 } = layout;
+    return { buffer, tables, mmu, pageFlags, entryBytes, ramBase, codeBase, pages };
+}
+
+/**
+ * @typedef {{entry: number, entryTop: number, hash: string, checked?: boolean,
+ *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
+ *     precision?: import('../emit/region.js').X87Precision, floats?: boolean,
+ *     targets?: [number, number[]][], stops?: number[], bases?: [number, number][],
+ *     formable?: number[]}} RelinkJob
+ */
+
+/**
+ * A relink gathers running regions into one module. Each job keeps its own
+ * allowed pages: another job's may let it follow a branch into a stub page.
+ * A region that forms with another hash is answered `changed` and keeps its function.
+ *
+ * @param {Emits & { relinkForming: RelinkForming }} by
+ * @param {{ jobs: RelinkJob[],
+ *     pages?: [number, Uint8Array][], ram?: RelinkPages, formable?: number[],
+ *     form: { maxBlocks: number, leafCalls?: boolean,
+ *         helpers?: boolean | readonly import('../helpers.js').RuntimeHelper[] },
+ *     from?: (import('./stored-functions.js').StoredAt | undefined)[] }} relink
+ *     `pages` copies of every page forming read, or `ram` those pages where they lie,
+ *     `formable` the ones a job without its own may span (all of the given when absent),
+ *     `from` where each running region's function is stored, a module's regions together
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
+ *     armHost?: boolean }} features
+ * @param {Parameters<typeof emitBatchBy>[4]} [options]
+ * @param {ReturnType<typeof import('./stored-functions.js').storedFunctions>} [stored]
+ *     the functions of the regions `from` names, taken rather than emitted
+ * @param {Over} [over]
+ * @param {ReturnType<typeof import('../emit-rust-regions.js').rustEmitterBy> | null} [rust]
+ *     forms and emits what it can of the jobs before `emitRegion` is asked
+ * @returns {BuiltBatch}
+ */
+export function relinkBatchBy(by, { jobs, pages, ram, form, formable, from }, layout,
+    features, options = {}, stored = undefined, over = undefined, rust = null)
+{
+    const forming = by.relinkForming({ jobs, pages, ram, form, formable }, over?.formed);
+    const byRust = rust === null || ram === undefined || !rust.former.reaches(ram, form) ? undefined
+        : (/** @type {number} */ index, /** @type {any} */ context, /** @type {any} */ told)=>{
+            const { former: { asSaid, region, take, letGo }, emitFormed, emitter } = rust;
+            const job = jobs[index];
+            const at = over?.held === undefined ? 0 : over.held[2 * index];
+            if (at === undefined)
+            {
+                return null;
+            }
+            if (take(at, over?.held?.[2 * index + 1] ?? 0))
+            {
+                const made = emitFormed(context, told);
+                // Out of room beside those held: once more with the whole of it.
+                if (made !== null || emitter.why !== ROOM || !letGo())
+                {
+                    return made;
+                }
+            }
+            if (!asSaid(ram, form, job, job.formable ?? formable ?? ram.pages))
+            {
+                return null;
+            }
+            // Written since: the JavaScript may have the bytes as they were then (`over`).
+            return region.hash === job.hash ? emitFormed(context, told)
+                : over === undefined ? 'changed' : null;
+        };
+    try
+    {
+        return emitJobs(by, jobs.length, index=>{
+            forming.begins();
+            return jobs[index];
+        }, layout, features, options, { form: forming.form, emit: byRust,
+            ...from ? { take: (index, under, m)=>(stored === undefined ? 'no store to read'
+                : stored.take(from[index], jobs[index], under, m)) } : {} });
+    }
+    finally
+    {
+        rust?.former.letGo();
+        stored?.release();
+        forming.end();
+    }
+}

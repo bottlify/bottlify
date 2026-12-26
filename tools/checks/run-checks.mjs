@@ -62,6 +62,7 @@ export const CHECKS = [
     'tools/checks/check-crt-names.mjs',
     'tools/checks/check-decision-numbers.mjs',
     'tools/checks/check-emit-options.mjs',
+    'tools/checks/check-emit-places.mjs',
     'tools/checks/check-export-releases.mjs',
     'tools/checks/check-thread-loads.mjs',
     'tools/checks/check-frame-writes.mjs',

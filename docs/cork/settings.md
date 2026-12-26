@@ -19,7 +19,7 @@ page or the core's `EngineConfig` parts from it.
 | --- | --- | --- |
 | `atomic` | `false` | `lock`-prefixed instructions and `xchg` with memory as wasm atomics: set by the core for a process whose threads run on several executors over one memory. |
 | `trapPort` | none | The I/O port whose `out` is the host's call. |
-| `worker` | on where `Worker` exists, unless `feed` is `'slice'` | Emit and compile in translation workers; `false` translates on the calling thread. |
+| `worker` | on where `Worker` exists, unless `feed` is `'slice'` | Emit and compile in translation workers; `false` translates on the calling thread. `'here'`: the translator by the Rust a worker has, on this thread, for tests in Node (`translator-here.js`). |
 | `workerUrl` | beside the runtime | Where `translator.worker.js` is, when a bundler moves it. |
 | `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables and one word for progress. |
 | `run` | none | The run's memory as this thread opened it (Cellar's `MemoryHandle`): this thread and its translation workers each take one range of it for a translation's working tables; without it a thread that translates fails. |
@@ -61,18 +61,15 @@ the reference arm of a differential gate.
 | `translate` | `true` | `false` interprets everything: the reference a translated run is compared with. |
 | `leaveOut` | `[]` | Instruction classes (`'x87'`, `'mmx'`, `'sse'`) left to the interpreter. |
 | `interpretRange` | none | `[from, to)`: addresses left to the interpreter. |
-| `wasmInterpreter` | `true` | `false` runs the JavaScript interpreter alone (the core's host). |
+| `wasmInterpreter` | `true` | `false` runs what is not translated on the interpreter in JavaScript, the reference the wasm one is tested against (the core's host). |
 | `precise` | `false` | x87 exception flags, signalling NaNs, underflow, C1 and the flags an instruction leaves undefined kept as the processor keeps them; the conformance tests and the hardware corpus turn it on. |
 | `exactNaN` | `false` | Every NaN a float operation makes carries x86's sign, not the host's. |
 | `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table; `true`, named, has the run on JavaScriptCore too. |
-| `checkReads` | unset | `true` tests every read's pages from the start, `false` never closes a page; unset, reads are wrapped into RAM until the program first faults on a closed page, and tested from then on. |
+| `checkReads` | unset | `true` tests every read's pages from the start, `false` never closes a page; unset, a read is compared with the ends of the run, or its frame looked up, until the program first faults on a closed page, and its page tested from then on. |
+| `alignedVectors` | `false` | `true` has 32-bit code fault, as a processor does, where the 16-byte operand of an SSE instruction other than an unaligned move lies off its boundary. |
 | `looseStacks` | `true` | `false` tests the pages of every store through `esp`. |
-| `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash. |
 | `leafCalls` | `true` | `false` forms no leaf callee into its caller. |
 | `translateOnce` | `true` | `false` forms a region whole wherever other regions hold its code, rather than stopping where they have an entry outside the loops left once it stops at code that never ran. |
-| `functionStarts` | `false` | `true` forms a function from its start once code inside it runs hot, where a scan of the program's image knows the function. |
-| `functionStops` | `false` | `true` stops a region at a block of its function that another region holds, on no loop of the function, where a scan of the program's image knows it. |
-| `functionStopBytes` | 0 | Bytes of code a region leaves to others by `functionStops` at least; less, and it stops at none of those blocks. |
 | `switchOnce` | `true` | `false` forms the loop round a switch again at each way into it, though little of it fits a region. |
 | `formsApart` | `true` | `false` forms every new region on the engine's thread, rather than on the translator that emits it. |
 | `helpers` | `true` | `false` makes every call to a compiler's or C runtime's function the dictionary knows as it is, rather than as what it does (`memcpy` as one `memory.copy`). |
@@ -109,8 +106,11 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
+| `openAhead` | `ahead.worker.js` | Opens the worker that compiles functions ahead (`ahead-compiler.js`). |
 | `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. `Infinity`, as on JavaScriptCore: the engine compiles nothing at a first call, and no function is compiled ahead. |
 | `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store: a short program judges the translator. Its reads are tested from the start, a game's from its first fault on: `checkReads: null` has that, and `false`, none ever tested, is no game's. What the translator refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
+| `emitRust` | `false` | The emitter in Rust asked first for each region a translation worker emits, the JavaScript taking what it leaves: the same modules (`emitters` in the diagnostics). Each worker takes 1 MiB of the run's memory for it, and up to 8 once a region needs them. `'counted'`: the JavaScript alone, counted as with it; `'layers'`: what the regions left need counted too, which makes garbage; `'alone'`: neither the workers nor the threads that run the program load an emitter in JavaScript (`index-rust.js`), which is what `@bottlify/core` asks for in a page's run (decision A366); what waits for a translator is interpreted meanwhile, and what the Rust has no code for is a loss and the interpreter's, as is all of it where no translator can be opened. |
+| `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash: the reference the JavaScript emitter's calls are held to. Refused with `emitRust: 'alone'`, and by Bottlify, which never runs so. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `cutStored` | `true` | Regions are cut out of a stored batch while that is less than the batch; `false` takes each batch whole. |
@@ -150,7 +150,6 @@ default is the product's.
 | `yieldChunk` | 2^24 | `createMachine` alone (cork's machine for its tests): the instructions translated code runs at a time. |
 | `lowBlock` | `true` | The core's host: over a space whose code block is past 4 GiB, the block below it translated by a runtime of its own (`twoBlockRuntime`); false leaves its code to the interpreter tier. |
 | `sliceMs` | 8 | How long an interpreting slice may take. |
-| `wasmInterpreterAfter` | 8192 | Work the JavaScript interpreter does before the wasm tier takes over. |
 | `clock` | `host` | The clock the cork host and the translator decide by. `virtual`: the instructions the guest retired, a million a millisecond, for a slice's length, the time-stamp counter and a page's rewrites, the translation done on the engine thread. The same program then translates and runs the same code on any machine however busy it is; the time it took is the machine's alone. For stands, not the product. |
 <!-- /settings -->
 

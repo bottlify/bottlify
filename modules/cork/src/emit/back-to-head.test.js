@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { blockState, interpret } from '../interp.js';
 import { blockState64, interpret64 } from '../interp64.js';
-import { createCorkRuntime } from '../runtime/runtime.js';
+import { createCorkRuntime } from '../runtime/cork-runtime.js';
 import { memoryTranslationStore } from '../runtime/cache.js';
 import { ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
 

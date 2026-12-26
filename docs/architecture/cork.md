@@ -5,7 +5,7 @@ of the program's code. What it is, how it translates and runs code, what it supp
 is: [`modules/cork/README.md`](../../modules/cork/README.md). This section is about how it sits in
 Bottlify.
 
-The engine does not import cork: the `cpu` layer loads it by URL (`/engine/cork/index.js`), and
+The engine does not import cork: the `cpu` layer loads it by URL (`/engine/cork/index-rust.js`, whose threads load no emitter, or `index.js` for a run that emits by the one in JavaScript), and
 `createEngine` implements the executor contract in
 [`core/src/layers/cpu/engine.js`](../../modules/core/src/layers/cpu/engine.js); `@bottlify/core` adds
 Win32, threads and the scheduler on top. Only user-mode code runs: nothing reaches a Windows
@@ -114,14 +114,18 @@ for the access keeps testing one window for several (`closedReached`).
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading. A worker compiles
-  the functions a program entered lately before such a module is let in
+  most `relinkCold` per module, so a loop need not keep code used once during loading. A worker
+  compiles the functions a program entered lately before such a module is let in
   ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
   compile each at its first call, between two frames of a program already running the code.
   The others stay so: half of what a game holds is not entered again. A new region with a
   function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
-  published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
-  and the next do not wait. The report counts what is left to first calls (`firstCalls`). Of a module
+  published once a worker has compiled it, apart (`publishCompiled`); the rest of its batch
+  and the next do not wait. That worker is none of the translators and ends after 64 modules,
+  another in its place, or after a second with none
+  ([`ahead-compiler.js`](../../modules/cork/src/runtime/ahead-compiler.js)): a thread holds each
+  module it was handed, its machine code too, until it collects, and a translator hardly does.
+  The report counts what is left to first calls (`firstCalls`). Of a module
   the engine refuses, the regions at fault are found by halves, said as a loss and made once
   more, as their bytes may have been changed on the way; refused again, they are left to the
   interpreter until their page is written. The others are published
@@ -193,22 +197,6 @@ for the access keeps testing one window for several (`closedReached`).
   waits till those sent before have formed theirs, and gives way where they have its address. The
   engine's thread forms where there is no translator, no memory shared with one, a block profile
   is taken, or `formsApart` is `false`.
-- **An image is scanned once a process, behind the program's code**, where regions are to be
-  formed by its functions (`functionStarts`, `functionStops`, both off by default). Sixteen regions formed in an
-  image mapped from its file, on any executor, raise a word of the image's in the process's memory
-  (`MAP_WORD`, `cork-host.js`); the process's own executor then has it scanned
-  (`runtime/image-scans.js`) by a translator, begun while no batch is out. The scan
-  (`runtime/scan-job.js`) goes 3 ms or one step at a time, so a batch posted meanwhile goes next;
-  it works in pages lent of the run's free ones, given back at its end, and with none to spare it is
-  tried again later. The map of functions, blocks and loops (`runtime/code-map.js`) is one body in
-  the run's cache, named by the file's place there, and the next start finds it. It tells of the
-  file's code: a bit for each 64 KiB of an image says that the program made it its own or may write
-  it with no word of it, so code unpacked or patched there is not taken for the file's. By it
-  ([`by-function.js`](../../modules/cork/src/runtime/by-function.js)) a function is formed from its
-  start once code inside it runs hot, one known by data alone only once its start has run, and a
-  region stops at a block of its own function that another holds, on no loop of it. Where the map
-  knows nothing, regions are formed as without one; a wrong one costs time, never an answer
-  (`by-function.test.js`).
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the
@@ -281,8 +269,10 @@ for the access keeps testing one window for several (`closedReached`).
   solo turn of ten quanta) is in [`core/configuration.md`](../core/configuration.md#kernel). While
   other executors run threads, a solo turn comes only where their calls interrupt the process's
   slice.
-- **Two interpreters.** The first 8192 units of a process's work (instructions, plus 128 for each new
-  jump target) run on the JS interpreter, the rest on the wasm interpreter.
+- **One interpreter.** What is not translated yet runs on the interpreter in wasm
+  (`interp-wasm.c`), from the first instruction. The one in JavaScript is the reference it is tested
+  against, form by form (`interp-wasm-forms.test.js`), and a debug run's write trace; an engine
+  entry without an emitter in JavaScript (`index-rust.js`) does not load it.
 - **Memory and self-modifying code.** Every access goes through the frame table
   ([`roadmap/mmu.md`](../../roadmap/mmu.md)), a 64 KiB frame of the address space to where it lies
   in the RAM; a frame nothing is mapped to, or holding a page the program or the engine closed,
@@ -297,19 +287,16 @@ for the access keeps testing one window for several (`closedReached`).
   them is closed; a loop's window keeps the page it found open while it stays in it, until the
   run leaves translated code or a call comes back, so a page the program closes in a host call
   faults on the next turn and one another executor closes at this one's next slice. A frame paged out or trimmed is read on no tier: translated code and the
-  wasm interpreter leave at the access, and the JS interpreter asks the host to bring the frame
-  back (`frameAway`) before it reads. While the table is the identity - no space
-  (`cpu.space` false), or a table no host has written past it - translated code addresses guest
-  memory flat, each access at its address in the RAM with no entry read, an untested read
-  wrapping into the RAM as before the frame table, and a frame with a closed page turning every
-  read tested. A host tells the runtime what it wrote (`framesWritten`), as it tells page flags;
-  at the first entry flat addressing does not reproduce, the flat regions go as code written
-  over does, every executor follows at its next slice, and regions read the table from then on,
-  the addressing a part of each translation's store key. A process may ask for its memory
+  interpreter leave at the access, and the host brings the frame back before it is made again. A
+  process may ask for its memory
   as one run of the run's memory (`flatSpace`): each frame then lies as far past
   its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
   frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
-  closes it to this code alone, so the access is left to the interpreter. The places are the bottle's
+  closes it to this code alone, so the access is left to the interpreter.
+  A host tells the runtime what it wrote (`framesWritten`), as it tells page flags;
+  at the first entry that lies elsewhere and is not closed so, the flat regions go as code written
+  over does, every executor follows at its next slice, and regions read the table from then on,
+  the addressing a part of each translation's store key. The places are the bottle's
   own RAM, so one of less than 512 MiB has too few for a program's addresses and its processes
   read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run); in
   JavaScriptCore, which pays for a memory's length, one of less than 640. Places for a part of a
@@ -489,8 +476,8 @@ for the access keeps testing one window for several (`closedReached`).
   with locked instructions (`tools/checks/check-lock-release.mjs`).
 - **Exact exceptions.** A region exits right before the faulting instruction, with its EIP and
   registers. Division by zero gives #DE, an unknown instruction #UD, an access to a page the program cannot
-  reach #PF with its address (translated code leaves, and the JavaScript interpreter runs the
-  instruction once more to name the address), a jump below `0x10000` (a call through a null
+  reach #PF with its address (translated code leaves, and the interpreter runs the instruction once
+  more to name the address), a jump below `0x10000` (a call through a null
   pointer, say) #PF. The first 64 KiB are closed, so a read through a null pointer is a #PF
   too, as the .NET runtime's JIT counts on; translated reads test their page from the run's
   first fault on a closed page, and one translated warm before it reads zeros there

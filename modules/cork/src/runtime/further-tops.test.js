@@ -34,7 +34,7 @@ test('a further x87 top gets the function whole, once it is met often', async()=
     // fstp st0; N: dec ecx; jnz L; hlt
     const main = [0xb9, ...le32(-1), 0x43, ...callF(MAIN + 6), 0xf7, 0xc3, ...le32(EVERY - 1),
         0x75, 0x09, 0xd9, 0xe8, ...callF(MAIN + 21), 0xdd, 0xd8, 0x49, 0x75, 0xe6, 0xf4];
-    const m = createMachine({ ramSize: 4 << 20,
+    const m = await createMachine({ ramSize: 4 << 20,
         config: { hashSlots: 1 << 14, worker: false, leafCalls: false } });
     try
     {

@@ -408,9 +408,13 @@ test('--translate-first is one of two arms, and a test not run translated is nam
 
 test('the translator is the engine\'s to choose, under Safari\'s name too', async()=>{
     assert.deepEqual(await translatorOf({ corkConfig: { emitRust: 'alone' } }), {});
-    const { workerUrl } = await translatorOf({ corkConfig: {}, engine: 'v8' });
-    assert.match(workerUrl ?? '', /safari-name\.worker\.mjs$/);
-    assert.match(process.env.SAFARI_TRANSLATOR ?? '', /translator\.worker\.js$/);
+    for (const [corkConfig, file] of /** @type {const} */ ([[{}, /translator-rust\.worker\.js$/],
+        [{ emitRust: false }, /translator\.worker\.js$/]]))
+    {
+        const { workerUrl } = await translatorOf({ corkConfig, engine: 'v8' });
+        assert.match(workerUrl ?? '', /safari-name\.worker\.mjs$/);
+        assert.match(process.env.SAFARI_TRANSLATOR ?? '', file);
+    }
     delete process.env.SAFARI_TRANSLATOR;
 });
 

@@ -102,12 +102,12 @@ const lowest = word=>31 - Math.clz32(word & -word);
  * What a runtime switches to for good and every executor of the process with it:
  * stores through esp tested (code was translated on a stack page), reads tested
  * (the program reached a page it cannot read), the frame table read (a host mapped
- * it past what flat addressing finds), a page closed before that switch, a thread's stack that
+ * it past what flat addressing finds), a thread's stack that
  * does not lie at its place in the run (`stackAstray`), or memory past the run's reach, which only
  * the executor that mapped it was told of (`pastRun`).
  */
 export const SharedSwitch = Object.freeze({ STACKS_TESTED: 1, READS_CHECKED: 2,
-    FRAMES_MAPPED: 4, CLOSED_UNDER_FLAT: 8, STACK_ASTRAY: 16, PAST_RUN: 32 });
+    FRAMES_MAPPED: 4, STACK_ASTRAY: 16, PAST_RUN: 32 });
 
 /**
  * The shared record at `at` of `memory` (a multiple of 64), as executor `index` (below 32) sees
@@ -341,7 +341,8 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         releaseRelink(){
             Atomics.compareExchange(head, RELINKER, index + 1, 0);
         },
-        /** A relink's records are in the store, for the others to take: `relinksStored` now. */
+        /** A relink is over, its records in the store for the others to take, where there is one:
+         * `relinksStored` now. */
         relinkStored: ()=>Atomics.add(head, RELINKS, 1) + 1,
         /**
          * This executor forms the region at a candidate's key (`keyOf`) and puts its record:

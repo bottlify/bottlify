@@ -85,23 +85,19 @@ import { takeTab } from '../lib/take-tab.mjs';
 import { gpuTraceLines, takeGpuTrace } from '../lib/gpu-trace.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeNeed, describeWakes,
-    describeAway,
-    describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describeCauses, describeHeldTwice, describeLinks, describeMade, describeModuleLives,
-    describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave,
-    describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
-    describeEntryHash, describePaging,
-    describeWatchedLeft,
-    describeShare, describeStoreModules,
-    describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeStretches, describeFootprint,
-    describeMappings,
-    describeMemoryRoad, describeSoundTaken, describeTabMemory,
+import {
+    describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
+    describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
+    describeLinks, describeMade, describeModuleLives, describePageFile, describeProcesses,
+    describeRelinkTook, describeRelinkWave, describeRelinked, describeReturns, describeRunCache,
+    describeRunPlaces, describeBottle, describeEntryHash, describePaging, describeWatchedLeft,
+    describeShare, describeStoreModules, describeCodeDrops, describeCodeMarks, describeEmitters,
+    describeNoTranslator, describeStart, describeSpoiled, describeStoresOnCode, describeStretches,
+    describeFootprint, describeMappings, describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeAccounts, describeAwaitedAnswers, describeEmitters, describeReadSwitches,
-    liveWriteWatch,
-    parseWriteWatches } from '../lib/run-report.mjs';
+    describeAccounts, describeAwaitedAnswers, describeReadSwitches, liveWriteWatch,
+    parseWriteWatches,
+} from '../lib/run-report.mjs';
 import { describeMadeTwice } from '../lib/made-twice.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -1096,6 +1092,8 @@ function describeCork(cork, say){
     say(`    ${describeRelinkTook(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
+    describeEmitters(cork).forEach(line=>say(`    ${line}`));
+    say(`    ${describeNoTranslator(cork)}`);
     say(`    ${describeCodeMarks(cork)}`);
     say(`    ${describeCodeDrops(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.

@@ -10,11 +10,12 @@
  * change that also raises CACHE_VERSION.
  *
  *     node tools/checks/emit-digest.mjs [--check | --write] [--regions N] [--sequences N]
- *         [--list FILE]
+ *         [--list FILE] [--rust]
  *   --check        fail unless the digest is the one `emit-digest.json` keeps (the gate)
  *   --write        keep this digest in `emit-digest.json`
  *   --regions N    regions formed from each image (default 80)
  *   --sequences N  seeded sequences (default 400)
+ *   --rust         the regions the trial emitter in Rust takes by it, the rest by the JavaScript
  *   --list FILE    each module's name and its own digest, one a line
  */
 
@@ -25,6 +26,21 @@ import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fix
 import { corpus, OPTIONS, RUN_OPTIONS } from '../lib/emit-corpus.mjs';
 
 await placeTestWorkspace();
+/** With --rust the trial emitter in Rust is asked first: the same digest. */
+const told = process.argv.includes('--rust') ? await byRust() : null;
+async function byRust(){
+    const [{ rustEmitter }, { loadRustEmitter },
+        { PLACE_BYTES }, { emitFirstBy }] = await Promise.all([
+        import('../../modules/cork/src/emit-rust-told.js'),
+        import('../../modules/cork/src/emit-rust-file.js'),
+        import('../../modules/cork/src/emit-rust.js'),
+        import('../../modules/cork/src/emit/region.js')]);
+    const pages = Math.ceil(PLACE_BYTES / 65536) + 1;
+    const { emitter, told: counts } = rustEmitter(new WebAssembly.Memory({ initial: pages,
+        maximum: pages, shared: true }), 1024, await loadRustEmitter());
+    emitFirstBy(emitter);
+    return counts;
+}
 
 const args = process.argv.slice(2);
 /** @param {string} name */
@@ -74,6 +90,11 @@ if (listPath)
     writeFileSync(listPath, `${lines.join('\n')}\n`);
 }
 const found = { digest: digest.digest('hex'), modules, bytes };
+if (told !== null)
+{
+    console.log(`by the Rust: ${told.taken.regions} of ${modules}; left: ${[...told.why]
+        .sort((a, b)=>b[1] - a[1]).map(([why, times])=>`${why} ${times}`).join(', ')}`);
+}
 console.log(`emit digest ${found.digest} over ${modules} modules, ${bytes} bytes`);
 if (args.includes('--write'))
 {

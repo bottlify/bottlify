@@ -7,8 +7,8 @@
 import { test } from 'node:test';
 import { bytesPerCall } from '../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
-import { FTOL2, QUICK_BYTES, RUNTIME_HELPERS, fingerprint, helperAt, helperInstructions,
-    maskedFingerprint } from './helpers.js';
+import { FTOL2, RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
+import { QUICK_BYTES, fingerprint, maskedFingerprint } from './fingerprint.js';
 import { formRegion } from './region.js';
 import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from './hash.js';
 import { createTestMachine } from './testing/machine.js';

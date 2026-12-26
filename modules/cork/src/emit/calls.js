@@ -15,51 +15,17 @@
  * whether it goes where the innermost call waits (`backToCall`).
  */
 
-import { Body, EMPTY, ValType } from '../wasm/encoder.js';
+import { Body, EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { I32, I64 } from './flags.js';
 import { firstSlot } from './hash-slot.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
 import { ANY_TOP, TransferPath } from '../runtime/entries.js';
+import { CallProfile, CallStack } from '../runtime/state-places.js';
 import { atState, atTables, helperMemory, intoState, intoTables } from './bases.js';
-import { Exit, Local, STATE_PARAMS, checkSlot, writeCarried } from './region.js';
+import { Exit, Local, STATE_PARAMS, checkSlot, writeCarried } from './module.js';
 
 /** @typedef {import('./region.js').ModuleContext} ModuleContext */
-
-/**
- * Where a module with `callReturn` keeps the return addresses its wasm calls
- * wait at, in the executor's state page from its start (`layout.regs`), past
- * the interrupt word: a depth, then a stack of addresses. There every load and
- * store of a call and its `ret` holds its address in the instruction; in the
- * tables, a megabyte past guest RAM, arm64 built each in a register first:
- * 4 % of what Crysis's rendering code ran. Past the state block,
- * so a thread's context does not carry it: no wasm call waits when one is
- * switched.
- */
-export const CallStack = Object.freeze({
-    DEPTH: 2560,
-    // What a returning call left of the budget, for its caller to go on with.
-    BUDGET: 2564,
-    // How many calls fewer than `LIMIT` this thread's native stack holds, written by
-    // its runtime (`callDepth`): read, not compiled in, so a translation is the same
-    // on every executor whatever stack its thread has.
-    SHORT: 2568,
-    // What a region tells the module's guest call beside the parameters it hands on: where the
-    // call returns, and its own address where it is sampled. Two parameters more moved all that
-    // lie on the stack at every call and every way on from it.
-    NEXT: 2572,
-    SITE: 2576,
-    // In a run that counts, whether a region's `ret` was counted as it left (`countReturn`).
-    COUNTED: 2580,
-    // The work charged to turns past the instructions they retired (`chargeWork`), all told
-    // and wrapping: what its host reads of it is how much it went up by.
-    WORK: 2584,
-    // One more than `LIMIT` of them: over all that wait, where the host enters more code
-    // meanwhile, lies an address no code is at.
-    STACK: 2592,
-    // A deeper call leaves for the host, which enters its callee with the stack empty: the
-    // wasm stack stays bounded, at the most the stack holds, less `SHORT`.
-    LIMIT: 256,
-});
 
 /** One more, or `by`, of a mechanism a profiling run counts.
  * @param {ModuleContext} context @param {Body} b @param {number} mechanism
@@ -85,10 +51,10 @@ function count(context, b, mechanism, by = 1n){
  */
 export function sampleCall(context, b, scratch, site, target){
     const at = /** @type {number} */ (context.layout.callProfile);
-    atState(context, b).loadAt('i32', at);
+    atState(context, b).loadAt('i32', at + CallProfile.ASKED);
     b.if(EMPTY);
-    atState(context, atState(context, b)).loadAt('i32', at + 4).localTee(scratch)
-        .i32const(1).op(I32.add).storeAt('i32', at + 4);
+    atState(context, atState(context, b)).loadAt('i32', at + CallProfile.COUNT).localTee(scratch)
+        .i32const(1).op(I32.add).storeAt('i32', at + CallProfile.COUNT);
     b.localGet(scratch).i32const(CALL_HASH | 0).op(I32.mul)
         .i32const(32 - Math.log2(CALL_STRIDE)).op(I32.shrU).op(I32.eqz);
     b.if(EMPTY);
@@ -96,10 +62,10 @@ export function sampleCall(context, b, scratch, site, target){
         .i32const(3).op(I32.shl);
     intoState(context, b).localTee(scratch);
     site();
-    b.storeAt('i32', at + 8);
+    b.storeAt('i32', at + CallProfile.SITE);
     b.localGet(scratch);
     target();
-    b.storeAt('i32', at + 12);
+    b.storeAt('i32', at + CallProfile.TARGET);
     b.end();
     b.end();
 }

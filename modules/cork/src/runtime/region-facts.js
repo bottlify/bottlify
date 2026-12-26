@@ -17,7 +17,7 @@ import { CLOSED as RECORD_CLOSED, LABELS as RECORD_LABELS, countOf, placeOf }
     from './record-words.js';
 import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, hashOfWords, holdsIn, listOf, one, pagesBy,
     partAt, spansOf } from './region-words.js';
-import { SUMMARY_PARTS } from './summary.js';
+import { SUMMARY_PARTS } from './summary-words.js';
 import { createWordRuns } from './word-runs.js';
 
 /** The header past the shared parts' places (`region-words.js`), how many of each: LABELS, a
@@ -44,6 +44,13 @@ function granulesOf(start, end, each){
                 : 1 << 12 - Tables.CODE_GRANULE_SHIFT);
     }
 }
+
+function untold(){}
+/** Who is told of the granules now: `granulesOf` of each piece with no function made for it.
+ * @type {(page: number, from: number, to: number) => void} */
+let granule = untold;
+/** @param {number} start @param {number} end */
+const pieceGranules = (start, end)=>granulesOf(start, end, granule);
 
 /** @param {import('./spare-pages.js').WorkspaceRun | null} [run]  whose spare pages they lie in */
 export function createRegionFacts(run){
@@ -161,8 +168,10 @@ export function createRegionFacts(run){
          */
         granules(facts, each){
             const at = facts & PAGE_MASK;
-            eachPiece(wordsAt(facts), at, at + HEADER, (start, end)=>
-                granulesOf(start, end, each));
+            granule = each;
+            eachPiece(wordsAt(facts), at, at + HEADER, pieceGranules);
+            // Whoever it was is of a runtime, which may go.
+            granule = untold;
         },
         /** The hash of the bytes it was formed of, as they are now.
          * @param {number} facts @param {(address: number) => number} read */
@@ -180,5 +189,7 @@ export function createRegionFacts(run){
         bytes: runs.bytes,
         /** The pages of words the facts lie in (`held-reader.js`). */
         wordPages: pages,
+        /** Whether they all lie in the run now (`home` of `paged-words.js`). */
+        wordsHome: runs.home,
     };
 }

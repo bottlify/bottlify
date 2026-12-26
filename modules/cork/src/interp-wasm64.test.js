@@ -28,7 +28,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { ZF } from './decode/table.js';
+import { ZF } from './decode/flag-bits.js';
 import { Kind, kindOf } from './emit/flags.js';
 import { MODE_64, decode } from './decode/decoder.js';
 import { Fault } from './ir.js';
@@ -91,14 +91,15 @@ function machine(){
         flags.fill(0, at >>> 12, (at + size) >>> 12);
     }
     const table = createPageTable(memory, layout);
-    const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
-        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, trapPort: TRAP_PORT,
-        parkBase: 0x100000, precise: true });
-    assert.ok(tier, 'the tier runs over the 64-bit layout');
     /** The writes to ports other than the trap port. @type {number[][]} */
     const writes = [];
-    const state = blockState64({ memory, layout, ports: { trapPort: TRAP_PORT,
-        read: ()=>0xffffffff, write: (port, size, value)=>writes.push([port, size, value]) } });
+    const ports = { trapPort: TRAP_PORT, read: ()=>0xffffffff,
+        write: (/** @type {number[]} */ ...what)=>void writes.push(what) };
+    const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
+        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, trapPort: TRAP_PORT,
+        parkBase: 0x100000, ports });
+    assert.ok(tier, 'the tier runs over the 64-bit layout');
+    const state = blockState64({ memory, layout, ports });
     return { layout, memory, area, table, tier, state, writes, view: new DataView(memory.buffer),
         bytes: new Uint8Array(memory.buffer) };
 }
@@ -177,7 +178,7 @@ function runTier(m, budget){
         retired += tier.retired();
         const rip = Number(view.getBigUint64(layout.eip, true));
         if (code === WasmExit.BUDGET || code === WasmExit.HOT || code === WasmExit.ENTRY
-            || code === WasmExit.CODE_WRITE)
+            || code === WasmExit.CODE_WRITE || code === WasmExit.STEP)
         {
             continue;
         }
@@ -193,17 +194,19 @@ function runTier(m, budget){
         }
         if (code === WasmExit.FAULT)
         {
-            // interp64 counts the instruction that faults.
-            retired++;
+            // A program ends by a jump to a page that is shut.
+            if (rip === EXIT)
+            {
+                assert.deepEqual(tier.fault(), { address: EXIT, write: false });
+                end = 'exit';
+                break;
+            }
+            // interp64 counts the instruction that faults, but not one it could not fetch.
+            retired += tier.exitValue() === 14 || tier.fault()?.address === rip ? 0 : 1;
             end = `${tier.exitValue()}@${rip - CODE}`;
             break;
         }
         assert.equal(code, WasmExit.UNSUPPORTED, `run ended ${code}`);
-        if (rip === EXIT)
-        {
-            end = 'exit';
-            break;
-        }
         state.syncIn();
         state.halted = false;
         state.retired = 0;
@@ -999,14 +1002,14 @@ test('a 64-bit layout gets long mode\'s build and a 32-bit one the 32-bit build'
 });
 
 test('an instruction the tier does not run is left at RIP, unexecuted', ()=>{
-    // inc rax; cpuid; hlt
-    const m = directed([0x48, 0xff, 0xc0, 0x0f, 0xa2, 0xf4], { 0: 5n });
+    // inc rax; cli; hlt
+    const m = directed([0x48, 0xff, 0xc0, 0xfa, 0xf4], { 0: 5n });
     assert.equal(m.tier.run(100), WasmExit.UNSUPPORTED);
     assert.equal(m.tier.retired(), 1);
     assert.equal(m.rip(), CODE + 3);
     assert.equal(m.reg(0), 6n);
-    // A string's address-size prefix, enter, a lock on a register, five prefixes.
-    for (const code of [[0x67, 0xf3, 0xa4], [0xc8, 8, 0, 0], [0xf0, 0x48, 0x01, 0xc8],
+    // cli, a lock on a register, five prefixes.
+    for (const code of [[0xfa], [0xf0, 0x48, 0x01, 0xc8],
         [0x66, 0x66, 0x66, 0x66, 0x66, 0x90]])
     {
         const left = directed([...code, 0xf4], { 3: BigInt(DATA) });
@@ -1036,6 +1039,7 @@ test('an access reaching 4 GiB faults before its effect, RIP at the instruction'
     const m = directed([0x50, 0x48, 0x8b, 0x08, 0xf4], { 0: (1n << 32n) + BigInt(DATA) });
     assert.equal(m.tier.run(100), WasmExit.FAULT);
     assert.equal(m.tier.exitValue(), 13);
+    assert.deepEqual(m.tier.fault(), { address: 2 ** 32 + DATA, write: false });
     assert.equal(m.tier.retired(), 1);
     assert.equal(m.rip(), CODE + 1);
     assert.equal(m.reg(1), 0n);
@@ -1043,9 +1047,11 @@ test('an access reaching 4 GiB faults before its effect, RIP at the instruction'
     // A quadword at 2^32 - 4 crosses the window's end.
     const crossing = directed([0x48, 0x8b, 0x08, 0xf4], { 0: 0xfffffffcn });
     assert.equal(crossing.tier.run(100), WasmExit.FAULT);
-    // Code past the window is the host's to fetch.
+    assert.deepEqual(crossing.tier.fault(), { address: 0xfffffffc, write: false });
+    // Code past the window: a page fault with no page to name.
     const jump = directed([0xff, 0xe0], { 0: (1n << 32n) + BigInt(CODE) });
-    assert.equal(jump.tier.run(100), WasmExit.UNSUPPORTED);
+    assert.equal(jump.tier.run(100), WasmExit.FAULT);
+    assert.deepEqual([jump.tier.exitValue(), jump.tier.fault()], [14, null]);
     assert.equal(jump.rip(), 2 ** 32 + CODE);
     assert.equal(jump.tier.retired(), 1);
     // A quotient past a quadword: #DE at the div.
@@ -1106,14 +1112,14 @@ test('a jump\'s target is counted, noted hot, and one the entry hash holds leave
     assert.equal(entry.rip(), target);
 });
 
-test('the trap port leaves after the write with the value, another port is left', ()=>{
+test('the trap port leaves after the write with the value, another port is written in place', ()=>{
     // mov eax, 42; mov edx, 0xb077; out dx, eax; out 0x80, al; hlt
     const m = directed([0xb8, 42, 0, 0, 0, 0xba, ...le32(TRAP_PORT), 0xef, 0xe6, 0x80, 0xf4]);
     assert.equal(m.tier.run(100), WasmExit.TRAP);
     assert.equal(m.tier.exitValue(), 42);
     assert.equal(m.rip(), CODE + 11);
-    assert.equal(m.tier.run(100), WasmExit.UNSUPPORTED);
-    assert.equal(m.rip(), CODE + 11);
+    assert.equal(m.tier.run(100), WasmExit.HALT);
+    assert.deepEqual(m.writes, [[0x80, 1, 42]]);
 });
 
 test('the flag record translated long-mode code leaves is folded by the host first', ()=>{

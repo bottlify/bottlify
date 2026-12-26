@@ -6,9 +6,9 @@
 
 /**
  * Fails when a setting the cork runtime hands its emitter (`emitOptions` in
- * runtime/translators.js) does not reach the emitted code: every one must be read by
- * `emitBatch` (emit-built.js), and every one `emitBatch` gives `prepareModule`
- * must be in the key its emitted functions are cached under (`contextKey`).
+ * runtime/translators.js) does not reach the emitted code: every one must be read by `emitBatch`
+ * (emit-jobs.js) or what begins its module (built-module.js, module-options.js, module.js), and
+ * every one those read must be in the key the functions are cached under (`contextKey`).
  *
  * `checkReads` was set by the runtime and dropped in `emitBatch`, so a read of
  * a page the program had closed read zeros in every translated region however
@@ -23,7 +23,11 @@ import { fileURLToPath } from 'node:url';
 
 const RUNTIME = fileURLToPath(
     new URL('../../modules/cork/src/runtime/translators.js', import.meta.url));
-const BUILT = fileURLToPath(new URL('../../modules/cork/src/runtime/emit-built.js', import.meta.url));
+const BUILT = fileURLToPath(new URL('../../modules/cork/src/runtime/emit-jobs.js', import.meta.url));
+const BEGUN = ['runtime/built-module.js', 'emit/module-options.js', 'emit/module.js'].map(file=>
+    fileURLToPath(new URL(`../../modules/cork/src/${file}`, import.meta.url)));
+/** Asked for by a test or a tool of `prepareModule` itself, no option of a batch's. */
+const ALONE = ['markBlocks'];
 
 /**
  * The text between an opening that ends in `(` or `{` and its matching close.
@@ -100,14 +104,21 @@ const functionText = name=>{
     return built.slice(start, end);
 };
 const batch = functionText('function emitJobs(');
-const prepared = keysOf(body(batch, 'prepareModule(m, layout, features, options.memory ?? {}, {'));
+const [begun, options, module] = BEGUN.map(file=>readFileSync(file, 'utf8').replace(/\r\n/g, '\n'));
+/** What a function takes of its options, by their names in the braces it opens. */
+const taken = (/** @type {string} */ text, /** @type {string} */ opening)=>
+    [...body(text, opening).matchAll(/(?:^|,)\s*(\w+)/g)].map(([, name])=>name);
+const prepared = new Set([...taken(options, 'memory,\n    {'),
+    ...taken(module, 'export function prepareModule(m, given, features, memory = {}, '
+        + 'options = {}){\n    const {')]
+    .filter(name=>!ALONE.includes(name)));
 const keyed = functionText('function contextKey(');
 
 /** @type {string[]} */
 const problems = [];
 for (const key of given)
 {
-    if (!new RegExp(`\\boptions\\.${key}\\b`).test(batch) && !prepared.has(key))
+    if (!new RegExp(`\\boptions\\.${key}\\b`).test(batch + begun) && !prepared.has(key))
     {
         problems.push(`emitOptions.${key} is never read by emitBatch`);
     }

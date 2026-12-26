@@ -58,7 +58,7 @@ async function hostOf(bits, cork){
         trapPort: 0x1234, entryVector: 0x7000, initialStack: STACK[0] + FRAME,
         stack: /** @type {any} */ (STACK), closedBelow: FRAME, pageFile: testPageFile(),
         cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, worker: false,
-            clock: 'virtual', wasmInterpreterAfter: 0, ...cork } });
+            clock: 'virtual', ...cork } });
     for (const [from, to] of [[CODE, CODE + FRAME], STACK, [HERE, HERE + FRAME],
         [THERE, THERE + FRAME]])
     {

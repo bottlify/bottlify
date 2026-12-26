@@ -19,7 +19,8 @@
 import { formRegion } from './region.js';
 import { ModuleBuilder } from './wasm/encoder.js';
 import { features } from './wasm/features.js';
-import { emitRegion, finishModule, prepareModule } from './emit/region.js';
+import { emitRegion } from './emit/region.js';
+import { finishModule, prepareModule } from './emit/module.js';
 import { flatLayout, inRun, ownLayout, PAGE, placedLayout, sharedLayout }
     from './runtime/layout.js';
 import { MODE_64 } from './decode/decoder.js';
@@ -27,14 +28,15 @@ import { MODE_64 } from './decode/decoder.js';
 /**
  * @param {{ code: ArrayLike<number>, at: number, entry?: number, precise?: boolean,
  *     atomic?: boolean, ramSize?: number, hash?: boolean, callReturn?: boolean,
- *     looseStacks?: boolean,
+ *     looseStacks?: boolean, alignedVectors?: boolean,
  *     expansion?: import('./emit/region.js').ExpansionNote | null, wide?: boolean,
  *     checked?: boolean, processors?: number, markBlocks?: boolean, ramBase?: number,
  *     hostFeatures?: Partial<import('./wasm/features.js').Features>,
  *     form?: Parameters<typeof formRegion>[2], bits?: 32 | 64, space?: number,
  *     run?: { at: number, bytes: number }, frameFallback?: number, placed?: boolean }} what
  *     the bytes and the guest address they lie at; `entry` where the region starts (`at` by
- *     default); `precise`, `atomic`, `hash`, `callReturn`, `looseStacks`:
+ *     default); `precise`, `atomic`, `hash`, `callReturn`, `looseStacks`,
+ *     `alignedVectors`:
  *     as the translator's configuration has them; `expansion` told each
  *     instruction's wasm bytes (a diagnostic build); `wide` the x87 compiled for double or
  *     extended precision, as a run whose control word says so has it; `checked` false the
@@ -55,7 +57,7 @@ import { MODE_64 } from './decode/decoder.js';
  */
 export function regionModule({ code, at, entry = at, precise = false, atomic = false,
     ramSize = 16 << 20, hash = false, callReturn = false, looseStacks = false,
-    expansion = null, wide = false, checked = true, processors = 1,
+    alignedVectors = false, expansion = null, wide = false, checked = true, processors = 1,
     markBlocks = false, ramBase = PAGE, hostFeatures = {}, form = {}, bits = 32,
     space, run, frameFallback = 0, placed = false })
 {
@@ -75,7 +77,7 @@ export function regionModule({ code, at, entry = at, precise = false, atomic = f
     const layout = placed ? placedLayout(sharedLayout(flat)) : flat;
     const context = prepareModule(m, layout, { ...features(), ...hostFeatures }, {},
         { precise, atomic, hash, callReturn: hash && callReturn, looseStacks,
-            expansion, wide, markBlocks, flat: run !== undefined });
+            alignedVectors, expansion, wide, markBlocks, flat: run !== undefined });
     const translation = emitRegion(context, region, { entryTop: 0, checked, frameFallback });
     finishModule(context, [translation.functionIndex]);
     m.exportFunction('region', translation.functionIndex);

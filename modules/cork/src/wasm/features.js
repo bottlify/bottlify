@@ -6,12 +6,12 @@
 
 /**
  * What this engine's WebAssembly accepts, found out by offering it the
- * smallest module that needs each feature. The translator emits SIMD and
- * tail calls where it may; a machine without them gets the same program
- * through the other executor, never a validation error.
+ * smallest module that needs each feature. SIMD is needed (`need-simd.js`);
+ * tail calls are used where they are.
  */
 
-import { Body, ModuleBuilder, ValType } from './encoder.js';
+import { Body, ModuleBuilder } from './encoder.js';
+import { ValType } from './types.js';
 
 /** @param {(m: ModuleBuilder) => void} build */
 function validates(build){
