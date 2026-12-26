@@ -80,30 +80,6 @@ export function readSince(diagnostics, before){
 export const formatsOf = diagnostics=>diagnostics.find(one=>one.name === 'graphics')?.metrics
     .worker?.gpuMemory?.textureFormats;
 
-/**
- * What each emitter took (cork's `emitRust`), over the runtimes of the process: a runtime tells
- * its own workers'. None where the setting is off or a build has none.
- * @param {any[]} diagnostics
- */
-export function emittersOf(diagnostics){
-    const cpu = diagnostics.find(one=>one.name === 'cpu')?.metrics;
-    /** @type {any} */
-    let all;
-    for (const told of [cpu?.cork, ...(cpu?.executors ?? []).map((/** @type {any} */ one)=>one.cork)]
-        .flatMap(cork=>cork?.emitters ?? []))
-    {
-        all ??= { taken: {}, left: {}, why: {}, layers: {} };
-        for (const part of Object.keys(all))
-        {
-            for (const [name, count] of Object.entries(told[part] ?? {}))
-            {
-                all[part][name] = (all[part][name] ?? 0) + count;
-            }
-        }
-    }
-    return all;
-}
-
 /** The bytes of a ledger taken together: the run's memory, its modules, the card's objects.
  * @param {Record<string, number>} ledger */
 export const sumOf = ledger=>(ledger.committed ?? 0) + (ledger.moduleBytes ?? 0)

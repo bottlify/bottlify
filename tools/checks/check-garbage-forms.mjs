@@ -13,7 +13,8 @@
  * What is there already is in `garbage-forms-baseline.json`, by file, function and form, and only
  * shrinks: `--write` takes off what is gone; `--anew` makes it anew, for a merge of others' code.
  * Let be: a module's own statements, those of a function that makes the engine's parts or tells
- * of them (`COLD`), what is thrown, and a line with `cold: <why>` in a comment on it or above it.
+ * of them (`COLD`), what is thrown, a line with `cold: <why>` in a comment on it or above it, and
+ * a module whose opening comment says it: one made only to answer a report.
  *
  *     node tools/checks/check-garbage-forms.mjs [--write | --anew] [--list [PATH-PIECE]]
  */
@@ -53,6 +54,8 @@ export const FORMS = /** @type {const} */ ({
 /** Functions that make a part of the engine, end it or tell of it, by name. */
 const COLD = /^(?:create|install|register|define|dispose|diagnostics|report|describe|explain)(?![a-z])/;
 const COLD_SAID = /\bcold: \S/;
+/** The same of a whole module, a line of its opening comment. */
+const COLD_MODULE = /^ \* cold: \S/m;
 
 /** @param {ts.Node} node */
 const nameOf = node=>{
@@ -75,6 +78,10 @@ const bare = node=>(ts.isParenthesizedExpression(node) ? bare(node.expression) :
 export function garbageForms(source, types){
     /** @type {{ line: number, what: string, form: Form }[]} */
     const found = [];
+    if (COLD_MODULE.test(source.text.slice(0, source.statements[0]?.getStart(source))))
+    {
+        return found;
+    }
     const lines = source.text.split('\n');
     /** The name of what a value is made by: Map, Set, SharedArrayBuffer. @param {ts.Node} node */
     const kindOf = node=>{

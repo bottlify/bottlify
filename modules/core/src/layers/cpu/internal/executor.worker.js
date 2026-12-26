@@ -522,8 +522,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     }
 }
 
-/** @param {(handler: (data: any) => void) => void} listen */
-function bind(listen){
+/** @param {(handler: (data: any) => void) => void} listen
+ * @param {(data: any) => void} say  a message to the process, past the link */
+function bind(listen, say){
     // Before its own listener: the process's attach is the first message (Cellar's `joined`).
     const served = joined({ handlers: side.handlers,
         // Asked to leave once the loop has ended (`Word.STOPPED`): no slice is run after.
@@ -542,7 +543,14 @@ function bind(listen){
             // finds the link closed.
             tellOpen(opened ?? here.parent, 'executor', 'failed', [errorText(e)]);
             here.parent.close();
-        }).finally(()=>signalStopped(openWords(here.extra.state))),
+        }).finally(()=>{
+            // Its last account, the link closed: how a slice cut short by the end is counted.
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && running !== null)
+            {
+                say({ type: 'report', report: report(false) });
+            }
+            signalStopped(openWords(here.extra.state));
+        }),
         e=>{
             // No link to say it on: thrown where the worker's runtime reports it, an
             // `error` its attach ends on.
@@ -558,13 +566,14 @@ if (typeof self !== 'undefined' && typeof (/** @type {any} */ (self)).postMessag
     const scope = /** @type {any} */ (self);
     bind(handler=>{
         scope.onmessage = (/** @type {{ data: any }} */ event)=>handler(event.data);
-    });
+    }, message=>scope.postMessage(message));
 }
 else
 {
     const { parentPort, isMainThread } = await import('node:worker_threads');
     if (!isMainThread && parentPort)
     {
-        bind(handler=>parentPort.on('message', handler));
+        bind(handler=>parentPort.on('message', handler),
+            message=>parentPort.postMessage(message));
     }
 }

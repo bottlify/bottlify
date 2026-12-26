@@ -10,7 +10,7 @@
  * a fall the browser opens the address again, and the server knows a run that had no end.
  */
 
-import { emittersOf, formatsOf, ledgerOf, readSince, sumOf } from './ledger.js';
+import { formatsOf, ledgerOf, readSince, sumOf } from './ledger.js';
 import { settingsOf } from '../play/modes.js';
 import { listenToTicks } from '../../lib/thread-ticks.mjs';
 import { openingOf } from '../../lib/run-opening.mjs';
@@ -145,8 +145,9 @@ function follow(seen){
             ledger = ledgerOf(told, memory?.buffer.byteLength ?? null);
             read = readSince(told, readBefore);
             formats = formatsOf(told);
-            emitters = emittersOf(told);
             answeredAt = performance.now();
+            // Of every process, a launcher's game among them.
+            emitters = (await app.debug.accounts()).sum.emitters;
         }
         catch (e){
             note(`the engine did not say what it holds: ${/** @type {any} */ (e)?.message ?? e}`);

@@ -78,6 +78,14 @@ export function at(n){
 }`), ['6 later: object answered']);
 });
 
+test('a module that says it is cold as it opens is let be, one that says it later not', ()=>{
+    const made = 'export const later = n=>({ n });';
+    assert.deepEqual(formsOf(`/**\n * A report.\n * cold: when asked\n */\n\nimport 'x';\n${made}`),
+        []);
+    assert.deepEqual(formsOf(`import 'x';\n/**\n * cold: made when asked\n */\n\n${made}`),
+        ['6 later: object answered']);
+});
+
 test('one more of a form fails, a function renamed does not', ()=>{
     const at = (/** @type {number} */ line, /** @type {string} */ owner)=>
         ({ line, what: `${owner}: spread`, form: /** @type {const} */ ('spread') });

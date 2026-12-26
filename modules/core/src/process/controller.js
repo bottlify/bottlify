@@ -1512,6 +1512,7 @@ export function processController(deps){
         // What the layers count: asked while a program plays, so nothing that grows is walked
         // for it (`ModuleDiagnostics`); a report has the rest.
         diagnostics: (/** @type {string | undefined} */ layer)=>tablesOf(layer, false),
+        executorsGone: ()=>cpu.executorsGone?.() ?? [],
 
         /**
          * Where the machine is standing, right now, asked from outside.

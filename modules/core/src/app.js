@@ -96,6 +96,7 @@ import { joinedScratches, openRunCache } from './process/run-cache.js';
 import { runPlaces } from './process/run-places.js';
 import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
+import { createAccounts } from './process/accounts.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
 import { processSound } from './process/sound.js';
@@ -4500,6 +4501,17 @@ async function startApp(options, onFailure){
     const images = new WeakMap();
     /** Each machine's process id, as GetCurrentProcessId answers it. @type {WeakMap<any, number>} */
     const processIds = new WeakMap();
+    /** What each process made its processor do, those over too. */
+    const accounts = createAccounts();
+    /** A process of this thread as `accounts` reads it. cold: for a report, and as it ends
+     * @param {any} made */
+    const accountable = made=>({ // cold: the same
+        id: processIds.get(made) ?? programId, image: images.get(made) || imagePath,
+        state: /** @type {'standing' | 'ended'} */ (standing.has(made) ? 'standing' : 'ended'),
+        look: ()=>made.diagnostics('cpu'), // cold: the same
+        gone: ()=>made.executorsGone() });
+    // cold: the same, of those not taken down
+    const accountables = ()=>[...new Set([current, ...processes.values()])].map(accountable);
     /** @type {Set<Promise<unknown>>} */
     const servers = new Set();
     /** @type {Set<{ current: any, main: boolean, service: string | null }>} */
@@ -4656,9 +4668,11 @@ async function startApp(options, onFailure){
      * A process is over: everything its proxies held goes back -- which is
      * what lets a server it was using see its last client go.
      *
-     * @param {any} ended
+     * @param {any} ended @param {number} code
+     * @returns {Promise<() => void>}  told once its machine is taken down
      */
-    const retire = async ended=>{
+    const retire = async(ended, code)=>{
+        const over = accounts.ends(accountable(ended), code);
         standing.delete(ended);
         translationPool?.removeProcess(processIds.get(ended)
             ?? options.processId ?? FIRST_PROCESS_ID);
@@ -4669,6 +4683,7 @@ async function startApp(options, onFailure){
         await classTable.ended(names.get(ended));
         processes.delete(names.get(ended));
         names.delete(ended);
+        return over;
     };
 
     /** @type {any} */
@@ -4816,6 +4831,7 @@ async function startApp(options, onFailure){
      *     diagnostics: (whole?: boolean) => Promise<any>,
      *     profile: (worst: number) => Promise<any>,
      *     input: (event: any, size: { width: number, height: number } | null) => boolean,
+     *     ask: () => Promise<import('./process/accounts.js').RunAccount | null>,
      *     read: (address: number, length: number) => Promise<Uint8Array | null>,
      *     standing: (journal: number) => Promise<{ image: string, diagnostics: any }[]
      *         | null> }>}
@@ -5067,7 +5083,8 @@ async function startApp(options, onFailure){
     ];
 
     const processesBesideParts = processesBeside({
-        across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
+        accounts, across, besides,
+        bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
         events, facade, inWorker, processGone, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
         presenter, replayLogLevels, retire,
@@ -5115,8 +5132,9 @@ async function startApp(options, onFailure){
          * them: this one's, the graphics worker's, each process worker's.
          */
         async report(){
-            const made = { ...await current.report(), windows: { ...chosenWindows,
-                ...folders.length > 0 ? { folders } : {} } };
+            const made = { ...await current.report(), processes: await own.accounts(),
+                windows: { ...chosenWindows,
+                    ...folders.length > 0 ? { folders } : {} } };
             if (!watchingBuffers())
             {
                 return made;
@@ -5127,6 +5145,15 @@ async function startApp(options, onFailure){
             return { ...made, buffers: runBuffers([made.diagnostics,
                 ...found.map(each=>each.diagnostics)]) };
         },
+        /**
+         * What every process of the run made its processor do, standing and ended, and their
+         * sum (`accounts.js`): a launcher's game is in it, whichever thread it runs on.
+         */
+        // cold: for a report
+        accounts: ()=>accounts.read(accountables(), [...standingAcross]),
+        /** The same as this thread ends with its processes: asked before they are taken down,
+         * told by what it returns, after. */
+        lastAccounts: ()=>accounts.leave(accountables()),
         /**
          * The run's translation pool as it stands: its workers, the idle ones,
          * how many work for each process, and its journal of joins and leaves;

@@ -272,6 +272,14 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     let closing = false;
     /** Its close, once asked. @type {Promise<void> | null} */
     let closed = null;
+    /** Its account as it stopped (`diagnostics`). @type {Record<string, any> | null} */
+    let lastReport = null;
+    worker.onMessage(data=>{
+        if (data?.type === 'report')
+        {
+            lastReport = data.report;
+        }
+    });
     /** Why its worker went after it was ready, without the process ending it. @type {string | null} */
     let lost = null;
     /**
@@ -910,6 +918,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             }
             return closed;
         },
+        /** What `diagnostics` would have said as it stopped; null before its close is over. */
+        lastReport: ()=>lastReport,
         /** How the store's records this executor asked for crossed to it. */
         storeAnswers: ()=>({ ...storeAsks.counts }),
     };

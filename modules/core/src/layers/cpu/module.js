@@ -460,15 +460,17 @@ export function executorRow(instance, remote, whole = false){
 
 /**
  * The row an executor leaves when it is closed for having had no thread, or lost: what it
- * retired and why nothing newer is known of it, with the last figures it answered, if any.
+ * retired and why nothing newer is known of it, with what it said as it stopped, else the last
+ * figures it answered, if any.
  *
  * @param {{ remoteFigures: Map<number, any> }} instance @param {any} remote
  * @param {string} [why]
  */
 export function closedRow(instance, remote, why = 'closed, no thread on it any more'){
-    const figures = instance.remoteFigures.get(remote.index);
-    const answer = `${why}; ${figures === undefined
-        ? 'never answered a report' : 'its last report is from before'}`;
+    const last = remote.lastReport?.() ?? undefined;
+    const figures = last ?? instance.remoteFigures.get(remote.index);
+    const answer = `${why}; ${figures === undefined ? 'never answered a report'
+        : last ? 'as it stopped' : 'its last report is from before'}`;
     return { index: remote.index, closed: true, instructions: remote.retired?.() ?? null,
         said: remote.waits?.() ?? null, answer,
         ...figures === undefined ? {} : { retired: figures.retired, spent: figures.spent,
@@ -1039,6 +1041,7 @@ export function createCpuModule(){
                 state.remoteUnanswered.delete(index);
                 state.remoteAsked.delete(index);
                 state.closing.set(index, remote.close().then(()=>{
+                    remote.lastReport?.() && state.closedRows.set(index, closedRow(state, remote));
                     state.host?.executorGone?.(index);
                     openAccount(settings.memoryBudget.tab, { holder: settings.memoryHolder })
                         .give(EXECUTOR_BYTES, 'engine');
@@ -2007,6 +2010,11 @@ export function createCpuModule(){
                 /** Where a terminating call returns to instead of into its caller. */
                 parkAddress: ()=>state.thunks.parkAddress,
 
+                /** The rows of the executors closed or lost; after `dispose`, of every one there
+                 * was, each with its last account. */
+                // cold: read once, as the process is taken down
+                executorsGone: ()=>[...state.closedRows.values()],
+
                 /** @param {(id: number) => void} handler */
                 onTrap(handler){
                     dispatch = handler;
@@ -2815,6 +2823,11 @@ export function createCpuModule(){
                     ...current.closing.values()]);
                 await Promise.all([...current.remotes, ...current.lostRemotes]
                     .map(remote=>remote.close()));
+                for (const remote of current.remotes)
+                {
+                    current.closedRows.set(remote.index,
+                        closedRow(current, remote, 'closed with its process'));
+                }
                 current.remotes = [];
                 current.lostRemotes = [];
                 // The RAM's frames it held go back to the run's account, its executors gone.

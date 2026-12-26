@@ -1018,6 +1018,41 @@ export function describeProcesses(processes, failed = null){
 }
 
 /**
+ * What each process of a run made its processor do, one that is over too, and all of them: a
+ * launcher and its game told apart (`app.debug.accounts`).
+ *
+ * @param {any} accounts @returns {string[]}
+ */
+export function describeAccounts(accounts){
+    if (!accounts?.processes)
+    {
+        return [`processors by process: not measured (${accounts?.notAnswered
+            ?? 'the report has none'})`];
+    }
+    /** @param {number | undefined} instructions @param {any} sum */
+    const counts = (instructions = 0, sum)=>{
+        const refused = Object.values(sum?.refused ?? {}).reduce((all, one)=>all + one, 0);
+        const share = 100 * (sum?.retired ?? 0) / Math.max(1, instructions);
+        return `${(instructions / 1e6).toFixed(1)} M instructions, ${
+            share.toFixed(1)} % translated, ${
+            sum?.regions ?? 0} regions in ${sum?.modules ?? 0} modules, refused ${refused}${
+            sum?.answerWaitMs === undefined ? '' : `, ${sum.answerWaitMs.toFixed(0)} ms of waits`}`;
+    };
+    /** @param {any} one */
+    const emitted = one=>describeEmitters(one.sum).map(line=>`    ${line}`);
+    const { processes, earlier, sum } = accounts;
+    return [`processors by process: ${processes.length + earlier}, in all ${
+        counts(sum.instructions, sum)}`,
+    ...processes.flatMap((/** @type {any} */ one)=>[`  ${one.image} (${one.id}) ${one.state}${
+        one.code === undefined ? '' : ` with ${one.code}`}: ${
+        one.why ?? counts(one.instructions, one.sum)}`,
+    ...(one.executors ?? []).filter((/** @type {any} */ each)=>each.why)
+        .map((/** @type {any} */ each)=>`    executor ${each.index}: ${each.why}`),
+    ...emitted(one)]),
+    ...earlier > 0 ? [`  and ${earlier} that ended before these, in the sum alone`] : []];
+}
+
+/**
  * The run's buffers of a megabyte or more by owner (`AppOptions.watchBuffers`):
  * a line of their sum, then one for each, the largest first. None where the
  * run did not list them.

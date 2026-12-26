@@ -100,7 +100,8 @@ export async function withWorkerImage(image, owned, use){
  */
 export function processesBeside(deps){
     const {
-        across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
+        accounts, across, besides,
+        bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
         events, facade, inWorker, processGone, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
         presenter, replayLogLevels, retire,
@@ -132,6 +133,7 @@ export function processesBeside(deps){
                 desktop: ()=>runDesktop(()=>speaking.debug.desktop()),
                 /** @param {string | string[]} [wanted] */
                 figures: (wanted = '')=>figuresOf(wanted, facade),
+                accounts: ()=>own().accounts(),
                 // `diagnostics` answers for this process alone, and an
                 // installer's work is often in a child its launcher started:
                 // the run's processes, and any one's tables by its id.
@@ -244,7 +246,8 @@ export function processesBeside(deps){
      *     opened?: () => void }} [reach]
      *     how its parent's TerminateProcess reaches it: given its link once
      *     there is one, and the code it was ended with before then
-     * @returns {Promise<{ code: number, diagnostics?: any, systemLibraries?: string[] }>}
+     * @returns {Promise<{ code: number, diagnostics?: any, accounts?: any,
+     *     systemLibraries?: string[] }>}
      *     its exit code, its layers' diagnostics as it ended, and the system
      *     libraries it knew
      */
@@ -472,6 +475,7 @@ export function processesBeside(deps){
                 ready: built.promise,
                 diagnostics: async(/** @type {boolean} */ whole)=>
                     withLink(await report('diagnostics', [whole])),
+                ask: ()=>report('accounts', []),
                 counters: ()=>(held.tables ? countersAt(held.tables, options.run.memory) : null),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     report('read', [address, length]),
@@ -486,7 +490,7 @@ export function processesBeside(deps){
                     if (!('code' in data))
                     {
                         reject(Object.assign(new Error(data.message), {
-                            diagnostics: withLink(data.diagnostics),
+                            diagnostics: withLink(data.diagnostics), accounts: data.accounts,
                             ...data.reason ? { reason: data.reason } : {},
                             code: data.memoryRefused ? 'MACHINE_MEMORY' : undefined,
                         }));
@@ -504,6 +508,7 @@ export function processesBeside(deps){
                             id: request.id, entries: data.journal });
                     }
                     resolve({ code: data.code, diagnostics: withLink(data.diagnostics),
+                        accounts: data.accounts,
                         systemLibraries: data.systemLibraries });
                 });
                 side.handlers.process.result = received.result;
@@ -776,8 +781,8 @@ export function processesBeside(deps){
         });
         reach.opened = opened.settle;
         const running = (async()=>{
-            /** @type {{ code: number, diagnostics?: any, systemLibraries?: string[],
-             *     failure?: any }} */
+            /** @type {{ code: number, diagnostics?: any, accounts?: any,
+             *     systemLibraries?: string[], failure?: any }} */
             let ended;
             try
             {
@@ -816,7 +821,7 @@ export function processesBeside(deps){
                 }
                 events.emit('error', { reason: 'process', error: e });
                 ended = { code: request.parentId && memoryRefused(e) ? STATUS_NO_MEMORY : -1,
-                    diagnostics: whole, failure: e };
+                    diagnostics: whole, accounts: /** @type {any} */ (e)?.accounts, failure: e };
             }
             finally
             {
@@ -825,6 +830,8 @@ export function processesBeside(deps){
                 opened.settle();
             }
             const { code, diagnostics } = ended;
+            accounts.endedAcross(request.id, request.imagePath, code, ended.accounts,
+                ended.failure ? String(ended.failure.message ?? ended.failure) : undefined);
             // A server COM started - a service among them, ended with the run -
             // is nobody's game: an installer gone while the ngen service it
             // woke winds down ended with the installer's code, not the service's.
@@ -1201,10 +1208,11 @@ export function processesBeside(deps){
             try
             {
                 const ended = line.current;
-                await retire(ended);
+                const over = await retire(ended, code);
                 noteLogSequence();
                 mediaInstance.value = ended.media.instance() ?? mediaInstance.value;
                 await ended.dispose();
+                over();
                 processGone(ended);
                 sound.giveBack();
                 // The page sees whoever stands in the main line again.

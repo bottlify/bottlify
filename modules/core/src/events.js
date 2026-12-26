@@ -50,7 +50,7 @@ const SUMMARY_DEPTH = 2;
  * @param {unknown} value @param {number} depth
  * @returns {unknown}  undefined for what is left out
  */
-const plainOf = (value, depth)=>{
+export const numbersOf = (value, depth)=>{
     if (value === null || typeof value === 'number' || typeof value === 'boolean')
     {
         return value;
@@ -64,7 +64,7 @@ const plainOf = (value, depth)=>{
     const kept = {};
     for (const [key, field] of Object.entries(value))
     {
-        const plain = plainOf(field, depth - 1);
+        const plain = numbersOf(field, depth - 1);
         if (plain !== undefined)
         {
             kept[key] = plain;
@@ -93,7 +93,7 @@ export function diagnosticsSummary(diagnostics){
     return diagnostics.map(layer=>({
         name: String(layer?.name ?? ''),
         status: String(layer?.status ?? ''),
-        metrics: /** @type {Record<string, any>} */ (plainOf(layer?.metrics ?? {}, SUMMARY_DEPTH)
+        metrics: /** @type {Record<string, any>} */ (numbersOf(layer?.metrics ?? {}, SUMMARY_DEPTH)
             ?? {}),
     }));
 }

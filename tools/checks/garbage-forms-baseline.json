@@ -9981,10 +9981,6 @@
   "runPlaces: object answered": 1,
   "runPlaces: spread": 3
  },
- "modules/core/src/process/memories.js": {
-  "processGone: key taken off": 1,
-  "processMemories: object answered": 1
- },
  "modules/core/src/host/journal-places.js": {
   "journalPlaces: arrow handed over": 1
  },
@@ -10008,6 +10004,10 @@
   "tablesNow: awaited": 3,
   "tablesNow: object answered": 1,
   "within: awaited": 1
+ },
+ "modules/core/src/process/memories.js": {
+  "processGone: key taken off": 1,
+  "processMemories: object answered": 1
  },
  "modules/core/src/system/wait-words.js": {
   "waitWords: object answered": 1
@@ -10860,7 +10860,6 @@
   "plainTables: arrow handed over": 2,
   "serveProcess: arrow handed over": 13,
   "serveProcess: awaited": 9,
-  "serveProcess: object answered": 2,
   "serveProcess: spread": 7,
   "standing: arrow handed over": 3,
   "standing: awaited": 1,

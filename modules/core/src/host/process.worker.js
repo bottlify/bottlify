@@ -111,7 +111,7 @@ const heapNow = ()=>{
  *     run's translation store keeps its records in the run's cache, read here in place
  * @param {() => void} [built] Marks the end of startup for failure reporting.
  * @param {ReturnType<typeof translatorInbox>} [loans]
- * @returns {Promise<{ code: number, diagnostics: any, systemLibraries: any,
+ * @returns {Promise<{ code: number, diagnostics: any, accounts: any, systemLibraries: any,
  *     journal?: { time: number, text: string }[] | null }>} its exit
  *     code, its layers' diagnostics as it ended and the system libraries it knew, as
  *     plain data, or null
@@ -239,6 +239,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         // Its counts, or `whole` with what takes a walk (`debug.tables`).
         diagnostics: (/** @type {boolean} */ whole)=>(app ? plainTables(false, whole === true)
             : null),
+        // What the processes on this thread made their processors do (`accounts.js`).
+        accounts: ()=>(app ? app.accounts() : null),
         // Bytes of its memory: what a tool reads of a loop a profile named.
         read: (/** @type {number} */ address, /** @type {number} */ length)=>
             (app ? app.debug.read(address, length) : null),
@@ -386,6 +388,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         lend: (port, token, process)=>app.lendTranslatorTo(process, port, token),
         recall: (token, process)=>app.recallTranslatorFrom(process, token),
     });
+    /** What is handed back, its accounts told once its machine is taken down. @type {any} */
+    let result = null;
     try
     {
         let code;
@@ -400,19 +404,22 @@ export async function serveProcess(start, here, handlers, link, built, loans){
             if (/** @type {any} */ (e)?.reason === 'stopped')
             {
                 // The run stopped it, and says so itself.
-                return { code: STOPPED_CODE, diagnostics: plainTables(true), systemLibraries: [],
+                result = { code: STOPPED_CODE, diagnostics: plainTables(true), systemLibraries: [],
                     journal: journalOf(app, options) };
+                return result;
             }
             // A run that failed is read as one that ended: what it did up to
             // the failure is what is asked of it next.
-            throw Object.assign(e instanceof Error ? e : new Error(String(e)),
+            result = Object.assign(e instanceof Error ? e : new Error(String(e)),
                 { diagnostics: plainTables(true) });
+            throw result;
         }
-        return { code, diagnostics: plainTables(true),
+        result = { code, diagnostics: plainTables(true),
             // What an installer's output is sorted against, read while the
             // machine that knows it still stands.
             systemLibraries: plainOf(()=>app.systemLibraries?.() ?? []),
             journal: journalOf(app, options) };
+        return result;
     }
     finally
     {
@@ -420,7 +427,12 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         standing.gone();
         // Before their places are the run's again.
         tell('process', 'tables', [null]);
+        const lastAccounts = app.lastAccounts();
         await app.dispose();
+        if (result !== null)
+        {
+            result.accounts = lastAccounts();
+        }
         await closeFrames();
         await client?.close();
     }
@@ -494,7 +506,7 @@ const bind = (listen, send)=>{
             report=>publishResult(channel, report),
             (/** @type {any} */ e)=>publishResult(channel, { message: errorText(e), reason: e?.reason,
                 memoryRefused: starting && memoryRefused(e),
-                diagnostics: e?.diagnostics ?? null })).finally(async()=>{
+                diagnostics: e?.diagnostics ?? null, accounts: e?.accounts })).finally(async()=>{
             channel.close();
             await serving;
         });

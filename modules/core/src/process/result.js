@@ -5,8 +5,10 @@
  */
 
 /**
- * @typedef {{ code: number, diagnostics: any, systemLibraries: string[], journal?: any }
- *     | { message: string, reason?: string, diagnostics: any, memoryRefused: boolean }} Report
+ * @typedef {{ code: number, diagnostics: any, accounts?: any, systemLibraries: string[],
+ *     journal?: any }
+ *     | { message: string, reason?: string, diagnostics: any, accounts?: any,
+ *     memoryRefused: boolean }} Report
  *     `reason`: what `run` rejected with there (`fail` in controller.js), where it had begun
  */
 

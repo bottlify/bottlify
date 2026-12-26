@@ -97,7 +97,7 @@ import { describeNeed, describeWakes,
     describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeAwaitedAnswers, describeReadSwitches, liveWriteWatch,
+    describeAccounts, describeAwaitedAnswers, describeReadSwitches, liveWriteWatch,
     parseWriteWatches } from '../lib/run-report.mjs';
 import { describeMadeTwice } from '../lib/made-twice.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -1685,7 +1685,8 @@ function describe(result, context, calls, symbols){
             say(`    ${entry}`);
         }
     }
-    for (const line of describeProcesses(result.processes, result.processesFailed))
+    for (const line of [...describeProcesses(result.processes, result.processesFailed),
+        ...describeAccounts(result.accounts)])
     {
         say(`  ${line}`);
     }

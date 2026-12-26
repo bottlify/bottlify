@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeRuns, standQueue } from './phone-stand.mjs';
-import { emittersOf, formatsOf, ledgerOf, readSince, sumOf } from './phone-stand/ledger.js';
+import { accountOf } from '../../modules/core/src/process/accounts.js';
+import { formatsOf, ledgerOf, readSince, sumOf } from './phone-stand/ledger.js';
 import { serveStatic } from '../lib/server.mjs';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -86,15 +87,16 @@ test('a run of the Rust emitter says what it took, over every executor; one with
     const told = (/** @type {number} */ regions)=>({ emitters: {
         taken: { regions, bytes: 100, ms: 1 },
         left: { regions: 1, bytes: 100, ms: 2 }, why: { sse: 1 }, layers: { x87: 1 } } });
-    const emitters = emittersOf([{ name: 'cpu', metrics: { cork: told(3),
-        executors: [{ cork: told(5) }, { cork: {} }] } }]);
+    const { emitters } = accountOf(4, 'C:\\a.exe', 'ended', [{ name: 'cpu', metrics: {
+        cork: told(3), executors: [{ cork: told(5) }, { cork: {} }] } }]).sum;
     const queue = standQueue(ASKED);
     begin(queue);
     queue.line(0, { t: 9, stage: 'level', emitters });
     queue.line(0, { t: 10, stage: 'level', end: 'done' });
     assert.match(describeRuns(ASKED, queue.runs), /\n {4}emitted by the Rust: 8 of 10 regions .*50\.0 %/);
     assert.match(describeRuns(ASKED, queue.runs), /first refusal: sse 2/);
-    assert.equal(emittersOf([{ name: 'cpu', metrics: { cork: {} } }]), undefined);
+    assert.equal(accountOf(4, '', 'ended', [{ name: 'cpu', metrics: { cork: {} } }]).sum.emitters,
+        undefined);
 });
 
 test('a run whose seconds stopped coming before its end says its figures are old', ()=>{

@@ -2436,6 +2436,8 @@ export function createHarness(canvas, how = {}){
         const layers = presenting.diagnostics ?? facadeLayers;
         result.processes = presenting.processes;
         result.processesFailed = standingFailed;
+        // What each process made its processor do, those over by now too.
+        result.accounts = await app.debug.accounts().catch(notAnswered);
         // The run's, read once: its keeper is on the run's thread, whichever
         // process the report is of.
         result.runCache = app.runCache?.() ?? 'not measured: this engine reports no run cache';
