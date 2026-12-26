@@ -61,7 +61,7 @@ export function withEmitter(cork){
     {
         return /** @type {any} */ ({ ...cork, config: { ...config, ...inNode } });
     }
-    const emitter = answers && onWorkers(config) ? { emitRust: 'alone', worker: config.worker ?? true }
-        : { emitRust: false };
+    const emitter = answers && onWorkers(config)
+        ? { emitRust: 'alone', worker: config.worker ?? true } : { emitRust: false };
     return /** @type {any} */ ({ ...cork, config: { ...config, ...emitter } });
 }
