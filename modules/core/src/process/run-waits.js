@@ -25,14 +25,17 @@ const HOST_ANSWER_TICKS = 64;
 const SHORT_LOOK_TICKS = 4;
 
 /**
+ * @typedef {{ hostCallOf: (thread: any) => string, answeredOutside: (call: string) => boolean,
+ *     noteAnswer: (call: string, fromOutside: boolean) => void }} CallsAnswered
+ */
+
+/**
  * Whether a slice that ended on a host call looks for its answer again after `ticks` microtasks.
- * The call is remembered: its answer can take its name off the stack. A run that ends gives its
- * threads' records back, and is asked nothing. The loop awaits a settled promise at each look and
- * once after: in Chrome 22 bytes, a promise made for the look 145 (node 24: 200 and 96).
+ * The call is remembered: its answer can take its name off the stack. A run that is over is asked
+ * nothing. The loop awaits a settled promise at each look and once after: 22 bytes in Chrome, a
+ * promise made for the look 145 (node 24: 200 and 96).
  *
- * @param {{ hostCallOf: (thread: any) => string, answeredOutside: (call: string) => boolean,
- *     noteAnswer: (call: string, fromOutside: boolean) => void }} bridge
- * @param {() => boolean} ended  whether the run is over
+ * @param {CallsAnswered} bridge @param {() => boolean} ended  whether the run is over
  * @returns {(thread: { awaitingHost?: boolean }, ticks: number) => boolean}
  */
 export function lookingForAnswer(bridge, ended){
