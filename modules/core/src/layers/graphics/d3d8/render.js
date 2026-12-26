@@ -7430,7 +7430,7 @@ export function createRenderer(options){
      * WebGPU cannot attach beside it. A depth surface larger than its target
      * is attached as it is, and the pass draws into a colour stand-in of the
      * depth's size (`colourStandIns`). The stand-in is per depth surface and
-     * size, kept for the run.
+     * size, whose depths it keeps from pass to pass, and goes with it.
      *
      * @type {WeakMap<object, Map<string, import('../webgpu/contract.js').Surface>>}
      */
@@ -7442,11 +7442,14 @@ export function createRenderer(options){
      * sizes: the pass draws into this instead, the target's pixels copied into
      * its corner as the pass opens and back as it closes, and the depth its
      * draws test and write is the one the program bound (Wine's d3d9
-     * depth_buffer_test). Per target and size, kept for the run.
+     * depth_buffer_test). It holds nothing between passes, so it is any target's of its format
+     * and place in the pass, and goes once no pass took it for `STAND_IN_FRAMES`: one a target
+     * was a surface of the whole depth's size for each a program made.
      *
-     * @type {WeakMap<object, Map<number, import('../webgpu/contract.js').Surface>>}
+     * @type {{ made: import('../webgpu/contract.js').Surface, place: number, usedIn: number }[]}
      */
-    const colourStandIns = new WeakMap();
+    let colourStandIns = [];
+    const STAND_IN_FRAMES = 60;
     /** The pass `widened` answers with, filled anew for each: one is open at a time. */
     const throughStandIns = { command: /** @type {any} */ ({}), extra: /** @type {any[]} */ ([]) };
     /**
@@ -7455,6 +7458,11 @@ export function createRenderer(options){
      * @type {import('../webgpu/contract.js').Surface[]}
      */
     const retiring = [];
+    /** One of them, with what stands in for it. @param {any} made */
+    const giveUp = made=>{
+        retiring.push(made);
+        standInDepths.get(made)?.forEach(standIn=>retiring.push(standIn));
+    };
 
     /**
      * The depth attachment for the model's targets: the bound depth surface
@@ -12925,7 +12933,13 @@ export function createRenderer(options){
                 // program that resets its device on the WM_SIZE its first
                 // frame brought has cleared its old target before the reset
                 // -- so it goes after that frame's replay, at its present.
-                retiring.push(made);
+                giveUp(made);
+            }
+            const plain = plainSurfaces.get(surface);
+            if (plain)
+            {
+                plainSurfaces.delete(surface);
+                retiring.push(plain);
             }
         },
 
@@ -13325,7 +13339,9 @@ export function createRenderer(options){
                 released.delete(entry);
                 if (entry.gpu)
                 {
-                    retiring.push(entry.gpu);
+                    entry.levelSurfaces?.forEach((/** @type {any} */ level)=>
+                        standInDepths.get(level)?.forEach(standIn=>retiring.push(standIn)));
+                    giveUp(entry.gpu);
                     entry.gpu = null;
                 }
             }
@@ -13619,35 +13635,43 @@ export function createRenderer(options){
     /**
      * A colour target's stand-in of a depth surface's size.
      *
-     * @param {any} target @param {any} depth
+     * @param {any} target @param {any} depth @param {number} place  which of the pass's it is
      */
-    function standInOf(target, depth){
+    function standInOf(target, depth, place){
         if (target.view === null)
         {
             return noTarget(depth.width, depth.height);
         }
-        let sizes = colourStandIns.get(target);
-        if (!sizes)
+        for (let index = 0; index < colourStandIns.length; index++)
         {
-            sizes = new Map();
-            colourStandIns.set(target, sizes);
+            const one = colourStandIns[index];
+            if (one.place === place && one.made.format === target.format
+                && one.made.width === depth.width && one.made.height === depth.height)
+            {
+                one.usedIn = counters.frames;
+                return one.made;
+            }
         }
-        const key = depth.width * 0x10000 + depth.height;
-        let standIn = sizes.get(key);
-        if (!standIn)
-        {
-            const made = backend.createSurface({
-                width: depth.width,
-                height: depth.height,
-                format: target.format,
-                label: 'colour-stand-in',
-                usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
-                    | TextureUsage.COPY_DST,
-            });
-            sizes.set(key, made);
-            standIn = made;
-        }
-        return standIn;
+        return newStandIn(target.format, depth, place);
+    }
+
+    /** One more, and those no pass takes any longer given up.
+     * @param {string} format @param {any} depth @param {number} place */
+    function newStandIn(format, depth, place){
+        colourStandIns = colourStandIns.filter(one=>{
+            const used = counters.frames - one.usedIn <= STAND_IN_FRAMES;
+            used || retiring.push(one.made);
+            return used;
+        });
+        const made = backend.createSurface({
+            width: depth.width,
+            height: depth.height,
+            format,
+            label: 'colour-stand-in',
+            usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC | TextureUsage.COPY_DST,
+        });
+        colourStandIns.push({ made, place, usedIn: counters.frames });
+        return made;
     }
 
     /**
@@ -13665,7 +13689,7 @@ export function createRenderer(options){
         }
         const { command: pass, extra } = throughStandIns;
         Object.assign(pass, command);
-        pass.target = standInOf(target, depth);
+        pass.target = standInOf(target, depth, 0);
         pass.within = target;
         // Direct3D 9's targets past the first are drawn through stand-ins
         // of their own, given back as the first's is.
@@ -13676,7 +13700,7 @@ export function createRenderer(options){
             for (let index = 0; index < extra.length; index++)
             {
                 const one = command.extra[index];
-                extra[index] = one ? standInOf(one, depth) : null;
+                extra[index] = one ? standInOf(one, depth, index + 1) : null;
             }
             pass.extra = extra;
         }

@@ -2728,6 +2728,44 @@ test('targets smaller than the depth buffer are each drawn through a stand-in of
     assert.notEqual(back[0].destination.texture, back[1].destination.texture);
 });
 
+test('a stand-in is any target\'s of its format, and a depth surface\'s goes with it', async()=>{
+    // One a target was a surface of the whole depth's size for each small target a program made,
+    // and none was ever destroyed.
+    const h = harness({ width: 32, height: 32 });
+    const { device } = h;
+    /** @type {any} */
+    const made = {};
+    assert.equal(device.GetRenderTarget(0, made), D3D_OK);
+    const own = made.target ?? made.surface;
+    assert.equal(device.GetDepthStencilSurface(made), D3D_OK);
+    const ownDepth = made.depthStencil ?? made.surface;
+    for (let turn = 0; turn < 4; turn++)
+    {
+        assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.A8R8G8B8, false, made), D3D_OK);
+        const target = made.surface;
+        assert.equal(device.SetRenderTarget(0, target), D3D_OK);
+        assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, 0xff0000ff, 0, 0), D3D_OK);
+        await h.present();
+        assert.equal(device.CreateDepthStencilSurface(8, 8, D3DFMT.D24S8, made), D3D_OK);
+        const depth = made.surface;
+        assert.equal(device.SetDepthStencilSurface(depth), D3D_OK);
+        assert.equal(device.Clear(0, null, D3DCLEAR.ZBUFFER, 0, 1, 0), D3D_OK);
+        await h.present();
+        assert.equal(device.SetRenderTarget(0, own), D3D_OK);
+        assert.equal(device.SetDepthStencilSurface(ownDepth), D3D_OK);
+        target.release();
+        depth.release();
+        await h.present();
+    }
+    /** @param {string} op @param {string} label */
+    const of = (op, label)=>h.gpu.of(op).filter((/** @type {any} */ call)=>
+        (call.descriptor ?? call.texture.descriptor).label === label).length;
+    assert.equal(of('createTexture', 'colour-stand-in'), 1);
+    assert.deepEqual([of('createTexture', 'depth-stand-in'), of('destroyTexture',
+        'depth-stand-in')], [4, 4]);
+    assert.deepEqual(h.gpu.errors, []);
+});
+
 test('a pass through stand-ins is the frame\'s one more time, not a new one for each', async()=>{
     const h = harness({ width: 32, height: 32 });
     const { device } = h;
