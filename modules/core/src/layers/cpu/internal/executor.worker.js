@@ -319,6 +319,18 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         return retired;
     };
+    /** Says what its interpreters and its translator did so far (`WORK_WORDS`). */
+    const tellWork = ()=>{
+        if (import.meta.BOTTLIFY_DIAGNOSTICS === false)
+        {
+            return;
+        }
+        const counters = host.cork().counters();
+        words.store(Word.INTERPRETED, host.interpretedSteps() | 0);
+        words.store(Word.MODULES, counters.modules | 0);
+        words.store(Word.TRANSLATED, counters.translateMs * 1000 | 0);
+        words.store(Word.EXITS, counters.exits.untranslated + counters.exits.budget | 0);
+    };
     /**
      * A run that ended inside a routine no slice ends inside runs on to its
      * end, as on the process's own executor: the thread goes back to the
@@ -474,6 +486,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             {
                 time.fedAt = time.sliceEnd;
                 host.formPending();
+                tellWork();
             }
         }
         spent.slicesMs += performance.now() - time.chained;
@@ -485,6 +498,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             host.clearFault();
         }
         bellWords.add(Bell.RUNNING, -1);
+        tellWork();
         link.reply[0] = retired;
         link.reply[1] = (host.halted() ? Said.HALTED : 0) | (fault !== null ? Said.FAULTED : 0);
         // Answer before forming code so the process can schedule the next thread.
