@@ -36,24 +36,6 @@ const SERVING = 1, FORGET = 0, RETURNED = -1;
 
 
 /**
- * A batch's module compiled on this worker, or the engine's reason it was not:
- * the engine thread then compiles it itself and counts this refusal, which a
- * worker short of memory may meet where that thread does not.
- *
- * @param {Uint8Array} bytes
- * @returns {{ compiled: WebAssembly.Module | null, compileError?: string }}
- */
-export function compileHere(bytes){
-    try
-    {
-        return { compiled: new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)) };
-    }
-    catch (e){
-        return { compiled: null, compileError: String(e).slice(0, 160) };
-    }
-}
-
-/**
  * How many of a module's functions were compiled here (`compileFunctions`), or why they were
  * not: the engine thread then compiles each as it meets it, and the reason is counted.
  *
@@ -75,18 +57,16 @@ function aheadHere(...of){
  * regions, and what its cuts have cost (`cutWorth`).
  * @typedef {{ name: string, names: string[], spent: number }} StoredWanted
  */
-/** The module made of it: `cut` where it is not the whole batch, its bytes' `length`, and the
- * batch's `bytes`.
- * @typedef {{ module: WebAssembly.Module, cut: boolean, length: number, bytes: number }} StoredMade
+/** The module made of it, its bytes: `cut` where it is not the whole batch, their `length`, and
+ * the batch's `bytes`.
+ * @typedef {{ module: Uint8Array, cut: boolean, length: number, bytes: number }} StoredMade
  */
 /**
  * @param {ReturnType<typeof storedIn>} stored @param {StoredWanted} from
- * @param {WebAssembly.Memory} memory
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {import('../wasm/features.js').Features} features
- * @returns {{ made?: StoredMade, compiledAhead?: number, aheadError?: string }}
+ * @param {(length: number) => Uint8Array} room  where the bytes go back in
+ * @returns {{ made?: StoredMade }}
  */
-function storedHere(stored, { name, names, spent }, memory, layout, features){
+function storedHere(stored, { name, names, spent }, room){
     const batch = stored.module(name);
     if (batch === null)
     {
@@ -94,11 +74,9 @@ function storedHere(stored, { name, names, spent }, memory, layout, features){
     }
     const cut = cutWorth(batch, new Set(names), spent);
     const bytes = cut ?? batch;
-    const { compiled } = compileHere(bytes);
-    return compiled === null ? {} : { made: { module: compiled, cut: cut !== null,
-        length: bytes.length, bytes: batch.length },
-    // Its functions too, where a range no memory reaches stops them (`compileFunctions`).
-    ...layout.placed === true ? aheadHere(compiled, memory, layout, features, names) : {} };
+    const module = room(bytes.length);
+    module.set(bytes);
+    return { made: { module, cut: cut !== null, length: bytes.length, bytes: batch.length } };
 }
 
 /** A batch's request with the regions formed here past those it named.
@@ -207,8 +185,10 @@ function connection(send, loan = null){
         const { layout, features, options } = setup;
         if (data.from !== undefined)
         {
-            send({ compile: data.compile, ...workspace === null || stored === undefined ? {}
-                : storedHere(stored, data.from, workspace.memory, layout, features) }, []);
+            const answer = workspace === null || stored === undefined ? {}
+                : storedHere(stored, data.from, piecesOf(data.room).take);
+            send({ compile: data.compile, ...answer },
+                answer.made === undefined ? [] : transferOf(answer.made));
             ring();
             return;
         }
@@ -259,18 +239,12 @@ function connection(send, loan = null){
             // One with jobs of its own reads them anew.
             const batch = relinkBatch(request, layout, features, options, stored,
                 asked.jobs.length === 0 ? formed?.over : undefined);
-            // The executor only has to instantiate the compiled handle.
-            const compileAt = performance.now();
-            const { compiled, compileError } = compileHere(batch.module);
-            // Code a program is running, moved to this module: not compiled between its frames.
-            // Of the regions it asked for, those that were formed again are fewer.
-            const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
-                ? aheadHere(compiled, workspace.memory, layout, features,
-                    data.ahead.slice(0, batch.rows.count)) : {};
-            // Those of its functions a first call would be felt of: the engine's thread asks for
-            // each apart (`publishCompiled`), so what is small does not wait for them here.
-            const waits = firstCallsOf(batch.bodies ?? [], ahead.compiledAhead === undefined
-                ? [] : data.ahead ?? [], options.firstCallBytes ?? FIRST_CALL_BYTES);
+            // Its bytes alone go back: a module made here is this thread's too, whole with its
+            // machine code, until this thread collects, which it seldom does in a scene that
+            // stands. Those of its functions a first call would be felt of are said: the engine's
+            // thread asks for each apart (`publishCompiled`), past those it asks for at once.
+            const waits = firstCallsOf(batch.bodies ?? [], data.ahead ?? [],
+                options.firstCallBytes ?? FIRST_CALL_BYTES);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -288,14 +262,12 @@ function connection(send, loan = null){
             }
             const record = writeAnswer(words, batch);
             const busyMs = performance.now() - started;
-            // The parts of `busyMs` the batch does not time itself (its emitting
-            // and encoding are `emitMs` and `encodeMs`).
-            const compileMs = packAt - compileAt;
+            // The part of `busyMs` the batch does not time itself (its emitting and encoding are
+            // `emitMs` and `encodeMs`).
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
-                packMs, ...formed === null ? {}
-                    : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
-                made: { needed: room.needed, own: room.own } }, transferOf(batch));
+            send({ id, record, ...waits, busyMs, packMs, ...formed === null ? {}
+                : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
+            made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));

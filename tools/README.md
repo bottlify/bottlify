@@ -1878,7 +1878,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-lock-release.mjs`](checks/check-lock-release.mjs) - A locked word is not released by a plain store (`npm run check:boundaries`)
 - [`checks/check-frame-writes.mjs`](checks/check-frame-writes.mjs) - Every write of the frame table is told to the runtime (flat addressing holds) (`npm run check:boundaries`)
 - [`checks/check-overlapped-layout.mjs`](checks/check-overlapped-layout.mjs) - OVERLAPPED's offsets are written in one file (`npm run check:boundaries`)
-- [`checks/check-struct-tables.mjs`](checks/check-struct-tables.mjs) - no structure's offsets are written down by hand past the baseline (`node tools/checks/check-struct-tables.mjs [--write] [--list]`)
+- [`checks/check-struct-tables.mjs`](checks/check-struct-tables.mjs) - no structure's offsets, a pointer's field above all, are written down by hand past the baseline (`node tools/checks/check-struct-tables.mjs [--write] [--list]`)
 - [`checks/check-text-pairs.mjs`](checks/check-text-pairs.mjs) - no A function and its W twin are written apart past the baseline (`node tools/checks/check-text-pairs.mjs [--write] [--list [library]]`)
 - [`checks/check-control-structs.mjs`](checks/check-control-structs.mjs) - no common control reads a structure in guest memory by a number past the baseline (`node tools/checks/check-control-structs.mjs [--list]`)
 - [`checks/check-source-characters.mjs`](checks/check-source-characters.mjs) - Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread? (`node tools/checks/check-source-characters.mjs`)
@@ -1895,6 +1895,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-wall-bounds.mjs`](checks/check-wall-bounds.mjs) - No test bounds a wall-clock time (`npm run check:boundaries`)
 - [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)
 - [`checks/check-buffer-identity.mjs`](checks/check-buffer-identity.mjs) - Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several (`npm run check:boundaries`)
+- [`checks/check-doorbell-places.mjs`](checks/check-doorbell-places.mjs) - No word of ours lies in a doorbell's place, whose words are all Cellar's: one there was written over by a later Cellar, and an executor ran past its slice (`npm run check:boundaries`)
 - [`checks/check-kept-rooms.mjs`](checks/check-kept-rooms.mjs) - Who keeps a view of a room of the run's cache is told when the memory grew and the view is made anew, or holds an old buffer an engine counts whole (`npm run check:boundaries`)
 - [`checks/check-buffer-words.mjs`](checks/check-buffer-words.mjs) - No buffer's length is cut to 32 bits, where a memory of 4 GiB has none (`npm run check:boundaries`)
 - [`checks/check-wide-arguments.mjs`](checks/check-wide-arguments.mjs) - A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole (`npm run check:boundaries`)
@@ -2013,7 +2014,6 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 
 ### `fixtures/`
 
-- [`fixtures/run-link-waits.mjs`](fixtures/run-link-waits.mjs) - The bytes a wait of the run's loop makes on a link over the link's own promise, read where no test runner hooks promises
 - [`fixtures/allocation.mjs`](fixtures/allocation.mjs) - How many bytes a function allocates a call, JS heap and ArrayBuffer backing stores apart, for the tests that hold a hot path to making no garbage
 - [`fixtures/call-program.mjs`](fixtures/call-program.mjs) - Build a PE program of either width from the calls it makes, with routines and COM objects of its own for the system to call
 - [`fixtures/make-pe.mjs`](fixtures/make-pe.mjs) - Build PE programs for the packages' tests

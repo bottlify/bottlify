@@ -17,7 +17,7 @@ import {
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, HELD_HOST, LEVEL,
-    LOCK_IN_PLACE, SHADOW, SURFACE, TEXTURE, transformSlot, transformType,
+    COUNT_STATE, LOCK_IN_PLACE, QUERY, SHADOW, SURFACE, TEXTURE, transformSlot, transformType,
 } from './block.js';
 import {
     getRenderStateCode, getSurfaceLevelCode, getTextureStageStateCode, getTransformCode,
@@ -1955,4 +1955,58 @@ test('a span is read by its place only where it lies whole in the shared RAM', (
     assert.equal(wordsInPlace({ ...memory, shared: ()=>null }, 0x40001000, 8), null, 'no RAM');
     assert.equal(wordsInPlace(memory, 0x40003ffc, 8), null, 'past its end');
     assert.equal(wordsInPlace(memory, 0x40001002, 8), null, 'between two words');
+});
+
+test('a resource let go of gives its blocks to the next, after what the ring holds of it', ()=>{
+    const m = machine();
+    const at = m.shadow.address();
+    const gone = fakeBuffer(0x8000, 0x100);
+    const block = m.shadow.attachBuffer(gone);
+    // The guest's unlock, not looked at yet, and the words the last buffer leaves.
+    m.put32(block + BUFFER.FROM, 0);
+    m.put32(block + BUFFER.TO, 0x40);
+    m.put32(block + BUFFER.LENT, 1);
+    m.put32(block + BUFFER.SPARES, 0x7777);
+    m.put32(at + SHADOW.RING, block);
+    m.put32(at + SHADOW.RING_HEAD, 1);
+    m.shadow.forget(gone);
+    assert.deepEqual(gone.calls, ['lock 0+64 0x0', 'unlock'], 'its unlock is made first');
+    assert.equal(m.shadow.diagnostics().buffers, 0);
+    const next = fakeBuffer(0x9000, 0x40);
+    assert.equal(m.shadow.attachBuffer(next), block);
+    assert.deepEqual([BUFFER.BASE, BUFFER.LENGTH, BUFFER.TO, BUFFER.LENT, BUFFER.SPARES]
+        .map(word=>m.u32(block + word)), [0x9000, 0x40, 0, 0, 0]);
+    m.shadow.forget(gone);
+    assert.equal(m.shadow.diagnostics().buffers, 1, 'the block is another\'s: forgotten once');
+});
+
+test('a query on a block given back goes on numbering its measurements', ()=>{
+    // The played side writes a count into the block whenever it comes: one made for the query
+    // before is of a measurement this one's have gone past.
+    const m = machine();
+    const first = { type: 9 };
+    const block = m.shadow.attachQuery(first);
+    m.put32(block + QUERY.STATE, 5 << COUNT_STATE.SHIFT | COUNT_STATE.WRITTEN);
+    m.put32(block + QUERY.COUNT, 77);
+    m.shadow.forget(first);
+    assert.equal(m.shadow.attachQuery({ type: 9 }), block);
+    assert.equal(m.u32(block + QUERY.STATE), 5 << COUNT_STATE.SHIFT | COUNT_STATE.HOST);
+    assert.equal(m.u32(block + QUERY.COUNT), 0);
+});
+
+test('a resource unbound while the ring is taken is forgotten when that is over', ()=>{
+    const gone = fakeBuffer(0x8000, 0x100);
+    /** @type {number[]} */
+    const during = [];
+    const m = machine({ commands: true, taking: ()=>{
+        m.shadow.forget(gone);
+        during.push(m.shadow.diagnostics().buffers);
+    } });
+    const at = m.shadow.address();
+    m.shadow.attachBuffer(gone);
+    m.put32(m.u32(at + SHADOW.COMMANDS) + COMMAND.BYTES, 16);
+    m.put32(at + SHADOW.COMMAND_HEAD, 16);
+    m.shadow.sync();
+    assert.deepEqual(during, [1], 'a record after may still read its block');
+    assert.equal(m.shadow.diagnostics().buffers, 0);
 });

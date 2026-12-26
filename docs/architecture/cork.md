@@ -14,7 +14,7 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 | Where | What it does |
 | --- | --- |
 | Engine thread | The interpreters, region forming, store lookups, publishing and running translated code, traps into the bridge |
-| Translation threads | The emitter and the encoder: a batch of regions becomes a wasm module, and the module a compiled `WebAssembly.Module`. Several may work for one process, each with a batch of its own |
+| Translation threads | The emitter and the encoder: a batch of regions becomes the bytes of a wasm module in the run's memory. The engine's thread has them compiled from there (`WebAssembly.compile`, on the browser's own threads) and is the module's one owner: one made on a translation thread stayed there, whole, until that thread collected. Several may work for one process, each with a batch of its own |
 | OPFS | The translation store: records as bodies of the run's cache, `records/<id>/`, kept in the origin's store `bottlify-cache.v1/` |
 | Server | The code of cork and its worker (`/engine/cork/`). A bundle may bring translations ready-made |
 
@@ -114,16 +114,19 @@ for the access keeps testing one window for several (`closedReached`).
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading. The worker compiles
-  the functions a program entered lately before it hands such a module over
+  most `relinkCold` per module, so a loop need not keep code used once during loading. A worker compiles
+  the functions a program entered lately before such a module is let in
   ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
   compile each at its first call, between two frames of a program already running the code.
   The others stay so: half of what a game holds is not entered again. A new region with a
   function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
   published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
-  and the next do not wait. The report counts what is left to first calls (`firstCalls`). A stored
-  batch is read, inflated, cut to the regions wanted and compiled by a worker the same way
-  (`makeStored`), which reads the store itself; the engine's thread does so only where none can.
+  and the next do not wait. The report counts what is left to first calls (`firstCalls`). Of a module
+  the engine refuses, the regions at fault are found by halves, said as a loss and left to the
+  interpreter until their page is written, and the others published
+  ([`refused-module.js`](../../modules/cork/src/runtime/refused-module.js)). A stored
+  batch is read, inflated and cut to the regions wanted by a worker (`makeStored`), which reads
+  the store itself, and compiled as any other; the engine's thread cuts it only where none can.
   Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
   `enteredMs` ([`entered.js`](../../modules/cork/src/runtime/entered.js)).
   Visits include host entries, sampled transfers between modules and returns after eviction.

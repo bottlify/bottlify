@@ -6,10 +6,9 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { LinkAnswersNotSent, LinkRecordRefused } from '@bottlify/cellar';
 import { createLinkMemory, createMemory, linkBytes, openLink } from '@bottlify/cellar';
+import { settledBytes } from '../layers/graphics/opengl/allocation.fixture.js';
 import { linkSide } from './run-link.js';
 
 const run = await createMemory({ memory: { hot: 64 << 20 } });
@@ -17,8 +16,6 @@ const run = await createMemory({ memory: { hot: 64 << 20 } });
 const free = ()=>{
     return run.figures().pages.free;
 };
-/** Bytes a wait of the loop may make over the link's own: one promise is 90 to 110. */
-const MOST = 200;
 /** @type {import('@bottlify/cellar').Link[]} */
 const opened = [];
 after(()=>opened.forEach(link=>link.close()));
@@ -184,13 +181,29 @@ test('link values are neither prewalked nor mistaken for private placement messa
     assert.ok(a.figures().placed > 0);
 });
 
-test('a wait of the run\'s loop on the link makes one promise over the link\'s own', ()=>{
+test('a wait of the run\'s loop on the link makes one promise over the link\'s own', async()=>{
     // At every sleep of the program, hundreds a second: an async function of it made more.
-    const env = { ...process.env, NODE_TEST_CONTEXT: undefined };
-    const waits = fileURLToPath(new URL('../../../../tools/fixtures/run-link-waits.mjs',
-        import.meta.url));
-    const { side, wrapped } = JSON.parse(execFileSync(process.execPath, [waits],
-        { env, encoding: 'utf8' }));
-    assert.ok(side < MOST, `${side} bytes a wait`);
-    assert.ok(wrapped > MOST, `an async function reads as ${wrapped} bytes, no more than allowed`);
+    const raw = openLink(smallLink().a);
+    opened.push(raw);
+    const ended = Promise.resolve('timed-out');
+    const link = linkSide({ handlers: {}, lost: assert.fail }).open(
+        Object.assign(Object.create(raw), { idleAsync: ()=>ended }));
+    const WAITS = 4000;
+    const waits = async()=>{
+        for (let k = 0; k < WAITS; k++)
+        {
+            await link.idleAsync(1);
+        }
+    };
+    const refused = ()=>'closed';
+    const one = async()=>{
+        for (let k = 0; k < WAITS; k++)
+        {
+            await ended.then(undefined, refused);
+        }
+    };
+    // Held to what one promise costs here: builds of node differ by a factor of two.
+    const made = await settledBytes(waits, 0) / WAITS;
+    const least = await settledBytes(one, 0) / WAITS;
+    assert.ok(made < least * 1.25, `${made} bytes a wait, ${least} with one promise`);
 });

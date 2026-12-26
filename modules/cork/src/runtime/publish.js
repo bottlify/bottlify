@@ -17,6 +17,7 @@
  */
 
 import { turning } from '@bottlify/cellar/advanced';
+import { soundPart } from './refused-module.js';
 import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
@@ -25,7 +26,7 @@ import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
 import { RELAXED_READS, REFUSALS, UNSUPPORTED, addCounted, anyOk, relaxedX87Reads, rowAt,
-    okCount, rowMessage, rowOk } from './batch-rows.js';
+    okCount, refuseRow, rowMessage, rowOk } from './batch-rows.js';
 import { packWords } from './cache.js';
 import { NamedModules } from './named-modules.js';
 import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportOf, listHas, placeOf }
@@ -42,8 +43,14 @@ import { usesX87 } from './variants.js';
 
 /** @type {RegionRecord[]} */
 const NONE = [];
+/** Whether a region that waits to be published takes the place of one that runs, or moves it.
+ * @param {Waiting} waiting */
+export const takesOver = ({ one, relink })=>relink !== undefined || one.replaces !== undefined;
 /** A record the store did not take is made again by the next run: the store says so itself. */
 const notKept = ()=>{};
+const NO_MODULE = new Uint8Array(0);
+/** What a row says whose function the engine refused, before its reason. */
+const REFUSED = 'the wasm engine refused it: ';
 
 /** @param {Record<string, number>} counted @param {string} label */
 const tally = (counted, label)=>{
@@ -254,7 +261,7 @@ export function createPublish(state, onPublished){
         }
         /** @type {RegionRecord} */
         const record = {
-            entry: region.entry, slots: [], table: -1, blocksSent: false,
+            entry: region.entry, slots: [], table: -1, blocksSent: false, madeAt: rt.corkRetired,
             facts: rt.facts.put(summary, words, at),
             entryTop: one.entryTop, hash: region.hash,
             linked: (words[at + FLAGS] & LINKED) !== 0,
@@ -614,6 +621,7 @@ export function createPublish(state, onPublished){
     const publishBatch = (metas, batch, compiled, store, later = false, covers = [],
         large = [])=>
     {
+        ({ batch, compiled } = compiledHere(batch, compiled, metas));
         const { rows } = batch;
         if (batch.bodies !== undefined)
         {
@@ -633,7 +641,11 @@ export function createPublish(state, onPublished){
             const message = rowMessage(rows, i);
             const changed = message === 'changed';
             const unwritten = changed && !writtenSince(metas[i]);
-            const job = unwritten ? emitJob(metas[i]) : null;
+            const job = unwritten ? rt.withTables(emitJob, madeWithRoom, metas[i]) : null;
+            if (job === undefined)
+            {
+                continue;
+            }
             if (job !== null)
             {
                 // The worker formed it otherwise though nobody wrote its bytes: the
@@ -645,7 +657,7 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (changed && !unwritten)
+            else if (writtenSince(metas[i]))
             {
                 // Written since it was formed: the code is another now, asked for as such.
                 // Barren until a write that has been already, it was interpreted for good.
@@ -671,8 +683,9 @@ export function createPublish(state, onPublished){
                 counts.emitFailures++;
             }
         }
-        const here = apart.length === 0 ? 0 : publishBatch(apart, emitBatch(apartJobs,
-            emitLayout, found, emitOptions()), null, store);
+        const own = apart.length === 0 ? null
+            : rt.withTables(emittedHere, allWithRoom, apartJobs, apart);
+        const here = own === null ? 0 : publishBatch(apart, own, null, store);
         if (!anyOk(rows))
         {
             uncoverKeys(covers);
@@ -681,11 +694,21 @@ export function createPublish(state, onPublished){
         counts.moduleBytes += batch.module.length;
         const key = moduleKey(store, batch);
         const instance = instantiate(compiled ?? batch.module, batch.module.length, key);
+        if (instance === null)
+        {
+            notTaken('no instance of it');
+            for (let i = 0; i < metas.length; i++)
+            {
+                rowOk(rows, i) && askAgain(metas[i]);
+            }
+            uncoverKeys(covers);
+            return here;
+        }
         moduleLive(instance, key, true);
         key !== undefined && namedModules.made(key, okCount(rows));
         let published = 0;
         /** @type {Waiting[] | null} */
-        const waiting = later && instance !== null ? [] : null;
+        const waiting = later ? [] : null;
         const { words } = rows;
         const keep = store === null ? undefined : { store, key, options: batch.options };
         for (let i = 0; i < metas.length; i++)
@@ -702,10 +725,7 @@ export function createPublish(state, onPublished){
                 continue;
             }
             keepBuilt(metas[i], words, at, keep);
-            if (instance !== null)
-            {
-                published += place(metas[i], words, at, instance);
-            }
+            published += place(metas[i], words, at, instance);
         }
         if (waiting !== null && waiting.length > 0)
         {
@@ -716,6 +736,80 @@ export function createPublish(state, onPublished){
             uncoverKeys(covers);
         }
         return published + here;
+    };
+
+    /** Whether it was said that good bytes were not taken: once a run, as it is of all of it. */
+    let saidNotTaken = false;
+    /** The engine takes the module's bytes and made nothing of them, short of memory or of code
+     * space: the regions wait to be asked for again. @param {unknown} why */
+    const notTaken = why=>{
+        if (!saidNotTaken)
+        {
+            saidNotTaken = true;
+            settings.onLoss?.(`the engine would not take a module of translated code: ${why}`);
+        }
+    };
+    /**
+     * A batch whose module the engine refused, without the regions it was refused for: their rows
+     * say so, and are left to the interpreter as what the emitter fails on is.
+     *
+     * @param {import('./emit-built.js').BuiltBatch} batch @param {unknown} why
+     * @param {any[]} ones  its regions, formed or running, a row each
+     * @returns {import('./emit-built.js').BuiltBatch | null}  null where the bytes are not at fault
+     */
+    const withoutRefused = (batch, why, ones)=>{
+        const { rows } = batch;
+        /** @type {Map<string, number>} */
+        const rowOf = new Map();
+        for (let i = 0; i < rows.count; i++)
+        {
+            rowOk(rows, i) && rowOf.set(exportOf(rows.words, rowAt(rows, i)), i);
+        }
+        const part = soundPart(batch.module, [...rowOf.keys()]);
+        if (part === null)
+        {
+            notTaken(why);
+            return null;
+        }
+        const said = `${REFUSED}${String(why).slice(0, 120)}`;
+        for (let k = 0; k < part.refused.length; k++)
+        {
+            refuseRow(rows, /** @type {number} */ (rowOf.get(part.refused[k])), said);
+        }
+        counts.refusedModules++;
+        counts.refusedRegions += part.refused.length;
+        const one = ones[/** @type {number} */ (rowOf.get(part.refused[0]))];
+        settings.onLoss?.(`${part.refused.length} regions of ${rowOf.size} are left as they were,`
+            + ` the first at 0x${(one.region ?? one).entry.toString(16)}: ${said}`);
+        return { ...batch, module: part.module ?? NO_MODULE, digest: undefined, packed: undefined,
+            framed: undefined, bodies: undefined };
+    };
+    /**
+     * A batch with its module compiled here where no engine has yet, without what is refused.
+     * @param {import('./emit-built.js').BuiltBatch} batch
+     * @param {WebAssembly.Module | null} compiled @param {any[]} ones
+     * @returns {{ batch: import('./emit-built.js').BuiltBatch,
+     *     compiled: WebAssembly.Module | null }}
+     */
+    const compiledHere = (batch, compiled, ones)=>{
+        if (compiled !== null || !anyOk(batch.rows))
+        {
+            return { batch, compiled };
+        }
+        const at = clock();
+        try
+        {
+            return { batch, compiled: new WebAssembly.Module(
+                /** @type {Uint8Array<ArrayBuffer>} */ (batch.module)) };
+        }
+        catch (e){
+            const part = withoutRefused(batch, e, ones);
+            return part === null ? { batch, compiled } : compiledHere(part, null, ones);
+        }
+        finally
+        {
+            counts.instantiateMs += clock() - at;
+        }
     };
 
     /**
@@ -795,7 +889,16 @@ export function createPublish(state, onPublished){
         {
             tally(counts.relinkHow, batch.how[i]);
         }
+        ({ batch, compiled } = compiledHere(batch, compiled, records));
         const { rows } = batch;
+        for (let i = 0; i < records.length; i++)
+        {
+            if (!rowOk(rows, i) && rowMessage(rows, i).startsWith(REFUSED))
+            {
+                // It runs on where it is: made for another module, it would be refused again.
+                records[i].staysPut = true;
+            }
+        }
         if (!anyOk(rows))
         {
             return;
@@ -807,6 +910,7 @@ export function createPublish(state, onPublished){
         const instance = instantiate(compiled ?? batch.module, batch.module.length, key);
         if (instance === null)
         {
+            notTaken('no instance of it');
             return;
         }
         moduleLive(instance, key, false);
@@ -962,9 +1066,11 @@ export function createPublish(state, onPublished){
         const named = new Map();
         /** @type {Publishing['compiled']} */
         const compiled = new Map();
+        let alone = false;
         for (let i = 0; i < waiting.length; i++)
         {
             const { one, words, at, instance, source, bytes, relink } = waiting[i];
+            alone ||= takesOver(waiting[i]);
             if (instance !== null || source === undefined || bytes === undefined)
             {
                 continue;
@@ -990,7 +1096,7 @@ export function createPublish(state, onPublished){
             }
         }
         toPublish.push({ waiting, next: 0, ready: compile.length === 0, compile, started: [],
-            compiled, instances: new Map(), covers });
+            compiled, instances: new Map(), covers, alone });
         queueMicrotask(rt.sendNext);
     };
 
@@ -1029,8 +1135,7 @@ export function createPublish(state, onPublished){
                 ? turning(WebAssembly.compile(
                     /** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
                 : bytes.start())
-                .then(module=>(bytes instanceof Uint8Array || bytes.ahead !== true
-                    ? rt.compiledAhead(module, ahead) : module))
+                .then(module=>rt.compiledAhead(module, ahead))
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);
@@ -1145,6 +1250,43 @@ export function createPublish(state, onPublished){
         return published;
     };
 
+    /** One of a batch had no room for its tables: a candidate is asked for again, a region that
+     * runs goes on as it is and is wanted still. @param {any} one @returns {undefined} */
+    const madeWithRoom = one=>{
+        const { replaces } = one;
+        if (replaces === undefined)
+        {
+            rt.askWithRoom(one.region.entry, one.entryTop);
+        }
+        else if (one.copying === true)
+        {
+            (one.copies === true && replaces.copies !== true ? rt.copiesWanted
+                : rt.flatWanted).add(replaces);
+        }
+    };
+    /** @param {unknown} _ @param {any[]} ones @returns {null} */
+    const allWithRoom = (_, ones)=>{
+        ones.forEach(madeWithRoom);
+        return null;
+    };
+    /** @param {import('./emit-built.js').EmitJob[]} jobs */
+    const emittedHere = jobs=>emitBatch(jobs, emitLayout, found, emitOptions());
+    /** @param {any[]} ones */
+    const formedAndEmitted = ones=>emittedHere(/** @type {any[]} */ (ones.map(emitJob)));
+    /** A batch without those there was no room to judge the record of (`accepted`).
+     * @param {any[]} formed */
+    const roomed = formed=>{
+        let left = false;
+        for (let i = 0; i < formed.length; i++)
+        {
+            if (formed[i].noTables === true)
+            {
+                madeWithRoom(formed[i]);
+                left = true;
+            }
+        }
+        return left ? formed.filter(one=>one.noTables !== true) : formed;
+    };
     /**
      * The publish half of a batch, when its store lookups are back (or at
      * once, without a store or with one that answers at once): the regions
@@ -1157,6 +1299,7 @@ export function createPublish(state, onPublished){
      * @returns {number} regions published
      */
     const finishBatch = (formed, store)=>{
+        formed = roomed(formed);
         if (rt.workerClosed)
         {
             // The machine went away while the store's bytes were in flight.
@@ -1298,10 +1441,13 @@ export function createPublish(state, onPublished){
             // The batch in one module, as the worker would have made it; a
             // region the emitter fails on is named in the report and the
             // program runs on without it.
-            const jobs = unbuilt.map(emitJob);
             const emittedAt = performance.now();
-            const batch = emitBatch(jobs, emitLayout, found, emitOptions());
+            const batch = rt.withTables(formedAndEmitted, allWithRoom, unbuilt, unbuilt);
             emittedHereMs += performance.now() - emittedAt;
+            if (batch === null)
+            {
+                return published;
+            }
             counts.emitMs += batch.emitMs;
             counts.encodeMs += batch.encodeMs;
             published += publishBatch(unbuilt, batch, null, store);
@@ -1321,6 +1467,7 @@ export function createPublish(state, onPublished){
         get modulePublishedAt(){ return modulePublishedAt; },
         publishBatch,
         applyRelink,
+        withoutRefused,
         publishLater,
         relinkPuts,
         compileOn,

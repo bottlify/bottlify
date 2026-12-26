@@ -436,7 +436,19 @@ export function virtualPacing({ macrotask, clock }){
         yield: pending=>(coming.length > 0 && coming[0].due <= clock.now() ? landed()
             : paced.yield(pending)),
         resumed: paced.resumed,
-        async wait({ deadlineMs }){
+        async wait({ deadlineMs, wakes }){
+            // A call let look as the turn ended may have its answer already, on its way
+            // through promises: it ends this wait before it began, as it does a sleep.
+            let woken = false;
+            const wake = ()=>{
+                woken = true;
+            };
+            wakes.forEach(one=>one.then(wake, wake));
+            await macrotask();
+            if (woken)
+            {
+                return;
+            }
             const at = clock.now();
             const fetch = coming.length > 0 ? Math.max(0, coming[0].due - at) : Infinity;
             clock.leap(Math.min(deadlineMs ?? IDLE_LOOK_MS, IDLE_LOOK_MS, fetch));
@@ -2263,6 +2275,11 @@ async function buildApp(options){
 
     /** Makes a fetch, or on the virtual clock has it take its time (`virtualPacing`). */
     let fetchedBy = (/** @type {() => Promise<any>} */ make)=>make();
+    // The blocks' room is made of the program's own pages where they fill the bottle, and none
+    // of them goes while the thread that asks stands in its section: asked for outside it. The
+    // caller waits for a promise, so it holds nothing of the program's memory over this.
+    /** @type {<T>(work: () => T) => T} */
+    let outsideFrames = work=>work();
     // What the volume's reader calls for blocks a read found absent, kept so a
     // reader outside win32 -- DirectMusic's loader -- can wait for them too.
     const fetchBundleBlocks = (/** @type {any[]} */ needed)=>{
@@ -2308,7 +2325,8 @@ async function buildApp(options){
             // A page shows that a stall is the bundle arriving, not the game.
             events.emit('bundle-fetching', { fetching: true });
         }
-        return fetchedBy(()=>/** @type {any} */ (blocks).fetch(needed)).finally(()=>{
+        return fetchedBy(()=>outsideFrames(()=>
+            /** @type {any} */ (blocks).fetch(needed))).finally(()=>{
             // What the bundle's ranges have spanned, as they stand once the wait is over.
             bundleFigures?.set(0, 1, blocks?.ranges().bytes ?? 0);
             fetching--;
@@ -2397,6 +2415,7 @@ async function buildApp(options){
      * @type {Map<number, import('./layers/cpu/engine.js').TranslatorPort>} */
     const lentTranslators = new Map();
     const memory = core.api('memory');
+    outsideFrames = memory.outsideFrames;
     const kernel = core.api('kernel');
     const loader = core.api('loader');
     const win32 = core.api('win32');
@@ -3780,9 +3799,9 @@ function refuseNoSpace(options){
 /** What a 32-bit program addresses of its own: the user half of its 4 GiB. */
 const GUEST_SPACE = 2 ** 31;
 
-/** The RAM below the homes of a flat process's memory, a quarter of a smaller bottle's: Cellar
- * keeps it for what never moves, as the translator's tables. */
-const HOMES_AT = 128 << 20;
+/** The smallest bottle whose RAM has places enough for a program's memory (`flatBytesOf`): where
+ * they begin in it is Cellar's to say (`run.window`). */
+const FLAT_LEAST = 512 << 20;
 
 /** Where a program moved from the heap's span ends at most (`programImage`): a larger one moves
  * everything above it, and gains nothing. */
@@ -3802,10 +3821,8 @@ export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
     {
         return 0;
     }
-    const homes = Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
     // Past 4 GiB every address would be a memory64's.
-    return hot <= 2 ** 32 && (homes === GUEST_SPACE || hot >= 4 * HOMES_AT)
-        ? GUEST_SPACE : 0;
+    return hot >= FLAT_LEAST && hot <= 2 ** 32 ? GUEST_SPACE : 0;
 }
 
 /** What the run's cache keeps of a bottle a program fills: Doom 3 has 1.5 MB of translations live

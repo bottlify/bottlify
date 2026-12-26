@@ -208,6 +208,11 @@ export function createBatchRooms(run, refused, clock = ()=>0){
             counts.none += ranges.length === 0 ? 1 : 0;
             return ranges.length === 0 ? null : ranges;
         },
+        /** Ranges lent for no batch come back: they say nothing of what the next needs.
+         * @param {Uint8Array[] | null} ranges */
+        back(ranges){
+            ranges?.forEach(giveBack);
+        },
         /** The worker's answer is here: what its batch needed in all, and how much of it
          * went into arrays of its own.
          * @param {Uint8Array[] | null | undefined} ranges @param {number} jobs

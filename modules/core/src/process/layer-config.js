@@ -1257,7 +1257,13 @@ export async function layerConfig(deps){
                     locals: threadLocals(),
                 }));
             },
-            idle: ()=>idlers.park(),
+            idle: (/** @type {any} */ thread, /** @type {number | undefined} */ deadline)=>{
+                if (thread && deadline !== undefined)
+                {
+                    core().api('kernel').parkUntil(thread, deadline);
+                }
+                return idlers.park();
+            },
             fetchBlocks: fetchBundleBlocks,
             /** @param {number} hwnd */
             created: hwnd=>{

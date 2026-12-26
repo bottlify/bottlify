@@ -133,8 +133,10 @@ flowchart LR
   the worker joins the run. Only the canvas, once a run, and an
   `ImageBitmap` (a Vulkan frame; a played frame where the engine's thread has the canvas) need a
   separate transfer.
-- **Engine ⇄ translation.** Regions missing from the store go one way; module bytes and an already
-  compiled `WebAssembly.Module` come back.
+- **Engine ⇄ translation.** Regions missing from the store go one way; a module's bytes come back.
+  The engine compiles them and is the module's one owner. A module whose functions are to be
+  compiled ahead of their first call is the exception: a translation thread is handed it, and
+  holds it too until it collects.
 - **Engine → AudioWorklet.** No messages at all. The voice table lives in shared memory: the page
   gets it in the answer to the start request and hands it to the `AudioWorkletNode`.
 - **A process ⇄ its executors.** The program's memory is shared with them as it is; a few words

@@ -25,6 +25,7 @@
  */
 import { wholeAddress } from '../common/pointers.js';
 import { createDeadlines } from '../../../system/deadlines.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /** The message that ends a message loop. */
 export const WM_PAINT = 0x000f;
@@ -971,7 +972,9 @@ export function createMessageQueue(options = {}){
         // handler that runs long does not make the timer drift later and
         // later. Skipped forward when it has fallen a whole period behind,
         // because catching up on missed ticks is a backlog nobody wants.
-        timerDeadlines.move(slot, Math.max(at, due) + timer.elapse);
+        // At a whole millisecond, as it was set and as a wait ends: due between two, a
+        // loop that sleeps half a period missed it and had it a sleep later.
+        timerDeadlines.move(slot, dueAfter(Math.max(at, due), timer.elapse));
         return true;
     };
 
@@ -1561,11 +1564,11 @@ export function createMessageQueue(options = {}){
             // Set again, it keeps its place among the timers due with it.
             if (was)
             {
-                timerDeadlines.move(timer.slot, timeNow() + period);
+                timerDeadlines.move(timer.slot, dueAfter(timeNow(), period));
             }
             else
             {
-                timerDeadlines.add(timeNow() + period, timer.slot);
+                timerDeadlines.add(dueAfter(timeNow(), period), timer.slot);
             }
         },
 
@@ -1639,11 +1642,11 @@ export function createMessageQueue(options = {}){
             // Asked again, it keeps its place among the messages due with it.
             if (was)
             {
-                laterDeadlines.move(entry.slot, timeNow() + delay);
+                laterDeadlines.move(entry.slot, dueAfter(timeNow(), delay));
             }
             else
             {
-                laterDeadlines.add(timeNow() + delay, entry.slot);
+                laterDeadlines.add(dueAfter(timeNow(), delay), entry.slot);
             }
         },
 
