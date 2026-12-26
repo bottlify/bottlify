@@ -21,7 +21,7 @@ import { planRegion, seamStop } from '../emit/memory.js';
 import { FrameFallback, regionMark } from '../emit/region.js';
 import { recorded } from '../region.js';
 import { keyOf } from './entries.js';
-import { flatAddressing, frameTableOf } from './layout.js';
+import { flatAddressing, frameTableOf, framesHome } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
 import { PageRuns } from './page-runs.js';
 import { SharedSwitch } from './shared-code.js';
@@ -613,7 +613,11 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             const key = keyOf(record.entry, record.entryTop);
             const times = (tabled.get(key)?.times ?? 0) + 1;
             frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) | FrameFallback.TABLE);
-            tabled.set(key, { times,
+            if (offRun === null)
+            {
+                lookHome();
+            }
+            tabled.set(key, { times, home: cameHome,
                 until: rt.corkRetired + settings.tableWait * 4 ** (times - 1) });
             counts.tabled++;
         }
@@ -623,14 +627,24 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         return going;
     };
-    /** The regions gone to the frame table: how often each did, and when it is tried flat again.
-     * @type {Map<number, { times: number, until: number }>} */
+    /** The regions gone to the frame table: how often each did, how many frames had come home by
+     * then, and when it is tried flat again.
+     * @type {Map<number, { times: number, home: number, until: number }>} */
     const tabled = new Map();
+    /** The frames off the run as last looked at (`framesHome`), and how many came home since the
+     * first region went to the table. @type {Int32Array | null} */
+    let offRun = null;
+    let cameHome = 0;
+    const lookHome = ()=>{
+        offRun ??= new Int32Array(Math.ceil(frameTableOf(memory, layout).length / 32));
+        cameHome += framesHome(memory, layout, offRun);
+    };
     /** The running regions to be formed flat again, each in the place of the one that runs. */
     const flatWanted = new Set();
     let flatAskedAt = 0;
-    /** Asks for those that run and whose time has come, the pages they missed may be home: looked
-     * for a quarter of `tableWait` apart. */
+    /** Asks for those that run and whose time has come, where a frame came home since they went:
+     * with none, what they missed lies where it did, and each came back to the table, made twice
+     * more. Looked for a quarter of `tableWait` apart. */
     const askFlat = ()=>{
         if (tabled.size === 0 || settings.tableWait === 0 || mapped
             || rt.corkRetired - flatAskedAt < settings.tableWait / 4)
@@ -638,11 +652,16 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             return;
         }
         flatAskedAt = rt.corkRetired;
+        lookHome();
         for (const record of regions)
         {
-            if ((record.frameFallback ?? 0) & FrameFallback.TABLE && rt.entered.lately(record.entry)
-                && rt.corkRetired >= (tabled.get(keyOf(record.entry, record.entryTop))?.until
-                    ?? Infinity))
+            if (((record.frameFallback ?? 0) & FrameFallback.TABLE) === 0
+                || !rt.entered.lately(record.entry))
+            {
+                continue;
+            }
+            const went = tabled.get(keyOf(record.entry, record.entryTop));
+            if (went !== undefined && went.home !== cameHome && rt.corkRetired >= went.until)
             {
                 flatWanted.add(record);
             }

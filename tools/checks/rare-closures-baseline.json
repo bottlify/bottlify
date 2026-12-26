@@ -2405,9 +2405,6 @@
   "storedModule",
   "summaryKept"
  ],
- "modules/cork/src/runtime/stored-functions.js": [
-  "same"
- ],
  "modules/cork/src/runtime/transfer-checks.js": [
   "pagesOf"
  ],

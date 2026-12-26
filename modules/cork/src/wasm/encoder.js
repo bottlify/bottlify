@@ -1845,11 +1845,12 @@ export class ModuleBuilder {
     /** A function as another module has it, its locals' declarations and its code in one, copied.
      * @param {number} typeIndex @param {Uint8Array} bytes
      * @param {number[]} hints  counted from the declarations on
+     * @param {number} hinted  how many
      * @param {number[]} calls  where the functions it calls are written, counted so too
      * @param {number} called  how many */
-    whole(typeIndex, bytes, hints, calls, called){
+    whole(typeIndex, bytes, hints, hinted, calls, called){
         this.functions.push({ typeIndex, locals: SAID_IN_BODY, body: this.stored(bytes),
-            hints: this.noteHints(hints, hints.length), hinted: hints.length,
+            hints: this.noteHints(hints, hinted), hinted,
             calls: this.noteCalls(calls, called), called });
     }
 
