@@ -40,6 +40,7 @@ export {
 export { eflagsOf, setEflags } from './emit/flags.js';
 export { sharedCodeBytes } from './runtime/shared-code.js';
 export { sharedModulesOf } from './runtime/shared-modules.js';
+export { settingProblems } from './runtime/setting-shapes.js';
 export { memory64 } from './wasm/features.js';
 export { mapFramesThrough, wrappedAddress } from './runtime/layout.js';
 export { slotOf } from './runtime/entries.js';
