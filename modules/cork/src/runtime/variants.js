@@ -521,7 +521,14 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             unpublish([record], 'form');
             return record;
         }
-        return record.entryMisses === HELD_OWN ? stopAtSeam(record) : undefined;
+        return record.entryMisses === HELD_OWN
+            ? rt.withTables(stopAtSeam, heldAnew, record) : undefined;
+    };
+    /** Counted from nothing: it is looked at once it is held as often. @param {RegionRecord} record
+     * @returns {RegionRecord | undefined} */
+    const heldAnew = record=>{
+        record.entryMisses = 0;
+        return undefined;
     };
     /** @param {RegionRecord} record */
     const stopAtSeam = record=>{

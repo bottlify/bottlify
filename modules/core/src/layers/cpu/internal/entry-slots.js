@@ -12,10 +12,9 @@ const RAM_A_SLOT = 1024;
 
 /**
  * The slots of the hash of entries into translated code, a power of two by the bottle's RAM.
- * Every executor of every process has a hash, 12 MiB of it at the most: a process and one more
- * executor held a tenth of a bottle of 256 MiB with it. It cannot grow: translated code has its
- * slots' places in it. Entries past three quarters of the slots are reached through the host,
- * slowly, and a run's report says so (`describeEntryHash`).
+ * Every executor of every process has a hash, 12 MiB of it at the most. It cannot grow:
+ * translated code has its slots' places in it. Entries past three quarters of the slots are
+ * reached through the host, slowly, and the journal says so once (`onHashFull`).
  *
  * @param {{ hot: number }} run
  */

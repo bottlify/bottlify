@@ -59,7 +59,7 @@ function noTierEntry(){
  * @param {EngineEnv & { features?: ReturnType<typeof probeFeatures> }} env
  */
 export function baseState({ memory, layout, sharedLayout = undefined, config = {},
-    read, imports, features, now: nowMs = ()=>performance.now() })
+    read, imports, features, onHashFull, now: nowMs = ()=>performance.now() })
 {
     const ramOf = memory;
     // A code block's (`codeBase`): the translator's addresses are offsets in it, the host's,
@@ -158,7 +158,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     // in the host's map alone (`createEntries`' own share).
     const entries = createEntries({ run: settings.run,
         ...table ? { memory, hashBase: layout.tables + Tables.HASH,
-            shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true } : {} });
+            shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true,
+            full: onHashFull } : {} });
     const facts = createRegionFacts(settings.run);
     /** @type {DataView | null} */
     let cachedView = null;
@@ -372,7 +373,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A batch replacing running regions goes alone so a competing publication
  * cannot claim their entries. A new job advances the silence clock.
  * @typedef {{ id: number, metas?: any[], relink?: RegionRecord[], store: any,
- *     at: number, alone: boolean, ahead?: string[], covers?: number[], heard?: number,
+ *     at: number, alone: boolean, covers?: number[], heard?: number,
  *     doing?: number, room?: Uint8Array[] | null, first?: FirstAsk }} Pending
  *     first: the last of `metas` are formed by the translator, and callees with them;
  *     room: what the run's memory lends it (`batch-rooms.js`)
@@ -397,10 +398,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A store hit's module to compile off the runtime's thread, read where the store keeps
  * it when the compile starts (`compileOn`): its wasm bytes, and the start, which fails
  * where the engine refuses it or the store let it go meanwhile.
- * `ahead`: its functions are compiled too, by the translator that made it; `length` is known
- * once it is.
- * @typedef {{ length: number, ahead?: boolean, start: () => Promise<WebAssembly.Module> }}
- *     Compiling
+ * `length` is known once it is.
+ * @typedef {{ length: number, start: () => Promise<WebAssembly.Module> }} Compiling
  */
 /**
  * A store hit's batch module as a lookup took it: compiled, being compiled, or bytes of
@@ -429,11 +428,12 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * those done, and `instances` those instantiated as their first region is
  * published.
  * @typedef {{ waiting: Waiting[], next: number, ready: boolean,
- *     compile: { source: string | object, bytes: Uint8Array | Compiling, ahead: string[] }[],
+ *     compile: { source: string | object, bytes: Uint8Array | Compiling }[],
  *     started: Promise<void>[],
  *     compiled: Map<string | object, WebAssembly.Module | null>,
  *     instances: Map<string | object, WebAssembly.Instance | null>,
- *     covers: number[] }} Publishing
+ *     covers: number[], alone: boolean }} Publishing
+ *     alone: some of them take the place of regions that run, or move them
  */
 
 /**
@@ -488,6 +488,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./translators.js').createTranslators>
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>
+ *     & ReturnType<typeof import('./table-room.js').createTableRoom>
  *     & ReturnType<typeof import('./relink.js').createRelink>
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
  *     & ReturnType<typeof import('./by-function.js').createByFunction>

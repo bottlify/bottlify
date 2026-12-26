@@ -160,14 +160,18 @@ export function createFirstAsked(state){
     };
 
     /** Whether nothing is to be translated at an address, asked again here: its page may have
-     * been shut, or half written, only as the translator read it. @param {number} entry */
-    const nothingAt = entry=>{
+     * been shut, or half written, only as the translator read it.
+     * @param {number} entry @param {number} entryTop */
+    const nothingAt = (entry, entryTop)=>rt.withTables(()=>{
         const region = formAt(entry, {});
         const own = region.blocks.find(block=>block.start === entry);
         const nothing = own === undefined || instructionCount(own) === 0;
         releaseBlocks(region);
         return nothing;
-    };
+    }, ()=>{
+        rt.askWithRoom(entry, entryTop);
+        return false;
+    });
 
     /**
      * The answer as a batch of regions formed here would have it: what was formed and is there
@@ -217,7 +221,7 @@ export function createFirstAsked(state){
                 if (none === 'nothing')
                 {
                     counts.firstsGone++;
-                    if (nothingAt(entry))
+                    if (nothingAt(entry, entryTop))
                     {
                         barrenAdd(entry, entryTop, 'formed nothing');
                     }

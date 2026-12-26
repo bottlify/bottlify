@@ -222,13 +222,9 @@ export function createRelink(state){
                 }
             }
         }
-        if (rt.uncompiled.size === 0)
+        for (const { relink } of rt.compiling)
         {
-            return false;
-        }
-        for (const one of rt.uncompiled)
-        {
-            if ((one.relink?.store ?? null) !== null)
+            if (relink !== undefined)
             {
                 return true;
             }
@@ -716,6 +712,10 @@ export function createRelink(state){
      * @param {any} store @returns {boolean} whether one was taken this call
      */
     const nextPortion = store=>{
+        if (freeTranslator() === null && !rt.mayHaveTables())
+        {
+            return false;
+        }
         const queue = /** @type {RegionRecord[][]} */ (relinkQueue);
         if (queue.length === 0)
         {
@@ -748,7 +748,13 @@ export function createRelink(state){
         }
         // The next chunk's functions come back while this one is relinked.
         bringBack(relinkQueue?.[0], store);
-        return relinkChunk(chunk, store);
+        const went = relinkChunk(chunk, store);
+        if (!went && chunk.length > 0)
+        {
+            // No room for its tables: it is the next one still.
+            (relinkQueue ??= []).unshift(chunk);
+        }
+        return went;
     };
     /** A relink's answer is let in: the next portion waits from now. */
     const relinkApplied = ()=>{
@@ -1238,7 +1244,8 @@ export function createRelink(state){
     /**
      * A running region formed again, for a batch that takes its place: by the translator free
      * now where one can (`first-batch.js`), as some are of five hundred blocks and each took the
-     * engine's thread milliseconds; else here, null where nothing was gained by it.
+     * engine's thread milliseconds; else here, null where nothing was gained by it and undefined
+     * where there was no room for its tables: it is wanted still.
      *
      * @param {RegionRecord} record @param {import('./first-form.js').Again} again
      * @param {{ copies: boolean, copying?: boolean, sites?: number[], quiet?: number }} of
@@ -1252,8 +1259,13 @@ export function createRelink(state){
             return { ...rt.firstOf(entry, entryTop), again, ...as };
         }
         const formedAt = clock();
-        const { region, missed } = formAgain(told=>formAt(entry, told), again);
+        const made = rt.withTables(()=>formAgain(told=>formAt(entry, told), again), ()=>null);
         counts.formingMs += clock() - formedAt;
+        if (made === null)
+        {
+            return undefined;
+        }
+        const { region, missed } = made;
         noteUnformed(record, missed);
         if (region === null)
         {
@@ -1449,7 +1461,7 @@ export function createRelink(state){
      */
     const reformStep = store=>{
         // A part left from the last batch is due even without new samples.
-        if (!reformDue())
+        if (!reformDue() || !rt.mayHaveTables() && !rt.asksFirst())
         {
             return false;
         }
@@ -1493,6 +1505,12 @@ export function createRelink(state){
                 worth: quiet.size > 0, stops: record.stops, bases: record.bases },
             { copies: record.copies === true, sites: [...added.keys(), ...quiet],
                 quiet: quiet.size }, apart);
+            if (one === undefined)
+            {
+                wanted.set(record, of);
+                reformsRipe = Math.min(reformsRipe, ripeAt(record));
+                break;
+            }
             if (one !== null)
             {
                 formed.push(one);
@@ -1520,6 +1538,10 @@ export function createRelink(state){
     const againStep = store=>{
         const formed = [];
         const apart = rt.asksFirst();
+        if (!apart && !rt.mayHaveTables())
+        {
+            return false;
+        }
         // As a batch's forming is (`holdMs`): those not reached wait for the next step.
         const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
         for (const record of new Set([...copiesWanted, ...rt.flatWanted]))
@@ -1548,6 +1570,11 @@ export function createRelink(state){
             const one = formedAnew(record, { targets: record.targets, added: [], worth: true,
                 stops: record.stops, bases: record.bases },
             { copies: copies || record.copies === true, copying: true }, apart);
+            if (one === undefined)
+            {
+                (copies ? copiesWanted : rt.flatWanted).add(record);
+                break;
+            }
             if (one !== null)
             {
                 formed.push(one);
@@ -1593,17 +1620,19 @@ export function createRelink(state){
         if (translator !== null)
         {
             const pending = { id: ++rt.workerRequest, relink: chunk, store, at: performance.now(),
-                alone: true,
-                // What a program runs now is compiled there; the rest as it is next called.
-                ahead: chunk.flatMap(({ entry }, at)=>(rt.entered.lately(entry) ? [`r${at}`]
-                    : [])) };
+                alone: true };
             rt.postBatch(translator, pending, relink, transfer);
             rt.stretches?.event(`chunk out, ${chunk.length} regions`);
             return true;
         }
         const relinkedAt = performance.now();
         storedHere ??= store?.recordIndex ? storedIn(store.recordIndex) : undefined;
-        const batch = relinkBatch(relink, emitLayout, found, emitOptions(), storedHere);
+        const batch = rt.withTables(()=>relinkBatch(relink, emitLayout, found, emitOptions(),
+            storedHere), ()=>null);
+        if (batch === null)
+        {
+            return false;
+        }
         rt.emittedHereMs += performance.now() - relinkedAt;
         counts.emitMs += batch.emitMs;
         counts.encodeMs += batch.encodeMs;
