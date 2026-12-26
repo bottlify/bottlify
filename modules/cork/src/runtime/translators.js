@@ -12,7 +12,8 @@
 import { bufferReaching } from '@bottlify/cellar';
 import { turning } from '@bottlify/cellar/advanced';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
-import { createBatchRooms, namedRanges, noStretch, rangesNamed } from './batch-rooms.js';
+import { namedRanges, rangesNamed } from './batch-pieces.js';
+import { createBatchRooms, noStretch } from './batch-rooms.js';
 import { answerRead, batchOf, batchWords, isBatch, readAnswer, writeRequest }
     from './batch-record.js';
 import { anyOk } from './batch-rows.js';

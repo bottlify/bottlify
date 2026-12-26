@@ -12,7 +12,8 @@
 
 import { bufferReaching, openWords } from '@bottlify/cellar';
 import { answerBell } from './answer-bell.js';
-import { namedRanges, piecesOf, rangesNamed } from './batch-rooms.js';
+import { bytesAt } from './kept-view.js';
+import { Pieces, namedRanges, piecesOf, rangesNamed } from './batch-pieces.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
 import { batchOf, batchWords, isBatch, readRequest, transferOf, writeAnswer }
     from './batch-record.js';
@@ -81,6 +82,9 @@ function addFormed(asked, { jobs, pages }){
 
 /** @type {never[]} */
 const NONE = [];
+/** The bytes of a module, which one made in place says by where they lie (`ModulePlace`).
+ * @param {Uint8Array} module */
+const viewOf = ({ buffer, byteOffset, length })=>bytesAt(buffer, byteOffset, length);
 /** What the last batch leaves to first calls. */
 const CALLS = noFirstCalls();
 /** What the last batch was asked to form, and what came of it.
@@ -121,7 +125,7 @@ function connection(emitting, send, loan = null){
     /** @type {import('./batch-record.js').RecordWords | null} */
     let words = null;
     /** Where the batch under way makes its module and the functions it hands over. */
-    let room = piecesOf(null);
+    const room = new Pieces();
     /** @param {number} length */
     const take = length=>room.take(length);
     /** @type {any} */
@@ -202,7 +206,7 @@ function connection(emitting, send, loan = null){
             options.checkReads = asked.options.checkReads;
             options.flat = asked.options.flat;
             options.looseStacks = asked.options.looseStacks;
-            room = piecesOf(asked.room, asked.keeps, lend);
+            room.begin(asked.room, asked.keeps, lend);
             emitting.first(rust, room);
             const forms = rust?.forms ? rust : null;
             named = relink.jobs.length;
@@ -223,12 +227,14 @@ function connection(emitting, send, loan = null){
             const { large, firstCalls } = firstCallsOf(
                 /** @type {import('./compiled-ahead.js').Bodies} */ (batch.bodies),
                 asked.ahead ?? NONE, options.firstCallBytes ?? FIRST_CALL_BYTES, CALLS);
-            const packAt = performance.now();
+            // Where nothing is packed no clock is read for it.
+            const packAt = storeVersion === undefined ? 0 : performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
             // milliseconds a megabyte.
             if (storeVersion !== undefined)
             {
+                batch.module = viewOf(batch.module);
                 batch.digest = moduleDigest(batch.module);
                 batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
                     entryTop: 0, instructions: 0 }, storeVersion, true);
@@ -241,7 +247,7 @@ function connection(emitting, send, loan = null){
             const busyMs = performance.now() - started;
             // The part of `busyMs` the batch does not time itself (its emitting and encoding are
             // `emitMs` and `encodeMs`).
-            const packMs = started + busyMs - packAt;
+            const packMs = storeVersion === undefined ? 0 : started + busyMs - packAt;
             answer.id = id;
             answer.batch = batch;
             answer.large = large;
@@ -252,6 +258,7 @@ function connection(emitting, send, loan = null){
             answer.emitters = rust?.take();
             answer.made = room;
             send(writeAnswer(words, answer), transferOf(batch));
+            room.end();
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));
