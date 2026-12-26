@@ -43,7 +43,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     const taken = [];
     let takenCount = 0;
     /** The first of `taken` that ends with the call: none before it was read or given to it. */
-    let endsFrom = Infinity;
+    let endsFrom = NONE;
     /**
      * How many lends lie over the frames of each of `COVERS` places, a frame's place its number's
      * low bits: a level loaded and not drawn yet keeps its lend, and a read of anything else must
@@ -140,12 +140,16 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             covers[frame % COVERS] += by;
         }
     };
-    /** Whether a lend may lie over `[address, address + length)`: false, none does.
-     * @param {number} address @param {number} length */
-    const mayReach = (address, length)=>{
-        const first = Math.floor(address / FRAME);
-        const last = Math.min(Math.floor((address + length - 1) / FRAME), first + COVERS - 1);
-        for (let frame = takenCount > 0 ? first : last + 1; frame <= last; frame++)
+    /**
+     * Whether a lend may lie over the frames from `first` to `last`: false, none does. Asked by
+     * frames, small numbers however high they lie: an address past 1 GiB handed on is an object
+     * wherever the browser leaves this a call.
+     *
+     * @param {number} first @param {number} last
+     */
+    const mayReach = (first, last)=>{
+        const end = takenCount > 0 ? Math.min(last, first + COVERS - 1) : first - 1;
+        for (let frame = first; frame <= end; frame++)
         {
             if (covers[frame % COVERS] > 0)
             {
@@ -173,45 +177,51 @@ export function createInPlace({ borrower, forward, takesIn = false }){
      * @param {typeof taken[number]} one */
     const readOrGiven = one=>!one.ahead || one.read;
     /**
+     * The range `endWhere` asks of, its start and its end: handed to a function not known
+     * beforehand, an address past 1 GiB is an object each time.
+     */
+    const asked = new Float64Array(2);
+    /**
      * The lends `ends` says done, each where the others stay in their order: the records of
      * those that go are the next ones'.
      *
-     * @template T
-     * @param {(one: typeof taken[number], a: T, b: T) => boolean} ends @param {T} a @param {T} b
+     * @param {(one: typeof taken[number]) => boolean} ends
      * @param {number} [first]  the first of them asked
      */
-    const endWhere = (ends, a, b, first = 0)=>{
+    const endWhere = (ends, first = 0)=>{
         let kept = Math.min(first, takenCount);
-        endsFrom = Infinity;
+        // Counted here and written once: one made for each lend kept was kilobytes a frame.
+        let from = endsFrom < kept ? endsFrom : NONE;
         for (let t = kept; t < takenCount; t++)
         {
             const one = taken[t];
-            if (ends(one, a, b))
+            if (ends(one))
             {
                 endTaken(one);
                 continue;
             }
             taken[t] = taken[kept];
-            endsFrom = Math.min(endsFrom, readOrGiven(one) ? kept : Infinity);
+            from = from === NONE && readOrGiven(one) ? kept : from;
             taken[kept++] = one;
         }
+        endsFrom = from;
         takenCount = kept;
     };
-    /** @param {typeof taken[number]} one @param {number} from @param {number} to */
-    const reaches = (one, from, to)=>one.address < to && one.address + one.length > from;
-    /** @param {typeof taken[number]} one @param {number} from @param {number} to */
-    const aheadReaches = (one, from, to)=>one.ahead && reaches(one, from, to);
+    /** @param {typeof taken[number]} one */
+    const reaches = one=>one.address < asked[1] && one.address + one.length > asked[0];
+    /** @param {typeof taken[number]} one */
+    const aheadReaches = one=>one.ahead && reaches(one);
     /**
      * Whether lends made after lend `one`, one of them or several, hold all of it: no byte of it
      * is read then, as each is taken from the newest over it. Only one the newest reaches is
-     * asked: `[from, to)` is its range.
+     * asked: `asked` is its range.
      *
-     * @param {typeof taken[number]} one @param {number} from @param {number} to
+     * @param {typeof taken[number]} one
      */
-    const aheadHidden = (one, from, to)=>{
+    const aheadHidden = one=>{
         let at = one.address;
         const end = at + one.length;
-        for (let moved = aheadReaches(one, from, to); moved && at < end;)
+        for (let moved = aheadReaches(one); moved && at < end;)
         {
             moved = false;
             for (let t = takenCount - 1; t >= 0 && taken[t] !== one; t--)
@@ -238,21 +248,31 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     const tookIn = (base, length)=>{
         const from = wholeAddress(base);
         const to = from + length;
-        if (!mayReach(from, length))
+        if (!mayReach(Math.floor(from / FRAME), Math.floor((to - 1) / FRAME)))
         {
             return;
         }
+        let first = NONE;
         for (let t = 0; t < takenCount; t++)
         {
             const one = taken[t];
             const end = one.address + one.length;
-            if (one.address < to && end > from
-                && ((!one.in && !one.ahead) || one.address < from || end > to))
+            if (one.address >= to || end <= from)
+            {
+                continue;
+            }
+            if ((!one.in && !one.ahead) || one.address < from || end > to)
             {
                 return;
             }
+            first = Math.min(first, t);
         }
-        endWhere(reaches, from, to);
+        if (first !== NONE)
+        {
+            asked[0] = from;
+            asked[1] = to;
+            endWhere(reaches, first);
+        }
     };
 
     /**
@@ -263,7 +283,8 @@ export function createInPlace({ borrower, forward, takesIn = false }){
      */
     const reachesTaken = (address, length)=>{
         let reached = false;
-        const count = mayReach(address, length) ? takenCount : 0;
+        const count = mayReach(Math.floor(address / FRAME),
+            Math.floor((address + length - 1) / FRAME)) ? takenCount : 0;
         for (let t = 0; t < count; t++)
         {
             const one = taken[t];
@@ -593,7 +614,9 @@ export function createInPlace({ borrower, forward, takesIn = false }){
          */
         renewed(address, length){
             const from = wholeAddress(address);
-            endWhere(aheadReaches, from, from + length);
+            asked[0] = from;
+            asked[1] = from + length;
+            endWhere(aheadReaches);
         },
         /**
          * A lend made ahead of the call that reads it, whichever that is: begun by the first
@@ -606,7 +629,9 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             markLend(lend, at, length);
             add(lend, at, length, true);
             // One wholly under newer ones is given back, not left holding its slot and its copy.
-            endWhere(aheadHidden, at, at + length);
+            asked[0] = at;
+            asked[1] = at + length;
+            endWhere(aheadHidden);
         },
         /**
          * A range the call about to be played reads in place, not lent: it was fenced.
@@ -641,7 +666,8 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                     reach[reachCount++] = unlent[k + 1];
                 }
             }
-            const count = mayReach(address, length) ? takenCount : 0;
+            const count = mayReach(Math.floor(address / FRAME),
+                Math.floor((address + length - 1) / FRAME)) ? takenCount : 0;
             for (let t = 0; t < count; t++)
             {
                 const one = taken[t];
@@ -688,7 +714,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                     stamps.mark(one.address, one.length);
                 }
             }
-            endWhere(readOrGiven, 0, 0, endsFrom);
+            endWhere(readOrGiven, endsFrom);
             unlentCount = 0;
         },
         tookIn,
@@ -749,6 +775,9 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             : stamps.watch(address, length)),
     };
 }
+
+/** No lend of `taken`: past any there may be, and a number made nowhere, as Infinity is. */
+const NONE = 2 ** 30 - 1;
 
 /** A frame of the memory: a span lies together in it within one. */
 const FRAME = 0x10000;
