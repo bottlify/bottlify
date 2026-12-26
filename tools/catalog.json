@@ -2738,6 +2738,16 @@
    ]
   },
   {
+   "path": "tools/lib/draw-repeats.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": true,
+   "question": "How much of a frame's drawing says again what the draw before it said, or the frame before: what joining draws or a recorded bundle could save, counted at the browser's own calls on any build (`/draws?seconds=10` of `game.mjs --control PORT`)",
+   "tests": [
+    "tools/lib/draw-repeats.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/threads-stand.mjs",
    "category": "lib",
    "kind": "library",
