@@ -7,18 +7,20 @@ the CPU profiler on. The processor's model and power plan: not recorded.
 
 ## What happens
 
-As the player first sees the place `528 -832 128`, one frame takes half a second and those after
-it 100 ms. The place was found by walking the map's 23 `info_location`s, 4 s each; moved from the
-first of the walk to the 13th, the long frame moved with it.
+The player was put at each of the map's 23 `info_location`s for 4 s. Where he first sees many
+things the graphics thread waits for room at each new buffer. Two places show it:
 
-| Run | Longest frame there | Of it the engine waits for the graphics ring |
+| Longest frame | dev | short rooms cut from a block (experiment) |
 | --- | --- | --- |
-| as dev has it, the place 1st | 521 ms | 178 ms |
-| as dev has it, the place 13th | 534 ms | 344 ms |
-| short rooms cut from a block (experiment) | 149 ms | under 3 ms |
-| the same again | 218 ms | under 10 ms |
+| `2256 -1088 128`, inside the level, seen before the other | 141 ms (87 the wait) | 57, 59 ms |
+| `528 -832 128`, most likely outside it | 534 ms (344 the wait), 521 | 149, 218 ms |
 
-In the second of these runs the game defined some 740 vertex buffers in those 4 s, 4 MB in all.
+**The second is no hitch of play.** The game runs 49 to 54 million instructions a frame there,
+against 2 to 10 at the rest: it draws the whole map, as from a place in no area of the level. It
+shows what an ask costs, 740 at once, and not what a player meets. The first is one frame in one
+run, and a jump: a player who walks there sees it by parts. No walk was measured.
+
+At the second place the game defined some 740 vertex buffers in 4 s, 4 MB in all.
 It read no file there, and uploaded no more than half a megabyte of texels (the first run).
 
 Each `glBufferData` of a new buffer holds a room of its own in the run's cache (`storeFor`,
@@ -29,12 +31,11 @@ experiment asked 13 and 14 times instead, 8 and 9 ms.
 
 ## What is not known
 
-- That this is the Mac's hitch (744 to 976 ms in Safari, 183 to 291 ms in Chrome). It fits what
-  was seen there: the store of translations changes nothing, one place of the lap, long frames in
-  a row. Two figures decide it, read before and after the place: the graphics layer's rooms taken
-  for `gl/buffer`, and its ring's `waitedMs` and `waitedMost`. If neither jumps, it is another.
-- What the GPU adds: none here. The 100 ms frames that follow are the scene's own work on this
-  machine, on the second visit too, and this plan does not shorten them.
+- What it costs in play: a walk through rooms, by the same count of asks, comes before any code.
+- The Mac's hitch of 744 to 976 ms was at a place that lies outside the level too, by its own check
+  under way; it says nothing for this plan or against it.
+- What the GPU adds: none here. The 100 ms frames that follow at the second place are the
+  whole map's drawing.
 
 ## What to do
 
@@ -45,8 +46,7 @@ experiment asked 13 and 14 times instead, 8 and 9 ms.
    rooms alone.
 2. **The next block is asked before it is needed**, once the current one is three quarters full, so
    that no draw waits for it. Whether the keeper can be asked without a wait is to be looked at.
-3. **Then measured again**, for what is left of the 149 to 218 ms: the game's own code and playing
-   its commands.
+3. **Then measured again**, on a walk inside the level.
 
 Price: at most a block ahead and what lies unused in part-filled ones; expected 1 to 4 MB, not
 measured. It is well inside the 50 MB allowed.
