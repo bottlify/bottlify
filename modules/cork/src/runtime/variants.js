@@ -17,7 +17,6 @@
 import {
     FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, frameBits,
 } from '@bottlify/cellar';
-import { planRegion, seamStop } from '../emit/memory.js';
 import { regionMark } from '../emit/module.js';
 import { FrameFallback } from '../emit/module-options.js';
 import { recorded } from '../region.js';
@@ -26,6 +25,7 @@ import { flatAddressing, frameTableOf } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
 import { PageRuns } from './page-runs.js';
 import { SharedSwitch } from './shared-code.js';
+import { seamStop } from './seam.js';
 import { usesX87 } from './summary.js';
 
 /** @typedef {import('../emit/region.js').X87Precision} X87Precision */
@@ -340,6 +340,13 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     };
     /** Whether the program ever had memory past the run's reach, which has no home in it. */
     let pastRun = false;
+    const runPassed = ()=>{
+        if (!pastRun)
+        {
+            pastRun = true;
+            codeShared?.raise(SharedSwitch.PAST_RUN);
+        }
+    };
     const flatPageClosed = ()=>{
         if (mapped || closedUnderFlat)
         {
@@ -365,8 +372,10 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         {
             return;
         }
-        pastRun ||= layout.runSize !== undefined && to < Infinity
-            && to * 0x10000 > layout.runSize;
+        if (layout.runSize !== undefined && to < Infinity && to * 0x10000 > layout.runSize)
+        {
+            runPassed();
+        }
         const { flat, closed, at } = flatAddressing(memory, layout, from, to, settled);
         if (!flat)
         {
@@ -525,36 +534,17 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             return;
         }
         const long = layout.bits === 64;
-        const plan = planRegion([block], { reach: false, readsTested: true, long,
-            masked: record.wrapped, codeBase: layout.codeBase ?? 0 });
-        const first = plan.blocks[0].get(0);
-        if (!first)
-        {
-            return;
-        }
         const table = frameTableOf(memory, layout);
-        /** @param {number} index */
-        const reg = index=>index < 0 ? 0 : long
-            ? Number(view().getBigInt64(layout.regs + index * 8, true))
-            : view().getUint32(layout.regs + index * 4, true);
-        for (const group of first.checks)
+        const stop = seamStop(block, { word: long ? 8 : 4,
+            reg: index=>(long ? Number(view().getBigInt64(layout.regs + index * 8, true))
+                : view().getUint32(layout.regs + index * 4, true)),
+            seam: frame=>frame >= 0 && frame < table.length
+                && (frameBits(table, frame) & FRAME_SEAM) !== 0 });
+        if (stop >= 0)
         {
-            const base = reg(group.base) + reg(group.index) * group.scale;
-            const start = long ? base + group.lo : (base + group.lo) >>> 0;
-            const frame = Math.floor(start / 65536);
-            if (frame < 0 || frame >= table.length
-                || !(frameBits(table, frame) & FRAME_SEAM))
-            {
-                continue;
-            }
-            const boundary = (frame + 1) * 65536 - start + group.lo;
-            const i = seamStop(group, boundary);
-            if (i > 0)
-            {
-                seamStops.set(keyOf(record.entry, record.entryTop), block.instructions[i].eip);
-                unpublish([record], 'form');
-                return record;
-            }
+            seamStops.set(keyOf(record.entry, record.entryTop), stop);
+            unpublish([record], 'form');
+            return record;
         }
     };
     // Set.forEach needs no iterator. Finish the scan before removing any records.
@@ -795,6 +785,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         framesWritten,
         framesMapped,
         flatPageClosed,
+        runPassed,
+        get pastRun(){ return pastRun; },
         runWhole,
         runHoled,
         get loose(){ return stacksLoose(); },

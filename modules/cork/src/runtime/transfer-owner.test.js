@@ -14,7 +14,7 @@ import { memoryTranslationStore, packRegion, unpackRegion } from './cache.js';
 import { createEntries, slotOf } from './entries.js';
 import { PAGE, Tables, executorBytes, executorLayout, ownLayout, pagesFor, sharedLayout,
     tablesSize } from './layout.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 import { sharedCodeBytes } from './shared-code.js';
 
 const CALLER = 0x1000;

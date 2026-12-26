@@ -29,10 +29,10 @@ import { helperMemory } from './bases.js';
 import { addMaterialiseHelper } from './flags.js';
 import {
     addBcdHelper, addF80Helpers, addInvalidHelper, addRemainderHelper, addRoundHelper,
-} from './x87.js';
+} from './x87-helpers.js';
 import {
     addCodeHitHelper, addFrameEntryHelper, addSpanHitHelper, addWindowHitHelper,
-} from './memory.js';
+} from './page-helpers.js';
 
 /** The imported helper names, in the order a region module imports them. */
 export const HELPER_NAMES = Object.freeze([

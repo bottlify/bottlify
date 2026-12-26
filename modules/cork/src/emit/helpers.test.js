@@ -17,7 +17,7 @@ import { buildHelpersModule, HELPER_NAMES } from './helpers.js';
 import { Tables, ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
 import { createTestMachine } from '../testing/machine.js';
 import { PageFlag } from '../runtime/pages.js';
-import { BY_TABLE } from './memory.js';
+import { BY_TABLE } from './page-helpers.js';
 
 const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
 

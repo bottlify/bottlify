@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { CORPUS_LAYOUT, loadX86Corpus, outcomeOf, placeCase } from '../testing/x86-corpus.js';
 import { features } from '../wasm/features.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 
 for (const part of [0, 1])
 {

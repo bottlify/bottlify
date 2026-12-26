@@ -44,8 +44,10 @@ export function createEventSignals(kernel, divergence){
         act(event);
         return true;
     };
+    const setIt = (/** @type {any} */ event)=>kernel.setEvent(event);
+    const resetIt = (/** @type {any} */ event)=>kernel.resetEvent(event);
     return {
-        set: handle=>apply('SetEvent', event=>kernel.setEvent(event), handle),
-        reset: handle=>apply('ResetEvent', event=>kernel.resetEvent(event), handle),
+        set: handle=>apply('SetEvent', setIt, handle),
+        reset: handle=>apply('ResetEvent', resetIt, handle),
     };
 }

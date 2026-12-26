@@ -62,10 +62,13 @@ import {
 import { CallStack, countReturn } from './calls.js';
 import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
-import { armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
-    forgetAligned, fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables,
-    WindowPlan, ramAlways, readsWrapped, registersChanged, stackWindow, HOST_OPS, MADE, RARE, FAR,
-    FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd } from './memory.js';
+import {
+    armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow, forgetAligned,
+    fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables, WindowPlan, ramAlways,
+    readsWrapped, stackWindow, HOST_OPS, FRAME_REACH, fixedEnd,
+} from './memory.js';
+import { registersChanged } from './register-values.js';
+import { MADE, RARE, FAR, FIXED_FRAME_MISS, STACK_FRAME_MISS } from './exit-vectors.js';
 import { RegisterValues } from './register-values.js';
 import { KeptList, emptyPlaces } from '../kept-list.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask } from './width.js';

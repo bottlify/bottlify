@@ -102,9 +102,10 @@ export function createForming(state){
     /**
      * Whether a batch may go now: no store lookups out, nothing out that must
      * be alone, and a translator free -- or none ready, the batch then
-     * emitted here as without a worker. A few may wait to be published, their modules
-     * compiled elsewhere: an answer comes between two frames, and one batch a frame was
-     * a second of frames for a scene's code. They are published in order all the same.
+     * emitted here as without a worker, where this thread can (`OwnEmitter`). A few may
+     * wait to be published, their modules compiled elsewhere: an answer comes between two
+     * frames, and one batch a frame was a second of frames for a scene's code. They are
+     * published in order all the same.
      */
     const batchMayGo = ()=>{
         if (storePending || toPublish.length >= PUBLISH_AHEAD)
@@ -118,7 +119,7 @@ export function createForming(state){
                 return false;
             }
         }
-        return freeTranslator() !== null || !translatorReady();
+        return freeTranslator() !== null || rt.emitter !== null && !translatorReady();
     };
     /** Whether some candidate was not looked for yet in a store that answers at once. Its hits
      * need no translator: they go though every one is busy, a relink's chunk out or not. */
@@ -376,7 +377,7 @@ export function createForming(state){
         // take over runs meanwhile, so they wait for a translator that may come, and for a
         // region that waits itself, which may be to take its place.
         const quiet = !batchesOut() && toPublish.length === 0 && rt.uncompiled.size === 0;
-        if (quiet && freeTranslator() === null && translatorComes())
+        if (quiet && freeTranslator() === null && (translatorComes() || rt.emitter === null))
         {
             if (!hasHot() && rt.takeRelinked(keeps))
             {
@@ -808,7 +809,7 @@ export function createForming(state){
             }
         }
         if (step.forTranslator && freeTranslator() === null
-            && (translators.some(one=>!one.leaving) || rt.awaitingLend))
+            && (translators.some(one=>!one.leaving) || rt.awaitingLend || rt.emitter === null))
         {
             // Whole, it waits for a translator: one was free when it was taken,
             // or loading, and while it formed a pool took that one back as

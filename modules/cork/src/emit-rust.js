@@ -10,6 +10,7 @@
  * code where it lies. One call a region; what it answers lies there until the next.
  */
 
+import { tellHelpers } from './emit-rust-helpers.js';
 import { MODULE_BASE64, STATICS, TABLE } from './emit-rust.bytes.js';
 import { bufferReaching } from '@bottlify/cellar';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
@@ -74,6 +75,7 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
     exports.__wasm_apply_data_relocs();
     exports.place(stack + STACK, room - BEFORE, STACK);
     const bytes = new Uint8Array(buffer);
+    tellHelpers(exports, new Uint32Array(buffer), true);
     const words = new Uint32Array(buffer, exports.answer_at(), 43);
     const formed = new Uint32Array(buffer, exports.formed_at(), 43);
     /** @param {Uint32Array} of */
@@ -86,7 +88,8 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
         bytes,
         /** The memory's bytes, as far as `end` at least: it may have grown.
          * @param {number} end */
-        bytesTo: end=>(end <= bytes.length ? bytes : new Uint8Array(bufferReaching(memory, end))),
+        bytesTo: end=>(end <= buffer.byteLength ? bytes
+            : new Uint8Array(bufferReaching(memory, end))),
         exports,
         module,
         /** Ready again after a call that did not come back. */

@@ -19,7 +19,7 @@
 
 import { Body, EMPTY, ModuleBuilder } from '/cork/src/wasm/encoder.js';
 import { ValType } from '/cork/src/wasm/types.js';
-import { createCorkRuntime } from '/cork/src/runtime/runtime.js';
+import { createCorkRuntime } from '/cork/src/runtime/cork-runtime.js';
 import { ownLayout, pagesFor, tablesSize } from '/cork/src/runtime/layout.js';
 import { placeTestWorkspace } from '/cork/src/testing/workspace.fixture.js';
 

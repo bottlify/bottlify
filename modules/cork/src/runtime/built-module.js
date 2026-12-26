@@ -28,8 +28,8 @@ class BuiltByEncoder {
      * @param {Parameters<typeof beginModule>[2]} options @param {number} jobs */
     constructor(layout, features, options, jobs){
         this.m = new ModuleBuilder(options.room);
-        const { memory = {}, leaveOut, trapPort } = options;
-        this.context = prepareModule(this.m, layout, features, memory, {
+        const { leaveOut, trapPort } = options;
+        this.context = prepareModule(this.m, layout, features, options.memory, {
             ...options, leaveOut: new Set(leaveOut ?? []), place: options.place === true ? jobs : 0,
             trapPort, expansion: options.expansion ?? null });
         /** Each job's function, for the dispatcher. @type {(number | null)[]} */

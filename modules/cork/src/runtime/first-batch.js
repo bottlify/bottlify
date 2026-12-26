@@ -404,10 +404,35 @@ export class Batch {
         }
         const summary = former.summary();
         this.covers(entryTop, summary);
-        this.keep(index, region, region.reads, region.formable, summary);
+        this.keepFormer(index, former, summary);
+        return true;
+    }
+
+    /** The region there formed again, by the Rust: false where it leaves it.
+     * @param {number} index @param {NonNullable<FirstJob['again']>} again */
+    againByFormer(index, again){
+        const { former } = this;
+        const { entry, entryTop } = /** @type {FirstJob} */ (this.job);
+        const made = former === null || again.bases !== undefined ? null
+            : former.again(entry, entryTop, again);
+        if (former === null || made === null)
+        {
+            return false;
+        }
+        const { taken, missed } = made;
+        taken ? this.keepFormer(index, former, former.summary(), missed)
+            : this.firsts.push({ entry, entryTop, none: 'unformed', missed });
+        return true;
+    }
+
+    /** `keep` of the region the Rust formed last, which holds it to emit it.
+     * @param {number} index @param {NonNullable<Helped['former']>} former
+     * @param {import('./summary.js').RegionSummary} summary @param {Missed} [missed] */
+    keepFormer(index, former, summary, missed = undefined){
+        const { region } = former;
+        this.keep(index, region, region.reads, region.formable, summary, missed);
         this.held[2 * this.made.length - 1] = region.bytes;
         this.held[2 * this.made.length - 2] = former.hold();
-        return true;
     }
 
     /** @param {((index: number) => void) | undefined} progress
@@ -436,6 +461,10 @@ export class Batch {
             this.apart && alone.add(entry);
             if (again !== undefined)
             {
+                if (this.againByFormer(index, again))
+                {
+                    continue;
+                }
                 if (forming === null)
                 {
                     firsts.push({ entry, entryTop, none: 'unformed' });

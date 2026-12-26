@@ -18,9 +18,8 @@
  * or per window of accesses (see the groups below).
  */
 
-import { CRT_EFFECTS } from '../helpers.js';
 import { registerLocal, shiftCountMask } from './width.js';
-import { Body, EMPTY } from '../wasm/encoder.js';
+import { EMPTY } from '../wasm/encoder.js';
 import { ValType } from '../wasm/types.js';
 import { DF } from '../decode/flag-bits.js';
 import { flagsWritten } from '../decode/flag-word.js';
@@ -29,78 +28,27 @@ import { Mechanism, NULL_RANGE, Tables, WIDEST, spaceBits, wrappedAddress }
     from '../runtime/layout.js';
 
 export { wrappedAddress };
-import { PageFlag, STORE_FLAGS, shutTo } from '../runtime/pages.js';
+import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
     from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
+import { BY_TABLE, DELTA_MASK } from './page-helpers.js';
 import { Exit, Local, STATE_PARAMS, regionMark } from './module.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
-import { RegisterValues } from './register-values.js';
+import { INT_RW, RegisterValues, STRING_POINTERS, bumpReg, copyReg, effect,
+    freshValues, isXmm, smallOf } from './register-values.js';
+import { HELD } from './exit-vectors.js';
 import { KeptList, emptyPlaces } from '../kept-list.js';
 import { guestOf } from '../region.js';
 import { atWorkspaceEnd, byteTable, closeTables, doublesOver, f64Table, giveUp, i32Table,
     lastingI32Table, listOf, openTables, optionalTables, u8Table, wordTable }
     from './workspace.js';
-import { atTables, codeRangesAt, deltaType, fixedAt, intoRange, offsetPast, pageFlagsAt,
-    helperMemory, staleSpanAt } from './bases.js';
+import { atTables, deltaType, fixedAt, offsetPast,
+    pageFlagsAt, staleSpanAt, spacePagesMask } from './bases.js';
 
 /** @typedef {import('./workspace.js').Words} Words */
 /** @typedef {import('./region.js').RegionEmitter} E */
 
-/**
- * The vector of an untranslated exit that goes back to the host rather than
- * through the epilogue's hash probe (`transfer` probes only a bare
- * untranslated code).
- */
-export const HELD = 1;
-
-/**
- * The vector of an untranslated exit a region compiled for the wide precision
- * controls (`wide`) takes when it finds single precision set: back to the
- * host, which runs the instruction and has the runtime translate with the
- * rounding from then on.
- */
-export const PRECISION = 2;
-
-/**
- * The vector of an untranslated exit before a call the region would have made
- * as the operation it is (`crt.js`) and leaves to be made as it was: back to
- * the host, which runs the call. Through the hash it would find the call's own
- * block, were that an entry, and leave again for ever - so a block beginning at
- * such a call had no entry, and code a call returns to that begins `call
- * _ftol2_sse` (a float's result made an integer) ran interpreted on every return.
- */
-export const MADE = 5;
-
-/**
- * The vector of an untranslated exit before an instruction whose rare case the
- * region leaves to the interpreter - a jump or a call at 64 bits whose target
- * lies past 4 GiB, a quadword made a float under a rounding control other than
- * nearest: back to the host, which runs the instruction. Bare, the exit made a
- * block that begins with such an instruction no entry (through the hash it
- * would find itself), and every import thunk of a 64-bit program, `jmp
- * [rip+slot]`, ran interpreted.
- */
-export const RARE = 6;
-
-/** Frame assumptions are used only by the one-memory layouts. */
-export const STACK_FRAME_MISS = 7;
-/**
- * Below `FAR`, as every vector but a far exit's: at 0x107 a space read it as a far
- * exit to its block 0xff, and a region's RIP went there.
- */
-export const FIXED_FRAME_MISS = 8;
-
-/**
- * The vector of an untranslated exit to a target in another 4 GiB block of a
- * space (`spaceLayout`), the instruction done - a return, a jump or a
- * call from the image's code into the system's below 4 GiB, or back: `FAR`
- * plus the target's high half, which the region's RIP (its low half, the
- * block's high one) cannot say: the last vector, so any of an untranslated
- * exit from `FAR` on is one. The runtime puts it back into RIP, and the host
- * enters the other block's runtime there.
- */
-export const FAR = 9;
 
 /**
  * Whether an instruction that only reads is left untested, its address wrapped
@@ -517,8 +465,6 @@ function entryOf(e, local){
     return entryLow(e);
 }
 
-/** An 8-byte entry's delta: the entry less its bits. */
-const DELTA_MASK = BigInt(~FRAME_ENTRY_BITS);
 /** An i64's high half, as a mask. */
 const HIGH_HALF = -(1n << 32n);
 
@@ -690,7 +636,7 @@ function higher32(e, size, offset){
     b.select().storeAt('i32', offset);
 }
 
-/** @param {Body} b @param {number} size */
+/** @param {import('../wasm/encoder.js').Body} b @param {number} size */
 const staleBound32 = (b, size)=>(size === 0 ? b.localGet(Local.addr).i32const(-1).op(I32.xor)
     : b.localGet(Local.addr).i32const(size).op(I32.add));
 
@@ -707,317 +653,10 @@ function higher64({ b }, size, at){
     b.select().storeAt('i64', offset);
 }
 
-/** @param {Body} b @param {number} size */
+/** @param {import('../wasm/encoder.js').Body} b @param {number} size */
 const staleBound64 = (b, size)=>(size === 0
     ? b.localGet(Local.addr).widenGuest().i64const(-1n).op(I64.xor)
     : b.localGet(Local.addr).widenGuest().i64const(size).op(I64.add));
-
-/**
- * Adds the helper `codeHit(address) -> 0|1`: whether the byte lies in
- * translated code -- its page flagged, and its 32-byte granule within the
- * page's code range. A store's every flagged page comes here, so here too a
- * watched page is marked written (`PageFlag.WATCH` to `WRITTEN`, as
- * `markWritten` does): in one compare-and-swap on a memory other executors
- * share, a plain store on one only this one writes.
- *
- * @param {import('../wasm/encoder.js').ModuleBuilder} m
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {boolean} [shared]  whether the memory is shared
- * @returns {number} the function index
- */
-export function addCodeHitHelper(m, layout, shared = false){
-    // A space's address is its i64 one (`Body.widenGuest`).
-    const wide = layout.space !== undefined;
-    const type = m.type({ params: [wide ? ValType.i64 : ValType.i32], results: [ValType.i32] });
-    const b = new Body();
-    const locals = [ValType.i32, ValType.i32, ValType.i32];
-    b.memory64 = helperMemory(layout, locals, 1);
-    const flags = pageFlagsAt(layout);
-    const ranges = codeRangesAt(layout);
-    // local 1: the page; local 2: the granule; local 3: the page's flags
-    if (wide)
-    {
-        // Inside the table whatever the address, as `pageIndex` keeps it.
-        b.localGet(0).i64const(12n).op(I64.shrU).op(I64.wrap).i32const(spacePagesMask(layout))
-            .op(I32.and).localSet(1);
-    }
-    else
-    {
-        b.localGet(0).i32const(12).op(I32.shrU).localSet(1);
-    }
-    b.localGet(1).loadAt('i32_8u', flags).localTee(3)
-        .i32const(PageFlag.WATCH).op(I32.and);
-    b.if(EMPTY);
-    /** The flags with the page marked written. */
-    const marked = ()=>b.localGet(3).i32const(~PageFlag.WATCH & 0xff).op(I32.and)
-        .i32const(PageFlag.WRITTEN).op(I32.or);
-    if (shared)
-    {
-        b.block(EMPTY);
-        b.loop(EMPTY);
-        b.localGet(1);
-        const at = intoRange(b, flags);
-        b.localGet(3);
-        marked();
-        b.atomic('cmpxchg_i32_8', { offset: at }).localTee(2);
-        b.localGet(3).op(I32.eq).brIf(1);
-        // Changed under it: tried again while still watched.
-        b.localGet(2).localTee(3).i32const(PageFlag.WATCH).op(I32.and).op(I32.eqz).brIf(1);
-        b.br(0);
-        b.end();
-        b.end();
-    }
-    else
-    {
-        b.localGet(1);
-        const at = intoRange(b, flags);
-        marked();
-        b.storeAt('i32_8', at);
-    }
-    b.end();
-    b.localGet(3).i32const(PageFlag.HAS_CODE).op(I32.and);
-    b.op(I32.eqz);
-    b.if(EMPTY);
-    b.i32const(0).op(0x0f); // return
-    b.end();
-    b.localGet(0);
-    if (wide)
-    {
-        b.op(I64.wrap);
-    }
-    b.i32const(Tables.CODE_GRANULE_SHIFT).op(I32.shrU)
-        .i32const(0xfff >>> Tables.CODE_GRANULE_SHIFT).op(I32.and).localSet(2);
-    b.localGet(2).localGet(1).i32const(1).op(I32.shl).loadAt('i32_8u', ranges)
-        .op(I32.geU);
-    b.localGet(2).localGet(1).i32const(1).op(I32.shl)
-        .loadAt('i32_8u', offsetPast(ranges, 1))
-        .op(I32.ltU);
-    b.op(I32.and);
-    return m.function(type, locals, b);
-}
-
-/**
- * Adds the helper `spanHit(lo, hi) -> 0|1`: whether a store to the bytes `lo`
- * to `hi` reaches translated code -- `codeHit` at `lo`, at every 32 bytes past
- * it and at `hi`, so one byte of every granule the bytes lie in.
- *
- * @param {import('../wasm/encoder.js').ModuleBuilder} m @param {number} codeHit
- * @param {boolean} [wide]  a space's past 4 GiB, its addresses i64 (`addCodeHitHelper`)
- * @returns {number} the function index
- */
-export function addSpanHitHelper(m, codeHit, wide = false){
-    const address = wide ? ValType.i64 : ValType.i32;
-    const ops = wide ? I64 : I32;
-    const type = m.type({ params: [address, address], results: [ValType.i32] });
-    const b = new Body();
-    // local 2: the granules past `lo` still to look at, counted rather than
-    // compared, so a span that wraps at 4 GiB ends.
-    b.localGet(1).localGet(0).op(ops.sub);
-    if (wide)
-    {
-        b.op(I64.wrap);
-    }
-    b.i32const(5).op(I32.shrU).localSet(2);
-    b.loop(EMPTY);
-    b.localGet(0).call(codeHit);
-    b.if(EMPTY);
-    b.i32const(1).op(0x0f); // return
-    b.end();
-    b.localGet(2);
-    b.if(EMPTY);
-    b.localGet(0);
-    if (wide)
-    {
-        b.i64const(32n);
-    }
-    else
-    {
-        b.i32const(32);
-    }
-    b.op(ops.add).localSet(0);
-    b.localGet(2).i32const(1).op(I32.sub).localSet(2);
-    b.br(1);
-    b.end();
-    b.end();
-    b.localGet(1).call(codeHit);
-    return m.function(type, [ValType.i32], b);
-}
-
-/** In `windowHit`'s `last`: the code that asks reads the frame table, in a process of one run. */
-export const BY_TABLE = 4096;
-
-/**
- * Adds the helper `windowHit(address, last, from, to) -> 0|1`, the test of an
- * access group's window once its pages are flagged (`emitGroupChecks`):
- * whether the page of its first byte or of its byte `last` past it is closed to
- * the code that asks (`shutTo`), or a store to its bytes `from` to `to` past it
- * reaches translated code (none when `from` is past `to`). Flat code asks unless
- * `last` has `BY_TABLE`: a window is no longer, and flat code pays no byte for it.
- *
- * @param {import('../wasm/encoder.js').ModuleBuilder} m
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {number} spanHit
- * @returns {number} the function index
- */
-export function addWindowHitHelper(m, layout, spanHit){
-    const i32 = ValType.i32;
-    // A space's address is its i64 one, the offsets past it i32 still.
-    const wide = layout.space !== undefined;
-    const type = m.type({ params: [wide ? ValType.i64 : i32, i32, i32, i32], results: [i32] });
-    const b = new Body();
-    // Over a run, what closes a page to the caller is a local.
-    /** @type {number[]} */
-    const locals = layout.runBase === undefined ? [] : [i32];
-    b.memory64 = helperMemory(layout, locals, 4);
-    const flags = pageFlagsAt(layout);
-    /** The address and `offset`, the local of one past it, added. @param {number} [offset] */
-    const past = offset=>{
-        b.localGet(0);
-        if (offset !== undefined)
-        {
-            b.localGet(offset);
-            if (wide)
-            {
-                b.op(I64.extendU);
-            }
-            b.op(wide ? I64.add : I32.add);
-        }
-    };
-    /** The page of the address past it by the local `offset`. @param {number} [offset] */
-    const page = offset=>{
-        past(offset);
-        if (wide)
-        {
-            b.i64const(12n).op(I64.shrU).op(I64.wrap).i32const(spacePagesMask(layout)).op(I32.and);
-        }
-        else
-        {
-            b.i32const(12).op(I32.shrU);
-        }
-    };
-    page();
-    b.loadAt('i32_8u', flags);
-    if (layout.runBase !== undefined)
-    {
-        b.localGet(1).i32const(BY_TABLE).op(I32.and);
-        b.if(EMPTY);
-        b.i32const(shutTo(layout, false)).localSet(4);
-        b.localGet(1).i32const(BY_TABLE).op(I32.xor).localSet(1);
-        b.else();
-        b.i32const(shutTo(layout, true)).localSet(4);
-        b.end();
-    }
-    page(1);
-    b.loadAt('i32_8u', flags);
-    b.op(I32.or);
-    if (layout.runBase !== undefined)
-    {
-        b.localGet(4);
-    }
-    else
-    {
-        b.i32const(shutTo(layout, false));
-    }
-    b.op(I32.and);
-    b.if(EMPTY);
-    b.i32const(1).op(0x0f); // return
-    b.end();
-    b.localGet(2).localGet(3).op(I32.gtS);
-    b.if(EMPTY);
-    b.i32const(0).op(0x0f); // return
-    b.end();
-    past(2);
-    past(3);
-    b.call(spanHit);
-    return m.function(type, locals, b);
-}
-
-/**
- * Adds the helper `frameEntry(address, last, entry) -> delta`: the frame entry, which has
- * CHECK, without its bits, and its low bit up where the bytes from the address to `last` past
- * it may not take it: the frame out, trimmed or not mapped; over its end with SEAM; or, where
- * `last` is given as its complement, the page of either end closed.
- *
- * @param {import('../wasm/encoder.js').ModuleBuilder} m
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @returns {number} the function index
- */
-export function addFrameEntryHelper(m, layout){
-    const { i32, i64 } = ValType;
-    const wide = layout.space !== undefined;
-    const long = layout.entryBytes === 8;
-    const entry = long ? i64 : i32;
-    const b = new Body();
-    /** The entry's low half, and whether the bytes may not take it. */
-    const [low, leaves] = [3, 4];
-    const locals = [i32, i32];
-    b.memory64 = helperMemory(layout, locals, 3);
-    const flags = pageFlagsAt(layout);
-    /** @param {boolean} end */
-    const pageOf = end=>{
-        b.localGet(0);
-        if (end)
-        {
-            b.localGet(1);
-            wide ? b.op(I64.extendU).op(I64.add) : b.op(I32.add);
-        }
-        if (wide)
-        {
-            b.i64const(12n).op(I64.shrU).op(I64.wrap).i32const(spacePagesMask(layout)).op(I32.and);
-        }
-        else
-        {
-            b.i32const(12).op(I32.shrU);
-        }
-        b.loadAt('i32_8u', flags);
-    };
-    b.localGet(2);
-    long && b.op(I64.wrap);
-    b.localTee(low).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED).op(I32.and)
-        .i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne).localSet(leaves);
-    b.localGet(1).i32const(0).op(I32.ltS);
-    b.if(EMPTY);
-    b.localGet(1).i32const(-1).op(I32.xor).localSet(1);
-    pageOf(false);
-    pageOf(true);
-    b.op(I32.or).i32const(shutTo(layout, false)).op(I32.and).localGet(leaves).op(I32.or)
-        .localSet(leaves);
-    b.end();
-    // Over the frame's end, against SEAM moved to the compare's bit.
-    b.localGet(0);
-    wide && b.op(I64.wrap);
-    b.i32const(0xffff).op(I32.and).localGet(1).op(I32.add).i32const(0xffff).op(I32.gtU)
-        .localGet(low).i32const(Math.log2(FRAME_SEAM)).op(I32.shrU).op(I32.and)
-        .localGet(leaves).op(I32.or).localSet(leaves);
-    b.localGet(2);
-    long ? b.i64const(DELTA_MASK).op(I64.and).localGet(leaves).op(I64.extendU).op(I64.or)
-        : b.i32const(~FRAME_ENTRY_BITS).op(I32.and).localGet(leaves).op(I32.or);
-    return m.function(m.type({ params: [wide ? i64 : i32, i32, entry], results: [entry] }),
-        locals, b);
-}
-
-/**
- * The first instruction of a single block that crosses to the other side
- * of a seam. An access straddling it needs both frames even on its own.
- * @param {Group} group @param {number} boundary
- */
-export function seamStop(group, boundary){
-    const { members, head } = group;
-    const below = members[head + 2] < boundary;
-    for (let n = head; n >= 0; n = members[n])
-    {
-        const off = members[n + 2];
-        if (off < boundary && off + Math.abs(members[n + 3]) > boundary)
-        {
-            break;
-        }
-        if ((off < boundary) !== below && members[n + 1] > 0)
-        {
-            return members[n + 1];
-        }
-    }
-    return -1;
-}
 
 // --- the region's access groups ---
 
@@ -1030,23 +669,11 @@ export function seamStop(group, boundary){
 /** Instructions that reach the stack beside their memory operand. */
 const STACK_TOO = new Set(['push', 'pop', 'call', 'enter', 'leave', 'pushf', 'popf',
     'pushad', 'popad', 'ret', 'iret']);
-/** Integer operations whose memory destination is read and written. */
-const INT_RW = new Set([
-    'add', 'sub', 'adc', 'sbb', 'and', 'or', 'xor', 'inc', 'dec', 'not', 'neg',
-    'shl', 'shr', 'sar', 'rol', 'ror', 'rcl', 'rcr', 'shld', 'shrd',
-]);
 /** Integer operations whose memory source is read. */
 const INT_READ = new Set([
     'mov', 'movzx', 'movsx', 'movsxd', 'add', 'sub', 'adc', 'sbb', 'and', 'or', 'xor', 'cmp',
     'test', 'imul', 'bsf', 'bsr', 'cvttss2si', 'cvtss2si', 'cvttsd2si', 'cvtsd2si',
 ]);
-/** Integer operations that write their first operand and no other register. */
-const INT_WRITE_DST = new Set([
-    ...INT_RW, 'mov', 'movzx', 'movsx', 'movsxd', 'imul', 'bsf', 'bsr', 'bswap',
-    'cvttss2si', 'cvtss2si', 'cvttsd2si', 'cvtsd2si', 'movmskps', 'movmskpd', 'pmovmskb',
-]);
-/** Integer operations that write no register. */
-const INT_PURE = new Set(['cmp', 'test', 'nop', 'bt']);
 const X87_LOAD = new Set([
     'fld', 'fild', 'fadd', 'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr', 'fcom', 'fcomp',
     'fiadd', 'fisub', 'fisubr', 'fimul', 'fidiv', 'fidivr', 'ficom', 'ficomp', 'fldcw',
@@ -1055,10 +682,6 @@ const X87_STORE = new Set(['fst', 'fstp', 'fist', 'fistp', 'fisttp', 'fnstcw', '
 const SSE_STORE = new Set([
     'movaps', 'movups', 'movapd', 'movupd', 'movdqa', 'movdqu', 'movss', 'movsd',
     'movlps', 'movlpd', 'movhps', 'movhpd', 'movq', 'movd', 'movntps', 'movntpd', 'movntdq',
-]);
-/** The string instructions by the pointers they move. */
-const STRING_POINTERS = new Map([
-    ['movs', [6, 7]], ['cmps', [6, 7]], ['lods', [6]], ['stos', [7]], ['scas', [7]],
 ]);
 /**
  * The accesses each string instruction makes through its pointers, in the
@@ -2646,18 +2269,6 @@ function loopsOnto(block){
         && (block.exit.kind === 'jcc' || block.exit.kind === 'loop' || block.exit.kind === 'jump');
 }
 
-/** Each entry starts with distinct register values.
- * @param {Values} values */
-function freshValues(values){
-    const { sym, delta, next } = values;
-    for (let r = 0; r < sym.length; r++)
-    {
-        sym[r] = next.n++;
-        delta[r] = 0;
-    }
-    return values;
-}
-
 /** Instructions that move the stack pointer by what they push, pop or name. */
 const STACK_MOVERS = new Set(['push', 'pop', 'call', 'ret', 'enter', 'leave', 'pushf',
     'popf', 'pushad', 'popad', 'iret']);
@@ -2681,8 +2292,6 @@ function writesStack(instruction){
  */
 export const isStackPointer = operand=>operand?.kind === 'reg' && operand.reg === 4
     && operand.size >= 2;
-/** @param {import('../decode/decoder.js').Operand} operand */
-export const isXmm = operand=>operand.kind === 'xmm';
 /** @param {import('../decode/decoder.js').Operand} operand */
 export const isMm = operand=>operand.kind === 'mm';
 /** @param {import('../decode/decoder.js').Operand} operand */
@@ -2760,24 +2369,11 @@ export function stackWindow(block, word, moves, rows, at, values){
     return true;
 }
 
-/** Of the planner's walk; of a few instructions looked at (`registersChanged`); and of a loop's
- * turn (`planLoop`), which follows two registers added at 64 bits. */
-const PLANNED = new RegisterValues(), CHANGED = new RegisterValues(),
-    TURNED = new RegisterValues();
+/** Of the planner's walk, and of a loop's turn (`planLoop`), which follows two registers added at
+ * 64 bits. */
+const PLANNED = new RegisterValues(), TURNED = new RegisterValues();
 TURNED.wide.isym = new Int32Array(16);
 TURNED.wide.iscale = new Int32Array(16);
-
-/**
- * A number the decoder gives, as a small integer where it is one: its operands'
- * fields hold doubles (some values pass 2^30), and a double stored into the
- * planner's registers turned their arrays to doubles, each read of them then a
- * number made anew.
- *
- * @param {number} value
- */
-function smallOf(value){
-    return (value | 0) === value ? value | 0 : value;
-}
 
 /** The tests of an address's low bits a block remembers (`alignedAlready`). */
 const ALIGNED_KEPT = 8;
@@ -2837,225 +2433,6 @@ export function alignedAlready(e, operand){
     forms[k] = form | own;
     low[k] = at;
     return false;
-}
-
-/** Operations that write no general register. */
-const FLAGS_ONLY = new Set(['cld', 'std', 'clc', 'stc', 'cmc', 'sahf']);
-/** By operation, whether `effect` knows what it writes from the operation alone. */
-/** @type {Map<string, boolean>} */
-const KNOWN_OPS = new Map();
-
-/**
- * What an instruction does to the registers the planner follows: a push, a
- * pop and an add, sub, inc or dec of a register by a constant move it by a
- * known amount; a `mov` from another register and a `lea` off one copy that
- * register's value with the offset; a write it cannot follow gives the
- * register a value of its own; an operation not known here gives every
- * register one.
- *
- * @param {import('../decode/decoder.js').Instruction} ins
- * @param {Values} values
- * @param {boolean} [forward]  DF is known clear: a string instruction with no
- *     repeat moves its pointers by its size rather than starting them afresh
- * @param {4 | 8} [word]  a register's width and the stack's slot: in long mode
- *     only a quadword write moves a register by a known amount, a dword one
- *     giving it a value of its own (it zero-extends)
- */
-function effect(ins, values, forward = false, word = 4){
-    const { op, operands, prefixes } = ins;
-    const dst = operands[0], src = operands[1];
-    const { sym, delta } = values;
-    const reg32 = dst?.kind === 'reg' && dst.size === word ? /** @type {number} */ (dst.reg) : -1;
-    const from = src?.kind === 'reg' && src.size === word ? /** @type {number} */ (src.reg) : -1;
-    const pointers = STRING_POINTERS.get(op);
-    if (pointers !== undefined && !prefixes.address)
-    {
-        const repeat = prefixes.rep || prefixes.repne;
-        for (let k = 0; k < pointers.length; k++)
-        {
-            const r = pointers[k];
-            if (forward && !repeat)
-            {
-                delta[r] += ins.size;
-            }
-            else
-            {
-                bumpReg(values, r);
-            }
-        }
-        if (repeat)
-        {
-            bumpReg(values, 1);
-        }
-        if (op === 'lods')
-        {
-            bumpReg(values, 0);
-        }
-        return;
-    }
-    if (op === 'push' && (ins.size === word || ins.size === 2) && dst.kind !== 'seg')
-    {
-        delta[4] -= ins.size;
-        return;
-    }
-    if (op === 'pop' && reg32 >= 0)
-    {
-        delta[4] += word;
-        bumpReg(values, reg32);
-        return;
-    }
-    if ((op === 'pushf' || op === 'popf' || op === 'call' || op === 'ret') && !prefixes.operand)
-    {
-        // A call pushes its return address; a return pops it, and imm16 more.
-        delta[4] += op === 'pushf' || op === 'call' ? -word
-            : word + (op === 'ret' && dst?.kind === 'imm'
-                ? smallOf(/** @type {number} */ (dst.value)) : 0);
-        return;
-    }
-    if (op === 'leave' && !prefixes.operand)
-    {
-        copyReg(values, 4, 5, word);
-        bumpReg(values, 5);
-        return;
-    }
-    if ((op === 'add' || op === 'sub') && reg32 >= 0 && src.kind === 'imm')
-    {
-        delta[reg32] += (op === 'add' ? 1 : -1) * smallOf(/** @type {number} */ (src.value));
-        return;
-    }
-    if ((op === 'inc' || op === 'dec') && reg32 >= 0)
-    {
-        delta[reg32] += op === 'inc' ? 1 : -1;
-        return;
-    }
-    if (op === 'mov' && reg32 >= 0 && from >= 0)
-    {
-        copyReg(values, reg32, from, 0);
-        return;
-    }
-    if (op === 'xchg' && reg32 >= 0 && from >= 0)
-    {
-        const held = sym[reg32], by = delta[reg32];
-        const heldIndex = values.isym?.[reg32] ?? -1, heldScale = values.iscale?.[reg32] ?? 1;
-        copyReg(values, reg32, from, 0);
-        sym[from] = held;
-        delta[from] = by;
-        if (values.isym && values.iscale)
-        {
-            values.isym[from] = heldIndex;
-            values.iscale[from] = heldScale;
-        }
-        return;
-    }
-    if (op === 'lea' && reg32 >= 0)
-    {
-        if ((src.base ?? -1) >= 0 && (src.index ?? -1) < 0
-            && src.addressSize !== (word === 8 ? 32 : 16) && !src.rip)
-        {
-            copyReg(values, reg32, /** @type {number} */ (src.base), smallOf(src.disp ?? 0));
-        }
-        else
-        {
-            bumpReg(values, reg32);
-        }
-        return;
-    }
-    if (op === 'crt')
-    {
-        // A C runtime operation (`crt.js`): what it writes, and esp as it moves it.
-        const { writes, esp } = CRT_EFFECTS[/** @type {import('../helpers.js').Crt} */ (ins.crt)];
-        for (let m = 0; m < writes.length; m++)
-        {
-            const r = writes[m];
-            bumpReg(values, r);
-        }
-        if (esp === null)
-        {
-            bumpReg(values, 4);
-        }
-        else
-        {
-            delta[4] += esp;
-        }
-        return;
-    }
-    if (op === 'cdq' || op === 'cwde')
-    {
-        bumpReg(values, op === 'cdq' ? 2 : 0);
-        return;
-    }
-    if ((op === 'imul' && operands.length === 1) || op === 'mul' || op === 'div'
-        || op === 'idiv' || op === 'rdtsc')
-    {
-        // edx:eax.
-        bumpReg(values, 0);
-        bumpReg(values, 2);
-        return;
-    }
-    if (op === 'loop' || op === 'loope' || op === 'loopne')
-    {
-        if (prefixes.address)
-        {
-            bumpReg(values, 1);
-        }
-        else
-        {
-            delta[1]--;
-        }
-        return;
-    }
-    if (FLAGS_ONLY.has(op))
-    {
-        return;
-    }
-    if (op === 'pcmpistri' || op === 'pcmpestri')
-    {
-        // Its answer goes to ecx, which is no operand it is read by.
-        bumpReg(values, 1);
-        return;
-    }
-    let byOp = KNOWN_OPS.get(op);
-    if (byOp === undefined)
-    {
-        byOp = INT_WRITE_DST.has(op) || INT_PURE.has(op) || op.startsWith('j')
-            || op.startsWith('set') || op.startsWith('cmov');
-        KNOWN_OPS.set(op, byOp);
-    }
-    const known = byOp || isX87Opcode(ins.opcode) || operands.some(isXmm);
-    if (!known || op === 'push' || op === 'pop')
-    {
-        for (let r = 0; r < sym.length; r++)
-        {
-            bumpReg(values, r);
-        }
-        return;
-    }
-    if (dst?.kind === 'reg' && !INT_PURE.has(op))
-    {
-        bumpReg(values, /** @type {number} */ (dst.reg));
-    }
-}
-
-/**
- * The registers a block leaves holding other values than it found (`effect`),
- * as a mask: one moved and moved back -- `add ebx, 4`, `sub ebx, 4` -- holds
- * its own again, one popped or written from memory never does.
- *
- * @param {import('../decode/decoder.js').Instruction[]} instructions
- * @param {4 | 8} [word]  (`effect`)
- */
-export function registersChanged(instructions, word = 4){
-    const values = freshValues(CHANGED.of(word === 8 ? 16 : 8));
-    for (let k = 0; k < instructions.length; k++)
-    {
-        effect(instructions[k], values, false, word);
-    }
-    let mask = 0;
-    for (let r = 0; r < values.sym.length; r++)
-    {
-        mask |= values.sym[r] !== r || values.delta[r] !== 0 ? 1 << r : 0;
-    }
-    return mask;
 }
 
 /**
@@ -3125,35 +2502,6 @@ function longWrite(ins, values){
         cut(values, r);
     }
     return true;
-}
-
-/**
- * A register given a value of its own.
- *
- * @param {Values} values @param {number} r
- */
-function bumpReg(values, r){
-    values.sym[r] = values.next.n++;
-    values.delta[r] = 0;
-    if (values.isym)
-    {
-        values.isym[r] = -1;
-    }
-}
-
-/**
- * A register given another's value, moved by `by`.
- *
- * @param {Values} values @param {number} r @param {number} from @param {number} by
- */
-function copyReg(values, r, from, by){
-    values.sym[r] = values.sym[from];
-    values.delta[r] = values.delta[from] + by;
-    if (values.isym && values.iscale)
-    {
-        values.isym[r] = values.isym[from];
-        values.iscale[r] = values.iscale[from];
-    }
 }
 
 /** @param {E} e @param {number} r @param {boolean} wide */
@@ -4770,78 +4118,3 @@ export function emitStaleExit(e, next){
     e.exitAt(next, Exit.STALE);
     e.close();
 }
-
-/**
- * The entries a run left in the undo ring, oldest first, and whether the
- * ring wrapped (in which case the oldest entries are gone and the reader
- * must fall back to whole-memory comparison).
- *
- * @param {WebAssembly.Memory} memory
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @returns {{ entries: { address: number, size: number, old: Uint8Array }[], wrapped: boolean }}
- */
-export function readUndoLog(memory, layout){
-    const view = new DataView(memory.buffer);
-    const head = view.getUint32(layout.tables + Tables.UNDO_HEAD, true);
-    const wrapped = head > Tables.UNDO_ENTRIES;
-    const count = Math.min(head, Tables.UNDO_ENTRIES);
-    const first = wrapped ? head - Tables.UNDO_ENTRIES : 0;
-    const entries = [];
-    for (let i = 0; i < count; i++)
-    {
-        const slot = layout.tables + Tables.UNDO_RING + ((first + i) & (Tables.UNDO_ENTRIES - 1))
-            * Tables.UNDO_ENTRY;
-        const size = view.getUint32(slot + 4, true);
-        entries.push({
-            address: view.getUint32(slot, true),
-            size,
-            old: new Uint8Array(memory.buffer.slice(slot + 8, slot + 8 + size)),
-        });
-    }
-    return { entries, wrapped };
-}
-
-/**
- * Clears the undo ring's count.
- *
- * @param {WebAssembly.Memory} memory
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- */
-export function resetUndoLog(memory, layout){
-    new DataView(memory.buffer).setUint32(layout.tables + Tables.UNDO_HEAD, 0, true);
-}
-
-/**
- * The spans the entries cover, merged and sorted: what a differential run
- * compares and restores.
- *
- * @param {{ address: number, size: number }[]} entries
- * @returns {{ start: number, end: number }[]}
- */
-export function spansOf(entries){
-    const sorted = entries.map(({ address, size })=>({ start: address, end: address + size }))
-        .sort((a, b)=>a.start - b.start);
-    /** @type {{ start: number, end: number }[]} */
-    const out = [];
-    for (const span of sorted)
-    {
-        const last = out[out.length - 1];
-        if (last && span.start <= last.end)
-        {
-            last.end = Math.max(last.end, span.end);
-        }
-        else
-        {
-            out.push({ ...span });
-        }
-    }
-    return out;
-}
-
-/**
- * The page indices of a layout's space, less one: a space's page index is kept
- * inside its flags by it (`pageIndex`).
- *
- * @param {{ space?: number }} layout
- */
-const spacePagesMask = layout=>(layout.space ?? 2 ** 32) / 4096 - 1;

@@ -478,6 +478,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @typedef {ReturnType<typeof baseState>} Base  the base alone: what a part takes of it is
  *     typed by this, which no part's own return is in
  * @typedef {ReturnType<typeof baseState>
+ *     & { emitter: import('./runtime.js').OwnEmitter }
  *     & ReturnType<typeof import('./diagnostics.js').createDiagnostics>
  *     & ReturnType<typeof import('./variants.js').createVariants>
  *     & ReturnType<typeof import('./queue.js').createQueue>

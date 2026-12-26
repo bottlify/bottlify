@@ -16,7 +16,7 @@ import { Worker } from 'node:worker_threads';
 import { random } from '../testing/sequences.js';
 import { PAGE, ownLayout, pagesFor, tablesSize } from './layout.js';
 import { PageFlag, createPageTable, pageOf } from './pages.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 import { sharedCodeBytes } from './shared-code.js';
 
 /**

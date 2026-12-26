@@ -58,17 +58,19 @@ export function inputRecipient(manager, event, cursor = null){
  * the workspace's own source otherwise.
  */
 const CORK = /** @type {{ env?: { BOTTLIFY_CORK?: string } }} */ (import.meta).env?.BOTTLIFY_CORK
-    ?? '../../../cork/src/index.js';
+    ?? '../../../cork/src/';
 
 /**
  * The translator to load for `cork`: what the caller named, else
- * the one built beside this module (see `CORK`).
+ * the one built beside this module (see `CORK`): that with no emitter in JavaScript where the
+ * run emits by the Rust alone.
  *
- * @param {{ moduleUrl?: string } | undefined} asked
+ * @param {{ moduleUrl?: string, config?: { emitRust?: unknown } } | undefined} asked
  * @param {string} [here]
  */
 export function corkArtifacts(asked, here = import.meta.url){
-    return { moduleUrl: asked?.moduleUrl ?? new URL(CORK, here).href };
+    return { moduleUrl: asked?.moduleUrl ?? new URL(CORK
+        + (asked?.config?.emitRust === 'alone' ? 'index-rust.js' : 'index.js'), here).href };
 }
 
 /**
@@ -76,7 +78,7 @@ export function corkArtifacts(asked, here = import.meta.url){
  * entry module says. The module is the one the machine loads to run, so the
  * name follows whichever translator the run has, with nothing to keep in step.
  *
- * @param {{ moduleUrl?: string } | undefined} cork
+ * @param {Parameters<typeof corkArtifacts>[0]} cork
  * @returns {Promise<string | undefined>}
  */
 export async function engineVersion(cork){
@@ -89,7 +91,7 @@ export async function engineVersion(cork){
  * reads and writes them by. Null for a module that is no engine of this core's: the
  * machine's own load of it says why.
  *
- * @param {{ moduleUrl?: string } | undefined} cork
+ * @param {Parameters<typeof corkArtifacts>[0]} cork
  * @returns {Promise<import('../layers/cpu/engine.js').RecordFrames | null>}
  */
 export async function recordFramesOf(cork){

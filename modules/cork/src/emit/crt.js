@@ -31,8 +31,8 @@ import { ValType } from '../wasm/types.js';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './module.js';
 import { LIBM } from './math-imports.js';
-import { MADE, belowFourGiB, fixedEnd, inFrame, placedIn, takeFrame, takeFrames }
-    from './memory.js';
+import { belowFourGiB, fixedEnd, inFrame, placedIn, takeFrame, takeFrames } from './memory.js';
+import { MADE } from './exit-vectors.js';
 import { registerLocal } from './width.js';
 import { atState, pageFlagsAt } from './bases.js';
 import { STORE_FLAGS } from '../runtime/pages.js';

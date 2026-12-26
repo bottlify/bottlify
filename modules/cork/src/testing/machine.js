@@ -25,9 +25,9 @@ import { PAGE, Tables, apicWord, basesOf, closeFramesPastRam, executorBytes, exe
     tablesSize, writeStackBounds } from '../runtime/layout.js';
 import { PageFlag, createPageTable } from '../runtime/pages.js';
 import { ANY_TOP, createEntries } from '../runtime/entries.js';
-import { SHAPE } from '../emit/x87.js';
+import { SHAPE } from '../emit/exit-vectors.js';
 import { isX87 } from '../emit/x87-stack.js';
-import { FIXED_FRAME_MISS, PRECISION, STACK_FRAME_MISS } from '../emit/memory.js';
+import { FIXED_FRAME_MISS, PRECISION, STACK_FRAME_MISS } from '../emit/exit-vectors.js';
 import { eflagsOf, setEflags } from '../emit/flags.js';
 import { placeFrames, readPlaced, writePlaced } from './frames.js';
 import { mapOf } from '../runtime/transfer-checks.js';
