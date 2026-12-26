@@ -10,7 +10,8 @@
  * (its textures found once, its bindings one kept set) is never an old picture. Seeded frames of
  * many draws, each into a cell of its own out of up to three one-texel textures, with one thing
  * changed between two draws or nothing: one stage's texture, a texture's texel, another texture in
- * its place, the shader. Played by the engine's own devices on the page's GPU
+ * its place, the level it is read from, a texture just drawn into, a cube, the shader or the fixed
+ * stage. Played by the engine's own devices on the page's GPU
  * (`kept-textures-draw.mjs`) through Direct3D 8 and 9 and OpenGL with ARB programs and with GLSL,
  * every cell held against the colour worked out here.
  *
@@ -27,7 +28,12 @@ const CELLS = 16;
 /** A cell's side in pixels: its middle is no edge's, however an API places a pixel's centre. */
 const CELL = 4;
 const SIZE = CELLS * CELL;
-const SLOTS = 6;
+/** Textures of one texel, then one of two levels and one that is drawn into. */
+const SLOTS = 7;
+const PLAIN = 5;
+const [LEVELLED, TARGET] = [5, 6];
+/** The stage of a cube, and those that read the first texture alone. */
+const CUBE = 2;
 const FRAMES = 3;
 
 /**
@@ -41,23 +47,59 @@ export function buildCase(seed){
     const below = (/** @type {number} */ n)=>Math.floor(random() * n);
     const rgb = ()=>[below(256), below(256), below(256)];
     const colours = Array.from({ length: SLOTS }, rgb);
+    const levels = [rgb(), rgb()];
+    colours[LEVELLED] = levels[0];
+    const cubes = [rgb(), rgb()];
+    let cube = 0;
     const stages = [0, 1, 2];
     let shader = 0;
     /** @type {any[][]} */
-    let steps = [...colours.map((colour, slot)=>['make', slot, colour]),
+    let steps = [...colours.slice(0, PLAIN).map((colour, slot)=>['make', slot, colour]),
+        ['levelled', LEVELLED, levels], ['into', TARGET, colours[TARGET]],
+        ...cubes.map((colour, slot)=>['cube', slot, colour]),
         ...stages.map((slot, stage)=>['bind', stage, slot]), ['shader', shader]];
+    /** What a draw under the state as it is leaves. */
+    const drawn = ()=>(shader === CUBE ? cubes[cube] : shader > 0 ? colours[stages[0]]
+        : stages.map((slot, channel)=>colours[slot][channel]));
+    const bind = (/** @type {number} */ stage, /** @type {number} */ slot)=>{
+        stages[stage] = slot;
+        // A cube takes the first stage of Direct3D until its shader goes.
+        if (stage > 0 || shader !== CUBE)
+        {
+            steps.push(['bind', stage, slot]);
+        }
+    };
     const change = ()=>{
         const kind = random();
-        const slot = below(SLOTS);
-        if (kind < 0.25)
+        const slot = below(PLAIN);
+        if (kind < 0.2)
         {
             return;
         }
-        if (kind < 0.75)
+        if (kind < 0.55)
         {
-            const stage = below(3);
-            stages[stage] = slot;
-            steps.push(['bind', stage, slot]);
+            bind(below(3), below(SLOTS));
+        }
+        else if (kind < 0.62)
+        {
+            const level = below(2);
+            colours[LEVELLED] = levels[level];
+            steps.push(['level', LEVELLED, level]);
+        }
+        else if (kind < 0.72)
+        {
+            // Not while it is read, which no API answers for; and often read at once after.
+            const was = [...stages];
+            stages.forEach((held, stage)=>held === TARGET && bind(stage, slot));
+            const cleared = below(2) === 0 ? rgb() : null;
+            colours[TARGET] = cleared ?? [...drawn()];
+            steps.push(['into', TARGET, cleared]);
+            was.forEach((held, stage)=>held === TARGET && below(3) > 0 && bind(stage, TARGET));
+        }
+        else if (kind < 0.75)
+        {
+            cube = below(2);
+            shader === CUBE && steps.push(['bindCube', cube]);
         }
         else if (kind < 0.85)
         {
@@ -70,12 +112,21 @@ export function buildCase(seed){
             // go on sampling the old one, OpenGL none.
             colours[slot] = rgb();
             steps.push(['make', slot, colours[slot]]);
-            stages.forEach((held, stage)=>held === slot && steps.push(['bind', stage, slot]));
+            stages.forEach((held, stage)=>held === slot && bind(stage, slot));
         }
         else
         {
-            shader = 1 - shader;
+            const was = shader;
+            shader = (shader + 1 + below(4)) % 5;
             steps.push(['shader', shader]);
+            if (shader === CUBE)
+            {
+                steps.push(['bindCube', cube]);
+            }
+            else if (was === CUBE)
+            {
+                bind(0, stages[0]);
+            }
         }
     };
     /** @type {any[][][]} */
@@ -89,8 +140,7 @@ export function buildCase(seed){
         {
             change();
             steps.push(['draw', cell]);
-            cells.push(shader === 1 ? [...colours[stages[0]]]
-                : stages.map((slot, channel)=>colours[slot][channel]));
+            cells.push([...drawn()]);
         }
         frames.push(steps);
         wanted.push(cells);
