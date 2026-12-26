@@ -60,6 +60,7 @@ import {
 import { ASTC_BLOCKS, BLOCK_BYTES } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { UniformSlot, resourceId } from '../webgpu/internal/bindings.js';
+import { ObjectCache } from '../webgpu/internal/object-cache.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
 import { MetSet, createSetsMet } from './sets-met.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
@@ -1077,16 +1078,21 @@ export function createGpuRenderer(services){
         return false;
     };
 
-    /** @type {Map<string, Promise<any>>} */
-    const pipelines = new Map();
     /**
-     * A draw's generated source, by the same key its pipeline is cached under.
+     * The pipelines built, those no draw asked for lately let go of: a key names a program by
+     * its version, so what was built for one deleted, or given another text, is never asked for.
+     *
+     * @type {ObjectCache<string, Promise<any>>}
+     */
+    const pipelines = backend.createCache('pipeline');
+    /**
+     * A draw's generated source, by the same key its pipeline is cached under, and as long.
      * The pipeline is built from the source once; without this the source was
      * still built for every draw, which is per-draw work for identical state.
      *
-     * @type {Map<string, { generated: ReturnType<typeof generateDraw>, plan: BindPlan }>}
+     * @type {ObjectCache<string, { generated: ReturnType<typeof generateDraw>, plan: BindPlan }>}
      */
-    const generatedDraws = new Map();
+    const generatedDraws = new ObjectCache('pipeline', { frames: backend.frames });
     /** By descriptor's content, as its JSON string was before. @type {ValueMap<any>} */
     const samplers = new ValueMap();
     const stats = {
@@ -8119,13 +8125,14 @@ export function createGpuRenderer(services){
         }
         const code = firstMask | (depth ? 16 : 0) | stencilMask << 5;
         const known = byMask?.get(code);
-        const state = known !== undefined && pipelines.has(known) ? null : { targetFormat,
+        const kept = known === undefined ? undefined : pipelines.get(known);
+        const state = kept !== undefined ? null : { targetFormat,
             depthFormat: target.depthFormat, colourMask: firstMask, depth, stencilMask,
             targets: target.flipped ? clearedTargets(target, request, colourMask) : undefined };
         const key = known ?? clearKey(/** @type {any} */ (state));
         byMask?.set(code, key);
         // Its source and descriptor only where the key has no pipeline yet, as `record`'s.
-        const pipeline = pipelines.get(key) ?? pipelineFor(key,
+        const pipeline = kept ?? pipelines.get(key) ?? pipelineFor(key,
             generateClear(state?.targets?.length ?? 1), clearDescriptor(/** @type {any} */ (state)),
             NO_TEXTURE_PLAN);
         // The recording's own, as a draw's (`record`), its block written in its own record.
@@ -9782,7 +9789,7 @@ export function createGpuRenderer(services){
             // among it.
             keptTexels: texelStore.figures(),
             texelsHeld: texelStore.line(),
-            resident: pipelines.size,
+            resident: pipelines.stats().held,
             samplers: samplers.size,
             keptSpares: { count: keptSpares.length, bytes: keptSpareBytes },
             unflushed,
