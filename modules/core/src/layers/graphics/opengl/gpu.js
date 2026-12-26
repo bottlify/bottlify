@@ -6227,16 +6227,15 @@ export function createGpuRenderer(services){
         {
             return 0;
         }
-        /** @type {number[]} */
-        const counts = [];
+        let fewest = Infinity;
         for (const attachment of bound.fbo.attachments.values())
         {
             if (attachment.kind === 'texture' && attachment.layered)
             {
-                counts.push(attachmentLayers(attachment));
+                fewest = Math.min(fewest, attachmentLayers(attachment));
             }
         }
-        return counts.length > 0 ? Math.max(1, Math.min(...counts)) : 0;
+        return fewest === Infinity ? 0 : Math.max(1, fewest);
     };
 
     /**
@@ -7723,7 +7722,7 @@ export function createGpuRenderer(services){
 
     /**
      * What a read of the framebuffer reads: the read framebuffer's read
-     * buffer, or the window's back buffer.
+     * buffer, or the window's back buffer. One record, filled again by the next.
      *
      * @param {DrawableSurfaces} surfaces @param {any} readFbo @param {Recording} recording
      * @returns {{ view: any, width: number, height: number, flipped: boolean } | null}
@@ -7731,8 +7730,7 @@ export function createGpuRenderer(services){
     const sourceOf = (surfaces, readFbo, recording)=>{
         if (!readFbo)
         {
-            return { view: surfaces.colour, width: surfaces.width, height: surfaces.height,
-                flipped: false };
+            return sourceIs(surfaces.colour, surfaces.width, surfaces.height, false);
         }
         const attachment = readFbo.attachments.get(readFbo.readBuffer);
         const image = attachment ? attachmentImage(attachment) : null;
@@ -7740,8 +7738,17 @@ export function createGpuRenderer(services){
         {
             return null;
         }
-        return { view: attachmentView(attachment, recording, false), width: image.width,
-            height: image.height, flipped: true };
+        return sourceIs(attachmentView(attachment, recording, false), image.width, image.height,
+            true);
+    };
+    const sourceNow = { view: /** @type {any} */ (null), width: 0, height: 0, flipped: false };
+    /** @param {any} view @param {number} width @param {number} height @param {boolean} flipped */
+    const sourceIs = (view, width, height, flipped)=>{
+        sourceNow.view = view;
+        sourceNow.width = width;
+        sourceNow.height = height;
+        sourceNow.flipped = flipped;
+        return sourceNow;
     };
 
     /**
@@ -8259,7 +8266,7 @@ export function createGpuRenderer(services){
         const count = countAwaited(recording);
         if (count)
         {
-            return count.then(()=>replay(recording, colour, shown, read));
+            return replayAfter(count, recording, colour, shown, read);
         }
         const show = shown ? showPipeline() : null;
         const listed = recording.pipelines;
@@ -8271,12 +8278,22 @@ export function createGpuRenderer(services){
         {
             if (!outcomes.has(listed.items[k]))
             {
-                return waitForPipelines(listed, k)
-                    .then(()=>submit(recording, colour, shown, show, read));
+                return submitAfter(waitForPipelines(listed, k), recording, colour, shown, show,
+                    read);
             }
         }
         return submit(recording, colour, shown, show, read);
     };
+
+    // Apart, as their closures would make a scope for every frame replayed.
+    /** @param {Promise<any>} count @param {Recording} recording @param {any} colour
+     * @param {any} shown @param {any} read */
+    const replayAfter = (count, recording, colour, shown, read)=>
+        count.then(()=>replay(recording, colour, shown, read));
+    /** @param {Promise<any>} made @param {Recording} recording @param {any} colour
+     * @param {any} shown @param {any} show @param {any} read */
+    const submitAfter = (made, recording, colour, shown, show, read)=>
+        made.then(()=>submit(recording, colour, shown, show, read));
 
     /**
      * @param {Recording} recording @param {any} colour @param {any} shown
@@ -8679,11 +8696,14 @@ export function createGpuRenderer(services){
             freeRecording(recording);
             return undefined;
         }
-        return copied().then(shot=>{
-            freeRecording(recording);
-            return shot;
-        });
+        return freedWith(copied(), recording);
     };
+    /** Apart, as its closure would make a scope for every frame with nothing copied out.
+     * @param {Promise<any>} shot @param {Recording} recording */
+    const freedWith = (shot, recording)=>shot.then(read=>{
+        freeRecording(recording);
+        return read;
+    });
 
     /**
      * Finish draws that need their submitted results before they can be released.
@@ -9303,6 +9323,7 @@ export function createGpuRenderer(services){
                 height: source.height, format: source.view.format,
                 mipLevel: attachment?.kind === 'texture' ? attachment.level : 0,
                 layer: attachment?.kind === 'texture' ? attachment.face : 0 };
+            const { flipped } = source;
             const swapped = read.format === COLOUR_FORMAT;
             if (!swapped && read.format !== TEXTURE_FORMAT)
             {
@@ -9323,7 +9344,7 @@ export function createGpuRenderer(services){
                     {
                         continue;
                     }
-                    const line = source.flipped ? y : taken.height - 1 - y;
+                    const line = flipped ? y : taken.height - 1 - y;
                     for (let column = 0; column < width; column++)
                     {
                         const x = rect.x + column;
