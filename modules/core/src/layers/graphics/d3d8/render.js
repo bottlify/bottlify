@@ -6359,7 +6359,8 @@ export function createRenderer(options){
         const { format, width, height, inspect } = reading;
         const texels = texelsFrom(reading.address, format, width, reading.rows, reading.pitch,
             reading.native, reading.output, reading.keepsBlocks, into);
-        if (inspect !== null && width * height <= 16)
+        // For a dump alone: a game that writes a small level each frame paid for every one.
+        if (inspect !== null && dumpDraws && width * height <= 16)
         {
             (inspect.tails ??= {})[reading.mipLevel] = [...texels];
         }
@@ -7097,7 +7098,7 @@ export function createRenderer(options){
                 const texel = FORMAT_INFO[record.format]?.bytesPerPixel ?? 0;
                 // A rectangle's rows alone, read and widened, where all of the
                 // level is not wanted here: a dump takes the whole of it, and
-                // a level small enough keeps its texels whole (`tails`).
+                // so does a level too small for its rows to be worth picking.
                 if (part && part.right > part.left && part.bottom > part.top && texel > 0
                     && part.right <= width && part.bottom <= height
                     && !dumpDraws && width * height > 16)
