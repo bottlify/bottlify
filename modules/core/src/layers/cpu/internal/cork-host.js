@@ -4105,7 +4105,7 @@ export function createCorkHost(config){
         // Past the top its code was made to know, which may have risen since.
         followTop();
         const at = eip();
-        const ran = interpretJs(at, 1, true, false, false);
+        const ran = interpretJs(at, 1, true, false, false, 'a fault raised again');
         if (flat && spaceRun !== null && ran > 0)
         {
             noteStray(at);
@@ -4202,7 +4202,8 @@ export function createCorkHost(config){
         // entry ran a self-patching routine's whole caller in it.
         if (wasmTier === null || force)
         {
-            return interpretJs(address, budget, force, jumpedIn, force && long);
+            return interpretJs(address, budget, force, jumpedIn, force && long,
+                wasmTier === null ? 'no tier' : trapFlag() ? 'trap flag' : 'forced step');
         }
         // Long mode's own interpreter is no faster start than the tier: none
         // runs before it.
@@ -4213,7 +4214,7 @@ export function createCorkHost(config){
             if (left > 0 && !wasmTier.started())
             {
                 const retired = interpretJs(address, Math.min(budget, left), false, jumpedIn,
-                    false);
+                    false, 'first stretch');
                 account.work += retired;
                 return retired;
             }
@@ -4323,7 +4324,7 @@ export function createCorkHost(config){
                     break;
                 }
                 import.meta.BOTTLIFY_DIAGNOSTICS !== false && leftInstructions?.note(at);
-                retired += tierFallback(at, left, false, false, true);
+                retired += tierFallback(at, left, false, false, true, 'left by the tier');
                 if (halted || stopped || trapFlag() || runtime.entryOf(eip(), x87Top()) >= 0)
                 {
                     break;
@@ -4406,9 +4407,10 @@ export function createCorkHost(config){
      *
      * @param {number} address @param {number} budget @param {boolean} force
      * @param {boolean} jumpedIn @param {boolean} once
+     * @param {string} why  what it is given it for (`left-instructions.js`)
      * @returns {number}
      */
-    const interpretJs = (address, budget, force, jumpedIn, once)=>{
+    const interpretJs = (address, budget, force, jumpedIn, once, why)=>{
         const state = interpreter ??= openInterpreter();
         state.syncIn();
         startInterpreter(long && address < 0 ? address >>> 0 : address);
@@ -4452,6 +4454,8 @@ export function createCorkHost(config){
         {
             runtime.addWork(state.work - workBefore);
         }
+        import.meta.BOTTLIFY_DIAGNOSTICS !== false
+            && leftInstructions?.ran(why, state.retired - before);
         return settle(state, state.retired - before, thrown);
     };
 
@@ -4487,7 +4491,8 @@ export function createCorkHost(config){
     // ordinary dispatch and fallback stay in place, with no test at each exit.
     /** @type {typeof interpretJs} */
     const tierFallback = trace
-        ? at=>trace.runAs('wasm', ()=>interpretJs(at, 1, true, false, true)) : interpretJs;
+        ? at=>trace.runAs('wasm', ()=>interpretJs(at, 1, true, false, true, 'store watch'))
+        : interpretJs;
     const runner = trace ? {
         /** @param {number} entry @param {number} budget */
         run(entry, budget){
@@ -4495,7 +4500,7 @@ export function createCorkHost(config){
             if (exit.kind === 'watch')
             {
                 const stepped = trace.runAs('translated', ()=>interpretJs(eip(), 1, true,
-                    false, true));
+                    false, true, 'store watch'));
                 exit.retired += stepped;
                 if (!stepped)
                 {
@@ -6657,6 +6662,8 @@ export function createCorkHost(config){
         /** What the wasm interpreter left to the JavaScript one, the most met first; null in a
          * run that keeps no timings. */
         leftInstructions: ()=>leftInstructions?.report() ?? null,
+        /** What the JavaScript interpreter ran, by why. */
+        ranInJs: ()=>leftInstructions?.ranBy() ?? null,
         /** The last thirty-two interpreted run starts (a jump's target, or where
          * straight-line code resumed) with their first bytes, oldest first, two
          * per string. */

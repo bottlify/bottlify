@@ -23,3 +23,12 @@ test('an instruction left is named by its prefixes, opcode and group, the most m
     // At 32 bits 48 is an instruction of its own.
     assert.deepEqual(counted([[0x48, 0x0f]], false), ['48: 1']);
 });
+
+test('what the JavaScript interpreter ran is told apart by why it was given it', ()=>{
+    const left = createLeftInstructions(()=>0x90, false);
+    left.ran('first stretch', 900);
+    left.ran('forced step', 1);
+    left.ran('forced step', 1);
+    assert.deepEqual(left.ranBy(), { 'first stretch': { runs: 1, instructions: 900 },
+        'forced step': { runs: 2, instructions: 2 } });
+});
