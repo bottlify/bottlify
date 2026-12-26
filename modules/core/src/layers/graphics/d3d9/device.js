@@ -68,6 +68,7 @@ import {
     surfaceBytes, surfacePitch, videoPoolAllowed, holdsStencil,
 } from './constants.js';
 import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
+import { createOwedStates, settlingFirst } from '../d3d8/owed-states.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { DrawMarks } from '../d3d8/draw-marks.js';
 import { createStageProcessing } from '../d3d8/stage-processing.js';
@@ -89,7 +90,7 @@ import {
     volumeLevelCount,
 } from './validity.js';
 import { createAdditionalChain } from './swapchain.js';
-import { runCommands } from './commands.js';
+import { commandSlot, runCommands } from './commands.js';
 import { commandRefusals } from '../d3d8/commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
@@ -2752,6 +2753,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     const refusedCommand = commandRefusals(report);
+    /** What the ring's calls are made on: the device, or its methods with no settling first. */
+    let ringDevice = /** @type {any} */ (null);
+    /** The states of the ring owed to a device that only records, null where one draws. */
+    let owed = /** @type {ReturnType<typeof createOwedStates> | null} */ (null);
     const device = {
         caps,
         get refCount(){
@@ -3074,8 +3079,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             textures.begin();
             try
             {
-                return runCommands(/** @type {any} */ (device), records, objects,
-                    refusedCommand, from, to);
+                return runCommands(ringDevice, records, objects,
+                    refusedCommand, from, to, null, owed);
             }
             finally
             {
@@ -5683,6 +5688,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         count: explicitCount(),
         // Neither is legal while another block is recording.
         capture: ()=>{
+            owed?.settle();
             if (recording)
             {
                 return D3DERR_INVALIDCALL;
@@ -5691,6 +5697,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return D3D_OK;
         },
         apply: ()=>{
+            owed?.settle();
             if (recording)
             {
                 return D3DERR_INVALIDCALL;
@@ -5869,6 +5876,18 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         'CreateDepthStencilSurface', 'CreateOffscreenPlainSurface', 'CreateVertexBuffer',
         'CreateIndexBuffer', 'CreateAdditionalSwapChain',
     ]);
+    ringDevice = device;
+    if (services.renderedElsewhere === true)
+    {
+        ringDevice = settlingFirst(device, ()=>owed?.settle());
+        const files = { Vertex: vertexConstants, Pixel: pixelConstants };
+        owed = createOwedStates({ commandSlot }, ringDevice, Object.fromEntries(
+            Object.entries(files).flatMap(([stage, { floats, ints, bools }])=>[
+                [`Set${stage}ShaderConstantF`, [floats.length / 4, 4, 'floats']],
+                [`Set${stage}ShaderConstantI`, [ints.length / 4, 4, 'ints']],
+                [`Set${stage}ShaderConstantB`, [bools.length, 1, 'words']]])),
+        refusedCommand, ['SetVertexShader', 'SetRenderTarget', 'SetDepthStencilSurface']);
+    }
     return device;
 }
 

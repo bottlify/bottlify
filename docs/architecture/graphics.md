@@ -378,6 +378,11 @@ flowchart TB
   reaches the graphics thread in parts while the program builds it - only where no routine
   holds the device's lock then: one may be stopped on a held page that the engine's thread
   would answer only after the wait gave up.
+  With a graphics worker the engine's own device makes no call of the ring that only sets a render,
+  stage or sampler state, a matrix or shader constants: it lays the values down in the ring's order
+  and makes one call a state when something there may read them, a getter that reaches the host, a
+  state block, a reset (`d3d8/owed-states.js`). The states a draw reads there, the fill and shade
+  modes and the scissor's switch, are set at once.
   With several executors the routine and the host may run on different cores, and a host that
   reorders stores (arm64) may show one core's stores to another out of order. So a routine
   lets the device's lock go with a locked instruction and publishes a record's length, its last

@@ -62,6 +62,7 @@ import {
 } from './drawn.js';
 import { storageCalls } from './storages.js';
 import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js';
+import { createOwedStates, settlingFirst } from './owed-states.js';
 import { processStreams } from './process.js';
 import { createBufferLocks } from './buffer-locks.js';
 import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
@@ -1750,6 +1751,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     };
 
     const refusedCommand = commandRefusals(reportOnce);
+    /** What the ring's calls are made on: the device, or its methods with no settling first. */
+    let ringDevice = /** @type {any} */ (null);
+    /** The states of the ring owed to a device that only records, null where one draws. */
+    let owed = /** @type {ReturnType<typeof createOwedStates> | null} */ (null);
     const device = {
         caps,
         get refCount(){
@@ -2010,8 +2015,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             textures.begin();
             try
             {
-                return D3D8_COMMANDS.runCommands(device, records, objects,
-                    refusedCommand, from, to);
+                return D3D8_COMMANDS.runCommands(ringDevice, records, objects,
+                    refusedCommand, from, to, null, owed);
             }
             finally
             {
@@ -4012,6 +4017,16 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         'CreateCubeTexture', 'CreateRenderTarget', 'CreateDepthStencilSurface',
         'CreateImageSurface', 'CreateVertexBuffer', 'CreateIndexBuffer',
     ]);
+    ringDevice = device;
+    if (services.renderedElsewhere === true)
+    {
+        ringDevice = settlingFirst(device, ()=>owed?.settle());
+        // SetVertexShader sets the constants its declaration carries: it settles.
+        owed = createOwedStates(D3D8_COMMANDS, ringDevice, {
+            SetVertexShaderConstant: [vertexConstants.floats.length / 4, 4],
+            SetPixelShaderConstant: [pixelConstants.floats.length / 4, 4],
+        }, refusedCommand);
+    }
     return device;
 }
 
