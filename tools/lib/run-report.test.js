@@ -403,7 +403,10 @@ test('what a run went on making is a line a minute, and what each reason met mor
         deaths: { written: { regions: 1, bytes: 0, never: 0, neverBytes: 0, alongBytes: 0,
             againBytes: 0 },
         moved: { regions: 4, bytes: 2 << 20, never: 1, neverBytes: 1 << 20,
-            alongBytes: 1 << 19, againBytes: 1 << 20 } } } }),
+            alongBytes: 1 << 19, againBytes: 1 << 20 } } },
+    modules: { made: 5, gone: 3, minutes: { 0: { made: 5, gone: 3 } }, why: { moved: { modules: 2,
+        bytes: 1 << 20, regions: 5, single: 1, mixed: 1, seconds: 9 }, written: { modules: 1,
+        bytes: 0, regions: 1, single: 1, mixed: 0, seconds: 2 } } } }),
     ['minute 0: new 3 (2 KB of code), 1 of them stored; relinked 2',
         'minute 4: calls 1 (1 KB of code)', 'often at 401000: calls x5, new x1',
         'often at 402000: calls x2',
@@ -412,7 +415,12 @@ test('what a run went on making is a line a minute, and what each reason met mor
         'died, moved: 4 regions, 2.0 MiB; never entered 1, 1.0 MiB; not asked for 0.5; moved '
             + 'before 1.0',
         'died, written: 1 regions, 0.0 MiB; never entered 0, 0.0 MiB; not asked for 0.0; moved '
-            + 'before 0.0']);
+            + 'before 0.0',
+        'modules made 5, gone 3, held 2', 'modules of minute 0: made 5, gone 3',
+        'gone, its last region moved: 2 modules, 1.0 MiB, 2.5 regions each, 1 of one region, '
+            + '1 for several reasons, here 4.5 s',
+        'gone, its last region written: 1 modules, 0.0 MiB, 1.0 regions each, 1 of one region, '
+            + '0 for several reasons, here 2.0 s']);
 });
 
 test('the held regions are told by why they were made, those never entered first', ()=>{
