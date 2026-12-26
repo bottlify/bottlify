@@ -1013,7 +1013,6 @@ export function createShadow(deps){
             blocks.delete(buffer);
             lockedInGuest.delete(buffer);
             renamedPending.delete(buffer);
-            resource.renamed = undefined;
             if (!adopted.delete(buffer))
             {
                 giveBlock(buffer, BUFFER.SIZE);

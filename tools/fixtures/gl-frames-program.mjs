@@ -168,8 +168,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
             const nameIn = names=>[0xff, 0x34, 0xb5, ...u32(at(names))];
             /** lea eax, [names + esi * 4]; push eax @param {string} names */
             const place = names=>[0x8d, 0x04, 0xb5, ...u32(at(names)), 0x50];
-            // What it names is in the data of a program that makes alone.
-            const madeDraw = !makes ? [] : [
+            const madeDraw = ()=>[
                 ...place('buffers'), ...extension('glDeleteBuffersARB', [1]),
                 ...place('buffers'), ...extension('glGenBuffersARB', [1]),
                 ...nameIn('buffers'), ...extension('glBindBufferARB', [GL.ARRAY_BUFFER]),
@@ -187,7 +186,7 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 0x46, 0x83, 0xe6, KEPT - 1, //                          inc esi; and esi, KEPT - 1
                 0x4b, //                                                dec ebx
             ];
-            const draw = makes ? madeDraw : buffered ? bufferedDraw : [
+            const draw = makes ? madeDraw() : buffered ? bufferedDraw : [
                 ...call(iat, 'glLoadMatrixf', [at('matrix')]),
                 ...call(iat, 'glColor4f', [f(1), f(0.5), f(0.25), f(1)]),
                 0xff, 0x35, ...u32(at('texture')), //                   push [texture]

@@ -171,6 +171,26 @@ export function createBindingCache(options){
             }
         } });
     let words = new Int32Array(64);
+    const DESCRIPTOR = { label: /** @type {string | undefined} */ (undefined),
+        layout: /** @type {any} */ (null), entries: /** @type {any} */ (null) };
+    /** The first of the entries, handed on at once. @type {any[]} */
+    const some = [];
+    /** @param {any[]} entries @param {number} length */
+    const firstOf = (entries, length)=>{
+        if (entries.length === length)
+        {
+            return entries;
+        }
+        if (some.length !== length)
+        {
+            some.length = length;
+        }
+        for (let index = 0; index < length; index++)
+        {
+            some[index] = entries[index];
+        }
+        return some;
+    };
     /** The kind of the first object met for the first time in the key being made. */
     let fresh = '';
 
@@ -222,8 +242,6 @@ export function createBindingCache(options){
 
     /** The group found last for each place, most often the next draw's too. @type {KeptGroup[]} */
     const lastAt = [];
-    /** The entries a group is of, where its caller's list is longer. @type {any[]} */
-    const firstOf = [];
 
     return {
         /**
@@ -258,19 +276,12 @@ export function createBindingCache(options){
             }
             const kind = fresh === '' ? 'combination' : fresh;
             stats.missedFor[kind] = (stats.missedFor[kind] ?? 0) + 1;
-            // The entries are the caller's to write over: a device reads them as the group is
-            // made and keeps none.
-            let own = entries;
-            if (entries.length !== length)
-            {
-                own = firstOf;
-                own.length = length;
-                for (let k = 0; k < length; k++)
-                {
-                    own[k] = entries[k];
-                }
-            }
-            const group = options.device.createBindGroup({ label, layout, entries: own });
+            // The browser reads them at the call, and keeps none.
+            DESCRIPTOR.label = label;
+            DESCRIPTOR.layout = layout;
+            DESCRIPTOR.entries = firstOf(entries, length);
+            const group = options.device.createBindGroup(DESCRIPTOR);
+            DESCRIPTOR.layout = DESCRIPTOR.entries = null;
             const made = { words: words.slice(0, count), group, next: undefined };
             if (first === undefined)
             {

@@ -41,7 +41,7 @@ const roomsThatClose = ()=>{
     /** The backend's rooms, a mapped buffer's bytes among them. */
     scratches: (/** @type {string} */ name)=>{
         const scratch = testScratch(name);
-        return { ...scratch, bytes: (/** @type {number} */ length)=>{
+        return { shown: ()=>scratch.shown(), release: ()=>scratch.release(), bytes: (/** @type {number} */ length)=>{
             if (door.closed)
             {
                 throw Object.assign(new Error(`no room for ${name}`), { name: 'NoRoom' });

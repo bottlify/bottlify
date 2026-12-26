@@ -192,7 +192,4 @@ gatePairs(side, {
     mciGetDeviceID: (s, text)=>s.call('mciGetDeviceID', s.put(s.kept(text))),
     mciGetDeviceIDFromElementID: (s, text)=>
         s.call('mciGetDeviceIDFromElementID', 1, s.put(text)),
-}, 23, {
-    mmioOpen: 'mmio lays MMIOINFO out for a 32-bit process and cuts a block it allocates',
-    mmioRename: 'the same',
-});
+}, 23);

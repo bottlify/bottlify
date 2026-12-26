@@ -45,7 +45,7 @@ class CountedByTheApi {
 
     /**
      * @param {{ withdraw: (api: any) => void, cells: CountCells | null,
-     *     levels: WeakMap<object, CountedByTheApi[]>,
+     *     levels: WeakMap<object, CountedByTheApi[]>, unbound: CountedByTheApi[],
      *     wholeOf: (api: any) => CountedByTheApi | null,
      *     settleOwed: () => unknown }} shared  `withdraw` removes every interface on a late
      *     unbind; `levels` the published ones that share a container's count, `wholeOf` how the
@@ -77,6 +77,11 @@ class CountedByTheApi {
      * the object -- is made first.
      */
     #settle(){
+        const { unbound } = this.#shared;
+        while (unbound.length > 0)
+        {
+            /** @type {CountedByTheApi} */ (unbound.pop()).endUnbound();
+        }
         this.#seat.api.settleGuestRefs?.(this.#seat.pointers);
     }
 
@@ -249,6 +254,11 @@ class CountedByTheApi {
     }
 
     #afterUnbind(){
+        this.#shared.unbound.push(this);
+    }
+
+    /** What an unbinding ended, once the call that unbound it is over (`createPublisher`). */
+    endUnbound(){
         const { api } = this.#seat;
         if (api.destroyed === true && !this.#gone)
         {
@@ -416,6 +426,10 @@ export function createPublisher({ publishInterface, unpublishInterface, cells, c
     };
 
     const shared = { withdraw: (/** @type {any} */ api)=>publisher.unpublish(api),
+        // Ended by an unbinding, in the middle of a device's call: what their end sets off (a
+        // ring played, records for the graphics thread) waits for the next AddRef or Release,
+        // which is the program's own. No more than a device binds: each took a Release to get here.
+        unbound: /** @type {CountedByTheApi[]} */ ([]),
         levels: new WeakMap(), wholeOf: (/** @type {any} */ api)=>
             /** @type {any} */ (publisher.adapterFor(api)?.counts) ?? null,
         cells: cells ?? null, settleOwed };

@@ -532,6 +532,9 @@ export function describeSnapshot(shot, rect){
     return `${points.map(([x, y])=>at(x, y)).join(',')} distinct=${seen.size}`;
 }
 
+/** The store of no buffer. @type {{ data: Uint8Array, size: number }} */
+const NO_STORE = { data: EMPTY_STORE, size: 0 };
+
 /** @returns {boolean} whether a texture is alive in no context */
 const nobodys = ()=>false;
 
@@ -1581,8 +1584,6 @@ export function createGpuRenderer(services){
      * @property {ReturnType<typeof createBufferReads>} reads
      * @property {number} writtenIn  the frame it was last written in, or past every (`readsWhole`)
      * @property {number} wholeIn  the recording a draw was last taken to in
-     * @property {() => Uint8Array<ArrayBuffer>} source  the buffer's store
-     * @property {() => number} sourceSize  how much of it is its own
      */
     /** @type {WeakMap<import('./objects.js').BufferObject, BufferRecord>} */
     const buffers = new WeakMap();
@@ -3572,9 +3573,9 @@ export function createGpuRenderer(services){
         const record = buffers.get(buffer) ?? firstBufferRecord(buffer);
         BUFFER_BACKING.label = bufferLabel(buffer.name);
         BUFFER_BACKING.size = capacity;
-        BUFFER_BACKING.source = record.source;
-        BUFFER_BACKING.sourceSize = record.sourceSize;
+        BUFFER_BACKING.store = buffer;
         record.gpu = backend.createDynamicBuffer(BUFFER_BACKING);
+        BUFFER_BACKING.store = NO_STORE;
         record.size = buffer.size;
         record.reads.clear();
         record.writtenIn = stats.frames;
@@ -3600,22 +3601,19 @@ export function createGpuRenderer(services){
             | BufferUsage.STORAGE | BufferUsage.INDIRECT | BufferUsage.COPY_SRC
             | BufferUsage.COPY_DST,
         label: '',
-        source: ()=>EMPTY_STORE,
-        sourceSize: ()=>0,
+        // The one copy: a lock's bytes go from it to the queue, with no shadow beside it.
+        store: NO_STORE,
     };
     /**
      * The record of a buffer object met first. It stays the object's when the program deletes it
-     * and another buffer fills the object: its closures read whichever that is.
+     * and another buffer fills the object.
      *
      * @param {import('./objects.js').BufferObject} buffer @returns {BufferRecord}
      */
     const firstBufferRecord = buffer=>{
         /** @type {BufferRecord} */
         const record = { gpu: null, size: 0, reads: createBufferReads(isUnflushed), writtenIn: 0,
-            wholeIn: 0,
-            // The store is the one copy: a lock's bytes go from it to the queue, with no shadow
-            // beside it.
-            source: ()=>/** @type {Uint8Array<ArrayBuffer>} */ (buffer.data), sourceSize: ()=>buffer.size };
+            wholeIn: 0 };
         buffers.set(buffer, record);
         return record;
     };

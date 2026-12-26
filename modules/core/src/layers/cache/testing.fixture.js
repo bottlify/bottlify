@@ -85,16 +85,18 @@ let spaces = 0;
 export const freshSpace = (name, options)=>roomy.api.space(`${name}/${++spaces}`, options);
 
 /**
- * The scratches `testScratch` handed out, oldest first: a test's backend
+ * The scratches `testScratch` handed out by name, oldest first: a test's backend
  * lives for one test and keeps its scratch (a uniform ring's 4 MiB copy) for
  * its life, and a file of them would otherwise fill `roomy`.
  *
- * @type {import('./scratch.js').Scratch[]}
+ * @type {Map<string, import('./scratch.js').Scratch[]>}
  */
-const scratchesOut = [];
+const scratchesOut = new Map();
 
-/** Scratches out at once, at most: past them the oldest is let go of. */
+/** Scratches of a name out at once, at most: past them the oldest is let go of. */
 const SCRATCHES_AT_ONCE = 64;
+/** Of a buffer each, small, and one let go of under a buffer still there is another's next. */
+const OF_BUFFERS = 'webgpu/dynamic-buffer';
 
 /**
  * A scratch of `roomy`'s, as a layer's are of the run's cache: the oldest
@@ -104,12 +106,17 @@ const SCRATCHES_AT_ONCE = 64;
  * @param {string} name @returns {import('./scratch.js').Scratch}
  */
 export const testScratch = name=>{
-    while (scratchesOut.length >= SCRATCHES_AT_ONCE)
-    {
-        scratchesOut.shift()?.release();
-    }
     const one = roomy.api.scratch(name);
-    scratchesOut.push(one);
+    if (name !== OF_BUFFERS)
+    {
+        const out = scratchesOut.get(name) ?? [];
+        scratchesOut.set(name, out);
+        while (out.length >= SCRATCHES_AT_ONCE)
+        {
+            out.shift()?.release();
+        }
+        out.push(one);
+    }
     return one;
 };
 
