@@ -6,7 +6,7 @@
 
 /**
  * The tests that time what a page hears or sees against a clock - a worklet
- * taking sound a block at a time, the engine meeting its deadlines, and a measure whose
+ * taking sound a block at a time, the engine meeting its deadlines, an executor its slices, and a measure whose
  * number moves with when the code compiles (a worker's garbage) - run here,
  * one after another, where nothing else takes the processor from them: beside
  * the rest of the integration tests a gap was the neighbours', not the
@@ -16,6 +16,7 @@
 import { spawnSync } from 'node:child_process';
 
 const FILES = ['src/sound-delivery.itest.js',
+    'src/executors-fair.itest.js',
     'src/zero-garbage.itest.js',
     'src/layers/graphics/remote/worker-garbage.itest.js',
     'src/layers/graphics/remote/d3d9-garbage.itest.js'];
