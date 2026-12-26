@@ -68,5 +68,6 @@ export function viewportState(rect){
  * @param {{ width: number, height: number }} target
  * @returns {import('../contract.js').ViewportState}  shared by the targets of its size
  */
-export const fullTarget = target=>wholeViewports(target.width, target.height);
-const wholeViewports = bySize((width, height)=>viewportState({ x: 0, y: 0, width, height }));
+export const fullTarget = target=>wholeTarget(target.width, target.height);
+/** The same by its two numbers, for a device whose program changes targets all through a frame. */
+export const wholeTarget = bySize((width, height)=>viewportState({ x: 0, y: 0, width, height }));

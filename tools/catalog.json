@@ -989,7 +989,7 @@
    "category": "bench",
    "browser": false,
    "question": "What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, does the played frame ask the GPU what a device of its own asks, and how far is a draw by shader from the least it can cost?",
-   "command": "node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still] [--floor]",
+   "command": "node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still|appended] [--floor]",
    "tests": [],
    "sample": "remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3\nrun 1: engine 1.69 ms a frame (min 1.48, max 3.18); worker 3.44 ms a frame (min 2.84)\nrun 2: engine 2.20 ms a frame (min 1.82, max 3.03); worker 3.81 ms a frame (min 3.28)\nrun 3: engine 2.02 ms a frame (min 1.75, max 2.93); worker 3.53 ms a frame (min 3.14)\nallocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes, worker 299 bytes\n  engine   11 KB  readU32 pointers.fixture.js:123\n  engine    7 KB  subarray :0 <- window pointers.fixture.js:128\n  engine    3 KB  take write-stamps.js:31\n  engine    3 KB  commandObjects commands.js:291\n  engine    3 KB  call replay.js:1835\n  engine    2 KB  unwrap replay.js:882\n  worker   68 KB  constantBlocks programmable.js:197\n  worker   12 KB  splice :0 <- noteRead buffers.js:306\n  worker   12 KB  noteRead buffers.js:306\n  worker    3 KB  take write-stamps.js:31\n  worker    3 KB  get timeOrigin performance:154\n  worker    3 KB  sleptAsync bell.js:876",
    "source": "node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22",
@@ -2999,6 +2999,16 @@
    "command": "",
    "tests": [
     "tools/lib/draw-differences.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/report-buffers.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Of a run's saved report, or of two of them: which GPU buffers are held, by their labels, how much of it the program asked for, how much is ours past that, and what the spares of renames take (`node tools/lib/report-buffers.mjs <report.json> [<later>]`)",
+   "tests": [
+    "tools/lib/report-buffers.test.js"
    ]
   },
   {

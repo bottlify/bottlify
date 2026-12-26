@@ -95,7 +95,8 @@ export function alignOutward(start, end, alignment, into = { start: 0, end: 0 })
  * Until submission the new backing owes the old one's bytes except
  * where the queue wrote. The first write is usually the only one.
  * @typedef {{ start: number, end: number, more: Written | null }} Written
- * @typedef {Written & { gpu: any, at: number, size: number, from: any,
+ * `gpu` from its byte `base`: a buffer of its own, or a part of a `page` (`buffer-pages.js`).
+ * @typedef {Written & import('./buffer-pages.js').Part & { at: number, from: any,
  *     next: Backing | null }} Backing
  */
 
@@ -303,6 +304,12 @@ class Lease {
  *     shadow is kept, a lock's `data` is a view on it, and what an unlock names
  *     goes to the queue at once - the caller may change its copy after, and
  *     the queue keeps the bytes as they were at the unlock.
+ * @property {ReturnType<typeof import('./buffer-pages.js').createBufferPages>} [pages]  where its
+ *     backings are parts, for one with a `source` that draws read as vertices and indices alone
+ *     (`page`, `base`): asked for its `gpu`, it has one of its own from then on.
+ * @property {() => boolean} [makeRoom]  asked where no page has the room (`buffer-pages.js`): may
+ *     release other buffers, never the one that asks (`placing`)
+ * @property {(buffer: any, backing: Backing)=>void} [dropped]  takes a part no draw to come reads
  * @property {() => number} [sourceSize]  The store's length when its room can be
  *     larger. A rename sends only the store, padded through its last word.
  * @property {{ frame: number, sameOver: number, sameOverBytes: number }} [copied]
@@ -402,6 +409,10 @@ class DynamicBuffer {
     /** @type {Backing} */
     #live;
     #exposed = false;
+    /** Whether it was moved out of its page into a buffer of its own (`gpu`). */
+    #moved = false;
+    /** Whether it asks for a place in a page now: it is not to be released. */
+    placing = false;
     #id = nextDynamicId++;
     /** Whether its backend's list of buffers touched this frame holds it (`touched`). */
     touched = false;
@@ -430,8 +441,25 @@ class DynamicBuffer {
 
     /** @returns {Backing} */
     #allocate(){
-        const { device, usage, carry } = this.#options;
+        const { device, usage, carry, pages } = this.#options;
+        if (pages && !this.#moved)
+        {
+            /** @type {Backing} */
+            const part = { page: null, gpu: null, base: 0, at: -1, size: this.#capacity,
+                from: null, next: null, start: 0, end: 0, more: null };
+            this.placing = true;
+            try
+            {
+                pages.take(part, this.#options.makeRoom);
+            }
+            finally
+            {
+                this.placing = false;
+            }
+            return part;
+        }
         return {
+            page: null, base: 0,
             gpu: device.createBuffer({
                 label: `${this.label}#${this.#generation++}`,
                 size: this.#capacity,
@@ -481,12 +509,24 @@ class DynamicBuffer {
     /** @param {number} start @param {number} end */
     #noteRead(start, end){
         const frame = this.#frames.presents;
-        // Draws mostly read ranges at or past the last one, so the search
-        // starts from the end.
+        // The first range that starts past it. Appended draws read at the last one or past it;
+        // a level's draws out of one large buffer read in any order.
         let at = this.#readCount;
-        while (at > 0 && this.#reads[at - 1].start > start)
+        if (at > 0 && this.#reads[at - 1].start > start)
         {
-            at--;
+            let low = 0;
+            for (at--; low < at;)
+            {
+                const middle = (low + at) >>> 1;
+                if (this.#reads[middle].start > start)
+                {
+                    at = middle;
+                }
+                else
+                {
+                    low = middle + 1;
+                }
+            }
         }
         if (at > 0 && this.#reads[at - 1].end >= start)
         {
@@ -595,7 +635,9 @@ class DynamicBuffer {
         {
             return;
         }
-        if (this.#options.carry)
+        // No copy goes from one part of a page into another: WebGPU has none within a buffer. Its
+        // source is sent again, which a small one's is soon.
+        if (this.#options.carry && !this.#live.page)
         {
             // Before the first upload both backings read as zero.
             // Once the device has seen one it may have written it itself.
@@ -670,8 +712,8 @@ class DynamicBuffer {
         const whole = Math.min(range.start + bytes, length - length % this.#alignment);
         if (whole > range.start)
         {
-            this.#options.queue.writeBuffer(this.#live.gpu, range.start, data, range.start,
-                whole - range.start);
+            this.#options.queue.writeBuffer(this.#live.gpu, this.#live.base + range.start, data,
+                range.start, whole - range.start);
         }
         if (whole < range.start + bytes)
         {
@@ -679,7 +721,8 @@ class DynamicBuffer {
             if (length > whole)
             {
                 const padded = paddedTail(data, whole, this.#alignment, length);
-                this.#options.queue.writeBuffer(this.#live.gpu, whole, padded, 0, this.#alignment);
+                this.#options.queue.writeBuffer(this.#live.gpu, this.#live.base + whole, padded,
+                    0, this.#alignment);
                 bytes += this.#alignment;
             }
         }
@@ -712,7 +755,45 @@ class DynamicBuffer {
 
     get gpu(){
         this.#exposed = true;
+        this.#live.page && this.#moveOut();
         return this.#live.gpu;
+    }
+
+    /** The buffer its live backing is in, from `base` on: for a vertex or an index buffer alone,
+     * and asked again at each draw, as a rename is another. */
+    get page(){
+        return this.#live.gpu;
+    }
+
+    get base(){
+        return this.#live.base;
+    }
+
+    /** Out of its page for good: whoever asks for a `gpu` may write it on the device, bind it
+     * where a page may not be, or keep it. Draws recorded read the part they were given. */
+    #moveOut(){
+        this.flush();
+        this.#live.at = this.#frames.presents;
+        this.#dropAll();
+        this.#moved = true;
+        this.#live = this.#allocate();
+        this.#readIn = -1;
+        this.#readCount = 0;
+        this.#dirtyStart = 0;
+        this.#dirtyEnd = this.#capacity;
+        this.flush();
+        this.#touch();
+    }
+
+    /** Every part it has, to go once no frame reads it. */
+    #dropAll(){
+        const { dropped } = this.#options;
+        for (const backing of this.#retired)
+        {
+            dropped?.(this, backing);
+        }
+        this.#retired.length = 0;
+        dropped?.(this, this.#live);
     }
 
     /**
@@ -1039,6 +1120,10 @@ class DynamicBuffer {
      * @param {(backing: Backing) => void} take
      */
     release(take){
+        if (this.placing)
+        {
+            throw new Error(`"${this.label}" released to make room for itself`);
+        }
         this.flush();
         this.#options.room?.release();
         this.#shadow = EMPTY;
@@ -1073,7 +1158,8 @@ class DynamicBuffer {
         {
             while (this.#retired.length && this.#retired[0].at < submits)
             {
-                this.#retired.shift()?.gpu.destroy?.();
+                const spare = /** @type {Backing} */ (this.#retired.shift());
+                spare.page ? this.#options.pages?.give(spare) : spare.gpu.destroy?.();
                 this.#sparesFreed++;
             }
         }

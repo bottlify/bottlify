@@ -1425,7 +1425,7 @@ From `node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, n
 
 ### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, does the played frame ask the GPU what a device of its own asks, and how far is a draw by shader from the least it can cost?
 
-[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still] [--floor]`
+[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still|appended] [--floor]`
 
 ```
 remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3
@@ -1917,6 +1917,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/gpu-trace.mjs`](lib/gpu-trace.mjs) - What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)
 - [`lib/plain-draws.mjs`](lib/plain-draws.mjs) - The least a Direct3D 9 draw by shader costs in JavaScript, its GPU calls held to the engine's own (`d3d9-ring-draws.mjs --floor`)
 - [`lib/draw-differences.mjs`](lib/draw-differences.mjs) - In what does each draw of a capture differ from the draw before it: pipeline, buffers, textures, uniforms, what the pass sets (`graphics-replay.mjs --differences`)
+- [`lib/report-buffers.mjs`](lib/report-buffers.mjs) - Of a run's saved report, or of two of them: which GPU buffers are held, by their labels, how much of it the program asked for, how much is ours past that, and what the spares of renames take (`node tools/lib/report-buffers.mjs <report.json> [<later>]`)
 - [`lib/submit-bytes.mjs`](lib/submit-bytes.mjs) - How many bytes of uploads does each submit of a capture carry, and so what does a load hold at once (`graphics-replay.mjs --submits`)
 - [`lib/tab-account.mjs`](lib/tab-account.mjs) - Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last
 - [`lib/take-tab.mjs`](lib/take-tab.mjs) - Take that table from a run going on (`game.mjs --tab S`)

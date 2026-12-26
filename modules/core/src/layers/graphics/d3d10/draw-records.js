@@ -63,6 +63,15 @@ export class BindingRun {
         this.list[this.#count++] = entry;
     }
 
+    /**
+     * `bytes` of a buffer of the backend's, rounded up to what a binding may be.
+     *
+     * @param {number} binding @param {any} buffer @param {number} bytes @param {number} [offset]
+     */
+    putWhole(binding, buffer, bytes, offset = 0){
+        this.putBuffer(binding, buffer.gpu, offset, Math.max(16, (bytes + 15) & ~15));
+    }
+
     /** @param {number} binding @param {any} buffer @param {number} offset @param {number} size */
     putBuffer(binding, buffer, offset, size){
         const range = this.#rangeOf(buffer, offset, size);
@@ -128,6 +137,55 @@ export class IdList {
     }
 }
 
+/** The passes before a draw name no texture whose clear waits. @type {readonly number[]} */
+const NO_IDS = Object.freeze([]);
+
+/**
+ * A compute pass before a draw: what its shader binds and what the pass itself does, group by
+ * group, and how many thread groups it runs.
+ */
+export class DispatchRecord {
+    kind = 'dispatch';
+    ids = NO_IDS;
+    /** What is lost where it is not run, as a sentence begins. */
+    what = '';
+    label = '';
+    /** @type {any} */
+    pipeline = null;
+    /** The shader's own bindings, and the pass's. */
+    own = new BindingRun();
+    pass = new BindingRun();
+    /** The first groups of its layout. @type {any[][]} */
+    groups = [];
+    grid = [1, 1, 1];
+
+    /**
+     * @param {string} label @param {string} what @param {any} pipeline
+     * @param {boolean} shaded  whether its first group is a shader's of the program's
+     * @param {number} [groups]  the thread groups, in one row
+     */
+    begin(label, what, pipeline, shaded, groups = 1){
+        this.label = label;
+        this.what = what;
+        this.pipeline = pipeline;
+        this.grid[0] = groups;
+        const count = shaded ? 2 : 1;
+        if (this.groups.length !== count)
+        {
+            this.groups.length = count;
+        }
+        this.groups[0] = this.own.list;
+        this.groups[count - 1] = this.pass.list;
+        return this;
+    }
+
+    clear(){
+        this.pipeline = null;
+        this.own.clear();
+        this.pass.clear();
+    }
+}
+
 export class DrawRecord {
     kind = 'draw';
     /** @type {Promise<any> | null} */
@@ -142,6 +200,8 @@ export class DrawRecord {
     groups = [];
     vertexStage = new BindingRun();
     pixelStage = new BindingRun();
+    /** What a draw of what a geometry shader made reads it from. */
+    madeStage = new BindingRun();
     /** The textures it reads, by their backing's id. */
     reads = new IdList();
     /** @type {({ gpu: any, offset: number, stride: number } | null)[]} */
@@ -175,6 +235,7 @@ export class DrawRecord {
     baseVertex = 0;
     /** @type {{ gpu: any, offset: number } | null} */
     indirect = null;
+    #arguments = { gpu: /** @type {any} */ (null), offset: 0 };
 
     /**
      * @param {number} slot @param {any} gpu  null where the slot has none
@@ -201,6 +262,13 @@ export class DrawRecord {
         index.format = format;
         index.offset = offset;
         this.indexBuffer = index;
+    }
+
+    /** Its counts are the GPU's, in `gpu` at `offset`. @param {any} gpu @param {number} offset */
+    counted(gpu, offset){
+        this.#arguments.gpu = gpu;
+        this.#arguments.offset = offset;
+        this.indirect = this.#arguments;
     }
 
     /** @param {number} left @param {number} top @param {number} right @param {number} bottom */
@@ -253,7 +321,7 @@ export class DrawRecord {
     clear(){
         this.pipeline = this.target = this.depth = this.layout = this.topology = null;
         this.indexBuffer = this.scissor = this.occlusion = this.indirect = null;
-        this.#index.gpu = null;
+        this.#index.gpu = this.#arguments.gpu = null;
         // A slot at a time and not cut: a list cut and grown again is made again.
         for (let slot = 0; slot < this.#bound; slot++)
         {
@@ -276,6 +344,7 @@ export class DrawRecord {
         this.reads.clear();
         this.vertexStage.clear();
         this.pixelStage.clear();
+        this.madeStage.clear();
     }
 }
 
@@ -341,6 +410,8 @@ export class DrawRecords {
     #draws = new Spares();
     /** @type {Spares<ClearRecord>} */
     #clears = new Spares();
+    /** @type {Spares<DispatchRecord>} */
+    #dispatches = new Spares();
 
     take(){
         return this.#draws.take() ?? new DrawRecord();
@@ -348,6 +419,10 @@ export class DrawRecords {
 
     takeClear(){
         return this.#clears.take() ?? new ClearRecord();
+    }
+
+    takeDispatch(){
+        return this.#dispatches.take() ?? new DispatchRecord();
     }
 
     /**
@@ -370,11 +445,16 @@ export class DrawRecords {
             {
                 this.#clears.give(command);
             }
+            else if (command instanceof DispatchRecord)
+            {
+                this.#dispatches.give(command);
+            }
         }
         if (shown)
         {
             this.#draws.settle();
             this.#clears.settle();
+            this.#dispatches.settle();
         }
     }
 }

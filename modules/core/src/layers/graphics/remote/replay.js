@@ -180,16 +180,19 @@ function partOf(args){
  */
 
 /** @typedef {import('../webgpu/internal/changed.js').PageMarks} Pages */
+/** The longest piece joined of a run's draws: a lend is copied into one room. */
+const JOINED_MOST = 64 << 10;
+
 /** @typedef {import('../webgpu/internal/changed.js').SentParts} Parts */
 /**
  * What was last lent of a dynamic buffer a draw read, or of a buffer an unlock lent whole:
- * its address then and its length, the engine's watch over its writes since, the pages not
- * lent whole since they were written (`dirty`, what was lent of them in `parts`), those a move
- * left the played side without (`stale`), those asked about in run `askedRun` (`askedIn`).
+ * its address and length then, the engine's watch over its writes, the pages not lent whole
+ * since (`dirty`, what was lent of them in `parts`), those a move left the played side without
+ * (`stale`), those asked about in run `askedRun`, and its last piece in `drawn` (`joinLast`).
  *
  * @typedef {{ base: number, length: number, dirty: Pages, parts?: Parts,
  *     stale?: Pages, watch: { take: (address: number, length: number) => number[] },
- *     asked?: Pages, askedRun?: number }} Sent
+ *     asked?: Pages, askedRun?: number, drawnIn?: number, drawnAt?: number }} Sent
  */
 
 /**
@@ -854,6 +857,8 @@ export function createRecording(options){
         });
     }
     const drawn = new NumberList();
+    /** The number of the call `drawn` is of. */
+    let drawnFor = 0;
     const handed = new NumberList();
     /** How deep in calls the program is: a call the device makes back through the caller is part of its own. */
     let depth = 0;
@@ -969,6 +974,31 @@ export function createRecording(options){
             into.push(sent.base + WRITTEN_SPANS[index]);
             into.push(WRITTEN_SPANS[index + 1] - WRITTEN_SPANS[index]);
         }
+    };
+
+    /**
+     * What a draw put in `drawn` from `before` on, joined to the last piece of the same buffer
+     * where it goes on from it: a program that appends its vertices draws them piece after
+     * piece, and each was a lend. All of a call's are lent together, at its end, so a joined
+     * one is of the same bytes; never of two buffers, as each takes in a lend that lies in it.
+     *
+     * @param {Sent} sent @param {number} before
+     */
+    const joinLast = (sent, before)=>{
+        if (before === drawn.length)
+        {
+            return;
+        }
+        const last = sent.drawnIn === drawnFor ? sent.drawnAt ?? -1 : -1;
+        const length = last < 0 ? 0 : drawn.at(last + 1) + drawn.at(before + 1);
+        if (last >= 0 && drawn.at(last) + drawn.at(last + 1) === drawn.at(before)
+            && length <= JOINED_MOST)
+        {
+            drawn.set(last + 1, length);
+            drawn.remove(before, 2);
+        }
+        sent.drawnIn = drawnFor;
+        sent.drawnAt = before === drawn.length ? last : drawn.length - 2;
     };
 
     /**
@@ -2351,6 +2381,7 @@ export function createRecording(options){
             writes.clear();
             reads.clear();
             drawn.clear();
+            drawnFor++;
             depth++;
             let result;
             let failed = true;
@@ -3124,6 +3155,7 @@ export function createRecording(options){
                 now.drew(base + from, to - from, { buffer: buffer.length, from, to,
                     watched: true, dirty: sent.dirty.size });
             }
+            joinLast(sent, before);
         },
         moved(buffer){
             moved.add(buffer);
