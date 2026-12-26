@@ -2771,6 +2771,10 @@ export function createCpuModule(){
                         // The space's frames (Cellar's figures): resident, paged out, the
                         // evictions that failed and the faults answered later.
                         frames: instance.host?.framesFigures?.() ?? null,
+                        // Beside the frames, not in them: a process's end is told by the
+                        // numbers of a metric's fields, no deeper (`diagnosticsSummary`).
+                        roomWaits: instance.host?.roomWaits?.() ?? null,
+                        fileMappings: instance.host?.fileMappings?.() ?? null,
                         // The translations' store: what its opening found, kept and swept.
                         store,
                         bytesHeld: bytesHeldOf(instance, report, store),

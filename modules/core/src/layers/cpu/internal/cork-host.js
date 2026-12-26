@@ -5498,11 +5498,13 @@ export function createCorkHost(config){
         /** The tab's account as the run holds it now: the engine's parts, the translations. */
         tabMemory: ()=>tab.figures(),
         /**
-         * The space's frames as Cellar counts them (`Frames.figures`), with this thread's
-         * waits for their pages and its mappings of files; null where none.
+         * The space's frames as Cellar counts them (`Frames.figures`); null where none.
          */
-        framesFigures: ()=>(frames === null ? null : { ...frames.figures(),
-            roomWaits: { ...roomWaits, refused: roomsRefused }, mappings: { ...mappings } }),
+        framesFigures: ()=>frames?.figures() ?? null,
+        /** This thread's waits for the frames' pages; null with no frames. */
+        roomWaits: ()=>(frames === null ? null : { ...roomWaits, refused: roomsRefused }),
+        /** And its mappings of files. */
+        fileMappings: ()=>(frames === null ? null : { ...mappings }),
         /** The eager flags word. */
         getEflags: eflagsWord,
         /** The x87 stack's top, for the runtime's entry lookup. */
