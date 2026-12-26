@@ -40,7 +40,7 @@ const TIMES = 50_000;
  * @param {Bits} bits @param {WebAssembly.Memory} [given]
  */
 function machine(bits, given){
-    const own = ownLayout({ ramSize: RAM, hashSlots: 1 << 16, bits });
+    const own = ownLayout({ ramSize: RAM, hashSlots: 1 << 16, bits, processors: 2 });
     const first = pagesFor(own, tablesSize(own) + WASM_INTERPRETER_AREA);
     const pages = first + Math.ceil((executorBytes(own) + WASM_INTERPRETER_AREA) / PAGE);
     const memory = given
@@ -137,7 +137,7 @@ function locked(next, bits, odd){
     const before = [...size === 2 ? [0x66] : [], 0xf0, ...size === 8 ? [0x48] : []];
     /** @type {number[]} */
     let body;
-    switch (next(9))
+    switch (next(10))
     {
         case 0:
             // xchg, which locks with no prefix.
@@ -164,6 +164,13 @@ function locked(next, bits, odd){
                 : [0x80, ...on(1), next(256)];
             break;
         case 7:
+        {
+            // cmpxchg8b, and with REX.W cmpxchg16b, which takes no address off its alignment.
+            const half = bits === 64 && !odd && next(2) === 0 ? 8 : 4;
+            return [0xf0, ...half === 8 ? [0x48] : [], 0x0f, 0xc7, 0x4b,
+                next(3) * half * 2 + (odd ? 1 + next(7) : 0)];
+        }
+        case 8:
             body = wide ? [0x83, ...on(next(7)), next(256)] : [0x20, ...on(1)];
             break;
         default:
@@ -194,6 +201,10 @@ function counting(){
         0x8d, 0x50, 0x01, //                     lea edx, [eax+1]
         0xf0, 0x0f, 0xb1, 0x53, 0x18, //         lock cmpxchg [ebx+24], edx
         0x75, 0xf3, //                           jnz L
+        0xba, 1, 0, 0, 0, //                     mov edx, 1
+        0xf0, 0x0f, 0xc1, 0x53, 0x1e, //         lock xadd [ebx+30], edx: across two quadwords
+        0xba, 1, 0, 0, 0, //                     mov edx, 1
+        0xf0, 0x0f, 0xc1, 0x53, 0x29, //         lock xadd [ebx+41], edx: within one
         0x83, 0xe9, 0x01, //                     sub ecx, 1
     ];
     return [...body, 0x75, -(body.length + 2) & 0xff, 0xf4];
@@ -201,6 +212,30 @@ function counting(){
 
 if (isMainThread)
 {
+    for (const bits of /** @type {Bits[]} */ ([32, 64]))
+    {
+        test('rdtsc answers what the host puts in the block, told what is left, at '
+            + `${bits} bits`, ()=>{
+            const m = machine(bits);
+            const { layout } = m.sides[0];
+            /** @type {number[]} */
+            const told = [];
+            const tier = createWasmInterpreter({ memory: m.memory, layout, hotThreshold: 2,
+                area: layout.tables + tablesSize(layout), statics: WASM_INTERPRETER_STATICS_AT,
+                trapPort: 0xb077, parkBase: 0x100000, rdtsc: budget=>{
+                    told.push(budget);
+                    m.view.setFloat64(layout.tsc, 0x12_3456_789a, true);
+                } });
+            assert.ok(tier);
+            m.bytes.set([0x90, 0x0f, 0x31, 0xf4], layout.ramBase + CODE); // nop; rdtsc; hlt
+            stand(m, m.sides[0], CODE, [1, 0, 2], 0);
+            assert.equal(tier.run(100), WasmExit.HALT);
+            assert.deepEqual([0, 2].map(r=>m.view.getUint32(regAt(m, m.sides[0], r), true)),
+                [0x3456_789a, 0x12]);
+            assert.deepEqual(told, [99]);
+        });
+    }
+
     for (const bits of /** @type {Bits[]} */ ([32, 64]))
     {
         for (const odd of [false, true])
@@ -214,10 +249,13 @@ if (isMainThread)
                 {
                     const code = Array.from({ length: 1 + next(8) }, ()=>locked(next, bits, odd))
                         .flat();
-                    const data = Array.from({ length: DATA_BYTES }, ()=>next(256));
+                    // Zeros now and then: edx:eax meets them.
+                    const zeros = next(4) === 0;
+                    const data = Array.from({ length: DATA_BYTES }, ()=>(zeros ? 0 : next(256)));
                     const regs = Array.from({ length: 8 }, (_, r)=>(r === 3 ? DATA
-                        : r === 0 && next(2) === 0 ? data[0] | data[1] << 8
-                            : EDGES[next(EDGES.length)]));
+                        : zeros && (r === 0 || r === 2) ? 0
+                            : r === 0 && next(2) === 0 ? data[0] | data[1] << 8
+                                : EDGES[next(EDGES.length)]));
                     const flags = next(0x1000) & 0x8d5;
                     const [expected, actual] = m.sides.map((side, i)=>{
                         m.bytes.set([...code, 0xf4], side.layout.ramBase + CODE);
@@ -240,7 +278,7 @@ if (isMainThread)
                     assert.deepEqual(actual, expected, `program ${index}: `
                         + Buffer.from(code).toString('hex'));
                 }
-                assert.equal(left > 0, odd, `${left} instructions left to JavaScript`);
+                assert.equal(left, 0, `${left} instructions left to JavaScript`);
             });
         }
 
@@ -300,8 +338,9 @@ if (isMainThread)
                 const at = ramBase + DATA;
                 assert.deepEqual([m.view.getUint32(at, true), m.view.getUint32(at + 8, true),
                     m.view.getUint16(at + 16, true), m.view.getUint8(at + 21),
-                    m.view.getUint32(at + 24, true)],
-                [all, all, all & 0xffff, all & 0xff, all]);
+                    m.view.getUint32(at + 24, true), m.view.getUint32(at + 30, true),
+                    m.view.getUint32(at + 41, true)],
+                [all, all, all & 0xffff, all & 0xff, all, all, all]);
             });
         }
     }

@@ -108,6 +108,10 @@ static u8 *ram;
 /* The host brings frame `frame` back, the code's frame `code` staying where it lies: 0 where
  * it cannot, a loss it says. */
 IMPORT("bring") u32 hostBring(u32 frame, u32 code);
+/* The host puts the count an `rdtsc` answers at `tscAt`, told what is left of the budget, as
+ * translated code tells it. */
+IMPORT("rdtsc") void hostRdtsc(u32 budget);
+static double *tscAt;
 /* A frame paged out or trimmed (Cellar's FRAME_OUT, FRAME_TRIMMED): its bytes are not
  * where its entry points. */
 #define FRAME_AWAY 0x18u
@@ -354,9 +358,28 @@ void configureExact(up field)
 }
 /* The engine's `atomic`: a process whose threads run on more than one executor. A locked
  * instruction - a `lock` prefix, `xchg` with memory - then stores its result only where memory
- * still holds what it read (`swapped`), and runs again where it does not. One off its operand's
- * alignment, which no wasm atomic takes, and `cmpxchg16b` are the JavaScript interpreter's. */
+ * still holds what it read (`swapped`), and runs again where it does not. */
 static u32 atomic;
+/* The process's lock word (`layout.lockWord`), null on one processor: held by an access no wasm
+ * atomic spans, one across two quadwords and `cmpxchg16b`, as translated code holds it. */
+static u32 *lockWord;
+static void holdLock(void)
+{
+    u32 free = 0;
+    if (!atomic || lockWord == 0) return;
+    while (!__atomic_compare_exchange_n(lockWord, &free, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+        free = 0;
+}
+static void letLock(void)
+{
+    if (atomic && lockWord != 0) __atomic_store_n(lockWord, 0, __ATOMIC_SEQ_CST);
+}
+__attribute__((export_name("configureShared")))
+void configureShared(up tsc, up lock)
+{
+    tscAt = (double *)tsc;
+    lockWord = (u32 *)lock;
+}
 __attribute__((export_name("configureAtomic")))
 void configureAtomic(u32 on)
 {
@@ -482,13 +505,50 @@ static inline void store(u32 a, u32 size, u32 v)
 }
 #endif
 
-/* `v` stored at `a`, aligned, as one step if memory still holds `old`: whether it did. */
+/* A quadword at `a` made `v` as one step if it is `old`: what it was. */
+static u64 swapQuad(ga a, u64 old, u64 v)
+{
+    u8 *p = at(a);
+    if (((up)p & 7) == 0)
+    {
+        __atomic_compare_exchange_n((u64 *)p, &old, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        return old;
+    }
+    holdLock();
+    u64 held = guest64(a);
+    if (held == old) setGuest64(a, v);
+    letLock();
+    return held;
+}
+
+/* `v` stored at `a` off its alignment, as one step if memory still holds `old`: by a swap of the
+ * quadword it lies in, or across two with the lock word held. */
+static __attribute__((noinline)) u32 swappedOff(ga a, u32 size, u64 old, u64 v)
+{
+    u32 off = (u32)a & 7, shift = off * 8;
+    if (off + size > 8)
+    {
+        if (size == 8) return swapQuad(a, old, v) == old;
+        holdLock();
+        u32 same = load(a, size) == old;
+        if (same) store(a, size, v);
+        letLock();
+        return same;
+    }
+    u64 *quad = (u64 *)(at(a) - off), mask = (((u64)1 << size * 8) - 1) << shift;
+    u64 held = __atomic_load_n(quad, __ATOMIC_SEQ_CST);
+    return (held & mask) == old << shift && __atomic_compare_exchange_n(quad, &held,
+        (held & ~mask) | (v << shift & mask), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
+/* `v` stored at `a` as one step if memory still holds `old`: whether it did. */
 #ifdef LONG
 static inline u32 swapped(ga a, u32 size, u64 old, u64 v)
 #else
 static inline u32 swapped(ga a, u32 size, u32 old, u32 v)
 #endif
 {
+    if (((u32)a & (size - 1)) != 0) return swappedOff(a, size, old, v);
     u8 *p = at(a);
 #define SWAP(type) do { type _old = (type)old; \
         return __atomic_compare_exchange_n((type *)p, &_old, (type)v, 0, __ATOMIC_SEQ_CST, \
@@ -3627,7 +3687,6 @@ static u32 runInteger(u32 budget)
          * of the program's state changes between the two, as the instruction may run again. */
         u64 held = 0;
 #define RMW_READ(size, out) do { \
-            if (swaps && !isReg && (ea & ((size) - 1)) != 0) LEAVE(W_UNSUPPORTED); \
             RM_READ(size, out); held = out; } while (0)
 #define RMW_WRITE(size, v) do { \
             if (!swaps || isReg) RM_WRITE(size, v); \
@@ -4621,13 +4680,27 @@ static u32 runInteger(u32 budget)
                 u32 half = opsize == 8 ? 8 : 4;
                 u64 low, high;
                 MODRM(0);
-                if (isReg || ext != 1 || operand16 || atomic) LEAVE(W_UNSUPPORTED);
+                if (isReg || ext != 1 || operand16) LEAVE(W_UNSUPPORTED);
                 if (half == 8 && (ea & 15) != 0) FAULT(13);
                 READ_CHECK(ea, half * 2);
-                low = load(GA(ea), half);
-                high = load(GA(ea) + half, half);
                 WRITE_CHECK(ea, half * 2);
                 FOLD();
+                if (swaps && half == 4)
+                {
+                    u64 old = regs[2] << 32 | (u32)regs[0];
+                    u64 was = swapQuad(GA(ea), old, regs[1] << 32 | (u32)regs[3]);
+                    if (was == old) fl |= ZF;
+                    else
+                    {
+                        regs[0] = (u32)was;
+                        regs[2] = was >> 32;
+                        fl &= ~ZF;
+                    }
+                    break;
+                }
+                if (lock) holdLock();
+                low = load(GA(ea), half);
+                high = load(GA(ea) + half, half);
                 if (low == regOf(0, half, rex) && high == regOf(2, half, rex))
                 {
                     store(GA(ea), half, regs[3]);
@@ -4642,6 +4715,15 @@ static u32 runInteger(u32 budget)
                     setRegOf(2, half, rex, high);
                     fl &= ~ZF;
                 }
+                if (lock) letLock();
+                break;
+            }
+            case 0x31:
+            {
+                hostRdtsc(budget - n);
+                u64 count = (u64)*tscAt;
+                regs[0] = (u32)count;
+                regs[2] = count >> 32;
                 break;
             }
             case 0xc8: case 0xc9: case 0xca: case 0xcb: case 0xcc: case 0xcd: case 0xce: case 0xcf:
@@ -4863,7 +4945,6 @@ static u32 runInteger(u32 budget)
         /* As long mode's: read to be written back, nothing changed between. */
         u32 held = 0;
 #define RMW_READ(size, out) do { \
-            if (swaps && !isReg && (ea & ((size) - 1)) != 0) LEAVE(W_UNSUPPORTED); \
             RM_READ(size, out); held = out; } while (0)
 #define RMW_WRITE(size, v) do { \
             if (!swaps || isReg) RM_WRITE(size, v); \
@@ -5777,6 +5858,46 @@ static u32 runInteger(u32 budget)
                 if (isReg) { setRegOf(greg, size, a); setRegOf(ea, size, r); }
                 else { RMW_WRITE(size, r); setRegOf(greg, size, a); }
                 RECORD(L_ADD, s, r, a, b, 0);
+                break;
+            }
+            case 0xc7:
+            {
+                /* cmpxchg8b */
+                MODRM();
+                if (isReg || greg != 1) LEAVE(W_UNSUPPORTED);
+                READ_CHECK(ea, 8);
+                u64 old = (u64)regs[2] << 32 | regs[0], v = (u64)regs[1] << 32 | regs[3], was;
+                FOLD();
+                if (swaps)
+                {
+                    WRITE_CHECK(ea, 8);
+                    was = swapQuad(ea, old, v);
+                    if (was != old) codeWrite = NOWHERE;
+                }
+                else
+                {
+                    was = guest64(ea);
+                    if (was == old)
+                    {
+                        WRITE_CHECK(ea, 8);
+                        setGuest64(ea, v);
+                    }
+                }
+                if (was == old) fl |= ZF;
+                else
+                {
+                    regs[0] = (u32)was;
+                    regs[2] = (u32)(was >> 32);
+                    fl &= ~ZF;
+                }
+                break;
+            }
+            case 0x31:
+            {
+                hostRdtsc(budget - n);
+                u64 count = (u64)*tscAt;
+                regs[0] = (u32)count;
+                regs[2] = (u32)(count >> 32);
                 break;
             }
             case 0xc8: case 0xc9: case 0xca: case 0xcb: case 0xcc: case 0xcd: case 0xce: case 0xcf:

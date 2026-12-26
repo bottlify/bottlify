@@ -196,7 +196,7 @@ function wasmModule(key, shared, build){
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
  *     area: number, statics: number, hotThreshold: number, trapPort?: number,
  *     parkBase: number, precise?: boolean, atomic?: boolean, lowHash?: number,
- *     bring?: (frame: number, code: number) => boolean }} options
+ *     bring?: (frame: number, code: number) => boolean, rdtsc?: (budget: number) => void }} options
  *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; statics: where the
  *     instance's `WASM_INTERPRETER_STATICS` bytes, its data and stack, lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out; precise: the engine's `precise`,
@@ -206,11 +206,13 @@ function wasmModule(key, shared, build){
  *     runtime for the block below it (`spaceLayout`), whose code is then counted and entered
  *     too; bring: brings back a frame another thread put out between an access's check and
  *     the access, the frame of the code that makes it staying where it is; false where it
- *     cannot, which it says
+ *     cannot, which it says; rdtsc: puts the count at the layout's `tsc`, as the import of
+ *     translated code does (`EngineImports.rdtsc`)
  * @returns {WasmInterpreter | null}
  */
 export function createWasmInterpreter({ memory, layout, area, statics, hotThreshold,
-    trapPort, parkBase, precise = false, atomic = false, lowHash = 0, bring = ()=>false })
+    trapPort, parkBase, precise = false, atomic = false, lowHash = 0, bring = ()=>false,
+    rdtsc = ()=>{} })
 {
     const long = layout.bits === 64;
     const wide = layout.space !== undefined;
@@ -253,6 +255,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
                 memory, ...HOST_MATH,
                 bring: (/** @type {number} */ frame, /** @type {number} */ code)=>
                     (bring(frame, code) ? 1 : 0),
+                rdtsc,
                 __memory_base: pointer(statics),
                 __stack_pointer: pointer(statics + WASM_INTERPRETER_STATICS, true),
                 __table_base: pointer(0),
@@ -287,6 +290,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         // Zero is no place: the block's first word is a register, never the marks.
         exports.configureExact(place(layout.x87Exact ?? 0));
         exports.configureAtomic(atomic ? 1 : 0);
+        exports.configureShared(place(layout.tsc), place(Math.max(layout.lockWord ?? 0, 0)));
         ({ retired, relaxedReads, exitValue, exitSize, enter } = exports);
         run = /** @type {(budget: number) => number} */ (exports.run);
         return run;

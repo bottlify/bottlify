@@ -3100,7 +3100,7 @@ export function createCorkHost(config){
         ? engine.createWasmInterpreter({ memory, layout, area: wasmArea,
             statics, hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
             precise: corkConfig?.precise === true, atomic: corkConfig?.atomic === true,
-            bring: bringBeside,
+            bring: bringBeside, rdtsc: (/** @type {number} */ budget)=>putTsc(budget),
             ...lowLayout === null ? {} : { lowHash: lowLayout.tables + Tables.HASH } })
         : null;
     // The wasm tier records offsets in its code block. With JavaScript alone
