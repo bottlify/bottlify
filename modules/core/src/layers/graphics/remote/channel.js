@@ -440,7 +440,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     // this thread and a wake of the other. The played side needs the
     // calls before it is asked for an answer or a frame -- those send at once
     // -- and otherwise only soon enough to stay busy.
-    let sentAt = -Infinity;
+    // In a list of doubles: one kept by a closure is an object made at each send.
+    const sentAt = Float64Array.of(-Infinity);
     let timed = false;
     /** Calls since the clock was last read. */
     let unchecked = 0;
@@ -510,20 +511,20 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         {
             return;
         }
-        sentAt = now();
+        sentAt[0] = now();
         sent.batches++;
         if (open > 0 && sent.openFlushes++ === 0)
         {
             on.divergence?.('graphics', 'a batch was sent inside a call\'s record: the played'
                 + ' side reads it cut', 'loss');
         }
-        sent.bytes += out.publish(KIND.BATCH, shared());
+        sent.bytes += out.publish(KIND.BATCH, shared);
         lender?.sent();
         // What publishing the batch cost the program's thread.
-        sent.ms += now() - sentAt;
+        sent.ms += now() - sentAt[0];
     };
     /** @param {number} gap  How long a batch or a pending lend may wait. */
-    const elapsed = gap=>now() - sentAt >= gap;
+    const elapsed = gap=>now() - sentAt[0] >= gap;
     const due = ()=>{
         if (!pending)
         {
@@ -1530,7 +1531,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
     const lossOf = detail=>()=>{
         say.writer.value({ type: 'divergence', api: 'graphics', severity: 'loss', detail },
             NO_REF);
-        say.publish(KIND.VALUE, shared());
+        say.publish(KIND.VALUE, shared);
     };
     /**
      * Whether the root fails, `one` having waited for memory too long.
@@ -1605,7 +1606,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
             sites.set(kind, site);
         }
         say.writer.value(message, NO_REF, 0, site);
-        say.publish(KIND.VALUE, shared());
+        say.publish(KIND.VALUE, shared);
     };
     /** @param {any} message */
     const post = message=>{
@@ -1689,7 +1690,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
                 }
             }
         }
-        say.publish(KIND.PRESENT, shared());
+        say.publish(KIND.PRESENT, shared);
     };
     const shown = ()=>{
         if (failed || say.closed())
@@ -1901,7 +1902,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
                     throw new NoRoom('a read back', bytes.length, 'not-ready');
                 }
                 say.writer.writeBack(address, bytes);
-                say.publish(KIND.WRITE_BACK, shared());
+                say.publish(KIND.WRITE_BACK, shared);
             }
             catch (e){
                 if (!refusedRoom(e))

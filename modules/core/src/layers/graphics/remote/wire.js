@@ -632,6 +632,17 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             writer.whole(wholeAddress(address));
         },
         /**
+         * The address at `index` of a list: read here, as one handed to this call past 1 GiB
+         * is an object made for it.
+         *
+         * @param {import('../internal/number-list.js').NumberList} list @param {number} index
+         */
+        addressAt(list, index){
+            const address = wholeAddress(list.numbers[index]);
+            emit32(address % 2 ** 32);
+            emit32(Math.floor(address / 2 ** 32));
+        },
+        /**
          * A safe integer as two dwords: a lend's number reaches 2^49.
          *
          * @param {number} integer
