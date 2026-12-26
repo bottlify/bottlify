@@ -20,6 +20,7 @@
 #![no_std]
 
 mod arena;
+mod batch;
 mod body;
 mod compares;
 mod config;
@@ -28,6 +29,7 @@ mod decode;
 mod edges;
 mod flags;
 mod form;
+mod helpers;
 mod live;
 mod integer;
 mod locked;
@@ -50,12 +52,13 @@ mod summary;
 #[rustfmt::skip]
 mod tables;
 mod told;
+mod transfer;
 mod x87;
 mod x87_plan;
 mod x87_precise;
 mod x87_stack;
 
-use arena::{Arena, T};
+use arena::{Arena, Vek, T};
 use shape::Region;
 use core::ptr::{addr_of, addr_of_mut};
 
@@ -72,10 +75,16 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
-/// Leaves a region whose tables pass the room, from wherever that is met: JavaScript reads why.
+/// Leaves a region whose tables pass the room.
 #[cold]
 pub(crate) fn out_of_room() -> ! {
-    unsafe { (*addr_of_mut!(OUT))[0] = Why::Room as u32 };
+    leave(Why::Room)
+}
+
+/// Leaves a region from wherever it is being made: JavaScript reads why.
+#[cold]
+pub(crate) fn leave(why: Why) -> ! {
+    unsafe { (*addr_of_mut!(OUT))[0] = why as u32 };
     core::arch::wasm32::unreachable()
 }
 
@@ -94,6 +103,8 @@ pub enum Why {
     Shape = 4,
     /// A table past its room.
     Room = 5,
+    /// More ways out of a function than are noted (`EXITS_MOST`).
+    Ways = 6,
 }
 
 /// The answer's words, which JavaScript reads: why, the place it was refused
@@ -114,6 +125,98 @@ static mut CONFIG: [u32; config::WORDS] = [0; config::WORDS];
 #[no_mangle]
 pub extern "C" fn config_at() -> *mut u32 {
     addr_of_mut!(CONFIG) as *mut u32
+}
+
+/// The module being made, what it is told and what it answers.
+static mut BATCH: Option<batch::Batch> = None;
+static mut MODULE: [u32; batch::WORDS] = [0; batch::WORDS];
+static mut MADE: [u32; 3] = [0; 3];
+
+/// Where the words of a batch's module go (`batch.rs`).
+#[no_mangle]
+pub extern "C" fn module_at() -> *mut u32 {
+    addr_of_mut!(MODULE) as *mut u32
+}
+
+/// Where what a call about the module answers besides lies: three words.
+#[no_mangle]
+pub extern "C" fn module_made() -> *const u32 {
+    addr_of!(MADE) as *const u32
+}
+
+/// Begins a batch's module in the `bytes` at `at`, 4 bytes aligned and its own till `module_end`,
+/// as `module_at`'s words and the configuration's say; writes the configuration's indices.
+/// Answers the index of the first region's function.
+#[no_mangle]
+pub extern "C" fn module_begin(at: *mut u8, bytes: usize) -> u32 {
+    let (arena, words) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(CONFIG)) };
+    arena.clear();
+    let made = batch::Batch::begin(at, bytes, unsafe { &*addr_of!(MODULE) }, words, arena);
+    let first = made.next();
+    unsafe { BATCH = Some(made) };
+    first
+}
+
+fn module() -> &'static mut batch::Batch {
+    unsafe { (*addr_of_mut!(BATCH)).as_mut() }.unwrap_or_else(|| unreachable!())
+}
+
+/// The module's room is longer now, from the same place.
+#[no_mangle]
+pub extern "C" fn module_grow(bytes: usize) {
+    module().grow(bytes);
+}
+
+/// Takes the functions of the region emitted last (`emit_formed`, `emit_kept`), a job's of the
+/// region at `entry`: the first one's index, the lengths of its own code and its copies' in
+/// `module_made`; or 0 where the room is short, nothing taken.
+#[no_mangle]
+pub extern "C" fn module_add(job: u32, entry: u32) -> u32 {
+    let (module, out) = (module(), unsafe { &*addr_of!(OUT) });
+    let first = module.add(out);
+    if first != 0 {
+        module_region(job, entry, (out[14] == 2) as u32, module.shape.hashed as u32);
+    }
+    first
+}
+
+/// Room for a function of another's making: its bytes, declarations before the code, its hints
+/// and the places it calls at, counted from its first byte. Answers its index, and in
+/// `module_made` where the three go; or 0 where the room is short.
+#[no_mangle]
+pub extern "C" fn module_put(kind: u32, length: usize, hints: usize, calls: usize) -> u32 {
+    let index = module().put(kind, length, hints, calls);
+    if index != 0 {
+        unsafe { MADE = module().places() };
+    }
+    index
+}
+
+/// Says the last function is a job's, of the region at `entry`; or, `two`, the last two its own
+/// and its copies', `own_first` as they lie. Their codes' lengths are in `module_made`.
+#[no_mangle]
+pub extern "C" fn module_region(job: u32, entry: u32, two: u32, own_first: u32) {
+    let lengths = module().region(job, entry, two != 0, own_first != 0);
+    unsafe { (&mut *addr_of_mut!(MADE))[..2].copy_from_slice(&lengths) };
+}
+
+/// Ends the module of a batch of so many jobs: 0, and where it lies and its length in
+/// `module_made`, room for a record's header before it; or how many bytes the room is short of,
+/// to be grown by and ended again.
+#[no_mangle]
+pub extern "C" fn module_end(jobs: u32) -> usize {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    arena.clear();
+    match module().end(arena, jobs) {
+        Ok([at, length]) => {
+            unsafe {
+                BATCH = None;
+                (&mut *addr_of_mut!(MADE))[..2].copy_from_slice(&[at, length]);
+            }
+            0
+        }
+        Err(short) => short,
+    }
 }
 
 /// Readies the room for a region JavaScript formed: `words` that tell it, then `bytes` of its
@@ -147,7 +250,8 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
 /// Answers `Why`; at `formed_at`: that,
 /// whether it is to be formed again and the stops it has (`Left`), its summary entered at the x87
 /// top `top`, how many stops a first forming gave it of code never run and of code held, what
-/// `marks_of` says of it, and what is kept of it.
+/// `marks_of` says of it, the opcodes refused in it, why each block's callees are not in it, and
+/// what is kept of it.
 #[no_mangle]
 pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32, top: u32,
     asked: *mut u32, words: usize) -> u32
@@ -174,6 +278,14 @@ pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32,
             out[8] = summary.len() as u32;
             out[9..11].copy_from_slice(&given);
             out[11] = marks_of(&region);
+            out[12] = left.refused.address();
+            out[13] = left.refused.len() as u32;
+            // By block, why its callees are not in it.
+            let mut apart: T<u32> = arena.room(region.blocks.len());
+            for (why, block) in apart.items_mut().iter_mut().zip(region.blocks.items()) {
+                *why = block.exit.apart as u32;
+            }
+            out[14] = apart.address();
             region::keep(&region, out);
             unsafe { KEPT = Some((region, arena.mark())) };
             (Why::Emitted, 0)
@@ -185,13 +297,31 @@ pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32,
     out[0]
 }
 
-/// What a region is that JavaScript asks before it takes it: one some block of which ends at bytes
-/// that are no instruction; and one with no code where it is entered.
+/// What a region is that JavaScript asks before it takes it: 1 for one with no code where it is
+/// entered.
 fn marks_of(region: &Region) -> u32 {
     let blocks = region.blocks.items();
-    let refused = blocks.iter().any(|block| block.exit.kind == shape::Kind::Refused);
-    let code = blocks.iter().any(|block| block.start == region.entry as u64 && block.count > 0);
-    refused as u32 | (!code as u32) << 1
+    !blocks.iter().any(|block| block.start == region.entry as u64 && block.count > 0) as u32
+}
+
+/// Readies the room for the list of runtime functions a call is formed as, `words` that tell it:
+/// answers where they go. What was held is let go.
+#[no_mangle]
+pub extern "C" fn helpers_input(words: usize) -> *mut u32 {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    unsafe { KEPT = None };
+    arena.found(false);
+    arena.room::<u32>(words).address() as *mut u32
+}
+
+/// Takes that list, `count` functions in the order they are looked for (`take` of `helpers.rs`),
+/// which lies below all else from now on: whether it has room for it.
+#[no_mangle]
+pub extern "C" fn helpers_told(at: *mut u32, words: usize, count: usize, any: u32) -> u32 {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    let all = arena.room(count);
+    arena.found(true);
+    helpers::take(T::over(at, words), all, any != 0) as u32
 }
 
 /// Where the words of a region formed here are.
@@ -222,6 +352,64 @@ pub extern "C" fn emit_kept(copies: u32) -> u32 {
     out[0] = why as u32;
     out[1] = detail;
     out[0]
+}
+
+/// Keeps the region formed last beside those held before it, for `take_held`, while others are
+/// formed: answers where it lies, 0 where all of them would take more than `most` bytes. What was
+/// told of it besides (`formed_at`) is gone, and its records, which are made again of the bytes
+/// read of it as it is emitted: those take a tenth of their room.
+#[no_mangle]
+pub extern "C" fn hold(most: usize) -> u32 {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    let region = kept(arena);
+    unsafe { KEPT = None };
+    arena.clear();
+    let from = arena.mark();
+    // Each goes down over what lay before it, in the order they lie in.
+    let held = Region {
+        blocks: arena.settle(region.blocks),
+        source_bytes: arena.settle(region.source_bytes),
+        targets: settled(arena, region.targets),
+        tables: settled(arena, region.tables),
+        table_entries: settled(arena, region.table_entries),
+        sources: settled(arena, region.sources),
+        called: arena.settle(region.called),
+        ins: Vek::none(), pages: Vek::none(), reads: Vek::none(), granted: Vek::none(),
+        ..region
+    };
+    let mut at: T<Region> = arena.room(1);
+    at[0] = held;
+    if arena.mark() > most {
+        arena.back_to(from);
+        return 0;
+    }
+    arena.keep(true);
+    at.address()
+}
+
+fn settled<E: Copy>(arena: &mut Arena, list: Vek<E>) -> Vek<E> {
+    Vek { t: arena.settle(list.t.part(0, list.n)), n: list.n }
+}
+
+/// Gives back what the regions held took: none of them is emitted after.
+#[no_mangle]
+pub extern "C" fn let_go() {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    unsafe { KEPT = None };
+    arena.keep(false);
+}
+
+/// Makes a region held the one `emit_kept` emits.
+#[no_mangle]
+pub extern "C" fn take_held(at: *const Region) {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    let mut region = unsafe { *at };
+    arena.clear();
+    region.targets = form::with_room(arena, region.targets.items());
+    let text = form::Text::Read { spans: region.sources.t, bytes: region.source_bytes };
+    let count = region.blocks.items().iter().map(|block| block.count as usize).sum();
+    region.decode(arena, text, count);
+    unsafe { KEPT = Some((region, arena.mark())) };
 }
 
 /// Tells the region formed last to JavaScript, which emits it where this one has no code for it:

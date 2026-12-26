@@ -73,7 +73,7 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  *     summary: import('./summary.js').RegionSummary, stops?: number[],
  *     bases?: [number, number][], refused: [string, number][] }
  *     | { entry: number, entryTop: number, missed?: Missed,
- *         none: 'covered' | 'nothing' | 'unformed' }} First
+ *         none: 'covered' | 'nothing' | 'unformed' | 'room' }} First
  */
 /** What the engine's thread is told of a batch: each region, and how many stops they were given
  * at code that never ran, and at code others hold.
@@ -111,7 +111,7 @@ function eachStart(summary, top, each){
  *     form: Parameters<typeof import('../region.js').formRegion>[2] } & Helped} request
  * @param {(index: number) => void} [progress]
  * @returns {Formed & { jobs: import('./emit-jobs.js').RelinkJob[], from: number[],
- *     pages: number[], over: import('./emit-jobs.js').FormedOver | undefined }} */
+ *     pages: number[], over: import('./emit-jobs.js').Over }} */
 export function formBatchBy(forming, request, progress = undefined){
     const { claimed } = request.around;
     const claims = claimed === null ? null
@@ -202,6 +202,10 @@ export class Batch {
     entry = 0;
     onStubs = false;
     apart = false;
+    /** Of each job made, where the Rust holds its region and the bytes of its code: 0 where it is
+     * to form it again, nothing where it did not form it. The last batch's stay
+     * till the next. @type {number[]} */
+    held = [];
     /** Asked before the JavaScript, null where it does not form as this batch asks.
      * @type {NonNullable<Helped['former']> | null} */
     former = null;
@@ -235,6 +239,7 @@ export class Batch {
         this.made = [];
         this.from = [];
         this.pages = [];
+        this.held.length = 0;
         this.stops = noStops();
         COVERED.clear();
         ASKED.clear();
@@ -399,8 +404,40 @@ export class Batch {
         }
         const summary = former.summary();
         this.covers(entryTop, summary);
-        this.keep(index, region, region.reads, region.formable, summary);
+        this.keepFormer(index, former, summary);
         return true;
+    }
+
+    /** Whether the Rust had no room to form the last. */
+    lacksRoom(){
+        return this.former?.region.roomless === true;
+    }
+
+    /** The region there formed again, by the Rust: false where it leaves it.
+     * @param {number} index @param {NonNullable<FirstJob['again']>} again */
+    againByFormer(index, again){
+        const { former } = this;
+        const { entry, entryTop } = /** @type {FirstJob} */ (this.job);
+        const made = former === null || again.bases !== undefined ? null
+            : former.again(entry, entryTop, again);
+        if (former === null || made === null)
+        {
+            return false;
+        }
+        const { taken, missed } = made;
+        taken ? this.keepFormer(index, former, former.summary(), missed)
+            : this.firsts.push({ entry, entryTop, none: 'unformed', missed });
+        return true;
+    }
+
+    /** `keep` of the region the Rust formed last, which holds it to emit it.
+     * @param {number} index @param {NonNullable<Helped['former']>} former
+     * @param {import('./summary.js').RegionSummary} summary @param {Missed} [missed] */
+    keepFormer(index, former, summary, missed = undefined){
+        const { region } = former;
+        this.keep(index, region, region.reads, region.formable, summary, missed);
+        this.held[2 * this.made.length - 1] = region.bytes;
+        this.held[2 * this.made.length - 2] = former.hold();
     }
 
     /** @param {((index: number) => void) | undefined} progress
@@ -429,9 +466,13 @@ export class Batch {
             this.apart && alone.add(entry);
             if (again !== undefined)
             {
+                if (this.againByFormer(index, again))
+                {
+                    continue;
+                }
                 if (forming === null)
                 {
-                    firsts.push({ entry, entryTop, none: 'unformed' });
+                    firsts.push({ entry, entryTop, none: this.lacksRoom() ? 'room' : 'unformed' });
                     continue;
                 }
                 forming.again(index, again);
@@ -444,7 +485,7 @@ export class Batch {
             if (forming === null)
             {
                 // The former said why (`note`).
-                firsts.push({ entry, entryTop, none: 'nothing' });
+                firsts.push({ entry, entryTop, none: this.lacksRoom() ? 'room' : 'nothing' });
                 continue;
             }
             forming.first(index);
@@ -455,13 +496,14 @@ export class Batch {
             this.giveWay(claims, before);
         }
         return { firsts, jobs: this.made, from: this.from, pages: this.pages, stops,
-            over: forming?.over(alone) };
+            over: { formed: forming?.over(alone),
+                held: this.former === null ? undefined : this.held } };
     }
 
     /** Leaves out the regions whose address a batch before this one has: that one answers for it.
      * @param {Claims} claims @param {number[]} before  the tickets of those batches */
     giveWay(claims, before){
-        const { all, made, from, firsts, ticket } = this;
+        const { all, made, from, firsts, ticket, held } = this;
         claims.await(before);
         for (let i = made.length - 1; i >= 0; i--)
         {
@@ -476,6 +518,7 @@ export class Batch {
             eachKey(first, key=>claims.release(key, ticket));
             firsts[from[i]] = { entry, entryTop, none: 'covered' };
             made.splice(i, 1);
+            held.length > 0 && held.splice(2 * i, 2);
             from.splice(i, 1);
         }
     }

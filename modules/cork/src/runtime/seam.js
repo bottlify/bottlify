@@ -16,16 +16,13 @@ const FOLLOWED = new RegisterValues();
 const PUSHES = new Set(['push', 'call', 'enter', 'pushf']), POPS = new Set(['pop', 'ret', 'popf']);
 
 /**
- * The first instruction of a block whose access, by the registers the block's first instruction
- * goes by, lies past a seam from that one's: its address, or -1. By others it is no matter: the
- * window that left the region held at its entry is one tested there. An access that lies on the
- * seam itself needs both frames wherever the region stops, and ends the look for its registers.
+ * The first instruction whose access, by the registers the block's first goes by, lies past a seam
+ * from that one's: its address, or -1. An access on the seam itself needs both frames wherever the
+ * region stops, and ends the look for its registers.
  *
  * @param {import('../region.js').Block} block  its instructions read
- * @param {{ word: 4 | 8, reg: (register: number) => number,
- *     seam: (frame: number) => boolean }} at
+ * @param {{ word: 4 | 8, reg: (register: number) => number, seam: (frame: number) => boolean }} at
  *     reg: what a register holds as the block is entered; seam: whether a frame's end is one
- * @returns {number}
  */
 export function seamStop({ instructions }, { word, reg, seam }){
     const count = word === 8 ? 16 : 8;

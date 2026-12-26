@@ -114,7 +114,7 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
         let calls = ins.n as u32 > first && ins[ins.n - 1].op == CALL;
         blocks[k] = Block {
             start: start as u64, end: end as u64, first, count: ins.n as u32 - first,
-            exit: Exit { kind, calls, predicted: told & PREDICTED != 0, quiet: told & QUIET != 0,
+            exit: Exit { kind, calls, predicted: told & PREDICTED != 0, quiet: told & QUIET != 0, apart: 0,
                 cold: (told >> 16) as u8, table, count: held as u16, first: place,
                 next: after as u64 },
         };
@@ -122,12 +122,12 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
     arena.trim(&mut ins);
     Ok(Region { entry, blocks, ins, targets, tables, table_entries, bytes: code.len(), full: false,
         hash: [0; 2], pages: Vek::none(), reads: Vek::none(), granted: Vek::none(),
-        sources: Vek::none(), source_bytes: T::none() })
+        sources: Vek::none(), source_bytes: T::none(), called: T::none() })
 }
 
 /// The instructions a call to a runtime routine is formed as, at the call's address, the last of
 /// the call's length.
-fn expand(ins: &mut Vek<Ins>, call: &Ins, told: Routine) -> Result<(), (Why, u32)> {
+pub fn expand(ins: &mut Vek<Ins>, call: &Ins, told: Routine) -> Result<(), (Why, u32)> {
     let from = ins.n;
     let kind = &ROUTINES[told.kind as usize];
     formed(ins, call, kind.lead)?;
@@ -163,12 +163,21 @@ const STUB: u32 = 0x400;
 /// Calls of it are made as routines, which the words tell after the exit's next.
 const ROUTINE: u32 = 0x800;
 
+/// The calls of a block made as routines, by their addresses.
+fn routines_of<'a>(region: &'a Region, block: &'a Block) -> impl Iterator<Item = (u32, Routine)> + 'a {
+    let code = region.code(block);
+    // All that is formed for one lies at its address.
+    code.iter().enumerate().filter(|&(at, one)| at == 0 || code[at - 1].eip != one.eip)
+        .filter_map(|(_, one)| region.called.items().iter().find(|call| call.eip == one.eip))
+        .filter_map(|call| Some((call.eip, call.routine?)))
+}
+
 /// The words `read_formed` reads, of a region formed here.
 pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
     // The slot a block's last call goes through, where it was one of an import's stub.
     let stub = |block: &Block| region.code(block).last().filter(|last| last.stub)
         .map(|last| last.ops[0].value);
-    let held = |block: &Block| 7 + block.exit.count as usize
+    let held = |block: &Block| 8 + block.exit.count as usize + 5 * routines_of(region, block).count()
         + if block.exit.table > 0 { 2 + region.entries(block.exit.table).len() } else { 0 };
     let mut words = arena.list(2 + region.blocks.items().iter().map(held).sum::<usize>());
     words.push(region.entry);
@@ -179,8 +188,17 @@ pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
         words.push(block.end as u32);
         words.push(exit.kind as u32 | if exit.predicted { PREDICTED } else { 0 }
             | if exit.quiet { QUIET } else { 0 } | (exit.cold as u32) << 16
-            | if stub(block).is_some() { STUB } else { 0 });
+            | if stub(block).is_some() { STUB } else { 0 }
+            | if routines_of(region, block).next().is_some() { ROUTINE } else { 0 });
         words.push(exit.next as u32);
+        let count = routines_of(region, block).count();
+        if count > 0 {
+            words.push(count as u32);
+            for (eip, Routine { kind, word, slot, target, .. }) in routines_of(region, block) {
+                [eip, kind as u32, word, slot, target].iter()
+                    .for_each(|&word| { words.push(word); });
+            }
+        }
         if let Some(slot) = stub(block) {
             words.push(slot);
         }

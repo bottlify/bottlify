@@ -48,14 +48,9 @@ export function signallingLocal(b, local){
 }
 
 /**
- * The invalid-operation helper: `x87Invalid(a, c, address, size) -> IE`, for
- * an arithmetic whose result is a NaN. IE when the NaN was made from operands
- * that were not NaNs, when `a` or `c` is a signalling NaN, or when the memory
- * operand (`size` 4 or 8 at the wasm address, its frame's delta added: `placedAddress`;
- * 0 for none) holds one; 0
- * otherwise. A NaN made is
- * noted at `layout.nanFirst`, the asking instruction's address read from
- * past the record, where the region stored it.
+ * `x87Invalid(a, c, address, size) -> IE`, of an arithmetic whose result is a NaN: IE when neither
+ * operand was one, or one is signalling, `a`, `c` or memory's (`size` 4 or 8 where `address` says,
+ * 0 for none). One made of no NaN is noted at `layout.nanFirst`, by the asking instruction.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
@@ -118,25 +113,13 @@ export function addInvalidHelper(m, layout){
 }
 
 /**
- * The partial remainder helper a module carries: `remainder(a, c, nearest) ->
- * (value, bits)` is `fprem` (`nearest` 0) or `fprem1` of a finite `a` by a
- * nonzero `c` that is not a NaN, the value exact and `bits` the condition
- * bits it leaves -- C2 for a partial reduction, otherwise the quotient's low
- * three bits in C0, C3 and C1 -- the model's `remainder` (`ir-x87.js`) bit for
- * bit, in integers rather than through two calls into the host.
+ * `remainder(a, c, nearest) -> (value, bits)`: `fprem`, or `fprem1` with `nearest`, of a finite `a`
+ * by a nonzero `c`, exact, and the condition bits, as the model's (`ir-x87.js`). The significands
+ * are divided as integers eleven bits a step, so a remainder stays below 2^64; past a difference
+ * of 63 in the exponents the reduction is partial. The unit is applied in two steps: it may lie
+ * below a double's normal range.
  *
- * The significands, a subnormal's normalised, are divided the way the
- * processor's long division goes: the dividend's shifted left by the exponent
- * difference d, eleven bits a step so the partial remainder (below the
- * divisor's 2^53) stays below 2^64, the quotient's low bits carried along.
- * Past a difference of 63 the reduction is partial, as `remainder` has it: by
- * the divisor times a power of two that leaves 32 plus d mod 32 of it. The
- * result is the integer remainder times the divisor's unit, a power of two
- * applied in two steps since it may lie below a double's normal range (the
- * remainder is always a double exactly, so neither step rounds).
- *
- * @param {import('../wasm/encoder.js').ModuleBuilder} m
- * @returns {number} the function index
+ * @param {import('../wasm/encoder.js').ModuleBuilder} m @returns {number} the function index
  */
 export function addRemainderHelper(m){
     const { f64, i32, i64 } = ValType;
@@ -272,10 +255,10 @@ export function addRoundHelper(m){
  * and go with the rounding of the conversion.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
- * @param {{ address?: 'i32' | 'i64' }} [layout]  a memory64's: its places i64
+ * @param {{ address?: 'i32' | 'i64' }} layout  a memory64's: its places i64
  * @returns {{ f80ToF64: number, f64ToF80: number }}
  */
-export function addF80Helpers(m, layout = {}){
+export function addF80Helpers(m, layout){
     const address = placeType(layout);
     const f80ToF64 = (()=>{
         const type = m.type({ params: [address], results: [ValType.f64] });
@@ -377,17 +360,14 @@ export function addF80Helpers(m, layout = {}){
 }
 
 /**
- * The BCD store helper a module carries: `f64ToBcd(value, wasmAddress)`
- * writes the ten bytes `fbstp` writes -- an 18-digit packed BCD integer,
- * least significant digit first, the sign byte 0x80 for a negative value --
- * and the 80-bit integer indefinite for a NaN or a value past 18 digits. The
- * value is already rounded by the control word by the caller.
+ * `f64ToBcd(value, wasmAddress)`: the ten bytes `fbstp` writes of a value rounded already, eighteen
+ * packed digits and the sign, or the integer indefinite for a NaN or one past them.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
- * @param {{ address?: 'i32' | 'i64' }} [layout]  a memory64's: its places i64
+ * @param {{ address?: 'i32' | 'i64' }} layout  a memory64's: its places i64
  * @returns {number} the function index
  */
-export function addBcdHelper(m, layout = {}){
+export function addBcdHelper(m, layout){
     const type = m.type({ params: [ValType.f64, placeType(layout)], results: [] });
     // locals: 0 value, 1 address, 2 bits (i64), 3 sign (i32), 4 magnitude (f64),
     // 5 rest (i64), 6 packed (i64), 7 index (i32), 8 digit (i64), 9 high (i64)

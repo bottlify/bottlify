@@ -21,16 +21,13 @@ import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 export const DELTA_MASK = BigInt(~FRAME_ENTRY_BITS);
 
 /**
- * Adds the helper `codeHit(address) -> 0|1`: whether the byte lies in
- * translated code -- its page flagged, and its 32-byte granule within the
- * page's code range. A store's every flagged page comes here, so here too a
- * watched page is marked written (`PageFlag.WATCH` to `WRITTEN`, as
- * `markWritten` does): in one compare-and-swap on a memory other executors
- * share, a plain store on one only this one writes.
+ * `codeHit(address) -> 0|1`: whether the byte lies in translated code, by its page's flag and
+ * range. A store's every flagged page comes here, so here a watched page is marked written too
+ * (`markWritten`): by a compare-and-swap on a `shared` memory, by a plain store on another.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {boolean} [shared]  whether the memory is shared
+ * @param {boolean} [shared]
  * @returns {number} the function index
  */
 export function addCodeHitHelper(m, layout, shared = false){
@@ -155,17 +152,13 @@ export function addSpanHitHelper(m, codeHit, wide = false){
 export const BY_TABLE = 4096;
 
 /**
- * Adds the helper `windowHit(address, last, from, to) -> 0|1`, the test of an
- * access group's window once its pages are flagged (`emitGroupChecks`):
- * whether the page of its first byte or of its byte `last` past it is closed to
- * the code that asks (`shutTo`), or a store to its bytes `from` to `to` past it
- * reaches translated code (none when `from` is past `to`). Flat code asks unless
- * `last` has `BY_TABLE`: a window is no longer, and flat code pays no byte for it.
+ * `windowHit(address, last, from, to) -> 0|1`, for a group's window of flagged pages: whether the
+ * page of its first byte or of byte `last` is shut to the code that asks (`shutTo`), or a store to
+ * bytes `from` to `to` reaches translated code. `last` without `BY_TABLE` is flat code's.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {number} spanHit
- * @returns {number} the function index
+ * @param {number} spanHit @returns {number} the function index
  */
 export function addWindowHitHelper(m, layout, spanHit){
     const i32 = ValType.i32;
@@ -257,7 +250,7 @@ export function addFrameEntryHelper(m, layout){
     const entry = long ? i64 : i32;
     const b = new Body();
     /** The entry's low half, and whether the bytes may not take it. */
-    const [low, leaves] = [3, 4];
+    const low = 3, leaves = 4;
     const locals = [i32, i32];
     b.memory64 = helperMemory(layout, locals, 3);
     const flags = pageFlagsAt(layout);

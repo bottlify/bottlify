@@ -16,7 +16,7 @@ import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
-import { RUST_BYTES, RUST_LEAST, addEmitters } from './emitters.js';
+import { ROOM, RUST_BYTES, RUST_MOST, addEmitters } from './emitters.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
@@ -270,18 +270,68 @@ export function createTranslators(state){
         {
             return null;
         }
-        // Less where the run has no such stretch free: only the largest regions ask for all of it.
-        for (let bytes = RUST_BYTES; bytes >= RUST_LEAST; bytes /= 2)
+        return placeRust(RUST_BYTES);
+    };
+    /** @param {number} bytes */
+    const placeRust = bytes=>{
+        try
         {
-            try
-            {
-                return { at: runOfWorkspace.place(bytes), bytes };
-            }
-            catch (e){
-                refused[`emitter in Rust, ${bytes >> 20} MB: ${String(e).slice(0, 120)}`] = 1;
-            }
+            return { at: /** @type {NonNullable<typeof runOfWorkspace>} */ (runOfWorkspace)
+                .place(bytes), bytes };
         }
-        return null;
+        catch (e){
+            refused[`emitter in Rust, ${bytes >> 20} MB: ${String(e).slice(0, 120)}`] = 1;
+            return null;
+        }
+    };
+    /** By address, the room a region needs of the emitter of whichever worker it goes to: those
+     * alone that had none in the least.
+     * @type {Map<number, number>} */
+    const rustNeeds = new Map();
+    /**
+     * A region had no room in an emitter of so many bytes: it is to have twice as many, and is
+     * asked for again as if for the first time (`askAgain`). False where that is the most there is.
+     * @param {number} entry @param {number} entryTop @param {number} bytes
+     */
+    const wantsRoom = (entry, entryTop, bytes)=>{
+        const had = rustNeeds.get(entry) ?? 0;
+        const wider = Math.max(2 * bytes, had);
+        if (wider > RUST_MOST)
+        {
+            return false;
+        }
+        rustNeeds.set(entry, wider);
+        wider > had && met.forget(entry, entryTop, AGAINS);
+        return true;
+    };
+    /** The room the largest of a batch needs. @param {Pending} pending
+     * @param {{ jobs: { entry: number }[] }} relink */
+    const rustNeedOf = ({ metas = [] }, { jobs })=>{
+        let most = 0;
+        for (let i = 0; rustNeeds.size > 0 && i < metas.length + jobs.length; i++)
+        {
+            const { entry } = i < metas.length ? metas[i].region : jobs[i - metas.length];
+            most = Math.max(most, rustNeeds.get(entry) ?? 0);
+        }
+        return most;
+    };
+    /**
+     * Has a worker's emitter lie in so many bytes at least from the batch it is sent now: its
+     * last one is back, so nothing is read where it lay.
+     * @param {Translator} translator @param {number} bytes
+     */
+    const widenRust = (translator, bytes)=>{
+        const { rust } = translator;
+        const wider = rust === null || rust.bytes >= Math.min(bytes, RUST_MOST) ? null
+            : placeRust(bytes);
+        if (rust === null || wider === null)
+        {
+            return;
+        }
+        translator.rust = wider;
+        translator.rustMoved = true;
+        counts.emitters.grown++;
+        runOfWorkspace?.give(rust.at);
     };
     /** The images' scans take a translator only while no batch is out. */
     const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
@@ -332,6 +382,7 @@ export function createTranslators(state){
     const postBatch = (translator, pending, relink, transfer)=>{
         translator.pending = pending;
         const { id, store, first } = pending;
+        widenRust(translator, rustNeedOf(pending, relink));
         for (const { region } of pending.metas ?? [])
         {
             imageScans.formed(region.entry);
@@ -352,7 +403,9 @@ export function createTranslators(state){
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
                 ...first === undefined ? {} : { first: first.request, cache }, room,
+                ...translator.rustMoved ? { rust: translator.rust } : {},
                 ahead: pending.ahead, ...version }, transfer);
+        translator.rustMoved = false;
     };
 
     /** What a worker says of the functions it compiled ahead (`compileFunctions`).
@@ -406,6 +459,13 @@ export function createTranslators(state){
         if (data.emitters !== undefined)
         {
             addEmitters(counts.emitters, data.emitters);
+            data.batch.rustBytes = translator.rust?.bytes;
+            // Beside the JavaScript nothing is asked for again: what comes next has more.
+            if (settings.emitRust !== 'alone' && translator.rust !== null
+                && data.emitters.why.some(([why])=>why.endsWith(ROOM)))
+            {
+                widenRust(translator, 2 * translator.rust.bytes);
+            }
         }
         // Compiled again on this thread at publish, which counts its own refusal.
         if (data.compileError !== undefined)
@@ -750,7 +810,7 @@ export function createTranslators(state){
         coverKeys,
         cover,
         uncoverKeys,
-        askAgain,
+        askAgain, wantsRoom,
         cameOf,
         batchRooms,
         imageScans,

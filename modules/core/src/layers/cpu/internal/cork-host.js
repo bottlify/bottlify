@@ -2046,8 +2046,6 @@ export function createCorkHost(config){
             giveGuestRam(owned * 0x10000);
         }
     };
-    /** Whether a frame was backed past the run's last home. */
-    let pastRun = false;
     /**
      * Opens the pages of the space's frames of [first, end) just backed, but those the
      * program closed, the engine holds or that lie below `closedBelow` (the null
@@ -2064,7 +2062,6 @@ export function createCorkHost(config){
             {
                 // Past the run it has no home: flat code leaves it to the interpreter, told so
                 // before its pages open.
-                pastRun = true;
                 if (runFlagged(frame))
                 {
                     runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_AWAY);
@@ -4903,11 +4900,12 @@ export function createCorkHost(config){
                     // rather than spinning on the same entry. The registers
                     // are read before it, as the region found them.
                     forcedRegisters.set(reg32);
-                    const forced = interpretRange(at, 1, true);
+                    // On to the next entry: such a leave comes a thousand times a second.
+                    const forced = interpretRange(at, remaining, true);
                     runtime.forcedStep(at, x87Top(), exit.kind, readForcedRegisters,
                         exit.vector);
                     if (exit.kind === 'untranslated' && exit.vector === LEFT_HELD
-                        && (pastRun || runSeen === RUN_AWAY))
+                        && (runtime.pastRun?.() || runSeen === RUN_AWAY))
                     {
                         // Its window of accesses lies on such a page, or on code just written.
                         noteStray(at);

@@ -16,6 +16,7 @@ and the JavaScript emits it.
 | `decode.rs`, `tables.rs` | the decoder; its tables are generated from `decode/table.js` |
 | `shape.rs` | what a region is: its blocks, ways out and tables |
 | `../emit-rust-former.js` | asks the forming for a translator's batches, first and again |
+| `helpers.rs`, `../emit-rust-helpers.js` | the runtime functions a call is made as, told once by their prints |
 | `live.rs` | the code read where it runs, through the frame table, each byte once; the pages code is formed on |
 | `stops.rs` | where a region stops at code that others hold, read from the tables of entries |
 | `summary.rs` | what publishing asks of a region, as the store keeps it |
@@ -23,6 +24,7 @@ and the JavaScript emits it.
 | `sites.rs`, `edges.rs` | copies of callees for the loops that call them, edges and loops |
 | `plan.rs`, `memory.rs` | which accesses are tested together, and an access |
 | `region.rs` | the function around the instructions: entries, exits, state, calls |
+| `batch.rs`, `transfer.rs` | a batch's module around its regions' functions, and the functions it has of its own |
 | `integer.rs`, `rest.rs`, `rare.rs`, `flags.rs` | the integer instructions, those written less often, and those hardly ever |
 | `x87.rs`, `x87_plan.rs`, `x87_stack.rs` | the x87: its instructions, what is known of the stack over the region, one instruction's effect on it |
 | `x87_precise.rs` | what a module with nothing relaxed adds: the exceptions, the NaN chosen of two, a NaN hunt's record |

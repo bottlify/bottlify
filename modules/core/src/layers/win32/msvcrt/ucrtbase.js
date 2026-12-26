@@ -43,6 +43,7 @@ import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
 import { createUcrtMathFunctions } from './ucrt-math.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
+import { afterWait } from '../after-wait.js';
 
 const EINVAL = 22;
 const ERANGE = 34;
@@ -73,6 +74,8 @@ const PROCESS_DETACH = 0;
 
 /**
  * @typedef {Object} UcrtHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest  At the process's pointer
  *           width: what the handlers, the functions whose code runs in the
  *           guest (`guestEntry`) and the math read and write.
@@ -94,6 +97,7 @@ const PROCESS_DETACH = 0;
  */
 export function createUcrtbaseFunctions(crt, host){
     const { guest } = host;
+    const andThen = afterWait(host);
     /** A pointer's bytes: four, or eight in a 64-bit process. */
     const pointer = guest.pointerSize;
     /** The calling thread's errno, set. @param {number} code */
@@ -123,8 +127,9 @@ export function createUcrtbaseFunctions(crt, host){
         }, run) : run();
     };
 
-    /** @param {number} handler @param {number[]} args */
-    const call = (handler, args)=>host.callGuest(handler, args, host.currentThread?.());
+    /** @param {number} handler @param {number[]} args @param {any} [thread] */
+    const call = (handler, args, thread = host.currentThread?.())=>
+        host.callGuest(handler, args, thread);
 
     const seam = /** @type {any} */ (crt)[INVALID_PARAMETERS];
     // The universal runtime's own handler, and each thread's (decisions.md A255).
@@ -492,9 +497,12 @@ export function createUcrtbaseFunctions(crt, host){
             sig: 'void quick_exit(int status)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([status])=>quickExit.splice(0).reverse()
-                .reduce((waiting, fn)=>waiting.then(()=>call(fn, [])), Promise.resolve(0))
-                .then(()=>crt._exit.handler([status])),
+            handler: ([status])=>{
+                const thread = host.currentThread?.();
+                return andThen(quickExit.splice(0).reverse()
+                    .reduce((waiting, fn)=>waiting.then(()=>call(fn, [], thread)),
+                        Promise.resolve(0)), ()=>crt._exit.handler([status]));
+            },
         },
 
         /**
@@ -579,8 +587,10 @@ export function createUcrtbaseFunctions(crt, host){
                 {
                     crt.free.handler([first]);
                 }
+                const thread = host.currentThread?.();
                 return functions.reverse().filter(fn=>fn !== 0)
-                    .reduce((waiting, fn)=>waiting.then(()=>call(fn, [])), Promise.resolve(0))
+                    .reduce((waiting, fn)=>waiting.then(()=>call(fn, [], thread)),
+                        Promise.resolve(0))
                     .then(()=>0);
             },
         },
@@ -638,7 +648,7 @@ export function createUcrtbaseFunctions(crt, host){
             handler: ()=>{
                 const after = invalid.raise('_invalid_parameter_noinfo_noreturn', [], 0);
                 const end = ()=>crt._invoke_watson.handler([0, 0, 0, 0, 0]);
-                return typeof after?.then === 'function' ? after.then(end) : end();
+                return andThen(after, end);
             },
         },
 

@@ -22,7 +22,8 @@ const PRECISION_SHIFT = 8;
 const PRECISIONS = [undefined, 'wide', 'narrow', 'mixed'];
 
 /** What came of a job: a region, or why there is none. */
-const NONE = /** @type {const} */ (['', 'covered', 'nothing', 'unformed']);
+const NONE = /** @type {const} */ (['', 'covered', 'nothing', 'unformed',
+    'room']);
 
 const page = new WordPage();
 

@@ -197,6 +197,8 @@ export function createFirstAsked(state){
             const ok = row >= 0 && rowOk(rows, row);
             const meta = metas[known + at];
             const replaces = meta?.replaces;
+            const more = none === 'room' && rt.wantsRoom(entry, entryTop,
+                batch.rustBytes ?? 0);
             if (replaces !== undefined)
             {
                 rt.noteUnformed(replaces, first.missed);
@@ -221,6 +223,17 @@ export function createFirstAsked(state){
                     {
                         barrenAdd(entry, entryTop, 'formed nothing');
                     }
+                }
+                else if (more)
+                {
+                    rt.askAgain({ region: { entry }, entryTop });
+                }
+                else if (none === 'room')
+                {
+                    refused[`forming at ${entry.toString(16)}: no room`] = 1;
+                    barrenAdd(entry, entryTop, 'forming: no room');
+                    settings.onLoss?.(`the code at 0x${entry.toString(16)} is left to the`
+                        + ' interpreter: its translator has no room to form it');
                 }
                 return;
             }

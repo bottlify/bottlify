@@ -2210,6 +2210,90 @@ test('a loop whose accesses share a look goes to the frame table as it is, each 
         assert.deepEqual([windowsOwn, framesMapped], [0, false]);
     });
 
+test('a loop over memory past the run goes to the frame table on an executor that did not map it',
+    async()=>{
+        const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+        const config = { run, clock: 'virtual', executors: 2, cork: { flatSpace: true } };
+        const first = spaceHost(config);
+        assert.ok(first.back(0x20000, 0x30000));
+        const second = spaceHost({ ...config, executor: 1, memory: first.wasmMemory(),
+            ...first.makeRoomFor(1) });
+        // L: movzx eax, byte [edi+3]; add ebx, eax; movzx eax, byte [edi]; add ebx, eax;
+        // test ebx, ebx; js M; M: movzx eax, byte [edi+1]; add ebx, eax; add edi, 4; dec ecx;
+        // jnz L; hlt - M a region of its own, so that each leaves with nothing run.
+        first.writePhysical(0x20000, Uint8Array.of(0x0f, 0xb6, 0x47, 3, 0x01, 0xc3, 0x0f, 0xb6,
+            0x07, 0x01, 0xc3, 0x85, 0xdb, 0x78, 0, 0x0f, 0xb6, 0x47, 1, 0x01, 0xc3, 0x83, 0xc7, 4,
+            0x49, 0x75, 0xe5, 0xf4));
+        const DATA = 0x20000000;
+        const TURNS = 50_000;
+        assert.ok(first.back(DATA, DATA + 0x40000));
+        first.writePhysical(DATA, new Uint8Array(0x40000).fill(1));
+        /** @param {typeof first} h */
+        const left = async h=>{
+            const before = h.corkDiagnostics().untranslatedBy.held;
+            for (const [name, value] of Object.entries({ ebx: 0, edi: DATA, ecx: TURNS,
+                eip: 0x20000 }))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(20_000);
+                h.cork().noteHot(0x20000, 0);
+                h.cork().noteHot(0x2000f, 0);
+                await h.cork().translatePending();
+            }
+            assert.equal(h.readReg32('ebx'), TURNS * 3);
+            return h.corkDiagnostics().untranslatedBy.held - before;
+        };
+        for (const h of [second, first])
+        {
+            const times = await left(h);
+            assert.ok(times < 40, `${times} leaves in ${TURNS} turns`);
+            const { tabled, windowsOwn } = h.corkDiagnostics();
+            assert.ok(tabled > 0, 'by the frame table');
+            assert.equal(windowsOwn, 0, 'with its accesses looked at together');
+        }
+    });
+
+test('an access over the end of a frame whose neighbour lies apart is the wasm interpreter\'s,'
+    + ' as is what runs after it to the next entry', async()=>{
+    const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+    const h = spaceHost({ run, clock: 'virtual', cork: { flatSpace: false } });
+    assert.ok(h.back(0x20000, 0x30000));
+    backDisjoint(h, 0x410000);
+    // L: add eax, [ebx]; add [ebx], ecx; rol eax, 1; dec ecx; jnz L; hlt
+    h.writePhysical(0x20000, Uint8Array.of(0x03, 0x03, 0x01, 0x0b, 0xd1, 0xc0, 0x49, 0x75, 0xf7,
+        0xf4));
+    const TURNS = 20_000;
+    /** @param {number} ebx */
+    const turns = async ebx=>{
+        h.writeU32Data(ebx, 0x12345678);
+        for (const [name, value] of Object.entries({ eax: 0, ebx, ecx: TURNS, eip: 0x20000 }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        const before = h.corkDiagnostics();
+        while (h.readReg32('ecx') !== 0)
+        {
+            h.runSlice(10_000);
+            h.cork().noteHot(0x20000, 0);
+            await h.cork().translatePending();
+        }
+        const after = h.corkDiagnostics();
+        return { eax: h.readReg32('eax'), sum: String(h.readPhysical(ebx, 4)),
+            held: after.untranslatedBy.held - before.untranslatedBy.held,
+            script: after.interpretedByScript - before.interpretedByScript };
+    };
+    const whole = await turns(0x400100);
+    // The tier is started by then: what comes before is the JavaScript interpreter's.
+    await turns(0x40fffe);
+    const over = await turns(0x40fffe);
+    assert.deepEqual([over.eax, over.sum], [whole.eax, whole.sum]);
+    assert.ok(over.held > TURNS / 2, `${over.held} leaves: the case is no longer met here`);
+    assert.ok(over.script < 200, `${over.script} instructions by script`);
+});
+
 test('a report counts the frames at home, those past the last home not among them', async()=>{
     const { h } = await flatHost(READ);
     const { mapped, home } = h.corkDiagnostics().frameRuns;
@@ -2483,8 +2567,12 @@ test('a region that asks which pages are closed is taken so from the store, one 
 test('a region that has left at its entry for a seam asks for a page closed later', async()=>{
     const { h, turns, told } = await readsAtEntry();
     await turns(0x400000, 1000);
-    // Two bytes in each frame: left for the interpreter each turn, whatever it is formed as.
-    await turns(0x40fffe, 300);
+    // Two bytes in each frame: left for the interpreter each turn, whatever it is formed as -
+    // without its windows from the 64th on, what is left of that slice interpreted.
+    for (let k = 0; k < 3; k++)
+    {
+        await turns(0x40fffe, 150);
+    }
     assert.equal(told().formed, 0);
     const before = told().held;
     assert.ok(before >= 290, `${before} at the seam`);
@@ -5164,7 +5252,8 @@ test('only a slice that reaches the stall threshold needs a description', ()=>{
 });
 
 test('forced steps share the register reader and see the latest registers', ()=>{
-    const h = host();
+    // An instruction a step: the wasm tier finds entries in the table, not by this `entryOf`.
+    const h = host({ cork: { wasmInterpreter: false } });
     load(h, 0x11000, [0x40, 0x40]);
     h.writeReg32('eax', 7);
     const runtime = h.cork();

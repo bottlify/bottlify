@@ -10,12 +10,14 @@
  * code where it lies. One call a region; what it answers lies there until the next.
  */
 
+import { tellHelpers } from './emit-rust-helpers.js';
 import { MODULE_BASE64, STATICS, TABLE } from './emit-rust.bytes.js';
 import { bufferReaching } from '@bottlify/cellar';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** Why a region is not its own, by the answer's first word (`Why` of `emit-rust/lib.rs`). */
-export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room']);
+export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room',
+    'ways out']);
 
 /** The answer's words, past why and what. */
 export const Answer = Object.freeze({
@@ -32,7 +34,7 @@ export const Answer = Object.freeze({
 const STACK = 128 << 10;
 const TABLES = 32 << 20;
 /** What an instance takes before its tables. */
-const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
+export const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
 /** The bytes an instance is placed in, 16 bytes aligned. */
 export const PLACE_BYTES = BEFORE + TABLES;
 
@@ -53,7 +55,7 @@ export const compileRustEmitter = ()=>new WebAssembly.Module(
 
 /**
  * An instance in the memory the guest's code lies in: one thread's, `room` bytes from `at` its
- * own. A region whose tables pass that room is left (`WHY`'s last).
+ * own. A region whose tables pass that room is left (`WHY`).
  *
  * @param {WebAssembly.Memory} memory  shared @param {number} at
  * @param {WebAssembly.Module} [module] @param {number} [room]
@@ -73,6 +75,7 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
     exports.__wasm_apply_data_relocs();
     exports.place(stack + STACK, room - BEFORE, STACK);
     const bytes = new Uint8Array(buffer);
+    tellHelpers(exports, new Uint32Array(buffer), true);
     const words = new Uint32Array(buffer, exports.answer_at(), 43);
     const formed = new Uint32Array(buffer, exports.formed_at(), 43);
     /** @param {Uint32Array} of */
@@ -84,6 +87,7 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
         formed,
         bytes,
         exports,
+        module,
         /** Ready again after a call that did not come back. */
         again(){
             top.value = stack + STACK;

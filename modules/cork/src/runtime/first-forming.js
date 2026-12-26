@@ -171,6 +171,7 @@ export class FirstForming {
             return;
         }
         this.keepFormed(index, region, summaryOf(region, entryTop), missed);
+        batch.held[2 * batch.made.length - 2] = 0;
     }
 }
 
@@ -178,6 +179,6 @@ export const FORMING = new FirstForming();
 
 /** `formBatchBy` with the forming in JavaScript.
  * @param {Request} request @param {(index: number) => void} [progress]
- * @returns {ReturnType<typeof formBatchBy> & { over: import('./emit-jobs.js').FormedOver }} */
+ * @returns {ReturnType<typeof formBatchBy>} */
 export const formBatch = (request, progress = undefined)=>
     /** @type {any} */ (formBatchBy(FORMING, request, progress));

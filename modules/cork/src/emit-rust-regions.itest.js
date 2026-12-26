@@ -23,7 +23,7 @@ import { closeTables, openTables } from './emit/workspace.js';
 import { fingerprint, RUNTIME_HELPERS, routineKinds } from './helpers.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
-import { RUST_BYTES } from './runtime/emitters.js';
+import { RUST_MOST } from './runtime/emitters.js';
 import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
 import { LEFT } from '../scripts/build-emit-rust.mjs';
 import { MMX_OPS, PLAIN_FORMS, TABLE_FORMS, VECTOR_OPS, integerProgram }
@@ -92,10 +92,10 @@ SETS.forEach((set, which)=>{
     });
 });
 
-/** What a translator's thread gives the Rust for all of it. */
-const THREAD_ROOM = 1 << 20;
+/** What a translator's thread gives the Rust at most. */
+const THREAD_ROOM = RUST_MOST;
 /** Where the guest's code is put, past the emitter. */
-const CODE_AT = 2 << 20;
+const CODE_AT = RUST_MOST + (1 << 20);
 
 /** Ways out few programs have: a write to the host's port, bytes that are no instruction, one
  * that always faults, a `loop`; and a callee of three calls, which each get a copy of it. */
@@ -210,7 +210,7 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
             met.push([told.taken.regions, told.why.get('room') ?? 0]);
             assert.ok(![...told.why.keys()].some(why=>why.startsWith('fault')), [...told.why.keys()]
                 .join(', '));
-        }, batch, [214 << 10, 264 << 10, 364 << 10, 576 << 10]);
+        }, batch, [240 << 10, 290 << 10, 390 << 10, 600 << 10]);
         assert.deepEqual(differences, []);
         assert.equal(refused, 0);
     }
@@ -222,7 +222,7 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
  * @param {((floats?: boolean) => { module: Buffer, rows: any, bodies: any })[]} asked
  * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own
  * @param {{ room?: number, mayLeave?: boolean, name?: (at: number) => string }} [options]
- *     mayLeave: for want of room; name: what one is called where it differs */
+ *     mayLeave: for more ways out than it notes; name: what one is called where it differs */
 function sameByRust(asked, wanted, { room, mayLeave = false,
     name = seed=>`seed ${seed + 1}` } = {})
 {
@@ -241,8 +241,8 @@ function sameByRust(asked, wanted, { room, mayLeave = false,
     {
         emitFirstBy(null);
     }
-    const left = mayLeave ? told.why.get('room') ?? 0 : 0;
-    assert.deepEqual([...told.why], left === 0 ? [] : [['room', left]]);
+    const left = mayLeave ? told.why.get('ways out') ?? 0 : 0;
+    assert.deepEqual([...told.why], left === 0 ? [] : [['ways out', left]]);
     assert.equal(told.taken.regions, asked.length - left);
 }
 
@@ -609,7 +609,7 @@ test('seeded programs of any instruction, `loop` and `jecxz` among them: every o
             'exit trap', 'exit refused'].filter(form=>!met.has(form)), []);
     });
 
-test('large regions, dense in stores and branches: a worker\'s room does for every one', ()=>{
+test('large regions, dense in stores and branches: the most room a worker has does for each', ()=>{
     const regions = [[600, 4], [1200, 6], [2000, 12], [2700, 6], [4000, 12]].map(([count, every])=>{
         const code = longProgram(count + every, count, every);
         return formRegion(at=>code[at - 0x80000] ?? 0xf4, 0x80000);
@@ -621,6 +621,6 @@ test('large regions, dense in stores and branches: a worker\'s room does for eve
             return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
         });
         emitFirstBy(null);
-        sameByRust(asked, asked.map(emit=>emit()), { room: RUST_BYTES });
+        sameByRust(asked, asked.map(emit=>emit()), { room: RUST_MOST });
     });
 });
