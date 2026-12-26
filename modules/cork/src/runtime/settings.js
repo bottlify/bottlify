@@ -237,12 +237,6 @@ export const SETTINGS = {
     // switches it off for good once translated code lies on one (`noteStack`).
     looseStacks: { kind: 'debug', value: true,
         doc: '`false` tests the pages of every store through `esp`.' },
-    // A call out of a region a wasm call, and the region going on after the
-    // `ret` that comes back to it, rather than a transfer through the entry
-    // hash each way (`callAndReturn` in emit/integer.js).
-    callReturn: { kind: 'debug', value: true,
-        doc: '`false` makes every call and return out of a region a transfer through the'
-            + ' entry hash.' },
     leafCalls: { kind: 'debug', value: true,
         doc: '`false` forms no leaf callee into its caller.' },
     // A region formed where others hold its code goes to them (`translated-once.js`).
@@ -392,6 +386,13 @@ export const SETTINGS = {
             + ' emitter in JavaScript (`index-rust.js`), 32-bit code alone; what waits for a'
             + ' translator is interpreted meanwhile, and what the Rust has no code for is a loss'
             + ' and the interpreter\'s, as is all of it where no translator can be opened.' },
+    // A call out of a region a wasm call, and the region going on after the
+    // `ret` that comes back to it, rather than a transfer through the entry
+    // hash each way (`callAndReturn` in emit/integer.js).
+    callReturn: { kind: 'test', value: true,
+        doc: '`false` makes every call and return out of a region a transfer through the'
+            + ' entry hash: the reference the JavaScript emitter\'s calls are held to. Refused'
+            + ' with `emitRust: \'alone\'`, and by Bottlify, which never runs so.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },

@@ -73,6 +73,11 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         read = byte && (address=>byte(address + codeBase));
     }
     const settings = runtimeSettings(config);
+    if (settings.callReturn === false && settings.emitRust === 'alone')
+    {
+        throw new Error('cork: callReturn: false is the JavaScript emitter\'s, which'
+            + ' emitRust: \'alone\' runs without');
+    }
     // The version translations are kept under: the translator's own, or a higher one
     // the host asks for, which empties every store of a lower version. Never lower
     // than the emitter's -- a record of an older emitter is code that is wrong now.

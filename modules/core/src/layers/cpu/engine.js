@@ -416,7 +416,7 @@ export function engineContractProblem(engineModule, url){
  *     Default 48.
  * @property {number} [callWindow]  The window a call's samples are counted in. Default 1024.
  * @property {boolean} [callReturn]  A call out of a region a wasm call, the region going on after
- *     the `ret`. Default true.
+ *     the `ret`. Default true; `false` is for cork's own tests, and a run refuses it.
  * @property {boolean} [doorstep]  A long-mode region entered by a wasm function that reads its
  *     registers: `false`, from JavaScript, each a bigint.
  * @property {boolean} [emptyCalls]  A call to a function that does nothing -- a `ret` or

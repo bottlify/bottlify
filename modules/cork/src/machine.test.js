@@ -258,3 +258,8 @@ test('an engine without SIMD is refused as the machine is made, not a batch at a
     assert.throws(()=>createMachine({ ramSize: 1 << 20,
         features: { ...features(), simd: false } }), /no WebAssembly SIMD/);
 });
+
+test('calls made as transfers are refused where the JavaScript emitter is not there', ()=>{
+    assert.throws(()=>createMachine({ ramSize: 1 << 20,
+        config: { emitRust: 'alone', callReturn: false } }), /callReturn: false/);
+});
