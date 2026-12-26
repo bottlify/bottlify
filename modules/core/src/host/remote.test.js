@@ -18,6 +18,7 @@ import { WORKER_YIELD_MS } from './engine-pacing.js';
 import { serveKeeper } from './keeper.js';
 import { journalPlaces } from './journal-places.js';
 import { openFrameClock } from './frame-clock.js';
+import { placeSleeps, watchSleeps } from '../system/sleeps.js';
 import { PAGE_YIELD_MS } from '../app.js';
 import { createEvents } from '../events.js';
 import { createJournal, Level } from '../layers/log/internal/journal.js';
@@ -380,6 +381,15 @@ async function connect(options = {}, { journal, duringBuild, on, run = testRun, 
         now: ()=>0,
         ...deps,
         createApp: async appOptions=>{
+            // What the run's memory made for a hunt is told first (`runMemoryOf`).
+            if (typeof appOptions.sleeps === 'function')
+            {
+                const { wait, waitAsync } = /** @type {any} */ (Atomics);
+                const at = placeSleeps(run);
+                watchSleeps(run, at, 'engine');
+                Object.assign(Atomics, { wait, waitAsync });
+                appOptions.sleeps(run.memory, at);
+            }
             // The run's memory, which the page's link is placed in - the one the fake
             // app's journal lies in, as in a run - and what the starter makes over
             // it, as `createApp` does.
@@ -610,6 +620,46 @@ test('the frame clock lies in the run\'s memory and reaches the page as its rang
     assert.deepEqual(times, [10, 26.5]);
     assert.equal((await remote.presented()).count, 2);
     await remote.dispose();
+});
+
+test('frames shown by the graphics worker, of which the page is told nothing, stop: the page says'
+    + ' so by the run\'s clock', { timeout: 15_000 }, async t=>{
+    /** @type {string[]} */
+    const lines = [];
+    t.mock.method(console, 'warn', (/** @type {string} */ line)=>{
+        // Other runs of this file may still say what they lost.
+        line.startsWith('stall: ') && lines.push(line);
+    });
+    const run = await createMemory({ memory: { hot: 16 << 20 } });
+    const { place, attach } = run;
+    const { remote, app, built } = await connect({ sleeps: true }, { run });
+    t.after(async()=>{
+        await remote.dispose();
+        Object.assign(run, { place, attach });
+    });
+    const clock = built().device.frameClock;
+    const from = performance.now();
+    for (let frame = 0; frame < 60; frame++)
+    {
+        clock.tick(performance.now() - from);
+        await new Promise(done=>setTimeout(done, 10));
+    }
+    assert.equal(remote.frames(), 0, 'no event of a frame');
+    assert.deepEqual(lines, []);
+    while (lines.length === 0)
+    {
+        await new Promise(done=>setTimeout(done, 20));
+    }
+    clock.tick(performance.now() - from);
+    while (lines.length === 1)
+    {
+        await new Promise(done=>setTimeout(done, 20));
+    }
+    assert.match(lines[0], /^stall: no new frame for 3\d\d ms, the last shown 60: engine /);
+    assert.match(lines[1], /^stall: frames go on after /);
+    await settled();
+    assert.equal(app.log.recent(50).filter((/** @type {any} */ one)=>one.category === 'stall')
+        .length, 2, 'and in the journal');
 });
 
 test('a sound table in the run reaches the page by range without a native message', async()=>{

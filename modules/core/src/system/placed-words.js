@@ -21,11 +21,11 @@ import { viewsTo } from '@bottlify/cellar/advanced';
  *     PlacedWords
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
  *     place: (bytes: number, options?: { name?: string }) => number }} run
- * @param {number} count
+ * @param {number} count @param {string} [name]  what they are, in up to six letters
  * @returns {PlacedWords}
  */
-export function placeWords(run, count){
-    return { memory: run.memory, at: run.place(wordsBytes({ count }), { name: 'words' }), count };
+export function placeWords(run, count, name = 'words'){
+    return { memory: run.memory, at: run.place(wordsBytes({ count }), { name }), count };
 }
 
 /**

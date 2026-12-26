@@ -26,6 +26,7 @@
 import { createDomInput } from '../layers/input/dom.js';
 import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { journalPlaces } from './journal-places.js';
+import { framesByClock, watchStalls } from './stall-watch.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
 import { sayLeaving } from '../system/leaving.js';
@@ -312,6 +313,8 @@ export async function createRemoteApp(wiring){
     /** @type {import('@bottlify/cellar').Link | null} */
     let keeperLink = null;
     let keeperGone = false;
+    /** Ends the watch for stops (`sleeps`). @type {(() => void) | null} */
+    let watching = null;
     const keeper = openKeeper(givenKeeper, e=>{
         keeperGone = true;
         keeperLink?.close();
@@ -385,6 +388,12 @@ export async function createRemoteApp(wiring){
         {
             const memory = /** @type {WebAssembly.Memory} */ (message.end.memory);
             leaving = ()=>sayLeaving(memory, message.leaving);
+            watching?.();
+            watching = message.sleeps ? watchStalls({ memory, at: message.sleeps,
+                shown: framesByClock(memory, message.sleeps), say: line=>{
+                    console.warn(`stall: ${line}`);
+                    request('note', ['stall', line]).catch(()=>{});
+                } }) : null;
             // The first journal can already be waiting when the page begins serving.
             keeperLink?.close();
             const keeperSide = linkSide({ handlers: {}, lost: pageLoss('the log keeper\'s link') });
@@ -407,7 +416,7 @@ export async function createRemoteApp(wiring){
                 {
                     traffic['log-memory']++;
                 }
-                const ready = toKeeper.call('keeper', 'attach', [places, base]);
+                const ready = toKeeper.call('keeper', 'attach', [places, base, message.sleeps]);
                 latestLog = journalPlaces(places, message.end.memory);
                 await ready;
             };
@@ -474,6 +483,8 @@ export async function createRemoteApp(wiring){
         }
         finally
         {
+            watching?.();
+            watching = null;
             keeperLink?.close();
             keeper.close();
             pageLink = null;

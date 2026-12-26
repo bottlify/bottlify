@@ -5,6 +5,7 @@
  */
 
 import { joined } from '@bottlify/cellar';
+import { watchSleeps } from '../system/sleeps.js';
 import { linkSide } from '../system/run-link.js';
 import { GRAPHICS_LINK, serveGraphics } from '../layers/graphics/remote/worker.js';
 
@@ -25,7 +26,10 @@ export function joinGraphics(scope, graphics, timeoutMs){
     const served = serveGraphics(scope, { ...graphics, handlers,
         run: joined({ handlers, calls: GRAPHICS_LINK, timeoutMs, left: async()=>{
             joinGraphics(scope, { ...graphics, keptCanvas: await served.leave() }, Infinity);
-        } }).then(here=>
-            Object.assign(Object.create(here), { parent: side.open(here.parent) })) });
+        } }).then(here=>{
+            const { sleeps } = here.extra ?? {};
+            sleeps && watchSleeps(here, sleeps, 'graphics');
+            return Object.assign(Object.create(here), { parent: side.open(here.parent) });
+        }) });
     return served;
 }

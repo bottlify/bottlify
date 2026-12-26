@@ -1137,7 +1137,8 @@ export function serveGraphics(scope, deps){
                 roomsHeld: `${heldLine([backendRooms, ...roomsOpen]
                     .map(one=>one.figures().byName))}; ${reserve.line()}`,
                 largeRooms: largeRooms(),
-                screen: screenOn.figures() } : null),
+                screen: screenOn.figures(),
+                keeperCalls: backendCache?.slowCalls() ?? null } : null),
             holding: ()=>ledger?.held ?? null,
             times: latency.times,
             // The batches after it may use what the memory gained. Another thread grew it: the

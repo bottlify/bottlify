@@ -19,6 +19,7 @@
  */
 
 import '../../../system/last-words.js';
+import { watchSleeps } from '../../../system/sleeps.js';
 import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
@@ -623,6 +624,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
  * @param {(data: any) => void} say  a message to the process, past the link */
 function bind(listen, say){
     // Before its own listener: the process's attach is the first message (Cellar's `joined`).
+    const watched = (/** @type {any} */ here)=>{
+        const { sleeps, config } = here.extra;
+        sleeps && watchSleeps(here, sleeps, 'executor', config.executor);
+        return serve(here.extra, here);
+    };
     const served = joined({ handlers: side.handlers,
         // Asked to leave once the loop has ended (`Word.STOPPED`): no slice is run after.
         left: async()=>{
@@ -635,7 +641,7 @@ function bind(listen, say){
         },
         calls: { methods: FRAME_CALLS, spinMs: ()=>calls.look(),
             afterSend: ()=>calls.interrupt() } }).then(
-        here=>serve(here.extra, here).catch(e=>{
+        here=>watched(here).catch(e=>{
             // Said on the link ahead of its close: the process reads why as it
             // finds the link closed.
             tellOpen(opened ?? here.parent, 'executor', 'failed', [errorText(e)]);

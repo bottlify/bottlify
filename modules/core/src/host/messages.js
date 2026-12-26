@@ -163,6 +163,7 @@
  * @property {import('@bottlify/cellar').LinkEnd} end
  * @property {ReturnType<typeof import('@bottlify/cellar').createLinkMemory>} keeper
  * @property {number} leaving  where the page says that it goes for good (`system/leaving.js`)
+ * @property {number} [sleeps]  where the run's threads say what they sleep on (`stall-watch.js`)
  */
 
 /**

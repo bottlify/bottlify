@@ -98,7 +98,7 @@ export function createBell(run){
     // own, whether an executor may go on with its thread past a slice (1 on, 0
     // not, 2 for a turn's length: `goOn`, `hold`), and the slices out, which the
     // executors count (`Bell.RUNNING`).
-    const placed = placeWords(run, BELL_WORDS);
+    const placed = placeWords(run, BELL_WORDS, 'bell');
     const words = openWords(placed);
     const memory = createDoorbell({ memory: /** @type {SharedArrayBuffer} */ (words.view.buffer),
         at: placed.at + Bell.RUNG * 4 });

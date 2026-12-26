@@ -321,6 +321,16 @@ const SCRATCH = Symbol('graphics scratch');
 const RING_DRAIN_BYTES = 16 << 10;
 
 /**
+ * The graphics worker's calls of the run's keeper that were slow to be answered.
+ * @param {{ late: number, long: number, longMs: number, longest: { ms: number, of: string } }
+ *     | null | undefined} calls
+ */
+const slowCallsLine = calls=>(calls
+    ? `${calls.long} of a second and more, ${calls.longMs.toFixed(0)} ms, the longest ${
+        calls.longest.ms.toFixed(0)} ms (${calls.longest.of || 'none'}), ${calls.late} given up`
+    : NOT_SAID_YET);
+
+/**
  * Direct3D 10's rings as one line a report prints: how often and how long
  * each was played on the host's way in, and why buffer maps reached the host.
  *
@@ -2164,6 +2174,8 @@ export function createGraphicsModule(){
                         workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
                         // What it asked in one piece over 1 MiB; this thread's are the cache's.
                         workerLargeRooms: worker?.gpuMemory?.largeRooms ?? null,
+                        // Calls the keeper's thread was a second and more to answer it, on a line.
+                        workerKeeperCalls: slowCallsLine(worker?.gpuMemory?.keeperCalls),
                         // Whether the device that draws keeps a long pass whole (A361).
                         longPass: worker
                             ? worker.gpuMemory?.longPass ?? 'not said: the worker has not answered'

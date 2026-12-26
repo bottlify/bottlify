@@ -60,6 +60,7 @@ import { errorText, toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
 import { createStanding } from '../system/standing.js';
 import { journalPlaces } from './journal-places.js';
+import { watchSleeps } from '../system/sleeps.js';
 
 haveMachine(machine);
 
@@ -499,6 +500,7 @@ const bind = (listen, send)=>{
         toldFailure(e, target, method)) } }).then(here=>{
         parent = side.open(here.parent);
         const data = here.extra;
+        data.sleeps && watchSleeps(here, data.sleeps, 'process', here.identity.place);
         const graphics = data.graphics ?? null;
         const display = data.display ?? null;
         let starting = true;

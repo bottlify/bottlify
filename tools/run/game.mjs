@@ -398,6 +398,8 @@ function parse(argv){
         // long stall (a load): with a program that advances one step a frame,
         // the same frames of play in every run (0: not taken).
         steadyFrames: number('--steady-frames', 0),
+        // Which word each thread sleeps on, told each time the frames stop for 300 ms.
+        sleeps: argv.includes('--stalls'),
         // A row of the frame split and the draws and calls a frame every this
         // many presents, printed and written as game-<stamp>-series.json: how
         // a frame's cost moves with what it draws, over the run (0: none).
@@ -2786,6 +2788,14 @@ export async function game(options){
             thrown.push(`exception: ${params.exceptionDetails?.exception?.description
                 ?? JSON.stringify(params)}`);
         });
+        if (options.sleeps)
+        {
+            cdp.on('Runtime.consoleAPICalled', (/** @type {any} */ params)=>{
+                const text = String(params.args?.[0]?.value ?? '');
+                text.startsWith('stall: ') && console.log(`  ${
+                    ((Date.now() - openedAt) / 1000).toFixed(1)} s: ${text}`);
+            });
+        }
         if (options.watchLeft)
         {
             // Said on the console of whichever thread found it, a worker's of a worker too.
@@ -2917,6 +2927,7 @@ export async function game(options){
             trace: options.trace,
             pointer: options.pointer,
             steadyFrames: options.steadyFrames || undefined,
+            sleeps: options.sleeps || undefined,
             series: options.series || undefined,
             snapFrame: options.snapFrame || undefined,
             snapFromStart: options.snapFromStart,

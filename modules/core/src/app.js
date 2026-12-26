@@ -103,6 +103,7 @@ import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
 import { HOST_MS, hostNow, readHost } from './system/host-clock.js';
+import { placeSleeps, watchSleeps } from './system/sleeps.js';
 import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.js';
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
@@ -3865,6 +3866,13 @@ export async function runMemoryOf(options){
         threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
+    if (options.sleeps)
+    {
+        // Before any thread joins the run: each is handed the table as it does.
+        const at = placeSleeps(run);
+        watchSleeps(run, at, 'engine');
+        typeof options.sleeps === 'function' && options.sleeps(run.memory, at);
+    }
     return run;
 }
 
