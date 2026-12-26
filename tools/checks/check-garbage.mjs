@@ -45,6 +45,11 @@
  * The list only shrinks: `--write` lowers a site or takes it off, by the median of five runs,
  * and never adds one. `--anew` makes it anew by the largest of five runs, for a merge of others'
  * code: a site that moves by half between runs is not accused by the next.
+ * A listed site past half as much again is named at every run, and by --anew against the list it
+ * replaces, without failing: the room of four times is for what runs vary by.
+ * An entry its owner has still to read, new or grown and taken in, stands in the thread's
+ * `unread` with whose it is and what it was: said at every run, no failure, and taken off by hand
+ * once read, or with its site.
  * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
  * run is accused of has to stand in a second one.
  *
@@ -52,7 +57,11 @@
  * (`garbage-chrome-baseline.json`), by hand and before main: 10 minutes. It says
  * of each site it accuses whether node makes it too or it is Chrome's alone.
  *
- *     node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]
+ * `--part 2/4`: a quarter of the scenarios, each run of its own: the four together are all of them,
+ * once. A list being written is written after each scenario, so one cut short keeps what it did.
+ *
+ *     node tools/checks/check-garbage.mjs [scenario...] [--part N/OF] [--chrome]
+ *         [--write | --anew] [--list]
  */
 
 import { execFile } from 'node:child_process';
@@ -62,7 +71,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { launch, shutdown } from '../lib/browser.mjs';
 import { commitHere } from '../lib/commit.mjs';
-import { REPO_ROOT, isMain } from '../lib/common.mjs';
+import { REPO_ROOT, isMain, option } from '../lib/common.mjs';
 
 /** Where a scene runs, and the list it is held to. */
 const PLACES = {
@@ -80,6 +89,12 @@ const NAMED_BOXES = 5;
 const GROWN = 4;
 /** And the share of its thread's listed bytes a site's growth has to be. */
 const WEIGHS = 0.02;
+/**
+ * Past how much more than listed a site is named, no failure: the room above is for what a run
+ * varies by, and a growth within it is not to be silent. And its least share of its thread.
+ */
+const NAMED_GROWTH = 1.5;
+const NAMED_SHARE = 0.005;
 /** Runs `--write` takes the median of. */
 const WRITTEN_BY = 5;
 /** The share of them that have a site for `--anew` to list it. */
@@ -139,6 +154,7 @@ export const seesWhatItMade = (seen, made)=>made > 0 && Math.abs(seen / made - 1
 
 /**
  * @typedef {{ sites: Record<string, number>, sometimes?: Record<string, number>,
+ *     unread?: Record<string, string>,
  *     numbers: number, waits?: number,
  *     numbersWaits?: number }} Listed  bytes a step, and the engine's waits a step they were
  *     read at: the sites' in the one pass, the numbers' in the other
@@ -283,6 +299,23 @@ export function judge(measured, listed){
     return found;
 }
 
+/**
+ * The listed sites that make more than they are listed with and are not accused, a line each.
+ * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
+ * @param {string} [by]  what the figure is of
+ */
+export const grownLines = (measured, listed, by = 'the median of five runs')=>
+    Object.entries(measured)
+        .flatMap(([thread, { sites }])=>{
+            const list = listed[thread]?.sites ?? {};
+            const whole = Object.values(list).reduce((sum, bytes)=>sum + bytes, 0);
+            return [...sites].filter(([site, { bytes }])=>list[site] !== undefined
+            && !WAITED.test(site) && bytes > NAMED_GROWTH * list[site]
+            && bytes - list[site] > NAMED_SHARE * whole)
+                .map(([site, { bytes, line }])=>`grown, ${thread}: ${site}:${line} allocates ${
+                    shown(bytes)} bytes a step by ${by}, ${list[site]} listed`);
+        });
+
 /** @param {string} name @param {number | undefined} one @param {number | undefined} other */
 const least = (name, one, other)=>(one === undefined || other === undefined ? {}
     : { [name]: Math.min(one, other) });
@@ -423,6 +456,21 @@ const waitsOf = ({ waits, numbersWaits })=>({
     ...waits ? { waits: Number(shown(waits)) } : {},
     ...numbersWaits ? { numbersWaits: Number(shown(numbersWaits)) } : {} });
 
+/**
+ * A list with the marks for owners of the one before it, where their entries stand still;
+ * `numbers` is the thread's own.
+ * @param {Listed} now @param {Listed | undefined} before @returns {Listed}
+ */
+const marked = (now, before)=>{
+    const left = Object.entries(before?.unread ?? {}).filter(([site])=>site === 'numbers'
+        || now.sites[site] !== undefined || now.sometimes?.[site] !== undefined);
+    return { ...now, ...left.length > 0 ? { unread: Object.fromEntries(left) } : {} };
+};
+
+/** The lines of a scenario's marks. @param {Record<string, Listed>} listed */
+export const unreadLines = listed=>Object.entries(listed).flatMap(([thread, { unread }])=>
+    Object.entries(unread ?? {}).map(([site, owner])=>`unread, ${thread}: ${site}: ${owner}`));
+
 /** A list's `sometimes`, of a thread that has any. @param {[string, number][]} sites */
 const sometimesOf = sites=>(sites.length > 0 ? { sometimes: Object.fromEntries(sites) } : {});
 
@@ -434,7 +482,7 @@ const sometimesOf = sites=>(sites.length > 0 ? { sometimes: Object.fromEntries(s
 export function shrink(measured, listed){
     return Object.fromEntries(Object.entries(listed).map(([thread, list])=>{
         const now = measured[thread];
-        return [thread, !now ? list : {
+        return [thread, !now ? list : marked({
             sites: Object.fromEntries(Object.entries(list.sites)
                 .filter(([site, bytes])=>!gone(site, bytes, now.sites, now.grain))
                 .map(([site, bytes])=>{
@@ -450,7 +498,7 @@ export function shrink(measured, listed){
                 .filter(([site])=>now.sites.has(site))),
             numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))
                 : list.numbers,
-            ...waitsOf(list) }];
+            ...waitsOf(list) }, list)];
     }));
 }
 
@@ -459,9 +507,11 @@ export function shrink(measured, listed){
  * beside it what fewer have in most of their windows (`sometimes`). A run past what a site may
  * grow by was a burst of its own, and the median stands. A merge brings others'
  * code, whose garbage was no part of the list before; from the new one on it only shrinks again.
- * @param {Record<string, Measured>[]} runs @returns {Record<string, Listed>}
+ * @param {Record<string, Measured>[]} runs
+ * @param {Record<string, Listed>} [before]  the list there is, whose marks stay
+ * @returns {Record<string, Listed>}
  */
-export function anew(runs){
+export function anew(runs, before = {}){
     return Object.fromEntries(Object.entries(medianOf(runs)).map(([thread, made])=>{
         const { sites } = made;
         const all = [...sites.keys()].map(site=>{
@@ -477,11 +527,11 @@ export function anew(runs){
         }).filter(({ bytes })=>bytes > 0).sort((a, b)=>(a.site < b.site ? -1 : 1));
         const listed = (/** @type {typeof all} */ some)=>some.map(({ site, bytes })=>
             /** @type {[string, number]} */ ([site, Number(shown(bytes))]));
-        return [thread, { sites: Object.fromEntries(listed(all.filter(({ most })=>most))),
+        return [thread, marked({ sites: Object.fromEntries(listed(all.filter(({ most })=>most))),
             ...sometimesOf(listed(all.filter(({ site, most, told })=>
                 !most && told && !WAITED.test(site)))),
             numbers: Number(shown(Math.max(...runs.map(run=>run[thread].numbers)))),
-            ...waitsOf(made) }];
+            ...waitsOf(made) }, before[thread])];
     }));
 }
 
@@ -500,6 +550,9 @@ export function refuseOutside(scenarios){
     }
 }
 
+/** The engine's code as a player has it (`lib/shipped-form.mjs`). */
+const SHIPPED = ['--import', new URL('../lib/shipped-form.mjs', import.meta.url).href];
+
 /**
  * V8's flags of the pass that names an object's function: nothing inlined into another, and
  * a function optimised after a few hundred calls, not thousands, so that one called once a
@@ -514,12 +567,12 @@ const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-coun
  * @param {Place} place @param {number} [longer]  how many times longer the windows are
  * @returns {Promise<Record<string, Window[]>>}
  */
-async function runOf(scenario, what, place, longer = 1){
+export async function runOf(scenario, what, place, longer = 1){
     const run = [fileURLToPath(new URL(PLACES[place].run, import.meta.url)), scenario, what,
         String(longer)];
     const flags = what === 'objects' ? NAMED : [];
     return JSON.parse((await promisify(execFile)(process.execPath,
-        place === 'chrome' ? [...run, ...flags] : [...flags, ...run],
+        place === 'chrome' ? [...run, ...flags] : [...SHIPPED, ...flags, ...run],
         { cwd: REPO_ROOT, maxBuffer: 1 << 28 })).stdout);
 }
 
@@ -620,6 +673,24 @@ export const baseline = (place = 'node')=>JSON.parse(readFileSync(
     new URL(PLACES[place].list, import.meta.url), 'utf8')).scenarios;
 
 /**
+ * A part of a list by its place, `2/4` the second of four: the parts together are the whole, each
+ * of it once. All of it where no part is asked for.
+ * @template T @param {T[]} all @param {string | undefined} part @returns {T[]}
+ */
+export function partOf(all, part){
+    if (part === undefined)
+    {
+        return all;
+    }
+    const [, n, of] = (/^([1-9]\d*)\/([1-9]\d*)$/.exec(part) ?? []).map(Number);
+    if (!(n <= of) || of > all.length)
+    {
+        throw new Error(`no part ${part} of ${all.length}: 1/4 is the first of four`);
+    }
+    return all.filter((_, at)=>at % of === n - 1);
+}
+
+/**
  * What the list is written on: the waits in it are Cellar's, and its version says less than the
  * commit of the tree linked in, where it is one. @param {Place} place
  */
@@ -643,8 +714,9 @@ if (isMain(import.meta.url))
     const place = argv.includes('--chrome') ? 'chrome' : 'node';
     const listed = baseline(place);
     const writes = argv.includes('--write') || argv.includes('--anew');
-    const named = argv.filter(arg=>!arg.startsWith('--'));
-    for (const scenario of named.length > 0 ? named : Object.keys(listed))
+    const part = option(argv, '--part', undefined);
+    const named = argv.filter(arg=>!arg.startsWith('--') && arg !== part);
+    for (const scenario of partOf(named.length > 0 ? named : Object.keys(listed), part))
     {
         if (!listed[scenario])
         {
@@ -652,10 +724,16 @@ if (isMain(import.meta.url))
         }
         const { measured, runs, found: held } = writes ? await rewritten(scenario, place)
             : { runs: [], ...await check(scenario, listed[scenario], place) };
+        // Against the list as it stood: of --anew's five runs, by their median.
+        const grown = grownLines(measured, listed[scenario], writes ? undefined
+            : 'this run, and five may not have it (--anew --list)');
         if (writes)
         {
-            listed[scenario] = argv.includes('--anew') ? anew(runs)
+            listed[scenario] = argv.includes('--anew') ? anew(runs, listed[scenario])
                 : shrink(measured, listed[scenario]);
+            refuseOutside(listed);
+            writeFileSync(new URL(PLACES[place].list, import.meta.url),
+                `${JSON.stringify({ on: await madeOn(place), scenarios: listed }, null, 1)}\n`);
         }
         const found = writes ? judge(measured, listed[scenario]) : held;
         process.exitCode = found.length > 0 ? 1 : process.exitCode;
@@ -665,13 +743,23 @@ if (isMain(import.meta.url))
         console.log(`${scenario}: bytes a step: ${sums.join('; ')}`);
         if (argv.includes('--list'))
         {
+            for (const [thread, { waits, numbersWaits }] of Object.entries(measured))
+            {
+                const each = runs.map(run=>shown(run[thread]?.numbers ?? 0));
+                console.log(`  ${thread}: waits a step ${shown(waits ?? 0)}, in the numbers' pass ${
+                    shown(numbersWaits ?? 0)}${each.length > 0
+                    ? `; numbers of each run [${each.join(' ')}]` : ''}`);
+            }
             for (const [thread, { sites }] of Object.entries(measured))
             {
                 for (const [site, { bytes, line, steady }] of
                     [...sites].sort((a, b)=>b[1].bytes - a[1].bytes))
                 {
+                    // Of a list being written, each run's: which grew and which only scatters.
+                    const each = runs.map(run=>shown(run[thread]?.sites.get(site)?.bytes ?? 0));
                     console.log(`${shown(bytes).padStart(9)}  ${thread} ${site}:${line}${
-                        steady ? '' : ' (not in every window)'}`);
+                        steady ? '' : ' (not in every window)'}${
+                        each.length > 0 ? `  [${each.join(' ')}]` : ''}`);
                 }
             }
         }
@@ -679,12 +767,9 @@ if (isMain(import.meta.url))
         {
             console.error(`  ${line}`);
         }
-    }
-    if (writes)
-    {
-        refuseOutside(listed);
-        const list = { on: await madeOn(place), scenarios: listed };
-        writeFileSync(new URL(PLACES[place].list, import.meta.url),
-            `${JSON.stringify(list, null, 1)}\n`);
+        for (const line of [...grown, ...unreadLines(listed[scenario])])
+        {
+            console.log(`  ${line}`);
+        }
     }
 }

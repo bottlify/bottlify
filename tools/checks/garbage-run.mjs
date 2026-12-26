@@ -10,6 +10,9 @@
  * sampling heap profiler on every thread. Prints, a thread, each window's steps and its sites
  * with the bytes of objects, or of boxed numbers.
  *
+ * Run with `--import ./tools/lib/shipped-form.mjs`, as the gate does, it measures the code a
+ * player has.
+ *
  *     node tools/checks/garbage-run.mjs <scenario> objects|numbers [times longer]
  */
 

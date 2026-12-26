@@ -84,6 +84,7 @@ too).
 | `--as-shipped` | off | the sources run without the diagnostic instruments a shipped bundle leaves out, and without the translator's timings: what a run makes or costs is then a player's. Of the 311 MB of boxed numbers on Doom 3's engine thread in 125 s, 110 were the instruments'. What the report reads from them is absent or zero |
 | `--profile-load` | off | with `--cpu-profile`, its most: the window ends as the load does, ten seconds of play after its end, which tell it. The report's last line says whether the whole run ends the load there too: where it does not, the profile is not the load's |
 | `--copies` | off | every copy of shared memory (the guest's, the run's) into a buffer of our own, and back, counted by the line that made it in every worker and the page (`tools/lib/copy-probe.mjs`); the report lists each worker's largest sites |
+| `--modules S[,S...]` | off | at each of these seconds the wasm modules and instances every thread holds and the bytes of wasm they were compiled from, then the same once each thread collected (`tools/lib/wasm-modules.mjs`): the difference was let go of and not collected. In all, too, one that several threads hold counted once, and the private memory of the page's process at both moments. The look collects, so what the run does after it is not its own. With it `/modules` of `--control` looks when asked. Machine code is not told: Chrome gives it of no thread |
 | `--allocations` | off | `--copies` and every buffer the workers and the page make besides - an ArrayBuffer or typed array of its own memory, a slice, `from`/`of`, a text encoded, a body read whole - as `made <how>` by site, bytes and count: what is made instead of read where it lies |
 | `--heap-walk [S]` | off | `--allocations`, and S seconds into the run (at its end without S) every ArrayBuffer each worker still holds, counted by size and the line that made it, a collection first (`tools/lib/copy-probe.mjs`) |
 | `--native-heap S` | off | the page's renderer sampled from its load (`Memory.startSampling`: malloc and PartitionAlloc of the page, its workers and V8's compilers) and, S seconds into the run, what is still live by the native code that holds it, as `game-<stamp>-native-heap.json` and the top lines in the report (`tools/lib/native-heap.mjs`; read again with `tools/read/native-heap.mjs`). Chrome's frames have no names on macOS: run it in the Electron build of `tools/run/electron-sym.mjs` (`CDP_TEST_CHROME=tools/lib/electron-sym/chromium-sym.mjs`), whose symbols are public. On Linux it wants a display (`xvfb-run`), and with no GPU `--chrome-flag --use-webgpu-adapter=swiftshader --chrome-flag --enable-features=Vulkan --chrome-flag --use-vulkan=swiftshader`; what V8 keeps for wasm's trap handler is not in its profile there |
@@ -633,6 +634,19 @@ title and in `window.answer`; `&times=5` repeats it, `&worker=1` runs it in a wo
 with `end`. A step whose memory grows with `times` and does not come back is kept by the browser.
 Chrome 159 on SwiftShader: at most 330 MB in any step, and back where it began after `end`.
 
+## `../webkit-probe/tab-closed.html`: what does a browser's graphics process keep of a closed tab
+
+One file, opened as it is or served; with no address it lists its arms. It makes 500 textures and 500
+buffers and stands with all of them held. `?act=` says what is done to them (`nothing`, `destroy`
+each, `device`, or `terminate` with `&worker=1`), `&when=hide` in `pagehide` or `&when=before` a
+second ahead of the close; `&leave=1` goes to a blank page instead. Count the objects or the memory of
+the graphics process from outside: before, once the title says "ready to close", and 60 s after the
+close. If `before` leaves nothing where `hide` does, the act never got through; if both leave it, the
+browser keeps it whatever a page does. The next page opened says what the last one asked in time.
+Chrome 159 on SwiftShader with `&side=256`: about 155 MB more while it stands, and within 5 MB of
+where it began 2.5 s after the close, in every arm. `destroy` before the close does not lower it there
+while the page stands: the textures are cut from pools that go with the device.
+
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 
 Served the same way (`/probe/storage.html`): what `navigator.storage.estimate()` says is used and
@@ -641,6 +655,14 @@ their ages, and the Cache API's and IndexedDB's names; "Copy as text" puts the w
 clipboard. A file's size is its length, not what the disk holds: a bundle's `.blocks` file is as
 long as the bundle unpacked, written only where blocks arrived, so the files can sum to many times
 what the estimate says. A file a running engine holds open may not answer and is counted as locked.
+
+## `../webkit-probe/simd-extmul.html`: has the browser's interpreter wasm's widening multiply
+
+One file, opened as it is. Three modules of a few instructions, each called once, and 5 is right in
+each: `i64x2.extmul_low_i32x4_u` of two constants, `i64x2.mul` of two loads, `extmul` of two loads.
+WebKitGTK 2.52.6 with `JSC_useWasmIPIntSIMD=1` throws "Unreachable code should not be executed" at
+the first and ends the page's process at the third, every time; without the switch all are right.
+A `pmuludq` of a program becomes one.
 
 ## Two rules the numbers depend on
 

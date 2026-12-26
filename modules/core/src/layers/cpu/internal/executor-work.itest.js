@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
 import { createBell, createRemoteExecutor } from './executor.js';
 import { Word } from './executor-channel.js';
+import { AWAITED_WORDS, awaitedAnswers } from './awaited-answers.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
 
@@ -31,7 +32,9 @@ test('an executor\'s modules, interpreted steps, time translating and exits are 
         process.onTrap(()=>{});
         /** `mov dx, 0xb077; mov eax, id; out dx, eax`. @param {number} id */
         const call = id=>[0x66, 0xba, 0x77, 0xb0, 0xb8, id, 0, 0, 0, 0xef];
-        const remote = await createRemoteExecutor({
+        const shape = { memory: new SharedArrayBuffer((AWAITED_WORDS + 1) * 4), at: 0,
+            count: AWAITED_WORDS };
+        const remote = await createRemoteExecutor({ awaitedAnswers: shape,
             storeFailed: (/** @type {string} */ detail)=>assert.fail(detail), run: testRun,
             account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
             config: CONFIG, bell: createBell(testRun) });
@@ -68,15 +71,15 @@ test('an executor\'s modules, interpreted steps, time translating and exits are 
             assert.ok(microseconds > 0 && microseconds <= said?.translateMs * 1000 + 1,
                 `${microseconds} us told, ${said?.translateMs} ms in its report`);
             assert.ok(exits >= 0);
-            // And which calls it waited for the process in.
-            const { traps, answerWaitMs, awaited } = /** @type {any} */ (said).spent;
-            assert.deepEqual(awaited.map((/** @type {any} */ one)=>[one.id, one.calls]).sort(),
+            // And which calls it waited for the process in, with nothing asked of it.
+            const { traps, answerWaitMs } = /** @type {any} */ (said).spent;
+            const awaited = awaitedAnswers(shape).rows().filter(({ asked })=>asked >= 0);
+            assert.deepEqual(awaited.map(({ asked, count })=>[asked, count]).sort(),
                 [[7, 2], [9, 1]]);
             assert.equal(traps, 3);
-            const waited = awaited.reduce((/** @type {number} */ sum, /** @type {any} */ one)=>
-                sum + one.ms, 0);
+            const waited = awaited.reduce((sum, { ms })=>sum + ms, 0);
             assert.ok(Math.abs(waited - answerWaitMs) < 0.01, `${waited} of ${answerWaitMs} ms`);
-            assert.ok(awaited.every((/** @type {any} */ one)=>one.longestMs <= one.ms));
+            assert.ok(awaited.every(({ ms, worstMs })=>worstMs <= ms));
             assert.equal(process.compiledModules(), 0, 'and none of it on the process\'s own');
         }
         finally

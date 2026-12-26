@@ -89,6 +89,9 @@
    "block into block (.set)": 10,
    "host -> guest (writeMemory)": 1
   },
+  "src/layers/cpu/internal/executor.worker.js": {
+   "cloned to another thread (postMessage)": 2
+  },
   "src/layers/cpu/internal/fpu-image.js": {
    "block into block (.set)": 2
   },
@@ -2185,6 +2188,9 @@
   "src/system-link.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 1
+  },
+  "src/system/answer-parts.js": {
+   "block into block (.set)": 2
   },
   "src/system/byte-range.js": {
    "block into block (.set)": 2

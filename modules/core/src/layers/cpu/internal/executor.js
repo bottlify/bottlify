@@ -25,6 +25,7 @@ import { createDoorbell, frameName, openDoorbell, openWords, serveWhileWaiting }
     from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
+import { callInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { openWorker } from '../../../system/open-worker.js';
 import { translatorSender } from '../../../system/translator-loans.js';
@@ -188,6 +189,7 @@ const SILENT_MS = 60_000;
  *     config: Omit<import('./cork-host.js').CorkHostConfig, 'engine' | 'memory' | 'executor'>,
  *     workerUrl?: URL, open?: typeof openWorker, bell?: ReturnType<typeof createBell>,
  *     unbroken?: import('../../../system/placed-words.js').PlacedWords,
+ *     awaitedAnswers?: import('../../../system/placed-words.js').PlacedWords,
  *     store?: import('../engine.js').TranslationStore | null,
  *     cache?: { join: import('../../cache/module.js').Join,
  *         space: import('../../cache/module.js').CacheSpace } | null,
@@ -203,6 +205,7 @@ const SILENT_MS = 60_000;
  *     worker is opened (`openWorker`, one a test watches); config: the
  *     configuration it was made with; bell: the one its executors share, when it waits on several;
  *     unbroken: the routines no slice ends inside (`unbroken.js`), the process's table;
+ *     awaitedAnswers: the process's table of its long answers (`awaited-answers.js`);
  *     store: the run's translation store, which the executor's translator asks through here;
  *     cache: the run's cache as this process reaches it (`join`, and its `STORE_SPACE`
  *     space), where a record of the store the executor asks for is put once and read in place;
@@ -214,7 +217,8 @@ const SILENT_MS = 60_000;
  */
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
     workerUrl = new URL('./executor.worker.js', import.meta.url), open = openWorker,
-    bell = createBell(run), unbroken = undefined, store = null, cache = null, account,
+    bell = createBell(run), unbroken = undefined,
+    awaitedAnswers = undefined, store = null, cache = null, account,
     storeFailed })
 {
     const room = host.makeRoomFor?.(index) ?? null;
@@ -270,6 +274,14 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     let closing = false;
     /** Its close, once asked. @type {Promise<void> | null} */
     let closed = null;
+    /** Its account as it stopped (`diagnostics`). @type {Record<string, any> | null} */
+    let lastReport = null;
+    worker.onMessage(data=>{
+        if (data?.type === 'report')
+        {
+            lastReport = data.report;
+        }
+    });
     /** Why its worker went after it was ready, without the process ending it. @type {string | null} */
     let lost = null;
     /**
@@ -554,7 +566,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /** @param {import('../engine.js').WasmInterpreterModule | null} interpreter */
         const attach = interpreter=>run.attach(worker.raw, {
             extra: { engineUrl, memory, state: statePlaced, bell: bell.placed, unbroken,
-                interpreter,
+                awaitedAnswers, interpreter,
                 paged: (account.pageFile ?? null) !== null,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 records: sharedRecords(store, joined),
@@ -833,7 +845,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * @returns {Promise<Record<string, any> | null>}
          */
         async diagnostics(whole = true){
-            const asked = link.call('worker', 'diagnostics', [whole]);
+            const asked = callInParts(link, 'worker', 'diagnostics', [whole]);
             const quit = { asleep: false, ended: false };
             let settled = false;
             const done = ()=>{
@@ -909,6 +921,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             }
             return closed;
         },
+        /** What `diagnostics` would have said as it stopped; null before its close is over. */
+        lastReport: ()=>lastReport,
         /** How the store's records this executor asked for crossed to it. */
         storeAnswers: ()=>({ ...storeAsks.counts }),
     };

@@ -2302,7 +2302,7 @@ export function createHarness(canvas, how = {}){
         // are asked for shortly before the end, and in no other run: the look takes a frame's time.
         // What tells a load from the play after it (`tools/lib/run-opening.mjs`): the frames so
         // far, and the files opened, read where the layer publishes them.
-        /** @type {{ at: number, frames: number, files: number }[]} */
+        /** @type {{ at: number, frames: number, files?: number }[]} */
         const seconds = [];
         const figures = createLogReader({ memory: app.log.memory() });
         secondsSoFar = seconds;
@@ -2436,6 +2436,8 @@ export function createHarness(canvas, how = {}){
         const layers = presenting.diagnostics ?? facadeLayers;
         result.processes = presenting.processes;
         result.processesFailed = standingFailed;
+        // What each process made its processor do, those over by now too.
+        result.accounts = await app.debug.accounts().catch(notAnswered);
         // The run's, read once: its keeper is on the run's thread, whichever
         // process the report is of.
         result.runCache = app.runCache?.() ?? 'not measured: this engine reports no run cache';
@@ -2522,11 +2524,12 @@ export function createHarness(canvas, how = {}){
         result.bridge = {
             sequence: metrics('bridge').sequence ?? [],
             hot: metrics('bridge').hot ?? [],
+            // Of the calls an executor waited 5 ms or more for: how many, how long.
+            awaitedAnswers: metrics('bridge').awaitedAnswers ?? null,
             // Every host function by the time its calls took since the start, with
             // how many: the ring above is the last few thousand calls, which a
             // thread waiting in a loop fills by itself.
             byFunction: metrics('bridge').byFunction ?? [],
-            awaited: metrics('bridge').awaited ?? [],
             recent: (metrics('bridge').recentDetailed ?? []).slice(-LIMITS.calls)
                 .map((/** @type {any} */ call)=>({ ...call, fromName: where(call.from >>> 0) })),
             // Named rather than left to `scalars`, which keeps only numbers and

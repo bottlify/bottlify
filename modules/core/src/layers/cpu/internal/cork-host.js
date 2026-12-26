@@ -5221,17 +5221,28 @@ export function createCorkHost(config){
         dropExact(1 << top);
         return { at: x87At(top), occupied };
     };
+    /**
+     * The register at `at` made quiet where it holds a signalling NaN: an x87 has none, as it
+     * quiets what it loads, and translated code stores what lies there as it is.
+     * @param {number} at
+     */
+    const quieted = at=>{
+        const value = blockView.getFloat64(at, true);
+        Number.isNaN(value) && blockView.setUint8(at + 6, blockView.getUint8(at + 6) | 8);
+    };
     const fpu = {
         /** @param {number} value */
         setResult(value){
             const { at, occupied } = pushed();
             blockView.setFloat64(at, occupied ? -Infinity : value, true);
+            Number.isNaN(value) && quieted(at);
         },
         /** The same by the double's two words, a NaN's bits kept. @param {number} low @param {number} high */
         setWords(low, high){
             const { at, occupied } = pushed();
             blockView.setUint32(at, occupied ? 0 : low, true);
             blockView.setUint32(at + 4, occupied ? 0xfff00000 : high, true);
+            (high & 0x7ff00000) === 0x7ff00000 && quieted(at);
         },
         /** ST(index)'s two words. @param {number} index @returns {[number, number]} */
         getWords(index){

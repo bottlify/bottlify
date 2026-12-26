@@ -65,3 +65,29 @@ test('two executors that run translated code have what they ran in the report, a
         await new Promise(resolve=>setTimeout(resolve, 100));
     }
 });
+
+test('a call an executor waited for is named in the report, as often as counted, long ones apart',
+    { timeout: 60_000 }, async t=>{
+        const app = await createApp({
+            executable: threadsProgram({ rounds: 0x7fffffff, threads: 3, turns: 16 * 4096 }),
+            imagePath: 'C:\\threads.exe', cpu: { cores: 3 },
+            cork: { config: { workerUrl: WORKER } } });
+        t.after(()=>app.dispose());
+        app.run({ maxTurns: Infinity }).catch(()=>{});
+        const metrics = (/** @type {string} */ name)=>/** @type {any} */ (app.debug.tables().find(
+            (/** @type {any} */ layer)=>layer.name === name)).metrics;
+        const told = ()=>/** @type {any[]} */ (metrics('bridge').awaitedAnswers);
+        const called = ()=>told().some(row=>row.long > 0 && row.name.startsWith('KERNEL32.dll!'));
+        while (!called())
+        {
+            // The process's thread answers nobody meanwhile.
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12);
+            await new Promise(resolve=>setTimeout(resolve, 2));
+        }
+        for (const { name, count, ms, worstMs, long } of told())
+        {
+            assert.doesNotMatch(name, /^trap /, 'each by its name');
+            assert.ok(ms >= worstMs && ms <= count * worstMs + 0.001 && long <= count, name);
+            assert.equal(long > 0, worstMs >= 5, name);
+        }
+    });

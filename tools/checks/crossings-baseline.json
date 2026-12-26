@@ -97,6 +97,13 @@
     "reason": "vtable shape key once per table registration"
    }
   },
+  "core/src/layers/cpu/internal/executor.worker.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "its last account (a browser's or node's post, one per run), once as it stops, its link closed"
+   }
+  },
   "core/src/layers/cpu/internal/stretch.js": {
    "JSON.stringify": {
     "count": 1,

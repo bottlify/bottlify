@@ -94,6 +94,7 @@ export const CHECKS = [
     'tools/checks/check-top-loops.mjs',
     'tools/checks/check-undefined-fill.mjs',
     'tools/checks/check-rare-closures.mjs',
+    'tools/checks/check-garbage-forms.mjs',
     'tools/checks/check-caller-after-wait.mjs',
     'tools/checks/check-volume-spread.mjs',
     'tools/checks/check-wall-bounds.mjs',

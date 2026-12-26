@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { objectLines, stepOf } from './jsc-objects.mjs';
+import { objectLines, slopeLines, slopeOf, stepOf } from './jsc-objects.mjs';
 
 const TOOL = fileURLToPath(new URL('./jsc-objects.mjs', import.meta.url));
 const place = (/** @type {string} */ kind, /** @type {number} */ line,
@@ -40,4 +40,19 @@ test('a program that made no step, and a Bun that is not there, are not measured
     const { status, stderr } = spawnSync(process.execPath, [TOOL], { encoding: 'utf8' });
     assert.equal(status, 1);
     assert.match(stderr, /^not measured: --bun PATH/);
+});
+
+test('a slope is what a MB makes by the medians, and two roots differ only past their rounds', ()=>{
+    const side = (/** @type {string} */ root, /** @type {number[]} */ slopes)=>({ root,
+        rounds: slopes.map(each=>({ short: (5000 + 16 * each) * 1024,
+            long: (5000 + 48 * each) * 1024 })) });
+    const { each, start, least, most } = slopeOf(side('a', [950, 1300, 951]).rounds);
+    assert.deepEqual([each, start, least, most].map(Math.round), [951, 5000, 950, 1300]);
+    const lines = slopeLines([side('a', [950, 960, 951]), side('b', [851, 850, 900])]);
+    assert.match(lines[0], /^951 KB a MB \(rounds 950 to 960\), 4\.9 MB to start {2}a$/);
+    assert.equal(lines[2], 'the second makes LESS a MB: -10.5 %');
+    assert.match(slopeLines([side('a', [950, 960, 951]), side('b', [851, 850, 955])])[2],
+        /^no difference told: -10\.5 %, within the rounds' own spread$/);
+    assert.match(slopeLines([side('a', [871, 873, 872]), side('a', [850, 851, 849])])[2],
+        /^no difference told: -2\.5 %, less than the 4 % told apart$/);
 });

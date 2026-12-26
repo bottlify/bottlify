@@ -14,6 +14,7 @@ import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
 import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/executor.js';
 import { WORK_WORDS, Word } from './internal/executor-channel.js';
 import { STORE_SPACE } from './internal/store-relay.js';
+import { AWAITED_WORDS, awaitedAnswers } from './internal/awaited-answers.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
 import { wholeAddress } from '../../system/address.js';
 import { placeWords } from '../../system/placed-words.js';
@@ -459,15 +460,17 @@ export function executorRow(instance, remote, whole = false){
 
 /**
  * The row an executor leaves when it is closed for having had no thread, or lost: what it
- * retired and why nothing newer is known of it, with the last figures it answered, if any.
+ * retired and why nothing newer is known of it, with what it said as it stopped, else the last
+ * figures it answered, if any.
  *
  * @param {{ remoteFigures: Map<number, any> }} instance @param {any} remote
  * @param {string} [why]
  */
 export function closedRow(instance, remote, why = 'closed, no thread on it any more'){
-    const figures = instance.remoteFigures.get(remote.index);
-    const answer = `${why}; ${figures === undefined
-        ? 'never answered a report' : 'its last report is from before'}`;
+    const last = remote.lastReport?.() ?? undefined;
+    const figures = last ?? instance.remoteFigures.get(remote.index);
+    const answer = `${why}; ${figures === undefined ? 'never answered a report'
+        : last ? 'as it stopped' : 'its last report is from before'}`;
     return { index: remote.index, closed: true, instructions: remote.retired?.() ?? null,
         said: remote.waits?.() ?? null, answer,
         ...figures === undefined ? {} : { retired: figures.retired, spent: figures.spent,
@@ -568,6 +571,7 @@ export function createCpuModule(){
              *          contexts: ReturnType<typeof contextStore>,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
+             *          awaitedAnswers: ReturnType<typeof awaitedAnswers> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          afterTrap: (() => void) | null,
              *          awaited: (() => boolean) | null,
@@ -631,6 +635,7 @@ export function createCpuModule(){
                 // The routines no slice ends inside, as every other executor reads them:
                 // placed once the process has others.
                 unbroken: null,
+                awaitedAnswers: null,
                 beforeTrap: null,
                 afterTrap: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
@@ -888,6 +893,8 @@ export function createCpuModule(){
             if (settings.executors > 1)
             {
                 state.unbroken = unbrokenTable(placeWords(forLife, UNBROKEN_WORDS));
+                state.awaitedAnswers = import.meta.BOTTLIFY_DIAGNOSTICS === false ? null
+                    : awaitedAnswers(placeWords(forLife, AWAITED_WORDS));
             }
 
             /** @type {(id: number) => void} */
@@ -1034,6 +1041,7 @@ export function createCpuModule(){
                 state.remoteUnanswered.delete(index);
                 state.remoteAsked.delete(index);
                 state.closing.set(index, remote.close().then(()=>{
+                    remote.lastReport?.() && state.closedRows.set(index, closedRow(state, remote));
                     state.host?.executorGone?.(index);
                     openAccount(settings.memoryBudget.tab, { holder: settings.memoryHolder })
                         .give(EXECUTOR_BYTES, 'engine');
@@ -1349,6 +1357,7 @@ export function createCpuModule(){
                             ...(settings.executorWorker
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken?.placed,
+                            awaitedAnswers: state.awaitedAnswers?.placed,
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
@@ -2006,14 +2015,10 @@ export function createCpuModule(){
                 /** Where a terminating call returns to instead of into its caller. */
                 parkAddress: ()=>state.thunks.parkAddress,
 
-                /**
-                 * What the executors waited for this thread in, by the number of the call, as
-                 * each said last (`spent.awaited`); the bridge names them.
-                 *
-                 * @returns {{ id: number, calls: number, ms: number, longestMs: number }[]}
-                 */
-                awaitedCalls: ()=>[...state.remoteFigures.values()].flatMap(figures=>
-                    figures?.spent?.awaited ?? []),
+                /** The rows of the executors closed or lost; after `dispose`, of every one there
+                 * was, each with its last account. */
+                // cold: read once, as the process is taken down
+                executorsGone: ()=>[...state.closedRows.values()],
 
                 /** @param {(id: number) => void} handler */
                 onTrap(handler){
@@ -2083,6 +2088,9 @@ export function createCpuModule(){
                             + ' executor\'s alone');
                     }
                 },
+                /** What the executors waited long for this thread to answer, by its trap or
+                 * `Asked`; null where the process runs on this thread alone. */
+                awaitedAnswers: ()=>state.awaitedAnswers?.rows() ?? null,
                 /**
                  * Tells this executor's translator when another executor waits
                  * for this one's answer: it stops forming at the next region and
@@ -2824,6 +2832,11 @@ export function createCpuModule(){
                     ...current.closing.values()]);
                 await Promise.all([...current.remotes, ...current.lostRemotes]
                     .map(remote=>remote.close()));
+                for (const remote of current.remotes)
+                {
+                    current.closedRows.set(remote.index,
+                        closedRow(current, remote, 'closed with its process'));
+                }
                 current.remotes = [];
                 current.lostRemotes = [];
                 // The RAM's frames it held go back to the run's account, its executors gone.

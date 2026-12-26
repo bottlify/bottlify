@@ -6,17 +6,21 @@
  */
 
 /**
- * What the engine's thread was in through every long frame and every long slice, by name:
- * a browser run's own profile of that thread (`game.mjs --cpu-profile`) cut at the frames the
+ * What the program was in through every long frame and every long slice, by name: a browser
+ * run's own profiles (`game.mjs --cpu-profile`) cut at the frames the
  * profiler recorded and at the slices the scheduler told of (`--journal kernel.slice=debug`),
  * each sample given to one activity by its stack (`activityOf`), summed over the run.
  *
  *   node tools/read/long-frames.mjs <report base> [--frame 15] [--from S] [--to S]
  *       [--top 14] [--worst 12] [--json]
  *
- * The report base is `tools/run/reports/game-<stamp>`: its `-cpu-N.cpuprofile` files (the one
- * the scheduler ran in is taken), `-frames.json` and `-journal.txt`. `--from` and `--to` are
+ * The report base is `tools/run/reports/game-<stamp>`: its `-cpu-N.cpuprofile` files,
+ * `-frames.json` and `-journal.txt`. `--from` and `--to` are
  * seconds since the first frame, to read a load apart from play.
+ *
+ * Where the program's thread runs on an executor it is that one's profile that is cut, and where
+ * it waits, the engine's thread and then the graphics worker say for what (`along`). On a fake
+ * GPU the card's own work is in no name.
  */
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -107,7 +111,9 @@ export function activityOf(stack){
         const frame = stack[at];
         if (isWasm(frame))
         {
-            return /^r[0-9a-f]{8}/.test(frame.name) ? TRANSLATED : 'guest: interpreted';
+            // A translated module's helpers have no name; the interpreter's functions do.
+            return !/interp/.test(frame.url) && /^(r[0-9a-f]{8}|wasm-function\[)/.test(frame.name)
+                ? TRANSLATED : 'guest: interpreted';
         }
         if (/^(WebAssembly\.)?(Module|Instance|instantiate|compile)$/.test(frame.name))
         {
@@ -227,6 +233,115 @@ export function timeline(profile){
         ms: micros.map((at, i)=>(i + 1 < count ? (micros[i + 1] - at) / 1000 : 0)),
         activity,
     };
+}
+
+/** What a thread does while another works for it. */
+const ASLEEP = /^(wait: |event loop: idle)/;
+
+/**
+ * The program's thread followed over the others: where it runs, its own line; where it waits,
+ * what the engine's thread did then; and where that slept too, whether the graphics worker was
+ * at work. With no line of the engine's beside it, the thread's own.
+ *
+ * @template {{ at: Float64Array, ms: Float64Array, activity: string[] }} L
+ * @param {L} program @param {L | null} engine @param {L | null} graphics
+ * @returns {L}
+ */
+export function along(program, engine, graphics){
+    if (engine === null)
+    {
+        return program;
+    }
+    /** @type {number[]} */
+    const at = [];
+    /** @type {string[]} */
+    const activity = [];
+    /** @param {number} from @param {string} name */
+    const put = (from, name)=>{
+        if (activity[activity.length - 1] !== name)
+        {
+            at.push(from);
+            activity.push(name);
+        }
+    };
+    /** The sample of a line that a time falls in, looked for from the last one on. @param {L | null} line */
+    const reader = line=>{
+        let next = 0;
+        return (/** @type {number} */ time)=>{
+            if (line === null)
+            {
+                return { name: 'event loop: idle', until: Infinity };
+            }
+            while (next < line.at.length && line.at[next] <= time)
+            {
+                next++;
+            }
+            return { name: line.activity[next - 1] ?? 'event loop: idle',
+                until: line.at[next] ?? Infinity };
+        };
+    };
+    const engineAt = reader(engine);
+    const graphicsAt = reader(graphics);
+    for (let i = 0; i < program.at.length; i++)
+    {
+        const own = program.activity[i];
+        const end = program.at[i] + program.ms[i];
+        if (!ASLEEP.test(own))
+        {
+            put(program.at[i], own);
+            continue;
+        }
+        for (let time = program.at[i]; time < end;)
+        {
+            const asked = engineAt(time);
+            const drawn = graphicsAt(time);
+            put(time, !ASLEEP.test(asked.name) ? `the engine's thread, asked: ${asked.name}`
+                : !ASLEEP.test(drawn.name) ? 'the program waits: graphics at work'
+                    : /waitForAnswer/.test(own) ? 'the program waits: an answer on its way'
+                        : 'the program waits: all threads asleep');
+            time = Math.min(asked.until, drawn.until, end);
+        }
+    }
+    const last = program.at.length - 1;
+    const end = last < 0 ? 0 : program.at[last] + program.ms[last];
+    return /** @type {L} */ ({ at: Float64Array.from(at), activity,
+        ms: Float64Array.from(at, (from, k)=>(at[k + 1] ?? end) - from) });
+}
+
+/**
+ * Which thread of a run a profile is of, by the functions it ran.
+ *
+ * @param {any} profile
+ * @returns {'engine' | 'program' | 'graphics' | 'other'}
+ */
+export function threadOf(profile){
+    /** @param {RegExp} url @param {string} [name] */
+    const ran = (url, name)=>profile.nodes.some((/** @type {any} */ { callFrame })=>
+        url.test(callFrame.url) && (name === undefined || callFrame.functionName === name));
+    return ran(/\/kernel\/internal\/threads\.js$/, 'runOnce') ? 'engine'
+        : ran(/\/executor\.worker\.js/) ? 'program'
+            : ran(/\/graphics\/remote\/(ring|replay)\.js/) ? 'graphics' : 'other';
+}
+
+/**
+ * Of the frames of `bound` ms and more, those whose instructions grew with their time, by three
+ * quarters of it at least: the program did more in them, and nothing ran slower. Null, not
+ * measured, where the frames carry no instructions.
+ *
+ * @param {{ ms: number, notes?: Record<string, number> }[]} frames @param {number} bound
+ */
+export function moreDone(frames, bound){
+    const short = frames.filter(one=>one.ms < bound);
+    /** @param {(one: { ms: number, notes?: Record<string, number> }) => number} of */
+    const mean = of=>short.reduce((sum, one)=>sum + of(one), 0) / Math.max(1, short.length);
+    const [ms, instructions] = [mean(one=>one.ms), mean(one=>one.notes?.instructions ?? 0)];
+    if (instructions === 0)
+    {
+        return null;
+    }
+    const long = frames.filter(one=>one.ms >= bound);
+    return { long: long.length, more: long.filter(one=>
+        (one.notes?.instructions ?? 0) / instructions >= 0.75 * one.ms / ms).length };
 }
 
 /**
@@ -354,22 +469,29 @@ function described(what, of, bound, { top, worst, began }){
 }
 
 /**
- * The profile of the thread the scheduler ran in, of a report's.
+ * A report's profiles by thread. Of several executors the busiest one is the program's: its main
+ * thread stays on one.
  *
  * @param {string} base
  */
-function engineProfile(base){
+function profilesOf(base){
     const name = `${basename(base)}-cpu-`;
+    /** @type {Partial<Record<ReturnType<typeof threadOf>, { line: ReturnType<typeof timeline>,
+     *     guest: number }>>} */
+    const found = {};
     for (const file of readdirSync(dirname(base)).filter(one=>one.startsWith(name)).sort())
     {
         const profile = JSON.parse(readFileSync(join(dirname(base), file), 'utf8'));
-        if (profile.nodes.some((/** @type {any} */ node)=>node.callFrame.functionName === 'runOnce'
-            && node.callFrame.url.endsWith('/kernel/internal/threads.js')))
+        const thread = threadOf(profile);
+        const line = timeline(profile);
+        const guest = typeof line === 'string' ? 0
+            : line.activity.filter(one=>one.startsWith('guest: ')).length;
+        if (guest >= (found[thread]?.guest ?? 0))
         {
-            return profile;
+            found[thread] = { line, guest };
         }
     }
-    return null;
+    return found;
 }
 
 if (isMain(import.meta.url))
@@ -382,10 +504,14 @@ if (isMain(import.meta.url))
             + ' [--top 14] [--worst 12] [--json]');
         process.exit(2);
     }
-    const profile = engineProfile(base);
-    const line = profile === null
-        ? 'no profile of the scheduler\'s thread beside the report (--cpu-profile)'
-        : timeline(profile);
+    const { engine, program, graphics } = profilesOf(base);
+    /** @param {typeof engine} of */
+    const lineOf = of=>(of && typeof of.line !== 'string' ? of.line : null);
+    // The program's main thread runs on the engine's, or on an executor.
+    const apart = (program?.guest ?? 0) > (engine?.guest ?? 0) ? lineOf(program) : null;
+    const own = engine?.line
+        ?? 'no profile of the scheduler\'s thread beside the report (--cpu-profile)';
+    const line = apart ? along(apart, lineOf(engine), lineOf(graphics)) : own;
     if (typeof line === 'string' || !existsSync(`${base}-frames.json`))
     {
         console.error(`not measured: ${typeof line === 'string' ? line
@@ -401,19 +527,23 @@ if (isMain(import.meta.url))
     const seen = one=>one.startedAt >= from && one.startedAt + one.ms <= to;
     const bound = Number(option(argv, '--frame', '15'));
     const ofFrames = summed(line, frames.filter(seen), bound);
+    const more = moreDone(frames.filter(seen), bound);
     const journal = `${base}-journal.txt`;
     const ofSlices = existsSync(journal)
         ? summed(line, slicesOf(readFileSync(journal, 'utf8')).filter(seen), 0) : null;
     if (argv.includes('--json'))
     {
-        console.log(JSON.stringify({ frames: ofFrames, slices: ofSlices }));
+        console.log(JSON.stringify({ frames: ofFrames, more, slices: ofSlices }));
         process.exit(0);
     }
     const options = { top: Number(option(argv, '--top', '14')),
         worst: Number(option(argv, '--worst', '12')), began };
     console.log(`${((from - began) / 1000).toFixed(1)} to ${((to - began) / 1000).toFixed(1)} s`
-        + ' since the first frame, the engine\'s thread');
+        + ` since the first frame, ${apart ? 'the program\'s thread and who it waits for'
+            : 'the engine\'s thread'}`);
     described('frames', ofFrames, bound, options).forEach(one=>console.log(one));
+    console.log(more ? `the program did more in ${more.more} of the ${more.long}: its instructions`
+        + ' grew with the time' : 'whether the program did more: not measured');
     console.log('');
     (ofSlices ? described('slices', ofSlices, 5, options)
         : ['slices: not measured, no journal (--journal kernel.slice=debug)'])

@@ -1913,22 +1913,6 @@ test('the report counts every call by function and charges each the host time sa
     assert.ok(report.hostMs >= 0);
 });
 
-test('what executors waited on is named by the call, all of them together, the longest first',
-    ()=>{
-        const m = machine();
-        m.dispatcher.register(1, { name: 'X!Often', ...STDCALL, argBytes: 0, handler: ()=>0 });
-        m.dispatcher.register(2, { name: 'X!Slow', ...STDCALL, argBytes: 0, handler: ()=>0 });
-        assert.deepEqual(m.dispatcher.awaited([
-            { id: 1, calls: 500, ms: 4, longestMs: 0.5 },
-            { id: 2, calls: 1, ms: 30, longestMs: 30 },
-            { id: 1, calls: 100, ms: 2, longestMs: 1.25 },
-            { id: 9, calls: 3, ms: 0.5, longestMs: 0.2 }]), [
-            'X!Slow 1 calls 30.0ms, the longest 30.00ms',
-            'X!Often 600 calls 6.0ms, the longest 1.25ms',
-            'call 9 3 calls 0.5ms, the longest 0.20ms']);
-        assert.deepEqual(m.dispatcher.awaited([]), []);
-    });
-
 test('a function\'s host time is its timed calls weighed by its own calls, not the sampling rate',
     ()=>{
         // Every call timed: three of 2 ms are 6 ms, where a weight of

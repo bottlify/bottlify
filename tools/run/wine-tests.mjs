@@ -56,6 +56,11 @@
  *                         a runtime the tests need that is not part of the engine
  *                         (the .NET Framework, for the tests of its libraries)
  *     --cork-config <json>  the translator's settings, over the ones used here
+ *     --translate-first <reads>  every block translated before it is run, or a test that runs
+ *                         each instruction once judges the interpreter alone. tested: reads
+ *                         tested from the start; played: from the first fault on, as a game
+ *                         runs. A test run translated for less than TRANSLATED_LEAST fails
+ *                         the run, and what was interpreted is told by why
  *     --windows <name>    the Windows the machine is for every test (win2000,
  *                         winxp, win7, win10), over WINDOWS_OF: by default each
  *                         library runs on the Windows its tests are written for
@@ -376,6 +381,8 @@ export function createTranscript(spins){
  * @property {string[]} missing
  * @property {string[]} unresolved
  * @property {number | null} [translated]  the share of its instructions run translated
+ * @property {Record<string, number> | null} [interpreted]  with --translate-first: instructions
+ *     the translator refused, by why
  */
 
 /** The exit codes of a process the system refused to start (0xC0000135, 0xC0150002). */
@@ -474,6 +481,7 @@ export function classify(result, parsed){
  * @property {string[]} divergences
  * @property {string[]} missing
  * @property {number | null} translated  the share of its instructions run translated
+ * @property {Record<string, number> | null} interpreted  what the translator refused, by why
  * @property {string} tail       the last lines the program printed
  * @property {string} [windows]  the Windows the machine was
  */
@@ -507,6 +515,7 @@ export function summarise(module, test, result, mainProcess = MAIN_PROCESS){
         divergences: result.divergences,
         missing: result.missing,
         translated: result.translated ?? null,
+        interpreted: result.interpreted ?? null,
         tail: result.output.split('\n').slice(-12).join('\n'),
     };
 }
@@ -641,7 +650,7 @@ async function filesUnder(host, guest){
  * run ended from outside still reports how far it got.
  *
  * @param {string} exePath @param {string} test
- * @param {{ timeout: number, corkConfig: object, volume?: string, windows?: string,
+ * @param {{ timeout: number, corkConfig: any, volume?: string, windows?: string,
  *     engine?: 'jsc' | 'v8' }} settings
  */
 async function runChild(exePath, test, settings){
@@ -688,18 +697,20 @@ async function runChild(exePath, test, settings){
             // the test's own closing count is told from a child's by it.
             processId: MAIN_PROCESS,
             cork: { config: { feed: 'slice', timings: true,
-                worker: true, workerUrl: new URL(settings.engine
-                    ? 'tools/run/safari-name.worker.mjs'
-                    : 'modules/cork/src/runtime/translator.worker.js', ROOT).href,
-                ...settings.corkConfig } },
+                worker: true, ...await translatorOf(settings), ...settings.corkConfig } },
             storage: null,
             ...settings.windows ? { windows: /** @type {any} */ (settings.windows) } : {},
         });
         app.attachLog((/** @type {number} */ _stream, /** @type {string} */ text)=>
             tell(transcript.write(text)));
         app.on('unimplemented', (/** @type {any} */ payload)=>unimplemented.add(payload.import));
-        app.on('divergence', (/** @type {any} */ payload)=>
-            divergences.add(`${payload.api}: ${payload.detail}`));
+        // A loss too: a region left to the interpreter is one, and a run judged by it is not what
+        // it says it is.
+        for (const [event, said] of /** @type {const} */ ([['divergence', ''], ['loss', 'LOST: ']]))
+        {
+            app.on(event, (/** @type {any} */ payload)=>
+                divergences.add(`${said}${payload.api}: ${payload.detail}`));
+        }
         app.on('resolved', (/** @type {any} */ asked)=>{
             if (asked.found === 0)
             {
@@ -720,8 +731,20 @@ async function runChild(exePath, test, settings){
         };
     }
     tell(transcript.end());
+    const accounts = settings.corkConfig.emitRust === 'alone' ? await app?.debug.accounts() : null;
+    const mixed = notAlone(settings.corkConfig, accounts);
+    if (mixed !== null)
+    {
+        error ??= { reason: 'emitter', message: mixed };
+    }
+    else if (accounts?.sum.emitters.taken.regions === 0)
+    {
+        divergences.add(`emitRust: ${test || name} translated nothing, and says nothing of it`);
+    }
     // Waited for: the process exits next, and a message still in the channel
     // when it does is lost.
+    const cork = app?.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu')
+        ?.metrics?.cork;
     await send({
         type: 'done',
         exitCode,
@@ -731,8 +754,8 @@ async function runChild(exePath, test, settings){
         divergences: [...divergences],
         missing: [...missing],
         unresolved: app?.image?.unresolved ?? [],
-        translated: app?.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu')
-            ?.metrics?.cork?.translatedShare ?? null,
+        translated: cork?.translatedShare ?? null,
+        interpreted: cork?.interpretedFirst ?? null,
     });
     try
     {
@@ -742,6 +765,46 @@ async function runChild(exePath, test, settings){
         // Disposing a machine that failed can fail again, and the result is sent.
     }
     process.exit(0);
+}
+
+/**
+ * The translator's worker as the run is given it: the engine's own choice by its settings, asked
+ * for by nobody, or under Safari's name the same choice behind it.
+ * @param {{ corkConfig: any, engine?: 'jsc' | 'v8' }} settings
+ * @returns {Promise<{ workerUrl?: string }>}
+ */
+export async function translatorOf({ corkConfig, engine }){
+    if (!engine)
+    {
+        return {};
+    }
+    const { translatorWorkerUrl } = /** @type {any} */ (
+        await import('../../modules/cork/src/index.js'));
+    process.env.SAFARI_TRANSLATOR = translatorWorkerUrl(corkConfig.emitRust);
+    return { workerUrl: new URL('tools/run/safari-name.worker.mjs', ROOT).href };
+}
+
+/**
+ * Why a run asked for the Rust emitter alone is not one, null where it is: what the JavaScript
+ * took, or that nobody counted. Every process of the run's and each executor's.
+ * @param {{ emitRust?: unknown }} corkConfig @param {any} accounts  `app.debug.accounts()`
+ */
+export function notAlone({ emitRust }, accounts){
+    if (emitRust !== 'alone')
+    {
+        return null;
+    }
+    const silent = (accounts?.processes ?? []).flatMap((/** @type {any} */ one)=>
+        [one, ...one.executors ?? []]).find((/** @type {any} */ one)=>one.why);
+    const { emitters } = accounts?.sum ?? {};
+    if (!emitters || silent)
+    {
+        return `the Rust emitter was asked for alone, and who emitted is not measured${
+            silent ? ` (${silent.why})` : ': this engine counts no emitters'}`;
+    }
+    const { left, taken } = emitters;
+    return left.regions === 0 ? null : 'the Rust emitter was asked for alone, and the JavaScript'
+        + ` emitted ${left.regions} regions, the Rust ${taken.regions}`;
 }
 
 /**
@@ -772,6 +835,31 @@ export function holdEngine(engine, safari){
 /** Whether translated code ran in any: on the interpreter alone an engine's own are not seen.
  * @param {{ translated: number | null }[]} tests */
 export const translatedOn = tests=>tests.some(({ translated })=>(translated ?? 0) > 0.5);
+
+/**
+ * The least share of a test's instructions run translated that judges the translator: of 94 tests
+ * of five libraries the least had 99.90 %, where without the arm msvcrt:printf had none.
+ */
+export const TRANSLATED_LEAST = 0.99;
+
+/**
+ * The tests asked to be run translated from the first block that were not: `interpreted` is null
+ * where the engine does not know the setting. A test that said nothing of itself is not of them,
+ * its own status says so.
+ *
+ * @param {Pick<TestReport, 'module' | 'test' | 'translated' | 'interpreted' | 'error'
+ *     | 'died'>[]} tests
+ * @returns {string[]}
+ */
+export const notTranslated = tests=>tests
+    .filter(({ translated, died })=>translated !== null && died === null)
+    .filter(({ translated, interpreted })=>interpreted === null
+        || /** @type {number} */ (translated) < TRANSLATED_LEAST)
+    .map(({ module, test, translated, interpreted })=>`${module}:${test} ran ${
+        (100 * /** @type {number} */ (translated)).toFixed(1)} % translated, ${
+        interpreted === null ? 'and the engine does not know translateFirst'
+            : `interpreted ${Object.entries(interpreted).sort((a, b)=>b[1] - a[1]).slice(0, 3)
+                .map(([why, count])=>`${count} for ${why}`).join(', ')}`}`);
 
 /**
  * Runs one test program in a child process and waits for its result.
@@ -833,6 +921,7 @@ export function runInChild(exePath, test, settings){
                 missing: done?.missing ?? [],
                 unresolved: done?.unresolved ?? [],
                 translated: done?.translated ?? null,
+                interpreted: done?.interpreted ?? null,
             });
         });
     });
@@ -948,7 +1037,7 @@ export function parseArgs(argv){
     };
     const flags = new Set(['--winetest', '--preset', '--timeout', '--jobs', '--failures', '--out',
         '--baseline', '--cork-config', '--winetest-url', '--gpu-adapter', '--graphics-config',
-        '--volume', '--windows', '--raw', '--engine']);
+        '--volume', '--windows', '--raw', '--engine', '--translate-first']);
     /** @type {string[]} */
     const specs = [];
     for (let i = 0; i < argv.length; i++)
@@ -969,6 +1058,12 @@ export function parseArgs(argv){
     {
         throw new Error('--engine is jsc or v8, and not with --browser, which has its own');
     }
+    const reads = value('--translate-first');
+    if (argv.includes('--translate-first') && (!['tested', 'played'].includes(reads ?? '')
+        || argv.includes('--browser')))
+    {
+        throw new Error('--translate-first is tested or played, and not with --browser');
+    }
     return {
         build,
         winetest: value('--winetest', fileURLToPath(new URL(build.file, LOCAL))),
@@ -986,7 +1081,10 @@ export function parseArgs(argv){
         raw: value('--raw'),
         baseline: value('--baseline'),
         gate: argv.includes('--gate'),
-        corkConfig: JSON.parse(value('--cork-config', '{}') ?? '{}'),
+        translateFirst: reads !== undefined,
+        corkConfig: { ...reads === undefined ? {} : { translateFirst: true,
+            ...reads === 'played' ? { checkReads: null } : {} },
+        ...JSON.parse(value('--cork-config', '{}') ?? '{}') },
         volume: value('--volume'),
         windows: value('--windows'),
         graphicsConfig: value('--graphics-config')
@@ -1458,6 +1556,14 @@ async function main(){
     {
         console.error(`--engine ${options.engine}: NOT MEASURED, no test ran translated code`);
         process.exitCode = 1;
+    }
+    if (options.translateFirst)
+    {
+        const not = notTranslated(report.tests);
+        console.log(not.length > 0 ? `--translate-first: NOT MEASURED in ${not.length} of ${
+            report.tests.length}\n${not.join('\n')}` : '--translate-first: each test that ended'
+            + ` ran ${100 * TRANSLATED_LEAST} % translated or more`);
+        process.exitCode = not.length === 0 ? process.exitCode : 1;
     }
     if (options.gate)
     {

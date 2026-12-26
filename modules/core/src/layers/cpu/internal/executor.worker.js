@@ -22,11 +22,13 @@ import '../../../system/last-words.js';
 import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
+import { answersInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
 import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
+import { Asked, awaitedAnswers } from './awaited-answers.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -45,6 +47,8 @@ import { tellOpen } from '../../../system/link-tell.js';
  *     for all its executors' turns (`Bell`)
  * @property {import('../../../system/placed-words.js').PlacedWords} [unbroken]  the routines no
  *     slice ends inside
+ * @property {import('../../../system/placed-words.js').PlacedWords} [awaitedAnswers]  the
+ *     process's table of what was waited long for
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
  * @property {boolean} [store]  the process answers for the run's translation store
  * @property {boolean} [paged]  the process has a page file, which its frames go out to as well
@@ -107,27 +111,6 @@ const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, fault
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
     takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
 
-/** How many calls the account names, those waited on the longest in all. */
-const AWAITED_KEPT = 60;
-/**
- * What it waited for the process in, by the number of the call (the trap's value): the bridge has
- * the names. Counted in a build with diagnostics alone.
- * @type {Map<number, { id: number, calls: number, ms: number, longestMs: number }>}
- */
-const awaited = new Map();
-/** @param {number} id @param {number} ms */
-const noteCall = (id, ms)=>{
-    const one = awaited.get(id);
-    if (one === undefined)
-    {
-        awaited.set(id, { id, calls: 1, ms, longestMs: ms });
-        return;
-    }
-    one.calls++;
-    one.ms += ms;
-    one.longestMs = Math.max(one.longestMs, ms);
-};
-
 /** The bucket of `ANSWER_BOUNDS_US` a wait is counted in. @param {number} us */
 const underUs = us=>{
     let bucket = 0;
@@ -173,18 +156,19 @@ const report = whole=>(running === null ? null : {
     interpreterReused,
     leftInstructions: running.leftInstructions(),
     spent: { ...spent, wallMs: performance.now() - spent.startedAt,
-        waits: waits?.figures() ?? null,
-        awaited: [...awaited.values()].sort((a, b)=>b.ms - a.ms).slice(0, AWAITED_KEPT) },
+        waits: waits?.figures() ?? null },
     storeRecords: { ...storeRelay?.counts } });
 
 /**
  * Its side of the link to the process (`linkSide`): what the process asks of this worker
  * beside its slices, a report of a game's translator running to hundreds of KB.
  */
-const side = linkSide({ handlers: { translator: loans.handlers, worker: {
-    diagnostics: (/** @type {boolean} */ whole)=>(inGuest ? new Promise(resolve=>{
-        reportsAsked.push({ resolve, whole });
-    }) : report(whole)),
+const inParts = answersInParts();
+const side = linkSide({ handlers: { translator: loans.handlers, parts: inParts.handlers, worker: {
+    diagnostics: async(/** @type {boolean} */ whole)=>inParts.answer(inGuest
+        ? await new Promise(resolve=>{
+            reportsAsked.push({ resolve, whole });
+        }) : report(whole)),
 } }, lost: detail=>{
     if (opened !== null)
     {
@@ -240,8 +224,8 @@ function framesAcross(link){
  *     & { parent: import('@bottlify/cellar').Link, extra: ExecutorStart }}
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  */
-async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken, store,
-    paged, cache, records, interpreter }, here)
+async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken,
+    awaitedAnswers: awaitedPlaced, store, paged, cache, records, interpreter }, here)
 {
     const link = side.open(here.parent);
     opened = link;
@@ -376,10 +360,17 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         return retired;
     };
-    /** A wait for the process's answer, in its own account. */
-    const noteWaited = (/** @type {number} */ ms)=>{
+    const awaited = awaitedPlaced === undefined ? null : awaitedAnswers(awaitedPlaced);
+    /** A wait for the process's answer, in its own account. @param {number} asked  a trap, or of
+     * `Asked` @param {number} ms */
+    const noteWaited = (asked, ms)=>{
+        const us = Math.round(ms * 1000);
         spent.answerWaitMs += ms;
-        spent.answerWaits[underUs(Math.round(ms * 1000))]++;
+        spent.answerWaits[underUs(us)]++;
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+        {
+            awaited?.note(asked, us);
+        }
     };
     const waitForAnswer = ()=>link.waitWords();
     host.onTrap((/** @type {number} */ value)=>{
@@ -391,13 +382,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         link.sendWords();
         host.outsideFrames(waitForAnswer);
         words.add(Word.EPOCH, 1);
-        const ms = performance.now() - asked;
-        noteWaited(ms);
+        noteWaited(value, performance.now() - asked);
         spent.traps++;
-        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-        {
-            noteCall(value, ms);
-        }
         const flags = link.answer[0];
         if ((flags & Said.HALTED) !== 0)
         {
@@ -413,7 +399,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const asked = performance.now();
         const flags = host.outsideFrames(()=>link.ask('executor', 'held', [address]));
         const ms = performance.now() - asked;
-        noteWaited(ms);
+        noteWaited(Asked.HELD, ms);
         spent.heldWaitMs += ms;
         spent.held++;
         return (flags & Said.CLAIMED) !== 0;
@@ -422,7 +408,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const asked = performance.now();
         const flags = host.outsideFrames(()=>link.ask('executor', 'fault', [fault]));
         const ms = performance.now() - asked;
-        noteWaited(ms);
+        noteWaited(Asked.FAULT, ms);
         spent.faultWaitMs += ms;
         spent.faults++;
         return (flags & Said.CLAIMED) !== 0;
@@ -633,8 +619,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     });
 }
 
-/** @param {(handler: (data: any) => void) => void} listen */
-function bind(listen){
+/** @param {(handler: (data: any) => void) => void} listen
+ * @param {(data: any) => void} say  a message to the process, past the link */
+function bind(listen, say){
     // Before its own listener: the process's attach is the first message (Cellar's `joined`).
     const served = joined({ handlers: side.handlers,
         // Asked to leave once the loop has ended (`Word.STOPPED`): no slice is run after.
@@ -653,7 +640,14 @@ function bind(listen){
             // finds the link closed.
             tellOpen(opened ?? here.parent, 'executor', 'failed', [errorText(e)]);
             here.parent.close();
-        }).finally(()=>signalStopped(openWords(here.extra.state))),
+        }).finally(()=>{
+            // Its last account, the link closed: how a slice cut short by the end is counted.
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && running !== null)
+            {
+                say({ type: 'report', report: report(false) });
+            }
+            signalStopped(openWords(here.extra.state));
+        }),
         e=>{
             // No link to say it on: thrown where the worker's runtime reports it, an
             // `error` its attach ends on.
@@ -669,13 +663,14 @@ if (typeof self !== 'undefined' && typeof (/** @type {any} */ (self)).postMessag
     const scope = /** @type {any} */ (self);
     bind(handler=>{
         scope.onmessage = (/** @type {{ data: any }} */ event)=>handler(event.data);
-    });
+    }, message=>scope.postMessage(message));
 }
 else
 {
     const { parentPort, isMainThread } = await import('node:worker_threads');
     if (!isMainThread && parentPort)
     {
-        bind(handler=>parentPort.on('message', handler));
+        bind(handler=>parentPort.on('message', handler),
+            message=>parentPort.postMessage(message));
     }
 }

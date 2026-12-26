@@ -11,13 +11,14 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
-    describeLinks,
+    describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describePaging,
-    describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
+    describeWatchedLeft, describeSpoiled, describeEmitters, describeStart,
+    describeStoreModules, describeStoresOnCode,
     describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
@@ -538,6 +539,16 @@ test('the drops of code pages are one line, by who dropped them', ()=>{
         + ' a region changed; 40 regions, 38 unchanged; counted in 3 ms');
 });
 
+test('what each emitter took is three lines, and none where no worker was asked', ()=>{
+    assert.deepEqual(describeEmitters({}), []);
+    assert.deepEqual(describeEmitters({ emitters: { taken: { regions: 1, bytes: 30, ms: 0.5 },
+        left: { regions: 3, bytes: 70, ms: 4 }, why: { 'exit: trap': 1, 'operation: fld': 2 },
+        layers: { x87: 3 } } }),
+    ['emitted by the Rust: 1 of 4 regions (25.0 %), 30 of 100 bytes (30.0 %) in 0.5 ms; by the'
+        + ' JavaScript in 4.0 ms', 'left, by the layers a region needs: x87 3',
+    'left, by the first refusal: operation: fld 2, exit: trap 1']);
+});
+
 test('what an executor took of the stored translations is one line', ()=>{
     assert.equal(describeStart({}), 'stored translations: not measured');
     assert.equal(describeStart({ cacheHits: 90, cacheMisses: 10, cutBatches: { batches: 2,
@@ -673,4 +684,46 @@ test('a stretch not translated is told with what came before it, and none is sai
         + ' instructions, at 0x40; ms from its start: -10 relink begins, 3 regions']);
     assert.match(describeStretches({ stretches: [] })[0], /none of 100 ms/);
     assert.match(describeStretches({})[0], /not measured/);
+});
+
+test('the calls an executor waited for are told by name, and their absence by why', ()=>{
+    const rows = [{ name: 'USER32.dll!PeekMessageA', count: 3, ms: 28, worstMs: 21.5, long: 2 },
+        { name: '(a fault)', count: 1, ms: 0.04, worstMs: 0.04, long: 0 }];
+    assert.deepEqual(describeAwaitedAnswers(rows), [
+        'calls executors waited on: 4, 0.03 s waited, 2 for 5 ms or more (call, times, ms in all,'
+            + ' the longest, of 5 ms or more):',
+        '  USER32.dll!PeekMessageA 3 28.0 21.50 2', '  (a fault) 1 0.0 0.04 0']);
+    assert.equal(describeAwaitedAnswers(rows, 1).at(-1), '  and 1 calls more');
+    assert.deepEqual(describeAwaitedAnswers([]), ['calls executors waited on: none']);
+    assert.match(describeAwaitedAnswers(null)[0], /not measured \(one executor, or/);
+    assert.match(describeAwaitedAnswers(undefined)[0], /not measured \(the report has none\)/);
+});
+
+test('the switches of reads are told by reason with those that came back', ()=>{
+    assert.equal(describeReadSwitches({ readSwitchesBy: { faulted: { switched: 1, returned: 0 },
+        holed: { switched: 2, returned: 1 } } }),
+    'reads gone over to tested: faulted 1, came back 0; holed 2, came back 1');
+    assert.match(describeReadSwitches({}), /by reason not measured$/);
+});
+
+test('each process of a run is told with its own counts, one that said nothing with why', ()=>{
+    const sum = { retired: 900_000, regions: 3, modules: 2, refused: { 'f0 01': 4 } };
+    const emitters = { taken: { regions: 8, bytes: 5, ms: 1 },
+        left: { regions: 2, bytes: 5, ms: 1 }, why: { fpu: 2 }, layers: {} };
+    const lines = describeAccounts({ earlier: 2, sum: { ...sum, instructions: 3_000_000 },
+        processes: [{ id: 4, image: 'C:\\a.exe', state: 'standing', instructions: 1_000_000, sum,
+            executors: [{ index: 1, why: 'not measured: not answered yet' }] },
+        { id: 8, image: 'C:\\b.exe', state: 'ended', code: 7, instructions: 2_000_000,
+            sum: { ...sum, answerWaitMs: 12, emitters }, executors: [] },
+        { id: 12, image: 'C:\\c.exe', state: 'ended', code: -1, why: 'not measured: gone' }] });
+    assert.equal(lines[0], 'processors by process: 5, in all 3.0 M instructions, 30.0 % translated,'
+        + ' 3 regions in 2 modules, refused 4');
+    assert.match(lines[1], /a\.exe \(4\) standing: 1\.0 M instructions, 90\.0 % translated/);
+    assert.equal(lines[2], '    executor 1: not measured: not answered yet');
+    assert.match(lines[3], /b\.exe \(8\) ended with 7: .*, 12 ms of waits$/);
+    assert.match(lines[4], /emitted by the Rust: 8 of 10 regions/);
+    assert.equal(lines[7], '  C:\\c.exe (12) ended with -1: not measured: gone');
+    assert.match(lines[8], /and 2 that ended before these/);
+    assert.match(describeAccounts(undefined)[0], /not measured \(the report has none\)/);
+    assert.match(describeAccounts({ notAnswered: 'not answered: x' })[0], /\(not answered: x\)/);
 });
