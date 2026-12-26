@@ -744,6 +744,7 @@ export function createRecording(options){
         {
             return;
         }
+        begins('lends');
         writer.u8(OP.LENT);
         writer.u32(count);
         for (let at = 0; at < lent.length; at += 3)
@@ -1943,6 +1944,19 @@ export function createRecording(options){
         return copy;
     };
 
+    /** The call whose record is being written, its arguments in and its end not yet. */
+    let open = '';
+    /**
+     * A record begins. One inside another cuts the outer in two, and the played side reads past
+     * the batch's end at a record that is no record: what a call of the device's made here sets
+     * off has to wait for its end. @param {string} name
+     */
+    const begins = name=>{
+        if (open !== '')
+        {
+            throw new Error(`remote: ${name} recorded inside the record of ${open}`);
+        }
+    };
     /** The call that made objects, until `MADE` says so. @type {string | null} */
     let madeBy = null;
     let madeId = -1;
@@ -1955,6 +1969,7 @@ export function createRecording(options){
             return;
         }
         transport.writing?.();
+        begins(MADE);
         if (madeId < 0)
         {
             writer.u8(OP.CALL);
@@ -2007,6 +2022,11 @@ export function createRecording(options){
         {
             depth--;
         }
+        if (result === 0)
+        {
+            // A query let go of: nobody asks for a count of it.
+            occlusionQueries.delete(number);
+        }
         return sendCount(target, number, result);
     };
 
@@ -2016,6 +2036,7 @@ export function createRecording(options){
      * @param {object} target @param {number} number @param {number} result
      */
     const sendCount = (target, number, result)=>{
+        begins(REFS_TO);
         countsSent.set(target, result >>> 0);
         if (refsToId < 0)
         {
@@ -2159,6 +2180,11 @@ export function createRecording(options){
             let applied = args;
             if (depth > 0 || pure)
             {
+                if (running)
+                {
+                    // Made as a part of the call it came inside, and played nowhere.
+                    begins(name);
+                }
                 for (let index = 0; index < count; index++)
                 {
                     applied = unwrapInto(applied, args, index);
@@ -2273,7 +2299,9 @@ export function createRecording(options){
             let replies = null;
             transport.writing?.();
             placed.clear();
+            begins(name);
             const start = writer.size();
+            open = name;
             if (nameId < 0)
             {
                 writer.u8(OP.CALL);
@@ -2423,6 +2451,7 @@ export function createRecording(options){
                         writer.whole(lent.at(at + 2));
                     }
                 }
+                open = '';
                 // Which calls the batches are made of, for a report; a batch
                 // sent while the record was written leaves it uncounted.
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && writer.size() >= start)
@@ -2951,6 +2980,7 @@ export function createRecording(options){
         }
         if (!numbers.has(value))
         {
+            begins(key);
             bind(value);
             writer.u8(OP.GET);
             writer.u32(/** @type {number} */ (numbers.get(target)));
@@ -2973,6 +3003,7 @@ export function createRecording(options){
         }
         if (typeof key === 'string')
         {
+            begins(`${key} set`);
             writer.u8(OP.SET);
             writer.u32(/** @type {number} */ (numbers.get(target)));
             writer.string(key);
@@ -3065,6 +3096,7 @@ export function createRecording(options){
             numbers.set(object, next++);
         },
         tell(object, name){
+            begins(name);
             writer.u8(OP.CALL);
             writer.u32(/** @type {number} */ (numbers.get(object)));
             writer.string(name);
@@ -3305,6 +3337,25 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
     /** Where the last look stopped (`SWEEP_SLICE`); a set's iterator follows its changes. */
     let sweeping = uncounted.values();
     /**
+     * The numbers of a texture and of the levels of it the program was given, by their count and
+     * by each: an object at its end is asked for nothing more.
+     *
+     * @type {WeakMap<object, number[]>}
+     */
+    const besides = new WeakMap();
+    /** @param {number} number */
+    const holdWeakly = number=>{
+        const object = objects[number];
+        if (object && !(object instanceof WeakRef))
+        {
+            uncounted.delete(number);
+            counters.delete(number);
+            sentCounts.delete(number);
+            objects[number] = new WeakRef(object);
+            collected.register(object, number);
+        }
+    };
+    /**
      * After a call that may move its count, or a batch: held weakly once destroyed.
      *
      * @param {number} number @param {any} object
@@ -3316,9 +3367,9 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
         }
         if (object.destroyed === true)
         {
-            uncounted.delete(number);
-            objects[number] = new WeakRef(object);
-            collected.register(object, number);
+            holdWeakly(number);
+            // A texture and its levels have one count: no call comes on the others any more.
+            besides.get(object)?.forEach(holdWeakly);
         }
         else
         {
@@ -3431,6 +3482,14 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
         if (!known.has(object))
         {
             known.add(object);
+            const { counter } = /** @type {any} */ (object);
+            if (counter?.shared === true)
+            {
+                const beside = besides.get(counter) ?? [];
+                besides.set(counter, beside);
+                besides.set(object, beside);
+                beside.push(objects.length);
+            }
             if (counting.counts(object))
             {
                 counters.add(objects.length);
