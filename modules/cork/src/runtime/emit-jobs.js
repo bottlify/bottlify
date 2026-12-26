@@ -21,7 +21,8 @@
 import { digestOfText } from '../hash.js';
 import { RowWriter } from './batch-rows.js';
 import { ROOM } from './emitters.js';
-import { addFirstCall, noFirstCalls } from './first-calls.js';
+import { copiesOf } from './compiled-ahead.js';
+import { exportNameOf } from './record-words.js';
 import { TRANSFER_CHECKS_VARIANT } from './cache.js';
 import { NoTables } from '../emit/workspace.js';
 
@@ -30,7 +31,7 @@ import { NoTables } from '../emit/workspace.js';
  * @property {Uint8Array} module   every region of the batch, one function each
  * @property {import('./batch-rows.js').BatchRows} rows
  *     one per job, in order: a region the emitter failed on is left out of the module
- * @property {import('./first-calls.js').FirstCalls} [firstCalls]  where it was emitted
+ * @property {import('./compiled-ahead.js').Body[]} [bodies]  where it was emitted, its functions
  * @property {number} emitMs @property {number} encodeMs
  * @property {string} [digest]  `moduleDigest` of `module`, taken by a translation worker
  * @property {Uint8Array} [packed]  its record (`packRegion`) @property {Uint8Array} [framed] kept
@@ -132,7 +133,7 @@ function optionsOf(text){
  *     leaveOut?: Set<string> | string[], wide?: boolean, narrow?: boolean,
  *     precise?: boolean, profileCalls?: boolean, resume?: boolean,
  *     atomic?: boolean,
- *     callReturn?: boolean, crossTailCalls?: boolean,
+ *     callReturn?: boolean, crossTailCalls?: boolean, firstCallBytes?: number,
  *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
@@ -206,7 +207,8 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
         say(index, 'emitted: changed');
         rows.failed(index, 'changed');
     };
-    const firstCalls = noFirstCalls();
+    /** @type {import('./compiled-ahead.js').Body[]} */
+    const bodies = [];
     /** What the emitter is told of each region: one for them all.
      * @type {NonNullable<Parameters<EmitRegion>[2]>} */
     const told = { entryTop: 0, checked: false, copies: false, precision: undefined,
@@ -260,13 +262,15 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
                 translation.writeRow !== undefined ? translation.writeRow(rows, index)
                     : rows.emitted(index, translation);
             }
+            const exportName = exportNameOf(index);
             // Named by its address, so a browser's CPU profile of the engine says which regions the
-            // time went to.
+            // time went to. Its region alone calls the copies: exported to be compiled ahead of
+            // that where it is worth it (`compileFunctions`).
             built.region(index, entry, functionIndex, copiesIndex);
-            addFirstCall(firstCalls, built.ownBytes);
+            bodies.push({ name: exportName, bytes: built.ownBytes });
             if (copiesIndex >= 0)
             {
-                addFirstCall(firstCalls, built.copiesBytes);
+                bodies.push({ name: copiesOf(exportName), bytes: built.copiesBytes });
             }
         }
         catch (e){
@@ -289,8 +293,8 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
     const module = built.end();
     const made = rows.end();
     idleWriters.push(rows);
-    return { module, rows: made, firstCalls, emitMs: encodedAt - emitAt,
-        encodeMs: clock() - encodedAt, options: under, ...how ? { how } : {} };
+    return { module, rows: made, bodies, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
+        options: under, ...how ? { how } : {} };
 }
 
 /**

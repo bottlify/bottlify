@@ -175,6 +175,7 @@ import { fromBase64 } from '../../system/base64.js';
 import { utf16le, utf8 } from '../../system/text.js';
 import { partsOf, signed } from '../../system/signature.js';
 import { paired } from './common/text.js';
+import { dueAfter } from '../../system/guest-time.js';
 
 /**
  * The locale functions with MultiByteToWideChar and WideCharToMultiByte
@@ -2068,8 +2069,9 @@ export function createWin32Module(){
              * (`sharedPageAt`) and no block may reach.
              *
              * @param {number} from @param {number} end @param {string} [caller]
+             * @param {number[]} [given]  as the memory layer's `back` fills it
              */
-            const arenaBack = (from, end, caller)=>{
+            const arenaBack = (from, end, caller, given)=>{
                 // Past 0x7FFE0000 the RAM held is past 2 GiB, and the page with it
                 // at its own address, which the heap keeps out of its hands.
                 const want = memory.growing() && end <= 0x7ffe0000 ? end + SHARED_PAGE_GUARD
@@ -2084,7 +2086,7 @@ export function createWin32Module(){
                 {
                     return false;
                 }
-                if (!memory.back(from, want, caller))
+                if (!memory.back(from, want, caller, given))
                 {
                     if (past > 0)
                     {
@@ -2101,12 +2103,13 @@ export function createWin32Module(){
             const heapReturns = [];
             const returning = ()=>heapReturns.map(ask=>ask()).includes(true);
             /** A commit's room, looked for again as long as blocks come back.
-             * @param {number} from @param {number} end @param {string} [caller] */
-            const commitBack = (from, end, caller)=>{
-                let held = arenaBack(from, end, caller);
+             * @param {number} from @param {number} end @param {string} [caller]
+             * @param {number[]} [given] */
+            const commitBack = (from, end, caller, given)=>{
+                let held = arenaBack(from, end, caller, given);
                 while (!held && returning())
                 {
-                    held = arenaBack(from, end, caller);
+                    held = arenaBack(from, end, caller, given);
                 }
                 return held;
             };
@@ -4448,7 +4451,7 @@ export function createWin32Module(){
                         /** @param {number} ms @param {() => void} tick */
                         every: (ms, tick)=>{
                             const timer = kernel.createTimer({ name: 'section watch' });
-                            kernel.armTimer(timer, kernel.timeNow() + ms, ms, tick);
+                            kernel.armTimer(timer, dueAfter(kernel.timeNow(), ms), ms, tick);
                             return ()=>kernel.cancelTimer(timer);
                         },
                         /** @param {number} bytes @param {{ alignment?: number }} [options] */

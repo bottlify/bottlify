@@ -22,6 +22,7 @@ import { framing } from './record-frame.js';
 import { relinkBatchBy } from './emit-jobs.js';
 import { formBatchBy } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
+import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 
 /**
@@ -33,6 +34,23 @@ import { cutWorth } from './cut-module.js';
  */
 const WORKED = 0, REGIONS = 1, BEGAN = 2, STATE = 3, JOB = 4;
 const SERVING = 1, FORGET = 0, RETURNED = -1;
+
+/**
+ * How many of a module's functions were compiled here (`compileFunctions`), or why they were
+ * not: the engine thread then compiles each as it meets it, and the reason is counted.
+ *
+ * @param {Parameters<typeof compileFunctions>} of
+ * @returns {{ compiledAhead?: number, aheadError?: string }}
+ */
+function aheadHere(...of){
+    try
+    {
+        return { compiledAhead: compileFunctions(...of) };
+    }
+    catch (e){
+        return { aheadError: String(e).slice(0, 160) };
+    }
+}
 
 /**
  * What an engine's thread wants of a stored batch: its record's name, the exports of the
@@ -127,7 +145,8 @@ function connection(emitting, send, loan = null){
     };
     /** @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, compile?: number, from?: StoredWanted,
+     *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
+     *     from?: StoredWanted,
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null, keeps?: boolean,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
@@ -188,6 +207,15 @@ function connection(emitting, send, loan = null){
             ring();
             return;
         }
+        if (data.module !== undefined)
+        {
+            // A stored module, compiled on the engine's side of the store's read.
+            send({ compile: data.compile, ...workspace === null ? {}
+                : aheadHere(data.module, workspace.memory, layout, features,
+                    data.ahead ?? []) }, []);
+            ring();
+            return;
+        }
         // The whole of what the batch held this worker for, forming a relink and
         // compiling included: how busy the worker is, which its parts do not say.
         const started = performance.now();
@@ -235,7 +263,10 @@ function connection(emitting, send, loan = null){
             rust?.rust.narrow();
             // Its bytes alone go back: a module made here is this thread's too, whole with its
             // machine code, until this thread collects, which it seldom does in a scene that
-            // stands.
+            // stands. Those of its functions a first call would be felt of are said: the engine's
+            // thread asks for each apart (`publishCompiled`), past those it asks for at once.
+            const waits = firstCallsOf(batch.bodies ?? [], data.ahead ?? [],
+                options.firstCallBytes ?? FIRST_CALL_BYTES);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -256,7 +287,7 @@ function connection(emitting, send, loan = null){
             // The part of `busyMs` the batch does not time itself (its emitting and encoding are
             // `emitMs` and `encodeMs`).
             const packMs = started + busyMs - packAt;
-            send({ id, record, firstCalls: batch.firstCalls, busyMs, packMs,
+            send({ id, record, ...waits, busyMs, packMs,
                 ...formed === null ? {}
                     : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
                 ...rust === null ? {} : { emitters: rust.take() },

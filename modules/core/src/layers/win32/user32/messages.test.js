@@ -903,7 +903,7 @@ test('the soonest timer is found without making anything, every turn asking', as
         due[0] = queue.nextTimerDue() ?? -1;
     });
     assert.ok(bytes < 24, `${bytes} bytes a turn`);
-    assert.equal(due[0], 130.75);
+    assert.equal(due[0], 131, 'over at a whole millisecond, and no sooner than asked');
 });
 
 test('of the timers due, the one due soonest is handed first, those due together as set', ()=>{

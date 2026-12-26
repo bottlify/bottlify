@@ -8,6 +8,7 @@ import { PASSED_OVER_MS } from './critical.js';
 import { wholeAddress } from '../common/pointers.js';
 import { imm32, layOut, linkedAt } from '../../../system/x86.js';
 import { SRW, srwCode } from './lock-code.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /**
  * Slim reader/writer locks, condition variables and one-time initialisation:
@@ -559,7 +560,7 @@ export function createSlimSync(host, enterCritical, enterSection){
         kernel.block(thread, `condition variable 0x${variable.toString(16)}`,
             wait === INFINITE
                 ? undefined
-                : { deadline: kernel.timeNow() + wait, result: 0 });
+                : { deadline: dueAfter(kernel.timeNow(), wait), result: 0 });
         letGo();
         return host.park(thread);
     };

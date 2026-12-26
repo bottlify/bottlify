@@ -233,6 +233,13 @@ export function createRelink(state){
                 return true;
             }
         }
+        for (const one of rt.uncompiled)
+        {
+            if ((one.relink?.store ?? null) !== null)
+            {
+                return true;
+            }
+        }
         return false;
     };
     /** Whether the relink this runtime has is all published. */
@@ -1635,7 +1642,10 @@ export function createRelink(state){
         if (translator !== null)
         {
             const pending = { id: ++rt.workerRequest, relink: chunk, store, at: performance.now(),
-                alone: true };
+                alone: true,
+                // What a program runs now is compiled there; the rest as it is next called.
+                ahead: chunk.flatMap(({ entry }, at)=>(rt.entered.lately(entry) ? [`r${at}`]
+                    : [])) };
             rt.postBatch(translator, pending, relink, transfer);
             rt.stretches?.event(`chunk out, ${chunk.length} regions`);
             return true;
