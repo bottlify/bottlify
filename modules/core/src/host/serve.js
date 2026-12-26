@@ -359,6 +359,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      * @type {ReturnType<typeof openEngineEnd> | null}
      */
     let pageLink = null;
+    /** Where the run's threads say what they sleep on (`sleeps`), 0 for nowhere. */
+    let sleepsAt = 0;
     /** Where the page says that it goes for good (`leaving.js`), in the run's memory. */
     let leavingAt = 0;
     /** Listens for it no more. @type {(() => void) | null} */
@@ -421,7 +423,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             device?.destroy?.();
         });
         post({ type: 'page-link', end: memory.b, keeper: placePageLink(run),
-            leaving: leavingAt });
+            leaving: leavingAt, ...sleepsAt ? { sleeps: sleepsAt } : {} });
         for (const [name, payload] of toldEarly)
         {
             emit(name, payload);
@@ -756,6 +758,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 : undefined;
             app = await createApp({
                 ...rest,
+                sleeps: rest.sleeps && ((/** @type {unknown} */ _, /** @type {number} */ at)=>{
+                    sleepsAt = at;
+                }),
                 onRunMemory,
                 audio: rest.audio ? soundOptions : undefined,
                 win32: { ...rest.win32, network: transport ?? rest.win32?.network },
@@ -970,6 +975,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             plain(await app.debug.tables(layer)),
         'debug.read': async(/** @type {number} */ address, /** @type {number} */ length)=>
             (await app.debug.read(address, length)).slice(),
+        /** A line of the page's own in the journal. @param {string} category @param {string} text */
+        note: (category, text)=>app.log.write('warn', category, text),
         presented: ()=>presentedNow(),
         // The clock's range of the run's memory, which the link carries as the
         // range: the page reads every frame's time without asking again
