@@ -12,6 +12,7 @@ import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { KeptList } from '../../../system/kept-list.js';
+import { LongList } from '../../../system/long-list.js';
 import {
     argBytesOf, isDeclared, noRoomFor, placesByHand, shapeOf,
 } from '../../../system/signature.js';
@@ -715,16 +716,16 @@ class Dispatcher {
          * made at their first call (`entry`). An export placed (`place`) lies here
          * as its own spec, which says all but its name.
          *
-         * @type {any[]}
+         * @type {LongList<any>}
          */
-        this.pending = [];
+        this.pending = new LongList();
         /** By id, of an export placed: its library ('' where its name is whole), its name
-         * there, where its stub is. @type {string[]} */
-        this.placedIn = [];
-        /** @type {string[]} */
-        this.placedNames = [];
-        /** @type {number[]} */
-        this.placedAt = [];
+         * there, where its stub is. @type {LongList<string>} */
+        this.placedIn = new LongList();
+        /** @type {LongList<string>} */
+        this.placedNames = new LongList();
+        /** @type {LongList<number>} */
+        this.placedAt = new LongList();
         this.implemented = 0;
         /**
          * Frames by depth of nesting, reused: a guest callback can trap into
@@ -1886,14 +1887,14 @@ class Dispatcher {
      * @param {HostFunction} fn
      */
     register(id, fn){
-        if (this.functions[id] !== undefined || this.pending[id] !== undefined)
+        if (this.functions[id] !== undefined || this.pending.get(id) !== undefined)
         {
             throw new Error(`bridge: trap ${id} is already implemented by ${fn.name}`);
         }
         // Checked now, made when first called (`entry`).
         declare(fn);
         const { hook } = this.shape(fn);
-        this.pending[id] = fn;
+        this.pending.put(id, fn);
         this.implemented++;
         if (hook)
         {
@@ -1920,7 +1921,7 @@ class Dispatcher {
         {
             return undefined;
         }
-        this.pending[id] = undefined;
+        this.pending.put(id, undefined);
         declare(fn);
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
             addresses, sizes, numbers, dwords, words } = this.shape(fn);
@@ -2069,15 +2070,16 @@ class Dispatcher {
 
     /** A function registered and not called yet, null for none. @param {number} id */
     waiting(id){
-        const held = this.pending[id];
+        const held = this.pending.get(id);
         const name = this.placedName(id);
         return held === undefined ? null : name === null ? held : functionOf(name, held);
     }
 
     /** The whole name of an export placed, null for any other. @param {number} id */
     placedName(id){
-        const library = this.placedIn[id];
-        return library === undefined ? null : qualified(library, this.placedNames[id]);
+        const library = this.placedIn.get(id);
+        return library === undefined ? null : qualified(library,
+            /** @type {string} */ (this.placedNames.get(id)));
     }
 
     /**
@@ -2088,7 +2090,7 @@ class Dispatcher {
      * @param {string} library @param {string} exported @param {any} spec
      */
     place(id, address, library, exported, spec){
-        if (this.functions[id] !== undefined || this.pending[id] !== undefined)
+        if (this.functions[id] !== undefined || this.pending.get(id) !== undefined)
         {
             throw new Error('bridge: trap '
                 + `${id} is already implemented by ${this.lookup(id)?.name}`);
@@ -2100,11 +2102,11 @@ class Dispatcher {
             declare(fn);
             this.shape(fn);
         }
-        this.pending[id] = spec;
+        this.pending.put(id, spec);
         this.implemented++;
-        this.placedIn[id] = library;
-        this.placedNames[id] = exported;
-        this.placedAt[id] = address;
+        this.placedIn.put(id, library);
+        this.placedNames.put(id, exported);
+        this.placedAt.put(id, address);
     }
 
     /**
@@ -2383,7 +2385,8 @@ class Dispatcher {
 
     /** A function's name by its number, called yet or not. @param {number} id */
     namedBy(id){
-        return this.functions[id]?.name ?? this.placedName(id) ?? this.pending[id]?.name;
+        return this.functions[id]?.name ?? this.placedName(id)
+            ?? this.pending.get(id)?.name;
     }
 
     /**
