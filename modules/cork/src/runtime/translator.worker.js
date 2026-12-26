@@ -20,7 +20,8 @@ import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
 import { formBatch } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
-import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
+import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf, weighModule }
+    from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 import { createScanJobs } from './scan-job.js';
 
@@ -149,6 +150,7 @@ function connection(send, loan = null){
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
+     *     bytes?: number,
      *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null,
@@ -198,6 +200,7 @@ function connection(send, loan = null){
             send({ compile: data.compile, ...workspace === null ? {}
                 : aheadHere(data.module, workspace.memory, layout, features,
                     data.ahead ?? []) }, []);
+            weighModule(data.bytes ?? 0);
             ring();
             return;
         }
