@@ -6920,6 +6920,8 @@ export function createRenderer(options){
             retiring.push(record.gpu);
             record.gpu = null;
             record.levelSurfaces = undefined;
+            // A preparation found by the texture's number has the view of what went.
+            record.serial = nextTextureId++;
             record.dirty = true;
             contentVersion++;
             for (let subresource = 0; subresource < record.levels * record.faces; subresource++)
