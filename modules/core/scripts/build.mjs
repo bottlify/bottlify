@@ -273,10 +273,16 @@ await mkdir(join(DIST, 'cork'), { recursive: true });
 await removeChunks(join(DIST, 'cork'));
 // The emitter in Rust, compiled as it is fetched: named as a chunk is, so that no cache answers
 // a translator with another build's.
-const rustEmitter = await readFile(join(CORK_SRC, 'emit-rust.wasm'));
-const rustFile = `cork-emit-rust-${createHash('sha256').update(rustEmitter).digest('hex')
-    .slice(0, 8).toUpperCase()}.wasm`;
-await writeFile(join(DIST, 'cork', rustFile), rustEmitter);
+/** @param {string} name  a file of cork's */
+const rustFile = async name=>{
+    const bytes = await readFile(join(CORK_SRC, `${name}.wasm`));
+    const file = `cork-${name}-${createHash('sha256').update(bytes).digest('hex')
+        .slice(0, 8).toUpperCase()}.wasm`;
+    await writeFile(join(DIST, 'cork', file), bytes);
+    return JSON.stringify(`./${file}`);
+};
+// One for a memory64, which no other run fetches.
+const [rust, rust64] = [await rustFile('emit-rust'), await rustFile('emit-rust64')];
 await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     bundle: true,
     format: 'esm',
@@ -287,7 +293,7 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     sourcemap: false,
     inject: [HOST_GLOBALS],
     define: { ...DIAGNOSTICS_OFF,
-        'import.meta.BOTTLIFY_EMIT_RUST': JSON.stringify(`./${rustFile}`) },
+        'import.meta.BOTTLIFY_EMIT_RUST': rust, 'import.meta.BOTTLIFY_EMIT_RUST64': rust64 },
 }, { 'cork-engine': { page: ['index.js'] },
     'cork-engine-rust': { page: ['index-rust.js'] },
     'cork-translator': { worker: ['runtime/translator.worker.js'] },

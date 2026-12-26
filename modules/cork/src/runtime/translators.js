@@ -309,7 +309,7 @@ export function createTranslators(state){
         }
     };
     /** Where a worker's trial emitter lies (`emitRust`), or none: the worker then emits without.
-     * @returns {{ at: number, bytes: number } | null} */
+     * @returns {import('./emitters.js').RustRoom | null} */
     const rustPlace = ()=>{
         if (settings.emitRust === false || runOfWorkspace === null)
         {
@@ -317,7 +317,8 @@ export function createTranslators(state){
         }
         try
         {
-            return { at: runOfWorkspace.place(RUST_BYTES, { name: 'emit' }), bytes: RUST_BYTES };
+            return { at: runOfWorkspace.place(RUST_BYTES, { name: 'emit' }), bytes: RUST_BYTES,
+                wide: emitLayout.address === 'i64' };
         }
         catch (e){
             refused[`emitter in Rust: ${String(e).slice(0, 120)}`] = 1;
@@ -360,6 +361,7 @@ export function createTranslators(state){
         crossTailCalls: settings.crossTailCalls !== false,
         resume: resumable,
         precise: settings.precise === true,
+        alignedVectors: settings.alignedVectors === true,
         atomic: settings.atomic === true,
         leaveOut,
         timings: import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true,
@@ -806,7 +808,7 @@ export function createTranslators(state){
         openTranslationWorker(workerUrl).then(async adapter=>{
             if (adapter !== null)
             {
-                await giveRustEmitter(adapter, settings.emitRust);
+                await giveRustEmitter(adapter, settings.emitRust, emitLayout.address === 'i64');
                 attachTranslator(adapter, true);
                 return;
             }

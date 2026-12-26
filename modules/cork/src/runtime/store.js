@@ -85,6 +85,7 @@ export function createStore(state){
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
         // 'X' was the same with tail calls left that could go into another instance.
         + (settings.crossTailCalls === false ? 'Y' : '')
+        + (settings.alignedVectors === true ? 'A' : '')
         // Cut otherwise, the same code would be taken for the other's.
         + (settings.switchOnce === true ? 'c' : '')
         + (settings.watchWrites?.length ? 'V' : '')

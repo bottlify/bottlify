@@ -5423,3 +5423,7 @@ test('a program that runs untranslated for a while is told of, one translated is
         assert.ok(translate || stretches[0].ms >= 100 && stretches[0].interpreted > 1000);
     }
 });
+
+test('a run with its calls made as transfers is refused: cork\'s own tests alone ask for it', ()=>{
+    assert.throws(()=>host({ cork: { callReturn: false } }), /callReturn: false/);
+});

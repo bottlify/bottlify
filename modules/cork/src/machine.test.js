@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from './machine.js';
+import { features } from './wasm/features.js';
 import { DATA, POOL, bodyOf, random } from './testing/sequences.js';
 
 const CODE = 0x80000;
@@ -251,4 +252,14 @@ test('a malformed or out of space write watch fails before the program runs', ()
         assert.throws(()=>createMachine({ config: { watchWrites: [{ address, length }] } }),
             /watchWrites/);
     }
+});
+
+test('an engine without SIMD is refused as the machine is made, not a batch at a time', ()=>{
+    assert.throws(()=>createMachine({ ramSize: 1 << 20,
+        features: { ...features(), simd: false } }), /no WebAssembly SIMD/);
+});
+
+test('calls made as transfers are refused where the JavaScript emitter is not there', ()=>{
+    assert.throws(()=>createMachine({ ramSize: 1 << 20,
+        config: { emitRust: 'alone', callReturn: false } }), /callReturn: false/);
 });

@@ -14,8 +14,8 @@
  *     node tools/checks/two-emitters.mjs --other <module> [--bits 32] [--regions N]
  *         [--sequences N]
  *   --other      a module with `emitBatch` of the first's form; `taken()`, how many regions the
- *                second emitter itself emitted so far, the rest left to the first; and `ready`,
- *                awaited, if it has one. With none taken at a width the gate says nothing: red.
+ *                second emitter itself emitted so far, the rest left to the first, which is red;
+ *                and `ready`, awaited, if it has one.
  *                `left()`, if it has one, is why it left the others: a reason's count.
  *   --bits N     one width alone, 32 or 64, the other said to be left out
  *   --regions N  regions formed from each image (default 80)
@@ -81,9 +81,10 @@ for (const [name, batches] of /** @type {const} */ ([['32 bits', batchesOf(32, o
             .join(', ')}`);
     }
     differences.forEach(one=>console.error(`  ${one}`));
-    if (regions > 0 && taken === 0)
+    if (taken < regions)
     {
-        console.error(`  ${name}: the second emitter took no region: nothing was compared`);
+        console.error(`  ${name}: the second emitter left ${regions - taken} regions to the first,`
+            + ' which compares nothing of them');
         red = true;
     }
     red ||= differ > 0;

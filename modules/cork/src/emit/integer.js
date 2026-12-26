@@ -34,7 +34,7 @@ import { EMPTY } from '../wasm/encoder.js';
 import { ValType } from '../wasm/types.js';
 import { localSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
-import { CallStack, sampleCall } from './calls.js';
+import { sampleCall } from './calls.js';
 import { controlName, keepsFlags } from './region.js';
 import { Exit, Local, STATE_PARAMS } from './module.js';
 import {
@@ -54,6 +54,7 @@ import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
 import { emitX87, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
 import { topAfterCall } from './x87-track.js';
 import { isX87 } from './x87-stack.js';
+import { CallStack } from '../runtime/state-places.js';
 
 const I32_EXTRA = Object.freeze({
     clz: 0x67, ctz: 0x68, mul: 0x6c, divS: 0x6d, divU: 0x6e, remS: 0x6f, remU: 0x70,
@@ -4619,7 +4620,6 @@ function shortString(e, instruction){
     const esi = registerLocal(e, 6);
     const edi = registerLocal(e, 7);
     const movs = op === 'movs';
-    const simd = e.context.features.simd;
     // Each condition a branch to the bulk path of its own: one value of them
     // all was a flag made of every test, each time.
     e.open('bulk', EMPTY);
@@ -4654,13 +4654,13 @@ function shortString(e, instruction){
         b.localGet(registerLocal(e, 0));
         mask(e, size);
         b.op(I64.extendU).i64const(lanes).op(I64.mul).localSet(Local.t64);
-        if (simd && bytes >= 16)
+        if (bytes >= 16)
         {
             b.localGet(Local.t64).simd(SIMD.i64x2Splat).localSet(e.vecTempLocal(0));
         }
     }
     let at = 0;
-    const vectors = simd ? bytes - bytes % 16 : 0;
+    const vectors = bytes - bytes % 16;
     // Each run lies on its pointer's page, so in its frame: each pointer placed once.
     const to = placedPointer(e, edi, 'to');
     const from = movs ? placedPointer(e, esi, 'from') : -1;
@@ -4740,6 +4740,23 @@ function ranBulk(e){
 }
 
 /**
+ * eax stored over `t1` bytes from the memory64's place on the stack: an i64, which the address
+ * local does not hold, the bytes left counted in the page-flags local.
+ * @param {E} e @param {number} size
+ */
+function storeWords(e, size){
+    const { b } = e;
+    const to = e.lazyLocal(ValType.i64, 'to');
+    b.localSet(to).localGet(Local.t1).localSet(Local.pflags);
+    e.openLoop('words');
+    b.localGet(to).localGet(registerLocal(e, 0)).store(storeKind(size), { place: true });
+    b.localGet(to).i64const(BigInt(size)).op(I64.add).localSet(to);
+    b.localGet(Local.pflags).i32const(size).op(I32.sub).localTee(Local.pflags);
+    b.brIf(e.depthOf('words'));
+    e.close();
+}
+
+/**
  * A `rep movs` or `rep stos` takes, per turn of its loop, every element that
  * lies wholly on the current page of each pointer the way DF goes (as far as
  * ecx goes) at once: one flag test of those pages --
@@ -4815,17 +4832,24 @@ function bulkString(e, instruction){
         b.localGet(registerLocal(e, 0)).localGet(Local.t1).memoryFill();
         b.else();
         lowest(edi);
-        b.localTee(Local.addr);
-        // The run's end, in the page-flags local: no access is checked
-        // until the loop is done, and the next check sets it afresh.
-        b.localGet(Local.t1).op(I32.add).localSet(Local.pflags);
-        e.openLoop('words');
-        b.localGet(Local.addr).localGet(registerLocal(e, 0));
-        b.storeAt(storeKind(size), 0);
-        b.localGet(Local.addr).i32const(size).op(I32.add).localTee(Local.addr)
-            .localGet(Local.pflags).op(I32.ne);
-        b.brIf(e.depthOf('words'));
-        e.close();
+        if (e.layout.address === 'i64')
+        {
+            storeWords(e, size);
+        }
+        else
+        {
+            b.localTee(Local.addr);
+            // The run's end, in the page-flags local: no access is checked
+            // until the loop is done, and the next check sets it afresh.
+            b.localGet(Local.t1).op(I32.add).localSet(Local.pflags);
+            e.openLoop('words');
+            b.localGet(Local.addr).localGet(registerLocal(e, 0));
+            b.storeAt(storeKind(size), 0);
+            b.localGet(Local.addr).i32const(size).op(I32.add).localTee(Local.addr)
+                .localGet(Local.pflags).op(I32.ne);
+            b.brIf(e.depthOf('words'));
+            e.close();
+        }
         e.close();
     }
     // The pointers move by the elements times the step.
@@ -5089,11 +5113,9 @@ function stringInstruction(e, instruction){
     const compare = op === 'cmps' || op === 'scas';
     if (repeat)
     {
-        const bulky = !long && (op === 'movs' || op === 'stos')
-            && e.context.undo === undefined && !fsSource;
+        const bulky = !long && (op === 'movs' || op === 'stos') && !fsSource;
         // Long mode's: pointers below 4 GiB (`bulkStringLong`).
-        const bulkyLong = long && (op === 'movs' || op === 'stos')
-            && e.context.undo === undefined;
+        const bulkyLong = long && (op === 'movs' || op === 'stos');
         e.open('done', EMPTY);
         if (bulky)
         {

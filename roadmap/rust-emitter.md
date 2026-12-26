@@ -58,7 +58,7 @@ Each layer lands alone.
 | 5 | x87 and MMX | 1,900 run, 3,300 in the files | the x87 state's places, the NaN's sign |
 | 6 | SSE | 640 run, 1,800 in the file | `mxcsr`, SIMD or not |
 | 7 | 64 bits | 1,050 past what 32 bits run; spaces over 4 GiB not counted | the space's size, the code's base |
-| 8 | Locked, the C runtime's routines, copy loops | 1,300 in the files | the lock's word, `gs`, the undo log |
+| 8 | Locked, the C runtime's routines, copy loops | 1,300 in the files | the lock's word, `gs` |
 
 Layer 1 is first because no region of a program is emitted under the plain options: until it lands
 nothing of the Rust can serve. Layer 3 turns the closures forming is given into tables it reads;

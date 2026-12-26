@@ -362,8 +362,10 @@ const EMITTED = {
     313: '56f17f80f68cc7ee',
     // Each copy of a loop's body tests its vectors' alignment; a predicted call meets a copy.
     314: 'd9345f0919701747',
+    // The undo ring gone from an executor's tables: the entry hash lies 96 KiB lower.
+    316: '914ac07cfc851ed5',
     // A jump with an operand-size prefix goes to 16 bits, one short told for it among these.
-    317: '5c2b375135806625',
+    317: '87a26be657c8d820',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

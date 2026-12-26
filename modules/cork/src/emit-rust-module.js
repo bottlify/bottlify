@@ -13,6 +13,7 @@
 
 import { Tables } from './runtime/layout.js';
 import { NO_STRETCH, ROOM } from './runtime/emitters.js';
+import { wordAt } from './emit-rust.js';
 import { leftFor } from './emit-rust-regions.js';
 import { moduleUnder } from './emit/module-options.js';
 
@@ -76,7 +77,7 @@ export class RustModule {
         this.bytes = bytes;
         this.view = new Uint32Array(bytes.buffer);
         this.#reach();
-        this.made = exports.module_made() >>> 2;
+        this.made = exports.module_made() >>> 0;
         const { layout } = context;
         const { view } = this;
         /** As a batch's module has it (`BatchModule`). */
@@ -98,9 +99,9 @@ export class RustModule {
             | (context.callReturn === true ? 32 : 0) | (context.profileCalls === true ? 64 : 0)
             | (context.crossTailCalls === false ? 0 : 128),
         limits.min, limits.max ?? NO_MOST, placed, layout.tables + Tables.HASH,
-        layout.hashShift ?? 16], exports.module_at() >>> 2);
-        this.nextFunction = exports.module_begin(room.at, room.bytes);
-        const words = exports.config_at() >>> 2;
+        layout.hashShift ?? 16], exports.module_at() >>> 0);
+        this.nextFunction = exports.module_begin(wordAt(room.at), room.bytes);
+        const words = exports.config_at() >>> 0;
         for (const [name, word] of Object.entries(INDICES))
         {
             context[name] = view[words + word];
@@ -154,7 +155,7 @@ export class RustModule {
         }
         this.room.bytes = bytes;
         this.#reach();
-        this.exports.module_grow(this.room.at, bytes);
+        this.exports.module_grow(wordAt(this.room.at), bytes);
         return true;
     }
 
@@ -185,14 +186,14 @@ export class RustModule {
     whole(kind, code, hints, hinted, calls, called){
         const { exports, view, made } = this;
         exports.module_put(kind, code.length, hinted, called);
-        this.bytes.set(code, view[made]);
+        this.bytes.set(code, this.room.at + view[made]);
         for (let k = 0; k < hinted; k++)
         {
-            view[(view[made + 1] >>> 2) + k] = hints[k];
+            view[view[made + 1] + k] = hints[k];
         }
         for (let k = 0; k < called; k++)
         {
-            view[(view[made + 2] >>> 2) + k] = calls[k];
+            view[view[made + 2] + k] = calls[k];
         }
         this.nextFunction++;
     }
@@ -214,13 +215,14 @@ export class RustModule {
         const { exports, view, made, jobs } = this;
         // The regions held lie in the room its head is laid out in; each was emitted or let be.
         exports.let_go();
-        const short = exports.module_end(jobs);
+        const short = exports.module_end(jobs) >>> 0;
         if (short !== 0)
         {
             // What `module_short` leaves for the end is too little.
             throw new Error(`emit: a module's end is short of ${short} bytes`);
         }
-        const bytes = this.bytes.subarray(view[made], view[made] + view[made + 1]);
+        const from = this.room.at + view[made];
+        const bytes = this.bytes.subarray(from, from + view[made + 1]);
         return this.room.ended?.(bytes) ?? bytes;
     }
 }

@@ -90,7 +90,8 @@ for (const bits of [32, 64])
             // At either end of 4 GiB too, which a displacement passes.
             const eip = [0x401000, 0, 0xffffffe0][pick(3)];
             bytes.set(code, BYTES_AT);
-            const length = exports.decode_one(BYTES_AT, eip, bits === 64 ? 1 : 0, WORDS_AT);
+            const length = exports.decode_one(BYTES_AT / 4, eip,
+                bits === 64 ? 1 : 0, WORDS_AT / 4);
             const one = decode(address=>code[(address - eip) >>> 0] ?? 0, eip,
                 bits === 64 ? MODE_64 : undefined);
             const text = ()=>`${Buffer.from(code).toString('hex')} at ${eip.toString(16)}`;
@@ -138,14 +139,14 @@ for (const bits of /** @type {const} */ ([32, 64]))
             {
                 return;
             }
-            const given = view.slice(at.from >>> 2, (at.from >>> 2) + at.count);
+            const given = view.slice(at.from, at.from + at.count);
             const long = bits === 64 ? 1 : 0;
             assert.equal(exports.retell(at.from, at.count, at.length, long), 0, name);
             // Room for a stub's slot is asked for every block, and taken by those that have one.
             const stubs = region.blocks.filter((/** @type {any} */ { instructions })=>
                 instructions.at(-1)?.thunk !== undefined).length;
             assert.equal(words[3], at.count - region.blocks.length + stubs, name);
-            assert.deepEqual([...view.subarray(words[2] >>> 2, (words[2] >>> 2) + words[3])],
+            assert.deepEqual([...view.subarray(words[2], words[2] + words[3])],
                 [...given.subarray(0, words[3])], name);
             met.regions++;
             met.switches += flat(region.blocks).some((/** @type {any} */ { table })=>table) ? 1 : 0;

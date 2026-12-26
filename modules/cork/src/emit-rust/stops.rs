@@ -54,7 +54,7 @@ impl Held {
             return 0;
         }
         // Another thread may be writing it.
-        unsafe { (place as usize as *const u32).add((at & (PAGE_WORDS - 1)) as usize).read_volatile() }
+        unsafe { crate::arena::place::<u32>(place).add((at & (PAGE_WORDS - 1)) as usize).read_volatile() }
     }
 
     /// The facts of the region with an entry at an address and top.

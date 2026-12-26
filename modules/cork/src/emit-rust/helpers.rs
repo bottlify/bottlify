@@ -118,7 +118,7 @@ impl Words {
         let count = self.next() as usize;
         let from = self.all.part(self.at, width * count);
         self.at += width * count;
-        T::over(from.address() as usize as *mut E, count)
+        from.of(count)
     }
 
     fn print(&mut self) -> Print {

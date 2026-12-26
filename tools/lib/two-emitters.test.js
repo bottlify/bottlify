@@ -22,7 +22,7 @@ import { CUT, ENTRY_TOP, LABELS, PRIVATE, placeOf }
 import { Watch, batchesOf, bodiesOf, changed, compareEmitters, compareRoom, refusedBatches }
     from './two-emitters.mjs';
 
-const FEW = { regions: 3, sequences: 27 };
+const FEW = { regions: 3, sequences: 36 };
 /** @param {32 | 64} bits */
 const few = bits=>[...batchesOf(bits, FEW)];
 
@@ -144,6 +144,19 @@ const CHANGES = {
     'its first calls': built=>{ built.firstCalls = { functions: 0, bytes: 0, largest: 0 }; },
 };
 
+/** Batches till one was changed: which has what a change needs moves with the corpus and layouts.
+ * @param {() => boolean} done */
+function* till(done){
+    for (const batch of batchesOf(32))
+    {
+        if (done())
+        {
+            return;
+        }
+        yield batch;
+    }
+}
+
 for (const [what, change] of Object.entries(CHANGES))
 {
     test(`${what}, changed in one batch, is found`, ()=>{
@@ -151,7 +164,7 @@ for (const [what, change] of Object.entries(CHANGES))
         const other = changed(emitBatch, built=>{
             done ||= change(built) !== false;
         });
-        const { differ } = compareEmitters(emitBatch, other, few(32));
+        const { differ } = compareEmitters(emitBatch, other, till(()=>done));
         assert.ok(done, 'no batch has one to change');
         assert.equal(differ, 1);
     });

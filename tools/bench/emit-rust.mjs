@@ -64,9 +64,11 @@ async function rustArm(images, at, path){
     let end = CODE_AT;
     const placed = images.map(({ code })=>{
         const bytes = Buffer.from(code, 'base64');
-        rust.bytes.set(bytes, end);
-        end += bytes.length;
-        return { from: end - bytes.length, length: bytes.length };
+        const from = end;
+        rust.bytes.set(bytes, from);
+        // The Rust is told a place by its word.
+        end += Math.ceil(bytes.length / 4) * 4;
+        return { from, length: bytes.length };
     });
     if (end > CODE_AT + ROOM)
     {

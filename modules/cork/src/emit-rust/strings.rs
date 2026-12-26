@@ -145,9 +145,9 @@ fn indexed_copy(code: &[Ins]) -> Option<IndexedCopy> {
 }
 
 impl Emitter<'_> {
-    fn string_local(&mut self, of: impl Fn(&mut StringLocals) -> &mut i32) -> u32 {
+    fn string_local(&mut self, kind: u8, of: impl Fn(&mut StringLocals) -> &mut i32) -> u32 {
         if *of(&mut self.strings) < 0 {
-            let made = self.new_local(I32) as i32;
+            let made = self.new_local(kind) as i32;
             *of(&mut self.strings) = made;
         }
         *of(&mut self.strings) as u32
@@ -190,9 +190,9 @@ impl Emitter<'_> {
         if self.cfg.flat {
             return;
         }
-        let away = self.string_local(|locals| &mut locals.away);
-        let at = self.string_local(|locals| &mut locals.at);
-        let last = self.string_local(|locals| &mut locals.end);
+        let away = self.string_local(I32, |locals| &mut locals.away);
+        let at = self.string_local(I32, |locals| &mut locals.at);
+        let last = self.string_local(I32, |locals| &mut locals.end);
         self.b.set(away).get(pointer).i32(16).op(op::SHR_U).set(at);
         self.b.get(pointer).get(bytes).op(op::ADD).i32(1).op(op::SUB).i32(16).op(op::SHR_U).set(last);
         self.b.block(EMPTY).loops();
@@ -535,11 +535,22 @@ impl Emitter<'_> {
             self.lowest(edi, size);
             self.b.get(eax).get(local::T1).fill_bytes().otherwise();
             self.lowest(edi, size);
-            self.b.tee(local::ADDR).get(local::T1).op(op::ADD).set(local::PFLAGS);
-            self.open_loop(name::STRING_WORDS);
-            self.b.get(local::ADDR).get(eax).at(store_of(one.size), 0);
-            self.b.get(local::ADDR).i32(size).op(op::ADD).tee(local::ADDR).get(local::PFLAGS)
-                .op(op::NE);
+            if self.cfg.memory64 {
+                // Its place is an i64, which the address local does not hold: the bytes left are
+                // counted instead.
+                let to = self.string_local(self.cfg.delta_type(), |locals| &mut locals.to);
+                self.b.set(to).get(local::T1).set(local::PFLAGS);
+                self.open_loop(name::STRING_WORDS);
+                self.b.get(to).get(eax).at_place(store_of(one.size), 0);
+                self.b.get(to).i64(size).op(op::ADD_64).set(to);
+                self.b.get(local::PFLAGS).i32(size).op(op::SUB).tee(local::PFLAGS);
+            } else {
+                self.b.tee(local::ADDR).get(local::T1).op(op::ADD).set(local::PFLAGS);
+                self.open_loop(name::STRING_WORDS);
+                self.b.get(local::ADDR).get(eax).at(store_of(one.size), 0);
+                self.b.get(local::ADDR).i32(size).op(op::ADD).tee(local::ADDR).get(local::PFLAGS)
+                    .op(op::NE);
+            }
             self.branch_if(name::STRING_WORDS);
             self.close();
             self.close();
@@ -728,23 +739,23 @@ impl Emitter<'_> {
                 self.b.get(local::T64).simd(v::I64X2_SPLAT).set(held);
             }
         }
-        let to = self.string_local(|locals| &mut locals.to);
+        let to = self.string_local(self.cfg.delta_type(), |locals| &mut locals.to);
         self.place_pointer(edi, to);
         let mut from = 0;
         if movs {
-            from = self.string_local(|locals| &mut locals.from);
+            from = self.string_local(self.cfg.delta_type(), |locals| &mut locals.from);
             self.place_pointer(esi, from);
         }
         let mut at = 0;
         while at + 16 <= bytes {
             self.b.get(to);
             if movs {
-                self.b.get(from).vector(v::LOAD, 0, at, None);
+                self.b.get(from).vector_place(v::LOAD, 0, at, None);
             } else {
                 let held = self.scratch(0);
                 self.b.get(held);
             }
-            self.b.vector(v::STORE, 0, at, None);
+            self.b.vector_place(v::STORE, 0, at, None);
             at += 16;
         }
         for (width, load, store) in [(8, 0x29, 0x37), (4, 0x35, 0x3e), (2, 0x33, 0x3d),
@@ -753,11 +764,11 @@ impl Emitter<'_> {
             while at + width <= bytes {
                 self.b.get(to);
                 if movs {
-                    self.b.get(from).at(Access(load, align), at);
+                    self.b.get(from).at_place(Access(load, align), at);
                 } else {
                     self.b.get(local::T64);
                 }
-                self.b.at(Access(store, align), at);
+                self.b.at_place(Access(store, align), at);
                 at += width;
             }
         }

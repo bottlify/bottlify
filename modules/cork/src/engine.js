@@ -28,7 +28,7 @@ export {
     basesOf, pagesFor, layoutId, Tables,
     LOW_SPACE, SPACES, spaceBits, mmuBytes,
     tablesSize, blockFields, writeStackBounds, mmuAt, nullFrameOf,
-    LOW_STATE, WRAP_SLACK, WRAP_WORD,
+    LOW_STATE,
     STATE_BLOCK_SIZE, STATE_BLOCK_SIZE_64, stateBlockSize, PAGE, apicWord,
 } from './runtime/layout.js';
 export { decode } from './decode/decoder.js';
@@ -41,7 +41,6 @@ export { eflagsOf, setEflags } from './emit/flags.js';
 export { sharedCodeBytes } from './runtime/shared-code.js';
 export { sharedModulesOf } from './runtime/shared-modules.js';
 export { memory64 } from './wasm/features.js';
-export { readUndoLog, resetUndoLog, spansOf } from './runtime/undo-log.js';
 export { mapFramesThrough, wrappedAddress } from './runtime/layout.js';
 export { slotOf } from './runtime/entries.js';
 export { translatorWorkerUrl };

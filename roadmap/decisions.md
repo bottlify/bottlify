@@ -1791,6 +1791,11 @@ once for the operands off one pointer), 32-bit code nowhere: such a program goes
 the same test at 32 bits, whose cost is not measured. The test is made if it takes up to 1 % of the
 guest's time on recordings dense in SSE; if more, this entry says how much and stays. *2026-12-26.*
 
+**cork needs an engine with WebAssembly SIMD, at 32 bits as at 64.** An engine without it is refused
+as the runtime is made, by name, where 32-bit code used to go on with its vectors left to the
+interpreter and its x87 and MMX meeting in modules no engine took: a way no gate ran.
+Browsers had SIMD before they had WebGPU, which a run needs too. *2026-12-26.*
+
 **An SSE operation on a NaN gives the NaN the host's engine gives.** Both translators compute
 float lanes in wasm and do not put the processor's choice of NaN back by hand: on an x86 host the
 engine's instruction is the processor's, which keeps the destination's NaN quietened, else the

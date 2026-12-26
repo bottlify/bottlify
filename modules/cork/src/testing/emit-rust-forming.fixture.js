@@ -12,7 +12,7 @@
 
 import assert from 'node:assert/strict';
 import { MODE_64 } from '../decode/decoder.js';
-import { Answer, BEFORE, createRustEmitter } from '../emit-rust.js';
+import { Answer, BEFORE, createRustEmitter, wordAt } from '../emit-rust.js';
 import { loadRustEmitter } from '../emit-rust-file.js';
 import { tellHelpers } from '../emit-rust-helpers.js';
 import { opcodeText } from '../emit-rust-opcodes.js';
@@ -132,7 +132,7 @@ export function keptOf(region, top, bits = 32){
 export function answered({ exports, formed: words, bytes }){
     exports.tell_kept();
     const list = (/** @type {number} */ at, by = 1)=>Array.from(new Uint32Array(bytes.buffer,
-        words[at], words[at + 1] * by));
+        4 * words[at], words[at + 1] * by));
     const hex = (/** @type {number} */ at)=>words[at].toString(16).padStart(8, '0');
     return { words: list(Answer.WASM), bytes: words[Answer.BYTES], full: words[Answer.FULL] !== 0,
         moved: words[4] !== 0, stops: list(5), bases: list(31, 2), summary: list(7),
@@ -141,8 +141,8 @@ export function answered({ exports, formed: words, bytes }){
         hash: hex(Answer.HASH) + hex(Answer.HASH + 1), pages: list(Answer.PAGES),
         reads: list(Answer.READS), granted: list(Answer.GRANTED),
         sources: list(Answer.SOURCES, 2),
-        sourceBytes: Buffer.from(bytes.subarray(words[Answer.SOURCE_BYTES],
-            words[Answer.SOURCE_BYTES] + words[Answer.SOURCE_BYTES_LENGTH])).toString('hex') };
+        sourceBytes: Buffer.from(bytes.subarray(4 * words[Answer.SOURCE_BYTES],
+            4 * words[Answer.SOURCE_BYTES] + words[Answer.SOURCE_BYTES_LENGTH])).toString('hex') };
 }
 
 /** The held tables as `Held` of `stops.rs` is told them, their mask apart.
@@ -150,8 +150,8 @@ export function answered({ exports, formed: words, bytes }){
  * @param {ReturnType<typeof import('../runtime/region-facts.js').createRegionFacts>} facts @param {ArrayBufferLike} buffer */
 export function heldWords(entries, facts, buffer){
     const { keyMask, keys, rows, facts: pages } = heldTables(entries, facts, buffer);
-    return { mask: keyMask, words: [keys.length, rows.length, pages.length, ...keys, ...rows,
-        ...pages] };
+    return { mask: keyMask, words: [keys.length, rows.length, pages.length, ...[keys, rows, pages]
+        .flatMap(places=>places.map(at=>(at < 0 ? at : wordAt(at))))] };
 }
 
 /** Has the Rust form a case, its code and marks put where `places` say, and answers why not.
@@ -167,13 +167,13 @@ export function formHere(rust, asked, places, how = [0, 0]){
     const long = asked.bits === 64;
     marks && rust.bytes.set(marks, places.marks);
     const words = [how[0] | (long ? LONG | (slotHelpers ? 0 : SLOTS_SHUT) : 0), how[1], maxBlocks,
-        maxBytes, marks ? places.marks : 0,
+        maxBytes, marks ? wordAt(places.marks) : 0,
         marks ? marks.length - 1 : 0, stops.length, ...stops, shut.length, ...shut,
         ...long ? [bases.length, ...bases.flat()] : [],
         ...[...callTargets ?? []].flatMap(([site, seen])=>[site, seen.length, ...seen])];
     const at = rust.exports.input(words.length, 0);
-    new Uint32Array(rust.bytes.buffer, at, words.length).set(words);
-    return rust.exports.form_region(places.code, asked.code.length, asked.at, asked.entry,
+    new Uint32Array(rust.bytes.buffer, 4 * at, words.length).set(words);
+    return rust.exports.form_region(wordAt(places.code), asked.code.length, asked.at, asked.entry,
         asked.top ?? 0, at, words.length);
 }
 

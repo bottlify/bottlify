@@ -27,7 +27,7 @@ const BUILT = fileURLToPath(new URL('../../modules/cork/src/runtime/emit-jobs.js
 const BEGUN = ['runtime/built-module.js', 'emit/module-options.js', 'emit/module.js'].map(file=>
     fileURLToPath(new URL(`../../modules/cork/src/${file}`, import.meta.url)));
 /** Asked for by a test or a tool of `prepareModule` itself, no option of a batch's. */
-const ALONE = ['undoLog', 'markBlocks'];
+const ALONE = ['markBlocks'];
 
 /**
  * The text between an opening that ends in `(` or `{` and its matching close.

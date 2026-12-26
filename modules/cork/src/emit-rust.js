@@ -11,7 +11,7 @@
  */
 
 import { tellHelpers } from './emit-rust-helpers.js';
-import { STATICS, TABLE } from './emit-rust.built.js';
+import { BUILDS } from './emit-rust.built.js';
 import { bufferReaching } from '@bottlify/cellar';
 import { RUST_MOST } from './runtime/emitters.js';
 
@@ -39,10 +39,29 @@ const STACK = 128 << 10;
 const TABLES = 32 << 20;
 /** The bytes its tables are lent first past their own room, twice as many each time after. */
 const LENT_FIRST = 1 << 20;
-/** What an instance takes before its tables. */
-export const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
+/** What an instance takes before its tables, by its build. @param {{ statics: number }} build */
+const beforeOf = ({ statics })=>Math.ceil(statics / 16) * 16 + STACK;
+/** Of a memory of 32-bit addresses. */
+export const BEFORE = beforeOf(BUILDS[0]);
 /** The bytes an instance is placed in, 16 bytes aligned. */
-export const PLACE_BYTES = BEFORE + TABLES;
+export const PLACE_BYTES = Math.max(...BUILDS.map(beforeOf)) + TABLES;
+
+/**
+ * A place in the memory as the Rust is told one: by the word of 32 bits there, which names any
+ * place of a memory64 too. @param {number} at
+ */
+export function wordAt(at){
+    if (at % 4 !== 0)
+    {
+        throw new Error(`cork: ${at} is no word's place`);
+    }
+    return at / 4;
+}
+
+/** Which of the two builds a module is (`emit-rust.built.js`), by its exports: a memory64's has one
+ * that says so. @param {WebAssembly.Module} module */
+const buildOf = module=>BUILDS[Number(WebAssembly.Module.exports(module).some(({ name })=>
+    name === 'wide'))];
 
 /**
  * An instance in the memory the guest's code lies in: one thread's, `room` bytes from `at` its
@@ -55,26 +74,32 @@ export const PLACE_BYTES = BEFORE + TABLES;
  */
 export function createRustEmitter(memory, at, module, room = PLACE_BYTES, lend = undefined){
     /** The bytes to ask for next, and whether some are lent. */
-    let next = LENT_FIRST, wide = false;
+    let next = LENT_FIRST, lent = false;
     const buffer = bufferReaching(memory, at + room);
-    const stack = at + BEFORE - STACK;
+    const build = buildOf(module), before = beforeOf(build);
+    const stack = at + before - STACK;
     // Its statics that begin as zeros are not in the module: the room may be another's old one.
     new Uint8Array(buffer, at, stack - at).fill(0);
-    const top = new WebAssembly.Global({ value: 'i32', mutable: true }, stack + STACK);
-    const pointer = (/** @type {number} */ value)=>new WebAssembly.Global({ value: 'i32' }, value);
+    const { table, wide } = build;
+    const value = wide ? 'i64' : 'i32';
+    /** An address as its memory has them. @param {number} to */
+    const address = to=>/** @type {any} */ (wide ? BigInt(to) : to);
+    const top = new WebAssembly.Global({ value, mutable: true }, address(stack + STACK));
+    const pointer = (/** @type {number} */ to)=>new WebAssembly.Global({ value }, address(to));
     const exports = /** @type {any} */ (new WebAssembly.Instance(module, { env: {
         memory, __memory_base: pointer(at), __stack_pointer: top,
-        __indirect_function_table: new WebAssembly.Table({ element: 'anyfunc', initial: TABLE }),
+        __indirect_function_table: new WebAssembly.Table(/** @type {any} */ (
+            { element: 'anyfunc', address: value, initial: address(table) })),
         __table_base: pointer(0),
     } }).exports);
     exports.__wasm_apply_data_relocs();
-    exports.place(stack + STACK, room - BEFORE, STACK);
+    exports.place(wordAt(stack + STACK), room - before, STACK);
     let bytes = new Uint8Array(buffer);
     /** Told as the memory is seen anew, longer. @type {((bytes: Uint8Array) => void)[]} */
     const looks = [];
     tellHelpers(exports, new Uint32Array(buffer), true);
-    const words = new Uint32Array(buffer, exports.answer_at(), 43);
-    const formed = new Uint32Array(buffer, exports.formed_at(), 43);
+    const words = new Uint32Array(buffer, 4 * (exports.answer_at() >>> 0), 43);
+    const formed = new Uint32Array(buffer, 4 * (exports.formed_at() >>> 0), 43);
     /** @param {Uint32Array} of */
     const refusal = (of = words)=>`${WHY[of[0]]} at ${of[1].toString(16)}`;
     return {
@@ -88,7 +113,7 @@ export function createRustEmitter(memory, at, module, room = PLACE_BYTES, lend =
         },
         looks,
         /** The bytes of its tables. */
-        room: room - BEFORE,
+        room: room - before,
         /** The memory's bytes, as far as `end` at least: it may have grown.
          * @param {number} end */
         bytesTo: end=>(end <= bytes.byteLength ? bytes
@@ -110,20 +135,20 @@ export function createRustEmitter(memory, at, module, room = PLACE_BYTES, lend =
                 bytes = new Uint8Array(bufferReaching(memory, place + next));
                 looks.forEach(look=>look(bytes));
             }
-            exports.widen(place, next);
-            wide = true;
+            exports.widen(wordAt(place), next);
+            lent = true;
             next *= 2;
             return true;
         },
         /** The first room again, before those lent go back: nothing is held after. */
         narrow(){
-            wide && exports.narrow();
-            wide = false;
+            lent && exports.narrow();
+            lent = false;
             next = LENT_FIRST;
         },
         /** Ready again after a call that did not come back. */
         again(){
-            top.value = stack + STACK;
+            top.value = address(stack + STACK);
         },
         /**
          * Emits the region at `entry` of the `length` bytes of code at `from` in the memory, whose
@@ -132,10 +157,17 @@ export function createRustEmitter(memory, at, module, room = PLACE_BYTES, lend =
          * @type {(from: number, length: number, at: number, entry: number, ramSize: number)
          *     => number}
          */
-        emit: exports.emit,
+        emit: (from, length, base, entry, ramSize)=>
+            exports.emit(wordAt(from), length, base, entry, ramSize),
         /** The module emitted last, in the memory. */
-        wasm: ()=>bytes.subarray(words[Answer.WASM],
-            words[Answer.WASM] + words[Answer.WASM_LENGTH]),
+        wasm: ()=>bytes.subarray(4 * words[Answer.WASM],
+            4 * words[Answer.WASM] + words[Answer.WASM_LENGTH]),
+        /** Where a fault of its own was, by its file and line, or undefined for another. */
+        fellAt(){
+            const from = 4 * words[2] + (words[3] >>> 16);
+            return words[3] === 0 ? undefined : `${String.fromCharCode(
+                ...bytes.subarray(from, from + (words[3] & 0xffff)))}:${words[1]}`;
+        },
         /** What the last region was refused for, or by `formed` the last not formed. */
         refusal,
     };

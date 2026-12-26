@@ -14,7 +14,6 @@ import { closeTables, listOf, openTables, placeWorkerWorkspace, releaseWorkspace
     from './workspace.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 import { describeAccesses, planLoop, planRegion, wrappedAddress } from './memory.js';
-import { readUndoLog, resetUndoLog, spansOf } from '../runtime/undo-log.js';
 import { emitRegion, planStructure } from './region.js';
 import { Exit, enterRegion, prepareModule } from './module.js';
 import { mathImports } from './math-imports.js';
@@ -31,10 +30,9 @@ const STACK = 0x80000;
 
 /**
  * @param {number[]} bytes
- * @param {{ regs?: Record<string, number>, mark?: [number, number, number][],
- *   undoLog?: boolean }} [start]
+ * @param {{ regs?: Record<string, number>, mark?: [number, number, number][] }} [start]
  */
-function run(bytes, { regs = {}, mark = [], undoLog = false } = {}){
+function run(bytes, { regs = {}, mark = [] } = {}){
     const m = createTestMachine();
     m.write(CODE, [...bytes, 0xf4]);
     m.setReg('esp', STACK);
@@ -54,7 +52,7 @@ function run(bytes, { regs = {}, mark = [], undoLog = false } = {}){
             m.pages.markRange(address, length, flag);
         }
     }
-    const exit = m.runProgram(CODE, { undoLog });
+    const exit = m.runProgram(CODE);
     return { m, exit };
 }
 
@@ -209,40 +207,6 @@ test('the other precise faults: a divide by zero, ud2; int3 and int n are left b
     const intn = run([0x90, 0xcd, 0x21]);
     assert.equal(intn.exit.kind, -2);
     assert.equal(intn.exit.eip, CODE + 1);
-});
-
-test('the undo log records every store with its old bytes, in order, and folds to spans', ()=>{
-    const m = createTestMachine();
-    m.write(0x3000, [1, 2, 3, 4, 5, 6, 7, 8]);
-    m.write(CODE, [
-        0xb8, 0x11, 0x11, 0x11, 0x11,       // mov eax, 0x11111111
-        0xa3, 0x00, 0x30, 0, 0,             // mov [0x3000], eax
-        0xa3, 0x04, 0x30, 0, 0,             // mov [0x3004], eax
-        0x66, 0xa3, 0x00, 0x30, 0, 0,       // mov [0x3000], ax
-        0x50,                               // push eax
-        0xf4,
-    ]);
-    m.setReg('esp', STACK);
-    const exit = m.runProgram(CODE, { undoLog: true });
-    assert.equal(exit.kind, Exit.HALT);
-    const { entries, wrapped } = readUndoLog(m.memory, m.layout);
-    assert.equal(wrapped, false);
-    assert.deepEqual(entries.map(e=>[e.address, e.size, [...e.old]]), [
-        [0x3000, 4, [1, 2, 3, 4]],
-        [0x3004, 4, [5, 6, 7, 8]],
-        [0x3000, 2, [0x11, 0x11]],
-        [STACK - 4, 4, [0, 0, 0, 0]],
-    ]);
-    assert.deepEqual(spansOf(entries),
-        [{ start: 0x3000, end: 0x3008 }, { start: STACK - 4, end: STACK }]);
-    resetUndoLog(m.memory, m.layout);
-    assert.equal(readUndoLog(m.memory, m.layout).entries.length, 0);
-    // A production translation logs nothing.
-    const plain = createTestMachine();
-    plain.write(CODE, [0xa3, 0x00, 0x30, 0, 0, 0xf4]);
-    plain.setReg('esp', STACK);
-    plain.runProgram(CODE);
-    assert.equal(readUndoLog(plain.memory, plain.layout).entries.length, 0);
 });
 
 test('a store wider than a granule notes code anywhere in it, and on the next page', ()=>{
