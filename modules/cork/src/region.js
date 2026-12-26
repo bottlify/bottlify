@@ -3229,6 +3229,16 @@ function newForming(){
             const start = whole(candidate);
             /** @type {List | undefined} */
             let leaf;
+            if (wide && (start < 0 || start >= 2 ** 32))
+            {
+                // Long mode's branches may leave the 4 GiB a region's code lies in: nothing is
+                // formed there, and no stop names it.
+                if (calling)
+                {
+                    calling.apart ??= 'shape';
+                }
+                continue;
+            }
             if (calling)
             {
                 const probe = leafOf(start, depth <= formDepth);

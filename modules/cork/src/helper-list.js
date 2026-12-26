@@ -34,7 +34,7 @@ export const FTOL2 = Object.freeze({
 });
 
 /**
- * What a call is formed as, by what it does and the bytes around it: every 32-bit helper is of
+ * What a call is formed as, by what it does and the bytes around it: every helper is of
  * one, known by `kindOfRoutine`. The Rust emitter's table is made of these.
  * @param {readonly RuntimeHelper[]} helpers
  * @returns {Map<string, RuntimeHelper>}
@@ -44,7 +44,7 @@ export const routineKinds = helpers=>{
     for (const helper of helpers)
     {
         const key = kindOfRoutine(helper.does ?? helper.name, helper.precise);
-        if ((helper.bits ?? 32) === 32 && !kinds.has(key))
+        if (!kinds.has(key))
         {
             kinds.set(key, helper);
         }
