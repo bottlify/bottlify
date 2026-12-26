@@ -3456,6 +3456,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/d3d-made-draw.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A draw of a buffer and a texture made for it, for the Direct3D 8 and 9 frame programs",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/gl-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
