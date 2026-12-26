@@ -1643,7 +1643,7 @@ export function createScheduler(options){
      * Where this thread's time went while the process had other executors, in
      * milliseconds: its own slices (`hereMs`, which hold the answers given at
      * its crossings), answering the others (`answerMs`), waiting for them with
-     * nothing to run here (`waitMs`), and its caller's between turns
+     * nothing to run here (`waitMs`, in `waits` of them), and its caller's between turns
      * (`betweenMs`). And the others' side of it: from each of their slices'
      * start to its end taken here (`heldMs`, against the time the executor
      * itself reports in its slices), and from that to its next start (`gapMs`).
@@ -1653,7 +1653,7 @@ export function createScheduler(options){
      * (`answers` counts the passes that answered them), those of them answered
      * inside a slice of this one's (`crossingsInTurn`).
      */
-    const sharedTime = { hereMs: 0, answerMs: 0, waitMs: 0, answers: 0, crossings: 0,
+    const sharedTime = { hereMs: 0, answerMs: 0, waitMs: 0, waits: 0, answers: 0, crossings: 0,
         crossingsInTurn: 0, turns: 0,
         betweenMs: 0, heldMs: 0, gapMs: 0, gaps: 0, hereRetired: 0, elsewhereRetired: 0,
         // Counts by bound in ms: the gaps before another executor's next slice,
@@ -3443,6 +3443,7 @@ export function createScheduler(options){
                 readWall();
                 const waited = wallMs[0] - waitFrom;
                 sharedTime.waitMs += waited;
+                sharedTime.waits++;
                 // Round again where it was the deadline that ended it: whoever it wakes runs
                 // here at once, not after the run loop's own work.
                 if (bell.rung() === seen && waited < clear)
