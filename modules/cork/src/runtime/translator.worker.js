@@ -36,24 +36,6 @@ const SERVING = 1, FORGET = 0, RETURNED = -1;
 
 
 /**
- * A batch's module compiled on this worker, or the engine's reason it was not:
- * the engine thread then compiles it itself and counts this refusal, which a
- * worker short of memory may meet where that thread does not.
- *
- * @param {Uint8Array} bytes
- * @returns {{ compiled: WebAssembly.Module | null, compileError?: string }}
- */
-export function compileHere(bytes){
-    try
-    {
-        return { compiled: new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)) };
-    }
-    catch (e){
-        return { compiled: null, compileError: String(e).slice(0, 160) };
-    }
-}
-
-/**
  * How many of a module's functions were compiled here (`compileFunctions`), or why they were
  * not: the engine thread then compiles each as it meets it, and the reason is counted.
  *
@@ -75,18 +57,16 @@ function aheadHere(...of){
  * regions, and what its cuts have cost (`cutWorth`).
  * @typedef {{ name: string, names: string[], spent: number }} StoredWanted
  */
-/** The module made of it: `cut` where it is not the whole batch, its bytes' `length`, and the
- * batch's `bytes`.
- * @typedef {{ module: WebAssembly.Module, cut: boolean, length: number, bytes: number }} StoredMade
+/** The module made of it, its bytes: `cut` where it is not the whole batch, their `length`, and
+ * the batch's `bytes`.
+ * @typedef {{ module: Uint8Array, cut: boolean, length: number, bytes: number }} StoredMade
  */
 /**
  * @param {ReturnType<typeof storedIn>} stored @param {StoredWanted} from
- * @param {WebAssembly.Memory} memory
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {import('../wasm/features.js').Features} features
- * @returns {{ made?: StoredMade, compiledAhead?: number, aheadError?: string }}
+ * @param {(length: number) => Uint8Array} room  where the bytes go back in
+ * @returns {{ made?: StoredMade }}
  */
-function storedHere(stored, { name, names, spent }, memory, layout, features){
+function storedHere(stored, { name, names, spent }, room){
     const batch = stored.module(name);
     if (batch === null)
     {
@@ -94,11 +74,9 @@ function storedHere(stored, { name, names, spent }, memory, layout, features){
     }
     const cut = cutWorth(batch, new Set(names), spent);
     const bytes = cut ?? batch;
-    const { compiled } = compileHere(bytes);
-    return compiled === null ? {} : { made: { module: compiled, cut: cut !== null,
-        length: bytes.length, bytes: batch.length },
-    // Its functions too, where a range no memory reaches stops them (`compileFunctions`).
-    ...layout.placed === true ? aheadHere(compiled, memory, layout, features, names) : {} };
+    const module = room(bytes.length);
+    module.set(bytes);
+    return { made: { module, cut: cut !== null, length: bytes.length, bytes: batch.length } };
 }
 
 /** A batch's request with the regions formed here past those it named.
@@ -207,8 +185,10 @@ function connection(send, loan = null){
         const { layout, features, options } = setup;
         if (data.from !== undefined)
         {
-            send({ compile: data.compile, ...workspace === null || stored === undefined ? {}
-                : storedHere(stored, data.from, workspace.memory, layout, features) }, []);
+            const answer = workspace === null || stored === undefined ? {}
+                : storedHere(stored, data.from, piecesOf(data.room).take);
+            send({ compile: data.compile, ...answer },
+                answer.made === undefined ? [] : transferOf(answer.made));
             ring();
             return;
         }

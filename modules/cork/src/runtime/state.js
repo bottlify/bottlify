@@ -397,10 +397,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A store hit's module to compile off the runtime's thread, read where the store keeps
  * it when the compile starts (`compileOn`): its wasm bytes, and the start, which fails
  * where the engine refuses it or the store let it go meanwhile.
- * `ahead`: its functions are compiled too, by the translator that made it; `length` is known
- * once it is.
- * @typedef {{ length: number, ahead?: boolean, start: () => Promise<WebAssembly.Module> }}
- *     Compiling
+ * `length` is known once it is.
+ * @typedef {{ length: number, start: () => Promise<WebAssembly.Module> }} Compiling
  */
 /**
  * A store hit's batch module as a lookup took it: compiled, being compiled, or bytes of

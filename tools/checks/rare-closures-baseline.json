@@ -2408,7 +2408,6 @@
  ],
  "modules/cork/src/runtime/translators.js": [
   "(anonymous)",
-  "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"
  ],
