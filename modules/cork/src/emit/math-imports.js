@@ -16,15 +16,39 @@ export const MATH_IMPORTS = Object.freeze([
     'sin', 'cos', 'tan', 'atan2', 'exp2m1', 'log2', 'log1p', 'libm',
 ]);
 
+/** Those V8 calls as any JavaScript, each double made an object on its way in and out: 32 bytes
+ * a call and twenty nanoseconds (Node 24.24.0). */
+const CALLED = {
+    /** @param {number} x */
+    exp2m1: x=>Math.expm1(x * Math.LN2),
+    log2: Math.log2, log1p: Math.log1p,
+};
+/** Their names: a run's helpers have each as a wasm function (`addSlotted`). */
+export const SLOTTED = /** @type {(keyof typeof CALLED)[]} */ (Object.keys(CALLED));
+
 /** The import object entries for `MATH_IMPORTS`. */
-export function mathImports(){
-    return {
-        sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2,
-        /** @param {number} x */
-        exp2m1: x=>Math.expm1(x * Math.LN2),
-        log2: Math.log2, log1p: Math.log1p, libm: libm(),
-    };
-}
+export const mathImports = ()=>({ sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2, ...CALLED,
+    libm: libm() });
+
+/**
+ * The same functions for a wasm one that leaves the number in memory at `at` and takes the answer
+ * from there (`addSlotted`): nothing crosses, so nothing is made. The answers are theirs.
+ * @param {() => DataView} view  over the memory @param {number} at
+ */
+export const slottedMath = (view, at)=>({
+    exp2m1(){
+        const memory = view();
+        memory.setFloat64(at, CALLED.exp2m1(memory.getFloat64(at, true)), true);
+    },
+    log2(){
+        const memory = view();
+        memory.setFloat64(at, Math.log2(memory.getFloat64(at, true)), true);
+    },
+    log1p(){
+        const memory = view();
+        memory.setFloat64(at, Math.log1p(memory.getFloat64(at, true)), true);
+    },
+});
 
 /** `libm`'s module, in base64: `Math`'s functions called by kind, in `LIBM`'s order. Bytes, as a
  * thread that emits by the Rust has no encoder here; `libm.test.js` makes the same. */

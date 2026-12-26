@@ -18,7 +18,7 @@ import { NO_STRETCH } from './emitters.js';
 export function emittingByRust(){
     /** @type {ReturnType<typeof rustEmitterBy> | null} */
     let rust = null;
-    /** @type {ReturnType<typeof import('./batch-rooms.js').piecesOf> | null} */
+    /** @type {ReturnType<typeof import('./batch-pieces.js').piecesOf> | null} */
     let room = null;
 
     /** What this worker emits the Rust has formed, in the program's memory. */

@@ -48,7 +48,9 @@ export const SETTINGS = {
             + ' thread. `\'here\'`: the translator by the Rust a worker has, on this thread, for'
             + ' tests in Node (`translator-here.js`).' },
     workerUrl: { kind: 'host', value: undefined, shown: 'beside the runtime',
-        doc: 'Where `translator.worker.js` is, when a bundler moves it.' },
+        doc: 'Where the translator\'s worker is, when a bundler moves it:'
+            + ' `translator-rust.worker.js` under `emitRust: \'alone\'`,'
+            + ' else `translator.worker.js`.' },
     openAhead: { kind: 'test',
         value: /** @type {(() => Promise<import('./translator.js').WorkerAdapter | null>) | undefined} */ (
             undefined),

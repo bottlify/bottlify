@@ -22,14 +22,13 @@ sequenceDiagram
   G-->>E: its own WebGPU device is open
   E->>S: WebSocket /relay, if networking is wanted
   Note over E,O: the engine's createApp, core/src/app.js
-  E->>O: cork's translation directory
   E->>S: /engine/cork/index-rust.js
   E->>E: layers in requires order
   E->>O: session: registry and files from last time
   E->>S: bundle header and table of contents (Range)
-  E->>O: block cache, translations from the bundle
+  E->>O: block cache
   E->>E: loader: .exe, DLLs, TLS, the program's main thread into the scheduler
-  E->>T: new Worker(translator.worker.js), lent to the process by the run's pool
+  E->>T: new Worker(translator-rust.worker.js), lent to the process by the run's pool
   E-->>P: start answer: voice table, journal memory
   P->>K: journal memory
   P->>A: new AudioWorkletNode(voice table, or a port for the mix)

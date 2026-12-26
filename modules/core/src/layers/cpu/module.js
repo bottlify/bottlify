@@ -1158,17 +1158,17 @@ export function createCpuModule(){
                 const epochCounts = [];
                 return createWriteClock({
                     // Every page, where the engine cannot say which.
-                    take(from, bytes, out){
-                        const count = host.takeWrites(from, bytes, out);
+                    take(first, last, out){
+                        const count = host.takeWrites(first, last, out);
                         if (count !== null)
                         {
                             return count;
                         }
-                        for (let at = 0; at < bytes / 4096; at++)
+                        for (let page = first; page <= last; page++)
                         {
-                            out[at] = from / 4096 + at;
+                            out[page - first] = page;
                         }
-                        return bytes / 4096;
+                        return last - first + 1;
                     },
                     // One list, filled again: the clock reads it at once.
                     epochs: ()=>epochsOf(state.remotes, epochCounts),

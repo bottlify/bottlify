@@ -18,7 +18,8 @@ import { trimBodyBuffers } from '../wasm/encoder.js';
 import { formRegion } from '../region.js';
 import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
-import { createBatchRooms, piecesOf } from './batch-rooms.js';
+import { piecesOf } from './batch-pieces.js';
+import { createBatchRooms } from './batch-rooms.js';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
 import { emitBatch } from './emit-built.js';
 import { ownLayout } from './layout.js';
@@ -419,21 +420,22 @@ test('a module made in place has the longest stretch, and what is left of it is 
     const pieces = piecesOf([range(0, 1), range(2, 4)]);
     const place = pieces.whole();
     assert.deepEqual([place?.at, place?.bytes], [2 * PAGE_BYTES, 4 * PAGE_BYTES]);
-    const module = new Uint8Array(memory, 2 * PAGE_BYTES + 128, 1000);
-    assert.equal(place?.ended?.(module), module);
+    const lies = place?.ended?.(2 * PAGE_BYTES + 128, 1000);
+    assert.deepEqual([lies?.buffer === memory, lies?.byteOffset, lies?.length],
+        [true, 2 * PAGE_BYTES + 128, 1000]);
     assert.deepEqual([pieces.needed, pieces.short], [1128, false]);
     assert.equal(pieces.take(2 * PAGE_BYTES).byteOffset, 2 * PAGE_BYTES + 1128);
 
     const short = piecesOf([range(0, 1)]);
     const small = short.whole();
     assert.equal(small?.grow?.(5000), 0);
-    small?.ended?.(new Uint8Array(memory, 128, 8));
+    small?.ended?.(128, 8);
     assert.deepEqual([short.needed, short.short], [PAGE_BYTES + 5000, true]);
     assert.equal(piecesOf(null).whole(), null);
 
     // A store that keeps what it is put is given bytes of its own.
     const kept = piecesOf([range(0, 1)], true);
-    const copy = kept.whole()?.ended?.(new Uint8Array(memory, 128, 8));
+    const copy = kept.whole()?.ended?.(128, 8);
     assert.ok(copy?.buffer instanceof ArrayBuffer && copy.byteOffset === 128);
 });
 
@@ -455,8 +457,8 @@ test('a batch whose module lies nowhere else is given a stretch, free pages or n
     assert.equal(rooms.lent(), 0);
 });
 
-test('a run whose RAM the program\'s frames hold whole: a batch\'s stretch is there in some'
-    + ' looks 10 ms apart, though a run nobody waits for is asked before it', async()=>{
+test('a run whose RAM the program\'s frames hold whole: a batch\'s stretch is there in a few'
+    + ' looks, though a run nobody waits for is asked before it', async()=>{
     const { run, space, close } = await fullOfFrames(undefined, 64 << 20);
     try
     {
@@ -464,10 +466,10 @@ test('a run whose RAM the program\'s frames hold whole: a batch\'s stretch is th
         assert.ok(run.pages.run() !== null || /** @type {any} */ (run.pages).askRun(3) !== 0);
         const rooms = createBatchRooms(run, assert.fail);
         assert.equal(rooms.more(1 << 20), null, 'nobody stands for it');
-        let looks = 0;
-        while (!rooms.came())
+        // An ask nobody waits for stands a second, a hundred looks.
+        for (let looks = 1; !rooms.came(); looks++)
         {
-            assert.ok(looks++ < 50, 'the stretch came');
+            assert.ok(looks < 20, 'the stretch came');
             space.settle();
             await new Promise(resolve=>setTimeout(resolve, 10));
         }

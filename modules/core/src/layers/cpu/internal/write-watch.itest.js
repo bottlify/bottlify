@@ -277,7 +277,7 @@ test('a page never armed is taken as written, and one on a stack while its store
     const host = createCorkHost({ ...CONFIG, engine });
     /** @type {number[]} */
     const written = [];
-    const taken = ()=>written.slice(0, host.takeWrites(DATA, 2 * 4096, written));
+    const taken = ()=>written.slice(0, host.takeWrites(DATA / 4096, DATA / 4096 + 1, written));
     assert.deepEqual(taken(), [DATA >>> 12, (DATA >>> 12) + 1], 'never armed: either may differ');
     assert.deepEqual(taken(), [], 'armed since');
     host.noteStack(DATA, 4096);

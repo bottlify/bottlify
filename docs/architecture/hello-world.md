@@ -73,12 +73,13 @@ sound, it sends `run`. The libraries' `DllMain` and TLS callbacks are the progra
 stub at the start of the main thread calls them ([Startup](startup.md)).
 
 ### 6. cork runs the program's code
-<!-- step: core/kernel>core/cpu, core/cpu>program, core/cpu>worker/translator, worker/translator>opfs -->
+<!-- step: core/kernel>core/cpu, core/cpu>program, core/cpu>worker/translator -->
 
 The scheduler gives the main thread a time slice on cork. New code runs in the interpreter, which
 counts the jumps to each address; code jumped to often enough goes to the translation worker,
-which makes a WebAssembly module of it. The translations are kept in OPFS, so the program's second
-run starts fast ([How cork works](../cork/how-it-works.md)).
+where the translator, written in Rust, makes a WebAssembly module of it. Nothing of it is kept
+between runs: making it again takes no longer than reading it back
+([How cork works](../cork/how-it-works.md)).
 
 ### 7. The call leaves the program
 <!-- step: program>core/bridge, core/cpu>core/bridge -->

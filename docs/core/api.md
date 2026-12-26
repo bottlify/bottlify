@@ -62,7 +62,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `cpu` | `{ cores?, grow? }` | automatic | The program's processors ([configuration.md](configuration.md#cpu)). |
 | `win32` | `{ trustedRoots?, steam? }` | none | The machine's trusted roots and a Steam account ([configuration.md](configuration.md#win32)). |
 | `unattended` | boolean | `false` | Nobody is at the screen: every modal dialog and message box gets its default button, a file dialog is cancelled, and each answer is reported as a `divergence` event. |
-| `cork` | `{ moduleUrl?, config? }` | the package's | Where cork is loaded from, and where its translations are kept ([configuration.md](configuration.md#cpu)). |
+| `cork` | `{ moduleUrl?, config? }` | the package's | Where cork is loaded from, and its settings ([configuration.md](configuration.md#cpu)). |
 | `media` | `{ wasmBytes }` | none | The video decoder (FFmpeg in wasm). Without it the program is told no clip can be played. |
 | `sidecarHooks` | `{ spec, source }` | none | A bundle's sidecar (`hooks.json` parsed as `spec`, the text of `hooks.mjs` as `source`), next to its `manifest.json` and never inside the bundle: replaces guest functions, or a loop inside one, with the sidecar's own code, through a data pointer it rewrites (`slot`) or a patch at a point inside a function (`site`). `source` runs as an ES module in the engine's worker, with a bounds-checked view of guest memory and nothing else of the engine. |
 | `exitNotice` | boolean | `true` | A program that exits with code 0 raises a `message-box` event saying it finished. |

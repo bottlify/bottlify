@@ -76,10 +76,19 @@ const namesCallees = ({ sites, quiet = 0 })=>(sites?.length ?? 0) > quiet;
 /** A list without one of its numbers. @param {number[]} list @param {number} one */
 const without = (list, one)=>list.filter(other=>other !== one);
 
-/** The start of the first block of a region on a page, the page's own where none is.
- * @param {import('../region.js').Region} region @param {number} page */
-const startOn = (region, page)=>region.blocks.find(({ start })=>start >>> 12 === page)?.start
-    ?? page * 4096;
+/** The first start on a page of those a region's words name, each before its label; the page's own
+ * where none is. Not of its blocks, which one a translator formed has not.
+ * @param {Uint32Array} words @param {number} from @param {number} to @param {number} page */
+function startOn(words, from, to, page){
+    for (let i = from; i < to; i += 2)
+    {
+        if (words[i] >>> 12 === page)
+        {
+            return words[i];
+        }
+    }
+    return page * 4096;
+}
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -418,7 +427,8 @@ export function createPublish(state, onPublished){
                 const page = ownPageAt(summary, i);
                 if (page >= 0 && !rt.watchable(page))
                 {
-                    stackCodeSeen('stackCode', `code at 0x${startOn(region, page).toString(16)}`
+                    stackCodeSeen('stackCode', `code at 0x${
+                        startOn(words, labels, labelsEnd, page).toString(16)}`
                         + ` on a stack, in the region at 0x${region.entry.toString(16)}`);
                     // Dropping loose neighbours can clear pages this region just marked.
                     markCode(summary);
@@ -590,10 +600,24 @@ export function createPublish(state, onPublished){
         }
         return met === null ? NONE : wholeOf(met, record);
     };
-    /** Whether each call `old` names targets for, `record` does.
-     * @param {RegionRecord} old @param {RegionRecord} record */
-    const namesAll = (old, record)=>(old.targets ?? []).every(([site])=>
-        record.targets?.some(([named])=>named === site));
+    /** Whether `targets` name every call `those` do.
+     * @param {RegionRecord['targets']} targets @param {RegionRecord['targets']} those */
+    const namesSites = (targets, those)=>{
+        for (let i = 0; i < (those?.length ?? 0); i++)
+        {
+            const [site] = /** @type {NonNullable<typeof those>} */ (those)[i];
+            let k = (targets?.length ?? 0) - 1;
+            while (k >= 0 && /** @type {NonNullable<typeof targets>} */ (targets)[k][0] !== site)
+            {
+                k--;
+            }
+            if (k < 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
     /** Apart from `heldWhole`: what an inner function takes of its caller is an object made at each
      * call, and few regions meet another.
      * @param {Map<RegionRecord, number>} met @param {RegionRecord} record */
@@ -602,7 +626,7 @@ export function createPublish(state, onPublished){
         const whole = [];
         for (const [old, count] of met)
         {
-            if (count === old.slots.length && namesAll(old, record))
+            if (count === old.slots.length && namesSites(record.targets, old.targets))
             {
                 whole.push(old);
             }

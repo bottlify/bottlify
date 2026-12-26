@@ -22,6 +22,8 @@
 import { Body, ModuleBuilder } from '../wasm/encoder.js';
 import { ValType } from '../wasm/types.js';
 import { helperMemory } from './bases.js';
+import { SLOTTED } from './math-imports.js';
+import { MATH_SLOT_AT } from '../runtime/state-places.js';
 import { addMaterialiseHelper } from './flags.js';
 import {
     addBcdHelper, addF80Helpers, addInvalidHelper, addRemainderHelper, addRoundHelper,
@@ -104,17 +106,43 @@ function addDoorstep(m, layout, { width: { carried, regType, slot }, range }){
 }
 
 /**
+ * Each of `SLOTTED` as a wasm function of a number, over the host's `math.<name>()` that takes it
+ * from the state page and leaves the answer there (`slottedMath`).
+ *
+ * @param {ModuleBuilder} m
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {number[]} hosts  its imports, in their order
+ */
+function addSlotted(m, layout, hosts){
+    const { f64 } = ValType;
+    for (const [at, name] of SLOTTED.entries())
+    {
+        const b = new Body();
+        /** @type {number[]} */
+        const locals = [];
+        b.memory64 = helperMemory(layout, locals, 1);
+        b.i32const(0).localGet(0).storeAt('f64', layout.regs + MATH_SLOT_AT).call(hosts[at])
+            .i32const(0).loadAt('f64', layout.regs + MATH_SLOT_AT);
+        m.exportFunction(name, m.function(m.type({ params: [f64], results: [f64] }), locals, b));
+    }
+}
+
+/**
  * The shared helpers module: an imported memory and the exports.
  *
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {{ shared?: boolean, maxPages?: number }} [memory]  how the memory is imported
  * @param {Entry | null} [entry]  `enter` too (`addDoorstep`), over the regions' function table
+ * @param {boolean} [slotted]  `Math`'s functions too (`addSlotted`)
  * @returns {Uint8Array}
  */
-export function buildHelpersModule(layout, memory = {}, entry = null){
+export function buildHelpersModule(layout, memory = {}, entry = null, slotted = false){
     const m = new ModuleBuilder();
     m.importMemory('env', 'memory', { min: 1, max: memory.maxPages, shared: memory.shared,
         index64: layout.address === 'i64' });
+    const hosts = slotted ? SLOTTED.map(name=>m.importFunction('math', name,
+        m.type({ params: [], results: [] }))) : [];
+    slotted && addSlotted(m, layout, hosts);
     if (entry !== null)
     {
         m.importTable('env', 'table', 0);

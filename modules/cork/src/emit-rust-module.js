@@ -41,9 +41,11 @@ const NO_MOST = 0xffffffff;
  * Where a module is made: 4 bytes aligned, the emitter's memory. `grow` makes it longer by so many
  * bytes at least, `at` another place if need be, and says how long it is now; 0 where it cannot,
  * and all is as it was. What was there still lies where it did. `ended` is
- * told where in it the module lies, and answers where it is to be read.
+ * told where in the memory the module lies, and answers it as it is to be read: its bytes, or for
+ * who only says it on, an object of a view's `buffer`, `byteOffset` and `length`.
  * @typedef {{ at: number, bytes: number, grow?: (bytes: number) => number,
- *     ended?: (module: Uint8Array) => Uint8Array }} ModuleRoom
+ *     ended?: (at: number, length: number) => Pick<Uint8Array, 'buffer' | 'byteOffset' | 'length'>
+ *     }} ModuleRoom
  */
 
 /** @typedef {ReturnType<typeof import('./emit-rust-told.js').rustEmitter>} Emitting */
@@ -269,8 +271,9 @@ export class RustModule {
             throw new Error(`emit: a module's end is short of ${short} bytes`);
         }
         const from = this.room.at + view[made];
-        const bytes = this.bytes.subarray(from, from + view[made + 1]);
-        return this.room.ended?.(bytes) ?? bytes;
+        const length = view[made + 1];
+        return /** @type {Uint8Array} */ (this.room.ended?.(from, length)
+            ?? this.bytes.subarray(from, from + length));
     }
 }
 
