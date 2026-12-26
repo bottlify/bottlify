@@ -3640,6 +3640,14 @@ they were 48 to 53. What a texture holds is not guessed at: all go one way. DXT1
 fourth colour has no place in ASTC, and a texture with it is RGBA8. Direct3D 10 and 11 decode still.
 Not seen on a phone. *2026-12-25.*
 
+**A363. While a command ring is played the engine's thread looks at it each millisecond (temporary).**
+A program on another executor fills its ring with no word to the engine's thread, which sleeps up to
+4 ms on the executors' bell with nothing of its own to run, and Doom 3 writes its megabyte in less.
+For 32 turns after one that played a ring that sleep ends after 1 ms (`process/ring-looks.js`,
+`SOON_WAIT_MS`). It is a poll, and stands in for a thread woken by one bell for all it waits for: a
+request, room asked for in a ring, an answer. To go with the Cellar that brings that bell, the
+ring's routine or its first record past a mark ringing it. *2026-12-26.*
+
 **A349. The run's first program runs on the engine's thread at any concurrency.** With room for more
 than one process (`concurrency` 2 or 4) every process had a worker, the first too, and the engine's
 thread ran no program and was the system alone. A game that starts nothing then paid for a second
