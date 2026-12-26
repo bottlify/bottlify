@@ -44,7 +44,7 @@ test('each drop is named by the part of the frame that grew past the ordinary on
     /** @type {[number, Partial<import('./frame-drops.js').FrameLike>, string][]} */
     const cases = [
         [10, { ms: 60, byKind: { guest: 54, host: 4 }, compiles: 9 }, 'translation'],
-        [20, { ms: 60, byKind: { guest: 54, host: 4 }, notes: { interpreted: 5000 } },
+        [20, { ms: 60, byKind: { guest: 54, host: 4 }, notes: { interpreted: 3e5 } },
             'translation'],
         [30, { ms: 60, byKind: { guest: 54, host: 4 }, instructions: 5e6 }, 'guest work'],
         [35, { ms: 60, byKind: { guest: 54, host: 4 }, instructions: undefined,
@@ -131,7 +131,22 @@ test('a frame parked on the graphics worker is named by what the worker spent it
         cases.map(([index, , cause])=>[index, cause]));
 });
 
-test('translating on the engine\'s thread is translation, and an unread heap is said', ()=>{
+test('a little new code in a long frame does not name it: only what took its time does', ()=>{
+    const frames = Array.from({ length: 100 }, (_, index)=>({ ...frame({ compiles: 0,
+        notes: { interpreted: 0, translateMs: 0 } }), index }));
+    const long = { ms: 60, byKind: { guest: 54, host: 4 } };
+    // A game's frame that did more: some modules, a few hundred steps, 2 ms of 44 translating.
+    frames[10] = { ...frame({ ...long, compiles: 6, instructions: 5e6,
+        notes: { interpreted: 400, translateMs: 2 } }), index: 10 };
+    frames[20] = { ...frame({ ...long, compiles: 6,
+        notes: { interpreted: 400, translateMs: 2 } }), index: 20 };
+    frames[30] = { ...frame({ ...long, compiles: 6,
+        notes: { interpreted: 400, translateMs: 25 } }), index: 30 };
+    assert.deepEqual(measured(frames).drops.map(drop=>drop.cause),
+        ['guest work', 'guest slower', 'translation']);
+});
+
+test('translating inside the guest\'s slices is translation, and an unread heap is said', ()=>{
     const frames = Array.from({ length: 100 }, (_, index)=>({ ...frame(), index }));
     frames[50] = { ...frame({ ms: 60, byKind: { guest: 54, host: 4 },
         notes: { interpreted: 100, translateMs: 40 } }), index: 50 };

@@ -1,0 +1,75 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What an executor's own translator and interpreters did is the process's to read, as what it
+ * retired is, with no question asked across the link: a frame's record says by it why the frame
+ * was long, on whichever executor the program's thread runs.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createCorkHost } from './cork-host.js';
+import { createBell, createRemoteExecutor } from './executor.js';
+import { Word } from './executor-channel.js';
+import * as engine from '../../../../../cork/src/index.js';
+import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
+
+const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).href;
+const CODE = 0x40000;
+const STACK = 0x300000;
+const CONFIG = { memoryBudget: testAccount(), memorySize: 4 << 20, trapPort: 0xb077,
+    entryVector: 0x7000, initialStack: STACK, closedBelow: 0x10000, executors: 2, run: testRun,
+    cork: { hotThreshold: 4, wasmInterpreter: true, sliceMs: Infinity, timings: true } };
+
+test('an executor\'s modules, interpreted steps, time translating and exits are read as it runs',
+    async()=>{
+        const process = createCorkHost({ ...CONFIG, engine });
+        process.onTrap(()=>{});
+        const remote = await createRemoteExecutor({
+            storeFailed: (/** @type {string} */ detail)=>assert.fail(detail), run: testRun,
+            account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+            config: CONFIG, bell: createBell(testRun) });
+        const kinds = [Word.INTERPRETED, Word.MODULES, Word.TRANSLATED, Word.EXITS];
+        const work = ()=>kinds.map(kind=>remote.work(kind));
+        try
+        {
+            assert.deepEqual(work(), [0, 0, 0, 0]);
+            // mov ecx, 300,000; L: add eax, ecx; dec ecx; jnz L; hlt
+            process.writePhysical(CODE, Uint8Array.of(0xb9, 0xe0, 0x93, 0x04, 0, 0x01, 0xc8, 0x49,
+                0x75, 0xfb, 0xf4));
+            remote.onBlock(()=>{
+                process.writeReg32('esp', STACK);
+                process.writeReg32('eip', CODE);
+            });
+            remote.start(10_000);
+            for (let turn = 0; turn < 100_000; turn++)
+            {
+                const ended = remote.step();
+                if (ended?.halted)
+                {
+                    break;
+                }
+                if (ended !== null)
+                {
+                    remote.start(10_000);
+                }
+                await new Promise(resolve=>setTimeout(resolve, 0));
+            }
+            const [interpreted, modules, microseconds, exits] = work();
+            const said = await remote.diagnostics();
+            assert.ok(interpreted > 0 && interpreted <= remote.retired(), `${interpreted} steps`);
+            assert.ok(modules > 0, 'the loop was translated there');
+            assert.ok(microseconds > 0 && microseconds <= said?.translateMs * 1000 + 1,
+                `${microseconds} us told, ${said?.translateMs} ms in its report`);
+            assert.ok(exits >= 0);
+            assert.equal(process.compiledModules(), 0, 'and none of it on the process\'s own');
+        }
+        finally
+        {
+            await remote.close();
+        }
+    });
