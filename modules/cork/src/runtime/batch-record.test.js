@@ -17,12 +17,12 @@ import { relinkBatch } from './emit-built.js';
 
 /** @param {boolean} indexed @param {number} seed */
 async function publish(indexed, seed){
-    /** @type {Map<string, Uint8Array>} */
+    /** As text: what differs of two maps of bytes took gigabytes to say. @type {Map<string, string>} */
     const records = new Map();
     const store = {
         get: async()=>null,
         put: async(/** @type {string} */ name, /** @type {Uint8Array} */ bytes)=>{
-            records.set(name, bytes);
+            records.set(name, Buffer.from(bytes).toString('base64'));
         },
     };
     /** @type {number[][]} */
@@ -74,7 +74,13 @@ async function publish(indexed, seed){
 for (const seed of [11, 23])
 {
     test(`indexed and ordinary messages publish identical regions and modules (seed ${seed})`,
-        async()=>assert.deepEqual(await publish(true, seed), await publish(false, seed)));
+        async t=>{
+            // A region stops at a loop already published, and takes in one that is not yet: with
+            // modules compiled beside the test, which it is was the engine's to say.
+            t.mock.method(WebAssembly, 'compile',
+                async(/** @type {Uint8Array<ArrayBuffer>} */ bytes)=>new WebAssembly.Module(bytes));
+            assert.deepEqual(await publish(true, seed), await publish(false, seed));
+        });
 }
 
 test('job offsets preserve optional formation lists, high addresses and an overflow tail', ()=>{
