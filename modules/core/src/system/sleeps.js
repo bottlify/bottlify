@@ -1,0 +1,275 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Where each thread of a run sleeps, for one that does not: a run that stands still a second has
+ * a thread asleep on a word nobody rang, and a report made once it goes on again shows nothing of
+ * it. Asked for (`sleeps`), every thread writes the word it is about to sleep on into a table in
+ * the run's memory, and the page, which never sleeps, reads it when no new frame comes
+ * (`host/stall-watch.js`).
+ *
+ * Every blocking wait of the engine, Cellar's own included, is `Atomics.wait`, so that is what is
+ * replaced on a watched thread, and `Atomics.waitAsync`; a run not asked has both as they are.
+ */
+
+import { viewsTo } from '@bottlify/cellar/advanced';
+
+/** What a thread is, by the number its slot has. */
+export const ROLES = Object.freeze(['', 'engine', 'executor', 'graphics', 'process', 'keeper']);
+
+/**
+ * A thread's slot. PLACE is the word it is asleep on, by its index from the memory's start and
+ * one more: 0 awake, -1 a word outside the run's memory. SEEN, what it slept on; SINCE, when it
+ * began, through the short sleeps one long wait is made of; LIMIT, the ms that sleep may last,
+ * -1 for ever. Of the last sleep over: WOKE when, BY its place, FELL when it began, HOW it ended
+ * (`ENDS`). LONG and those after it, the same of the longest sleep over since the page put LONG to
+ * 0: how many microseconds, its place, when it ended and how. LOOPS, the waits its event loop has
+ * out (`Atomics.waitAsync`), a place, what it saw and since when each, and LOOPED, when the last
+ * of them was heard. Times are microseconds in 31 bits of the clock all threads share.
+ */
+export const SLOT = Object.freeze({ ROLE: 0, INDEX: 1, PLACE: 2, SEEN: 3, SINCE: 4, LIMIT: 5,
+    WOKE: 6, BY: 7, FELL: 8, HOW: 9, LONG: 10, LONG_BY: 11, LONG_WOKE: 12,
+    LONG_HOW: 13, LOOPED: 14, LOOPS: 15 });
+const LOOPS = 4;
+const LOOP_WORDS = 3;
+const SLOT_WORDS = SLOT.LOOPS + LOOPS * LOOP_WORDS;
+const SLOTS = 24;
+export const ENDS = Object.freeze(['', 'ok', 'not-equal', 'timed-out']);
+/** Places given names, the newest over the oldest: where from, how many words, and the name. */
+const NAMES = 512;
+const NAME_WORDS = 5;
+const NAME_CHARS = 12;
+const NEXT_NAME = 0;
+const HEAD = 1;
+export const TABLE_WORDS = HEAD + SLOTS * SLOT_WORDS + NAMES * NAME_WORDS;
+
+/** A buffer no longer is a thread's own word, for a nap or a turn of its event loop: the run's
+ * memory is a wasm memory's, of any length since it grew. */
+const OWN_BYTES = 65535;
+
+/** Microseconds now, in 31 bits. */
+export const stampNow = ()=>Math.floor((performance.timeOrigin + performance.now()) * 1000
+    % 2 ** 31);
+/** The ms from one stamp to another, 0 for one a little ahead.
+ * @param {number} from @param {number} to */
+export const msBetween = (from, to)=>{
+    const us = (to - from) & 0x7fffffff;
+    return us > 0x7f000000 ? 0 : us / 1000;
+};
+
+/**
+ * @typedef {{ memory: WebAssembly.Memory | SharedArrayBuffer, place?: any, attach?: any }} Run
+ */
+
+/** A table placed in the run, empty: its first byte. @param {Run} run @returns {number} */
+export const placeSleeps = run=>run.place(TABLE_WORDS * 4, { name: 'sleeps' });
+
+/** @param {Run['memory']} memory @param {number} at @returns {Int32Array} */
+const tableOf = (memory, at)=>{
+    const { ints } = viewsTo(memory, at + TABLE_WORDS * 4);
+    return new Int32Array(ints.buffer, at, TABLE_WORDS);
+};
+
+/**
+ * Has this thread say where it sleeps from now on, the places it makes said by name, and every
+ * worker it attaches to the run handed the table (`extra.sleeps`).
+ *
+ * @param {Run} run @param {number} at @param {'engine' | 'executor' | 'graphics' | 'process'
+ *     | 'keeper'} role @param {number} [index]
+ */
+export function watchSleeps(run, at, role, index = 0){
+    const table = tableOf(run.memory, at);
+    const number = ROLES.indexOf(role);
+    let slot = -1;
+    for (let n = 0; n < SLOTS && slot < 0; n++)
+    {
+        const from = HEAD + n * SLOT_WORDS;
+        // A thread of the same kind that is gone has its slot taken over.
+        if ((table[from + SLOT.ROLE] === number && table[from + SLOT.INDEX] === index)
+            || Atomics.compareExchange(table, from + SLOT.ROLE, 0, number) === 0)
+        {
+            slot = from;
+        }
+    }
+    namePlaces(run, table);
+    const { attach } = run;
+    if (attach)
+    {
+        run.attach = (/** @type {any} */ worker, /** @type {any} */ options = {})=>
+            attach.call(run, worker, { ...options, extra: { ...options.extra, sleeps: at } });
+    }
+    if (slot < 0)
+    {
+        return;
+    }
+    table.fill(0, slot + SLOT.PLACE, slot + SLOT_WORDS);
+    table[slot + SLOT.INDEX] = index;
+    /** The word of the run's memory, from its start and one more; -1 for one of another. */
+    const placeOf = (/** @type {Int32Array} */ words, /** @type {number} */ word)=>(
+        words.buffer.byteLength > OWN_BYTES ? words.byteOffset / 4 + word + 1 : -1);
+    const { wait } = Atomics;
+    let [lastPlace, lastSeen, fell] = [0, 0, 0];
+    let goesOn = false;
+    /** @type {any} */ (Atomics).wait = (/** @type {Int32Array} */ words,
+        /** @type {number} */ word, /** @type {number} */ seen, ms = Infinity)=>
+    {
+        if (!(words instanceof Int32Array))
+        {
+            return wait(words, word, seen, ms);
+        }
+        const place = placeOf(words, word);
+        // One wait sleeps a slice at a time: it began with the first.
+        if (!goesOn || place !== lastPlace || seen !== lastSeen)
+        {
+            fell = stampNow();
+        }
+        lastPlace = place;
+        lastSeen = seen;
+        table[slot + SLOT.SEEN] = seen;
+        table[slot + SLOT.SINCE] = fell;
+        table[slot + SLOT.LIMIT] = ms < 2 ** 30 ? Math.ceil(ms) : -1;
+        Atomics.store(table, slot + SLOT.PLACE, place);
+        let how = 'timed-out';
+        try
+        {
+            how = wait(words, word, seen, ms);
+            return how;
+        }
+        finally
+        {
+            goesOn = how === 'timed-out';
+            const woke = stampNow();
+            const end = ENDS.indexOf(how);
+            table[slot + SLOT.WOKE] = woke;
+            table[slot + SLOT.BY] = place;
+            table[slot + SLOT.FELL] = fell;
+            table[slot + SLOT.HOW] = end;
+            const us = msBetween(fell, woke) * 1000;
+            if (us > table[slot + SLOT.LONG])
+            {
+                table[slot + SLOT.LONG_BY] = place;
+                table[slot + SLOT.LONG_WOKE] = woke;
+                table[slot + SLOT.LONG_HOW] = end;
+                Atomics.store(table, slot + SLOT.LONG, us);
+            }
+            Atomics.store(table, slot + SLOT.PLACE, 0);
+        }
+    };
+    const { waitAsync } = /** @type {any} */ (Atomics);
+    if (typeof waitAsync === 'function')
+    {
+        /** The waits out, by their place in the slot. @type {number[]} */
+        const out = new Array(LOOPS).fill(0);
+        let asked = 0;
+        /** @type {any} */ (Atomics).waitAsync = (/** @type {Int32Array} */ words,
+            /** @type {number} */ word, /** @type {number} */ seen, ms = Infinity)=>
+        {
+            const answer = waitAsync(words, word, seen, ms);
+            if (answer?.async === true)
+            {
+                const mine = ++asked;
+                // A free place, or the one of the wait out the longest.
+                const n = out.indexOf(0) >= 0 ? out.indexOf(0) : out.indexOf(Math.min(...out));
+                out[n] = mine;
+                const from = slot + SLOT.LOOPS + n * LOOP_WORDS;
+                table[from + 1] = seen;
+                table[from + 2] = stampNow();
+                Atomics.store(table, from, placeOf(words, word));
+                answer.value.then(()=>{
+                    table[slot + SLOT.LOOPED] = stampNow();
+                    if (out[n] === mine)
+                    {
+                        out[n] = 0;
+                        Atomics.store(table, from, 0);
+                    }
+                });
+            }
+            return answer;
+        };
+    }
+}
+
+/** What this thread places in the run said by name and length.
+ * @param {Run} run @param {Int32Array} table */
+function namePlaces(run, table){
+    const { place } = run;
+    if (!place)
+    {
+        return;
+    }
+    run.place = (/** @type {number} */ bytes, /** @type {{ name?: string }} */ options)=>{
+        const at = place.call(run, bytes, options);
+        const text = String(options?.name ?? '').slice(0, NAME_CHARS).padEnd(NAME_CHARS, '\0');
+        const entry = HEAD + SLOTS * SLOT_WORDS
+            + ((Atomics.add(table, NEXT_NAME, 1) >>> 0) % NAMES) * NAME_WORDS;
+        table[entry] = at / 4;
+        table[entry + 1] = Math.ceil(bytes / 4);
+        for (let word = 0; word < 3; word++)
+        {
+            table[entry + 2 + word] = [0, 1, 2, 3].reduce((bits, k)=>
+                bits | (text.charCodeAt(word * 4 + k) & 0xff) << k * 8, 0);
+        }
+        return at;
+    };
+}
+
+/**
+ * @typedef {{ thread: string, place: number, seen: number, since: number, limit: number,
+ *     woke: number, by: number, fell: number, how: string, looped: number,
+ *     loops: { place: number, seen: number, since: number }[], longMs: number, longBy: number,
+ *     longWoke: number, longHow: string
+ * }} Sleeper  `place` and `by`: words from the memory's start, -1 awake,
+ *     -2 a word of its own; `loops`: the waits its event loop has out, `looped` when the last
+ *     was heard, 0 for never
+ * @typedef {{ name: string, from: number, words: number }} Named
+ */
+
+/**
+ * The table as another thread reads it.
+ *
+ * @param {Run['memory']} memory @param {number} at
+ */
+export function openSleeps(memory, at){
+    const table = tableOf(memory, at);
+    /** @returns {Sleeper[]} */
+    const sleepers = ()=>Array.from({ length: SLOTS }, (_, n)=>HEAD + n * SLOT_WORDS)
+        .filter(from=>Atomics.load(table, from) !== 0).map(from=>{
+            const word = (/** @type {number} */ of)=>Atomics.load(table, from + of);
+            const index = word(SLOT.INDEX);
+            const placeAt = (/** @type {number} */ of)=>(word(of) === -1 ? -2 : word(of) - 1);
+            return { thread: `${ROLES[word(SLOT.ROLE)]}${index > 0 ? ` ${index}` : ''}`,
+                place: placeAt(SLOT.PLACE), seen: word(SLOT.SEEN), since: word(SLOT.SINCE),
+                limit: word(SLOT.LIMIT), woke: word(SLOT.WOKE), by: placeAt(SLOT.BY),
+                fell: word(SLOT.FELL), how: ENDS[word(SLOT.HOW)] ?? '', looped: word(SLOT.LOOPED),
+                loops: Array.from({ length: LOOPS }, (_, n)=>SLOT.LOOPS + n * LOOP_WORDS)
+                    .filter(of=>word(of) !== 0).map(of=>({ place: placeAt(of),
+                        seen: word(of + 1), since: word(of + 2) })),
+                longMs: word(SLOT.LONG) / 1000, longBy: placeAt(SLOT.LONG_BY),
+                longWoke: word(SLOT.LONG_WOKE), longHow: ENDS[word(SLOT.LONG_HOW)] ?? '' };
+        });
+    /** The places named, the newest last. @returns {Named[]} */
+    const named = ()=>{
+        const next = Atomics.load(table, NEXT_NAME) >>> 0;
+        return Array.from({ length: Math.min(next, NAMES) }, (_, k)=>{
+            const entry = HEAD + SLOTS * SLOT_WORDS
+                + ((next - Math.min(next, NAMES) + k) % NAMES) * NAME_WORDS;
+            const name = [0, 1, 2].flatMap(word=>[0, 1, 2, 3].map(byte=>
+                table[entry + 2 + word] >>> byte * 8 & 0xff)).filter(Boolean);
+            return { name: String.fromCharCode(...name), from: table[entry],
+                words: table[entry + 1] };
+        });
+    };
+    return { sleepers, named,
+        /** The longest sleeps are looked for from now on. */
+        since: ()=>{
+            for (let n = 0; n < SLOTS; n++)
+            {
+                Atomics.store(table, HEAD + n * SLOT_WORDS + SLOT.LONG, 0);
+            }
+        },
+        /** A word of the run as it is now. @param {number} index */
+        wordNow: index=>Atomics.load(viewsTo(memory, (index + 1) * 4).ints, index) };
+}

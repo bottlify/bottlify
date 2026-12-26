@@ -55,9 +55,13 @@ self.onmessage = ({ data })=>{
                 // whenever the engine does, and hide every refill that came late.
                 drainElsewhere: (table, ram, sampleRate)=>self.postMessage(
                     { type: 'audioTable', table, ram, sampleRate }),
+                sleeps: (memory, at)=>self.postMessage({ type: 'sleeps', memory, at }),
             });
             harness.gpu.then(gpu=>self.postMessage({ type: 'gpu', gpu }));
             setInterval(flushCalls, CALLS_MS);
+            break;
+        case 'note':
+            harness?.note(data.category, data.text);
             break;
         case 'start':
             harness?.run(data.request).then(

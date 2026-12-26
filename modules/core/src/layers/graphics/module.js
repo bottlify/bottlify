@@ -2131,6 +2131,8 @@ export function createGraphicsModule(){
                         workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
                         // What it asked in one piece over 1 MiB; this thread's are the cache's.
                         workerLargeRooms: worker?.gpuMemory?.largeRooms ?? null,
+                        // Calls the keeper's thread was a second and more to answer it, on a line.
+                        workerKeeperCalls: JSON.stringify(worker?.gpuMemory?.keeperCalls ?? null),
                         // Whether the device that draws keeps a long pass whole (A361).
                         longPass: worker
                             ? worker.gpuMemory?.longPass ?? 'not said: the worker has not answered'

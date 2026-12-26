@@ -16,6 +16,7 @@
  * mirrored here in batches and `frameReport` answers with a promise.
  */
 
+import { watchStalls } from '../../../src/host/stall-watch.js';
 import { drainTable, packCapture } from './sound-drain.js';
 
 const out = /** @type {HTMLElement} */ (document.querySelector('#out'));
@@ -66,6 +67,7 @@ const finish = result=>{
         + `${result.instructions ?? '?'} instructions`;
 };
 
+namespace.stalls = [];
 if (inWorker)
 {
     const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -114,6 +116,15 @@ if (inWorker)
                 break;
             case 'error':
                 namespace.errors.push(`worker:${data.text}`);
+                break;
+            case 'sleeps':
+                // On this thread, which waits for none of the run's.
+                watchStalls({ memory: data.memory, at: data.at, shown: ()=>namespace.presentsNow(),
+                    say: line=>{
+                        namespace.stalls.push(line);
+                        console.warn(`stall: ${line}`);
+                        worker.postMessage({ type: 'note', category: 'stall', text: line });
+                    } });
                 break;
             case 'answer':
                 waiting.get(data.id)?.(data.value);

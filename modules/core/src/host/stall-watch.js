@@ -1,0 +1,171 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What stands when a program's frames stop: two lines a stop, one as it is `STALLED_MS` long and
+ * one as it ends. Read on the page, whose thread waits for none of the run's: which thread sleeps
+ * on which word, since when and whether that word has moved since - a wake that was lost - and
+ * what lies unread in the rings between them (`system/sleeps.js` has the table).
+ */
+
+import { msBetween, openSleeps, stampNow } from '../system/sleeps.js';
+
+export const STALLED_MS = 300;
+/** A program shows this many frames in the second before a stop, or it is no game at play. */
+const AT_PLAY = 5;
+const LOOK_MS = 25;
+/** A ring by its layout word, whose upper three bytes are Cellar's (`ring.js`'s `RING_LAYOUT`),
+ * and its counts: in fours of bytes but in a ring of bytes. */
+const RING = { layout: 5, mark: 0x524e47, bytes: 0x40, written: 16, read: 32, count: 0x3fffffff };
+
+/** @typedef {import('../system/sleeps.js').Sleeper} Sleeper */
+/** @typedef {import('../system/sleeps.js').Named} Named */
+
+/**
+ * @param {ReturnType<typeof openSleeps>} table
+ * @returns {{ word: (place: number) => string, rings: () => string[] }}
+ */
+function placesOf(table){
+    const named = table.named();
+    /** @type {Map<string, number>} */
+    const numbers = new Map();
+    const labels = named.map(({ name })=>{
+        const number = (numbers.get(name) ?? 0) + 1;
+        numbers.set(name, number);
+        return `${name} ${number}`;
+    });
+    const at = (/** @type {number} */ word)=>`0x${(word * 4).toString(16)}`;
+    /** A word as its place in what holds it, the newest name first. @param {number} place */
+    const word = place=>{
+        if (place < 0)
+        {
+            return 'a word of its own';
+        }
+        let k = named.length - 1;
+        while (k >= 0 && (place < named[k].from || place >= named[k].from + named[k].words))
+        {
+            k--;
+        }
+        return k < 0 ? `word ${at(place)}` : `word ${place - named[k].from} of ${labels[k]} (${
+            at(place)})`;
+    };
+    const rings = ()=>{
+        /** @type {string[]} */
+        const found = [];
+        const seen = new Set();
+        for (const [k, { from, words }] of [...named.entries()].reverse())
+        {
+            for (let start = from; start + RING.read < from + words; start += 2)
+            {
+                const layout = table.wordNow(start + RING.layout);
+                if (layout >>> 8 !== RING.mark || seen.has(start))
+                {
+                    continue;
+                }
+                seen.add(start);
+                const written = table.wordNow(start + RING.written);
+                const left = written - table.wordNow(start + RING.read);
+                const bytes = (layout & RING.bytes) !== 0 ? left | 0 : (left & RING.count) * 4;
+                found.push(`${labels[k]}+${start - from}: ${bytes} bytes unread`);
+            }
+        }
+        return found.reverse();
+    };
+    return { word, rings };
+}
+
+/** @param {Sleeper} one @param {ReturnType<typeof placesOf>} places @param {number} now
+ * @param {(place: number) => number} wordNow */
+function standing(one, places, now, wordNow){
+    const ms = (/** @type {number} */ since)=>`${msBetween(since, now).toFixed(0)} ms`;
+    const moved = (/** @type {number} */ place, /** @type {number} */ seen)=>{
+        const value = place < 0 ? seen : wordNow(place);
+        return value === seen ? `still ${seen}` : `which moved from ${seen} to ${value}, unheard`;
+    };
+    if (one.place !== -1)
+    {
+        return `${one.thread} asleep ${ms(one.since)} on ${places.word(one.place)}, ${
+            moved(one.place, one.seen)}, ${one.limit < 0 ? 'no limit' : `at most ${one.limit} ms`}`;
+    }
+    const last = one.how === '' ? 'never slept' : `awake ${ms(one.woke)}, since ${
+        places.word(one.by)} (${one.how})`;
+    // A wait on a word of its own is a turn of its event loop asked for (Cellar's `turnThen`).
+    const loops = one.loops.map(({ place, seen, since })=>(place < 0
+        ? `a turn asked for ${ms(since)} ago`
+        : `${places.word(place)} for ${ms(since)}, ${moved(place, seen)}`));
+    const heard = one.looped === 0 ? '' : `, its event loop heard a wait ${ms(one.looped)} ago`;
+    return `${one.thread} ${last}${heard}${loops.length === 0 ? ''
+        : `, has out: ${loops.join(' and ')}`}`;
+}
+
+/**
+ * Watches a run's frames from the page.
+ *
+ * @param {Object} options
+ * @param {WebAssembly.Memory} options.memory @param {number} options.at  the table
+ * @param {() => number} options.shown  how many frames were shown
+ * @param {(line: string) => void} options.say
+ * @param {() => number} [options.now]  the page's clock, in ms
+ * @param {(look: () => void, ms: number) => () => void} [options.every]
+ * @returns {() => void} ends it
+ */
+export function watchStalls({ memory, at, shown, say, now = ()=>performance.now(),
+    every = (look, ms)=>{
+        const timer = setInterval(look, ms);
+        return ()=>clearInterval(timer);
+    } })
+{
+    const table = openSleeps(memory, at);
+    let count = shown();
+    let shownAt = now();
+    let lookedAt = now();
+    /** When the last frames were shown. @type {number[]} */
+    const lately = [];
+    /** The stop told of: when its line was written, and the places as they were then.
+     * @type {{ stamp: number, places: ReturnType<typeof placesOf> } | null} */
+    let stop = null;
+    return every(()=>{
+        const time = now();
+        // The page itself held up is no stop of the run's.
+        const late = time - lookedAt > STALLED_MS / 2;
+        lookedAt = time;
+        const frames = shown();
+        if (frames !== count)
+        {
+            if (stop !== null)
+            {
+                const { stamp, places } = stop;
+                // Who slept through it, in the order they woke.
+                const slept = table.sleepers().filter(one=>one.longMs >= STALLED_MS / 2)
+                    .sort((a, b)=>msBetween(stamp, a.longWoke) - msBetween(stamp, b.longWoke));
+                say(`frames go on after ${(time - shownAt).toFixed(0)} ms: ${slept.length === 0
+                    ? 'no thread had slept through it' : slept.map(one=>`${one.thread} woke ${
+                        msBetween(stamp, one.longWoke).toFixed(1)} ms after the line above, ${
+                        one.longMs.toFixed(0)} ms asleep on ${places.word(one.longBy)} (${
+                        one.longHow})`).join('; then ')}`);
+                stop = null;
+            }
+            count = frames;
+            shownAt = time;
+            lately.push(time);
+        }
+        while (lately.length > 0 && lately[0] < shownAt - 1000)
+        {
+            lately.shift();
+        }
+        if (stop === null && !late && time - shownAt >= STALLED_MS && lately.length >= AT_PLAY)
+        {
+            const stamp = stampNow();
+            const all = table.sleepers();
+            const places = placesOf(table);
+            stop = { stamp, places };
+            table.since();
+            say(`no new frame for ${(time - shownAt).toFixed(0)} ms, the last shown ${count}: ${
+                all.map(one=>standing(one, places, stamp, table.wordNow)).join('; ')}. Rings: ${
+                places.rings().join(', ') || 'none'}`);
+        }
+    }, LOOK_MS);
+}
