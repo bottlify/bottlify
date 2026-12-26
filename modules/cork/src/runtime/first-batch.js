@@ -130,6 +130,8 @@ export function formBatchBy(forming, request, progress = undefined){
  */
 const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet(),
     STUBS = new KeySet();
+/** The entries of the last batch's formed on a stub's page or a stack's. @type {Set<number>} */
+const ALONE = new Set();
 /** @type {[string, number][]} */
 const NO_REFUSED = [];
 
@@ -225,7 +227,7 @@ export class Batch {
         this.runs = stacks !== null && 'runs' in stacks ? stacks.runs : null;
         this.words = stacks !== null && 'at' in stacks
             ? new Int32Array(around.buffer, stacks.at, LOW_PAGES / 32) : null;
-        this.running = held === null ? null : { ...createHeldReader(held), switchOnce };
+        this.running = held === null ? null : createHeldReader(held, switchOnce);
         this.forming = forming;
         forming?.begin(this, request);
         this.all = [...jobs];
@@ -437,8 +439,7 @@ export class Batch {
      * @returns {ReturnType<typeof formBatchBy>} */
     form(progress){
         const { all, firsts, claims, stops, forming } = this;
-        /** @type {Set<number>} */
-        const alone = new Set();
+        ALONE.clear();
         for (let index = 0; index < all.length; index++)
         {
             progress?.(index);
@@ -456,7 +457,7 @@ export class Batch {
             // One on a stub's page or a stack's may bring in other pages than the rest: what was
             // found of a callee for them is not so for it.
             this.apart = this.onStubs || this.onStack(entry >>> 12);
-            this.apart && alone.add(entry);
+            this.apart && ALONE.add(entry);
             if (again !== undefined)
             {
                 if (this.againByFormer(index, again))
@@ -489,7 +490,7 @@ export class Batch {
             this.giveWay(claims, before);
         }
         return { firsts, jobs: this.made, from: this.from, pages: this.pages, stops,
-            over: { formed: forming?.over(alone),
+            over: { formed: forming?.over(ALONE),
                 held: this.former === null ? undefined : this.held } };
     }
 

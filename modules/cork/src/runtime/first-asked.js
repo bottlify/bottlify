@@ -26,6 +26,12 @@ const NO_PAGES = new Set();
 
 /** How many addresses are kept that a translator found nothing at. */
 const NOTHING_CAP = 1 << 12;
+/** One asked for with all it will be told of, written over as it is asked, formed and published:
+ * a field put past those an object is made with has it made longer, some at a time. */
+const FIRST = Object.freeze({ first: true, entryTop: 0, cached: null, waited: true, stamp: 0,
+    region: null, registers: undefined, wide: false, narrow: false, floats: false,
+    frameFallback: 0, ownWindows: false, loose: false, wrapped: false, flat: false,
+    checked: false });
 
 /** @param {any} state */
 export function createFirstAsked(state){
@@ -34,7 +40,7 @@ export function createFirstAsked(state){
         profiling, ramOf, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
     const { barrenAdd, counts, dropped, freeTranslator, candidates,
-        precisionJob, precisionNow, refused, seamStops, stackPages, stampOf } = rt;
+        precisionInto, precisionNow, refused, seamStops, stackPages, stampOf } = rt;
     const registers = layout.bits === 64 ? 16 : 0;
     const claimed = createPagedWords(settings.run);
     /** @type {ReturnType<typeof createClaims> | null} */
@@ -42,6 +48,8 @@ export function createFirstAsked(state){
     let astray = false;
     /** Where a translator found nothing, once. @type {Set<number>} */
     const foundNothing = new Set();
+    /** How the job being put is compiled. */
+    const asOf = {};
     /** The batches asked of translators so far. */
     let asked = 0;
     /** Where the translators' claims lie, from the first batch asked of one; null where the
@@ -54,8 +62,14 @@ export function createFirstAsked(state){
             return null;
         }
         claims ??= createClaims(new Int32Array(buffer, at, length));
-        const before = rt.translators.flatMap(({ pending })=>
-            pending?.first?.request.around.claimed?.ticket ?? []);
+        /** @type {number[]} */
+        const before = [];
+        for (let k = 0; k < rt.translators.length; k++)
+        {
+            const { pending } = rt.translators[k];
+            const ticket = pending?.first?.request.around.claimed?.ticket;
+            ticket !== undefined && before.push(ticket);
+        }
         return { buffer, at, length, ticket: ticketOf(asked++), before };
     };
 
@@ -76,7 +90,12 @@ export function createFirstAsked(state){
             return null;
         }
         const { buffer } = run.memory;
-        if (held === null || held.buffer !== buffer || !sameTables(held, entries, facts))
+        if (held !== null)
+        {
+            // Grown, the memory has another: a page of a table lies where it did.
+            held.buffer = buffer;
+        }
+        if (held === null || !sameTables(held, entries, facts))
         {
             held = heldTables(entries, facts, buffer);
             allSeen = seesAll(held);
@@ -129,9 +148,9 @@ export function createFirstAsked(state){
     /** A candidate as the batch carries it until it is formed; one that runs and is formed
      * again carries what for (`again`).
      * @param {number} eip @param {number} entryTop */
-    const firstOf = (eip, entryTop)=>({ first: true, entryTop, cached: null, waited: true,
-        stamp: 0, region: { entry: eip, entries: [eip], pages: NO_PAGES },
-        ...registers === 0 ? {} : { registers: registersNow() } });
+    const firstOf = (eip, entryTop)=>({ ...FIRST, entryTop,
+        region: { entry: eip, entries: [eip], pages: NO_PAGES },
+        registers: registers === 0 ? undefined : registersNow() });
 
     /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */
     const askOf = metas=>{
@@ -155,7 +174,7 @@ export function createFirstAsked(state){
             {
                 one.checked ||= one.replaces.checked === true;
             }
-            putJob(entry, one.entryTop, one.checked, precisionJob(one), one,
+            putJob(entry, one.entryTop, one.checked, precisionInto(one, asOf), one,
                 seamStops.get(keyOf(entry, one.entryTop)));
         }
         return { fresh, request: {
@@ -169,7 +188,7 @@ export function createFirstAsked(state){
                     : codeShared === null ? { runs: stackPages.bounds }
                         : { at: codeShared.stacksAt },
                 stubs, claimed: claimsPlace(),
-                fresh: { checked: fresh.checked, ...precisionJob(fresh) },
+                fresh: precisionInto(fresh, { checked: fresh.checked }),
                 most: settings.maxBatchRegions } } };
     };
 
@@ -209,7 +228,11 @@ export function createFirstAsked(state){
      * @returns {{ metas: any[], batch: import('./emit-jobs.js').BuiltBatch }}
      */
     const formedApart = (metas, fresh, store, batch, { rows: firsts, stops })=>{
-        const kept = metas.filter(one=>one.first !== true);
+        const kept = [];
+        for (let i = 0; i < metas.length; i++)
+        {
+            metas[i].first !== true && kept.push(metas[i]);
+        }
         const known = kept.length;
         const { rows } = batch;
         let made = known;

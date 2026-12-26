@@ -52,6 +52,8 @@ function compilesShared(range){
 /** Lends a batch under way one range more, of so many bytes at least, or null.
  * @typedef {(bytes: number) => Uint8Array | null} Lend */
 
+/** Of a range no put reads. @type {never[]} */
+const NO_READS = [];
 /** The stretch a module is made in where it is to lie (`RustModule`), out of a batch's pieces.
  * @implements {Required<import('../emit-rust-module.js').ModuleRoom>} */
 class ModulePlace {
@@ -112,54 +114,71 @@ class ModulePlace {
  *     made goes into arrays of its own
  * @param {Lend} [lend]
  */
-export function piecesOf(ranges, keeps = false, lend = ()=>null){
-    const rests = [...ranges ?? []];
-    const room = {
-        needed: 0,
-        own: 0,
-        /** A region was left for want of room: the next batch has `needed` at least. */
-        short: false,
-        /** The longest stretch, for a module made where it is to lie (`RustModule`), or null.
-         * @returns {import('../emit-rust-module.js').ModuleRoom | null} */
-        whole(){
-            let longest = 0;
-            for (let i = 1; i < rests.length; i++)
+export const piecesOf = (ranges, keeps = false, lend = ()=>null)=>
+    new Pieces([...ranges ?? []], keeps, lend);
+
+class Pieces {
+    needed = 0;
+    own = 0;
+    /** A region was left for want of room: the next batch has `needed` at least. */
+    short = false;
+
+    /** @param {Uint8Array[]} rests @param {boolean} keeps @param {Lend} lend */
+    constructor(rests, keeps, lend){
+        this.rests = rests;
+        this.keeps = keeps;
+        this.lend = lend;
+    }
+
+    /** The longest stretch, for a module made where it is to lie (`RustModule`), or null.
+     * @returns {import('../emit-rust-module.js').ModuleRoom | null} */
+    whole(){
+        const { rests } = this;
+        const last = rests.length - 1;
+        if (last < 0)
+        {
+            this.short = true;
+            this.needed += PAGE_BYTES;
+            return null;
+        }
+        let longest = 0;
+        for (let i = 1; i <= last; i++)
+        {
+            longest = rests[i].length > rests[longest].length ? i : longest;
+        }
+        const range = rests[longest];
+        for (let i = longest; i < last; i++)
+        {
+            rests[i] = rests[i + 1];
+        }
+        rests.pop();
+        return new ModulePlace(range, this, rests, !this.keeps && compilesShared(range),
+            this.lend);
+    }
+
+    /** @param {number} length @returns {Uint8Array} */
+    take(length){
+        const { rests, keeps } = this;
+        const whole = Math.ceil(length / 8) * 8;
+        this.needed += whole;
+        let best = -1;
+        for (let i = 0; i < rests.length; i++)
+        {
+            if (rests[i].length >= whole
+                && (best < 0 || rests[i].length < rests[best].length))
             {
-                longest = rests[i].length > rests[longest].length ? i : longest;
+                best = i;
             }
-            const [range] = rests.splice(longest, 1);
-            if (range === undefined)
-            {
-                room.short = true;
-                room.needed += PAGE_BYTES;
-                return null;
-            }
-            return new ModulePlace(range, room, rests, !keeps && compilesShared(range), lend);
-        },
-        /** @param {number} length @returns {Uint8Array} */
-        take(length){
-            const whole = Math.ceil(length / 8) * 8;
-            room.needed += whole;
-            let best = -1;
-            for (let i = 0; i < rests.length; i++)
-            {
-                if (rests[i].length >= whole
-                    && (best < 0 || rests[i].length < rests[best].length))
-                {
-                    best = i;
-                }
-            }
-            if (best < 0 || keeps)
-            {
-                room.own += length;
-                return new Uint8Array(length);
-            }
-            const rest = rests[best];
-            rests[best] = rest.subarray(whole);
-            return rest.subarray(0, length);
-        },
-    };
-    return room;
+        }
+        if (best < 0 || keeps)
+        {
+            this.own += length;
+            return new Uint8Array(length);
+        }
+        const rest = rests[best];
+        rests[best] = rest.subarray(whole);
+        return rest.subarray(0, length);
+    }
 }
 
 /**
@@ -287,17 +306,34 @@ export function createBatchRooms(run, refused, clock = ()=>0){
      * @param {Uint8Array} range
      */
     const giveBack = range=>{
-        queueMicrotask(async()=>{
-            await Promise.all(lent.get(range.byteOffset)?.reads ?? []);
-            try
-            {
-                giveNow(range);
-            }
-            catch (e){
-                // A run closed meanwhile took its ranges with it.
-                refused(String(e));
-            }
-        });
+        // One turn's go back together: a batch has several.
+        going.push(range) === 1 && queueMicrotask(giveGoing);
+    };
+    /** @type {Uint8Array[]} */
+    const going = [];
+    const giveGoing = ()=>{
+        while (going.length > 0)
+        {
+            const range = /** @type {Uint8Array} */ (going.pop());
+            const reads = lent.get(range.byteOffset)?.reads ?? NO_READS;
+            reads.length === 0 ? giveOrSay(range) : giveOnceRead(range, reads);
+        }
+    };
+    /** @param {Uint8Array} range @param {Promise<unknown>[]} reads */
+    const giveOnceRead = async(range, reads)=>{
+        await Promise.all(reads);
+        giveOrSay(range);
+    };
+    /** @param {Uint8Array} range */
+    const giveOrSay = range=>{
+        try
+        {
+            giveNow(range);
+        }
+        catch (e){
+            // A run closed meanwhile took its ranges with it.
+            refused(String(e));
+        }
     };
     return {
         /** Room for a module made on this thread and published in this turn.

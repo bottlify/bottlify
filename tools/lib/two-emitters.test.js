@@ -141,7 +141,7 @@ const CHANGES = {
         return true;
     },
     'what it was emitted under': built=>{ built.options += '0'; },
-    'a function\'s bytes': ({ bodies = [] })=>{ bodies[0].bytes++; },
+    'a function\'s bytes': ({ bodies = [] })=>{ bodies[1]++; },
 };
 
 /** Batches till one was changed: which has what a change needs moves with the corpus and layouts.

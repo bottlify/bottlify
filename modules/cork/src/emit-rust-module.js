@@ -17,6 +17,7 @@ import { NO_STRETCH, ROOM } from './runtime/emitters.js';
 import { wordAt } from './emit-rust.js';
 import { leftFor } from './emit-rust-regions.js';
 import { moduleUnder } from './emit/module-options.js';
+import { HeldUnder } from './runtime/held-under.js';
 
 /** By the word of a region's configuration, what of the module's context it has the index of. */
 const INDICES = Object.freeze({ materialise: 11, codeHit: 12, spanHit: 13, windowHit: 14,
@@ -24,6 +25,10 @@ const INDICES = Object.freeze({ materialise: 11, codeHit: 12, spanHit: 13, windo
     f64ToBcd: 25, round: 26, remainder: 27, trap: 36, rdtsc: 37, frameEntry: 39, x87Invalid: 44 });
 const MATH = Object.freeze({ sin: 28, cos: 29, tan: 30, atan2: 31, exp2m1: 32, log2: 33, log1p: 34,
     libm: 43 });
+const INDEX_NAMES = Object.keys(INDICES), INDEX_WORDS = Object.values(INDICES);
+const MATH_NAMES = Object.keys(MATH), MATH_WORDS = Object.values(MATH);
+/** The options of no region yet. */
+const NOTHING = Object.freeze({});
 const STATE_GLOBAL = 9, TABLES_GLOBAL = 10, CHECK_HOOK = 41, CHECK_CALLER = 42;
 /** Its end is laid out in the emitter's own room, which is to be longer then. */
 const NO_ROOM = `a module's end has no ${ROOM}`;
@@ -44,8 +49,7 @@ const NO_MOST = 0xffffffff;
 /** @typedef {ReturnType<typeof import('./emit-rust-told.js').rustEmitter>} Emitting */
 
 /**
- * Begins a batch's module, or says why it is the JavaScript's.
- *
+ * Begins a batch's module, or says why it is the JavaScript's. A thread's is one, begun again.
  * @param {Emitting} emitting  the thread's Rust @param {ModuleRoom} room
  * @param {import('../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {Parameters<typeof moduleUnder>[1]} features
@@ -54,34 +58,45 @@ const NO_MOST = 0xffffffff;
  * @returns {RustModule | string}
  */
 export function beginRustModule(emitting, room, layout, features, options, jobs){
-    const place = options.place === true ? jobs : 0;
+    emitting.modules ??= new HeldUnder((...under)=>moduleOf(emitting, ...under));
+    const module = emitting.modules.of(layout, features, options);
+    return typeof module === 'string' ? module : module.begin(room, jobs);
+}
+
+/** @param {Emitting} emitting @param {Parameters<typeof beginRustModule>[2]} layout
+ * @param {Parameters<typeof beginRustModule>[3]} features
+ * @param {Parameters<typeof beginRustModule>[4]} options */
+function moduleOf(emitting, layout, features, options){
     const { context, limits } = moduleUnder(layout, features, options.memory ?? {}, {
-        ...options, place, leaveOut: new Set(options.leaveOut ?? []) });
+        ...options, place: undefined, leaveOut: new Set(options.leaveOut ?? []) });
     const why = leftFor(context);
-    return why ?? new RustModule(emitting, room, context, limits, { place, jobs,
+    return why ?? new RustModule(emitting, context, limits, { placed: options.place === true,
         resume: options.resume === true && context.hash === true,
         firstCall: options.firstCallBytes ?? FIRST_CALL_BYTES });
 }
 
 export class RustModule {
     /**
-     * @param {Emitting} emitting @param {ModuleRoom} room @param {any} context
+     * @param {Emitting} emitting @param {any} context
      * @param {{ min: number, max?: number, shared: boolean }} limits
-     * @param {{ place: number, jobs: number, resume: boolean, firstCall: number }} shape
+     * @param {{ placed: boolean, resume: boolean, firstCall: number }} shape
      */
-    constructor({ rust, configure }, room, context, limits, { place, jobs, resume, firstCall }){
+    constructor({ rust, configure }, context, limits, { placed, resume, firstCall }){
         const { exports, bytes } = rust;
         this.rust = rust;
+        this.configure = configure;
         this.exports = exports;
-        this.room = room;
-        this.jobs = jobs;
+        /** @type {ModuleRoom} */
+        this.room = { at: 0, bytes: 0 };
+        this.limits = limits;
+        this.placed = placed;
+        this.firstCall = firstCall;
+        this.jobs = 0;
         this.ownBytes = this.copiesBytes = 0;
         this.bytes = bytes;
         this.view = new Uint32Array(bytes.buffer);
-        this.#reach();
         this.made = exports.module_made() >>> 0;
         const { layout } = context;
-        const { view } = this;
         /** As a batch's module has it (`BatchModule`). */
         this.m = this;
         /** What its regions are emitted under: a `ModuleContext`, this its module. */
@@ -93,54 +108,81 @@ export class RustModule {
         {
             context.moved = true;
         }
-        configure(context, {});
         const { hash: hashed, checkTransfers: check = false } = context;
-        const placed = hashed === true ? place : 0;
-        view.set([(limits.shared ? 1 : 0) | (hashed ? 2 : 0)
+        this.check = check;
+        /** The bits `module_begin` is told. */
+        this.shape = (limits.shared ? 1 : 0) | (hashed ? 2 : 0)
             | (context.trapPort !== undefined ? 4 : 0) | (check ? 8 : 0) | (resume ? 16 : 0)
             | (context.callReturn === true ? 32 : 0) | (context.profileCalls === true ? 64 : 0)
-            | (context.crossTailCalls === false ? 0 : 128),
-        limits.min, limits.max ?? NO_MOST, placed, firstCall, layout.tables + Tables.HASH,
-        layout.hashShift ?? 16], exports.module_at() >>> 0);
+            | (context.crossTailCalls === false ? 0 : 128);
+        /** As `ModuleFunctions.put` asks a module: the functions it may import, by their names,
+         * and how many are its own. */
+        this.functionFields = [...context.trapPort === undefined ? [] : ['trap'], ...IMPORTED,
+            ...check ? ['checkTransfer'] : []];
+        this.importedFunctions = this.functionFields.length;
+        const module = this;
+        this.functions = {
+            get length(){
+                return module.nextFunction - module.importedFunctions;
+            },
+            /** The Rust takes none of a region that failed. */
+            set length(_){},
+        };
+    }
+
+    /** Begins a batch's of so many jobs. @param {ModuleRoom} room @param {number} jobs */
+    begin(room, jobs){
+        const { exports, context, limits, placed, shape } = this;
+        const { layout, math } = context;
+        this.room = room;
+        this.jobs = jobs;
+        this.ownBytes = this.copiesBytes = 0;
+        this.nextFunction = 0;
+        this.#reach();
+        const { view } = this;
+        this.configure(context, NOTHING);
+        const at = exports.module_at() >>> 0;
+        view[at] = shape;
+        view[at + 1] = limits.min;
+        view[at + 2] = limits.max ?? NO_MOST;
+        view[at + 3] = context.hash === true && placed ? jobs : 0;
+        view[at + 4] = this.firstCall;
+        view[at + 5] = layout.tables + Tables.HASH;
+        view[at + 6] = layout.hashShift ?? 16;
         this.nextFunction = exports.module_begin(wordAt(room.at), room.bytes);
         const words = exports.config_at() >>> 0;
-        for (const [name, word] of Object.entries(INDICES))
+        for (let k = 0; k < INDEX_NAMES.length; k++)
         {
-            context[name] = view[words + word];
+            context[INDEX_NAMES[k]] = view[words + INDEX_WORDS[k]];
         }
-        for (const [name, word] of Object.entries(MATH))
+        for (let k = 0; k < MATH_NAMES.length; k++)
         {
-            context.math[name] = view[words + word];
+            math[MATH_NAMES[k]] = view[words + MATH_WORDS[k]];
         }
         if (layout.shared === true)
         {
             context.stateBase = view[words + STATE_GLOBAL];
             context.tablesBase = view[words + TABLES_GLOBAL];
         }
-        if (check)
+        if (this.check)
         {
             context.check = { hook: view[words + CHECK_HOOK], caller: view[words + CHECK_CALLER] };
         }
-        /** As `ModuleFunctions.put` asks a module: the functions it may import, by their names,
-         * and how many are its own. */
-        this.functionFields = [...context.trapPort === undefined ? [] : ['trap'], ...IMPORTED,
-            ...check ? ['checkTransfer'] : []];
-        this.importedFunctions = this.functionFields.length;
         if (exports.module_short(0, 0, 0, 0) >>> 0 === NEVER)
         {
             throw new Error(NO_ROOM);
         }
-    }
-
-    get functions(){
-        return { length: this.nextFunction - this.importedFunctions };
+        return this;
     }
 
     /** The room's bytes and words, whose memory may have grown since. */
     #reach(){
         const { at, bytes } = this.room;
-        this.bytes = this.rust.bytesTo(at + bytes);
-        this.view = new Uint32Array(this.bytes.buffer);
+        if (at + bytes > this.bytes.length)
+        {
+            this.bytes = this.rust.bytesTo(at + bytes);
+            this.view = new Uint32Array(this.bytes.buffer);
+        }
     }
 
     /** Has the room be longer by `short` bytes; whether it is long enough. @param {number} short */

@@ -45,6 +45,13 @@ function granulesOf(start, end, each){
     }
 }
 
+function untold(){}
+/** Who is told of the granules now: `granulesOf` of each piece with no function made for it.
+ * @type {(page: number, from: number, to: number) => void} */
+let granule = untold;
+/** @param {number} start @param {number} end */
+const pieceGranules = (start, end)=>granulesOf(start, end, granule);
+
 /** @param {import('./spare-pages.js').WorkspaceRun | null} [run]  whose spare pages they lie in */
 export function createRegionFacts(run){
     const runs = createWordRuns(run);
@@ -161,8 +168,10 @@ export function createRegionFacts(run){
          */
         granules(facts, each){
             const at = facts & PAGE_MASK;
-            eachPiece(wordsAt(facts), at, at + HEADER, (start, end)=>
-                granulesOf(start, end, each));
+            granule = each;
+            eachPiece(wordsAt(facts), at, at + HEADER, pieceGranules);
+            // Whoever it was is of a runtime, which may go.
+            granule = untold;
         },
         /** The hash of the bytes it was formed of, as they are now.
          * @param {number} facts @param {(address: number) => number} read */

@@ -376,6 +376,11 @@ export function createRelink(state){
     const pagesFor = (pageSets, here = false)=>{
         if (here || isShared(ramOf.buffer))
         {
+            if (Array.isArray(pageSets) && pageSets.length === 0)
+            {
+                return { given: { ram: relinkPages(bufferNow(ramOf), layout, []) },
+                    transfer: [] };
+            }
             const pages = new Set();
             for (const set of pageSets)
             {

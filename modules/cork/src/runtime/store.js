@@ -1301,7 +1301,7 @@ export function createStore(state){
     const recordBefore = (step, store, eip, entryTop)=>{
         const known = step.known;
         step.absent = false;
-        if (store === null || known === undefined)
+        if (store === null || !known)
         {
             return null;
         }
@@ -1356,13 +1356,14 @@ export function createStore(state){
         {
             return true;
         }
-        const missing = (/** @type {boolean} */ anyTop)=>{
-            const key = candidateKey(eip, entryTop, anyTop);
-            const answer = step.known?.get(key);
-            return (answer !== undefined || typeof store.getNow !== 'function' ? answer
-                : store.getNow(key)) === null;
-        };
-        return missing(false) && missing(true);
+        return saysNone(step, store, candidateKey(eip, entryTop, false))
+            && saysNone(step, store, candidateKey(eip, entryTop, true));
+    };
+    /** @param {Forming} step @param {any} store @param {string} key */
+    const saysNone = (step, store, key)=>{
+        const answer = step.known?.get(key);
+        return (answer !== undefined || typeof store.getNow !== 'function' ? answer
+            : store.getNow(key)) === null;
     };
 
     /**

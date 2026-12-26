@@ -22,11 +22,21 @@ export function formationOf(region, targets){
     {
         return NO_FORMATION;
     }
-    return {
-        ...targets === undefined ? {} : { targets },
-        ...region.stops === undefined ? {} : { stops: region.stops },
-        ...region.bases === undefined ? {} : { bases: region.bases },
-    };
+    /** @type {{ targets?: typeof targets, stops?: number[], bases?: [number, number][] }} */
+    const formation = {};
+    if (targets !== undefined)
+    {
+        formation.targets = targets;
+    }
+    if (region.stops !== undefined)
+    {
+        formation.stops = region.stops;
+    }
+    if (region.bases !== undefined)
+    {
+        formation.bases = region.bases;
+    }
+    return formation;
 }
 
 /** The bases forming is told, by register. @param {[number, number][]} bases */

@@ -179,7 +179,8 @@ test('a run of one value stored in a memory64, a word at a time, as interpreted'
     {
         // A module the engine refuses throws here (`onLoss`).
         const { seen, emitters, regions } = await leaves(3, { worker: true, emitRust }, program,
-            Infinity, 32, 6 * 2 ** 30);
+            // On till it is translated, however busy the machine.
+            100, 32, 6 * 2 ** 30);
         assert.deepEqual(seen, model.seen);
         assert.ok(regions > 0, 'translated');
         emitRust && assert.ok(emitters.taken.regions > 0 && emitters.left.regions === 0);

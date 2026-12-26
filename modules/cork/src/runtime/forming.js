@@ -143,7 +143,16 @@ export function createForming(state){
         credit[1] = now;
         return credit[0];
     };
-    const hasCompile = ()=>toPublish.some(batch=>batch.compile.length > 0);
+    const hasCompile = ()=>{
+        for (let i = 0; i < toPublish.length; i++)
+        {
+            if (toPublish[i].compile.length > 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     const sendNext = ()=>{
         if (toPublish[0]?.ready === true || hasCompile() || forming !== null
             || owed > 0 && candidates.queued > 0 && (storedMayGo() || batchMayGo()))
@@ -572,6 +581,50 @@ export function createForming(state){
 
     /** The run's modes a store's keys say, as the candidates that wait were looked for. */
     let lookedModes = 0;
+    /** @param {any} stood  the region its record stands for, or null
+     * @param {any} record @param {number} eip @param {number} entryTop
+     * @param {ReturnType<ReturnType<typeof own>['formTogether']>} [together] */
+    const formedHere = (stood, record, eip, entryTop, together)=>{
+        const made = stood ?? (record === null ? own().formNew(eip, entryTop, together)
+            : own().formAt(eip, record.shape, together));
+        // Its summary is made here too, by tables of its own; kept, it is asked again.
+        rt.summaryOf(made, entryTop);
+        return made;
+    };
+    const noRegion = ()=>null;
+    /** For a run that profiles: a region formed here with no record, and how much of it ran.
+     * @param {any} region @param {number} eip @param {(address: number) => boolean} seen */
+    const noteFormedHere = (region, eip, seen)=>{
+        const callee = calleesBatched.has(eip);
+        const hulls = own().unrunHulls.filter(one=>one.entry !== eip
+            && eip >= one.from && eip < one.to);
+        const past = formedPast[hulls.some(one=>one.stops.has(eip)) ? 'stop'
+            : own().pastStops.has(eip) ? 'past' : hulls.length > 0 ? 'hull' : 'outside'];
+        past.regions++;
+        past.blocks += region.blocks.length;
+        past.bytes += region.blocks.reduce((/** @type {number} */ sum, /** @type {any} */ one)=>sum + one.end - one.start, 0);
+        for (const [at, reach] of reachesOf(region))
+        {
+            if (!formedReach.has(at))
+            {
+                const block = blockAt(region, at);
+                formedReach.set(at, [reach, seen(at), block === undefined ? 0
+                    : block.end - block.start, callee]);
+            }
+        }
+        for (const block of region.blocks)
+        {
+            if (!formedReach.has(block.start))
+            {
+                formedReach.set(block.start, [-1, seen(block.start),
+                    block.end - block.start, callee]);
+            }
+        }
+    };
+    /** @param {any} region @param {number} start */
+    const blockAt = (region, start)=>region.blocks.find((/** @type {any} */ block)=>
+        block.start === start);
+
     /**
      * Forms the batch `forming` holds from where it stopped, until it is whole
      * or the call has taken the credit, and then sends it on. A candidate is
@@ -607,10 +660,11 @@ export function createForming(state){
         }
         if (step.known === undefined)
         {
-            step.known = new Map();
-            if (store !== null && typeof store.getManyNow === 'function')
+            step.known = null;
+            if (store !== null)
             {
-                prefetch(step, store);
+                step.known = new Map();
+                typeof store.getManyNow === 'function' && prefetch(step, store);
             }
         }
         if (asks && askBefore(step, store, step.next, sendNext))
@@ -625,8 +679,9 @@ export function createForming(state){
         }
         // Nothing runs while this call forms, so its regions share what
         // decoding finds; the guest runs between two calls, which may write
-        // the code over.
-        const together = rt.former?.formTogether();
+        // the code over. Made with the first of them formed here: most are a translator's.
+        /** @type {ReturnType<ReturnType<typeof own>['formTogether']> | undefined} */
+        let together;
         for (; step.next < batch.length; step.next++)
         {
             if (step.next > first && (performance.now() >= until || waitedFor()) || asking())
@@ -715,8 +770,8 @@ export function createForming(state){
                 covered.add(key);
                 continue;
             }
-            let region = regionOfRecord(record, eip);
-            if (region === null && rt.former === null)
+            const stood = regionOfRecord(record, eip);
+            if (stood === null && rt.former === null)
             {
                 if (record !== null)
                 {
@@ -729,48 +784,19 @@ export function createForming(state){
                     : askOther(step, key);
                 continue;
             }
-            region = rt.withTables(()=>{
-                const made = region ?? (record === null ? own().formNew(eip, entryTop, together)
-                    : own().formAt(eip, record.shape, together));
-                // Its summary is made here too, by tables of its own; kept, it is asked again.
-                rt.summaryOf(made, entryTop);
-                return made;
-            }, ()=>null);
+            if (stood === null)
+            {
+                together ??= own().formTogether();
+            }
+            const region = rt.withTables(formedHere, noRegion, stood, record, eip, entryTop,
+                together);
             if (region === null)
             {
                 stays || rt.askWithRoom(eip, entryTop);
                 continue;
             }
-            const { seen } = rt;
-            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
-                && record === null)
-            {
-                const callee = calleesBatched.has(eip);
-                const hulls = own().unrunHulls.filter(one=>one.entry !== eip
-                    && eip >= one.from && eip < one.to);
-                const past = formedPast[hulls.some(one=>one.stops.has(eip)) ? 'stop'
-                    : own().pastStops.has(eip) ? 'past' : hulls.length > 0 ? 'hull' : 'outside'];
-                past.regions++;
-                past.blocks += region.blocks.length;
-                past.bytes += region.blocks.reduce((sum, one)=>sum + one.end - one.start, 0);
-                for (const [at, reach] of reachesOf(region))
-                {
-                    if (!formedReach.has(at))
-                    {
-                        const block = region.blocks.find(one=>one.start === at);
-                        formedReach.set(at, [reach, seen(at), block === undefined ? 0
-                            : block.end - block.start, callee]);
-                    }
-                }
-                for (const block of region.blocks)
-                {
-                    if (!formedReach.has(block.start))
-                    {
-                        formedReach.set(block.start, [-1, seen(block.start),
-                            block.end - block.start, callee]);
-                    }
-                }
-            }
+            import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && record === null
+                && rt.seen !== null && noteFormedHere(region, eip, rt.seen);
             // What the region calls directly lands in the same batch, so
             // the call and the return transfer without a miss -- each
             // callee at the top the call site has, which the tracker
@@ -799,7 +825,7 @@ export function createForming(state){
             // region reaches code below the entry.
             // One a record stands for was stored with an entry that runs.
             const entryBlock = /** @type {import('./summary.js').SummedRegion} */ (region)
-                .summary !== undefined ? null : region.blocks.find(block=>block.start === eip);
+                .summary !== undefined ? null : blockAt(region, eip);
             if (entryBlock !== null
                 && (entryBlock === undefined || own().instructionCount(entryBlock) === 0))
             {
@@ -941,7 +967,7 @@ export function createForming(state){
             }
             finish(whole, store);
             sendNext();
-        }, step.known);
+        }, step.known ?? undefined);
         counts.lookupMs += clock() - lookupAt;
         return 0;
     };

@@ -145,7 +145,7 @@ for (const [bits, apart] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [
                 assert.ok(plain.batch.module.buffer instanceof ArrayBuffer);
                 // Every piece an array of its own: what a range holding all of it comes to.
                 const single = piecesOf(null);
-                const arms = [arm('here', rooms.here), arm('single', single.take)];
+                const arms = [arm('here', rooms.here), arm('single', length=>single.take(length))];
                 // Room for all of it, ranges it outgrows part of the way, and scraps.
                 for (const cut of [Infinity, fits * PAGE_BYTES, 5000])
                 {
@@ -155,7 +155,7 @@ for (const [bits, apart] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [
                         ? ranges.flatMap(range=>[range.subarray(0, 4096),
                             range.subarray(4096, 4096 + 20000), range.subarray(24096)])
                         : ranges.map(range=>range.subarray(0, cut)));
-                    const made = arm('pieces', pieces.take);
+                    const made = arm('pieces', length=>pieces.take(length));
                     arms.push(made);
                     assert.equal(pieces.needed, single.needed, 'as many bytes wherever they lie');
                     rooms.answered(ranges, jobs.length, pieces);
