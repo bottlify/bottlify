@@ -2799,7 +2799,7 @@ export function createRecording(options){
         const filling = readbacks.get(into);
         if (coming && (filling === undefined || filling === coming.filled))
         {
-            coming.moves.push(...moves);
+            moves.forEach(move=>coming.moves.push(move));
             return filledLater(into, coming.filled, moves);
         }
         if (filling === undefined)
@@ -3635,8 +3635,8 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             try
             {
                 // A Reset follows the recording's count of the objects the program holds.
-                answer = playing === 'Reset' ? target.Reset(...args, call.allocCount > 0)
-                    : target[playing](...args);
+                answer = target[playing].apply(target, playing === 'Reset'
+                    ? args.concat(call.allocCount > 0) : args);
                 remaining = call.allocCount - allocated;
             }
             catch (e){

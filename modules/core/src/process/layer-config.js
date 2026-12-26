@@ -47,7 +47,8 @@ export async function layerConfig(deps){
         engineCode, events, exitsAtFrameStart, fetchBundleBlocks, findModule, foreground, framed,
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
-        mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
+        mainStack, memorySize, modules,
+        modulesAtFrameStart, mouseHeld, options, processBits, ramLimit,
         programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
         showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
@@ -83,7 +84,10 @@ export async function layerConfig(deps){
                 cpu().instructionCount() - retiredAtFrameStart.value);
             journal().note('interpreted',
                 cpu().interpretedSteps() - interpretedAtFrameStart.value);
-            // Translating on this thread, inside the guest's slices: only where
+            // Counted over the frame and not over this thread's turns: another executor
+            // makes its modules between them too.
+            journal().compiled(cpu().compiledModules() - modulesAtFrameStart.value);
+            // Translating on the executors' threads, inside the guest's slices: only where
             // it is measured (the translator's `timings`).
             const translated = cpu().translateMs();
             if (translated !== null)
@@ -112,6 +116,7 @@ export async function layerConfig(deps){
         {
             retiredAtFrameStart.value = cpu().instructionCount();
             interpretedAtFrameStart.value = cpu().interpretedSteps();
+            modulesAtFrameStart.value = cpu().compiledModules();
             translateAtFrameStart.value = cpu().translateMs() ?? 0;
             exitsAtFrameStart.value = cpu().translatedExits();
             writtenAtFrameStart.value = cpu().hostWrittenBytes();
@@ -876,7 +881,8 @@ export async function layerConfig(deps){
             asyncKeyState: key=>core().api('input')?.asyncKeyState?.(key) ?? 0,
             // The whole keyboard, as GetKeyboardState fills its caller's array:
             // the same state GetKeyState reads one key at a time.
-            keyboardState: ()=>core().api('input')?.keyboardState?.() ?? null,
+            keyboardState: (/** @type {Uint8Array} */ into)=>
+                core().api('input')?.keyboardState?.(into) ?? null,
             // The same reporter the graphics layer gets: a Win32 function that
             // accepts a flag it does not act on owes the reader the same
             // warning as a Direct3D state that is stored and unused.

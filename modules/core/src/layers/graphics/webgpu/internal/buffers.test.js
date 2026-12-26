@@ -686,7 +686,7 @@ test('a buffer\'s copy on the processor lies in the run cache, held from its fir
     dynamic.unlock(lock);
     dynamic.flush();
     assert.deepEqual([...gpu.of('writeBuffer').at(-1).bytes.subarray(0, 4)], [7, 7, 7, 7]);
-    dynamic.release();
+    dynamic.release(()=>{});
     assert.equal(dynamic.held.shadow, 0, 'let go with the buffer');
 });
 

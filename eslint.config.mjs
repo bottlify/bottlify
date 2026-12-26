@@ -121,4 +121,16 @@ export default [
             'style/error-names': 'warn',
         },
     },
+    {
+        // What every call and every batch of a drawn frame goes through. JavaScriptCore, Safari's
+        // engine, makes a list of its own for each call given a spread one, and V8 none: no
+        // measurement in node or Chrome shows it.
+        files: ['modules/core/src/layers/graphics/remote/{replay,ring,wire,in-place,lending}.js'],
+        rules: {
+            'no-restricted-syntax': ['error', {
+                selector: 'CallExpression > SpreadElement.arguments',
+                message: 'a spread call makes a list in Safari each time: fn.apply(target, list)',
+            }],
+        },
+    },
 ];

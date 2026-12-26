@@ -411,6 +411,26 @@ export const WINMM_ORDINALS = Object.freeze({
 });
 
 /**
+ * Records to use again. Counted and not popped: an array emptied gives its storage up, and the
+ * next record put into it would make more than the record saved.
+ *
+ * @template T
+ * @param {() => T} make
+ */
+function pool(make){
+    /** @type {T[]} */
+    const kept = [];
+    let count = 0;
+    return {
+        take: ()=>(count > 0 ? kept[--count] : make()),
+        /** @param {T} one */
+        give(one){
+            kept[count++] = one;
+        },
+    };
+}
+
+/**
  * @param {WinmmHost} host
  */
 export function createWinmmFunctions(host){
@@ -556,6 +576,12 @@ export function createWinmmFunctions(host){
     /** @param {number} header @param {number} flags */
     const setFlags = (header, flags)=>guest.set32(header + WAVEHDR.dwFlags, flags);
 
+    /** Notices told and buffers played, for the next: a program that streams sound has one of
+     * each a buffer. Who is told reads a notice before it answers and keeps none of it. */
+    const spareNotices = pool(()=>/** @type {import('./notify.js').WaveNotice} */ ({ kind: 0,
+        target: 0, instance: 0, device: 0, message: 0, param: 0 }));
+    const spareBuffers = pool(()=>({ header: 0, at: 0, length: 0, fed: 0 }));
+
     /**
      * Records that the caller is owed a notification.
      *
@@ -572,17 +598,17 @@ export function createWinmmFunctions(host){
      * @param {WaveOut} device @param {number} message @param {number} param
      */
     const notice = (device, message, param)=>{
-        const owed = {
-            kind: device.callbackKind,
-            target: device.callbackTarget,
-            instance: device.callbackInstance,
-            device: device.handle,
-            message,
-            param,
-        };
+        const owed = spareNotices.take();
+        owed.kind = device.callbackKind;
+        owed.target = device.callbackTarget;
+        owed.instance = device.callbackInstance;
+        owed.device = device.handle;
+        owed.message = message;
+        owed.param = param;
         if (host.deliverDone && message === MM_WOM_DONE && owed.kind === CALLBACK_FUNCTION)
         {
             host.deliverDone(owed);
+            spareNotices.give(owed);
             return;
         }
         device.pending.push(owed);
@@ -664,6 +690,8 @@ export function createWinmmFunctions(host){
             }
             device.pending.shift();
             const answer = notify(next, asked);
+            // Read by now: a routine is handed its arguments, not the notice.
+            spareNotices.give(next);
             if (typeof (/** @type {any} */ (answer))?.then === 'function')
             {
                 return tellOn(/** @type {any} */ (answer), notify, device, result, asked);
@@ -727,6 +755,7 @@ export function createWinmmFunctions(host){
             device.retired++;
             device.bytesRetired += done.length;
             notice(device, MM_WOM_DONE, done.header);
+            spareBuffers.give(done);
         }
         if (device.queue.length === 0)
         {
@@ -1417,7 +1446,12 @@ export function createWinmmFunctions(host){
                     device.sinceMs = host.now();
                     device.playedBytes = 0;
                 }
-                device.queue.push({ header: at, at: data, length, fed: 0 });
+                const queued = spareBuffers.take();
+                queued.header = at;
+                queued.at = data;
+                queued.length = length;
+                queued.fed = 0;
+                device.queue.push(queued);
                 device.written++;
                 device.bytesWritten += length;
                 // Read where it lies: what the track has no room for yet is read as it
