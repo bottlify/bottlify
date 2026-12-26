@@ -11,7 +11,6 @@
  * bytes as `prepareModule` and `ModuleBuilder` make.
  */
 
-import { FIRST_CALL_BYTES } from './runtime/compiled-ahead.js';
 import { Tables } from './runtime/layout.js';
 import { ROOM } from './runtime/emitters.js';
 import { leftFor } from './emit-rust-regions.js';
@@ -56,17 +55,16 @@ export function beginRustModule(emitting, room, layout, features, options, jobs)
         ...options, place, leaveOut: new Set(options.leaveOut ?? []) });
     const why = leftFor(context);
     return why ?? new RustModule(emitting, room, context, limits, { place, jobs,
-        resume: options.resume === true && context.hash === true,
-        firstCall: options.firstCallBytes ?? FIRST_CALL_BYTES });
+        resume: options.resume === true && context.hash === true });
 }
 
 export class RustModule {
     /**
      * @param {Emitting} emitting @param {ModuleRoom} room @param {any} context
      * @param {{ min: number, max?: number, shared: boolean }} limits
-     * @param {{ place: number, jobs: number, resume: boolean, firstCall: number }} shape
+     * @param {{ place: number, jobs: number, resume: boolean }} shape
      */
-    constructor({ rust, configure }, room, context, limits, { place, jobs, resume, firstCall }){
+    constructor({ rust, configure }, room, context, limits, { place, jobs, resume }){
         const { exports, bytes } = rust;
         this.rust = rust;
         this.exports = exports;
@@ -97,7 +95,7 @@ export class RustModule {
             | (context.trapPort !== undefined ? 4 : 0) | (check ? 8 : 0) | (resume ? 16 : 0)
             | (context.callReturn === true ? 32 : 0) | (context.profileCalls === true ? 64 : 0)
             | (context.crossTailCalls === false ? 0 : 128),
-        limits.min, limits.max ?? NO_MOST, placed, firstCall, layout.tables + Tables.HASH,
+        limits.min, limits.max ?? NO_MOST, placed, layout.tables + Tables.HASH,
         layout.hashShift ?? 16], exports.module_at() >>> 2);
         this.nextFunction = exports.module_begin(room.at, room.bytes);
         const words = exports.config_at() >>> 2;

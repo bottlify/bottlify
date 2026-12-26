@@ -644,13 +644,13 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                     const told = structuredClone(formed);
                     formedAll();
                     const once = apart?.told.formed.regions;
-                    const { module, rows, bodies } = relinkBatch({ jobs: formed.jobs,
+                    const { module, rows, firstCalls } = relinkBatch({ jobs: formed.jobs,
                         ram: { ...ram, pages: formed.pages }, form }, layout, features, options,
                     undefined, over, apart);
                     bytes.set(code, ram.ramBase + at);
                     again.set(apart, (again.get(apart) ?? 0) + apart?.told.formed.regions - once);
                     return { told, module: Buffer.from(module), rows: structuredClone(rows),
-                        bodies };
+                        firstCalls };
                 };
                 const wanted = batch(null);
                 arms.forEach((arm, k)=>{
@@ -662,7 +662,7 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                         readsAll(one, wanted.told.jobs[n]));
                     assert.deepEqual(got.told, wanted.told, what);
                     assert.deepEqual(got.rows, wanted.rows, what);
-                    assert.deepEqual(got.bodies, wanted.bodies, what);
+                    assert.deepEqual(got.firstCalls, wanted.firstCalls, what);
                     assert.ok(got.module.equals(wanted.module), `${what}: the module`);
                 });
                 const { firsts, stops } = wanted.told;
