@@ -549,23 +549,28 @@ function readsAll(got, wanted){
         ...got.summary.slice(mine.from + mine.length)]);
 }
 
-test('a translator\'s batch: what is told of its regions, its module and rows are the same',
-    async t=>{
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test('a translator\'s batch: what is told of its regions, its module and rows are the same, '
+        + `${bits} bits`, async t=>{
         const run = /** @type {any} */ (await createMemory({ memory: { hot: 64 << 20 } }));
         const entries = createEntries({ run });
         const facts = createRegionFacts(run);
-        const ram = { buffer: run.memory.buffer, tables: 0, mmu: run.place(1 << 18),
-            pageFlags: run.place(1 << 20),
+        const ram = { buffer: run.memory.buffer, tables: 0, mmu: run.place(1 << 19),
+            pageFlags: run.place(1 << 21),
             entryBytes: undefined, ramBase: run.place(5 << 20), codeBase: 0, pages: [] };
         const [seenAt, bitsAt, claimsAt] = [1 << 12, 1 << 17, 1 << 16].map(size=>run.place(size));
         const emitterIn = (/** @type {number} */ room)=>
-            rustEmitter(run.memory, run.place(room), MODULE, { room, guest: true });
+            rustEmitter(run.memory, run.place(room), MODULE, { room, guest: true,
+                widths: [bits] });
         const rust = emitterIn(RUST_MOST);
         const buffer = ram.buffer = run.memory.buffer;
         const bytes = new Uint8Array(buffer);
         let next = random(4242);
         const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
-        const { layout, features, options, job } = batchOptions(SETS[0]);
+        const long = bits === 64, mode = long ? { mode: MODE_64 } : {};
+        const { layout: usual, features, options, job } = batchOptions(SETS[0]);
+        const layout = long ? ownLayout({ ramSize: 16 << 20, ramBase: 0, bits }) : usual;
         const met = { made: 0, covered: 0, nothing: 0, brought: 0, unrun: 0, held: 0, stubs: 0,
             unformed: 0, again: 0, missed: 0, refused: 0, empty: 0 };
         /** By arm, the regions it formed once more to emit them. @type {Map<any, number>} */
@@ -581,16 +586,23 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
             {
                 // Each fifth a loop round a switch, the loop held by a region of a block or two.
                 const most = seed % 5 === 0 ? 1 + pick(20) : 128;
-                const { code, at, beside } = most < 128 ? switchLoop(most, 1 + pick(16), [])
-                    : /** @type {Case} */ (flowProgram(seed));
+                const { code, at, beside, under } = most < 128 && !long
+                    ? switchLoop(most, 1 + pick(16), [])
+                    : /** @type {Case} */ (flowProgram(seed, bits));
+                // Its code past the first 4 GiB, by the tables of there.
+                ram.codeBase = long && seed % 2 === 0 ? 2 ** 32 : 0;
+                const flagsAt = ram.pageFlags + ram.codeBase / 4096;
+                const registers = long ? Array.from({ length: 16 }, (_, reg)=>
+                    under?.bases?.find(([one])=>one === reg)?.[1] ?? null) : undefined;
                 // Each third finds a runtime's functions among its own.
-                const form = { maxBlocks: most, leafCalls: true, ...seed % 3 > 0 ? {}
-                    : { helpers: withHelpers({ name: '', code, at, entry: at }, pick).helpers } };
+                const form = { ...mode, maxBlocks: most, leafCalls: true, ...seed % 3 > 0 ? {}
+                    : { helpers: withHelpers({ name: '', code, at, entry: at, bits },
+                        pick).helpers } };
                 bytes.set(code, ram.ramBase + at);
                 const first = at >>> 12, count = (code.length >>> 12) + 1;
                 for (let page = first; page < first + count; page++)
                 {
-                    bytes[ram.pageFlags + page] = pick(12) === 0 ? PageFlag.VOLATILE : 0;
+                    bytes[flagsAt + page] = pick(12) === 0 ? PageFlag.VOLATILE : 0;
                 }
                 const start = ()=>(beside === undefined ? at + APART * pick(FUNCTIONS) : at);
                 for (let k = 0; k < 1 << 12; k++)
@@ -601,20 +613,21 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                 const slots = Array.from({ length: beside?.length ?? pick(6) }, (_, k)=>{
                     const region = formRegion(address=>code[address - at] ?? 0,
                         beside?.[k] ?? start(),
-                        { maxBlocks: beside === undefined ? 128 : 1 + pick(2) });
+                        { ...mode, maxBlocks: beside === undefined ? 128 : 1 + pick(2) });
                     const place = facts.put(summaryOf(region, 0), builtWords({}), 0);
                     const its = region.entries.filter(one=>entries.entryOf(one, ANY_TOP) < 0)
                         .map((one, i)=>entries.add(one, ()=>0, i, ANY_TOP));
                     its.forEach(slot=>entries.hold(slot, place));
                     return { its, place };
                 });
-                const jobs = Array.from({ length: 1 + pick(10) }, ()=>({ ...job,
+                const jobs = Array.from({ length: 1 + pick(10) }, ()=>({ ...job, registers,
                     entry: start() + (pick(8) === 0 ? pick(40) : 0),
                     entryTop: pick(3) === 0 ? pick(8) : 0, checked: pick(2) === 0,
                     ...pick(6) === 0 ? { seam: start() } : {} }));
                 // Some run, and are formed again for where their calls were seen to go.
                 const running = jobs.filter(()=>pick(4) === 0).map(one=>{
-                    const { blocks } = formRegion(address=>code[address - at] ?? 0, one.entry);
+                    const { blocks } = formRegion(address=>code[address - at] ?? 0, one.entry,
+                        mode);
                     const places = blocks.flatMap(({ start: from, exit })=>[from, ...exit.targets]);
                     const sites = blocks.flatMap(({ exit, instructions })=>
                         (exit.kind === 'indirect' || exit.kind === 'call' || exit.kind === 'jcc')
@@ -685,6 +698,22 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                 });
             }
         };
+        if (long)
+        {
+            // None is emitted in Rust yet: the JavaScript emits what was formed here.
+            // One that holds none forms each again as its job says, and comes as far with it.
+            const bare = emitterIn(RUST_MOST);
+            bare.former.hold = ()=>0;
+            play([rust, bare], ()=>{});
+            assert.equal(again.get(rust), 0, 'each formed once');
+            assert.ok(Number(again.get(bare)) >= 1000, 'each formed again');
+            assert.deepEqual([...bare.told.why], [...rust.told.why], 'and the same');
+            const formed = [...rust.told.why].filter(([why])=>!/^(long mode|shape)/.test(why));
+            assert.deepEqual(formed, [], 'each formed here');
+            t.diagnostic(JSON.stringify(met));
+            assert.ok(Object.values(met).every(count=>count >= 20), JSON.stringify(met));
+            return;
+        }
         // The code is written once all are formed: those held are emitted as they were then, and
         // none is formed again.
         play([rust], (_, at, length)=>{
@@ -720,3 +749,4 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
         assert.ok(Object.values(met).every(count=>count >= 20), JSON.stringify(met));
         assert.deepEqual([...rust.told.why], [['shape', met.empty]], 'only those with no code');
     });
+}

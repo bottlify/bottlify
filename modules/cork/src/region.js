@@ -142,7 +142,8 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  * @property {true} [full]  a cap left code out of it
  * @property {true} [moved]  what its stops form may be another: code was taken after it was
  *                                       left out (`ran`), and in the order they take it a cap
- *                                       may be met; or left out where a cap had cut a block
+ *                                       may be met, or a switch's table found; or left out where
+ *                                       a cap had cut a block
  * @property {{ bits: 32 | 64 }} [mode]  formed without records: the decoder's, to decode a
  *                                       block's again (`recorded`)
  */
@@ -2715,6 +2716,8 @@ function newForming(){
     /** Whether one that waited was taken after all, and whether a cap left something out. */
     let late = false;
     let capped = false;
+    /** Whether a switch's table was looked for: it is found by the blocks met before it. */
+    let sought = false;
     /** The blocks and bytes a callee's are judged by, the least of the caps. */
     const leastRoom = { blocks: 0, bytes: 0 };
     /** Whether a cap was met, or may be with the same code taken in another order: not where
@@ -2916,6 +2919,7 @@ function newForming(){
             block.instructions.length = written;
         }
         looks.start(block, source, mode);
+        sought = true;
         return wide ? switchTable64(read, block, met, looks, switchEntries,
             told === undefined ? undefined : baseOf)
             : switchTable(read, block, met, looks, switchEntries);
@@ -3192,7 +3196,7 @@ function newForming(){
         ran = hasRun;
         waiting.length = shut.length = 0;
         judged = open = false;
-        late = capped = false;
+        late = capped = sought = false;
         leastRoom.blocks = Math.min(maxBlocks, BLOCK_LIMIT);
         leastRoom.bytes = maxBytes;
         first = entry;
@@ -3652,7 +3656,7 @@ function newForming(){
         {
             region.full = true;
         }
-        if (late && pastCaps() || full && cutAtStop(ordered, stopsKept))
+        if (late && (sought || pastCaps()) || full && cutAtStop(ordered, stopsKept))
         {
             region.moved = true;
         }

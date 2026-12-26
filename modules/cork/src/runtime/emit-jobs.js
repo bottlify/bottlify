@@ -370,8 +370,7 @@ export function relinkBatchBy(by, { jobs, pages, ram, form, formable, from }, la
                     return made;
                 }
             }
-            if (job.bases !== undefined
-                || !asSaid(ram, form, job, job.formable ?? formable ?? ram.pages))
+            if (!asSaid(ram, form, job, job.formable ?? formable ?? ram.pages))
             {
                 return null;
             }
