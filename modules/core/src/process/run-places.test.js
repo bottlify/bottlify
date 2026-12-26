@@ -38,11 +38,11 @@ test('each range beside the frames and the cache, asked and touched, a long one\
     assert.deepEqual([above, length], [0, run.memory.buffer.byteLength], 'no window');
     const windowed = await createMemory({ memory: { hot: 64 * MIB, window: 40 * MIB },
         threads: 4 });
-    // Sixteen MiB lie below the homes.
+    // Eight MiB lie below the homes.
     const before64 = runPlaces(windowed).above;
-    windowed.place(12 * MIB);
-    windowed.place(12 * MIB);
-    assert.equal(runPlaces(windowed).above - before64, 12 * MIB);
+    windowed.place(6 * MIB);
+    windowed.place(6 * MIB);
+    assert.equal(runPlaces(windowed).above - before64, 6 * MIB);
     windowed.close();
     assert.equal(now.free + now.frames + now.cache + now.taken + now.placed,
         run.pages.count * 65536);
