@@ -564,7 +564,7 @@ export function createCodeWrites(state){
     const pageLimit = (layout.space ?? 2 ** 32) / GUEST_PAGE;
     const lastPage = pageOf(pageLimit * GUEST_PAGE - 1);
     /**
-     * The pages of `[address, address + length)` written since they were
+     * The pages from `first` to `last` written since they were
      * armed, or never armed, each armed from now: a store finds an armed
      * page by the flag its page check already reads (`PageFlag.WATCH`),
      * and only its first store after the arming does more than any store
@@ -577,17 +577,14 @@ export function createCodeWrites(state){
      * The pages go into `written` from its start and the answer is how many: the list
      * keeps its room, as emptying it (length 0) dropped its store at each clean look.
      *
-     * @param {number} address @param {number} length
+     * @param {number} first @param {number} last  pages: an address past 2^30 is an object to V8
      * @param {number[]} written  filled from its start; past the count it is stale
      * @param {(page: number, last: number) => number} [untested]  the first page of a range
      *     whose stores go untested in any runtime sharing the flags (`untestedFrom`)
      * @returns {number}  how many pages
      */
-    const takeWrites = (address, length, written, untested)=>{
+    const takeWrites = (first, last, written, untested)=>{
         const stacks = untested ?? untestedFrom;
-        const start = address < 0 ? address >>> 0 : address;
-        const first = pageOf(start);
-        const last = pageOf(start + Math.max(length, 1) - 1);
         // An unaddressable tail cannot be armed. Always report it as changed.
         const end = Math.min(last, lastPage);
         let count = 0;

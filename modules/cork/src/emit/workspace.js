@@ -667,8 +667,11 @@ export const WORKER_WORKSPACE_BYTES = 512 * 1024;
 export function placeWorkerWorkspace(memory, offset, bytes){
     // One buffer for the memory however it grows: by its buffer of the moment the same range was
     // another's after each growth, and all a translator keeps between batches was made anew.
-    placeWorkspace(bufferReaching(memory, offset + bytes), offset, bytes, noLonger, ()=>{});
+    placeWorkspace(bufferReaching(memory, offset + bytes), offset, bytes, noLonger, keeps);
 }
+
+/** A worker's `give`: the range is its runtime's thread's to give back. */
+const keeps = ()=>{};
 
 /** A worker's `grow`. @type {Grow} */
 const noLonger = wanted=>{

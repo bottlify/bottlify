@@ -102,7 +102,8 @@ test('a look at the write marks answers the pages a look at each one does, and l
             }
             else
             {
-                const count = /** @type {any} */ (one.runtime).takeWrites(address, length, written);
+                const count = /** @type {any} */ (one.runtime).takeWrites(pageOf(address),
+                    pageOf(address + Math.max(length, 1) - 1), written);
                 const wanted = pageByPage(other, address, length);
                 assert.deepEqual(written.slice(0, count), wanted,
                     `seed ${seed}, step ${step}: 0x${address.toString(16)}+${length}`);
@@ -164,7 +165,7 @@ test('a store another thread makes while a look passes is found by that look or 
         {
             // What was made before the look began is in it, or was in the one before.
             const made = logs.map(log=>Atomics.load(log, 0));
-            const count = /** @type {any} */ (runtime).takeWrites(FIRST * 4096, PAGES * 4096,
+            const count = /** @type {any} */ (runtime).takeWrites(FIRST, FIRST + PAGES - 1,
                 written);
             const now = new Set(written.slice(0, count));
             logs.forEach((log, thread)=>{

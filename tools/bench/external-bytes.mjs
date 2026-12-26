@@ -13,7 +13,8 @@
 import { createMemory } from '@bottlify/cellar';
 import { createCacheTranslationStore } from '../../modules/core/src/layers/cpu/internal/translation-store.js';
 import { openRunCache } from '../../modules/core/src/process/run-cache.js';
-import { createBatchRooms, piecesOf } from '../../modules/cork/src/runtime/batch-rooms.js';
+import { piecesOf } from '../../modules/cork/src/runtime/batch-pieces.js';
+import { createBatchRooms } from '../../modules/cork/src/runtime/batch-rooms.js';
 import { allOk } from '../../modules/cork/src/runtime/batch-rows.js';
 import { CACHE_VERSION, moduleDigest, packRegion } from '../../modules/cork/src/runtime/cache.js';
 import * as recordFrames from '../../modules/cork/src/runtime/record-frame.js';
