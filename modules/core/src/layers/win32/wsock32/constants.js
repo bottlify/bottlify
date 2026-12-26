@@ -112,15 +112,29 @@ export const AF_INET6 = 23;
 export const FROM_PROTOCOL_INFO = -1;
 
 /**
- * WSAPROTOCOL_INFOA, as far as WSASocket reads it: the family, type and
- * protocol, after four service flags, the provider flags, its GUID, the
- * catalogue entry, the protocol chain and the version.
+ * WSAPROTOCOL_INFO, the description of a protocol the catalogue lists and
+ * WSASocket takes: its name's 256 characters come last, of either width.
  */
-export const WSAPROTOCOL_INFO = Object.freeze({
-    iAddressFamily: 76,
-    iSocketType: 88,
-    iProtocol: 92,
-});
+export const WSAPROTOCOL_INFO = struct([['dwServiceFlags1', 'u32'], ['dwServiceFlags2', 'u32'],
+    ['dwServiceFlags3', 'u32'], ['dwServiceFlags4', 'u32'], ['dwProviderFlags', 'u32'],
+    ['ProviderId', 'u8', 16], ['dwCatalogEntryId', 'u32'], ['ChainLen', 'i32'],
+    ['ChainEntries', 'u32', 7], ['iVersion', 'i32'], ['iAddressFamily', 'i32'],
+    ['iMaxSockAddr', 'i32'], ['iMinSockAddr', 'i32'], ['iSocketType', 'i32'], ['iProtocol', 'i32'],
+    ['iProtocolMaxOffset', 'i32'], ['iNetworkByteOrder', 'i32'], ['iSecurityScheme', 'i32'],
+    ['dwMessageSize', 'u32'], ['dwProviderReserved', 'u32'], ['szProtocol', 'tchar', 256]]);
+
+/** WSABUF, one piece of what a call sends or receives. */
+export const WSABUF = struct([['len', 'u32'], ['buf', 'ptr']]);
+
+/** WSAMSG, WSASendMsg's arguments in one. */
+export const WSAMSG = struct([['name', 'ptr'], ['namelen', 'i32'], ['lpBuffers', 'ptr'],
+    ['dwBufferCount', 'u32'], ['Control', WSABUF], ['dwFlags', 'u32']]);
+
+/** SOCKET_ADDRESS: where a sockaddr of either family lies, and its bytes. */
+export const SOCKET_ADDRESS = struct([['lpSockaddr', 'ptr'], ['iSockaddrLength', 'i32']]);
+
+/** SOCKET_ADDRESS_LIST, as far as its one address goes. */
+export const SOCKET_ADDRESS_LIST = struct([['iAddressCount', 'i32'], [null, SOCKET_ADDRESS]]);
 
 /** ADDRINFOA, which getaddrinfo answers a list of; a node's address follows it here. */
 export const ADDRINFO = struct([['ai_flags', 'i32'], ['ai_family', 'i32'], ['ai_socktype', 'i32'],

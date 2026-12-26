@@ -37,7 +37,8 @@ import {
     FROM_PROTOCOL_INFO, HOSTENT, INADDR_ANY, INADDR_LOOPBACK, INADDR_NONE, INVALID_SOCKET,
     NI_DGRAM, NI_NAMEREQD, NI_NUMERICHOST, NI_NUMERICSERV, PROTOENT, SD_BOTH,
     SOCKET_ERROR, SOCK_DGRAM, SOCK_RAW, SOCK_RDM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
-    SO_TYPE, WSADESCRIPTION, WSAPROTOCOL_INFO, WSASYSSTATUS,
+    SOCKET_ADDRESS_LIST, SO_TYPE, WSABUF, WSADESCRIPTION, WSAMSG, WSAPROTOCOL_INFO,
+    WSASYSSTATUS,
     WSAEAFNOSUPPORT, WSAEFAULT, WSAEINVAL, WSAENOTSOCK, WSAEMSGSIZE, WSAEOPNOTSUPP,
     WSAESOCKTNOSUPPORT, WSAEWOULDBLOCK, WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSANO_DATA,
     WSANO_RECOVERY, WSATYPE_NOT_FOUND, WSA_INVALID_HANDLE, WSA_INVALID_PARAMETER,
@@ -83,8 +84,6 @@ const SERVENT = {
     4: struct([['s_name', 'ptr'], ['s_aliases', 'ptr'], ['s_port', 'i16'], ['s_proto', 'ptr']]),
     8: struct([['s_name', 'ptr'], ['s_aliases', 'ptr'], ['s_proto', 'ptr'], ['s_port', 'i16']]),
 };
-/** WSABUF. */
-const WSABUF = struct([['len', 'u32'], ['buf', 'ptr']]);
 /** One of the head and tail descriptors in TRANSMIT_FILE_BUFFERS. */
 const TRANSMIT_BUFFER = struct([['buf', 'ptr'], ['len', 'u32']]);
 /** fd_set: a count, then that many handles (FD_SETSIZE room). */
@@ -305,18 +304,6 @@ const AF_INET6 = 23;
 const WSASERVICE_NOT_FOUND = 10108;
 const WSAENOBUFS = 10055;
 const ERROR_INVALID_PARAMETER = 87;
-
-/**
- * WSAPROTOCOL_INFOW, the wide description WSCEnumProtocols fills: the
- * narrow one is the same up to szProtocol, which holds 256 characters of
- * either width.
- */
-const PROTOCOL_INFO = Object.freeze({
-    SERVICE_FLAGS1: 0, PROVIDER_FLAGS: 16, PROVIDER_ID: 20, CATALOG_ENTRY: 36,
-    CHAIN_LENGTH: 40, VERSION: 72, ADDRESS_FAMILY: 76, MAX_SOCKADDR: 80, MIN_SOCKADDR: 84,
-    SOCKET_TYPE: 88, PROTOCOL: 92, MESSAGE_SIZE: 108, NAME: 116,
-    SIZE_A: 372, SIZE_W: 628,
-});
 
 /** The base provider every Windows has for TCP/IP, mswsock's MSAFD, by its GUID's bytes. */
 const MSAFD_TCPIP = Uint8Array.of(0xa0, 0x1a, 0x0f, 0xe7, 0x8b, 0xab, 0xcf, 0x11,
@@ -1649,7 +1636,8 @@ export function createWinsockFunctions(host){
         }
         const chosen = BASE_PROTOCOLS.filter(entry=>wanted === null
             || wanted.includes(entry.protocol));
-        const size = wideNames ? PROTOCOL_INFO.SIZE_W : PROTOCOL_INFO.SIZE_A;
+        const layout = WSAPROTOCOL_INFO.at(POINTER, wideNames ? 2 : 1);
+        const size = layout.SIZE;
         if (!buffer || guest.u32(length) < chosen.length * size)
         {
             guest.set32(length, chosen.length * size);
@@ -1658,21 +1646,21 @@ export function createWinsockFunctions(host){
         chosen.forEach((entry, index)=>{
             const record = new Uint8Array(size);
             const view = new DataView(record.buffer);
-            view.setUint32(PROTOCOL_INFO.SERVICE_FLAGS1, entry.flags, true);
+            view.setUint32(layout.dwServiceFlags1, entry.flags, true);
             // PFL_MATCHES_PROTOCOL_ZERO: socket(AF_INET, type, 0) finds it.
-            view.setUint32(PROTOCOL_INFO.PROVIDER_FLAGS, 0x8, true);
-            record.set(MSAFD_TCPIP, PROTOCOL_INFO.PROVIDER_ID);
-            view.setUint32(PROTOCOL_INFO.CATALOG_ENTRY, entry.catalog, true);
+            view.setUint32(layout.dwProviderFlags, 0x8, true);
+            record.set(MSAFD_TCPIP, layout.ProviderId);
+            view.setUint32(layout.dwCatalogEntryId, entry.catalog, true);
             // A base protocol's chain is itself alone.
-            view.setUint32(PROTOCOL_INFO.CHAIN_LENGTH, 1, true);
-            view.setUint32(PROTOCOL_INFO.VERSION, 2, true);
-            view.setUint32(PROTOCOL_INFO.ADDRESS_FAMILY, AF_INET, true);
-            view.setUint32(PROTOCOL_INFO.MAX_SOCKADDR, SOCKADDR_IN_SIZE, true);
-            view.setUint32(PROTOCOL_INFO.MIN_SOCKADDR, SOCKADDR_IN_SIZE, true);
-            view.setUint32(PROTOCOL_INFO.SOCKET_TYPE, entry.type, true);
-            view.setUint32(PROTOCOL_INFO.PROTOCOL, entry.protocol, true);
-            view.setUint32(PROTOCOL_INFO.MESSAGE_SIZE, entry.messageSize, true);
-            record.set(wideNames ? wide(entry.name) : sz(entry.name), PROTOCOL_INFO.NAME);
+            view.setUint32(layout.ChainLen, 1, true);
+            view.setUint32(layout.iVersion, 2, true);
+            view.setUint32(layout.iAddressFamily, AF_INET, true);
+            view.setUint32(layout.iMaxSockAddr, SOCKADDR_IN_SIZE, true);
+            view.setUint32(layout.iMinSockAddr, SOCKADDR_IN_SIZE, true);
+            view.setUint32(layout.iSocketType, entry.type, true);
+            view.setUint32(layout.iProtocol, entry.protocol, true);
+            view.setUint32(layout.dwMessageSize, entry.messageSize, true);
+            record.set(wideNames ? wide(entry.name) : sz(entry.name), layout.szProtocol);
             guest.setBytes(buffer + index * size, record);
         });
         return chosen.length;
@@ -2153,12 +2141,13 @@ export function createWinsockFunctions(host){
                     // a SOCKET_ADDRESS (pointer, length), then the sockaddr_in
                     // it points at, in the same buffer.
                     case SIO_ADDRESS_LIST_QUERY: {
-                        const bytes = new Uint8Array(12 + SOCKADDR_IN_SIZE);
-                        const view = new DataView(bytes.buffer);
-                        view.setUint32(0, 1, true);
-                        view.setUint32(4, (output + 12) >>> 0, true);
-                        view.setInt32(8, SOCKADDR_IN_SIZE, true);
-                        writeSockaddr(bufferPort(bytes), 12,
+                        const layout = SOCKET_ADDRESS_LIST.at(POINTER);
+                        const bytes = new Uint8Array(layout.SIZE + SOCKADDR_IN_SIZE);
+                        const fields = bufferPort(bytes, POINTER);
+                        fields.set32(layout.iAddressCount, 1);
+                        fields.setPtr(layout.lpSockaddr, output + layout.SIZE);
+                        fields.set32(layout.iSockaddrLength, SOCKADDR_IN_SIZE);
+                        writeSockaddr(fields, layout.SIZE,
                             { host: registry.localAddress(), port: 0 });
                         return answerWith(bytes);
                     }
@@ -2821,11 +2810,12 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEINVAL, INVALID_SOCKET);
                 }
+                const layout = WSAPROTOCOL_INFO.at(POINTER);
                 const described = (/** @type {number} */ value, /** @type {number} */ offset)=>
                     ((value | 0) === FROM_PROTOCOL_INFO && info !== 0
                         ? guest.u32(info + offset) : value);
-                return createSocket(described(family, WSAPROTOCOL_INFO.iAddressFamily),
-                    described(type, WSAPROTOCOL_INFO.iSocketType));
+                return createSocket(described(family, layout.iAddressFamily),
+                    described(type, layout.iSocketType));
             },
         },
 
@@ -2853,9 +2843,11 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT);
                 }
-                const at = message;
-                return sendCall({ handle, buffers: guest.u32(at + 8), count: guest.u32(at + 12),
-                    sent, to: guest.u32(at), toLength: guest.u32(at + 4), overlapped, routine },
+                const layout = WSAMSG.at(POINTER);
+                return sendCall({ handle, buffers: guest.ptr(message + layout.lpBuffers),
+                    count: guest.u32(message + layout.dwBufferCount), sent,
+                    to: guest.ptr(message + layout.name),
+                    toLength: guest.i32(message + layout.namelen), overlapped, routine },
                 'WSASendMsg');
             },
         },

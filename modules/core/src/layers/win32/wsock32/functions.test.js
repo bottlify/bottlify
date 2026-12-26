@@ -728,6 +728,36 @@ test('the controls a socket is set up with: UDP resets, keep-alive, its base and
         assert.equal(fx.dword(ANSWER) & 0xffff, AF_INET);
     });
 
+test('a 64-bit program\'s address list and WSAMSG are read where ws2def.h has their fields',
+    async()=>{
+        const fx = fixture({ pointerSize: 8 });
+        const { guest } = fx.host;
+        const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        const [list, returned, message] = [0x700, 0x760, 0x780];
+        guest.set32(list + 12, 0xffffffff);
+        assert.equal(fx.call('WSAIoctl', [receiver, 0x48000016, 0, 0, list, 64, returned, 0, 0]),
+            0);
+        assert.equal(guest.u32(returned), 40);
+        assert.deepEqual([guest.u32(list), guest.ptr(list + 8), guest.u32(list + 16)],
+            [1, list + 24, SOCKADDR_IN_SIZE], 'iAddressCount, lpSockaddr, iSockaddrLength');
+        assert.equal(guest.u16(list + 24), AF_INET);
+
+        writeSockaddr(guest, NAME, { host: 0, port: PORT });
+        assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
+        const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        fx.put(BUFFER, 'hello');
+        guest.set32(WSABUF, 5);
+        guest.setPtr(WSABUF + 8, BUFFER);
+        fx.bytes.fill(0, message, message + 56);
+        guest.setPtr(message, NAME);
+        guest.set32(message + 8, SOCKADDR_IN_SIZE);
+        guest.setPtr(message + 16, WSABUF);
+        guest.set32(message + 24, 1);
+        assert.equal(fx.call('WSASendMsg', [sender, message, 0, OUT, 0, 0]), 0);
+        assert.equal(await fx.call('recvfrom', [receiver, OUT2, 32, 0, 0, 0]), 5);
+        assert.equal(fx.read(OUT2, 5), 'hello');
+    });
+
 test('SIO_GET_EXTENSION_FUNCTION_POINTER answers mswsock\'s export for each GUID mswsock.h names',
     async()=>{
         /** @type {string[]} */

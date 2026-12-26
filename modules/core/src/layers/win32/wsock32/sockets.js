@@ -206,11 +206,9 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
     };
 
     /**
-     * The operations under way on this socket are tried, in the order they were
-     * asked, and then everything waiting on it becoming readable runs and is
-     * forgotten: what an operation took is not there for who only looks.
-     * Waking is never conditional: a waiter re-checks for itself, because the
-     * condition it waited on may have been taken by whoever woke first.
+     * The operations under way on this socket are tried in the order they were asked, then who
+     * waits on it runs and is forgotten: what an operation took is not there for who only
+     * looks. A waiter re-checks for itself, as whoever woke first may have taken it.
      *
      * @param {any} socket
      */
