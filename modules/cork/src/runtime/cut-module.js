@@ -207,9 +207,11 @@ export function cutWorth(module, names, spent){
  * its instance once its first region is published. A cut is known by no key, as its batch's
  * names a module with every region of it. */
 export class Cut {
-    /** @param {Uint8Array | import('./state.js').Compiling} bytes */
-    constructor(bytes){
+    /** @param {Uint8Array | import('./state.js').Compiling} bytes
+     * @param {string} from  the stored batch's key */
+    constructor(bytes, from){
         this.bytes = bytes;
+        this.from = from;
         /** The batch's key where it turned out to be the whole batch. @type {string | undefined} */
         this.key = undefined;
         /** @type {WebAssembly.Instance | null} */

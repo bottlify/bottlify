@@ -321,11 +321,14 @@ test('additions of any length and number read as if each was laid behind the las
 
 test('a record whose frame does not read is a miss, counted and let go of', async()=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'game', recordFrames);
+    /** @type {string[]} */
+    const said = [];
+    const store = createCacheTranslationStore(run, 'game', recordFrames, one=>said.push(one));
     const name = `${recordsPrefixOf('game')}${fileNameOf('bad')}`;
     assert.ok(run.reader.put(name, Uint8Array.of(7, 1, 2)), 'a frame of no kind');
     assert.equal(store.getNow('bad'), null);
     assert.equal(store.stats().unreadable, 1);
+    assert.deepEqual(said, ['the stored translation bad does not read, it is made again']);
     assert.equal(run.reader.look(name), null, 'let go of, made again');
     run.close();
 });

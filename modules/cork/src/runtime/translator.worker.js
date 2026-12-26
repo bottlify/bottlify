@@ -72,7 +72,15 @@ function storedHere(stored, { name, names, spent }, room){
     {
         return {};
     }
-    const cut = cutWorth(batch, new Set(names), spent);
+    let cut;
+    try
+    {
+        cut = cutWorth(batch, new Set(names), spent);
+    }
+    catch {
+        // Bytes of no module: the engine's thread reads it, finds so and has it let go.
+        return {};
+    }
     const bytes = cut ?? batch;
     const module = room(bytes.length);
     module.set(bytes);
