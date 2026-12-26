@@ -13,7 +13,8 @@ and the JavaScript emits it.
 | `arena.rs` | the room every table is taken from: `T` and `Vek` are copied handles, not owners |
 | `body.rs` | a function's bytes, with the peepholes of `Body` in `wasm/encoder.js` |
 | `config.rs` | what a module is emitted under: the options and the addresses, as words |
-| `decode.rs`, `tables.rs` | the decoder; its tables are generated from `decode/table.js` |
+| `width.rs` | what depends on the guest's width: registers, their locals, where the state's fields lie |
+| `decode.rs`, `tables.rs` | the decoder; its tables, and the state's fields, are generated from the JavaScript's |
 | `shape.rs` | what a region is: its blocks, ways out and tables |
 | `../emit-rust-former.js` | asks the forming for a translator's batches, first and again |
 | `live.rs` | the code read where it runs, through the frame table, each byte once; the pages code is formed on |

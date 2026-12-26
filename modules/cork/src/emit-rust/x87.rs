@@ -91,11 +91,6 @@ pub const STORE_F32: Access = Access(0x38, 2);
 
 /// The state block's x87: the registers, sixteen bytes each, an exact quadword in the second
 /// eight; the top and the empty mask side by side, the words, the exact quadwords' marks.
-const REGISTERS: u32 = 64;
-const TOP: u32 = 192;
-const CONTROL: u32 = 194;
-const STATUS: u32 = 196;
-const EXACT: u32 = 198;
 
 /// Status word bits.
 pub mod status {
@@ -426,12 +421,12 @@ impl Emitter<'_> {
         if !self.x87.active {
             return;
         }
-        self.load_word(TOP);
+        self.load_word(self.cfg.at().x87_top);
         self.b.tee(local::X87_EMPTY).i32(0xff).op(op::AND).set(local::X87_TOP);
         self.b.get(local::X87_EMPTY).i32(8).op(op::SHR_U).set(local::X87_EMPTY);
-        self.load_word(STATUS);
+        self.load_word(self.cfg.at().x87_status);
         self.b.set(local::X87_STATUS);
-        self.load_word(CONTROL);
+        self.load_word(self.cfg.at().x87_control);
         self.b.set(local::X87_CONTROL);
         self.b.i32(0).set(local::X87_DIRTY);
         if self.mixed() {
@@ -453,10 +448,10 @@ impl Emitter<'_> {
         }
         self.load_doubles(named);
         if self.x87.marks >= 0 {
-            self.load_word(EXACT);
+            self.load_word(self.cfg.at().x87_exact);
             self.b.set(self.x87.marks as u32);
             for k in 0..8 {
-                let offset = self.cfg.state + REGISTERS + 16 * k + 8;
+                let offset = self.cfg.state + self.cfg.at().x87 + 16 * k + 8;
                 let shadow = self.x87.shadow + k;
                 self.push_state().at(LOAD_I64, offset).set(shadow);
             }
@@ -467,7 +462,7 @@ impl Emitter<'_> {
         for k in 0..8 {
             let register = self.x87.base + k;
             if named(register) {
-                let offset = self.cfg.state + REGISTERS + 16 * k;
+                let offset = self.cfg.state + self.cfg.at().x87 + 16 * k;
                 self.push_state().at(LOAD_F64, offset).set(register);
             }
         }
@@ -475,12 +470,12 @@ impl Emitter<'_> {
 
     /// Stores the top, the mask and the words.
     pub fn x87_epilogue(&mut self) {
-        let offset = self.cfg.state + TOP;
+        let offset = self.cfg.state + self.cfg.at().x87_top;
         self.push_state().get(local::X87_TOP).get(local::X87_EMPTY).i32(8).op(op::SHL).op(op::OR)
             .at(STORE_16, offset);
-        self.state_word(local::X87_STATUS, STATUS);
+        self.state_word(local::X87_STATUS, self.cfg.at().x87_status);
         if self.x87_plan().facts.control_written {
-            self.state_word(local::X87_CONTROL, CONTROL);
+            self.state_word(local::X87_CONTROL, self.cfg.at().x87_control);
         }
     }
 
@@ -491,14 +486,14 @@ impl Emitter<'_> {
         let written = (0..8).filter(|&k| named(base + k)).fold(0, |all, k| all | 1 << k);
         self.b.i32(0).set(local::X87_DIRTY);
         if self.x87.marks < 0 && written != 0 {
-            self.load_word(EXACT);
+            self.load_word(self.cfg.at().x87_exact);
             self.b.i32(written).op(op::AND);
             self.open_guard(name::ANY);
             self.x87_store_changed(written);
             self.x87_drop_marks();
             self.b.otherwise();
             for k in (0..8).filter(|k| written >> k & 1 != 0) {
-                let offset = self.cfg.state + REGISTERS + 16 * k;
+                let offset = self.cfg.state + self.cfg.at().x87 + 16 * k;
                 self.push_state().get(base + k).at(STORE_F64, offset);
             }
             self.close();
@@ -509,9 +504,9 @@ impl Emitter<'_> {
             self.x87_drop_marks();
             return;
         }
-        self.state_word(self.x87.marks as u32, EXACT);
+        self.state_word(self.x87.marks as u32, self.cfg.at().x87_exact);
         for k in 0..8 {
-            let offset = self.cfg.state + REGISTERS + 16 * k + 8;
+            let offset = self.cfg.state + self.cfg.at().x87 + 16 * k + 8;
             let shadow = self.x87.shadow + k;
             self.push_state().get(shadow).at(STORE_I64, offset);
         }
@@ -519,7 +514,7 @@ impl Emitter<'_> {
 
     fn x87_store_changed(&mut self, written: i32) {
         for k in (0..8).filter(|k| written >> k & 1 != 0) {
-            let (register, offset) = (self.x87.base + k, self.cfg.state + REGISTERS + 16 * k);
+            let (register, offset) = (self.x87.base + k, self.cfg.state + self.cfg.at().x87 + 16 * k);
             self.b.get(register).op(f64s::BITS);
             self.push_state().at(LOAD_I64, offset).op(i64s::NE);
             self.open_if(name::ANY, EMPTY);
@@ -530,7 +525,7 @@ impl Emitter<'_> {
     }
 
     fn x87_drop_marks(&mut self) {
-        let offset = self.cfg.state + EXACT;
+        let offset = self.cfg.state + self.cfg.at().x87_exact;
         self.push_state();
         self.push_state().at(LOAD_16U, offset).get(local::X87_DIRTY).i32(-1).op(op::XOR)
             .op(op::AND).at(STORE_16, offset);

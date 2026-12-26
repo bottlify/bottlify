@@ -18,7 +18,8 @@ use crate::tables::*;
 use crate::x87;
 use crate::x87_stack::is_x87;
 
-const REGS: usize = 8;
+/// The registers of either width.
+const REGS: usize = 16;
 
 /// The registers' values: a symbol and a distance from it.
 #[derive(Clone, Copy)]
@@ -26,17 +27,19 @@ pub struct Values {
     pub sym: [i32; REGS],
     pub delta: [i64; REGS],
     next: i32,
+    /// How many the width has.
+    regs: usize,
 }
 
 impl Values {
-    pub fn new() -> Self {
-        let mut out = Values { sym: [0; REGS], delta: [0; REGS], next: 0 };
+    pub fn new(regs: usize) -> Self {
+        let mut out = Values { sym: [0; REGS], delta: [0; REGS], next: 0, regs };
         out.fresh();
         out
     }
 
     pub fn fresh(&mut self) {
-        for r in 0..REGS {
+        for r in 0..self.regs {
             self.bump(r as i8);
         }
     }
@@ -117,7 +120,7 @@ impl Values {
                 return;
             }
             LEA if whole => {
-                if src.base >= 0 && src.index < 0 && !src.short {
+                if src.base >= 0 && src.index < 0 && !src.short() {
                     self.copy(dst.reg, src.base, src.disp());
                 } else {
                     self.bump(dst.reg);
@@ -125,7 +128,7 @@ impl Values {
                 return;
             }
             POP if dst.kind == REG && dst.size != 4 || matches!(dst.kind, MEM | SEG) => {
-                (0..REGS as i8).for_each(|r| self.bump(r));
+                (0..self.regs as i8).for_each(|r| self.bump(r));
                 return;
             }
             LEAVE if one.size == 4 => {
@@ -157,7 +160,7 @@ impl Values {
             CLD | STD | CLC | STC | CMC | SAHF | JECXZ => return,
             CRT => {
                 let routine = &ROUTINES[one.routine().kind as usize];
-                (0..REGS as i8).filter(|r| routine.writes >> r & 1 != 0).for_each(|r| self.bump(r));
+                (0..self.regs as i8).filter(|r| routine.writes >> r & 1 != 0).for_each(|r| self.bump(r));
                 self.delta[4] += routine.pops as i64;
                 return;
             }
@@ -175,7 +178,7 @@ impl Values {
                 | BTS | BTR | BTC | CALL | RET | PUSH | PUSHF | POPF | PUSHAD | POPAD | LAHF)
                 || one.op >= MINE || RARE.contains(&one.op) || STRINGS.contains(&one.op)
                 || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && !simd::is_followed(one) => {
-                (0..REGS as i8).for_each(|r| self.bump(r));
+                (0..self.regs as i8).for_each(|r| self.bump(r));
                 return;
             }
             _ => {}
@@ -187,10 +190,10 @@ impl Values {
 }
 
 /// The registers a block leaves otherwise than it found them.
-pub fn registers_changed(code: &[Ins]) -> u32 {
-    let mut values = Values::new();
+pub fn registers_changed(code: &[Ins], regs: usize) -> u32 {
+    let mut values = Values::new(regs);
     code.iter().for_each(|one| values.effect(one));
-    (0..REGS).filter(|&r| values.sym[r] != r as i32 || values.delta[r] != 0)
+    (0..regs).filter(|&r| values.sym[r] != r as i32 || values.delta[r] != 0)
         .fold(0, |mask, r| mask | 1 << r)
 }
 
@@ -220,7 +223,7 @@ fn access_of(one: &Ins) -> u8 {
     let Some(at) = one.ops[..one.n as usize].iter().position(|operand| operand.kind == MEM) else {
         return 0;
     };
-    if one.repeats() || one.lock || one.ops[at].segmented() || one.ops[at].short
+    if one.repeats() || one.lock || one.ops[at].segmented() || one.ops[at].short()
         || one.ops[..one.n as usize].iter().any(|operand| operand.kind == SEG) {
         return 0;
     }
@@ -257,7 +260,7 @@ fn group_accesses_of(one: &Ins) -> u8 {
         return 0;
     }
     if matches!(one.op, PUSH | CALL | JMP) && one.ops[0].kind == MEM && one.ops[0].size == 4
-        && !one.narrow && !one.ops[0].segmented() && !one.ops[0].short {
+        && !one.narrow && !one.ops[0].segmented() && !one.ops[0].short() {
         return if one.op == JMP { OPERAND } else { OPERAND | PUSH_AFTER };
     }
     access_of(one)
@@ -629,6 +632,8 @@ impl Selected {
 
 /// What the plan is made with besides the blocks.
 pub struct Asked<'a> {
+    /// The width's registers.
+    pub regs: usize,
     pub sources: Sources,
     /// None for a block planned alone.
     pub edges: Option<&'a Edges>,
@@ -721,7 +726,7 @@ impl Planner<'_> {
 
     /// Two registers of one value go apart at a fork, each under a symbol of its own.
     fn split(&mut self, t: usize) {
-        for r in 1..REGS {
+        for r in 1..self.values.regs {
             if (0..r).any(|q| self.values.sym[q] == self.values.sym[r]) {
                 self.plan.charge(ALIAS_WORDS);
                 let own = self.values.next;
@@ -988,7 +993,7 @@ impl Planner<'_> {
                     else { self.values.sym[w.base as usize] - self.initial };
                 let by = if w.index < 0 { -1 }
                     else { self.values.sym[w.index as usize] - self.initial };
-                if from >= REGS as i32 || by >= REGS as i32 {
+                if from >= self.values.regs as i32 || by >= self.values.regs as i32 {
                     self.plan.slots[n] |= DROPPED;
                     continue;
                 }
@@ -1110,7 +1115,7 @@ impl Planner<'_> {
         let count = self.region.blocks.len();
         self.plan.charge(16 * count + self.plan.start_of[count] as usize);
         let saves = self.tree();
-        self.plan.charge((self.forks + saves) as usize * REGS * 3 + self.first[count] as usize);
+        self.plan.charge((self.forks + saves) as usize * self.values.regs * 3 + self.first[count] as usize);
         for t in 0..count {
             self.least[t] = self.depth[t];
         }
@@ -1277,7 +1282,7 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
         descriptors: asked.sources.descriptors,
         masked: asked.edges.is_some() && !asked.check_reads,
         plan,
-        values: Values { sym: [0; REGS], delta: [0; REGS], next: 0 },
+        values: Values { sym: [0; REGS], delta: [0; REGS], next: 0, regs: asked.regs },
         child: arena.aside_table(count, -1),
         sibling: arena.aside_table(count, -1),
         depth: arena.aside_table(count, 0),
@@ -1290,7 +1295,7 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
         extra: T::none(),
         buckets: arena.aside_table((count * 2).max(8).next_power_of_two(), 0),
         groups,
-        aliases: Vek { t: arena.aside(count * REGS + REGS), n: 0 },
+        aliases: Vek { t: arena.aside((count + 1) * asked.regs), n: 0 },
         tail: 0,
         initial: 0,
         s: count,
@@ -1421,10 +1426,12 @@ pub struct LoopPlan {
 }
 
 /// A loop's streams, or none where no access has a form of its own over the turns.
-pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>) -> Option<LoopPlan> {
+pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usize)
+    -> Option<LoopPlan>
+{
     let mut slots: T<u32> = arena.table(code.len(), 0);
     let mut met: Vek<Stream> = arena.list(2 * code.len());
-    let mut values = Values::new();
+    let mut values = Values::new(regs);
     let forward = code.iter().all(|one| one.w as u32 & DF == 0);
     for (i, one) in code.iter().enumerate() {
         let descriptor = descriptors[i];
@@ -1442,7 +1449,7 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>) -> Option<
             };
             let root = if w.base < 0 { -1 } else { values.sym[w.base as usize] };
             let by = if w.index < 0 { -1 } else { values.sym[w.index as usize] };
-            if root >= REGS as i32 || by >= REGS as i32 {
+            if root >= regs as i32 || by >= regs as i32 {
                 continue;
             }
             let off = w.disp + if w.base < 0 { 0 } else { values.delta[w.base as usize] }

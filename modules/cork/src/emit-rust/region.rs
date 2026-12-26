@@ -185,20 +185,8 @@ pub fn close_all() {
 }
 
 // The state block's fields, from where it begins.
-pub const EIP: u32 = 32;
-pub const PREVIOUS_IP: u32 = 36;
-pub const EFLAGS: u32 = 40;
-pub const FLAG_RECORD: u32 = 44;
-pub const COUNTER: u32 = 344;
-pub const FS_BASE: u32 = 340;
-pub const ORIGIN: u32 = 488;
-pub const STACK_LO: u32 = 492;
-pub const STACK_HI: u32 = 496;
-const STACK_SAFE: u32 = 500;
-const STACK_ROOM: u32 = 504;
 const STACK_SLACK: i32 = 0x10000;
 const NULL_RANGE: i64 = 0x10000;
-pub const TSC: u32 = 2064;
 
 /// The stack pointer's local.
 const ESP: u32 = 6;
@@ -206,12 +194,8 @@ const WIDEST: i64 = 16;
 pub const PARAMS: u32 = 6;
 /// The parameter a placed function takes its process's range in.
 pub const RANGE: u32 = 5;
-/// The locals after the parameters: the last three hold vectors where the code names them.
-const LOCALS: [u8; 34] = [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32,
-    I32, I64, I64, I32, F32, F32, F64, F64, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32];
-/// The record's locals, and where its words lie in the state block.
-const RECORD: [(u32, u32); 5] = [(local::KIND, 0), (local::RES, 4), (local::OP1, 8),
-    (local::OP2, 12), (local::CIN, 16)];
+/// The record's locals, as the state has its words (`State`).
+const RECORD: [u32; 5] = [local::KIND, local::RES, local::OP1, local::OP2, local::CIN];
 
 const STACK_FRAME_MISS: u32 = 7;
 const FIXED_FRAME_MISS: u32 = 8;
@@ -602,6 +586,9 @@ pub fn keep(formed: &Region, out: &mut [u32; crate::ANSWER]) {
 pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: T<u8>,
     copies: bool, out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
+    if config.width.bits == 64 {
+        return (Why::LongDecoding, words[0]);
+    }
     let formed = match told::read_formed(arena, words, code) {
         Ok(region) => region,
         Err(why) => return why,
@@ -619,6 +606,9 @@ pub fn translate_kept(arena: &mut Arena, config: Config, formed: &Region, copies
 fn emit_region(arena: &mut Arena, config: Config, formed: &Region, copies: bool,
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
+    if config.width.bits == 64 {
+        return (Why::LongFunction, formed.entry);
+    }
     let (mut e, function, copies) = match emit_formed(arena, formed, config, copies) {
         Ok(made) => made,
         Err(why) => return why,
@@ -934,8 +924,8 @@ struct StackWindow {
     left: i64,
 }
 
-fn stack_window(code: &[Ins]) -> Option<StackWindow> {
-    let mut values = Values::new();
+fn stack_window(code: &[Ins], regs: usize) -> Option<StackWindow> {
+    let mut values = Values::new(regs);
     let mut entry = values.sym[4];
     let mut reach = [0i64; 2];
     let mut out = StackWindow { reset: false, before: [0; 2], after: [0; 2], left: 0 };
@@ -1035,7 +1025,7 @@ impl<'a> Emitter<'a> {
         let sources = describe_accesses(arena, &region);
         let heads = if layout.looped { layout.loops } else { T::none() };
         let plan = plan_windows(arena, &region,
-            Asked { sources, edges: Some(&layout.edges), heads,
+            Asked { regs: cfg.width.regs, sources, edges: Some(&layout.edges), heads,
                 check_reads: cfg.check_reads, alone: cfg.watch_writes || cfg.own_windows });
         let owed_in = owed_into(arena, &region, &layout.edges);
         let (live_in, live_after) = plan_flags(arena, &region, &layout.edges, &sources, cfg.precise);
@@ -1176,10 +1166,8 @@ impl<'a> Emitter<'a> {
         self.copy_function = copies;
         self.b = Body::new(self.arena, bytes * units, 4 * units);
         self.locals = self.arena.list(256 + units / 2);
-        LOCALS.iter().for_each(|&kind| { self.locals.push(kind); });
-        if self.cfg.placed {
-            // ebx's: its parameter carries the range.
-            self.locals.push(I32);
+        for &kind in self.cfg.width.locals.iter().chain(self.cfg.width.upper) {
+            self.locals.push(kind);
         }
         self.strings = StringLocals::NONE;
         self.begin_simd();
@@ -1503,7 +1491,7 @@ impl<'a> Emitter<'a> {
         self.close();
         let entry = self.region.entry as i32;
         self.push_state().i32(entry);
-        self.b.at(STORE, self.cfg.state + EIP).byte(0);
+        self.b.at(STORE, self.cfg.state + self.cfg.at().eip).byte(0);
         self.close();
         if !self.dispatched_again {
             self.b.bytes[dispatch] = 0x02;
@@ -1981,13 +1969,13 @@ impl<'a> Emitter<'a> {
     }
 
     fn store_ip(&mut self) {
-        for offset in [EIP, PREVIOUS_IP] {
+        for offset in [self.cfg.at().eip, self.cfg.at().previous_ip] {
             self.store_state(local::EIP, offset);
         }
         self.push_state();
-        self.at_state(COUNTER);
-        self.at_state(ORIGIN).op(op::ADD).get(local::BUDGET).op(op::SUB);
-        self.b.at(STORE, self.cfg.state + COUNTER);
+        self.at_state(self.cfg.at().counter);
+        self.at_state(self.cfg.at().origin).op(op::ADD).get(local::BUDGET).op(op::SUB);
+        self.b.at(STORE, self.cfg.state + self.cfg.at().counter);
     }
 
     // --- What was put off till the whole was known.
@@ -2100,19 +2088,20 @@ impl<'a> Emitter<'a> {
             if j > 0 {
                 self.b.byte(0x0b);
             }
-            for r in 4 - self.cfg.placed as u32..8 {
+            let width = self.cfg.width;
+            for r in (0..width.regs as u32).filter(|&r| !width.carried.contains(&(r as u8))) {
                 let local = self.cfg.register(r);
                 if kinds[j] & bit(local) != 0 {
-                    self.store_state(local, 4 * r);
+                    self.store_state(local, self.cfg.width.slot * r);
                 }
             }
-            for (local, offset) in RECORD {
+            for (k, local) in RECORD.into_iter().enumerate() {
                 if kinds[j] & bit(local) != 0 {
-                    self.store_state(local, FLAG_RECORD + offset);
+                    self.store_state(local, self.cfg.at().record[k]);
                 }
             }
             if kinds[j] & bit(local::FLAGS) != 0 {
-                self.store_state(local::FLAGS, EFLAGS);
+                self.store_state(local::FLAGS, self.cfg.at().eflags);
             }
             if j + 1 < kinds.n {
                 self.b.br((kinds.n - 1 - j) as u32);
@@ -2140,8 +2129,8 @@ impl<'a> Emitter<'a> {
             return;
         }
         self.b.get(local::KIND).i32(RECORD_ABSENT).op(op::EQ).unlikely().when(EMPTY);
-        for (local, offset) in RECORD {
-            self.at_state(FLAG_RECORD + offset).set(local);
+        for (k, local) in RECORD.into_iter().enumerate() {
+            self.at_state(self.cfg.at().record[k]).set(local);
         }
         self.b.end();
     }
@@ -2158,12 +2147,12 @@ impl<'a> Emitter<'a> {
     fn fill_load(&mut self, main: &Body, regs: Regs, record: bool, site: i32) {
         let reloads = if site < 0 { Locals::MAX } else { self.sites[site].reloads };
         let wanted = |local: u32| main.uses(local) && reloads & bit(local) != 0;
-        for r in 0..8 {
+        for r in 0..self.cfg.width.regs as u32 {
             let local = self.cfg.register(r);
             let due = if self.cfg.carried(r) { regs == Regs::All && reloads & bit(local) != 0 }
                 else { regs != Regs::None && wanted(local) };
             if due {
-                self.at_state(4 * r).set(local);
+                self.at_state(self.cfg.width.slot * r).set(local);
             }
         }
         if regs != Regs::None {
@@ -2173,18 +2162,18 @@ impl<'a> Emitter<'a> {
             return;
         }
         if self.comes_back && !self.record_mixed {
-            if RECORD.iter().any(|&(local, _)| wanted(local)) {
+            if RECORD.iter().any(|&local| wanted(local)) {
                 self.b.i32(RECORD_ABSENT).set(local::KIND);
             }
         } else {
-            for (local, offset) in RECORD {
+            for (k, local) in RECORD.into_iter().enumerate() {
                 if wanted(local) {
-                    self.at_state(FLAG_RECORD + offset).set(local);
+                    self.at_state(self.cfg.at().record[k]).set(local);
                 }
             }
         }
         if wanted(local::FLAGS) {
-            self.at_state(EFLAGS).set(local::FLAGS);
+            self.at_state(self.cfg.at().eflags).set(local::FLAGS);
         }
     }
 
@@ -2207,23 +2196,23 @@ impl<'a> Emitter<'a> {
             (_, Some(site)) => (site.written | on_entry[site.block]) & bit(local) != 0,
             _ => true,
         };
-        for r in 0..8 {
+        for r in 0..cfg.width.regs as u32 {
             let local = cfg.register(r);
             let carried = cfg.carried(r);
             let asked = if carried { regs == Regs::All } else { main.writes(local) };
             if asked && due(local, carried) {
-                self.store_state(local, 4 * r);
+                self.store_state(local, cfg.width.slot * r);
             }
         }
-        for (local, offset) in RECORD {
+        for (k, local) in RECORD.into_iter().enumerate() {
             let taken = held.is_none_or(|site| planned.is_some()
                 || record_takes(site.must, site.written, local));
             if main.writes(local) && due(local, false) && taken {
-                self.store_state(local, FLAG_RECORD + offset);
+                self.store_state(local, self.cfg.at().record[k]);
             }
         }
         if main.writes(local::FLAGS) && due(local::FLAGS, false) {
-            self.store_state(local::FLAGS, EFLAGS);
+            self.store_state(local::FLAGS, self.cfg.at().eflags);
         }
     }
 
@@ -2335,8 +2324,8 @@ impl<'a> Emitter<'a> {
         let quick = reach <= STACK_SLACK;
         if quick {
             self.b.get(ESP);
-            self.at_state(STACK_SAFE).op(op::SUB);
-            self.at_state(STACK_ROOM).op(op::GT_U).when(I32);
+            self.at_state(self.cfg.at().stack_safe).op(op::SUB);
+            self.at_state(self.cfg.at().stack_room).op(op::GT_U).when(I32);
         }
         self.stack_bounds(windows, low, high);
         if quick {
@@ -2368,11 +2357,11 @@ impl<'a> Emitter<'a> {
 
     fn leaves_stack(&mut self, below: i32, above: i32) {
         let limit = self.lazy(lazy::STACK_LIMIT);
-        self.at_state(STACK_HI);
-        self.at_state(STACK_LO).op(op::SUB)
+        self.at_state(self.cfg.at().stack_hi);
+        self.at_state(self.cfg.at().stack_lo).op(op::SUB)
             .i32(below.wrapping_add(above)).op(op::SUB).tee(limit).i32(0).op(op::LT_S);
         self.b.get(ESP).i32(below).op(op::SUB);
-        self.at_state(STACK_LO).op(op::SUB).get(limit).op(op::GT_U).op(op::OR);
+        self.at_state(self.cfg.at().stack_lo).op(op::SUB).get(limit).op(op::GT_U).op(op::OR);
     }
 
     /// Where a callee came back with the pointer: at the distance the block expects.
@@ -2387,11 +2376,11 @@ impl<'a> Emitter<'a> {
 
     fn hold_stack_bounds(&mut self) {
         let (low, span) = (-self.stack_low, self.stack_high - self.stack_low);
-        self.at_state(STACK_LO).i32(low).op(op::ADD);
+        self.at_state(self.cfg.at().stack_lo).i32(low).op(op::ADD);
         let from = self.lazy(lazy::STACK_FROM);
         self.b.set(from);
-        self.at_state(STACK_HI);
-        self.at_state(STACK_LO).op(op::SUB).i32(span).op(op::SUB);
+        self.at_state(self.cfg.at().stack_hi);
+        self.at_state(self.cfg.at().stack_lo).op(op::SUB).i32(span).op(op::SUB);
         let room = self.lazy(lazy::STACK_SPAN);
         self.b.set(room);
     }
@@ -2405,9 +2394,9 @@ impl<'a> Emitter<'a> {
             self.b.get(was).op(op::SUB).i32(NULL_RANGE as i32).op(op::GE_U);
             return;
         }
-        self.at_state(STACK_LO).op(op::SUB);
-        self.at_state(STACK_HI);
-        self.at_state(STACK_LO).op(op::SUB).op(op::GT_U);
+        self.at_state(self.cfg.at().stack_lo).op(op::SUB);
+        self.at_state(self.cfg.at().stack_hi);
+        self.at_state(self.cfg.at().stack_lo).op(op::SUB).op(op::GT_U);
     }
 
     // --- What each way out stores.
@@ -2521,7 +2510,7 @@ impl<'a> Emitter<'a> {
     fn stored_of(&self, main: &Body) -> ([u32; 16], usize) {
         let (mut out, mut n) = ([0; 16], 0);
         let own = (4 - self.cfg.placed as u32..8).map(|r| self.cfg.register(r));
-        for local in own.chain(RECORD.iter().map(|&(local, _)| local)).chain([local::FLAGS]) {
+        for local in own.chain(RECORD).chain([local::FLAGS]) {
             if main.writes(local) {
                 out[n] = local;
                 n += 1;
@@ -2557,8 +2546,8 @@ impl<'a> Emitter<'a> {
     fn plan_paths(&mut self, main: &Body, on_entry: T<Locals>) -> Vek<Locals> {
         let (stored, n) = self.stored_of(main);
         let stored = &stored[..n];
-        let carried = (0..4 - self.cfg.placed as u32)
-            .fold(0, |bits, r| bits | 1 << self.cfg.register(r));
+        let carried = self.cfg.width.carried.iter()
+            .fold(0, |bits, &r| bits | 1 << self.cfg.register(r as u32));
         let all = (1u32 << n) - 1;
         let mut ways: T<i32> = self.arena.table(all as usize + 1, 0);
         for row in 0..self.exits.n {
@@ -2672,7 +2661,7 @@ impl<'a> Emitter<'a> {
             }
         }
         if self.stores_outside {
-            let all = (0..8).fold(bit(local::FLAGS) | RECORD_BITS as Locals,
+            let all = (0..self.cfg.width.regs as u32).fold(bit(local::FLAGS) | RECORD_BITS as Locals,
                 |set, r| set | bit(self.cfg.register(r)));
             self.sites.t.items_mut()[..self.sites.n].iter_mut().for_each(|one| one.reloads = all);
         }
@@ -2770,7 +2759,8 @@ impl<'a> Emitter<'a> {
             walk.pending = way.pending;
             let at = way.block;
             if windows[at].is_none() {
-                windows[at] = stack_window(self.region.code(&self.region.blocks[at]));
+                windows[at] = stack_window(self.region.code(&self.region.blocks[at]),
+                    self.cfg.width.regs);
             }
             let Some(window) = windows[at] else {
                 return Reach::Unbounded;
@@ -2979,7 +2969,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn clear_record(&mut self) {
-        for (local, _) in RECORD {
+        for local in RECORD {
             self.b.i32(0).set(local);
         }
     }
@@ -3268,7 +3258,7 @@ impl<'a> Emitter<'a> {
             if changed[s] == -2 {
                 let code = region.code(&blocks[s]);
                 changed[s] = if code.iter().any(|one| reaches_host(one)) { -1 }
-                    else { registers_changed(code) as i64 };
+                    else { registers_changed(code, self.cfg.width.regs) as i64 };
             }
             changed[s] != -1 && changed[s] as u32 & registers == 0
         };
@@ -3451,7 +3441,7 @@ impl<'a> Emitter<'a> {
             let region = self.region;
             let code = region.code(&block);
             let planned = if self.x87.active || self.cfg.watch_writes { None } else {
-                plan_loop(self.arena, code, self.sources.part(index))
+                plan_loop(self.arena, code, self.sources.part(index), self.cfg.width.regs)
             };
             if let Some(streams) = planned {
                 let stores = stores_any(&streams);
@@ -3493,7 +3483,7 @@ impl<'a> Emitter<'a> {
         start_of[1] = descriptors.len() as i32;
         let sources = Sources { start_of, descriptors, longest: descriptors.len() };
         self.plans[CHECKED_PLAN] = plan_windows(self.arena, &region,
-            Asked { sources, edges: None, heads: T::none(),
+            Asked { regs: self.cfg.width.regs, sources, edges: None, heads: T::none(),
                 check_reads: self.cfg.check_reads, alone: self.cfg.own_windows });
     }
 
@@ -4206,7 +4196,7 @@ impl<'a> Emitter<'a> {
         self.store_ip();
         self.store_wide(-1);
         self.b.get(local::BUDGET).set(local::ORIGIN);
-        self.store_state(local::BUDGET, ORIGIN);
+        self.store_state(local::BUDGET, self.cfg.at().origin);
         self.b.i32(0).set(local::MMX_TOUCHED).i32(0).set(local::STALE);
         let eax = self.register(0);
         self.b.get(eax).call(self.cfg.trap).set(local::T1);
@@ -4238,12 +4228,12 @@ impl<'a> Emitter<'a> {
     /// Leaves for where the host's handler left EIP, the turn ended if it answered so in T1.
     fn leave_from_host(&mut self) {
         const END_TURN: i32 = 2;
-        self.at_state(EIP).set(local::EIP);
+        self.at_state(self.cfg.at().eip).set(local::EIP);
         self.b.get(local::T1).i32(END_TURN).op(op::EQ);
         self.open_if(name::ANY, EMPTY);
         self.push_state();
-        self.at_state(ORIGIN).get(local::BUDGET).op(op::SUB);
-        let origin = self.cfg.state + ORIGIN;
+        self.at_state(self.cfg.at().origin).get(local::BUDGET).op(op::SUB);
+        let origin = self.cfg.state + self.cfg.at().origin;
         self.b.at(STORE, origin).i32(0).set(local::BUDGET);
         self.close();
         self.exit_dynamic(exit::UNTRANSLATED);
@@ -4351,7 +4341,7 @@ impl<'a> Emitter<'a> {
         self.pay_bytes();
         if known {
             if emptied && self.comes_back {
-                RECORD.iter().for_each(|&(local, _)| self.b.touch(local, 3));
+                RECORD.iter().for_each(|&local| self.b.touch(local, 3));
             }
             self.b.touch(local::T0, 3);
             self.note_exit(Some(code), emptied);

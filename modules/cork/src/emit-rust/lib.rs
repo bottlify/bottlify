@@ -52,6 +52,7 @@ mod summary;
 mod tables;
 mod told;
 mod transfer;
+mod width;
 mod x87;
 mod x87_plan;
 mod x87_precise;
@@ -104,6 +105,13 @@ pub enum Why {
     Room = 5,
     /// More ways out of a function than are noted (`EXITS_MOST`).
     Ways = 6,
+    /// Of long mode, what no piece has brought yet: its decoding, its integers, its accesses, its
+    /// functions and module, its x87 and vectors. Each takes its own away as it comes.
+    LongDecoding = 7,
+    LongIntegers = 8,
+    LongMemory = 9,
+    LongFunction = 10,
+    LongVectors = 11,
 }
 
 /// The answer's words, which JavaScript reads: why, the place it was refused

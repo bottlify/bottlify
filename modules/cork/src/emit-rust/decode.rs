@@ -54,24 +54,37 @@ pub struct Operand {
     pub base: i8,
     pub index: i8,
     pub scale: u8,
-    /// The displacement is an address of its own, unsigned (`mov eax, [moffs]`).
-    pub absolute: bool,
     /// By its number: all but `FS` lie at zero, and `GS` is told apart as it is.
     pub segment: u8,
-    /// By sixteen bits of address.
-    pub short: bool,
+    /// The bits of an address: 16, 32 or 64.
+    pub address: u8,
+    /// From the instruction's end: the displacement is the address itself.
+    pub rip: bool,
     pub value: u32,
+    /// The value's high half: a displacement's, by its sign but for an address of its own, and an
+    /// immediate's of 8 bytes.
+    pub upper: u32,
 }
 
 pub const NONE: Operand = Operand {
-    kind: 0, size: 0, reg: 0, high: false, base: -1, index: -1, scale: 1, absolute: false,
-    segment: DS, short: false, value: 0,
+    kind: 0, size: 0, reg: 0, high: false, base: -1, index: -1, scale: 1, segment: DS, address: 32,
+    rip: false, value: 0, upper: 0,
 };
 
 impl Operand {
-    /// The displacement as a number.
+    /// The value whole: a displacement, or an immediate of 8 bytes.
     pub fn disp(&self) -> i64 {
-        if self.absolute { self.value as i64 } else { self.value as i32 as i64 }
+        (self.upper as i64) << 32 | self.value as i64
+    }
+
+    /// The same with another displacement of 32 bits.
+    pub fn at(&self, value: u32) -> Operand {
+        Operand { value, upper: (value as i32 >> 31) as u32, ..*self }
+    }
+
+    /// By sixteen bits of address.
+    pub fn short(&self) -> bool {
+        self.address == 16
     }
 
     pub fn is_reg(&self, size: u8) -> bool {
@@ -247,7 +260,7 @@ impl<R: FnMut(u32) -> u8> Cursor<'_, R> {
         if !wide {
             const FROM: [(i8, i8); 8] = [(3, 6), (3, 7), (5, 6), (5, 7), (-1, 6), (-1, 7), (5, -1),
                 (3, -1)];
-            out.short = true;
+            out.address = 16;
             if mode == 0 && rm == 6 {
                 out.value = self.word();
                 return out;
@@ -258,7 +271,7 @@ impl<R: FnMut(u32) -> u8> Cursor<'_, R> {
             } else if mode == 2 {
                 out.value = self.word() as i16 as i32 as u32;
             }
-            return out;
+            return out.at(out.value);
         }
         if rm == 4 {
             let sib = self.next();
@@ -282,7 +295,7 @@ impl<R: FnMut(u32) -> u8> Cursor<'_, R> {
         } else if mode == 2 {
             out.value = self.dword();
         }
-        out
+        out.at(out.value)
     }
 }
 
@@ -383,6 +396,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     let mut ops = [NONE; 3];
     let mut memory = false;
     let mut mmx = text == 0x177;
+    let bits = if near { 16 } else { 32 };
     let mut main = 0;
     for k in 0..row.n as usize {
         let form = row.forms[k];
@@ -428,7 +442,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             }
             7 => {
                 let value = if near { c.word() } else { c.dword() };
-                Operand { kind: MEM, size, value, absolute: true, short: near, ..NONE }
+                Operand { kind: MEM, size, value, address: bits, ..NONE }
             }
             8 => match form & 7 {
                 0 => register(0, 1),
@@ -455,12 +469,12 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             }
             0xe => Operand { kind: SEG, value: form as u32 & 15, ..NONE },
             0xf if form == 0xf0 => {
-                Operand { kind: MEM, size: 1, base: 3, index: 0, short: near, ..NONE }
+                Operand { kind: MEM, size: 1, base: 3, index: 0, address: bits, ..NONE }
             }
             0xf => {
                 // The source by esi takes a segment, the destination by edi none.
                 let source = form & 8 == 0;
-                Operand { kind: MEM, size, base: if source { 6 } else { 7 }, short: near, ..NONE }
+                Operand { kind: MEM, size, base: if source { 6 } else { 7 }, address: bits, ..NONE }
             }
             _ => NONE,
         };

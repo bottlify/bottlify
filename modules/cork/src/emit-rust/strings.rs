@@ -14,7 +14,7 @@ use crate::flags;
 use crate::integer::{load_of, store_of};
 use crate::memory::{AWAY, STORE_FLAGS};
 use crate::plan::registers_changed;
-use crate::region::{call_stack, exit, local, name, Emitter, FS_BASE, ORIGIN};
+use crate::region::{call_stack, exit, local, name, Emitter};
 use crate::shape::{Block, Kind};
 use crate::tables::{simd as v, *};
 
@@ -266,7 +266,7 @@ impl Emitter<'_> {
         let r = self.register(pointer);
         self.b.get(r);
         if pointer == ESI && one.operands().iter().any(|operand| operand.fs()) {
-            self.at_state(FS_BASE).op(op::ADD);
+            self.at_state(self.cfg.at().fs_base).op(op::ADD);
         }
         self.b.set(local::ADDR);
         self.check_access(one.size, false);
@@ -306,11 +306,11 @@ impl Emitter<'_> {
 
     /// Takes work done within an instruction off the budget, counted apart from instructions.
     fn charge_work(&mut self, units: u32) {
-        let origin = self.cfg.state + ORIGIN;
+        let origin = self.cfg.state + self.cfg.at().origin;
         let work = self.cfg.state + call_stack::WORK;
         self.b.get(local::BUDGET).get(units).op(op::SUB).set(local::BUDGET);
         self.push_state();
-        self.at_state(ORIGIN).get(units).op(op::SUB).at(crate::body::STORE, origin);
+        self.at_state(self.cfg.at().origin).get(units).op(op::SUB).at(crate::body::STORE, origin);
         self.push_state();
         self.at_state(call_stack::WORK).get(units).op(op::ADD).at(crate::body::STORE, work);
     }
@@ -501,7 +501,7 @@ impl Emitter<'_> {
             if one.op == MOV && to.is_reg(4) && to.reg == ECX && from.kind == IMM {
                 return Some(from.value);
             }
-            if registers_changed(core::slice::from_ref(one)) >> ECX & 1 != 0 {
+            if registers_changed(core::slice::from_ref(one), self.cfg.width.regs) >> ECX & 1 != 0 {
                 return None;
             }
         }

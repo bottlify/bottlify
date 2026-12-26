@@ -560,6 +560,58 @@ pub static ROUTINES: [Kind; 35] = [
     Kind { does: does::CIPOW, precise: false, lead: &[221, 84, 36, 248, 217, 201, 221, 84, 36, 240, 217, 201], body: &[221, 216, 221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
 ];
 
+/// The state block's fields at 32 bits.
+pub static STATE_32: crate::width::State = crate::width::State {
+    record: [44, 48, 52, 56, 60],
+    eip: 32,
+    previous_ip: 36,
+    eflags: 40,
+    x87: 64,
+    x87_top: 192,
+    x87_empty: 193,
+    x87_control: 194,
+    x87_status: 196,
+    x87_exact: 198,
+    xmm: 208,
+    mxcsr: 336,
+    fs_base: 340,
+    gs_base: 0,
+    counter: 344,
+    origin: 488,
+    stack_lo: 492,
+    stack_hi: 496,
+    stack_safe: 500,
+    stack_room: 504,
+    nan_first: 1024,
+    tsc: 2064,
+};
+
+/// The state block's fields at 64 bits.
+pub static STATE_64: crate::width::State = crate::width::State {
+    record: [768, 776, 784, 792, 772],
+    eip: 128,
+    previous_ip: 136,
+    eflags: 144,
+    x87: 160,
+    x87_top: 288,
+    x87_empty: 289,
+    x87_control: 290,
+    x87_status: 292,
+    x87_exact: 294,
+    xmm: 304,
+    mxcsr: 560,
+    fs_base: 568,
+    gs_base: 576,
+    counter: 584,
+    origin: 728,
+    stack_lo: 732,
+    stack_hi: 736,
+    stack_safe: 740,
+    stack_room: 744,
+    nan_first: 1024,
+    tsc: 2064,
+};
+
 /// The operations below this one are emitted here.
 pub const MINE: u16 = 448;
 
