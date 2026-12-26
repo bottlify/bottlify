@@ -1455,9 +1455,49 @@ From `node tools/bench/stand.mjs --only vm,vcall,calls512-scatter on cork 94512c
 
 From `undefined`. One line per arm and size: usUpload is the renderer time per upload (wall clock of a run, waits for the ring included), msFrame a frame of uploads, jsBytesUpload the bytes V8 allocated an upload during the run (sampled every 64 bytes, collected objects included, the frame's awaits shared out), min/median/max over the rounds. Every upload is read back and compared; a mismatch throws. Arms: a a queue write of a view a part, b a mapped ring of GPUBuffers, c a queue write by offsets into one view.
 
+### What does the OpenGL graphics worker do per draw on the same captured calls in Node and Safari?
+
+[`bench/gl-core-stand.mjs`](bench/gl-core-stand.mjs): `node tools/bench/gl-core-stand.mjs [--capture FILE] [--only triangle|random|doom|capture] [--seed 17] [--runs 3] [--safari PORT] [--json]`
+
+```
+{
+  "frames": 128,
+  "glDrawsPerFrame": 1,
+  "gpuPerFrame": {
+    "draws": 3,
+    "bindings": 3,
+    "bufferWrites": 1,
+    "bufferBytes": 32,
+    "textureBytes": 0
+  },
+  "usPerGLDraw": {
+    "values": [
+      135.32810937500162,
+      133.9644843749992,
+      139.7822265625015
+    ],
+    "median": 135.32810937500162,
+    "min": 133.9644843749992,
+    "max": 139.7822265625015
+  },
+  "sampledGraphicsBytesPerFrame": {
+    "values": [
+      4563.375,
+      4427.5625,
+      4425.5
+    ],
+    "median": 4427.5625,
+    "min": 4425.5,
+    "max": 4563.375
+  }
+}
+```
+
+From `node tools/bench/gl-core-stand.mjs --only triangle --json (selected fields), Apple M1, Node 26.15.0, Bottlify 6e9c0e1eb, Cellar 66bd55d, 2026-12-27`. Build first (npm run build). --safari PORT uses a running safaridriver -p PORT. --capture adds the marked game.mjs recording to the three generated scenes. Each stream has two checked replays with identical GPU commands and complete memory, then three fresh timed replays and three separate splits. Times are worker microseconds per GL draw call (including rejected calls), with a fake GPU and no engine thread. Renderer time covers synchronous drawing, clear, blit and present. The rest includes state, dispatch and waiting. Node alone samples graphics allocations including garbage (256-byte sampling interval, fake device and capture files excluded) and reports the whole process JS heap after GC with the replay still open. Missing measurements are null. Chunk sizes include shader translation. The hashes of commands and of queue write payloads are separate. Compare counts and bytes across runtimes before reading the times.
+
 ### What does a draw cost the engine's thread, and the graphics worker, when an OpenGL context's command ring is played for the worker, in time and in bytes allocated, and how many holds of the run's cache does a frame ask for?
 
-[`bench/gl-ring-draws.mjs`](bench/gl-ring-draws.mjs): `node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3] [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--models 1] [--fresh 0]`
+[`bench/gl-ring-draws.mjs`](bench/gl-ring-draws.mjs): `node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3] [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--models 1] [--fresh 0] [--capture FILE [--scene triangle|random --seed N]]`
 
 ```
 remote, state doom, 690 draws a frame of 300 indices, 64 a ring run, 3000 other ranges kept, 24 frames (median of the last 21); node 26.15.0
