@@ -196,10 +196,9 @@ class StandingRegion {
  *     form: (region: SummedRegion) => import('../region.js').Region }} StandsOver */
 
 /**
- * The region a record's summary stands for, as the bytes are now: null when
- * a page it was formed on may no longer hold code here, a page forming read
- * is out of reach, or its bytes hash otherwise than `hash` - it is formed
- * then, as a region with no record is.
+ * The region a record's summary stands for, as the bytes are now: null, and it is formed as one
+ * with no record, when a page it was formed on may no longer hold code here, one forming read is
+ * out of reach, or its bytes hash otherwise than `hash`.
  *
  * @param {number} entry @param {string} hash @param {RegionSummary} summary
  * @param {StandsOver} from

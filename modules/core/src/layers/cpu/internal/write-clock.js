@@ -94,10 +94,9 @@ const SNAPSHOTS = 64;
  * @param {{ take: (address: number, length: number, out: number[]) => number,
  *     epochs: () => ArrayLike<number | undefined> }} engine
  *     take: the engine's marks of a range's pages into `out` from its start, how many
- *     answered, each armed again (`takeWrites`): those
- *     written since they were armed, never armed, or never marked by a store; epochs: each
- *     other executor's count of its runs of guest code, by its index, read at once (it may
- *     be one list filled again)
+ *     answered, each armed again (`takeWrites`): those written since they were armed, never
+ *     armed, or never marked by a store; epochs: each other executor's count of its runs of
+ *     guest code, by its index, read at once (it may be one list filled again)
  * @param {ClockRoom} run
  * @param {number} [lastTick]
  */
