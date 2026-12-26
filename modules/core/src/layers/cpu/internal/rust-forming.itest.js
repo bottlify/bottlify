@@ -15,21 +15,34 @@ import { createMemory } from '@bottlify/cellar';
 import { createCorkHost } from './cork-host.js';
 import { testAccount } from '../testing.fixture.js';
 import * as engine from '../../../../../cork/src/index.js';
+import { ifRoom } from '../../../../../cork/src/testing/memory64.js';
 import { CODE, DATA, functionProgram } from '../../../../../cork/src/testing/function-programs.js';
 
 const IMAGE = 0x100000, STACK = 0x300000, TURNS = 40;
 const NAMES = { 32: ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'],
     64: ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r9', 'r10', 'r11', 'r12',
         'r13', 'r14', 'r15'] };
+/** The emitters this thread compiled for its runs, by whether a memory64's. */
+const compiled = { narrow: 0, wide: 0 };
+const { compile } = WebAssembly;
+WebAssembly.compile = async(/** @type {BufferSource} */ bytes)=>{
+    const module = await compile(bytes);
+    const names = WebAssembly.Module.exports(module).map(({ name })=>name);
+    names.includes('form_region') && compiled[names.includes('wide') ? 'wide' : 'narrow']++;
+    return module;
+};
 /** pushfd; pop esi; hlt, of either width */
 const END = [0x9c, 0x5e, 0xf4];
 
 /** @param {number} seed @param {Record<string, unknown>} cork
  * @param {{ code: ArrayLike<number>, data: ArrayLike<number> }} [program]
  * @param {number} [most]  it goes on till a turn interprets no more instructions than so many,
- * some hundreds of turns at most @param {32 | 64} [bits] */
-async function leaves(seed, cork, program = undefined, most = Infinity, bits = 32){
-    const run = await createMemory({ memory: { hot: 2 ** 28 } });
+ * some hundreds of turns at most @param {32 | 64} [bits]
+ * @param {number} [hot]  the bytes the run's memory may have, past 4 GiB a memory64 */
+async function leaves(seed, cork, program = undefined, most = Infinity, bits = 32,
+    hot = 2 ** 28)
+{
+    const run = await createMemory({ memory: { hot } });
     const host = /** @type {any} */ (createCorkHost({ memoryBudget: testAccount(), engine,
         memorySize: 2 ** 28, space: 2 ** (bits === 32 ? 31 : 33), run, trapPort: 0xb077,
         entryVector: 0x7000, initialStack: STACK, bits,
@@ -109,6 +122,27 @@ for (const { seed, emitRust, bits } of /** @type {const} */ ([32, 64]).flatMap(w
             assert.ok(emitRust !== 'alone' || emitters.left.regions === 0, 'none is left out');
             assert.deepEqual(Object.keys(emitters.why).filter(why=>why.startsWith('forming')), []);
         });
+}
+
+test('no run without a memory64 asked for its build of the emitter', ()=>{
+    assert.deepEqual(compiled, { narrow: 1, wide: 0 });
+});
+
+for (const [bits, seed] of /** @type {[32 | 64, number][]} */ ([[64, 1], [64, 2], [64, 5], [32, 1]]))
+{
+    test(`by the Rust alone in a memory64, whose build it is then, as interpreted (seed ${seed}, `
+        + `${bits} bits)`, ifRoom(async t=>{
+        const program = functionProgram(seed, bits, IMAGE, END);
+        const model = await leaves(seed, { translate: false, wasmInterpreter: false }, program,
+            Infinity, bits);
+        const { seen, emitters } = await leaves(seed, { worker: true, emitRust: 'alone' }, program,
+            Infinity, bits, 6 * 2 ** 30);
+        assert.deepEqual(seen, model.seen);
+        t.diagnostic(JSON.stringify(emitters));
+        assert.ok(emitters.taken.regions >= 10 && emitters.left.regions === 0,
+            'the Rust made them');
+        assert.deepEqual(emitters.why, {});
+    }));
 }
 
 test('a region past the room a worker has at first is emitted once it has more', async()=>{

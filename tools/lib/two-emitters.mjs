@@ -32,6 +32,7 @@ import { HOST, RUN, corpus } from './emit-corpus.mjs';
 
 const RAM = 16 << 20;
 const SPACE = 2 ** 33;
+const WIDE = /** @type {const} */ ({ address: 'i64', entryBytes: 8 });
 
 /** The layouts a run emits for, with the options that go with each. @param {32 | 64} bits
  * @returns {{ name: string, layout: Layout, options: Options }[]} */
@@ -50,6 +51,11 @@ export function layoutsOf(bits){
             { name: 'run placed', options: flat, layout: placedLayout(sharedLayout(run)) },
             { name: 'run placed, three executors', options: { ...flat, atomic: true },
                 layout: placedLayout(sharedLayout(several)) },
+            // A process of 32 bits in a run whose memory passes 4 GiB.
+            { name: 'memory64 placed', options: {},
+                layout: placedLayout(ownLayout({ ...own, ...WIDE })) },
+            { name: 'memory64 placed, three executors', options: { atomic: true },
+                layout: placedLayout(sharedLayout(ownLayout({ ...own, ...WIDE, processors: 3 }))) },
         ];
     }
     const space = { ramSize: RAM, bits: /** @type {const} */ (64), space: SPACE, ramBase: 0 };

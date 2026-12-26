@@ -73,7 +73,8 @@ pub fn functions(arena: &mut Arena, cfg: &Config, shape: &Shape, arms: &[u32]) -
         let mut roster = Roster::new(arena, params, locals.len() + SCRATCHES);
         locals.iter().for_each(|&kind| { roster.push(kind); });
         b.wide = cfg.memory64.then_some(Wide { roster,
-            range: cfg.placed.then_some(RangeAt::Global(0)) });
+            range: cfg.placed.then_some(if ranged { RangeAt::Local(RANGE) }
+                else { RangeAt::Global(0) }) });
         let mut one = Own { b, cfg, shape, ranged, roster };
         write(&mut one);
         let made = Function::of(arena, roster.kinds().items(), one.b);
@@ -446,12 +447,21 @@ impl Own<'_> {
         self.b.get(esp).i32(0xffff).op(op::AND).i32(0xfffc).op(op::LE_U).op(op::AND).when(EMPTY);
         self.load_waiting(depth);
         self.b.get(esp);
-        if !self.cfg.flat {
-            self.b.get(esp).i32(16).op(op::SHR_U).i32(2).op(op::SHL);
-            self.load_ranged(LOAD, self.cfg.mmu);
-            self.b.i32(!FRAME_ENTRY_BITS).op(op::AND).op(op::ADD);
+        if self.cfg.memory64 {
+            // Its frame's delta is of 8 bytes, and the sum a whole place.
+            self.b.op(op::EXTEND_U).get(esp).i32(16).op(op::SHR_U).i32(3).op(op::SHL);
+            self.load_ranged(LOAD_I64, self.cfg.mmu);
+            self.b.i64(!FRAME_ENTRY_BITS).op(op::AND_64).op(op::ADD_64)
+                .at_place(LOAD, self.cfg.ram_base);
+        } else {
+            if !self.cfg.flat {
+                self.b.get(esp).i32(16).op(op::SHR_U).i32(2).op(op::SHL);
+                self.load_ranged(LOAD, self.cfg.mmu);
+                self.b.i32(!FRAME_ENTRY_BITS).op(op::AND).op(op::ADD);
+            }
+            self.b.at(LOAD, self.cfg.ram_base);
         }
-        self.b.at(LOAD, self.cfg.ram_base).op(op::EQ).when(EMPTY);
+        self.b.op(op::EQ).when(EMPTY);
         if self.shape.check {
             self.check_slot(EMPTY_CODE, local::LABEL, slot_at, None);
         }
@@ -580,7 +590,9 @@ impl Own<'_> {
             self.load_register(self.cfg.width.slot * r as u32);
         }
         if self.cfg.placed && !self.is_long() {
-            self.range();
+            // The place itself, a memory64's too: what the transfer's last parameter takes.
+            self.b.ranged = true;
+            self.b.global_get(0);
         }
         self.b.return_call(self.cfg.transfer).end();
         self.b.get(code).i32(0xff).op(op::AND).i32(8).op(op::SHL).i32(INTERPRETED).op(op::OR);

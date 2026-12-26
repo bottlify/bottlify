@@ -19,6 +19,20 @@ test('the emitter is compiled from its file, once a thread', async()=>{
     assert.equal(await loadRustEmitter(), module);
 });
 
+test('a memory64\'s emitter is a file of its own, which nothing else asks for', async()=>{
+    const says = (/** @type {WebAssembly.Module} */ module)=>
+        WebAssembly.Module.exports(module).some(({ name })=>name === 'wide');
+    assert.equal(says(await loadRustEmitter()), false);
+    assert.equal(says(await loadRustEmitter(true)), true);
+    /** @type {any[]} */
+    const posted = [];
+    const worker = { post: (/** @type {any} */ message)=>posted.push(message) };
+    await giveRustEmitter(worker, true);
+    await giveRustEmitter(worker, true, true);
+    assert.deepEqual(posted.map(({ module, wide })=>[says(module), wide]),
+        [[false, false], [true, true]]);
+});
+
 test('a worker opened is given the module compiled here, and none where the Rust is not asked',
     async()=>{
         /** @type {any[]} */

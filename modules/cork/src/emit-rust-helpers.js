@@ -73,7 +73,7 @@ export function tellHelpers(exports, view, asked, bits = 32){
         }
         count++;
     }
-    const at = exports.helpers_input(words.length);
-    view.set(words, at >>> 2);
+    const at = exports.helpers_input(words.length) >>> 0;
+    view.set(words, at);
     return exports.helpers_told(at, words.length, count, asked === false ? 0 : 1) !== 0;
 }

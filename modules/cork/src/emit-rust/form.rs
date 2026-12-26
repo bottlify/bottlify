@@ -8,7 +8,7 @@
 //! taken in with it, and what the runtime keeps of it - its hash, its pages, the bytes it was
 //! read from.
 
-use crate::arena::{Arena, Vek, T};
+use crate::arena::{place, Arena, Vek, T};
 use crate::decode::{decode, decode_by, Called, Decoded, Ins, Operand, IMM, MEM, NONE, MM, REG, REL,
     Routine, XMM};
 use crate::helpers::{self, dword, helper_at, Bytes, Helper};
@@ -125,18 +125,17 @@ impl Asked {
     pub fn of(words: T<u32>) -> Self {
         let told = words;
         // By bits: the first forming, `once`, `live`, `long`, `slots_shut`; then where the held tables are told, 0 for none.
-        let (how, held) = (told[0], told[1] as usize as *mut u32);
+        let (how, held) = (told[0], place::<u32>(told[1]));
         let words = told.part(2, told.len() - 2);
         let stops = words[4] as usize;
-        let marks = words[2] as usize as *mut u8;
+        let marks = place::<u8>(words[2]);
         let shut = 6 + stops;
         let mut seen = shut + words[5 + stops] as usize;
         let long = how & 8 != 0;
         let mut bases = T::none();
         if long {
             let count = words[seen] as usize;
-            let at = words.part(seen + 1, 2 * count).address() as usize;
-            bases = T::over(at as *mut [u32; 2], count);
+            bases = words.part(seen + 1, 2 * count).of(count);
             seen += 1 + 2 * count;
         }
         Asked { blocks: words[0] as usize, bytes: words[1] as usize, stops: words.part(5, stops),

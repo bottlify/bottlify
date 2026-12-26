@@ -8,7 +8,7 @@
 //! may write it (`runtime/live-bytes.js`): a byte asked for again is the one read first, so what
 //! is decoded, hashed and kept of a region is one text. And which of its pages code is formed on.
 
-use crate::arena::{Arena, T};
+use crate::arena::{place, Arena, T};
 use core::sync::atomic::{AtomicU8, Ordering};
 
 /// A run of bytes observed: which are, a bit each, and they.
@@ -35,16 +35,20 @@ const INACCESSIBLE: u8 = 1;
 const SHUT: u8 = INACCESSIBLE | 16 | 32;
 
 /// Where no bytes are: they read as zeros.
-const NOWHERE: u32 = u32::MAX;
+const NOWHERE: u64 = u64::MAX;
 /// Of the count of stubs' pages: they are all the pages code is formed on, whatever their flags.
 const ONLY: u32 = 1 << 31;
 /// The stacks' pages are told as bits, not as runs.
 const AS_BITS: u32 = u32::MAX;
 
 pub struct Live {
-    ram_base: u32,
-    mmu: u32,
-    flags: u32,
+    ram_base: u64,
+    mmu: u64,
+    flags: u64,
+    /// A memory of 64-bit addresses: its entries are 8 bytes, the way from the whole address, whose
+    /// high half the code's is.
+    wide: bool,
+    high: u64,
     /// The memory's length.
     end: u64,
     /// The pages on which only what is entered there forms; or, `only`, all code is formed on.
@@ -60,30 +64,34 @@ pub struct Live {
     /// The run read last, and the page and where it lies.
     last: usize,
     page: u32,
-    place: u32,
+    place: u64,
 }
 
 /// A byte another thread may be writing.
-fn byte_at(place: u32) -> u8 {
+fn byte_at(place: u64) -> u8 {
     unsafe { AtomicU8::from_ptr(place as usize as *mut u8) }.load(Ordering::Relaxed)
 }
 
 impl Live {
     /// From the words that tell where the RAM, the frame table and the pages' flags lie, how many
-    /// 64 KB the memory has, how many stubs' pages and they, and how many words tell the stacks'
+    /// 64 KB the memory has, twice the code's high half and whether the memory is `wide`, how many
+    /// stubs' pages and they, and how many words tell the stacks'
     /// runs and they, or `AS_BITS` and where the bits lie.
     pub fn of(arena: &mut Arena, words: T<u32>) -> Self {
-        let stubs = (words[4] & !ONLY) as usize;
-        let told = words[5 + stubs];
-        let after = 6 + stubs;
+        let stubs = (words[5] & !ONLY) as usize;
+        let told = words[6 + stubs];
+        let after = 7 + stubs;
         let (stacks, stack_bits) = if told == AS_BITS {
-            (T::none(), T::over(words[after] as usize as *mut u32, 1 << 15))
+            (T::none(), T::over(place(words[after]), 1 << 15))
         } else {
             (words.part(after, told as usize), T::none())
         };
-        Live { ram_base: words[0], mmu: words[1], flags: words[2], end: (words[3] as u64) << 16,
-            stubs: words.part(5, stubs), only: words[4] & ONLY != 0, stacks, stack_bits, runs: arena.aside(RUNS + 1), count: 0,
-            buckets: arena.aside_table(BUCKETS, 0), last: 0, page: NOWHERE, place: NOWHERE }
+        let far = |word: usize| (words[word] as u64) << 2;
+        Live { ram_base: far(0), mmu: far(1), flags: far(2), end: (words[3] as u64) << 16,
+            wide: words[4] & 1 != 0, high: (words[4] as u64 >> 1) << 32,
+            stubs: words.part(6, stubs), only: words[5] & ONLY != 0, stacks, stack_bits,
+            runs: arena.aside(RUNS + 1), count: 0,
+            buckets: arena.aside_table(BUCKETS, 0), last: 0, page: u32::MAX, place: NOWHERE }
     }
 
     pub fn byte(&mut self, address: u32) -> u8 {
@@ -126,27 +134,34 @@ impl Live {
             self.page = page;
             self.place = self.place_of(page);
         }
-        if self.place == NOWHERE { 0 } else { byte_at(self.place + address % PAGE) }
+        if self.place == NOWHERE { 0 } else { byte_at(self.place + (address % PAGE) as u64) }
     }
 
     /// Where a page lies, `NOWHERE` for one closed or past the memory (`readableFrameOffset`).
-    fn place_of(&self, page: u32) -> u32 {
-        let at = self.mmu as u64 + 4 * (page as u64 >> 4);
-        let entry = if at + 4 <= self.end {
-            unsafe { (at as usize as *const u32).read_volatile() }
+    fn place_of(&self, page: u32) -> u64 {
+        let size = if self.wide { 8 } else { 4 };
+        let at = self.mmu + size * (page as u64 >> 4);
+        let word = |k: u64| if at + size <= self.end {
+            unsafe { ((at + 4 * k) as usize as *const u32).read_volatile() }
         } else {
             0
         };
+        let entry = word(0);
         if entry & FRAME_CHECK != 0 && self.flags_of(page) & INACCESSIBLE != 0 {
             return NOWHERE;
         }
-        let physical = (page * PAGE).wrapping_add(entry & !FRAME_BITS);
-        let place = self.ram_base as u64 + physical as u64;
-        if place + PAGE as u64 <= self.end { place as u32 } else { NOWHERE }
+        let (address, way) = (page * PAGE, entry & !FRAME_BITS);
+        let physical = if self.wide {
+            (self.high + address as u64).wrapping_add((word(1) as u64) << 32 | way as u64)
+        } else {
+            address.wrapping_add(way) as u64
+        };
+        let place = self.ram_base.wrapping_add(physical);
+        if place <= self.end - PAGE as u64 { place } else { NOWHERE }
     }
 
     fn flags_of(&self, page: u32) -> u8 {
-        byte_at(self.flags + page)
+        byte_at(self.flags + page as u64)
     }
 
     fn on_stack(&self, page: u32) -> bool {
