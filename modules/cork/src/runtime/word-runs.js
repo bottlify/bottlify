@@ -34,6 +34,7 @@ export function createWordRuns(run){
     return {
         /** Run word i is `pages[at >>> PAGE_SHIFT][(at & PAGE_MASK) + i]`. */
         pages,
+        home: table.home,
         /** Room for `length` words, of any content. @param {number} length @returns {number} */
         take(length){
             const room = roomOf(length);

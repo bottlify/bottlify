@@ -126,6 +126,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.ok(refused > 0 && cold.did.noTables > 0, 'tables were refused');
             assert.ok(cold.did.regions > 0 && warm.did.regions > 0, 'and code was translated');
             assert.deepEqual([cold.did.emitFailures, warm.did.emitFailures], [0, 0]);
+            assert.deepEqual([cold, warm].map(({ did })=>did.refused?.batch ?? 0), [0, 0],
+                'no module refused');
         });
     }
 }

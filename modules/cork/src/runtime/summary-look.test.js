@@ -22,7 +22,8 @@ import { mmuAt, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js
 import { PageFlag } from './pages.js';
 import { sharedCodeBytes } from './shared-code.js';
 import { baseState } from './state.js';
-import { regionOfSummary, sourcesOf, startAt, startsOf, summaryOf } from './summary.js';
+import { summaryOf } from './summary.js';
+import { regionOfSummary, sourcesOf, startAt, startsOf } from './standing-region.js';
 import { memoryTranslationStore } from './cache.js';
 
 const CODE = 0x2000, RAM = 1 << 20;
@@ -130,7 +131,8 @@ test('a look at a stored region copies none of its code', async()=>{
 function writesOver(base){
     const none = new Set();
     return createCodeWrites({ ...base, byPage: new Map(), counts: { invalidations: 0,
-        queueDrops: 0 }, candidates: { forget: ()=>0 }, watched: ()=>true, unpublish(){},
+        queueDrops: 0 }, candidates: { forget: ()=>0 }, hotWaits: { leftOn(){} },
+    watched: ()=>true, unpublish(){},
     bringsIn: none, readsFaulted: none, stackCodeSeen: none, stackPages: none,
     untestedFrom: new Map() });
 }

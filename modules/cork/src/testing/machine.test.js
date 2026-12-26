@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fingerprint } from '../helpers.js';
+import { fingerprint } from '../fingerprint.js';
 import { createTestMachine } from './machine.js';
 
 const AT = 0x1000;

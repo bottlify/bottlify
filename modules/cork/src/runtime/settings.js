@@ -208,7 +208,8 @@ export const SETTINGS = {
     interpretRange: { kind: 'debug', value: /** @type {[number, number] | null} */ (null),
         shown: 'none', doc: '`[from, to)`: addresses left to the interpreter.' },
     wasmInterpreter: { kind: 'debug', value: undefined, shown: '`true`',
-        doc: '`false` runs the JavaScript interpreter alone (the core\'s host).' },
+        doc: '`false` runs what is not translated on the interpreter in JavaScript, the reference'
+            + ' the wasm one is tested against (the core\'s host).' },
     // Everything the translator relaxes for speed kept exact instead: off, what
     // the cheapest code leaves there; on, what the instruction model leaves.
     // Off, as games run: the tests and the hardware corpus turn it on.
@@ -264,7 +265,7 @@ export const SETTINGS = {
             + ' `memory.copy`).' },
     // An engine's own in place of a runtime's (`routineHelper`).
     helpersAlso: { kind: 'debug',
-        value: /** @type {readonly import('../helpers.js').KnownRoutine[] | undefined} */ (
+        value: /** @type {readonly import('../helper-list.js').KnownRoutine[] | undefined} */ (
             undefined),
         shown: 'none',
         doc: 'Routines told by their whole code, each a name, an operation and its bytes, and'
@@ -553,8 +554,6 @@ export const SETTINGS = {
             + ' its code to the interpreter tier.' },
     sliceMs: { kind: 'test', value: undefined, shown: '8',
         doc: 'How long an interpreting slice may take.' },
-    wasmInterpreterAfter: { kind: 'test', value: undefined, shown: '8192',
-        doc: 'Work the JavaScript interpreter does before the wasm tier takes over.' },
     clock: { kind: 'test', value: /** @type {'host' | 'virtual' | undefined} */ (undefined),
         shown: '`host`',
         doc: 'The clock the cork host and the translator decide by. `virtual`: the'

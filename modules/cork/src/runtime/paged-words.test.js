@@ -86,3 +86,28 @@ test('the tables of a memory view it through one buffer, however it grows betwee
         tables.slice(1).forEach(table=>table.release());
         run.close();
     });
+
+test('a page the run had no room for lies in it once there is, its words kept', async()=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    let full = true;
+    const table = createPagedWords(/** @type {any} */ (Object.create(run, { place: {
+        value: (/** @type {number} */ bytes, /** @type {any} */ options)=>{
+            if (full)
+            {
+                throw Object.assign(new RangeError('no room'), { name: 'RoomRefused' });
+            }
+            return run.place(bytes, options);
+        } } })));
+    const { pages } = table;
+    table.reach(2 * PAGE_WORDS);
+    pages[0][3] = 7;
+    pages[1][PAGE_WORDS - 1] = 9;
+    assert.equal(table.home(), false);
+    assert.deepEqual(table.bytes(), { shared: 0, own: 8 * PAGE_WORDS });
+    full = false;
+    assert.equal(table.home(), true);
+    assert.deepEqual(table.bytes(), { shared: 8 * PAGE_WORDS, own: 0 });
+    assert.deepEqual([pages[0][3], pages[1][PAGE_WORDS - 1], pages[0][4]], [7, 9, 0]);
+    table.release();
+    run.close();
+});

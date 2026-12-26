@@ -10,9 +10,9 @@
  * other arm's regions would show no difference.
  */
 
-import { MODE_64 } from '../decode/decoder.js';
+import { MODE_64 } from '../decode/mode.js';
 import { digestOfText } from '../hash.js';
-import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
+import { RUNTIME_HELPERS, routineHelper } from '../helper-list.js';
 import { DEFAULTS } from './settings.js';
 
 /** @typedef {ReturnType<typeof import('./settings.js').runtimeSettings>} Settings */

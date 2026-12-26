@@ -99,6 +99,7 @@ for (const name of ['crc', 'load', 'vcall', 'game'])
                 assert.deepEqual(short.said, []);
                 assert.ok(short.refused > 0, 'room was refused');
                 assert.ok(short.did.regions > 0, 'and code was translated');
+                assert.equal(short.did.refused?.batch ?? 0, 0, 'no module refused');
             });
     }
 }

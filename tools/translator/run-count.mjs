@@ -159,7 +159,7 @@ const inner = async(root, name, bits, warm, iters, space, hot)=>{
         ? { memoryBudget: (await import(account)).createRunAccount(run) } : {};
     const host = createCorkHost({ ...budget, engine, memorySize: 16 << 20, trapPort: 0xb077,
         entryVector: ENTRY_VECTOR, initialStack: 0x800000, stack: [0x700000, 0x810000],
-        cork: { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 },
+        cork: { clock: 'virtual', worker: false },
         ...bits === 64 ? { bits } : {},
         ...space > 0 ? { space: space * 2 ** 30, run } : {} });
     if (space > 0)

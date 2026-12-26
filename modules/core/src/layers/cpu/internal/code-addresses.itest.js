@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import * as engine from '../../../../../cork/src/index.js';
-import { fingerprint } from '../../../../../cork/src/helpers.js';
+import { fingerprint } from '../../../../../cork/src/fingerprint.js';
 import { le } from '../../../../../cork/src/testing/frame-programs.js';
 import { testAccount, testPageFile } from '../testing.fixture.js';
 import { createCorkHost } from './cork-host.js';

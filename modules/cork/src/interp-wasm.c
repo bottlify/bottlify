@@ -17,10 +17,9 @@
  * Semantics are ir.js's, the reference the hardware corpus judges: undefined
  * flags keep their value, logic ops clear AF, a push that faults leaves esp.
  *
- * x87 and SSE are helpers of its own (below). What it does not model -- MMX,
- * the system and rare forms, a fetch from a page it cannot read -- it leaves
- * unexecuted with eip at the instruction, answering W_UNSUPPORTED, and the
- * JavaScript interpreter runs it.
+ * x87 and SSE are helpers of its own (below). What it has no code for it leaves
+ * unexecuted with eip at the instruction, answering W_UNSUPPORTED: an invalid
+ * instruction to the program.
  * A store into translated code ends the run after the store with its address,
  * so the host invalidates what was translated there; a jump's target is counted
  * for hotness and looked up in the entry hash, and either can end the run for
@@ -57,7 +56,7 @@ typedef __UINTPTR_TYPE__ up;
 enum
 {
     W_BUDGET = 1, W_UNSUPPORTED = 2, W_HALT = 3, W_FAULT = 4, W_TRAP = 5, W_CODE_WRITE = 6,
-    W_HOT = 7, W_ENTRY = 8,
+    W_HOT = 7, W_ENTRY = 8, W_STEP = 9,
 };
 
 #define CF 0x1u
@@ -76,9 +75,9 @@ enum
 /* A page with a block closed in a translated loop (PageFlag.CLOSED): see enter. */
 #define CLOSED 8u
 #define NO_EXECUTE 16u
-/* A page watched for writes (PageFlag.WATCH): a store there is left to the
- * JavaScript tier, which marks the page written; the next is a store as any. */
+/* A page watched for writes (PageFlag.WATCH): a store marks it WRITTEN first. */
 #define WATCH 4u
+#define WRITTEN 64u
 
 /*
  * Guest memory. Every access goes through these, and an instruction's bytes
@@ -108,6 +107,43 @@ static u8 *ram;
 /* The host brings frame `frame` back, the code's frame `code` staying where it lies: 0 where
  * it cannot, a loss it says. */
 IMPORT("bring") u32 hostBring(u32 frame, u32 code);
+/* The host puts the count an `rdtsc` answers at `tscAt`, told what is left of the budget, as
+ * translated code tells it. */
+IMPORT("rdtsc") void hostRdtsc(u32 budget);
+static double *tscAt;
+/* `cpuid` of the leaf and subleaf the registers hold, answered into them where they lie. */
+IMPORT("cpuid") void hostCpuid(void);
+/* The host's own randomness. */
+IMPORT("random") u32 hostRandom(void);
+/* A device's port. */
+IMPORT("portIn") u32 hostPortIn(u32 port, u32 size);
+IMPORT("portOut") void hostPortOut(u32 port, u32 size, u32 value);
+/* The selectors the flat segments carry, by segment (SELECTORS in decode/table.js), and what a
+ * program may read of the system's tables (SYSTEM_TABLES in cpuid.js). */
+static const u8 SELECTORS[6] = { 0x10, 0x08, 0x10, 0x10, 0x18, 0x10 };
+#define CODE_SELECTOR 0x08u
+#ifdef LONG
+#define GDT_LIMIT 0x7fu
+#define GDT_BASE 0xfffff80000b95000ull
+#define IDT_LIMIT 0xfffu
+#define IDT_BASE 0xfffff80000b95080ull
+#define TASK_SELECTOR 0x40u
+#define MACHINE_STATUS 0x80050033u
+#else
+#define GDT_LIMIT 0x3ffu
+#define GDT_BASE 0x8003f000u
+#define IDT_LIMIT 0x7ffu
+#define IDT_BASE 0x8003f400u
+#define TASK_SELECTOR 0x28u
+#define MACHINE_STATUS 0x80010033u
+#endif
+/* One byte into a CRC-32C (the reflected polynomial), as the processor's crc32 takes it. */
+static inline u32 crcByte(u32 crc, u32 byte)
+{
+    crc ^= byte & 0xff;
+    for (u32 bit = 0; bit < 8; bit++) crc = crc >> 1 ^ ((crc & 1) ? 0x82f63b78u : 0);
+    return crc;
+}
 /* A frame paged out or trimmed (Cellar's FRAME_OUT, FRAME_TRIMMED): its bytes are not
  * where its entry points. */
 #define FRAME_AWAY 0x18u
@@ -200,7 +236,7 @@ static inline void guestFill(ga to, u32 byte, u32 bytes)
 }
 /* The bytes of the instruction at `a`, fifteen at most, where a decoder reads them:
  * in place within a frame, copied where they run past its end. */
-static u8 fetchedBytes[16];
+static u8 fetchedBytes[32];
 static inline const u8 *fetched(ga a)
 {
     fetchedFrom = a;
@@ -263,11 +299,6 @@ static u8 *exactAt;
 /* The XMM registers, four words each, and MXCSR, in the block. */
 static u32 *xmmRegs;
 static u32 *mxcsrAt;
-/* The engine's `precise`: unless it is set, the x87 bookkeeping games do not
- * read is not kept (see the float section). */
-static u32 precise;
-/* Status-word stores (fnstsw) run while not precise: what a relaxed bit could reach. */
-static u32 relaxedReads;
 /* The block's instruction counter, which a run translated code makes (enter) adds
  * to as the host adds a run's; and what those runs retired, all told, in the area
  * past the ring's index, where the host reads it. */
@@ -277,6 +308,12 @@ static u32 *enteredAt;
  * code charges its own, and what this run charged. */
 static u32 *workAt;
 static u32 worked;
+
+/* The host steps an instruction at a time, TF set: a repeated string instruction does one round,
+ * an instruction each. And whether the last was a load of SS, after which no trap is taken. */
+static u32 stepping;
+static u32 shadowed;
+__attribute__((export_name("shadowed"))) u32 getShadowed(void) { return shadowed; }
 
 static u32 retired;
 static u32 exitValue;
@@ -324,10 +361,9 @@ void configureLong(up gsBaseAt)
 #endif
 
 __attribute__((export_name("configureFloat")))
-void configureFloat(up x87At, up topAt, up emptyAt, up controlAt, up statusAt, u32 exact,
+void configureFloat(up x87At, up topAt, up emptyAt, up controlAt, up statusAt,
     up xmmAt, up mxcsrField)
 {
-    precise = exact;
     xmmRegs = (u32 *)xmmAt;
     mxcsrAt = (u32 *)mxcsrField;
     x87Regs = (u8 *)x87At;
@@ -338,7 +374,6 @@ void configureFloat(up x87At, up topAt, up emptyAt, up controlAt, up statusAt, u
 }
 
 __attribute__((export_name("retired"))) u32 getRetired(void) { return retired; }
-__attribute__((export_name("relaxedReads"))) u32 getRelaxedReads(void) { return relaxedReads; }
 __attribute__((export_name("exitValue"))) u32 getExitValue(void) { return exitValue; }
 __attribute__((export_name("exitSize"))) u32 getExitSize(void) { return exitSize; }
 __attribute__((export_name("configureEntry")))
@@ -354,9 +389,28 @@ void configureExact(up field)
 }
 /* The engine's `atomic`: a process whose threads run on more than one executor. A locked
  * instruction - a `lock` prefix, `xchg` with memory - then stores its result only where memory
- * still holds what it read (`swapped`), and runs again where it does not. One off its operand's
- * alignment, which no wasm atomic takes, and `cmpxchg16b` are the JavaScript interpreter's. */
+ * still holds what it read (`swapped`), and runs again where it does not. */
 static u32 atomic;
+/* The process's lock word (`layout.lockWord`), null on one processor: held by an access no wasm
+ * atomic spans, one across two quadwords and `cmpxchg16b`, as translated code holds it. */
+static u32 *lockWord;
+static void holdLock(void)
+{
+    u32 free = 0;
+    if (!atomic || lockWord == 0) return;
+    while (!__atomic_compare_exchange_n(lockWord, &free, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+        free = 0;
+}
+static void letLock(void)
+{
+    if (atomic && lockWord != 0) __atomic_store_n(lockWord, 0, __ATOMIC_SEQ_CST);
+}
+__attribute__((export_name("configureShared")))
+void configureShared(up tsc, up lock)
+{
+    tscAt = (double *)tsc;
+    lockWord = (u32 *)lock;
+}
 __attribute__((export_name("configureAtomic")))
 void configureAtomic(u32 on)
 {
@@ -482,13 +536,50 @@ static inline void store(u32 a, u32 size, u32 v)
 }
 #endif
 
-/* `v` stored at `a`, aligned, as one step if memory still holds `old`: whether it did. */
+/* A quadword at `a` made `v` as one step if it is `old`: what it was. */
+static u64 swapQuad(ga a, u64 old, u64 v)
+{
+    u8 *p = at(a);
+    if (((up)p & 7) == 0)
+    {
+        __atomic_compare_exchange_n((u64 *)p, &old, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        return old;
+    }
+    holdLock();
+    u64 held = guest64(a);
+    if (held == old) setGuest64(a, v);
+    letLock();
+    return held;
+}
+
+/* `v` stored at `a` off its alignment, as one step if memory still holds `old`: by a swap of the
+ * quadword it lies in, or across two with the lock word held. */
+static __attribute__((noinline)) u32 swappedOff(ga a, u32 size, u64 old, u64 v)
+{
+    u32 off = (u32)a & 7, shift = off * 8;
+    if (off + size > 8)
+    {
+        if (size == 8) return swapQuad(a, old, v) == old;
+        holdLock();
+        u32 same = load(a, size) == old;
+        if (same) store(a, size, v);
+        letLock();
+        return same;
+    }
+    u64 *quad = (u64 *)(at(a) - off), mask = (((u64)1 << size * 8) - 1) << shift;
+    u64 held = __atomic_load_n(quad, __ATOMIC_SEQ_CST);
+    return (held & mask) == old << shift && __atomic_compare_exchange_n(quad, &held,
+        (held & ~mask) | (v << shift & mask), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
+/* `v` stored at `a` as one step if memory still holds `old`: whether it did. */
 #ifdef LONG
 static inline u32 swapped(ga a, u32 size, u64 old, u64 v)
 #else
 static inline u32 swapped(ga a, u32 size, u32 old, u32 v)
 #endif
 {
+    if (((u32)a & (size - 1)) != 0) return swappedOff(a, size, old, v);
     u8 *p = at(a);
 #define SWAP(type) do { type _old = (type)old; \
         return __atomic_compare_exchange_n((type *)p, &_old, (type)v, 0, __ATOMIC_SEQ_CST, \
@@ -508,6 +599,154 @@ static inline u32 touches(ga a, u32 size, u32 flags)
     u32 f = flagsAt(a);
     if ((a & 0xfff) > 0x1000 - size) f |= flagsAt(a + size - 1);
     return f & flags;
+}
+
+/* The access a #GP is for, where it is a page's: its lowest byte that cannot be reached and
+ * whether it would write, for the host to raise as the page fault it is. None for a #GP of
+ * another cause. */
+static u64 faultAt;
+static u32 faultKind;
+enum { FAULT_OTHER = 0, FAULT_READS, FAULT_WRITES };
+__attribute__((export_name("faultKind"))) u32 getFaultKind(void) { return faultKind; }
+__attribute__((export_name("faultLow"))) u32 getFaultLow(void) { return (u32)faultAt; }
+__attribute__((export_name("faultHigh"))) u32 getFaultHigh(void) { return (u32)(faultAt >> 32); }
+static __attribute__((noinline)) void cannotReach(u64 a, u64 size, u32 writes)
+{
+    u64 end = a + size;
+    faultKind = writes ? FAULT_WRITES : FAULT_READS;
+    for (; a < end; a = (a | 0xfff) + 1)
+    {
+#ifdef LONG
+        if (a >= WINDOW) break;
+#endif
+        if (flagsAt(GA(a)) & INACCESSIBLE) break;
+    }
+    faultAt = a;
+}
+/* A watched page a store reaches is written from now on, marked before the store as translated
+ * code marks it (`markWritten` in runtime/pages.js): 0 where the debug write trace holds the page
+ * in both states, whose stores are the host's. */
+static __attribute__((noinline)) u32 markWritten(ga a, u32 size)
+{
+    for (ga page = a >> 12; page <= (a + size - 1) >> 12; page++)
+    {
+        u8 *at = pageFlags + page, now = __atomic_load_n(at, __ATOMIC_SEQ_CST);
+        while ((now & (WATCH | WRITTEN)) == WATCH && !__atomic_compare_exchange_n(at, &now,
+            (u8)((now & ~WATCH) | WRITTEN), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) { }
+        if ((now & (WATCH | WRITTEN)) == (WATCH | WRITTEN)) return 0;
+    }
+    return 1;
+}
+
+/*
+ * The length of the instruction whose first `room` bytes lie at `p`, zeros past them: more than
+ * `room` where it does not end within. For an instruction beside a page that runs nothing, which
+ * alone asks: the interpreters know a length only once an instruction ran.
+ */
+static __attribute__((noinline)) u32 lengthOf(const u8 *p, u32 room)
+{
+    u32 len = 0, op, wide = 4, narrow = 0, quad = 0, modrm = 0, imm = 0;
+    for (; len < room; len++)
+    {
+        op = p[len];
+        if (op == 0x66) wide = 2;
+        else if (op == 0x67) narrow = 1;
+#ifdef LONG
+        else if ((op & 0xf0) == 0x40) { quad = op & 8; continue; }
+#endif
+        else if (op != 0x26 && op != 0x2e && op != 0x36 && op != 0x3e && op != 0x64 && op != 0x65
+            && op != 0xf0 && op != 0xf2 && op != 0xf3) break;
+        quad = 0;
+    }
+    if (len >= room) return room + 1;
+    op = p[len++];
+#ifdef LONG
+    u32 near = 4;
+#else
+    u32 near = wide;
+#endif
+    if (quad) wide = 4;
+    if (op == 0x0f)
+    {
+        op = p[len++];
+        if (op == 0x38 || op == 0x3a) { len++; modrm = 1; imm = op == 0x3a; }
+        else if ((op & 0xf0) == 0x80) imm = near;
+        else
+        {
+            modrm = !(op == 0x05 || op == 0x06 || (op >= 0x08 && op <= 0x0b) || op == 0x0e
+                || (op & 0xf8) == 0x30 || op == 0x77 || (op & 0xf6) == 0xa0 || op == 0xa2
+                || op == 0xaa || op == 0xb9 || (op & 0xf8) == 0xc8);
+            imm = (op >= 0x70 && op <= 0x73) || op == 0xa4 || op == 0xac || op == 0xba || op == 0xc2
+                || (op >= 0xc4 && op <= 0xc6);
+        }
+    }
+    else if (op < 0x40)
+    {
+        modrm = (op & 4) == 0;
+        imm = (op & 7) == 4 ? 1 : (op & 7) == 5 ? wide : 0;
+    }
+    else if (op >= 0x80 && op <= 0x8f) { modrm = 1; imm = op == 0x81 ? wide : op <= 0x83; }
+    else if ((op & 0xf0) == 0x70 || (op & 0xf8) == 0xb0 || op == 0x6a || op == 0xa8 || op == 0xcd
+        || op == 0xd4 || op == 0xd5 || (op & 0xf8) == 0xe0 || op == 0xeb) imm = 1;
+    else if (op == 0x68 || op == 0xa9) imm = wide;
+    else if (op == 0x69 || op == 0x6b) { modrm = 1; imm = op == 0x69 ? wide : 1; }
+    else if (op == 0x62 || op == 0x63 || (op & 0xfc) == 0xd0 || (op & 0xf8) == 0xd8
+        || op >= 0xfe) modrm = 1;
+#ifdef LONG
+    else if ((op & 0xfc) == 0xa0) imm = narrow ? 4 : 8;
+#else
+    else if ((op & 0xfc) == 0xa0) imm = narrow ? 2 : 4;
+#endif
+    else if ((op & 0xf8) == 0xb8) imm = quad ? 8 : wide;
+    else if (op == 0xc0 || op == 0xc1 || op == 0xc6 || op == 0xc7) { modrm = 1; imm = op == 0xc7 ? wide : 1; }
+    else if (op == 0xc2 || op == 0xca) imm = 2;
+    else if (op == 0xc8) imm = 3;
+    else if (op == 0xe8 || op == 0xe9) imm = near;
+    else if (op == 0x9a || op == 0xea) imm = wide + 2;
+    else if (op == 0xf6 || op == 0xf7)
+    {
+        modrm = 1;
+        if (len < room && (p[len] & 0x30) == 0) imm = op == 0xf6 ? 1 : wide;
+    }
+    if (modrm)
+    {
+        if (len >= room) return room + 1;
+        u32 byte = p[len++], mod = byte >> 6, rm = byte & 7;
+#ifndef LONG
+        if (narrow)
+        {
+            if (mod == 2 || (mod == 0 && rm == 6)) len += 2;
+            else if (mod == 1) len += 1;
+            return len + imm;
+        }
+#endif
+        if (mod != 3)
+        {
+            if (rm == 4) rm = len < room ? p[len] & 7 : 0, len++;
+            else if (rm != 5) rm = 0;
+            if (mod == 1) len += 1;
+            else if (mod == 2 || (mod == 0 && rm == 5)) len += 4;
+        }
+    }
+    return len + imm;
+}
+/* The bytes of the instruction at `a`, whose next page runs nothing, copied, zeros past the page;
+ * null where it goes on there, the page then what it cannot reach. */
+static __attribute__((noinline)) const u8 *fetchedBeside(ga a)
+{
+    u32 room = 0x1000 - ((u32)a & 0xfff);
+    fetchedFrom = a;
+    for (u32 i = 0; i < 32; i++) fetchedBytes[i] = i < room ? (u8)guest8(a + i) : 0;
+    if (lengthOf(fetchedBytes, room) <= room) return fetchedBytes;
+    cannotReach((u64)a + room, 1, 0);
+    faultAt = (u64)a + room;
+    return 0;
+}
+
+/* An instruction's bytes again, which were found to run. */
+static inline const u8 *refetched(ga a)
+{
+    return ACROSS(a, 16) && (flagsAt(a + 15) & INACCESSIBLE) ? fetchedBeside(a) : fetched(a);
 }
 
 /* Whether the byte lies in a page's translated code, as the emitter's codeHit asks. */
@@ -770,18 +1009,14 @@ enum { L_ADD = 1, L_ADC, L_SUB, L_SBB, L_LOGIC, L_INC, L_DEC };
  * doubles, ST(i) the physical register (top + i) & 7, the stack faults with
  * IE and SF, C1 on a push, precision control's single rounding, a NaN an
  * operation makes the processor's negative one, and the sticky IE, ZE and UE
- * where the model raises them. Unless `precise`, as translated code does
- * then, the sticky IE, ZE and UE are not raised (a stack fault's IE and SF
- * are), a signalling NaN loaded is not seen as one, and C1 is left as it was
- * by a push that did not overflow and by fcomi: their tests were some six per
- * cent of an x87 transform loop's time here. The transcendentals are the
+ * where the model raises them. Translated code leaves some of that out unless
+ * told `precise`; here it is kept always, for code met once reads it as well
+ * (`_clearfp` after a division by zero). The transcendentals are the
  * host's `Math`, imported as translated code imports them, so the three
  * agree; the partial remainder is the model's in integers, as translated
  * code's shared helper computes it (`remainderOf`). A quadword fild's
  * integer is kept beside the double it rounds to, for a quadword fistp or
  * fisttp of it to store the eight bytes whole (exactWrites in ir-x87.js).
- * What it leaves to the JavaScript tier: the environment and save images
- * (fldenv, fnstenv, frstor, fnsave) and packed BCD.
  */
 IMPORT("sin") double hostSin(double);
 IMPORT("cos") double hostCos(double);
@@ -924,7 +1159,7 @@ static inline double answer(double r, double a, double c, u32 *status)
 {
     if (!isNaN(r)) return r;
     u32 operand = isNaN(a) || isNaN(c);
-    if (precise && (!operand || signalling(a) || signalling(c))) *status |= S_IE;
+    if (!operand || signalling(a) || signalling(c)) *status |= S_IE;
     return operand ? nanOf(a, c) : fromBits(INDEFINITE_BITS);
 }
 
@@ -1001,7 +1236,7 @@ static ga xWrite;
 static u32 xWriteSize;
 /* The physical registers holding a quadword fild's integer, unwritten since, and
  * the integers. Taken from the block at every run's start and left there at its
- * end, where the JavaScript interpreter keeps its own and translated code takes
+ * end, where translated code takes
  * the marks off the registers it writes: a run may end between the load and the
  * store. With no place in the block (exactAt null) they are dropped instead. */
 static u32 exactMarks;
@@ -1038,7 +1273,7 @@ static inline u32 guard(u32 top, u32 empty, u32 *status, u32 sources, u32 pushes
         u32 under = (empty & read) != 0;
         t1 |= held;
         if (held && !under) *status |= S_C1;
-        else if (precise) *status &= ~S_C1;
+        else *status &= ~S_C1;
     }
     if (t1) *status |= S_IE | S_SF;
     return t1;
@@ -1052,7 +1287,7 @@ static inline u32 compareBits(u32 status, double a, double c, u32 ordered, u32 t
     if (isNaN(a) || isNaN(c) || t1)
     {
         status |= S_C3 | S_C2 | S_C0;
-        if (precise && (ordered || signalling(a) || signalling(c))) status |= S_IE;
+        if (ordered || signalling(a) || signalling(c)) status |= S_IE;
     }
     else
     {
@@ -1076,7 +1311,7 @@ static inline double arith(u32 kind, double a0, double c0, u32 t1, u32 control, 
     default: r = a / c; break;
     }
     if (t1) return fromBits(INDEFINITE_BITS);
-    if (precise && kind >= 6 && c == 0 && a != 0 && __builtin_fabs(a) < __builtin_inf())
+    if (kind >= 6 && c == 0 && a != 0 && __builtin_fabs(a) < __builtin_inf())
         *status |= S_ZE;
     return answer(byPrecision(r, control), a0, c0, status);
 }
@@ -1085,7 +1320,7 @@ static inline double loadF32(ga at, u32 *status)
 {
     F32 v;
     v.u = guest32(at);
-    if (precise && (v.u & 0x7fffffff) > 0x7f800000 && (v.u & 0x400000) == 0)
+    if ((v.u & 0x7fffffff) > 0x7f800000 && (v.u & 0x400000) == 0)
     {
         *status |= S_IE;
         v.u |= 0x400000;
@@ -1096,7 +1331,7 @@ static inline double loadF32(ga at, u32 *status)
 static inline double loadF64(ga at, u32 *status)
 {
     u32 low = guest32(at), high = guest32Past(at, 4), h = high & 0x7fffffff;
-    if (precise && (h > 0x7ff00000 || (h == 0x7ff00000 && low != 0)) && (h & 0x80000) == 0)
+    if ((h > 0x7ff00000 || (h == 0x7ff00000 && low != 0)) && (h & 0x80000) == 0)
     {
         *status |= S_IE;
         high |= 0x80000;
@@ -1123,19 +1358,160 @@ static inline double loadF64(ga at, u32 *status)
 /* The whole address of the helper's memory operand, whose low half `ea` is: an
  * access that reaches 2^32 lies outside the window. */
 static u64 eaWide;
-#define X_WINDOW(size) do { if (eaWide > WINDOW - (size)) { code = X_FAULT; goto done; } } while (0)
+#define X_WINDOW(size, writes) do { if (eaWide > WINDOW - (size)) \
+        { cannotReach(eaWide, (size), writes); code = X_FAULT; goto done; } } while (0)
 #else
-#define X_WINDOW(size) do { } while (0)
+#define X_WINDOW(size, writes) do { } while (0)
 #endif
-#define X_READ(a, size) do { X_WINDOW(size); \
-        if (touches((a), (size), INACCESSIBLE)) { code = X_FAULT; goto done; } } while (0)
-#define X_WRITE(a, size) do { ga _a = (a); X_WINDOW(size); \
+#define X_READ(a, size) do { X_WINDOW(size, 0); \
+        if (touches((a), (size), INACCESSIBLE)) \
+        { cannotReach((a), (size), 0); code = X_FAULT; goto done; } } while (0)
+#define X_WRITE(a, size) do { ga _a = (a); X_WINDOW(size, 1); \
         if (touches(_a, (size), INACCESSIBLE | HAS_CODE | WATCH)) \
         { \
-            if (touches(_a, (size), INACCESSIBLE)) { code = X_FAULT; goto done; } \
-            if (touches(_a, (size), WATCH)) { code = X_LEAVE; goto done; } \
+            if (touches(_a, (size), INACCESSIBLE)) \
+            { cannotReach(_a, (size), 1); code = X_FAULT; goto done; } \
+            if (touches(_a, (size), WATCH) && !markWritten(_a, (size))) { code = X_LEAVE; goto done; } \
             if (codeHit(_a) || codeHit(_a + (size) - 1)) { xWrite = _a; xWriteSize = (size); } \
         } } while (0)
+
+/* Whether any byte of `size` from `a`, more than a granule of code and less than a page, lies in
+ * translated code. */
+static u32 codeAcross(ga a, u32 size)
+{
+    for (u32 i = 0; i < size; i += 32) if (codeHit(a + i)) return 1;
+    return codeHit(a + size - 1);
+}
+#define X_WRITE_ACROSS(a, size) do { X_WRITE(a, size); \
+        if (xWrite == NOWHERE && codeAcross((a), (size))) { xWrite = (a); xWriteSize = (size); } } while (0)
+
+/* The registers' status word, the top in it. */
+static inline u32 statusWord(void) { return (*x87StatusAt & ~0x3800u) | (*x87TopAt & 7u) << 11; }
+static inline double *x87At(u32 physical) { return (double *)(x87Regs + (physical & 7) * 16); }
+
+/*
+ * fnstenv, fnsave, fldenv and frstor (`form`: the escape's low bits over the modrm's row), on the
+ * state as the block has it. The control word stays after fnstenv, where the processor masks
+ * every exception, as the model's does.
+ */
+static __attribute__((noinline)) u32 x87Image(u32 form, ga ea)
+{
+    u32 code = X_DONE, whole = form >= 050, top;
+    if (form == 016 || form == 056)
+    {
+        u32 tags = 0;
+        X_WRITE_ACROSS(ea, whole ? 108 : 28);
+        for (u32 k = 0; k < 8; k++)
+        {
+            double v = *x87At(k);
+            tags |= ((*x87EmptyAt >> k & 1) ? 3 : v - v != 0 ? 2 : v == 0 ? 1 : 0) << 2 * k;
+        }
+        setGuest32(ea, *x87ControlAt | 0xffff0000);
+        setGuest32Past(ea, 4, statusWord() | 0xffff0000);
+        setGuest32Past(ea, 8, tags | 0xffff0000);
+        for (u32 i = 12; i < 24; i += 4) setGuest32Past(ea, i, 0);
+        setGuest32Past(ea, 24, 0xffff0000);
+        if (!whole) goto done;
+        top = *x87TopAt;
+        for (u32 i = 0; i < 8; i++) writeF80(ea + 28 + 10 * i, *x87At(top + i));
+        *x87TopAt = 0;
+        *x87EmptyAt = 0xff;
+        *x87StatusAt = 0;
+        *x87ControlAt = 0x37f;
+        goto done;
+    }
+    X_READ(ea, whole ? 108 : 28);
+    u32 word = guest16Past(ea, 4), tags = guest16Past(ea, 8), empty = 0;
+    *x87ControlAt = (u16)guest16(ea);
+    *x87StatusAt = (u16)(word & ~0x3800u);
+    *x87TopAt = (u8)(top = (word >> 11) & 7);
+    for (u32 k = 0; k < 8; k++) if ((tags >> 2 * k & 3) == 3) empty |= 1u << k;
+    *x87EmptyAt = (u8)empty;
+    if (whole)
+        for (u32 i = 0; i < 8; i++)
+        {
+            u32 off = 28 + 10 * i;
+            *x87At(top + i) = f80ToF64(guest64Past(ea, off), guest16Past(ea, off + 8));
+        }
+done:
+    return code;
+}
+
+/* fxsave and fxrstor (`restore`): the image is aligned, of as many XMM registers as the mode has. */
+static __attribute__((noinline)) u32 fxImage(u32 restore, ga ea)
+{
+#ifdef LONG
+    enum { XMMS = 16 };
+#else
+    enum { XMMS = 8 };
+#endif
+    u32 code = X_DONE, top = *x87TopAt;
+    if ((ea & 15) != 0) return X_FAULT;
+    if (restore)
+    {
+        X_READ(ea, 512);
+        u32 word = guest16Past(ea, 2);
+        *x87ControlAt = (u16)guest16(ea);
+        *x87StatusAt = (u16)(word & ~0x3800u);
+        *x87TopAt = (u8)(top = (word >> 11) & 7);
+        *x87EmptyAt = (u8)~guest8(ea + 4);
+        *mxcsrAt = guest32Past(ea, 24);
+        exactMarks = 0;
+        for (u32 i = 0; i < 8; i++)
+        {
+            u32 off = 32 + 16 * i;
+            *x87At(top + i) = f80ToF64(guest64Past(ea, off), guest16Past(ea, off + 8));
+        }
+        for (u32 j = 0; j < XMMS * 4; j++) xmmRegs[j] = guest32Past(ea, 160 + 4 * j);
+        return code;
+    }
+    X_WRITE_ACROSS(ea, 512);
+    setGuest16(ea, *x87ControlAt);
+    setGuest16Past(ea, 2, statusWord());
+    setGuest32Past(ea, 4, (u8)~*x87EmptyAt);
+    for (u32 i = 8; i < 24; i += 4) setGuest32Past(ea, i, 0);
+    setGuest32Past(ea, 24, *mxcsrAt);
+    /* MXCSR's bits there are. */
+    setGuest32Past(ea, 28, 0xffbf);
+    for (u32 i = 0; i < 8; i++)
+    {
+        u32 off = 32 + 16 * i;
+        writeF80(ea + off, *x87At(top + i));
+        setGuest16Past(ea, off + 10, 0);
+        setGuest32Past(ea, off + 12, 0);
+    }
+    for (u32 j = 0; j < XMMS * 4; j++) setGuest32Past(ea, 160 + 4 * j, xmmRegs[j]);
+done:
+    return code;
+}
+
+/* The ten bytes at `ea` as eighteen packed decimal digits, the sign the tenth's top bit. */
+static double packedDecimal(ga ea)
+{
+    u64 digits = 0;
+    for (i32 i = 8; i >= 0; i--)
+    {
+        u32 pair = guest8(ea + (u32)i);
+        digits = digits * 100 + (pair >> 4) * 10 + (pair & 15);
+    }
+    return (guest8(ea + 9) & 0x80) ? -(double)digits : (double)digits;
+}
+/* And `v`, rounded, put there so: whether it is one of eighteen digits, the integer indefinite
+ * put where not. */
+static u32 putPackedDecimal(ga ea, double v, u32 control)
+{
+    double size = __builtin_fabs(roundBy(v, control));
+    u32 fits = size < 1e18;
+    u64 rest = fits ? (u64)size : 0;
+    for (u32 i = 0; i < 9; i++)
+    {
+        u32 pair = (u32)(rest % 100);
+        rest /= 100;
+        setGuest8(ea + i, fits ? pair / 10 << 4 | pair % 10 : i == 7 ? 0xc0 : i == 8 ? 0xff : 0);
+    }
+    setGuest8(ea + 9, fits ? (bitsOf(v) >> 63 ? 0x80 : 0) : 0xff);
+    return fits;
+}
 
 #ifdef LONG
 /* The REX byte of the instruction a helper runs, as `prefixed` found it, and
@@ -1189,8 +1565,27 @@ static inline ga memoryOperand(const u8 *p, u32 *at, u64 seg, u32 extra)
 #else
 /* The memory operand of the modrm byte at p[*at], below 0xc0: its address with
  * the segment's base; *at moves past the modrm and its addressing bytes. */
+/* An address of sixteen bits, under 67: of bx, bp, si and di, wrapping at 64 KiB. */
+static __attribute__((noinline)) u32 address16(const u8 *p, u32 *at, u32 modrm)
+{
+    static const u8 BASES[8] = { 3, 3, 5, 5, 6, 7, 5, 3 };
+    u32 mod = modrm >> 6, rm = modrm & 7, ea = regs[BASES[rm]];
+    if (rm < 4) ea += regs[6 + (rm & 1)];
+    if (mod == 0 && rm == 6) { ea = *(u16 *)(p + *at); *at += 2; }
+    else if (mod == 1) { ea += (u32)(i32)(i8)p[*at]; *at += 1; }
+    else if (mod == 2) { ea += *(u16 *)(p + *at); *at += 2; }
+    return ea & 0xffff;
+}
+/* Whether the instruction a helper runs has the address-size prefix. */
+static u32 xAddr16;
+
 static inline u32 memoryOperand(const u8 *p, u32 *at, u32 seg)
 {
+    if (__builtin_expect(xAddr16, 0))
+    {
+        *at += 1;
+        return address16(p, at, p[*at - 1]) + seg;
+    }
     u32 len = *at, modrm = p[len++], mod = modrm >> 6, rm = modrm & 7, ea;
     if (rm == 4)
     {
@@ -1275,15 +1670,17 @@ static inline u32 prefixed(const u8 *p, u32 *at, u32 *seg, u32 *key, u32 *lock)
     u32 len = 0, operand = 0, rep = 0, op;
     *seg = 0;
     *lock = 0;
+    xAddr16 = 0;
     for (;;)
     {
         op = p[len++];
         if (op == 0x66) operand = 1;
+        else if (op == 0x67) xAddr16 = 1;
         else if (op == 0x64) *seg = *fsBaseField;
         else if (op == 0xf3) rep = 1;
         else if (op == 0xf2) rep = 2;
         else if (op == 0xf0) *lock = 1;
-        else if (op != 0x26 && op != 0x2e && op != 0x36 && op != 0x3e) break;
+        else if (op != 0x65 && op != 0x26 && op != 0x2e && op != 0x36 && op != 0x3e) break;
     }
     *key = rep == 1 ? 2 : rep == 2 ? 3 : operand;
     *at = len;
@@ -1313,7 +1710,7 @@ static u32 x87(const u8 *p)
 {
     SegmentBase seg;
     u32 len, key, lock, escape = prefixed(p, &len, &seg, &key, &lock);
-    if (key >= 2 || lock) return X_LEAVE;
+    if (lock) return X_LEAVE;
     u32 top = *x87TopAt & 7, empty = *x87EmptyAt, status = *x87StatusAt, control = *x87ControlAt;
     u32 modrm = p[len];
     ga ea = 0;
@@ -1337,11 +1734,11 @@ static u32 x87(const u8 *p)
         case 060: case 061: case 062: case 063: case 064: case 065: case 066: case 067:
         {
             double c0;
-            t1 = GUARD(1, 0);
             if (e == 0) { X_READ(ea, 4); c0 = loadF32(ea, &status); }
             else if (e == 4) { X_READ(ea, 8); c0 = loadF64(ea, &status); }
             else if (e == 2) { X_READ(ea, 4); c0 = (double)(i32)guest32(ea); }
             else { X_READ(ea, 2); c0 = (double)(i16)guest16(ea); }
+            t1 = GUARD(1, 0);
             if (g == 2 || g == 3)
             {
                 status = compareBits(status, ST(0), c0, 1, t1);
@@ -1395,12 +1792,12 @@ static u32 x87(const u8 *p)
             double v = OR_INDEFINITE(ST(0), GUARD(1, 0));
             if ((e == 1 || e == 5) && signalling(v))
             {
-                if (precise) status |= S_IE;
+                status |= S_IE;
                 v = fromBits(bitsOf(v) | 0x0008000000000000ull);
             }
             if (e == 1)
             {
-                if (precise && __builtin_fabs(v) < 0x1p-126 && v != 0) status |= S_UE;
+                if (__builtin_fabs(v) < 0x1p-126 && v != 0) status |= S_UE;
                 X_WRITE(ea, 4);
                 F32 f;
                 f.f = (float)v;
@@ -1436,7 +1833,7 @@ static u32 x87(const u8 *p)
                 bits = (u64)exactShadow[top];
             else if (!(r >= -limit && r < limit))
             {
-                if (precise) status |= S_IE;
+                status |= S_IE;
                 bits = size == 8 ? SIGN64 : size == 4 ? 0x80000000u : 0x8000u;
             }
             else bits = (u64)(i64)r;
@@ -1458,8 +1855,35 @@ static u32 x87(const u8 *p)
         case 057:
             X_WRITE(ea, 2);
             setGuest16(ea, (u16)((status & ~0x3800u) | top << 11));
-            relaxedReads += !precise;
             break;
+        case 014: case 016: case 054: case 056:
+            code = x87Image(e << 3 | g, ea);
+            top = *x87TopAt;
+            empty = *x87EmptyAt;
+            status = *x87StatusAt;
+            control = *x87ControlAt;
+            xnone = g != 6 || e == 5;
+            break;
+        case 074:
+        {
+            /* fbld */
+            X_READ(ea, 10);
+            double v = packedDecimal(ea);
+            t1 = GUARD(0, 1);
+            PUSH_ST(OR_INDEFINITE(v, t1));
+            xnone = 1;
+            break;
+        }
+        case 076:
+        {
+            /* fbstp */
+            double v = OR_INDEFINITE(ST(0), GUARD(1, 0));
+            X_WRITE(ea, 10);
+            if (!putPackedDecimal(ea, v, control)) status |= S_IE;
+            POP_ST();
+            xnone = 1;
+            break;
+        }
         default:
             code = X_LEAVE;
             break;
@@ -1595,7 +2019,7 @@ static u32 x87(const u8 *p)
         {
             double x = ST(0), y = ST(1);
             t1 = GUARD(3, 0);
-            if (precise && modrm == 0xf1 && x == 0 && __builtin_fabs(y) < __builtin_inf() && y != 0
+            if (modrm == 0xf1 && x == 0 && __builtin_fabs(y) < __builtin_inf() && y != 0
                 && !t1) status |= S_ZE;
             /* Out of the logarithm's domain the host's is a NaN of no operand's: invalid. */
             double log = modrm == 0xf1 ? hostLog2(x) : hostLog1p(x) / fromBits(0x3fe62e42fefa39efull);
@@ -1659,7 +2083,7 @@ static u32 x87(const u8 *p)
             if (v == 0)
             {
                 /* What an empty register still holds is no operand. */
-                if (precise && !t1) status |= S_ZE;
+                if (!t1) status |= S_ZE;
                 exponent = -__builtin_inf();
                 significand = original;
             }
@@ -1843,7 +2267,6 @@ static u32 x87(const u8 *p)
 #else
             regs[0] = (regs[0] & 0xffff0000u) | ((status & ~0x3800u) | top << 11);
 #endif
-            relaxedReads += !precise;
             break;
         }
         if (modrm >= 0xe8 && modrm < 0xf8)
@@ -1902,11 +2325,8 @@ compareFlags:
     u32 unordered = empties || isNaN(a) || isNaN(c), f = unordered ? ZF | PF | CF : 0;
     if (unordered || a == c) f |= ZF;
     if (unordered || a < c) f |= CF;
-    if (precise)
-    {
-        if (unordered && (ordered || signalling(a) || signalling(c))) status |= S_IE;
-        status &= ~S_C1;
-    }
+    if (unordered && (ordered || signalling(a) || signalling(c))) status |= S_IE;
+    status &= ~S_C1;
     xFlags = f;
     code = X_FLAGS;
     if (pops) POP_ST();
@@ -2425,6 +2845,12 @@ static void packedShift(V128 *d, u32 kind, u32 element, u32 amount)
  * JavaScript, one instruction a crossing: a software mixer's loop interpreted
  * while its translation was formed again cost most of a frame.
  */
+/* What an instruction with an mm operand leaves the stack as: the top zero, every register held. */
+static inline void enterMmx(void)
+{
+    *x87TopAt = 0;
+    *x87EmptyAt = 0;
+}
 static inline u64 getMm(u32 r) { return *(u64 *)(x87Regs + (r & 7) * 16); }
 static inline void setMm(u32 r, u64 v)
 {
@@ -2439,6 +2865,7 @@ static inline u32 mmxForm(u32 op2)
     if ((PACKED_INT[op2 >> 5] >> (op2 & 31)) & 1) return 1;
     switch (op2)
     {
+    case 0x38: case 0x3a:
     case 0x6e: case 0x6f: case 0x70: case 0x71: case 0x72: case 0x73: case 0x7e: case 0x7f:
     case 0xc4: case 0xc5: case 0xd1: case 0xd2: case 0xd3: case 0xd7: case 0xe1: case 0xe2:
     case 0xe7: case 0xf1: case 0xf2: case 0xf3:
@@ -2454,7 +2881,7 @@ static inline u32 mmxForm(u32 op2)
  * same; the high unpacks from the high doublewords moved down, the packs from
  * both operands in one register's two quadwords.
  */
-static u32 mmx(u32 op2, u32 reg, u32 rm, u32 mem, ga ea, u32 imm, u32 *len)
+static u32 mmx(u32 op2, u32 op3, u32 reg, u32 rm, u32 mem, ga ea, u32 imm, u32 *len)
 {
     u32 code = X_DONE;
     V128 a, b;
@@ -2549,6 +2976,30 @@ static u32 mmx(u32 op2, u32 reg, u32 rm, u32 mem, ga ea, u32 imm, u32 *len)
         regs[reg] = mask;
         break;
     }
+    case 0x38:
+        /* SSSE3's forms of mm. A pair's sums are the first's and then the second's: of both in one
+         * register, against itself. */
+        if (!(op3 <= 0x0b || (op3 >= 0x1c && op3 <= 0x1e))) { code = X_LEAVE; break; }
+        a.q[0] = getMm(reg);
+        MM_SOURCE(b, 8);
+        if (op3 == 0) b.q[0] &= 0x8787878787878787ull;
+        else if (op3 <= 0x07 && op3 != 0x04)
+        {
+            a.q[1] = b.q[0];
+            b = a;
+        }
+        threeByte38(op3, &a, &b);
+        setMm(reg, a.q[0]);
+        break;
+    case 0x3a:
+        /* palignr */
+        if (op3 != 0x0f) { code = X_LEAVE; break; }
+        MM_SOURCE(b, 8);
+        *len += 1;
+        b.q[1] = getMm(reg);
+        for (u32 i = 0; i < 8; i++) a.b[i] = i + imm < 16 ? b.b[i + imm] : 0;
+        setMm(reg, a.q[0]);
+        break;
     default:
         a.q[0] = getMm(reg);
         MM_SOURCE(b, 8);
@@ -2572,11 +3023,7 @@ static u32 mmx(u32 op2, u32 reg, u32 rm, u32 mem, ga ea, u32 imm, u32 *len)
     }
 #undef MM_SOURCE
 done:
-    if (code == X_DONE)
-    {
-        *x87TopAt = 0;
-        *x87EmptyAt = 0;
-    }
+    if (code == X_DONE) enterMmx();
     return code;
 }
 
@@ -2592,7 +3039,7 @@ static u32 sse(const u8 *p)
     u32 len, key, lock;
     prefixed(p, &len, &seg, &key, &lock);
     if (lock) return X_LEAVE;
-    if (key == 0 && p[len] == 0x77)
+    if (p[len] == 0x77)
     {
         /* emms: every register empty, the top at zero */
         *x87EmptyAt = 0xff;
@@ -2630,11 +3077,20 @@ static u32 sse(const u8 *p)
     if (xRex & 8)
     {
         /* REX.W: a quadword where 32-bit code has a dword general operand, as
-         * ir64.js moves and converts it. MMX's quadword moves are the
-         * JavaScript tier's. */
+         * ir64.js moves and converts it. */
         if ((op2 == 0x6e || op2 == 0x7e) && key == 0)
         {
-            code = X_LEAVE;
+            /* movq mm, r/m64; movq r/m64, mm */
+            u64 v = getMm(reg);
+            if (op2 == 0x7e && mem) { X_WRITE(ea, 8); setGuest64(ea, v); }
+            else if (op2 == 0x7e) regs[rm] = v;
+            else
+            {
+                if (mem) { X_READ(ea, 8); v = guest64(ea); }
+                else v = regs[rm];
+                setMm(reg, v);
+            }
+            enterMmx();
             goto done;
         }
         if (op2 == 0x6e && key == 1)
@@ -2679,7 +3135,7 @@ static u32 sse(const u8 *p)
 #endif
     if (key == 0 && mmxForm(op2))
     {
-        code = mmx(op2, reg, rm, mem, ea, imm, &len);
+        code = mmx(op2, op3, reg, rm, mem, ea, imm, &len);
         goto done;
     }
     switch (op2)
@@ -2848,15 +3304,21 @@ static u32 sse(const u8 *p)
         }
         case 0x60: case 0x61: case 0x62: case 0x63:
         {
-            /* pcmpestrm, pcmpestri, pcmpistrm, pcmpistri: REX.W's whole lengths are the
-             * JavaScript tier's */
+            /* pcmpestrm, pcmpestri, pcmpistrm, pcmpistri */
             u32 given = op3 < 0x62, count = imm & 1 ? 8 : 16;
+            i32 first = (i32)regs[0], second = (i32)regs[2];
 #ifdef LONG
-            if (given && (xRex & 8)) { code = X_LEAVE; break; }
+            /* REX.W takes the lengths whole, more than a register's elements all one. */
+            if (xRex & 8)
+            {
+                i64 f = (i64)regs[0], t = (i64)regs[2];
+                first = f > 16 || f < -16 ? 16 : (i32)f;
+                second = t > 16 || t < -16 ? 16 : (i32)t;
+            }
 #endif
             getXmm(&a, reg);
             LOAD_W(b, 16);
-            u32 result = stringCompare(&a, &b, imm, given, (i32)regs[0], (i32)regs[2]);
+            u32 result = stringCompare(&a, &b, imm, given, first, second);
             if (op3 & 1)
                 regs[1] = result == 0 ? count : imm & 0x40 ? 31 - (u32)__builtin_clz(result) : (u32)__builtin_ctz(result);
             else
@@ -2877,7 +3339,7 @@ static u32 sse(const u8 *p)
         break;
     case 0xc3:
         /* movnti */
-        if (!mem || key != 0) { code = X_LEAVE; break; }
+        if (!mem) { code = X_LEAVE; break; }
 #ifdef LONG
         if (xRex & 8) { X_WRITE(ea, 8); setGuest64(ea, regs[reg]); break; }
 #endif
@@ -2977,8 +3439,21 @@ static u32 sse(const u8 *p)
         break;
     case 0x2a:
     {
+        if (key < 2)
+        {
+            /* cvtpi2ps, cvtpi2pd: from memory the stack is left as it was */
+            if (mem) { X_READ(ea, 8); b.q[0] = guest64(ea); }
+            else { b.q[0] = getMm(rm); enterMmx(); }
+            getXmm(&a, reg);
+            for (u32 i = 0; i < 2; i++)
+            {
+                if (key == 0) a.w[i] = narrow((double)b.sw[i]);
+                else a.q[i] = bitsOf((double)b.sw[i]);
+            }
+            setXmm(reg, &a);
+            break;
+        }
         /* cvtsi2ss, cvtsi2sd */
-        if (key < 2) { code = X_LEAVE; break; }
         i32 v;
         if (mem) { X_READ(ea, 4); v = (i32)guest32(ea); }
         else v = (i32)regs[rm];
@@ -2996,9 +3471,21 @@ static u32 sse(const u8 *p)
         break;
     case 0x2c: case 0x2d:
     {
-        /* cvttss2si, cvtss2si, cvttsd2si, cvtsd2si */
-        if (key < 2) { code = X_LEAVE; break; }
         double v;
+        if (key < 2)
+        {
+            /* cvttps2pi, cvtps2pi, cvttpd2pi, cvtpd2pi */
+            LOAD_W(b, key == 0 ? 8 : 16);
+            for (u32 i = 0; i < 2; i++)
+            {
+                v = key == 0 ? widen(b.w[i]) : fromBits(b.q[i]);
+                a.w[i] = floatToInt(op2 == 0x2d ? byMxcsr(v) : v, key);
+            }
+            setMm(reg, a.q[0]);
+            enterMmx();
+            break;
+        }
+        /* cvttss2si, cvtss2si, cvttsd2si, cvtsd2si */
         if (key == 2) { LOAD_W(b, 4); v = widen(b.w[0]); }
         else { LOAD_W(b, 8); v = fromBits(b.q[0]); }
         if (op2 == 0x2d) v = byMxcsr(v);
@@ -3257,7 +3744,6 @@ static u32 sse(const u8 *p)
         break;
     }
     case 0xae:
-        if (key > 1) { code = X_LEAVE; break; }
         if (!mem)
         {
             /* lfence, mfence, sfence */
@@ -3265,7 +3751,8 @@ static u32 sse(const u8 *p)
             break;
         }
         if (reg == 2) { X_READ(ea, 4); *mxcsrAt = guest32(ea); }
-        else if (reg == 7 && key == 0) break; /* clflush */
+        else if (reg == 7) break; /* clflush */
+        else if (reg <= 1) code = fxImage(reg, ea);
         else if (reg == 3) { X_WRITE(ea, 4); setGuest32(ea, *mxcsrAt); }
         else code = X_LEAVE;
         break;
@@ -3326,6 +3813,14 @@ static u32 sse(const u8 *p)
         break;
     }
     case 0xd6:
+        if (key >= 2 && !mem)
+        {
+            /* movq2dq xmm, mm; movdq2q mm, xmm */
+            if (key == 2) { b.q[0] = getMm(rm); b.q[1] = 0; setXmm(reg, &b); }
+            else { getXmm(&b, rm); setMm(reg, b.q[0]); }
+            enterMmx();
+            break;
+        }
         /* movq xmm/m64, xmm: a register destination's high half zeroed */
         if (key != 1) { code = X_LEAVE; break; }
         getXmm(&b, reg);
@@ -3376,6 +3871,25 @@ static u32 sse(const u8 *p)
         getXmm(&b, reg);
         STORE_M(b, 16);
         break;
+    case 0xf7:
+    {
+        /* maskmovq, maskmovdqu: the bytes whose mask's top bit is set, at the line edi names,
+         * which is stored whole */
+        if (mem || key > 1) { code = X_LEAVE; break; }
+        u32 width = key == 1 ? 16 : 8;
+        if (key == 1) { getXmm(&a, reg); getXmm(&b, rm); }
+        else { a.q[0] = getMm(reg); b.q[0] = getMm(rm); }
+#ifdef LONG
+        eaWide = (xAddr32 ? (u32)regs[7] : regs[7]) + seg;
+        ea = GA(eaWide);
+#else
+        ea = (xAddr16 ? regs[7] & 0xffff : regs[7]) + seg;
+#endif
+        X_WRITE(ea, width);
+        for (u32 i = 0; i < width; i++) if (b.b[i] & 0x80) setGuest8(ea + i, a.b[i]);
+        if (key == 0) enterMmx();
+        break;
+    }
     case 0xf0:
         /* lddqu */
         if (key != 3 || !mem) { code = X_LEAVE; break; }
@@ -3396,10 +3910,85 @@ done:
     return code;
 }
 
+/*
+ * A string instruction whose source has a segment's base or whose pointers and count are narrower
+ * than the mode's (`narrow`), an element at a time: how it ended, the flags word in `oddFlags` and
+ * the work charged in `oddWorked`. Rare, so whole apart: in the interpreters' loops it made
+ * the others slower.
+ */
+enum { ODD_DONE = 0, ODD_FAULT, ODD_LEFT, ODD_WRITE, ODD_SPENT };
+#ifdef LONG
+typedef u64 word;
+#define ODD_NARROW 0xffffffffull
+/* A dword written clears the high half. */
+#define ODD_PUT(r, v) do { regs[r] = narrow ? (u32)(v) : (v); } while (0)
+#define ODD_OUT(a, size) (BEYOND(a) || (a) > WINDOW - (size))
+#define ODD_ACC(size, rex) regOf(0, size, rex)
+#define ODD_ACC_PUT(size, rex, v) setRegOf(0, size, rex, v)
+#else
+typedef u32 word;
+#define ODD_NARROW 0xffffu
+#define ODD_PUT(r, v) do { regs[r] = narrow ? (regs[r] & 0xffff0000) | ((v) & 0xffff) : (v); } while (0)
+#define ODD_OUT(a, size) 0
+#define ODD_ACC(size, rex) regOf(0, size)
+#define ODD_ACC_PUT(size, rex, v) setRegOf(0, size, v)
+#endif
+static u32 oddFlags, oddWorked;
+static __attribute__((noinline)) u32 oddString(u32 kind, u32 size, u32 rep, u32 narrow, word seg,
+    u32 rex, u32 left)
+{
+    u32 down = (oddFlags & DF) != 0, si = SIZE_INDEX(size);
+    u32 loads = kind == 0xa4 || kind == 0xa6 || kind == 0xac, stores = kind == 0xa4 || kind == 0xaa;
+    word mask = narrow ? ODD_NARROW : ~(word)0, step = down ? 0 - (word)size : size;
+    oddWorked = 0;
+    xWrite = NOWHERE;
+    for (;;)
+    {
+        word from = (regs[6] & mask) + seg, to = regs[7] & mask;
+        if (rep && (regs[1] & mask) == 0) return ODD_DONE;
+        if (loads && (ODD_OUT(from, size) || touches(GA(from), size, INACCESSIBLE)))
+        {
+            cannotReach(from, size, 0);
+            return ODD_FAULT;
+        }
+        if (kind != 0xac && (ODD_OUT(to, size) || touches(GA(to), size, INACCESSIBLE)))
+        {
+            cannotReach(to, size, stores);
+            return ODD_FAULT;
+        }
+        if (stores && touches(GA(to), size, WATCH) && !markWritten(GA(to), size)) return ODD_LEFT;
+        if (stores && (codeHit(GA(to)) || codeHit(GA(to) + size - 1)))
+        {
+            xWrite = GA(to);
+            xWriteSize = size;
+        }
+        word a = loads ? load(GA(from), size) : ODD_ACC(size, rex);
+        u32 last = !rep;
+        if (stores) store(GA(to), size, a);
+        else if (kind == 0xac) ODD_ACC_PUT(size, rex, a);
+        else
+        {
+            word b = load(GA(to), size), r = (a - b) & MASKS[si];
+            oddFlags = (oddFlags & ~ARITH) | (a < b ? CF : 0) | ((a ^ b ^ r) & AF)
+                | (((a ^ b) & (a ^ r) & SIGNS[si]) ? OF : 0) | resultFlags(r, si);
+            last |= ((oddFlags & ZF) != 0) != (rep == 1);
+        }
+        if (loads) ODD_PUT(6, (regs[6] & mask) + step);
+        if (kind != 0xac) ODD_PUT(7, to + step);
+        if (rep) ODD_PUT(1, (regs[1] & mask) - 1);
+        u32 more = (regs[1] & mask) != 0;
+        if (last || (stepping && !more)) return ODD_DONE;
+        if (xWrite != NOWHERE) return ODD_WRITE;
+        if (stepping) return ODD_SPENT;
+        /* Charged as the main loop charges elements taken one by one. */
+        if (more && (regs[1] & (WORK_ELEMENTS - 1)) == 0 && (oddWorked += WORK_ELEMENTS) >= left)
+            return ODD_SPENT;
+    }
+}
+
 /* Whether a `lock` may stand before the opcode at p (the opcode's next byte):
  * the SDM's LOCK, the forms that read and write memory as one -- whose
- * register forms MODRM leaves. Any other is #UD, the JavaScript tier's to
- * raise. */
+ * register forms MODRM leaves. Any other is #UD. */
 static inline u32 lockable(u32 op, const u8 *p)
 {
     if (op == 0x0f)
@@ -3410,7 +3999,7 @@ static inline u32 lockable(u32 op, const u8 *p)
     }
     u32 slot = (p[0] >> 3) & 7;
     if (op < 0x40) return (op & 7) < 2 && (op >> 3) != 7;
-    return ((op == 0x80 || op == 0x81 || op == 0x83) && slot != 7) || op == 0x86 || op == 0x87
+    return (op >= 0x80 && op <= 0x83 && slot != 7) || op == 0x86 || op == 0x87
         || ((op == 0xf6 || op == 0xf7) && (slot == 2 || slot == 3))
         || ((op == 0xfe || op == 0xff) && slot < 2);
 }
@@ -3532,13 +4121,21 @@ static u32 runInteger(u32 budget)
         /* As runInteger's, and code whose fifteen bytes could reach 2^32 is the
          * host's to fetch. */
         ga at = GA(rip);
-        if (rip > WINDOW - 16 || (flagsAt(at) & (INACCESSIBLE | NO_EXECUTE))
-            || ((at & 0xfff) > 0xff0 && (flagsAt(at + 15) & (INACCESSIBLE | NO_EXECUTE))))
+        const u8 *p;
+        /* Past the window there is no page to name. */
+        if (rip >= WINDOW) FAULT(14);
+        if (flagsAt(at) & (INACCESSIBLE | NO_EXECUTE))
         {
-            code = W_UNSUPPORTED;
-            break;
+            cannotReach(rip, 1, 0);
+            faultAt = rip;
+            FAULT(13);
         }
-        const u8 *p = fetched(at);
+        if ((at & 0xfff) > 0xff0 && (rip > WINDOW - 16 || (flagsAt(at + 15) & (INACCESSIBLE | NO_EXECUTE))))
+        {
+            p = fetchedBeside(at);
+            if (p == 0) FAULT(13);
+        }
+        else p = fetched(at);
         u32 operand16 = 0, addr32 = 0, rex = 0, hasSeg = 0, rep = 0, lock = 0, len = 0, op;
         u64 seg = 0;
         /* REX counts only right before the opcode: a prefix after it voids it.
@@ -3563,7 +4160,7 @@ static u32 runInteger(u32 budget)
             }
             if (len > 4 && !paddedNop(p)) LEAVE(W_UNSUPPORTED);
         }
-        if (lock && !lockable(op, p + len)) LEAVE(W_UNSUPPORTED);
+        if (lock && !lockable(op, p + len)) FAULT(6);
         /* Whether this one's store is a swap: `xchg` with memory locks by itself. */
         u32 swaps = atomic && (lock || (op & 0xfe) == 0x86);
         u32 opsize = (rex & 8) ? 8 : operand16 ? 2 : 4, si = SIZE_INDEX(opsize);
@@ -3605,16 +4202,19 @@ static u32 runInteger(u32 budget)
                 ea += seg; \
             } \
         } while (0)
-#define READ_CHECK(a, size) do { u64 _a = (a); \
-            if (_a > WINDOW - (size) || touches(GA(_a), (size), INACCESSIBLE)) FAULT(13); } while (0)
+        /* A page's test, `writes` for one read to be written back: the store's fault. */
+#define PAGE_CHECK(a, size, writes) do { u64 _a = (a); \
+            if (_a > WINDOW - (size) || touches(GA(_a), (size), INACCESSIBLE)) \
+            { cannotReach(_a, (size), (writes)); FAULT(13); } } while (0)
+#define READ_CHECK(a, size) PAGE_CHECK(a, size, 0)
         ga codeWrite = NOWHERE;
         u32 codeWriteSize = 0;
 #define WRITE_CHECK(a, size) do { u64 _w = (a); ga _a = GA(_w); \
-            if (_w > WINDOW - (size)) FAULT(13); \
+            if (_w > WINDOW - (size)) { cannotReach(_w, (size), 1); FAULT(13); } \
             if (touches(_a, (size), INACCESSIBLE | HAS_CODE | WATCH)) \
             { \
-                if (touches(_a, (size), INACCESSIBLE)) FAULT(13); \
-                if (touches(_a, (size), WATCH)) LEAVE(W_UNSUPPORTED); \
+                if (touches(_a, (size), INACCESSIBLE)) { cannotReach(_a, (size), 1); FAULT(13); } \
+                if (touches(_a, (size), WATCH) && !markWritten(_a, (size))) LEAVE(W_UNSUPPORTED); \
                 if (codeHit(_a) || codeHit(_a + (size) - 1)) { codeWrite = _a; codeWriteSize = (size); } \
             } } while (0)
 #define RM_READ(size, out) do { \
@@ -3623,11 +4223,14 @@ static u32 runInteger(u32 budget)
 #define RM_WRITE(size, v) do { u64 _v = (v); \
             if (isReg) setRegOf((u32)ea, size, rex, _v); \
             else { WRITE_CHECK(ea, size); store(GA(ea), size, _v); } } while (0)
+        /* A register is written whole, memory a word, with the operand-size prefix a register's too. */
+#define SYSTEM_WORD(v) do { if (isReg && !operand16) setRegOf((u32)ea, 4, rex, (v)); \
+            else RM_WRITE(2, (v) & 0xffff); } while (0)
         /* An operand read to be written back, by an instruction a `lock` may stand before: nothing
          * of the program's state changes between the two, as the instruction may run again. */
         u64 held = 0;
 #define RMW_READ(size, out) do { \
-            if (swaps && !isReg && (ea & ((size) - 1)) != 0) LEAVE(W_UNSUPPORTED); \
+            if (!isReg) PAGE_CHECK(ea, size, 1); \
             RM_READ(size, out); held = out; } while (0)
 #define RMW_WRITE(size, v) do { \
             if (!swaps || isReg) RM_WRITE(size, v); \
@@ -3649,6 +4252,11 @@ static u32 runInteger(u32 budget)
             WRITE_CHECK(_at, width); store(GA(_at), width, _v); regs[4] = _at; } while (0)
 #define POP_AT(out, width) do { u64 _at = regs[4]; \
             READ_CHECK(_at, width); out = load(GA(_at), width); regs[4] = _at + (width); } while (0)
+
+/* TF is set from the next instruction on: the host looks at it before that one. */
+#define STEPPED(next) do { rip = (next); n++; code = W_STEP; goto done; } while (0)
+/* A software interrupt: a trap, rip past the instruction, which ran. */
+#define TRAP_TO(vector) do { exitValue = (vector); rip += len; n++; code = W_FAULT; goto done; } while (0)
 
         u64 target = 0, rel = 0, fa = 0, fb = 0;
         u32 jumped = 0, helper, cc = 0;
@@ -3674,7 +4282,8 @@ static u32 runInteger(u32 budget)
                 aop = ext;
                 if (op == 0x81) IMM(size, b);
                 else { b = (u64)(i64)(i8)p[len]; len += 1; }
-                RMW_READ(size, a);
+                if (aop == 7) RM_READ(size, a);
+                else RMW_READ(size, a);
                 form = 0;
             }
             else
@@ -3690,7 +4299,8 @@ static u32 runInteger(u32 budget)
                 else
                 {
                     MODRM(0);
-                    if (form < 2) { RMW_READ(size, a); b = regOf(greg, size, rex); }
+                    if (form < 2 && aop != 7) { RMW_READ(size, a); b = regOf(greg, size, rex); }
+                    else if (form < 2) { RM_READ(size, a); b = regOf(greg, size, rex); }
                     else { a = regOf(greg, size, rex); RM_READ(size, b); }
                 }
             }
@@ -3865,30 +4475,14 @@ static u32 runInteger(u32 budget)
              * store that faults leaves rsp where it was. */
             u64 v, before = regs[4];
             if ((p[len] & 0x38) != 0) LEAVE(W_UNSUPPORTED);
-            POP_AT(v, stack);
+            regs[4] = before + stack;
             MODRM(0);
-            if (isReg)
-            {
-                setRegOf((u32)ea, stack, rex, v);
-                break;
-            }
-            ga a = GA(ea);
-            if (ea > WINDOW - stack || touches(a, stack, INACCESSIBLE))
-            {
-                regs[4] = before;
-                FAULT(13);
-            }
-            if (touches(a, stack, WATCH))
-            {
-                regs[4] = before;
-                LEAVE(W_UNSUPPORTED);
-            }
-            if (touches(a, stack, HAS_CODE) && (codeHit(a) || codeHit(a + stack - 1)))
-            {
-                codeWrite = a;
-                codeWriteSize = stack;
-            }
-            store(a, stack, v);
+            regs[4] = before;
+            READ_CHECK(before, stack);
+            v = load(GA(before), stack);
+            if (!isReg) { WRITE_CHECK(ea, stack); store(GA(ea), stack, v); }
+            regs[4] = before + stack;
+            if (isReg) setRegOf((u32)ea, stack, rex, v);
             break;
         }
         case 0x90:
@@ -3926,11 +4520,10 @@ static u32 runInteger(u32 budget)
                 & (operand16 ? 0xffff : 0xffffffff);
             READ_CHECK(regs[4], stack);
             v = load(GA(regs[4]), stack);
-            /* One that sets TF, and what runs while it is set, is the JavaScript interpreter's. */
-            if (v & TF) LEAVE(W_UNSUPPORTED);
             regs[4] += stack;
             FOLD();
             fl = (fl & ~w) | ((u32)v & w) | 2;
+            if (fl & TF) STEPPED(rip + len);
             break;
         }
         case 0x9e:
@@ -3968,10 +4561,28 @@ static u32 runInteger(u32 budget)
         case 0xa4: case 0xa5: case 0xa6: case 0xa7: case 0xaa: case 0xab: case 0xac: case 0xad:
         case 0xae: case 0xaf:
         {
-            /* As runInteger's: rsi, rdi and rcx whole; esi, edi and ecx are the
-             * JavaScript tier's. */
+            /* As runInteger's: rsi, rdi and rcx whole. */
             u32 size = (op & 1) ? opsize : 1, s = SIZE_INDEX(size), kind = op & 0xfe;
-            if (hasSeg || addr32) LEAVE(W_UNSUPPORTED);
+            if (hasSeg || addr32 || stepping)
+            {
+                FOLD();
+                oddFlags = fl;
+                u32 odd = oddString(kind, size, rep, addr32, seg, rex, budget - n);
+                fl = oddFlags;
+                worked += oddWorked;
+                budget = budget - n > oddWorked ? budget - oddWorked : n;
+                if (odd == ODD_FAULT) FAULT(13);
+                if (odd == ODD_LEFT) LEAVE(W_UNSUPPORTED);
+                if (odd == ODD_SPENT) { n += stepping; LEAVE(W_BUDGET); }
+                codeWrite = xWrite;
+                codeWriteSize = xWriteSize;
+                if (odd == ODD_DONE) break;
+                EXIT_AT(codeWrite);
+                exitSize = codeWriteSize;
+                code = W_CODE_WRITE;
+                rip = start;
+                goto done;
+            }
             FOLD();
             u32 down = (fl & DF) != 0;
             u64 step = down ? 0 - (u64)size : size;
@@ -4078,6 +4689,7 @@ static u32 runInteger(u32 budget)
             if (op < 0xc2) { count = p[len]; len += 1; }
             else if (op < 0xd2) count = 1;
             else count = (u32)regs[1] & 0xff;
+            if (!isReg) PAGE_CHECK(ea, size, 1);
             RM_READ(size, a);
             count &= size == 8 ? 63 : 31;
             if (count == 0)
@@ -4185,14 +4797,92 @@ static u32 runInteger(u32 budget)
             RM_WRITE(size, v);
             break;
         }
+        case 0x8c:
+            MODRM(0);
+            if (ext > 5) LEAVE(W_UNSUPPORTED);
+            if (isReg) setRegOf((u32)ea, operand16 ? 2 : 4, rex, SELECTORS[ext]);
+            else RM_WRITE(2, SELECTORS[ext]);
+            break;
+        case 0x8e:
+        {
+            u64 v;
+            MODRM(0);
+            if (ext > 5 || ext == 1) LEAVE(W_UNSUPPORTED);
+            RM_READ(2, v);
+            (void)v;
+            if ((modrm >> 3 & 7) == 2) shadowed = 1;
+            break;
+        }
+        case 0xc8:
+        {
+            /* enter: every access before rsp and rbp move */
+            u32 frame = *(u16 *)(p + len), level = p[len + 2] & 31;
+            u64 sp = regs[4] - stack, bp = regs[5], made = sp;
+            len += 3;
+            WRITE_CHECK(sp, stack);
+            store(GA(sp), stack, bp);
+            for (u32 i = 1; i <= level; i++)
+            {
+                u64 v = made;
+                bp -= stack;
+                if (i != level) { READ_CHECK(bp, stack); v = load(GA(bp), stack); }
+                sp -= stack;
+                WRITE_CHECK(sp, stack);
+                store(GA(sp), stack, v);
+            }
+            setRegOf(5, stack, 1, made);
+            regs[4] = sp - frame;
+            break;
+        }
+        case 0xcc:
+            TRAP_TO(3);
+        case 0xcd:
+        {
+            u32 vector = p[len];
+            len += 1;
+            TRAP_TO(vector);
+        }
+        case 0xcf:
+        {
+            /* iret to the same privilege: the flat code selector, and no other. In long mode the
+             * stack pointer comes off the stack whatever the privilege. */
+            u64 at = regs[4];
+            u32 w = opsize == 2 ? USER_FLAGS & 0xffff : USER_FLAGS;
+            READ_CHECK(at, 4 * opsize);
+            if ((load(GA(at) + opsize, opsize) & 0xffff) != CODE_SELECTOR) FAULT(13);
+            u32 v = (u32)load(GA(at) + 2 * opsize, opsize);
+            target = load(GA(at), opsize);
+            jumped = 1;
+            FOLD();
+            fl = (fl & ~w) | (v & w) | 2;
+            regs[4] = load(GA(at) + 3 * opsize, opsize);
+            if (fl & TF) STEPPED(target);
+            break;
+        }
+        case 0xd7:
+        {
+            u64 at = regs[3] + (regs[0] & 0xff);
+            if (addr32) at = (u32)at;
+            at += seg;
+            READ_CHECK(at, 1);
+            setReg8(0, 1, guest8(GA(at)));
+            break;
+        }
+        case 0xe4: case 0xe5: case 0xec: case 0xed:
+        {
+            u32 port, size = (op & 1) ? operand16 ? 2 : 4 : 1;
+            if (op < 0xec) { port = p[len]; len += 1; }
+            else port = (u32)regs[2] & 0xffff;
+            setRegOf(0, size, 1, hostPortIn(port, size));
+            break;
+        }
         case 0xc9:
         {
             u64 at = regs[5], v;
-            if (operand16) LEAVE(W_UNSUPPORTED);
-            READ_CHECK(at, 8);
-            v = guest64(GA(at));
-            regs[4] = at + 8;
-            regs[5] = v;
+            READ_CHECK(at, stack);
+            v = load(GA(at), stack);
+            regs[4] = at + stack;
+            setRegOf(5, stack, 1, v);
             break;
         }
         case 0xe0: case 0xe1: case 0xe2: case 0xe3:
@@ -4222,8 +4912,13 @@ static u32 runInteger(u32 budget)
             u32 port;
             if (op < 0xee) { port = p[len]; len += 1; }
             else port = (u32)regs[2] & 0xffff;
-            if (port != trapPort) LEAVE(W_UNSUPPORTED);
-            exitValue = (op & 1) ? (u32)regOf(0, opsize, rex) : (u32)regs[0] & 0xff;
+            /* A port is a dword at most. */
+            exitValue = (op & 1) ? (u32)regOf(0, operand16 ? 2 : 4, rex) : (u32)regs[0] & 0xff;
+            if (port != trapPort && trapPort <= 0xffff)
+            {
+                hostPortOut(port, (op & 1) ? operand16 ? 2 : 4 : 1, exitValue);
+                break;
+            }
             rip += len;
             n++;
             code = W_TRAP;
@@ -4261,7 +4956,8 @@ static u32 runInteger(u32 budget)
                 RECORD(L_LOGIC, s, a & b, a, b, 0);
                 break;
             }
-            RMW_READ(size, a);
+            if (ext > 3) RM_READ(size, a);
+            else RMW_READ(size, a);
             switch (ext)
             {
             case 2:
@@ -4451,7 +5147,23 @@ static u32 runInteger(u32 budget)
                 fl = (fl & ~ARITH) | (v == 0 ? ZF : 0);
                 break;
             }
-            if (rep) goto simd;
+            if (op2 == 0x38 && (p[len] & 0xfe) == 0xf0 && rep == 2)
+            {
+                /* crc32: a quadword's leaves the high half clear, as a dword's does. */
+                u32 size = (p[len] & 1) ? opsize : 1, crc;
+                u64 v;
+                len += 1;
+                MODRM(0);
+                RM_READ(size, v);
+                crc = (u32)regs[greg];
+                for (u32 i = 0; i < size; i++) crc = crcByte(crc, (u32)(v >> 8 * i));
+                regs[greg] = crc;
+                break;
+            }
+            /* SSE's, but where a repeat says nothing: the integer cases below. */
+            if (rep && (!((op2 >= 0x18 && op2 <= 0x1f) || (op2 >= 0x40 && op2 <= 0x4f)
+                || (op2 >= 0x80 && op2 <= 0xcf && op2 != 0xc2) || op2 <= 0x01 || op2 == 0x0b || op2 == 0x0d
+                || op2 == 0x31) || op2 == 0xae)) goto simd;
             if (op2 >= 0x80 && op2 <= 0x8f)
             {
                 IMM(8, rel);
@@ -4479,10 +5191,65 @@ static u32 runInteger(u32 budget)
             }
             switch (op2)
             {
+            case 0x0d: case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x1c: case 0x1d: case 0x1e:
             case 0x1f:
+                /* Hints and nops: nothing is read. */
                 MODRM(0);
                 if (len > 15) LEAVE(W_UNSUPPORTED);
                 break;
+            case 0x00:
+            {
+                /* sldt str */
+                MODRM(0);
+                if (ext > 1) LEAVE(W_UNSUPPORTED);
+                SYSTEM_WORD(ext == 0 ? 0 : TASK_SELECTOR);
+                break;
+            }
+            case 0x01:
+            {
+                /* sgdt sidt smsw */
+                MODRM(0);
+                if (ext == 4) { SYSTEM_WORD(MACHINE_STATUS); break; }
+                if (ext > 1 || isReg) LEAVE(W_UNSUPPORTED);
+                /* Two stores, the second's fault after the first. */
+                WRITE_CHECK(ea, 2);
+                store(GA(ea), 2, ext == 0 ? GDT_LIMIT : IDT_LIMIT);
+                WRITE_CHECK(ea + 2, 8);
+                store(GA(ea + 2), 8, ext == 0 ? GDT_BASE : IDT_BASE);
+                break;
+            }
+            case 0x0b: case 0xb9:
+                FAULT(6);
+            case 0xa0: case 0xa8:
+                PUSH_AT(SELECTORS[op2 == 0xa0 ? 4 : 5], stack);
+                break;
+            case 0xa1: case 0xa9:
+            {
+                u64 v;
+                POP_AT(v, stack);
+                (void)v;
+                break;
+            }
+            case 0xa2:
+                hostCpuid();
+                break;
+            case 0x38:
+            {
+                /* movbe, a load or a store with its bytes reversed; the rest is SSSE3's and on */
+                u32 op3 = p[len];
+                u64 v;
+                if (op3 != 0xf0 && op3 != 0xf1) goto simd;
+                len += 1;
+                MODRM(0);
+                if (isReg) LEAVE(W_UNSUPPORTED);
+                if (op3 == 0xf0) { RM_READ(opsize, v); }
+                else v = regOf(greg, opsize, rex);
+                v = opsize == 8 ? __builtin_bswap64(v) : opsize == 2 ? __builtin_bswap16((u16)v)
+                    : __builtin_bswap32((u32)v);
+                if (op3 == 0xf0) setRegOf(greg, opsize, rex, v);
+                else RM_WRITE(opsize, v);
+                break;
+            }
             case 0xaf:
                 MODRM(0);
                 fa = regOf(greg, opsize, rex);
@@ -4524,7 +5291,8 @@ static u32 runInteger(u32 budget)
                     }
                     else offset &= bits - 1;
                 }
-                RMW_READ(opsize, a);
+                if (kind == 0) RM_READ(opsize, a);
+                else RMW_READ(opsize, a);
                 u32 bit = (u32)(a >> offset) & 1;
                 if (kind == 1) RMW_WRITE(opsize, a | (1ull << offset));
                 else if (kind == 2) RMW_WRITE(opsize, a & ~(1ull << offset));
@@ -4561,6 +5329,7 @@ static u32 runInteger(u32 budget)
                 if ((op2 & 1) == 0) { count = p[len]; len += 1; }
                 else count = (u32)regs[1] & 0xff;
                 count &= opsize == 8 ? 63 : 31;
+                if (!isReg) PAGE_CHECK(ea, opsize, 1);
                 RM_READ(opsize, a);
                 b = regOf(greg, opsize, rex);
                 if (count == 0)
@@ -4621,13 +5390,37 @@ static u32 runInteger(u32 budget)
                 u32 half = opsize == 8 ? 8 : 4;
                 u64 low, high;
                 MODRM(0);
-                if (isReg || ext != 1 || operand16 || atomic) LEAVE(W_UNSUPPORTED);
+                if (ext == 6 && isReg)
+                {
+                    /* rdrand */
+                    u64 v = hostRandom();
+                    if (opsize == 8) v |= (u64)hostRandom() << 32;
+                    FOLD();
+                    setRegOf((u32)ea, opsize, rex, v);
+                    fl = (fl & ~ARITH) | CF;
+                    break;
+                }
+                if (ext == 6) FAULT(6);
+                if (isReg || ext != 1) LEAVE(W_UNSUPPORTED);
                 if (half == 8 && (ea & 15) != 0) FAULT(13);
-                READ_CHECK(ea, half * 2);
-                low = load(GA(ea), half);
-                high = load(GA(ea) + half, half);
                 WRITE_CHECK(ea, half * 2);
                 FOLD();
+                if (swaps && half == 4)
+                {
+                    u64 old = regs[2] << 32 | (u32)regs[0];
+                    u64 was = swapQuad(GA(ea), old, regs[1] << 32 | (u32)regs[3]);
+                    if (was == old) fl |= ZF;
+                    else
+                    {
+                        regs[0] = (u32)was;
+                        regs[2] = was >> 32;
+                        fl &= ~ZF;
+                    }
+                    break;
+                }
+                if (lock) holdLock();
+                low = load(GA(ea), half);
+                high = load(GA(ea) + half, half);
                 if (low == regOf(0, half, rex) && high == regOf(2, half, rex))
                 {
                     store(GA(ea), half, regs[3]);
@@ -4642,12 +5435,20 @@ static u32 runInteger(u32 budget)
                     setRegOf(2, half, rex, high);
                     fl &= ~ZF;
                 }
+                if (lock) letLock();
+                break;
+            }
+            case 0x31:
+            {
+                hostRdtsc(budget - n);
+                u64 count = (u64)*tscAt;
+                regs[0] = (u32)count;
+                regs[2] = count >> 32;
                 break;
             }
             case 0xc8: case 0xc9: case 0xca: case 0xcb: case 0xcc: case 0xcd: case 0xce: case 0xcf:
             {
                 u32 r = (op2 & 7) | ((rex & 1) << 3);
-                if (operand16) LEAVE(W_UNSUPPORTED);
                 if (opsize == 8) regs[r] = __builtin_bswap64(regs[r]);
                 else regs[r] = __builtin_bswap32((u32)regs[r]);
                 break;
@@ -4744,8 +5545,10 @@ done:
 #undef FAULT
 #undef MODRM
 #undef READ_CHECK
+#undef PAGE_CHECK
 #undef WRITE_CHECK
 #undef RM_READ
+#undef SYSTEM_WORD
 #undef RM_WRITE
 #undef RMW_READ
 #undef RMW_WRITE
@@ -4755,6 +5558,8 @@ done:
 #undef POP
 #undef PUSH_AT
 #undef POP_AT
+#undef TRAP_TO
+#undef STEPPED
 #else
 /* The integer interpreter: its loop calls a float helper with nothing of its
  * flags, and leaves at what needs them folded. */
@@ -4794,29 +5599,35 @@ static u32 runInteger(u32 budget)
         /* A fetch within one page that runs, or across into one that does; anything
          * else -- a page no-access, or one that only reads, as the null range does --
          * is the host's to fault. */
-        if ((flagsAt(eip) & (INACCESSIBLE | NO_EXECUTE))
-            || ((eip & 0xfff) > 0xff0
-                && (flagsAt(eip + 15) & (INACCESSIBLE | NO_EXECUTE))))
+        const u8 *p;
+        if (flagsAt(eip) & (INACCESSIBLE | NO_EXECUTE))
         {
-            code = W_UNSUPPORTED;
-            break;
+            cannotReach(eip, 1, 0);
+            faultAt = eip;
+            FAULT(13);
         }
-        const u8 *p = fetched(eip);
-        u32 opsize = 4, seg = 0, hasSeg = 0, rep = 0, lock = 0, len = 0, op;
+        if ((eip & 0xfff) > 0xff0 && (flagsAt(eip + 15) & (INACCESSIBLE | NO_EXECUTE)))
+        {
+            p = fetchedBeside(eip);
+            if (p == 0) FAULT(13);
+        }
+        else p = fetched(eip);
+        u32 opsize = 4, seg = 0, addr16 = 0, rep = 0, lock = 0, len = 0, op;
         for (;;)
         {
             op = p[len++];
             if (op == 0x66) opsize = 2;
-            else if (op == 0x64) { seg = *fsBaseField; hasSeg = 1; }
-            else if (op == 0x26 || op == 0x2e || op == 0x36 || op == 0x3e) { }
+            else if (op == 0x64) seg = *fsBaseField;
+            else if (op == 0x67) addr16 = 1;
+            /* The rest are flat, gs with them. */
+            else if (op == 0x65 || op == 0x26 || op == 0x2e || op == 0x36 || op == 0x3e) { }
             else if (op == 0xf3) rep = 1;
             else if (op == 0xf2) rep = 2;
             else if (op == 0xf0) lock = 1;
             else break;
             if (len > 4 && !paddedNop(p)) LEAVE(W_UNSUPPORTED);
         }
-        if (op == 0x65 || op == 0x67) LEAVE(W_UNSUPPORTED);
-        if (lock && !lockable(op, p + len)) LEAVE(W_UNSUPPORTED);
+        if (lock && !lockable(op, p + len)) FAULT(6);
         /* Whether this one's store is a swap: `xchg` with memory locks by itself. */
         u32 swaps = atomic && (lock || (op & 0xfe) == 0x86);
         u32 si = SIZE_INDEX(opsize);
@@ -4826,6 +5637,7 @@ static u32 runInteger(u32 budget)
 #define MODRM() do { \
             modrm = p[len++]; greg = (modrm >> 3) & 7; \
             if (modrm >= 0xc0) { isReg = 1; ea = modrm & 7; } \
+            else if (__builtin_expect(addr16, 0)) ea = address16(p, &len, modrm) + seg; \
             else \
             { \
                 u32 _mod = modrm >> 6, _rm = modrm & 7; ea = 0; \
@@ -4843,15 +5655,18 @@ static u32 runInteger(u32 budget)
                 ea += seg; \
             } \
         } while (0)
-#define READ_CHECK(a, size) do { if (touches((a), (size), INACCESSIBLE)) FAULT(13); } while (0)
+        /* A page's test, `writes` for one read to be written back: the store's fault. */
+#define PAGE_CHECK(a, size, writes) do { if (touches((a), (size), INACCESSIBLE)) \
+            { cannotReach((a), (size), (writes)); FAULT(13); } } while (0)
+#define READ_CHECK(a, size) PAGE_CHECK(a, size, 0)
         /* A store's page test: a fault before it, a note of translated code for after it. */
         ga codeWrite = NOWHERE;
         u32 codeWriteSize = 0;
 #define WRITE_CHECK(a, size) do { u32 _a = (a); \
             if (touches(_a, (size), INACCESSIBLE | HAS_CODE | WATCH)) \
             { \
-                if (touches(_a, (size), INACCESSIBLE)) FAULT(13); \
-                if (touches(_a, (size), WATCH)) LEAVE(W_UNSUPPORTED); \
+                if (touches(_a, (size), INACCESSIBLE)) { cannotReach(_a, (size), 1); FAULT(13); } \
+                if (touches(_a, (size), WATCH) && !markWritten(_a, (size))) LEAVE(W_UNSUPPORTED); \
                 if (codeHit(_a) || codeHit(_a + (size) - 1)) { codeWrite = _a; codeWriteSize = (size); } \
             } } while (0)
 #define RM_READ(size, out) do { \
@@ -4863,7 +5678,7 @@ static u32 runInteger(u32 budget)
         /* As long mode's: read to be written back, nothing changed between. */
         u32 held = 0;
 #define RMW_READ(size, out) do { \
-            if (swaps && !isReg && (ea & ((size) - 1)) != 0) LEAVE(W_UNSUPPORTED); \
+            if (!isReg) PAGE_CHECK(ea, size, 1); \
             RM_READ(size, out); held = out; } while (0)
 #define RMW_WRITE(size, v) do { \
             if (!swaps || isReg) RM_WRITE(size, v); \
@@ -4872,8 +5687,21 @@ static u32 runInteger(u32 budget)
             if ((size) == 1) { out = p[len]; len += 1; } \
             else if ((size) == 2) { out = *(u16 *)(p + len); len += 2; } \
             else { out = *(u32 *)(p + len); len += 4; } } while (0)
+        /* A stack operation is of the operand's width, a word with the operand-size prefix. */
+#define PUSH_AT(v, width) do { u32 _v = (v), _at = regs[4] - (width); \
+            WRITE_CHECK(_at, width); store(_at, width, _v); regs[4] = _at; } while (0)
 #define PUSH(v) do { u32 _v = (v), _at = regs[4] - 4; \
             WRITE_CHECK(_at, 4); setGuest32(_at, _v); regs[4] = _at; } while (0)
+#define POP_AT(out, width) do { u32 _at = regs[4]; \
+            READ_CHECK(_at, width); out = load(_at, width); regs[4] = _at + (width); } while (0)
+/* A register is written whole, memory a word, with the operand-size prefix a register's too. */
+#define SYSTEM_WORD(v) RM_WRITE(isReg && opsize == 4 ? 4 : 2, isReg && opsize == 4 ? (v) : (v) & 0xffff)
+/* A transfer's place: EIP is cut to 16 bits with an operand of 16. */
+#define GO_TO(to) do { target = (to); if (opsize != 4) target &= 0xffff; jumped = 1; } while (0)
+/* TF is set from the next instruction on: the host looks at it before that one. */
+#define STEPPED(next) do { eip = (next); n++; code = W_STEP; goto done; } while (0)
+/* A software interrupt: a trap, eip past the instruction, which ran. */
+#define TRAP_TO(vector) do { exitValue = (vector); eip += len; n++; code = W_FAULT; goto done; } while (0)
 
         u32 target = 0, jumped = 0, helper;
         /* Shared by the paths that join below: a branch's offset and condition, and a
@@ -4890,7 +5718,7 @@ static u32 runInteger(u32 budget)
         case 0x28: case 0x29: case 0x2a: case 0x2b: case 0x2c: case 0x2d:
         case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35:
         case 0x38: case 0x39: case 0x3a: case 0x3b: case 0x3c: case 0x3d:
-        case 0x80: case 0x81: case 0x83:
+        case 0x80: case 0x81: case 0x82: case 0x83:
         {
             /* The arithmetic block: add or adc sbb and sub xor cmp. `form` 0/1 writes
              * the r/m operand, 2/3 the register, 4/5 the accumulator. */
@@ -4900,10 +5728,11 @@ static u32 runInteger(u32 budget)
                 MODRM();
                 if (lock && isReg) LEAVE(W_UNSUPPORTED);
                 aop = greg;
-                size = op == 0x80 ? 1 : opsize;
+                size = (op & 1) ? opsize : 1;
                 if (op == 0x81) IMM(opsize, b);
                 else { b = (u32)(i32)(i8)p[len]; len += 1; }
-                RMW_READ(size, a);
+                if (aop == 7) RM_READ(size, a);
+                else RMW_READ(size, a);
                 form = 0;
             }
             else
@@ -4921,7 +5750,8 @@ static u32 runInteger(u32 budget)
                 {
                     MODRM();
                     if (lock && isReg) LEAVE(W_UNSUPPORTED);
-                    if (form < 2) { RMW_READ(size, a); b = regOf(greg, size); }
+                    if (form < 2 && aop != 7) { RMW_READ(size, a); b = regOf(greg, size); }
+                    else if (form < 2) { RM_READ(size, a); b = regOf(greg, size); }
                     else { a = regOf(greg, size); RM_READ(size, b); }
                 }
             }
@@ -4959,45 +5789,210 @@ static u32 runInteger(u32 budget)
             break;
         }
         case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            PUSH(regs[op & 7]);
+            /* The usual width of its own: the general form made these a sixth slower. */
+            if (__builtin_expect(opsize == 4, 1)) PUSH(regs[op & 7]);
+            else PUSH_AT(regs[op & 7], 2);
             break;
         case 0x58: case 0x59: case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             u32 at = regs[4];
-            READ_CHECK(at, 4);
-            u32 v = guest32(at);
-            regs[4] = at + 4;
-            regs[op & 7] = v;
+            READ_CHECK(at, opsize);
+            regs[4] = at + opsize;
+            if (__builtin_expect(opsize == 4, 1)) regs[op & 7] = guest32(at);
+            else setReg16(op & 7, guest16(at));
+            break;
+        }
+        case 0x06: case 0x0e: case 0x16: case 0x1e:
+            PUSH_AT(SELECTORS[op >> 3], opsize);
+            break;
+        case 0x07: case 0x17: case 0x1f:
+        {
+            /* The segments are flat whatever is loaded. */
+            u32 v;
+            POP_AT(v, opsize);
+            (void)v;
+            if (op == 0x17) shadowed = 1;
+            break;
+        }
+        case 0x27: case 0x2f:
+        {
+            /* daa das */
+            FOLD();
+            u32 al = reg8(0), was = fl & CF, carry = was, aux = fl & AF, v = al;
+            if ((al & 0xf) > 9 || aux)
+            {
+                if (op == 0x27) { v += 6; if (v > 0xff) carry = CF; }
+                else { v -= 6; if (al < 6) carry = CF; }
+                aux = AF;
+            }
+            if (al > 0x99 || was)
+            {
+                v += op == 0x27 ? 0x60 : -0x60u;
+                carry = CF;
+            }
+            setReg8(0, v);
+            fl = (fl & ~ARITH) | resultFlags(v & 0xff, 0) | carry | aux;
+            break;
+        }
+        case 0x37: case 0x3f:
+        {
+            /* aaa aas */
+            FOLD();
+            u32 v = reg16(0), adjusted = (v & 0xf) > 9 || (fl & AF);
+            if (adjusted) v = op == 0x37 ? v + 0x106 : v - 0x106;
+            v &= 0xff0f;
+            setReg16(0, v);
+            fl = (fl & ~ARITH) | resultFlags(v & 0xff, 0) | (adjusted ? CF | AF : 0);
+            break;
+        }
+        case 0xd4: case 0xd5:
+        {
+            /* aam aad, by whatever base the byte names */
+            u32 base = p[len], al = reg8(0), v;
+            len += 1;
+            if (op == 0xd4)
+            {
+                if (base == 0) FAULT(0);
+                v = (al / base) << 8 | al % base;
+            }
+            else v = (al + reg8(4) * base) & 0xff;
+            FOLD();
+            setReg16(0, v);
+            fl = (fl & ~ARITH) | resultFlags(v & 0xff, 0);
+            break;
+        }
+        case 0xd6:
+            /* salc */
+            FOLD();
+            setReg8(0, (fl & CF) ? 0xff : 0);
+            break;
+        case 0xd7:
+        {
+            u32 at = regs[3] + reg8(0);
+            if (addr16) at &= 0xffff;
+            at += seg;
+            READ_CHECK(at, 1);
+            setReg8(0, guest8(at));
+            break;
+        }
+        case 0x62:
+            /* bound: nothing is raised, as the model has it. */
+            MODRM();
+            break;
+        case 0x63:
+        {
+            /* arpl */
+            u32 a, asked;
+            MODRM();
+            RM_READ(2, a);
+            asked = regs[greg] & 3;
+            FOLD();
+            if ((a & 3) < asked)
+            {
+                RM_WRITE(2, (a & ~3u) | asked);
+                fl |= ZF;
+            }
+            else fl &= ~ZF;
+            break;
+        }
+        case 0x8c:
+            MODRM();
+            if (greg > 5) LEAVE(W_UNSUPPORTED);
+            if (isReg) setRegOf(ea, opsize, SELECTORS[greg]);
+            else RM_WRITE(2, SELECTORS[greg]);
+            break;
+        case 0x8e:
+        {
+            u32 v;
+            MODRM();
+            if (greg > 5 || greg == 1) LEAVE(W_UNSUPPORTED);
+            RM_READ(2, v);
+            (void)v;
+            if ((modrm >> 3 & 7) == 2) shadowed = 1;
+            break;
+        }
+        case 0xc8:
+        {
+            /* enter: every access before esp and ebp move */
+            u32 frame = *(u16 *)(p + len), level = p[len + 2] & 31, sp = regs[4] - opsize, bp = regs[5];
+            len += 3;
+            WRITE_CHECK(sp, opsize);
+            store(sp, opsize, bp);
+            u32 made = sp;
+            for (u32 i = 1; i <= level; i++)
+            {
+                u32 v = made;
+                bp -= opsize;
+                if (i != level) { READ_CHECK(bp, opsize); v = load(bp, opsize); }
+                sp -= opsize;
+                WRITE_CHECK(sp, opsize);
+                store(sp, opsize, v);
+            }
+            setRegOf(5, opsize, made);
+            regs[4] = sp - frame;
+            break;
+        }
+        case 0xcc:
+            TRAP_TO(3);
+        case 0xcd:
+        {
+            u32 vector = p[len];
+            len += 1;
+            TRAP_TO(vector);
+        }
+        case 0xce:
+            FOLD();
+            if (fl & OF) TRAP_TO(4);
+            break;
+        case 0xcf:
+        {
+            /* iret to the same privilege: the flat code selector, and no other */
+            u32 at = regs[4], w = opsize == 2 ? USER_FLAGS & 0xffff : USER_FLAGS;
+            READ_CHECK(at, 3 * opsize);
+            if ((load(at + opsize, opsize) & 0xffff) != CODE_SELECTOR) FAULT(13);
+            u32 v = load(at + 2 * opsize, opsize);
+            target = load(at, opsize);
+            jumped = 1;
+            FOLD();
+            fl = (fl & ~w) | (v & w) | 2;
+            regs[4] = at + 3 * opsize;
+            if (fl & TF) STEPPED(target);
+            break;
+        }
+        case 0xe4: case 0xe5: case 0xec: case 0xed:
+        {
+            u32 port, size = (op & 1) ? opsize : 1;
+            if (op < 0xec) { port = p[len]; len += 1; }
+            else port = regs[2] & 0xffff;
+            setRegOf(0, size, hostPortIn(port, size));
             break;
         }
         case 0x60:
         {
             /* pushad: all eight stores tested before any, so a fault leaves the registers. */
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            u32 esp = regs[4], at = esp - 32;
-            if (touches(at, 32, INACCESSIBLE | HAS_CODE | WATCH)) LEAVE(W_UNSUPPORTED);
-            for (u32 i = 0; i < 8; i++) setGuest32Past(esp, -4 * (i + 1), i == 4 ? esp : regs[i]);
+            u32 esp = regs[4], at = esp - 8 * opsize;
+            /* The first store that faults is the highest. */
+            if (touches(at, 8 * opsize, INACCESSIBLE))
+                for (u32 i = 1; i <= 8; i++) WRITE_CHECK(esp - opsize * i, opsize);
+            WRITE_CHECK(at, 8 * opsize);
+            for (u32 i = 0; i < 8; i++) store(esp - opsize * (i + 1), opsize, i == 4 ? esp : regs[i]);
             regs[4] = at;
             break;
         }
         case 0x61:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             u32 at = regs[4];
-            if (touches(at, 32, INACCESSIBLE)) LEAVE(W_UNSUPPORTED);
-            for (u32 i = 0; i < 8; i++) if (i != 3) regs[7 - i] = guest32Past(at, 4 * i);
-            regs[4] = at + 32;
+            READ_CHECK(at, 8 * opsize);
+            for (u32 i = 0; i < 8; i++) if (i != 3) setRegOf(7 - i, opsize, load(at + opsize * i, opsize));
+            regs[4] = at + 8 * opsize;
             break;
         }
         case 0x68: case 0x6a:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             u32 v;
-            if (op == 0x68) IMM(4, v);
+            if (op == 0x68) IMM(opsize, v);
             else { v = (u32)(i32)(i8)p[len]; len += 1; }
-            PUSH(v);
+            PUSH_AT(v, opsize);
             break;
         }
         case 0x69: case 0x6b:
@@ -5052,7 +6047,7 @@ static u32 runInteger(u32 budget)
                 FOLD();
                 h = holds(cc, fl);
             }
-            if (h) { target = eip + len + rel; jumped = 1; }
+            if (h) GO_TO(eip + len + rel);
             break;
         }
         case 0x84: case 0x85: case 0xa8: case 0xa9:
@@ -5104,20 +6099,24 @@ static u32 runInteger(u32 budget)
         }
         case 0x8d:
             MODRM();
-            /* lea with fs: adds the base in cork's model; the JavaScript tier has it. */
-            if (isReg || lock || hasSeg) LEAVE(W_UNSUPPORTED);
-            setRegOf(greg, opsize, ea);
+            /* The address alone: a segment has no part in it. */
+            if (isReg || lock) LEAVE(W_UNSUPPORTED);
+            setRegOf(greg, opsize, ea - seg);
             break;
         case 0x8f:
         {
+            u32 at = regs[4], v;
+            /* Memory is addressed with esp moved, and one that faults leaves the pop undone. */
+            regs[4] = at + opsize;
             MODRM();
-            /* pop into memory addresses it after the pop: the JavaScript tier's. */
-            if (greg != 0 || opsize != 4 || !isReg) LEAVE(W_UNSUPPORTED);
-            u32 at = regs[4];
-            READ_CHECK(at, 4);
-            u32 v = guest32(at);
-            regs[4] = at + 4;
-            regs[ea] = v;
+            regs[4] = at;
+            if (greg != 0) LEAVE(W_UNSUPPORTED);
+            READ_CHECK(at, opsize);
+            v = load(at, opsize);
+            if (isReg) { regs[4] = at + opsize; setRegOf(ea, opsize, v); break; }
+            WRITE_CHECK(ea, opsize);
+            store(ea, opsize, v);
+            regs[4] = at + opsize;
             break;
         }
         case 0x90:
@@ -5125,10 +6124,9 @@ static u32 runInteger(u32 budget)
             break;
         case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            u32 t = regs[0];
-            regs[0] = regs[op & 7];
-            regs[op & 7] = t;
+            u32 t = regOf(0, opsize);
+            setRegOf(0, opsize, regOf(op & 7, opsize));
+            setRegOf(op & 7, opsize, t);
             break;
         }
         case 0x98:
@@ -5140,20 +6138,18 @@ static u32 runInteger(u32 budget)
             else setReg16(2, (regs[0] & 0x8000) ? 0xffff : 0);
             break;
         case 0x9c:
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             FOLD();
-            PUSH(fl);
+            PUSH_AT(fl, opsize);
             break;
         case 0x9d:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            u32 at = regs[4];
-            READ_CHECK(at, 4);
-            u32 v = guest32(at), w = USER_FLAGS;
-            if (v & TF) LEAVE(W_UNSUPPORTED);
-            regs[4] = at + 4;
-            lk = 0;
+            u32 at = regs[4], w = opsize == 2 ? USER_FLAGS & 0xffff : USER_FLAGS;
+            READ_CHECK(at, opsize);
+            u32 v = load(at, opsize);
+            regs[4] = at + opsize;
+            FOLD();
             fl = (fl & ~w) | (v & w) | 2;
+            if (fl & TF) STEPPED(eip + len);
             break;
         }
         case 0x9e:
@@ -5173,7 +6169,8 @@ static u32 runInteger(u32 budget)
         case 0xa0: case 0xa1: case 0xa2: case 0xa3:
         {
             u32 size = (op & 1) ? opsize : 1, a;
-            IMM(4, a);
+            if (addr16) IMM(2, a);
+            else IMM(4, a);
             a += seg;
             if (op < 0xa2)
             {
@@ -5193,7 +6190,26 @@ static u32 runInteger(u32 budget)
             /* The string instructions, one instruction whatever the count, as ir.js runs
              * them; a fault partway leaves what the iterations before it did. */
             u32 size = (op & 1) ? opsize : 1, s = SIZE_INDEX(size), kind = op & 0xfe;
-            if (hasSeg || lock) LEAVE(W_UNSUPPORTED);
+            if (seg != 0 || addr16 || stepping)
+            {
+                FOLD();
+                oddFlags = fl;
+                u32 odd = oddString(kind, size, rep, addr16, seg, 0, budget - n);
+                fl = oddFlags;
+                worked += oddWorked;
+                budget = budget - n > oddWorked ? budget - oddWorked : n;
+                if (odd == ODD_FAULT) FAULT(13);
+                if (odd == ODD_LEFT) LEAVE(W_UNSUPPORTED);
+                if (odd == ODD_SPENT) { n += stepping; LEAVE(W_BUDGET); }
+                codeWrite = xWrite;
+                codeWriteSize = xWriteSize;
+                if (odd == ODD_DONE) break;
+                exitValue = codeWrite;
+                exitSize = codeWriteSize;
+                code = W_CODE_WRITE;
+                eip = start;
+                goto done;
+            }
             FOLD();
             u32 step = (fl & DF) ? (u32)-(i32)size : size, down = step != size;
             u32 repeat = rep != 0;
@@ -5299,6 +6315,7 @@ static u32 runInteger(u32 budget)
             if (op < 0xc2) { count = p[len]; len += 1; }
             else if (op < 0xd2) count = 1;
             else count = regs[1] & 0xff;
+            if (!isReg) PAGE_CHECK(ea, size, 1);
             RM_READ(size, a);
             count &= 31;
             if (count == 0) break;
@@ -5383,10 +6400,10 @@ static u32 runInteger(u32 budget)
         case 0xc2: case 0xc3:
         {
             u32 at = regs[4], extra = 0;
-            READ_CHECK(at, 4);
-            target = guest32(at);
+            READ_CHECK(at, opsize);
+            target = opsize == 4 ? guest32(at) : load(at, 2);
             if (op == 0xc2) IMM(2, extra);
-            regs[4] = at + 4 + extra;
+            regs[4] = at + opsize + extra;
             jumped = 1;
             break;
         }
@@ -5401,30 +6418,32 @@ static u32 runInteger(u32 budget)
         }
         case 0xc9:
         {
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            u32 at = regs[5];
-            READ_CHECK(at, 4);
-            u32 v = guest32(at);
-            regs[4] = at + 4;
-            regs[5] = v;
+            /* A word's takes its half of esp from bp. */
+            u32 at = opsize == 4 ? regs[5] : (regs[4] & 0xffff0000) | reg16(5);
+            READ_CHECK(at, opsize);
+            u32 v = load(at, opsize);
+            regs[4] = at + opsize;
+            setRegOf(5, opsize, v);
             break;
         }
         case 0xe0: case 0xe1: case 0xe2: case 0xe3:
         {
             u32 rel = (u32)(i32)(i8)p[len], h;
             len += 1;
-            if (op == 0xe3) h = regs[1] == 0;
+            /* Under 67 the count is cx, ecx's high half staying. */
+            u32 counted = addr16 ? 0xffff : 0xffffffff;
+            if (op == 0xe3) h = (regs[1] & counted) == 0;
             else
             {
-                regs[1] -= 1;
-                if (regs[1] == 0 || op == 0xe2) h = regs[1] != 0;
+                regs[1] = (regs[1] & ~counted) | ((regs[1] - 1) & counted);
+                if ((regs[1] & counted) == 0 || op == 0xe2) h = (regs[1] & counted) != 0;
                 else
                 {
                     FOLD();
                     h = ((fl & ZF) != 0) == (op == 0xe1);
                 }
             }
-            if (h) { target = eip + len + rel; jumped = 1; }
+            if (h) GO_TO(eip + len + rel);
             break;
         }
         case 0xe6: case 0xe7: case 0xee: case 0xef:
@@ -5433,8 +6452,12 @@ static u32 runInteger(u32 budget)
             u32 port;
             if (op < 0xee) { port = p[len]; len += 1; }
             else port = regs[2] & 0xffff;
-            if (port != trapPort) LEAVE(W_UNSUPPORTED);
             exitValue = (op & 1) ? regOf(0, opsize) : reg8(0);
+            if (port != trapPort && trapPort <= 0xffff)
+            {
+                hostPortOut(port, (op & 1) ? opsize : 1, exitValue);
+                break;
+            }
             eip += len;
             n++;
             code = W_TRAP;
@@ -5443,12 +6466,10 @@ static u32 runInteger(u32 budget)
         case 0xe8: case 0xe9: case 0xeb:
         {
             u32 rel;
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             if (op == 0xeb) { rel = (u32)(i32)(i8)p[len]; len += 1; }
-            else IMM(4, rel);
-            target = eip + len + rel;
-            if (op == 0xe8) PUSH(eip + len);
-            jumped = 1;
+            else IMM(opsize, rel);
+            if (op == 0xe8) PUSH_AT(eip + len, opsize);
+            GO_TO(eip + len + rel);
             break;
         }
         case 0xf4:
@@ -5474,7 +6495,8 @@ static u32 runInteger(u32 budget)
                 RECORD(L_LOGIC, s, a & b, a, b, 0);
                 break;
             }
-            RMW_READ(size, a);
+            if (greg > 3) RM_READ(size, a);
+            else RMW_READ(size, a);
             switch (greg)
             {
             case 2:
@@ -5606,14 +6628,15 @@ static u32 runInteger(u32 budget)
                 RECORD(greg == 0 ? L_INC : L_DEC, s, v, a, 1, 0);
                 break;
             }
-            if (op == 0xfe || opsize != 4 || greg == 3 || greg == 5 || greg == 7) LEAVE(W_UNSUPPORTED);
-            RM_READ(4, a);
+            if (op == 0xfe || greg == 3 || greg == 5 || greg == 7) LEAVE(W_UNSUPPORTED);
             if (greg == 6)
             {
-                PUSH(a);
+                RM_READ(opsize, a);
+                PUSH_AT(a, opsize);
                 break;
             }
-            if (greg == 2) PUSH(eip + len);
+            RM_READ(opsize, a);
+            if (greg == 2) PUSH_AT(eip + len, opsize);
             target = a;
             jumped = 1;
             break;
@@ -5625,11 +6648,41 @@ static u32 runInteger(u32 budget)
              * none the tier has. The SSE helper is reached only where the integer
              * cases leave -- a check ahead of them made the integer paths five to ten
              * per cent slower -- and leaves what is not SSE. */
-            if (rep) goto simd;
+            if (rep)
+            {
+                if (op2 == 0xb8 && rep == 1)
+                {
+                    /* popcnt */
+                    u32 v;
+                    MODRM();
+                    RM_READ(opsize, v);
+                    v = (u32)__builtin_popcount(v);
+                    FOLD();
+                    setRegOf(greg, opsize, v);
+                    fl = (fl & ~ARITH) | (v == 0 ? ZF : 0);
+                    break;
+                }
+                if (op2 == 0x38 && (p[len] & 0xfe) == 0xf0 && rep == 2)
+                {
+                    /* crc32 */
+                    u32 size = (p[len] & 1) ? opsize : 1, v, crc;
+                    len += 1;
+                    MODRM();
+                    RM_READ(size, v);
+                    crc = regs[greg];
+                    for (u32 i = 0; i < size; i++) crc = crcByte(crc, v >> 8 * i);
+                    regs[greg] = crc;
+                    break;
+                }
+                /* SSE's, but where a repeat says nothing: the integer cases below. */
+                if (!((op2 >= 0x18 && op2 <= 0x1f) || (op2 >= 0x40 && op2 <= 0x4f)
+                    || (op2 >= 0x80 && op2 <= 0xb7) || (op2 >= 0xb9 && op2 <= 0xcf && op2 != 0xc2)
+                    || op2 <= 0x01 || op2 == 0x0b || op2 == 0x0d || op2 == 0x31)
+                    || op2 == 0xae) goto simd;
+            }
             if (op2 >= 0x80 && op2 <= 0x8f)
             {
-                if (opsize != 4) LEAVE(W_UNSUPPORTED);
-                IMM(4, rel);
+                IMM(opsize, rel);
                 cc = op2 & 15;
                 goto jcc;
             }
@@ -5654,10 +6707,61 @@ static u32 runInteger(u32 budget)
             }
             switch (op2)
             {
+            case 0x0d: case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x1c: case 0x1d: case 0x1e:
             case 0x1f:
+                /* Hints and nops: nothing is read. */
                 MODRM();
                 if (len > 15) LEAVE(W_UNSUPPORTED);
                 break;
+            case 0x00:
+            {
+                /* sldt str */
+                MODRM();
+                if (greg > 1) LEAVE(W_UNSUPPORTED);
+                SYSTEM_WORD(greg == 0 ? 0 : TASK_SELECTOR);
+                break;
+            }
+            case 0x01:
+            {
+                /* sgdt sidt smsw */
+                MODRM();
+                if (greg == 4) { SYSTEM_WORD(MACHINE_STATUS); break; }
+                if (greg > 1 || isReg) LEAVE(W_UNSUPPORTED);
+                WRITE_CHECK(ea, 6);
+                setGuest16(ea, greg == 0 ? GDT_LIMIT : IDT_LIMIT);
+                setGuest32Past(ea, 2, greg == 0 ? GDT_BASE : IDT_BASE);
+                break;
+            }
+            case 0x0b: case 0xb9:
+                FAULT(6);
+            case 0xa0: case 0xa8:
+                PUSH_AT(SELECTORS[op2 == 0xa0 ? 4 : 5], opsize);
+                break;
+            case 0xa1: case 0xa9:
+            {
+                u32 v;
+                POP_AT(v, opsize);
+                (void)v;
+                break;
+            }
+            case 0xa2:
+                hostCpuid();
+                break;
+            case 0x38:
+            {
+                /* movbe, a load or a store with its bytes reversed; the rest is SSSE3's and on */
+                u32 op3 = p[len], v;
+                if (op3 != 0xf0 && op3 != 0xf1) goto simd;
+                len += 1;
+                MODRM();
+                if (isReg) LEAVE(W_UNSUPPORTED);
+                if (op3 == 0xf0) { RM_READ(opsize, v); }
+                else v = regOf(greg, opsize);
+                v = opsize == 2 ? __builtin_bswap16((u16)v) : __builtin_bswap32(v);
+                if (op3 == 0xf0) setRegOf(greg, opsize, v);
+                else RM_WRITE(opsize, v);
+                break;
+            }
             case 0xaf:
                 MODRM();
                 fa = regOf(greg, opsize);
@@ -5697,11 +6801,13 @@ static u32 runInteger(u32 budget)
                         i32 wordIndex = signedOffset >= 0 ? signedOffset / (i32)bits
                             : -((-signedOffset + (i32)bits - 1) / (i32)bits);
                         ea += (u32)(wordIndex * (i32)opsize);
+                        if (addr16) ea = ((ea - seg) & 0xffff) + seg;
                         offset = (u32)(signedOffset - wordIndex * (i32)bits);
                     }
                     else offset &= bits - 1;
                 }
-                RMW_READ(opsize, a);
+                if (kind == 0) RM_READ(opsize, a);
+                else RMW_READ(opsize, a);
                 u32 bit = (a >> offset) & 1;
                 if (kind == 1) RMW_WRITE(opsize, a | (1u << offset));
                 else if (kind == 2) RMW_WRITE(opsize, a & ~(1u << offset));
@@ -5734,9 +6840,10 @@ static u32 runInteger(u32 budget)
                 if ((op2 & 1) == 0) { count = p[len]; len += 1; }
                 else count = regs[1] & 0xff;
                 count &= 31;
+                if (count == 0) break;
+                if (!isReg) PAGE_CHECK(ea, opsize, 1);
                 RM_READ(opsize, a);
                 b = regOf(greg, opsize);
-                if (count == 0) break;
                 if (op2 < 0xac)
                 {
                     r = count < bits ? ((a << count) | (b >> (bits - count))) & m : (b << (count - bits)) & m;
@@ -5779,9 +6886,58 @@ static u32 runInteger(u32 budget)
                 RECORD(L_ADD, s, r, a, b, 0);
                 break;
             }
+            case 0xc7:
+            {
+                /* cmpxchg8b */
+                MODRM();
+                if (greg == 6 && isReg && !lock)
+                {
+                    /* rdrand */
+                    FOLD();
+                    setRegOf(ea, opsize, hostRandom());
+                    fl = (fl & ~ARITH) | CF;
+                    break;
+                }
+                if (greg == 6 && !isReg) FAULT(6);
+                if (isReg || greg != 1) LEAVE(W_UNSUPPORTED);
+                PAGE_CHECK(ea, 8, 1);
+                u64 old = (u64)regs[2] << 32 | regs[0], v = (u64)regs[1] << 32 | regs[3], was;
+                FOLD();
+                if (swaps)
+                {
+                    WRITE_CHECK(ea, 8);
+                    was = swapQuad(ea, old, v);
+                    if (was != old) codeWrite = NOWHERE;
+                }
+                else
+                {
+                    was = guest64(ea);
+                    if (was == old)
+                    {
+                        WRITE_CHECK(ea, 8);
+                        setGuest64(ea, v);
+                    }
+                }
+                if (was == old) fl |= ZF;
+                else
+                {
+                    regs[0] = (u32)was;
+                    regs[2] = (u32)(was >> 32);
+                    fl &= ~ZF;
+                }
+                break;
+            }
+            case 0x31:
+            {
+                hostRdtsc(budget - n);
+                u64 count = (u64)*tscAt;
+                regs[0] = (u32)count;
+                regs[2] = (u32)(count >> 32);
+                break;
+            }
             case 0xc8: case 0xc9: case 0xca: case 0xcb: case 0xcc: case 0xcd: case 0xce: case 0xcf:
             {
-                if (opsize != 4) LEAVE(W_UNSUPPORTED);
+                /* Of a word it is undefined: the dword's, as the model has it. */
                 u32 v = regs[op2 & 7];
                 regs[op2 & 7] = (v >> 24) | ((v >> 8) & 0xff00) | ((v << 8) & 0xff0000) | (v << 24);
                 break;
@@ -5884,13 +7040,13 @@ static u32 foldedStep(void)
 #ifdef LONG
     u64 rip = *ripField;
     xFlagsExact = 1;
-    u32 x = x87(fetched(GA(rip)));
+    u32 x = x87(refetched(GA(rip)));
     xFlagsExact = 0;
     if (x == X_DONE) *ripField = rip + xLen;
 #else
     u32 eip = *eipField;
     xFlagsExact = 1;
-    u32 x = x87(fetched(eip));
+    u32 x = x87(refetched(eip));
     xFlagsExact = 0;
     if (x == X_DONE) *eipField = eip + xLen;
 #endif
@@ -5901,6 +7057,8 @@ __attribute__((export_name("run")))
 u32 run(u32 budget)
 {
     xNeedsFlags = 0;
+    faultKind = FAULT_OTHER;
+    shadowed = 0;
 #ifdef SPACE
     exitHigh = 0;
 #endif
@@ -5929,6 +7087,16 @@ u32 run(u32 budget)
     retired = n;
     *workAt += worked;
     exactOut();
+    return code;
+}
+
+/* One instruction, or one round of a repeated string's. */
+__attribute__((export_name("step")))
+u32 step(void)
+{
+    stepping = 1;
+    u32 code = run(1);
+    stepping = 0;
     return code;
 }
 

@@ -17,12 +17,15 @@ import { keyOf } from './entries.js';
 import { heldTables, sameTables } from './held-reader.js';
 import { moveRow, rowMessage, rowOk } from './batch-rows.js';
 import { relinkPages } from './emit-jobs.js';
-import { instructionCount, releaseBlocks } from '../region.js';
 import { createClaims, ticketOf } from './claims.js';
 import { PAGE_WORDS, createPagedWords } from './paged-words.js';
+import { AGAIN_MS } from './table-room.js';
 
 /** Of one not formed yet. @type {ReadonlySet<number>} */
 const NO_PAGES = new Set();
+
+/** How many addresses are kept that a translator found nothing at. */
+const NOTHING_CAP = 1 << 12;
 
 /** @param {any} state */
 export function createFirstAsked(state){
@@ -30,13 +33,15 @@ export function createFirstAsked(state){
     const { codeShared, emitLayout, entries, facts, layout, leaveOut, memory,
         profiling, ramOf, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
-    const { barrenAdd, counts, dropped, formAt, freeTranslator, candidates,
+    const { barrenAdd, counts, dropped, freeTranslator, candidates,
         precisionJob, precisionNow, refused, seamStops, stackPages, stampOf } = rt;
     const registers = layout.bits === 64 ? 16 : 0;
     const claimed = createPagedWords(settings.run);
     /** @type {ReturnType<typeof createClaims> | null} */
     let claims = null;
     let astray = false;
+    /** Where a translator found nothing, once. @type {Set<number>} */
+    const foundNothing = new Set();
     /** The batches asked of translators so far. */
     let asked = 0;
     /** Where the translators' claims lie, from the first batch asked of one; null where the
@@ -59,6 +64,10 @@ export function createFirstAsked(state){
      * @type {import('./held-reader.js').HeldTables | null} */
     let held = null;
     let allSeen = false;
+    let homeTried = -Infinity;
+    /** @param {import('./held-reader.js').HeldTables} tables */
+    const seesAll = ({ keys, rows, facts: words })=>!keys.includes(-1) && !rows.includes(-1)
+        && !words.includes(-1);
     /** Where the tables a translator reads lie; null where some are this thread's alone. */
     const tables = ()=>{
         const { run } = settings;
@@ -70,8 +79,22 @@ export function createFirstAsked(state){
         if (held === null || held.buffer !== buffer || !sameTables(held, entries, facts))
         {
             held = heldTables(entries, facts, buffer);
-            allSeen = !held.keys.includes(-1) && !held.rows.includes(-1)
-                && !held.facts.includes(-1);
+            allSeen = seesAll(held);
+        }
+        if (!allSeen && homeTried <= performance.now() - AGAIN_MS)
+        {
+            // A page the run had no room for once is this thread's alone, and where it forms
+            // nothing itself that is the end of its translating.
+            homeTried = performance.now();
+            if (entries.tablesHome() && facts.wordsHome())
+            {
+                held = heldTables(entries, facts, buffer);
+                allSeen = seesAll(held);
+            }
+            else
+            {
+                rt.lookWithRoom();
+            }
         }
         return allSeen ? held : null;
     };
@@ -150,19 +173,30 @@ export function createFirstAsked(state){
                 most: settings.maxBatchRegions } } };
     };
 
+    /** No room to ask in: once there is. @param {number} entry @param {number} entryTop */
+    const notSaid = (entry, entryTop)=>{
+        rt.askWithRoom(entry, entryTop);
+        return false;
+    };
     /** Whether nothing is to be translated at an address, asked again here: its page may have
      * been shut, or half written, only as the translator read it.
      * @param {number} entry @param {number} entryTop */
-    const nothingAt = (entry, entryTop)=>rt.withTables(()=>{
-        const region = formAt(entry, {});
-        const own = region.blocks.find(block=>block.start === entry);
-        const nothing = own === undefined || instructionCount(own) === 0;
-        releaseBlocks(region);
-        return nothing;
-    }, ()=>{
-        rt.askWithRoom(entry, entryTop);
+    const nothingAt = (entry, entryTop)=>{
+        if (rt.former !== null)
+        {
+            return rt.withTables(rt.former.nothingAt, notSaid, entry, entryTop);
+        }
+        // Asked of a translator again, and taken at its word the second time.
+        const key = keyOf(entry, entryTop);
+        if (foundNothing.delete(key))
+        {
+            return true;
+        }
+        foundNothing.size >= NOTHING_CAP && foundNothing.clear();
+        foundNothing.add(key);
+        rt.askAgain({ region: { entry }, entryTop });
         return false;
-    });
+    };
 
     /**
      * The answer as a batch of regions formed here would have it: what was formed and is there
@@ -272,7 +306,9 @@ export function createFirstAsked(state){
         one.floats = x87 && one.floats === true;
         one.checked = x87 && one.checked === true;
     };
-    return { asksFirst, firstOf, askOf, formedApart,
+    return { asksFirst,
+        /** Whether a translator does not see the tables for want of room (`tables`). */
+        tablesAway: ()=>held !== null && !allSeen, firstOf, askOf, formedApart,
         /** A key no region formed and unpublished covers any more. @param {number} key */
         unclaim: key=>claims?.release(key),
         /** No batch is out and none waits: nothing is claimed. */

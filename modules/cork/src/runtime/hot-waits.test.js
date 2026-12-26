@@ -35,3 +35,15 @@ test('the wait of hot code runs from its first asking to its first entry', ()=>{
     assert.ok(medianMs >= 50 && medianMs <= 55, `${medianMs}`);
     assert.ok(tenthMs >= 90 && tenthMs <= 99, `${tenthMs}`);
 });
+
+test('what waits no more says why, until it is asked for again', ()=>{
+    const waits = createHotWaits(()=>0);
+    const by = ()=>waits.figures((_, left)=>left || 'in the queue').by;
+    [0x1000, 0x1ff0, 0x2000].forEach(at=>waits.asked(at));
+    waits.left(0x1000, 'another\'s');
+    waits.left(0x3000, 'never asked for');
+    waits.leftOn(1, 'written');
+    assert.deepEqual(by(), { 'another\'s': 1, 'written': 1, 'in the queue': 1 });
+    waits.asked(0x1ff0);
+    assert.deepEqual(by(), { 'another\'s': 1, 'in the queue': 2 });
+});
