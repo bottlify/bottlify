@@ -657,7 +657,7 @@ export async function loadHostEngine(config, interpreter = null){
     const { engine, bits, space, run, cork } = config;
     if (cork?.worker === 'here')
     {
-        await engine.loadTranslatorHere();
+        await engine.loadTranslatorHere(run?.address === 'i64');
     }
     if (cork?.wasmInterpreter !== false)
     {

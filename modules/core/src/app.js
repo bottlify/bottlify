@@ -4014,8 +4014,7 @@ function firstMachine({ machine, memorySize = 0, executable }){
  */
 async function startApp(options, onFailure){
     const runMachine = firstMachine(options);
-    options = { ...options, cork: withEmitter(options.cork, runMachine,
-        options.memorySize ?? defaultMemorySize()) };
+    options = { ...options, cork: withEmitter(options.cork, runMachine) };
     // The Windows the program was made for where the run names none, chosen once for
     // the whole run, so a process it starts runs on the same one.
     /** @type {{ windows: any, because: string, raised?: string }} */

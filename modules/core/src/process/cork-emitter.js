@@ -40,20 +40,18 @@ const needsJavaScript = config=>Object.entries(JAVASCRIPT_ONLY).some(([name, nee
     config[name] !== undefined && needs(config[name]));
 
 /**
- * The run's translator with its emitter named. A 64-bit machine's is the one in JavaScript yet, and
- * that of a bottle past 4 GiB: its memory is a memory64, which the Rust is not built for.
+ * The run's translator with its emitter named. A 64-bit machine's is the one in JavaScript yet.
  *
  * @template {{ config?: Record<string, any> }} T
- * @param {T | undefined} cork @param {'x86' | 'amd64'} machine @param {number} memorySize
- * @returns {T}
+ * @param {T | undefined} cork @param {'x86' | 'amd64'} machine @returns {T}
  */
-export function withEmitter(cork, machine, memorySize){
+export function withEmitter(cork, machine){
     const config = cork?.config ?? {};
     if (config.emitRust !== undefined)
     {
         return /** @type {T} */ (cork);
     }
-    const answers = memorySize <= 2 ** 32 && !needsJavaScript(config);
+    const answers = !needsJavaScript(config);
     if (answers && inNode !== null && config.worker === undefined)
     {
         return /** @type {any} */ ({ ...cork, config: { ...config, ...inNode } });

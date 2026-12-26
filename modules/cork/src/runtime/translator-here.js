@@ -16,10 +16,11 @@ import { loadRustEmitter } from '../emit-rust-file.js';
 /** @type {(() => import('./translator.js').WorkerAdapter) | null} */
 let open = null;
 
-/** Loads what such a translator is made of, for the runtimes this thread makes after. */
-export async function loadTranslatorHere(){
+/** Loads what such a translator is made of, for the runtimes this thread makes after.
+ * @param {boolean} [wide]  for a memory64 */
+export async function loadTranslatorHere(wide = false){
     const [{ emittingByRust }, { connection }] = await Promise.all([
-        import('./translating-rust.js'), import('./translating.js'), loadRustEmitter()]);
+        import('./translating-rust.js'), import('./translating.js'), loadRustEmitter(wide)]);
     open = ()=>{
         /** @type {(data: any) => void} */
         let hear = ()=>{};
