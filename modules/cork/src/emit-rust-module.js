@@ -180,12 +180,13 @@ export class RustModule {
     /** A function as another module has it, its locals' declarations and its code in one
      * (`ModuleBuilder.whole`), where `holds` said there is room.
      * @param {number} kind  its type @param {Uint8Array} code
-     * @param {number[]} hints @param {number[]} calls @param {number} called */
-    whole(kind, code, hints, calls, called){
+     * @param {number[]} hints @param {number} hinted  how many
+     * @param {number[]} calls @param {number} called */
+    whole(kind, code, hints, hinted, calls, called){
         const { exports, view, made } = this;
-        exports.module_put(kind, code.length, hints.length, called);
+        exports.module_put(kind, code.length, hinted, called);
         this.bytes.set(code, view[made]);
-        for (let k = 0; k < hints.length; k++)
+        for (let k = 0; k < hinted; k++)
         {
             view[(view[made + 1] >>> 2) + k] = hints[k];
         }

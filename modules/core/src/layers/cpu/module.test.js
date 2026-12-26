@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { roomy } from '../cache/testing.fixture.js';
-import { CPU_COUNTERS, closedRow, cpuModule, executorRow } from './module.js';
+import { CPU_COUNTERS, closedRow, cpuModule, executorRow, workBeside } from './module.js';
+import { Word } from './internal/executor-channel.js';
 import { openAccount, openTable } from '@bottlify/cellar';
 import { createLogReader } from '../log/reader.js';
 import { testLog } from '../log/testing.fixture.js';
@@ -144,6 +145,18 @@ test('an executor asked again says that its figures are from before, how old the
     await settled();
     const now = executorRow(instance, remote);
     assert.deepEqual([now.retired, now.regions, now.unanswered], [40, 3, null]);
+});
+
+test('the work of every executor is one sum, which no executor closed or lost takes from', ()=>{
+    /** @param {number} modules */
+    const remote = modules=>({ work: (/** @type {number} */ kind)=>
+        (kind === Word.MODULES ? modules : 100) });
+    const instance = { remotes: [remote(2), remote(3)], lostRemotes: [remote(5)],
+        workClosed: new Map([[Word.MODULES, 7]]) };
+    assert.equal(workBeside(instance, Word.MODULES), 17);
+    assert.equal(workBeside(instance, Word.EXITS), 300);
+    assert.equal(workBeside({ ...instance, remotes: [{ index: 1 }], lostRemotes: [] },
+        Word.INTERPRETED), 0, 'one that tells nothing adds nothing');
 });
 
 /** A cpu instance over a log of its own, for tests that never boot the machine. */

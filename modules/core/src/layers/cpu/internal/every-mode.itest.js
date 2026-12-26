@@ -43,7 +43,9 @@ const LAYOUTS = {
 };
 /** `astray`: another has the stack's place in the run.
  * @typedef {'faulted' | 'moved' | 'out'} Pass
- * @type {Record<string, { cork: Record<string, unknown>, passes?: Pass[], astray?: boolean }>} */
+ * @type {Record<string, { cork: Record<string, unknown>, passes?: Pass[], astray?: boolean,
+ *     comes?: boolean }>}  comes: of two frames off the run, none of the program's, one comes and
+ *     one goes each slice, as a region is tried flat again only where one came home or went */
 const MODES = {
     'over the run': { cork: {} },
     'over the run, reads tested': { cork: { checkReads: true } },
@@ -51,9 +53,9 @@ const MODES = {
     'by the table, reads tested': { cork: { flatSpace: false, checkReads: true } },
     'reads tested from a fault on': { cork: {}, passes: ['faulted'] },
     'by the table from a frame laid elsewhere on': { cork: {}, passes: ['moved'] },
-    'to the table and back': { cork: { tableAfter: 1, tableWait: 500 } },
-    'to the table and back, both on the way': { cork: { tableAfter: 1, tableWait: 300 },
-        passes: ['faulted', 'moved'] },
+    'to the table and back': { cork: { tableAfter: 1, tableWait: 500 }, comes: true },
+    'to the table and back, both on the way': { cork: { tableAfter: 1, tableWait: 100 },
+        passes: ['faulted', 'moved'], comes: true },
     'both, one after the other': { cork: {}, passes: ['faulted', 'moved'] },
     'over the run, frames put out': { cork: {}, passes: ['out', 'out'] },
     'over the run, frames put out, the stack astray': { cork: {}, passes: ['out', 'out'],
@@ -147,9 +149,12 @@ function programOf(seed, { bits, code, far }){
 
 /**
  * @param {ReturnType<typeof programOf>} program @param {Layout} layout
- * @param {{ cork: Record<string, unknown>, passes?: Pass[], astray?: boolean }} mode
+ * @param {{ cork: Record<string, unknown>, passes?: Pass[], astray?: boolean, comes?: boolean }}
+ *     mode
  */
-async function run({ body, table }, { bits, code, far }, { cork, passes = [], astray = false }){
+async function run({ body, table }, { bits, code, far },
+    { cork, passes = [], astray = false, comes = false })
+{
     const memory = await createMemory({ memory: { hot: RAM, window: 2 * RAM } });
     const { pages } = /** @type {any} */ (memory);
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, memorySize: RAM,
@@ -219,6 +224,12 @@ async function run({ body, table }, { bits, code, far }, { cork, passes = [], as
     for (let slices = 0; slices < 4000 && !h.halted(); slices++)
     {
         h.runSlice(1000);
+        if (comes)
+        {
+            const [comer, goer] = [slices, slices + 1].map(k=>far + AREA + (8 + k % 2) * FRAME);
+            assert.ok(h.back(comer, comer + FRAME));
+            h.unback(goer, goer + FRAME);
+        }
         if (putOut)
         {
             putOut = false;
