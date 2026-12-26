@@ -723,9 +723,18 @@ export function createFakeDevice(options = {}){
         };
         pass.setBlendConstant = (/** @type {any} */ color)=>
             record('setBlendConstant', { color: { ...color } });
-        pass.beginOcclusionQuery = (/** @type {number} */ index)=>
+        /** Whether a query of the pass is open: they do not nest, and end before it does. */
+        let asking = false;
+        pass.beginOcclusionQuery = (/** @type {number} */ index)=>{
+            hold(asking ? 'beginOcclusionQuery: the query before is open' : null);
+            asking = true;
             record('beginOcclusionQuery', { index });
-        pass.endOcclusionQuery = ()=>record('endOcclusionQuery', {});
+        };
+        pass.endOcclusionQuery = ()=>{
+            hold(asking ? null : 'endOcclusionQuery: no query is open');
+            asking = false;
+            record('endOcclusionQuery', {});
+        };
         /** The pipeline set, and the vertex slots given a buffer. @type {any} */
         let bound = null;
         /** The scissor and the groups set, for a program the test runs (`options.programs`). */
@@ -853,7 +862,10 @@ export function createFakeDevice(options = {}){
             indexed.set(indices, encoder);
             record('drawIndexedIndirect', { buffer, offset });
         };
-        pass.end = ()=>record('endPass', {});
+        pass.end = ()=>{
+            hold(asking ? 'end: an occlusion query of the pass is open' : null);
+            record('endPass', {});
+        };
         if (quiet)
         {
             // What a draw sets, checked as above and logged nowhere: a run measuring the

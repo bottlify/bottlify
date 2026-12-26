@@ -1103,6 +1103,20 @@ test('occlusion queries count through the frame\'s query set, read once the fram
         assert.equal(gpu.count('destroyQuerySet'), 1, 'the set goes with the backend');
     });
 
+test('a query left open by a draw that threw ends with its pass, and the frame is taken', ()=>{
+    // A frame ends whatever its replay came to, and the GPU refuses the whole of one that ends a
+    // pass in the middle of a query.
+    const { gpu, backend } = harness();
+    const frame = backend.beginFrame();
+    frame.beginPass({ target: target(backend), occlusion: true }).beginOcclusionQuery();
+    const next = frame.beginPass({ target: target(backend), occlusion: true });
+    next.beginOcclusionQuery();
+    frame.end();
+    assert.equal(gpu.count('endOcclusionQuery'), 2);
+    assert.deepEqual(gpu.errors, []);
+    backend.dispose();
+});
+
 test('a pass not opened for occlusion cannot count, and a frame that counts nothing makes no set',
     async()=>{
         const { gpu, backend } = harness();

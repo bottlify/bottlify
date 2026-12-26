@@ -1374,6 +1374,9 @@ export function createBackend(options){
         }
 
         end(){
+            // Left open by a draw that threw inside it. The GPU refuses a pass that ends so, and
+            // the frame's whole submit with it, other devices' uploads among it.
+            this.query >= 0 && this.endOcclusionQuery();
             this.raw.end();
             // Bound to nothing, and good for no call; what it drew into may still be asked.
             this.raw = this.occlusion = this.pipeline = this.indexBound = this.indices = null;
