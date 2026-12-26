@@ -41,10 +41,11 @@ export const SETTINGS = {
             + ' core for a process whose threads run on several executors over one memory.' },
     trapPort: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The I/O port whose `out` is the host\'s call.' },
-    worker: { kind: 'host', value: undefined,
+    worker: { kind: 'host', value: /** @type {boolean | 'here' | undefined} */ (undefined),
         shown: 'on where `Worker` exists, unless `feed` is `\'slice\'`',
         doc: 'Emit and compile in translation workers; `false` translates on the calling'
-            + ' thread.' },
+            + ' thread. `\'here\'`: the translator by the Rust a worker has, on this thread, for'
+            + ' tests in Node (`translator-here.js`).' },
     workerUrl: { kind: 'host', value: undefined, shown: 'beside the runtime',
         doc: 'Where `translator.worker.js` is, when a bundler moves it.' },
     // Translation workers the runtime opens itself, each with a batch of its

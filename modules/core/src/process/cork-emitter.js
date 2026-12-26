@@ -30,6 +30,16 @@ export const JAVASCRIPT_ONLY = Object.freeze({
 export const onWorkers = config=>config.worker
     ?? (config.feed !== 'slice' && (RUST_ONLY || typeof globalThis.Worker === 'function'));
 
+/** What a run in Node whose configuration names no emitter is given (`emitByRustHere`).
+ * @type {Record<string, any> | null} */
+let inNode = null;
+
+/** Has this thread's runs translate by the Rust on their own thread, unless they ask otherwise: the
+ * suites' second pass (`tools/run/test-stages.mjs --rust`). */
+export function emitByRustHere(){
+    inNode = { emitRust: 'alone', worker: 'here' };
+}
+
 /** Whether a run names a setting the Rust does not answer to. @param {Record<string, any>} config */
 const needsJavaScript = config=>Object.entries(JAVASCRIPT_ONLY).some(([name, needs])=>
     config[name] !== undefined && needs(config[name]));
@@ -46,7 +56,12 @@ export function withEmitter(cork){
     {
         return /** @type {T} */ (cork);
     }
-    const emitter = onWorkers(config) && !needsJavaScript(config)
-        ? { emitRust: 'alone', worker: true } : { emitRust: false };
+    const answers = !needsJavaScript(config);
+    if (answers && inNode !== null && config.worker === undefined)
+    {
+        return /** @type {any} */ ({ ...cork, config: { ...config, ...inNode } });
+    }
+    const emitter = answers && onWorkers(config) ? { emitRust: 'alone', worker: config.worker ?? true }
+        : { emitRust: false };
     return /** @type {any} */ ({ ...cork, config: { ...config, ...emitter } });
 }

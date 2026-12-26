@@ -34,7 +34,6 @@ test('the Rust emitted them, and fell on none', t=>{
     const why = Object.fromEntries(told.why);
     t.diagnostic(`${told.taken.regions} taken, left ${JSON.stringify(why)}`);
     assert.ok(told.taken.regions >= 90_000, 'few were taken');
-    // Left by design: a memory64, and a flat window that is no run of a memory, as no process has.
-    assert.deepEqual(Object.keys(why).filter(one=>!['layout', 'long mode: a memory64']
-        .includes(one)), []);
+    // Left by design: a flat window that is no run of a memory, as no process has.
+    assert.deepEqual(Object.keys(why).filter(one=>one !== 'layout'), []);
 });

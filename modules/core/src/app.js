@@ -839,7 +839,8 @@ async function openTranslationPool(options){
     {
         return null;
     }
-    const wanted = config.translators === undefined && onWorkers(config);
+    const wanted = config.translators === undefined && config.worker !== 'here'
+        && onWorkers(config);
     if (!wanted)
     {
         return null;
@@ -859,7 +860,8 @@ async function openTranslationPool(options){
     return createTranslatorPool({
         open: async()=>{
             const worker = await openProcessWorker(url);
-            await engine.giveRustEmitter?.(worker, config.emitRust);
+            await engine.giveRustEmitter?.(worker, config.emitRust,
+                options.run?.address === 'i64');
             return worker;
         },
         run: /** @type {import('@bottlify/cellar').MemoryHandle} */ (options.run),

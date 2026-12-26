@@ -18,9 +18,10 @@ import { anyOk } from './batch-rows.js';
 import { addFirstCalls } from './first-calls.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
-import { RUST_BYTES, addEmitters } from './emitters.js';
+import { RUST_BYTES, addEmitters, lacksRoom } from './emitters.js';
 import { AGAIN_MS } from './table-room.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
+import { translatorHere } from './translator-here.js';
 import { openTranslationWorker } from './translator.js';
 import { giveRustEmitter } from '../emit-rust-file.js';
 import { usesX87 } from './variants.js';
@@ -309,7 +310,7 @@ export function createTranslators(state){
         }
     };
     /** Where a worker's trial emitter lies (`emitRust`), or none: the worker then emits without.
-     * @returns {{ at: number, bytes: number } | null} */
+     * @returns {import('./emitters.js').RustRoom | null} */
     const rustPlace = ()=>{
         if (settings.emitRust === false || runOfWorkspace === null)
         {
@@ -317,7 +318,8 @@ export function createTranslators(state){
         }
         try
         {
-            return { at: runOfWorkspace.place(RUST_BYTES, { name: 'emit' }), bytes: RUST_BYTES };
+            return { at: runOfWorkspace.place(RUST_BYTES, { name: 'emit' }), bytes: RUST_BYTES,
+                wide: emitLayout.address === 'i64' };
         }
         catch (e){
             refused[`emitter in Rust: ${String(e).slice(0, 120)}`] = 1;
@@ -430,8 +432,17 @@ export function createTranslators(state){
             giveRoom(pending, data.made);
             const why = data.message ?? 'the worker failed';
             refused[`emit: ${why}`] = 1;
+            const waits = lacksRoom(why);
             for (const one of pending.metas ?? [])
             {
+                if (waits)
+                {
+                    // For as long as it takes: asked again at once and so often at most, what was
+                    // hot in the moment the run was full was interpreted for good.
+                    counts.noTables++;
+                    rt.askWithRoom(one.region.entry, one.entryTop);
+                    continue;
+                }
                 if (!askAgain(one) && settings.emitRust === 'alone')
                 {
                     settings.onLoss?.(`the code at 0x${one.region.entry.toString(16)} is left`
@@ -794,10 +805,15 @@ export function createTranslators(state){
         {
             return;
         }
+        if (settings.worker === 'here')
+        {
+            attachTranslator(translatorHere(), true);
+            return;
+        }
         openTranslationWorker(workerUrl).then(async adapter=>{
             if (adapter !== null)
             {
-                await giveRustEmitter(adapter, settings.emitRust);
+                await giveRustEmitter(adapter, settings.emitRust, emitLayout.address === 'i64');
                 attachTranslator(adapter, true);
                 return;
             }

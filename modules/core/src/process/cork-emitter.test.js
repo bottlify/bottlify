@@ -28,6 +28,8 @@ const onPage = body=>{
 
 test('a page\'s run that says nothing of its emitter has the one in Rust', ()=>onPage(()=>{
     assert.equal(emitterOf(), 'alone');
+    const here = withEmitter({ config: { worker: 'here' } });
+    assert.deepEqual(here.config, { worker: 'here', emitRust: 'alone' });
     assert.deepEqual(withEmitter({ moduleUrl: 'here', config: { hotThreshold: 2 } }),
         { moduleUrl: 'here', config: { hotThreshold: 2, emitRust: 'alone', worker: true } });
     assert.match(corkArtifacts(withEmitter(undefined)).moduleUrl, /index-rust\.js$/);

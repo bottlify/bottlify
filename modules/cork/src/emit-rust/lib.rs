@@ -18,6 +18,8 @@
 //! an index, which the next region sets back.
 
 #![no_std]
+// The standard library names its instructions on condition still.
+#![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
 
 mod arena;
 mod batch;
@@ -64,7 +66,12 @@ mod x87_plan;
 mod x87_precise;
 mod x87_stack;
 
-use arena::{Arena, Vek, T};
+#[cfg(target_arch = "wasm32")]
+use core::arch::wasm32 as arch;
+#[cfg(target_arch = "wasm64")]
+use core::arch::wasm64 as arch;
+
+use arena::{place, told, Arena, Vek, T};
 use shape::Region;
 use core::ptr::{addr_of, addr_of_mut};
 
@@ -74,11 +81,13 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     if let Some(at) = info.location() {
         let file = at.file();
         unsafe {
-            (&mut *addr_of_mut!(OUT))[1..4].copy_from_slice(&[at.line(), file.as_ptr() as u32,
-                file.len() as u32]);
+            // Its name begins at any byte: how far into its word goes with the length.
+            let name = file.as_ptr() as usize;
+            (&mut *addr_of_mut!(OUT))[1..4].copy_from_slice(&[at.line(), (name >> 2) as u32,
+                file.len() as u32 | (name as u32 & 3) << 16]);
         }
     }
-    core::arch::wasm32::unreachable()
+    arch::unreachable()
 }
 
 /// Leaves a region whose tables pass the room.
@@ -91,7 +100,7 @@ pub(crate) fn out_of_room() -> ! {
 #[cold]
 pub(crate) fn leave(why: Why) -> ! {
     unsafe { (*addr_of_mut!(OUT))[0] = why as u32 };
-    core::arch::wasm32::unreachable()
+    arch::unreachable()
 }
 
 /// Why a region is not this emitter's, the answer's first word: 0 when it is.
@@ -131,8 +140,8 @@ static mut CONFIG: [u32; config::WORDS] = [0; config::WORDS];
 
 /// Where the words of a module's configuration go.
 #[no_mangle]
-pub extern "C" fn config_at() -> *mut u32 {
-    addr_of_mut!(CONFIG) as *mut u32
+pub extern "C" fn config_at() -> u32 {
+    told(addr_of!(CONFIG))
 }
 
 /// The module being made, what it is told and what it answers.
@@ -142,24 +151,24 @@ static mut MADE: [u32; 3] = [0; 3];
 
 /// Where the words of a batch's module go (`batch.rs`).
 #[no_mangle]
-pub extern "C" fn module_at() -> *mut u32 {
-    addr_of_mut!(MODULE) as *mut u32
+pub extern "C" fn module_at() -> u32 {
+    told(addr_of!(MODULE))
 }
 
 /// Where what a call about the module answers besides lies: three words.
 #[no_mangle]
-pub extern "C" fn module_made() -> *const u32 {
-    addr_of!(MADE) as *const u32
+pub extern "C" fn module_made() -> u32 {
+    told(addr_of!(MADE))
 }
 
 /// Begins a batch's module in the `bytes` at `at`, 4 bytes aligned and its own till `module_end`,
 /// as `module_at`'s words and the configuration's say; writes the configuration's indices.
 /// Answers the index of the first region's function.
 #[no_mangle]
-pub extern "C" fn module_begin(at: *mut u8, bytes: usize) -> u32 {
+pub extern "C" fn module_begin(at: u32, bytes: u32) -> u32 {
     let (arena, words) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(CONFIG)) };
     arena.clear();
-    let made = batch::Batch::begin(at, bytes, unsafe { &*addr_of!(MODULE) }, words, arena);
+    let made = batch::Batch::begin(place(at), bytes as usize, unsafe { &*addr_of!(MODULE) }, words, arena);
     let first = made.next();
     unsafe { BATCH = Some(made) };
     first
@@ -169,26 +178,30 @@ fn module() -> &'static mut batch::Batch {
     unsafe { (*addr_of_mut!(BATCH)).as_mut() }.unwrap_or_else(|| unreachable!())
 }
 
+/// A count of bytes as a word, all ones for one no room has.
+fn whole(bytes: usize) -> u32 {
+    u32::try_from(bytes).unwrap_or(u32::MAX)
+}
+
 /// The module's room is longer now, from the same place.
 #[no_mangle]
-pub extern "C" fn module_grow(at: *mut u8, bytes: usize) {
-    module().grow(at, bytes);
+pub extern "C" fn module_grow(at: u32, bytes: u32) {
+    module().grow(place(at), bytes as usize);
 }
 
 /// How many bytes the room is short of for the functions of the region emitted last (`module_add`);
 /// all ones where no room of the module's would do, as the emitter's own does not.
 #[no_mangle]
-pub extern "C" fn module_short_of() -> usize {
-    unsafe { module().short_of(&*addr_of!(ARENA), &*addr_of!(OUT)) }
+pub extern "C" fn module_short_of() -> u32 {
+    whole(unsafe { module().short_of(&*addr_of!(ARENA), &*addr_of!(OUT)) })
 }
 
 /// The same for so many functions of another's making (`module_put`), by their bytes, their hints
 /// and calls together, and their hints.
 #[no_mangle]
-pub extern "C" fn module_short(functions: usize, bytes: usize, words: usize, hints: usize)
-    -> usize
-{
-    module().short(unsafe { &*addr_of!(ARENA) }, functions, bytes, words + 10 * functions, hints)
+pub extern "C" fn module_short(functions: u32, bytes: u32, words: u32, hints: u32) -> u32 {
+    whole(module().short(unsafe { &*addr_of!(ARENA) }, functions as usize, bytes as usize,
+        (words + 10 * functions) as usize, hints as usize))
 }
 
 /// Takes the functions of the region emitted last (`emit_formed`, `emit_kept`), a job's of the
@@ -206,8 +219,8 @@ pub extern "C" fn module_add(job: u32, entry: u32) -> u32 {
 /// and the places it calls at, counted from its first byte. Answers its index, and in
 /// `module_made` where the three go. There is room for it (`module_short`).
 #[no_mangle]
-pub extern "C" fn module_put(kind: u32, length: usize, hints: usize, calls: usize) -> u32 {
-    let index = module().put(kind, length, hints, calls);
+pub extern "C" fn module_put(kind: u32, length: u32, hints: u32, calls: u32) -> u32 {
+    let index = module().put(kind, length as usize, hints as usize, calls as usize);
     unsafe { MADE = module().places() };
     index
 }
@@ -224,7 +237,7 @@ pub extern "C" fn module_region(job: u32, entry: u32, two: u32, own_first: u32) 
 /// `module_made`, room for a record's header before it; or how many bytes the room is short of,
 /// to be grown by and ended again.
 #[no_mangle]
-pub extern "C" fn module_end(jobs: u32) -> usize {
+pub extern "C" fn module_end(jobs: u32) -> u32 {
     let arena = unsafe { &mut *addr_of_mut!(ARENA) };
     arena.clear();
     match module().end(arena, jobs) {
@@ -235,29 +248,29 @@ pub extern "C" fn module_end(jobs: u32) -> usize {
             }
             0
         }
-        Err(short) => short,
+        Err(short) => whole(short),
     }
 }
 
 /// Readies the room for a region JavaScript formed: `words` that tell it, then `bytes` of its
 /// code. Answers where they go.
 #[no_mangle]
-pub extern "C" fn input(words: usize, bytes: usize) -> *mut u8 {
+pub extern "C" fn input(words: u32, bytes: u32) -> u32 {
     let arena = unsafe { &mut *addr_of_mut!(ARENA) };
     arena.clear();
-    arena.room::<u32>(words + bytes.div_ceil(4)).address() as *mut u8
+    arena.room::<u32>((words + bytes.div_ceil(4)) as usize).address()
 }
 
 /// Emits the region put in at `at` (`input`) under the configuration's words; answers `Why`.
 /// `copies`: with the function of its loops' blocks.
 #[no_mangle]
-pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u32) -> u32 {
+pub extern "C" fn emit_formed(at: u32, words: u32, bytes: u32, copies: u32) -> u32 {
     let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
     let config = config::Config::of(unsafe { &*addr_of!(CONFIG) });
-    let told = T::over(at as *mut u32, words);
-    let code = T::over(unsafe { at.add(4 * words) }, bytes);
+    let words_told = T::over(place(at), words as usize);
+    let code = T::over(place(at + words), bytes as usize);
     begin();
-    let (why, detail) = region::translate_formed(arena, config, told, code, copies != 0, out);
+    let (why, detail) = region::translate_formed(arena, config, words_told, code, copies != 0, out);
     unsafe { WITHIN = false };
     out[0] = why as u32;
     out[1] = detail;
@@ -273,18 +286,18 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
 /// `marks_of` says of it, the opcodes refused in it, why each block's callees are not in it, and
 /// what is kept of it.
 #[no_mangle]
-pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32, top: u32,
-    asked: *mut u32, words: usize) -> u32
+pub extern "C" fn form_region(from: u32, length: u32, at: u32, entry: u32, top: u32, asked: u32,
+    words: u32) -> u32
 {
     let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(FORMED)) };
     unsafe { KEPT = None };
-    let asked = form::Asked::of(T::over(asked, words));
+    let asked = form::Asked::of(T::over(place(asked), words as usize));
     let mut live;
     let text = if asked.live {
-        live = live::Live::of(arena, T::over(from as *mut u32, length));
+        live = live::Live::of(arena, T::over(place(from), length as usize));
         form::Text::Live(&mut live)
     } else {
-        form::Text::Copied { code: T::over(from, length), at }
+        form::Text::Copied { code: T::over(place(from), length as usize), at }
     };
     let formed = if asked.first { form::form_first(arena, text, entry, top, asked) }
         else { form::form(arena, text, entry, asked, true).map(|(one, left)| (one, left, [0; 2])) };
@@ -328,27 +341,27 @@ fn marks_of(region: &Region) -> u32 {
 /// Readies the room for the list of runtime functions a call is formed as, `words` that tell it:
 /// answers where they go. What was held is let go.
 #[no_mangle]
-pub extern "C" fn helpers_input(words: usize) -> *mut u32 {
+pub extern "C" fn helpers_input(words: u32) -> u32 {
     let arena = unsafe { &mut *addr_of_mut!(ARENA) };
     unsafe { KEPT = None };
     arena.found(false);
-    arena.room::<u32>(words).address() as *mut u32
+    arena.room::<u32>(words as usize).address()
 }
 
 /// Takes that list, `count` functions in the order they are looked for (`take` of `helpers.rs`),
 /// which lies below all else from now on: whether it has room for it.
 #[no_mangle]
-pub extern "C" fn helpers_told(at: *mut u32, words: usize, count: usize, any: u32) -> u32 {
+pub extern "C" fn helpers_told(at: u32, words: u32, count: u32, any: u32) -> u32 {
     let arena = unsafe { &mut *addr_of_mut!(ARENA) };
-    let all = arena.room(count);
+    let all = arena.room(count as usize);
     arena.found(true);
-    helpers::take(T::over(at, words), all, any != 0) as u32
+    helpers::take(T::over(place(at), words as usize), all, any != 0) as u32
 }
 
 /// Where the words of a region formed here are.
 #[no_mangle]
-pub extern "C" fn formed_at() -> *const u32 {
-    addr_of!(FORMED) as *const u32
+pub extern "C" fn formed_at() -> u32 {
+    told(addr_of!(FORMED))
 }
 
 /// The region formed last, and the room again as it was when that was whole: what an emitting that
@@ -380,7 +393,7 @@ pub extern "C" fn emit_kept(copies: u32) -> u32 {
 /// told of it besides (`formed_at`) is gone, and its records, which are made again of the bytes
 /// read of it as it is emitted: those take a tenth of their room.
 #[no_mangle]
-pub extern "C" fn hold(most: usize) -> u32 {
+pub extern "C" fn hold(most: u32) -> u32 {
     let arena = unsafe { &mut *addr_of_mut!(ARENA) };
     let region = kept(arena);
     unsafe { KEPT = None };
@@ -400,7 +413,7 @@ pub extern "C" fn hold(most: usize) -> u32 {
     };
     let mut at: T<Region> = arena.room(1);
     at[0] = held;
-    if arena.mark() > most {
+    if arena.mark() > most as usize {
         arena.back_to(from);
         return 0;
     }
@@ -422,13 +435,14 @@ pub extern "C" fn let_go() {
 
 /// Makes a region held the one `emit_kept` emits.
 #[no_mangle]
-pub extern "C" fn take_held(at: *const Region) {
+pub extern "C" fn take_held(at: u32) {
     let arena = unsafe { &mut *addr_of_mut!(ARENA) };
-    let mut region = unsafe { *at };
+    let mut region = unsafe { *place::<Region>(at) };
     arena.clear();
     region.targets = form::with_room(arena, region.targets.items());
     let text = form::Text::Read { spans: region.sources.t, bytes: region.source_bytes };
     let count = region.blocks.items().iter().map(|block| block.count as usize).sum();
+    form::forget_met();
     region.decode(arena, text, count);
     unsafe { KEPT = Some((region, arena.mark())) };
 }
@@ -436,10 +450,10 @@ pub extern "C" fn take_held(at: *const Region) {
 /// Tells back a region told at `at` (`input`), for the test of the words: their place and count at
 /// the third and fourth of `answer_at`. Answers `Why`.
 #[no_mangle]
-pub extern "C" fn retell(at: *mut u8, words: usize, bytes: usize, long: u32) -> u32 {
+pub extern "C" fn retell(at: u32, words: u32, bytes: u32, long: u32) -> u32 {
     let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
-    let code = T::over(unsafe { at.add(4 * words) }, bytes);
-    match told::read_formed(arena, T::over(at as *mut u32, words), code, long != 0) {
+    let code = T::over(place(at + words), bytes as usize);
+    match told::read_formed(arena, T::over(place(at), words as usize), code, long != 0) {
         Ok(region) => {
             let words = told::tell(arena, &region);
             (out[2], out[3]) = (words.t.address(), words.n as u32);
@@ -469,11 +483,11 @@ fn begin() {
 }
 
 /// Gives the emitter the room its tables are taken from, its stack of `stack` bytes below it.
-#[no_mangle]
-pub extern "C" fn place(at: *mut u8, bytes: usize, stack: usize) {
+#[export_name = "place"]
+pub extern "C" fn settle(at: u32, bytes: u32, stack: u32) {
     unsafe {
-        STACK_END = at as usize - stack;
-        (*addr_of_mut!(ARENA)).place(at, bytes)
+        STACK_END = place::<u8>(at) as usize - stack as usize;
+        (*addr_of_mut!(ARENA)).place(place(at), bytes as usize)
     }
 }
 
@@ -483,10 +497,10 @@ static mut HOME: Option<Arena> = None;
 /// Has the tables taken from the `bytes` at `at` from here on, 16 bytes aligned: what lies in the
 /// rooms before stays as it is, the region formed last and those held.
 #[no_mangle]
-pub extern "C" fn widen(at: *mut u8, bytes: usize) {
+pub extern "C" fn widen(at: u32, bytes: u32) {
     let (arena, home) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(HOME)) };
     home.get_or_insert(*arena);
-    arena.place(at, bytes);
+    arena.place(place(at), bytes as usize);
     // Nothing of it lies here.
     unsafe { KEPT = (*addr_of!(KEPT)).map(|(region, _)| (region, 0)) };
 }
@@ -519,8 +533,8 @@ pub(crate) fn deeper() {
 /// beside the JavaScript's. Answers how many bytes it took, or 0 where there is none, its opcode
 /// the first word.
 #[no_mangle]
-pub extern "C" fn decode_one(from: *mut u8, eip: u32, long: u32, out: *mut u32) -> u32 {
-    let (bytes, mut out) = (T::over(from, 16), T::over(out, 40));
+pub extern "C" fn decode_one(from: u32, eip: u32, long: u32, out: u32) -> u32 {
+    let (bytes, mut out) = (T::<u8>::over(place(from), 16), T::<u32>::over(place(out), 40));
     let read = &mut |address: u32| bytes[address.wrapping_sub(eip) as usize];
     let one = match decode::decode_by(read, eip, long != 0) {
         decode::Decoded::One(one) => one,
@@ -546,24 +560,29 @@ pub extern "C" fn decode_one(from: *mut u8, eip: u32, long: u32, out: *mut u32) 
 
 /// Where the answer's words are.
 #[no_mangle]
-pub extern "C" fn answer_at() -> *const u32 {
-    addr_of!(OUT) as *const u32
+pub extern "C" fn answer_at() -> u32 {
+    told(addr_of!(OUT))
 }
+
+/// This build is a memory's of 64-bit addresses, which is known by this alone.
+#[cfg(target_arch = "wasm64")]
+#[no_mangle]
+pub extern "C" fn wide() {}
 
 /// The most the arena has held.
 #[no_mangle]
-pub extern "C" fn arena_most() -> usize {
-    unsafe { (*addr_of!(ARENA)).most }
+pub extern "C" fn arena_most() -> u32 {
+    unsafe { (*addr_of!(ARENA)).most as u32 }
 }
 
 /// Emits the region at `entry` of the `length` bytes of code at `from`, whose guest address is
 /// `at`; answers `Why`, the answer's words written.
 #[no_mangle]
-pub extern "C" fn emit(from: *mut u8, length: usize, at: u32, entry: u32, ram_size: u32) -> u32 {
+pub extern "C" fn emit(from: u32, length: u32, at: u32, entry: u32, ram_size: u32) -> u32 {
     // One thread, one call at a time, and nothing here calls back in: the only borrows of these.
     let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
     arena.clear();
-    let code = T::over(from, length);
+    let code = T::over(place(from), length as usize);
     let (why, detail) = region::translate(arena, code, at, entry, ram_size, out);
     out[0] = why as u32;
     out[1] = detail;

@@ -19,7 +19,7 @@ page or the core's `EngineConfig` parts from it.
 | --- | --- | --- |
 | `atomic` | `false` | `lock`-prefixed instructions and `xchg` with memory as wasm atomics: set by the core for a process whose threads run on several executors over one memory. |
 | `trapPort` | none | The I/O port whose `out` is the host's call. |
-| `worker` | on where `Worker` exists, unless `feed` is `'slice'` | Emit and compile in translation workers; `false` translates on the calling thread. |
+| `worker` | on where `Worker` exists, unless `feed` is `'slice'` | Emit and compile in translation workers; `false` translates on the calling thread. `'here'`: the translator by the Rust a worker has, on this thread, for tests in Node (`translator-here.js`). |
 | `workerUrl` | beside the runtime | Where `translator.worker.js` is, when a bundler moves it. |
 | `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables and one word for progress. |
 | `run` | none | The run's memory as this thread opened it (Cellar's `MemoryHandle`): this thread and its translation workers each take one range of it for a translation's working tables; without it a thread that translates fails. |

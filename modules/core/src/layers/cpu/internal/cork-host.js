@@ -655,6 +655,10 @@ const isSpaced = ({ engine, space, memorySize })=>space !== undefined && space >
  */
 export async function loadHostEngine(config, interpreter = null){
     const { engine, bits, space, run, cork } = config;
+    if (cork?.worker === 'here')
+    {
+        await engine.loadTranslatorHere(run?.address === 'i64');
+    }
     if (cork?.wasmInterpreter !== false)
     {
         await engine.loadInterpreter?.({ bits, ...isSpaced(config)

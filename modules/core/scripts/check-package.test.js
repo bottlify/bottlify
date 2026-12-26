@@ -35,6 +35,7 @@ const core = [
     { path: 'dist/cork/index-rust.js', size: 4096 },
     { path: 'dist/cork/translator-rust.worker.js', size: 4096 },
     { path: 'dist/cork/cork-emit-rust-0123ABCD.wasm', size: 900 * 1024 },
+    { path: 'dist/cork/cork-emit-rust64-0123ABCD.wasm', size: 900 * 1024 },
     { path: 'package.json', size: 64 },
     { path: 'LICENSE', size: 64 },
     { path: 'THIRD-PARTY-NOTICES.md', size: 64 },
@@ -45,12 +46,15 @@ test('a dist without the optional binaries passes', ()=>{
 });
 
 test('a dist without the emitter in Rust, or with a stub of it, fails', ()=>{
-    const name = 'dist/cork/cork-emit-rust-0123ABCD.wasm';
-    const others = core.filter(({ path })=>path !== name);
-    for (const files of [others, [...others, { path: name, size: 1024 }]])
+    for (const build of ['cork-emit-rust', 'cork-emit-rust64'])
     {
-        assert.deepEqual(packageProblems(files, manifest),
-            ['dist/cork/cork-emit-rust-*.wasm: not in the tarball, or too small']);
+        const name = `dist/cork/${build}-0123ABCD.wasm`;
+        const others = core.filter(({ path })=>path !== name);
+        for (const files of [others, [...others, { path: name, size: 1024 }]])
+        {
+            assert.deepEqual(packageProblems(files, manifest),
+                [`dist/cork/${build}-*.wasm: not in the tarball, or too small`]);
+        }
     }
 });
 

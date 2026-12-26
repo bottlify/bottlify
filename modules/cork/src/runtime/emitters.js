@@ -11,19 +11,23 @@
 
 /** The bytes a worker's emitter lies in, and the most its tables are lent at once. They are the
  * program's memory, so more is lent only to a batch that lacks it, until its end
- * (`lent-ranges.js`): 200 KB are the emitter's own, its tables take up to 544 KB for a region of
+ * (`lent-ranges.js`): 230 KB are the emitter's own, its tables take up to 544 KB for a region of
  * the corpus and 8.4 MB for one of 16,200 instructions, about as many as fit a region. */
 export const RUST_BYTES = 1 << 20, RUST_MOST = 16 << 20;
 
-/** Where a worker's emitter lies and how it is asked (`rustEmitter`).
- * @typedef {{ at: number, bytes: number, counts: boolean, layers: boolean,
- *     guest: boolean }} RustPlace */
+/** Where a worker's emitter lies, and whether in a memory64, whose build it is then.
+ * @typedef {{ at: number, bytes: number, wide: boolean }} RustRoom */
+/** That and how it is asked (`rustEmitter`).
+ * @typedef {RustRoom & { counts: boolean, layers: boolean, guest: boolean }} RustPlace */
 
 /** Why the Rust leaves a region whose tables are past the room it has (`WHY` of `emit-rust.js`). */
 export const ROOM = 'room';
 /** Why a region it emitted is left: the stretch its batch's module lies in is too short for it. The
  * next batch has one as long (`batch-rooms.js`). */
 export const NO_STRETCH = 'the stretch its batch\'s module lies in is too short';
+/** Whether what a region or its whole batch was left for passes, once the run has room.
+ * @param {string} why */
+export const lacksRoom = why=>why === NO_STRETCH || why.endsWith(ROOM);
 
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;

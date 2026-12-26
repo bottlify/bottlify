@@ -73,7 +73,7 @@ const withFormed = (asked, { jobs, pages })=>({ ...asked, jobs: [...asked.jobs, 
  * @param {Emitting} emitting @param {(message: any, transfer: any[]) => void} send
  * @param {Loan | null} [loan]
  */
-function connection(emitting, send, loan = null){
+export function connection(emitting, send, loan = null){
     /** The stored functions of a relink, where the store's records lie in the run's cache.
      * @type {ReturnType<typeof storedIn> | undefined} */
     let stored;
@@ -165,7 +165,7 @@ function connection(emitting, send, loan = null){
             }
             const { memory } = workspace;
             emitting.load().then(async({ rustEmitter })=>{
-                const module = await loadRustEmitter();
+                const module = await loadRustEmitter(asked.wide);
                 const own = asked.bytes - LENT_WORDS_BYTES;
                 ranges = rangesFrom(new Int32Array(bufferReaching(memory, asked.at + asked.bytes),
                     asked.at + own, LENT_WORDS), ask=>{
@@ -213,7 +213,8 @@ function connection(emitting, send, loan = null){
             {
                 throw new Error('cork: no workspace for this translator');
             }
-            placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
+            emitting.here === true
+                || placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
             emitting.first(rust, room);
             const asked = readRequest(words, data.record, setup.form);
             const forms = rust?.forms ? rust : null;
@@ -339,7 +340,7 @@ function scopeHandler(emitting, send){
         }
         if (data?.type === RUST_GIVEN)
         {
-            takeRustEmitter(data.module);
+            takeRustEmitter(data.module, data.wide === true);
             return;
         }
         own(data);
@@ -349,9 +350,10 @@ function scopeHandler(emitting, send){
 /**
  * How a translator emits: `emitRegion` and `beginModule`, for its batches; `load`, the emitter in
  * Rust, where its runtime gave it a place, and `first`, told of it and the batch's room; and how
- * it forms what the Rust leaves, at first and again.
+ * it forms what the Rust leaves, at first and again. `here`: on the thread that runs the program,
+ * whose own tables it uses (`translator-here.js`).
  */
-/** @typedef {{ emitRegion: import('./emit-jobs.js').EmitRegion,
+/** @typedef {{ here?: boolean, emitRegion: import('./emit-jobs.js').EmitRegion,
  *     relinkForming: import('./emit-jobs.js').RelinkForming,
  *     firstForming: import('./first-forming.js').FirstForming | null,
  *     load: () => Promise<Pick<typeof import('../emit-rust-told.js'), 'rustEmitter'>>,

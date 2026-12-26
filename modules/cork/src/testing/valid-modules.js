@@ -16,10 +16,18 @@ export const expectInvalid = ()=>{
     expected = true;
 };
 
+/** Whether the bytes begin as a module does: others are a test's of what is none.
+ * @param {any} bytes */
+const isModule = bytes=>{
+    const view = ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset,
+        bytes.byteLength) : new Uint8Array(bytes);
+    return view[0] === 0 && view[1] === 0x61 && view[2] === 0x73 && view[3] === 0x6d;
+};
+
 /** Thrown past whoever caught the refusal, for the runner to lay it on the test that runs.
- * @param {unknown} error */
-const told = error=>{
-    if (error instanceof WebAssembly.CompileError && !expected)
+ * @param {unknown} error @param {any} bytes */
+const told = (error, bytes)=>{
+    if (error instanceof WebAssembly.CompileError && !expected && isModule(bytes))
     {
         const { stack } = new Error();
         queueMicrotask(()=>{
@@ -36,7 +44,7 @@ export function watchModules(){
         const own = wasm[name];
         wasm[name] = (/** @type {any[]} */ ...asked)=>{
             const answer = own.apply(wasm, asked);
-            answer.catch(told);
+            answer.catch((/** @type {unknown} */ error)=>told(error, asked[0]));
             return answer;
         };
     }
@@ -46,7 +54,7 @@ export function watchModules(){
             return Reflect.construct(own, asked, by);
         }
         catch (e){
-            told(e);
+            told(e, asked[0]);
             throw e;
         }
     } });

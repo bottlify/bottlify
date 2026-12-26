@@ -607,8 +607,7 @@ async function main(){
         cork: { config: { feed: 'slice', timings: true,
             // Emitting on a translation worker, as a page does: inline, the
             // engine thread would carry the whole emission a browser moves off it.
-            worker: true, workerUrl: new URL('../../modules/cork/src/runtime/translator.worker.js',
-                import.meta.url).href,
+            worker: true,
             ...store === null ? {} : { store },
             ...corkConfig } },
         heapSize: heap,
