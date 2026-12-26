@@ -21,6 +21,9 @@
 - HeapLock and HeapUnlock check the handle and exclude nothing: other threads' heap calls go on
   meanwhile, each one whole, so a HeapWalk between them can meet a block another thread allocated
   or freed.
+- A thread made with no stack size of its own has what the image's header reserves, 1 MiB at least
+  and 4 MiB at most, and the first thread 16 MiB at most, where Windows gives the whole: a stack is
+  charged to the program's RAM as it is made. One asked for by its size (`CreateThread`) has that.
 - A thread's environment block, its thread-local array and its copies of the images'
   thread-local blocks come from the arena the heap is carved from, and go back to it once the
   thread has ended and runs on no executor (checked when the next thread is made). With no room
