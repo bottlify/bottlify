@@ -211,6 +211,14 @@ test('a site has grown where no run of either tree reads as the other\'s, not by
     assert.deepEqual(grown(was, runs(160, 170, 155, 190, 165)), { engine: { [RUN]: 9 } });
     assert.deepEqual(grown(runs(0, 0, 0), runs(80, 90, 85)), { engine: { [RUN]: 0 } });
     assert.deepEqual(grown(runs(0, 0, 0), runs(8, 9, 8)), {}, 'too little to tell');
+    assert.deepEqual(grown(runs(28, 28, 28), runs(30, 30, 31)), {}, 'and so by how much');
+    // A part of `sleepOver` under a name of its own: 343 before, 54 and 209 after.
+    const bell = (/** @type {Record<string, number>} */ sites)=>[1, 2, 3].map(()=>({
+        engine: thread(Object.fromEntries(Object.entries(sites)
+            .map(([name, bytes])=>[`${name} cellar/src/bell.js`, bytes]))) }));
+    assert.deepEqual(grown(bell({ sleepOver: 343 }), bell({ sleepOver: 54, ownAnswer: 209 })), {});
+    assert.deepEqual(grown(bell({ sleepOver: 100 }), bell({ sleepOver: 54, ownAnswer: 209 })),
+        { engine: { 'ownAnswer cellar/src/bell.js': 0 } });
 });
 
 test('what grew goes among the debts with nobody named, a debt that did not is a site again', ()=>{

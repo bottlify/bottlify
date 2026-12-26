@@ -42,8 +42,9 @@
  * told at every run, fails past twice what it is listed with, however little of its thread that
  * is, and is a site again only at what it was. `--anew
  * --before <tree>` finds them by five runs of the other tree too, turn about: a site has grown
- * where its median has and no run of either tree reads as one of the other's. A list says nothing
- * of it, as small sites read tens of times over from run to run.
+ * where its median has and no run of either tree reads as one of the other's, and its file with it:
+ * a function taken out of another is no growth. A list says nothing of it, as small sites read tens
+ * of times over from run to run.
  *
  * An unlisted site that most windows have, in too few samples to tell a step's from chance, is in
  * doubt: the program is run with longer windows, up to `LONGER`'s last, until it is clear whether
@@ -136,7 +137,7 @@ const SURE = 1;
  * a small object in one run and does without it in the next, by how it optimised.
  */
 const GONE = 100;
-/** Bytes a step under which a site is no debt, whatever it was: a few samples a window. */
+/** Bytes a step a site has to have grown by to be a debt: a few samples a window. */
 const DEBT_FROM = 20;
 /** A debt's owner till somebody is named. */
 const NOBODY = 'nobody yet';
@@ -454,28 +455,39 @@ const waitsOf = ({ waits, numbersWaits })=>({
 /** A list's `sometimes`, of a thread that has any. @param {[string, number][]} sites */
 const sometimesOf = sites=>(sites.length > 0 ? { sometimes: Object.fromEntries(sites) } : {});
 
-/** A site's bytes a step in each run, the least first. @param {Record<string, Measured>[]} runs
- * @param {string} thread @param {string} site */
-const readings = (runs, thread, site)=>runs.map(run=>run[thread]?.sites.get(site)?.bytes ?? 0)
-    .sort((a, b)=>a - b);
+/** What the sites `of` picks made of a step in each run, the least first.
+ * @param {Record<string, Measured>[]} runs @param {string} thread
+ * @param {(site: string) => boolean} of */
+const readings = (runs, thread, of)=>runs.map(run=>[...run[thread]?.sites ?? []]
+    .reduce((sum, [site, { bytes }])=>sum + (of(site) ? bytes : 0), 0)).sort((a, b)=>a - b);
+/** A site's file. @param {string} site */
+const fileOf = site=>site.slice(site.lastIndexOf(' ') + 1);
 
 /**
- * The sites that grew from one tree's runs to another's: every reading past all of the former,
- * and by more than one that had none could be told from chance. `was` is the former median.
+ * The sites that grew from one tree's runs to another's: every reading past all of the former, by
+ * more than could be told from chance, and the same of all its file makes. `was` is the former
+ * median.
  * @param {Record<string, Measured>[]} before @param {Record<string, Measured>[]} now
  * @returns {Record<string, Record<string, number>>}  by thread, what each site was
  */
 export function grown(before, now){
+    const middle = (/** @type {number[]} */ values)=>values[values.length >> 1];
     /** @type {Record<string, Record<string, number>>} */
     const found = {};
     for (const thread of new Set(now.flatMap(run=>Object.keys(run))))
     {
+        /** @param {(site: string) => boolean} of  the former median, or null where none grew */
+        const wasOf = of=>{
+            const was = readings(before, thread, of), is = readings(now, thread, of);
+            return is[0] > /** @type {number} */ (was.at(-1)) && middle(is) - middle(was) > DEBT_FROM
+                ? middle(was) : null;
+        };
         for (const site of new Set(now.flatMap(run=>[...run[thread]?.sites.keys() ?? []])))
         {
-            const was = readings(before, thread, site), is = readings(now, thread, site);
-            if (is[0] > /** @type {number} */ (was.at(-1)) && is[is.length >> 1] > DEBT_FROM)
+            const was = wasOf(one=>one === site);
+            if (was !== null && wasOf(one=>fileOf(one) === fileOf(site)) !== null)
             {
-                (found[thread] ??= {})[site] = Number(shown(was[was.length >> 1]));
+                (found[thread] ??= {})[site] = Number(shown(was));
             }
         }
     }
