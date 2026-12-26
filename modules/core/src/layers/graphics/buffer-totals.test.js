@@ -11,7 +11,7 @@ import { buffersHeldLine } from './buffer-totals.js';
 import { createBackend } from './webgpu/backend.js';
 import { createFakeDevice } from './webgpu/internal/fake-device.fixture.js';
 
-test('the buffers held are told by their labels: what their owners have, and our room past it', ()=>{
+test('the buffers held are told by their labels: what their owners have, our room past it', ()=>{
     const gpu = createFakeDevice({ quiet: true });
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{} });
