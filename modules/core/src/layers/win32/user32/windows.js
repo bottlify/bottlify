@@ -1023,7 +1023,9 @@ const MAX_WINDOW_TEXT = 1 << 16;
  * @property {(address: number) => void} [release]
  * @property {(address: number) => { size: number, capacity: number } | null} [block]
  *           A block of the process heap an address starts: an edit's text buffer.
- * @property {() => Promise<void>} idle
+ * @property {(thread?: any, deadline?: number) => Promise<void>} idle
+ *           Settles as the queue may be looked at again; `deadline`, on the guest's clock, is
+ *           when the thread's call gives up, Infinity for never.
  * @property {(args: number[], thread: number, slot: { event?: any }) => any}
  *           [waitForObjectsOrInput]
  *           A wait kernel32 holds on `count` handles and the thread's input: its
@@ -1828,7 +1830,7 @@ export function createWindowFunctions(host){
                     }
                     return live(sent.hwnd) ? null : 0;
                 }
-                await host.idle();
+                await host.idle(thread, deadline);
                 await receiveSent(thread);
             }
             return sent.result;
@@ -1994,7 +1996,7 @@ export function createWindowFunctions(host){
                     directory.withdraw(sent);
                     return null;
                 }
-                await host.idle();
+                await host.idle(thread, deadline);
                 await receiveSent(thread);
             }
         })();
@@ -8951,14 +8953,15 @@ export function createWindowFunctions(host){
     /** The same asked every turn until it answers or its time is out.
      * @param {number[]} args @param {number | null} waiter @param {number} wait */
     const waitForMessage = async(args, waiter, wait)=>{
-        const deadline = wait === INFINITE ? null : fromNow(wait);
+        const thread = host.callerThread?.();
+        const deadline = wait === INFINITE ? Infinity : fromNow(wait);
         for (;;)
         {
-            if (deadline !== null && (host.now?.() ?? 0) >= deadline)
+            if ((host.now?.() ?? 0) >= deadline)
             {
                 return WAIT_TIMEOUT;
             }
-            await host.idle();
+            await host.idle(thread, deadline);
             const answer = messageOrObject(args, waiter);
             if (answer !== null)
             {

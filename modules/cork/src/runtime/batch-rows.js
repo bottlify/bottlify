@@ -39,6 +39,13 @@ export function moveRow({ words }, from, to){
     words[2 * to + 1] = words[2 * from + 1];
 }
 
+/** A row's region is not taken after all. @param {BatchRows} rows @param {number} row
+ * @param {string} why */
+export function refuseRow({ words, text }, row, why){
+    words[2 * row] = 0;
+    words[2 * row + 1] = text.push(why) - 1;
+}
+
 /** How many rows have a region. @param {BatchRows} rows */
 export function okCount(rows){
     let count = 0;

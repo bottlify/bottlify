@@ -609,6 +609,7 @@ export function createModules(state){
         if (unrun.delete(entry) && cameTo.size < UNRUN_KEPT)
         {
             cameTo.add(entry);
+            counts.unrunCameBack++;
         }
     };
     /** Such regions let go: brought back beside a caller they would only be let go again.

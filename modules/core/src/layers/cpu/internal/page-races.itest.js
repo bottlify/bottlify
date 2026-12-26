@@ -133,8 +133,6 @@ for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`${bits} bits: a frame of the run laid elsewhere while another executor reads it is read`
         + ' there, not at the home it left', async()=>{
-        /** The homes left that held `GONE` while the other executor ran. */
-        let marked = 0;
         for (let round = 0; round < 6; round++)
         {
             const run = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 },
@@ -204,16 +202,19 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     leaving.push(pages.homesAt + at / 0x10000);
                     await over();
                 }
-                for (let turn = 0; turn < 200 && leaving.length > 0; turn++)
+                // A home is free once the other executor has left its section of the frames: by its
+                // slices, as turns of this thread may all pass within one of them.
+                for (let turn = 0; turn < 10 && leaving.length > 0; turn++)
                 {
+                    await ran();
                     await over();
                 }
+                assert.equal(leaving.length, 0, 'every home left holds `GONE`, for it to read');
                 await ran();
                 Atomics.store(word, 0, 1);
                 const said = /** @type {any} */ (await end);
                 assert.equal(said.fault, null);
                 assert.equal(said.differs, false, 'it read a home a frame had left');
-                marked += FRAMES - leaving.length;
                 assert.deepEqual([said.framesMapped, said.readSwitches > 0], [false, true],
                     `round ${round}: ${JSON.stringify(said)}`);
             }
@@ -223,7 +224,6 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 run.close();
             }
         }
-        assert.ok(marked >= FRAMES, `${marked} homes`);
     });
 }
 

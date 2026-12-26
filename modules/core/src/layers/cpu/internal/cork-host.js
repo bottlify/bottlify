@@ -543,6 +543,9 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     frames for a wait, before it waits, when any frame not pinned may go
  * @property {(detail: string) => void} [onStacksTested]  Told once why stores through esp are
  *     tested from then on (`looseStacks`), which costs translated code some speed
+ * @property {(detail: string) => void} [onHashFull]  Told once by each runtime whose entry hash
+ *     has no room for one more entry (`entrySlotsOf`)
+ * @property {(detail: string) => void} [onNoTables]  Told once that translating waits for room.
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -2116,8 +2119,9 @@ export function createCorkHost(config){
      * has no room.
      *
      * @param {number} from @param {number} to @param {string} [caller]
+     * @param {number[]} [fresh]  filled with the spans of frames given now, upwards
      */
-    const backRange = (from, to, caller)=>{
+    const backRange = (from, to, caller, fresh)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const first = frameOf(from);
         const end = Math.ceil(to / 0x10000);
@@ -2171,10 +2175,12 @@ export function createCorkHost(config){
             for (let i = 0; i < earlier.length; i += 2)
             {
                 openBacked(earlier[i], earlier[i + 1]);
+                fresh?.push(earlier[i] * 0x10000, earlier[i + 1] * 0x10000);
             }
         }
         counts(caller)[0] += wanted;
         openBacked(low, high);
+        fresh?.push(low * 0x10000, high * 0x10000);
         return true;
     };
     /**
@@ -3332,6 +3338,25 @@ export function createCorkHost(config){
         }
         return false;
     };
+    /**
+     * Whether a stack [low, high) may be pinned: held already, or with it no more than half of
+     * the RAM is. Stacks of more than all of it, each brought back for its pin, put one another
+     * out without end; one not pinned is paged as any memory, its stores tested.
+     *
+     * @param {number} low @param {number} high
+     */
+    const mayHold = (low, high)=>{
+        let bytes = high - low;
+        for (const [from, to] of rangePins)
+        {
+            if (from <= low && to >= high)
+            {
+                return true;
+            }
+            bytes += to - from;
+        }
+        return spacePages === null || bytes <= spacePages.count * 0x8000;
+    };
     /** Whether esp lies on the thread's stack, as `writeStackBounds` names it - or, with none
      * named, in what the run's memory reaches, by the top last looked at. */
     const espOnStack = ()=>{
@@ -3643,6 +3668,9 @@ export function createCorkHost(config){
         // Slower code from here on, by one word in the process's life: a slow title says why.
         onStackChecks: (/** @type {string} */ _why, /** @type {string} */ said)=>
             config.onStacksTested?.(`every store through esp is tested from now on: ${said}`),
+        onHashFull: (/** @type {number} */ live, /** @type {number} */ slots)=>
+            config.onHashFull?.(`the entry hash is full, ${live} of ${slots} slots: code translated`
+                + ' from now on is reached through the host, slowly'),
         memory,
         layout: spaceRun === null ? layout : engine.inRun(layout, spaceRun),
         ...(features === undefined ? {} : { features }),
@@ -3699,6 +3727,8 @@ export function createCorkHost(config){
         // The frames' lock: whoever moves one writes its entry and its flags under it.
         ...frames === null ? {} : { settled: (/** @type {() => boolean} */ look)=>
             frames.locked(look) },
+        onNoTables: (/** @type {string} */ why)=>config.onNoTables?.(
+            `code waits to be translated, no page is free for the translator's tables: ${why}`),
         onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
             {
@@ -6201,8 +6231,10 @@ export function createCorkHost(config){
          * frames backed, or within a memory of its own.
          *
          * @param {number} from @param {number} to @param {string} [caller]
+         * @param {number[]} [fresh]  as `backRange` fills it
          */
-        back: (from, to, caller)=>(mapped ? backRange(from, to, caller) : to <= held),
+        back: (from, to, caller, fresh)=>(mapped ? backRange(from, to, caller, fresh)
+            : to <= held),
         /**
          * Backs [from, to), whole frames none backed yet, with `source` (`sourceRange`):
          * each frame filled by it when first touched. False where the memory is no space
@@ -6527,9 +6559,17 @@ export function createCorkHost(config){
          * @returns {boolean} whether it could be pinned
          */
         holdStack: (low, high)=>{
-            const pinned = host.pinRange(low, high);
+            const pinned = mayHold(low, high) && host.pinRange(low, high);
             if (spaceRun === null || high <= low)
             {
+                return pinned;
+            }
+            if (high > spaceRun.bytes)
+            {
+                // No place in the run at all: a plain store there leaves the memory, whether
+                // or not a page of the run is away.
+                runtime.checkStackStores?.('stackLeft', `the stack 0x${low.toString(16)}..0x${
+                    high.toString(16)} lies past the run`);
                 return pinned;
             }
             for (let frame = Math.floor(low / 0x10000); frame * 0x10000 < high; frame++)

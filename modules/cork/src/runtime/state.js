@@ -59,7 +59,7 @@ function noTierEntry(){
  * @param {EngineEnv & { features?: ReturnType<typeof probeFeatures> }} env
  */
 export function baseState({ memory, layout, sharedLayout = undefined, config = {},
-    read, imports, features, now: nowMs = ()=>performance.now() })
+    read, imports, features, onHashFull, now: nowMs = ()=>performance.now() })
 {
     const ramOf = memory;
     // A code block's (`codeBase`): the translator's addresses are offsets in it, the host's,
@@ -158,7 +158,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     // in the host's map alone (`createEntries`' own share).
     const entries = createEntries({ run: settings.run,
         ...table ? { memory, hashBase: layout.tables + Tables.HASH,
-            shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true } : {} });
+            shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true,
+            full: onHashFull } : {} });
     const facts = createRegionFacts(settings.run);
     /** @type {DataView | null} */
     let cachedView = null;
@@ -336,6 +337,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [wrapped]  compiled with its reads wrapped into RAM, untested
  * @property {boolean} [flat]  compiled with guest memory addressed flat, no frame's entry read
  * @property {boolean} blocksSent  its blocks are in the store's map, sent by this runtime
+ * @property {number} madeAt  the instructions translated code had run as it was published
  * @property {boolean} [byMap]  formed by its image's functions (`by-function.js`), and kept in
  *     the store as such (`regionKey`)
  * @property {boolean} [checked]  an x87 region whose entries test nothing of the stack's shape
@@ -346,6 +348,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {Held} [held]  the module its function is in (`cacheBytes`)
  * @property {number} [heat]  entries and sampled crossings in the last sweep interval
  * @property {number} [crossed]  crossings into it read since the last reading
+ * @property {boolean} [staysPut]  made again for a relink it was refused: not moved any more
  * @property {boolean} [movedAlone]  a merge took it alone into the module calling it
  * @property {number} [merged]  the merges that built it again (`MERGES_A_REGION`)
  * @property {number} [frameFallback]  Disabled MMU assumptions (stack or fixed frames).
@@ -487,6 +490,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./translators.js').createTranslators>
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>
+ *     & ReturnType<typeof import('./table-room.js').createTableRoom>
  *     & ReturnType<typeof import('./relink.js').createRelink>
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
  *     & ReturnType<typeof import('./by-function.js').createByFunction>

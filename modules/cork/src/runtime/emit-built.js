@@ -20,6 +20,7 @@
 
 import { digestOfText } from '../hash.js';
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
+import { NoTables } from '../emit/workspace.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
@@ -276,6 +277,10 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             m.nameFunction(functionIndex, named);
         }
         catch (e){
+            if (e instanceof NoTables)
+            {
+                throw e;
+            }
             rows.failed(index, (e instanceof Error ? e.message : String(e)).slice(0, 160));
         }
     };

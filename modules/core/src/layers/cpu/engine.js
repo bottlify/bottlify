@@ -155,8 +155,12 @@ export function engineContractProblem(engineModule, url){
  * @property {() => WriteWatch} [writeWatch]  Shared by the process's executors.
  * @property {CheckStackStores} [onStackChecks]  Notify the image once, before the
  *     low block retires its own unchecked stack translations.
+ * @property {(live: number, slots: number) => void} [onHashFull]  Told once, as the first entry
+ *     finds no room in the hash (`hashSlots`).
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
+ * @property {(why: string) => void} [onNoTables]  Told once that the run had no page for the tables
+ *     of a translation made on this thread: such code is interpreted until there is one.
  * @property {(look: () => boolean) => boolean} [settled]  Runs a look at the frame table with no
  *     frame of the space moving meanwhile, and answers what it found.
  * @property {(words: Uint32Array, from: number, to: number) => void} [onPublished]  Told the

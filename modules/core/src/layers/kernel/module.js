@@ -1009,6 +1009,13 @@ export function createKernelModule(){
                  * will, and nothing can run until a moment that is coming.
                  */
                 nextDeadline: ()=>live() ? state.scheduler.nextDeadline() : null,
+                /** When a call the host holds gives up. @param {any} thread @param {number} due */
+                parkUntil: (thread, due)=>{
+                    if (live())
+                    {
+                        state.scheduler.parkUntil(thread, due);
+                    }
+                },
 
                 /**
                  * Settled when a thread waiting for a frame of its memory to come back
