@@ -1644,32 +1644,30 @@ export function createWinsockFunctions(host){
     };
 
     /**
-     * A protocol's WSAPROTOCOL_INFO.
+     * A protocol's WSAPROTOCOL_INFO, written where it is answered.
      *
-     * @param {typeof BASE_PROTOCOLS[number]} entry @param {boolean} wideNames
+     * @param {number} at @param {typeof BASE_PROTOCOLS[number]} entry @param {boolean} wideNames
      * @param {number} number  A socket's, in the description of a duplicate; 0 in the catalogue.
      */
-    const describe = (entry, wideNames, number)=>{
+    const describe = (at, entry, wideNames, number)=>{
         const layout = WSAPROTOCOL_INFO.at(POINTER, wideNames ? 2 : 1);
-        const record = new Uint8Array(layout.SIZE);
-        const view = new DataView(record.buffer);
-        view.setUint32(layout.dwServiceFlags1, entry.flags, true);
+        guest.fill(at, 0, layout.SIZE);
+        guest.set32(at + layout.dwServiceFlags1, entry.flags);
         // PFL_MATCHES_PROTOCOL_ZERO: socket(AF_INET, type, 0) finds it.
-        view.setUint32(layout.dwProviderFlags, 0x8, true);
-        record.set(MSAFD_TCPIP, layout.ProviderId);
-        view.setUint32(layout.dwCatalogEntryId, entry.catalog, true);
+        guest.set32(at + layout.dwProviderFlags, 0x8);
+        guest.setBytes(at + layout.ProviderId, MSAFD_TCPIP);
+        guest.set32(at + layout.dwCatalogEntryId, entry.catalog);
         // A base protocol's chain is itself alone.
-        view.setUint32(layout.ChainLen, 1, true);
-        view.setUint32(layout.iVersion, 2, true);
-        view.setUint32(layout.iAddressFamily, AF_INET, true);
-        view.setUint32(layout.iMaxSockAddr, SOCKADDR_IN_SIZE, true);
-        view.setUint32(layout.iMinSockAddr, SOCKADDR_IN_SIZE, true);
-        view.setUint32(layout.iSocketType, entry.type, true);
-        view.setUint32(layout.iProtocol, entry.protocol, true);
-        view.setUint32(layout.dwMessageSize, entry.messageSize, true);
-        record.set(wideNames ? wide(entry.name) : sz(entry.name), layout.szProtocol);
-        view.setUint32(layout.dwProviderReserved, number, true);
-        return record;
+        guest.set32(at + layout.ChainLen, 1);
+        guest.set32(at + layout.iVersion, 2);
+        guest.set32(at + layout.iAddressFamily, AF_INET);
+        guest.set32(at + layout.iMaxSockAddr, SOCKADDR_IN_SIZE);
+        guest.set32(at + layout.iMinSockAddr, SOCKADDR_IN_SIZE);
+        guest.set32(at + layout.iSocketType, entry.type);
+        guest.set32(at + layout.iProtocol, entry.protocol);
+        guest.set32(at + layout.dwMessageSize, entry.messageSize);
+        guest.set32(at + layout.dwProviderReserved, number);
+        guest.setText(at + layout.szProtocol, entry.name, wideNames);
     };
 
     /** The catalogue's entry of a socket's protocol. @param {any} socket */
@@ -1677,39 +1675,36 @@ export function createWinsockFunctions(host){
         BASE_PROTOCOLS.find(protocol=>protocol.type === socket.type));
 
     /**
-     * An option whose value is a structure, as it lies at `at`; null for one that is a number.
+     * CSADDR_INFO of a socket, its two names after it; one it does not have yet is a null
+     * address of no length.
      *
-     * @param {any} socket @param {number} option @param {number} at
+     * @param {number} at @param {any} socket
      */
-    const optionRecord = (socket, option, at)=>{
-        if (option === SO_PROTOCOL_INFOA || option === SO_PROTOCOL_INFOW)
-        {
-            return describe(protocolOf(socket), option === SO_PROTOCOL_INFOW, 0);
-        }
-        if (option !== SO_BSP_STATE)
-        {
-            return null;
-        }
+    const describeState = (at, socket)=>{
         const layout = CSADDR_INFO.at(POINTER);
         const address = SOCKET_ADDRESS.at(POINTER);
-        const record = new Uint8Array(layout.SIZE + 2 * SOCKADDR_IN_SIZE);
-        const fields = bufferPort(record, POINTER);
-        // A name the socket does not have yet is a null address of no length.
+        guest.fill(at, 0, layout.SIZE);
         const local = socket.bound || socket.connected ? socket.local : null;
         [[layout.LocalAddr, local], [layout.RemoteAddr, socket.remote]]
             .forEach(([field, known], index)=>{
                 if (known)
                 {
-                    const place = layout.SIZE + index * SOCKADDR_IN_SIZE;
-                    fields.setPtr(field + address.lpSockaddr, at + place);
-                    fields.set32(field + address.iSockaddrLength, SOCKADDR_IN_SIZE);
-                    writeSockaddr(fields, place, known);
+                    const place = at + layout.SIZE + index * SOCKADDR_IN_SIZE;
+                    guest.setPtr(at + field + address.lpSockaddr, place);
+                    guest.set32(at + field + address.iSockaddrLength, SOCKADDR_IN_SIZE);
+                    writeSockaddr(guest, place, known);
                 }
             });
-        fields.set32(layout.iSocketType, socket.type);
-        fields.set32(layout.iProtocol, protocolOf(socket).protocol);
-        return record;
+        guest.set32(at + layout.iSocketType, socket.type);
+        guest.set32(at + layout.iProtocol, protocolOf(socket).protocol);
     };
+
+    /** The bytes of an option whose value is a structure; 0 for one that is a number.
+     * @param {number} option */
+    const optionSize = option=>(option === SO_BSP_STATE
+        ? CSADDR_INFO.at(POINTER).SIZE + 2 * SOCKADDR_IN_SIZE
+        : option === SO_PROTOCOL_INFOA ? WSAPROTOCOL_INFO.at(POINTER, 1).SIZE
+            : option === SO_PROTOCOL_INFOW ? WSAPROTOCOL_INFO.at(POINTER, 2).SIZE : 0);
 
     /**
      * The protocol catalogue into `buffer`, as WSCEnumProtocols and
@@ -1748,7 +1743,7 @@ export function createWinsockFunctions(host){
             return refuseWith(WSAENOBUFS);
         }
         chosen.forEach((entry, index)=>{
-            guest.setBytes(buffer + index * size, describe(entry, wideNames, 0));
+            describe(buffer + index * size, entry, wideNames, 0);
         });
         return chosen.length;
     };
@@ -1781,8 +1776,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT);
                 }
-                guest.setBytes(info, describe(protocolOf(socket), text.wide,
-                    registry.duplicate(socket).value));
+                describe(info, protocolOf(socket), text.wide, registry.duplicate(socket).value);
                 return ok(0);
             },
         },
@@ -2129,19 +2123,27 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT);
                 }
-                const record = level === SOL_SOCKET ? optionRecord(socket, option, value) : null;
-                if (record !== null)
+                const needed = level === SOL_SOCKET ? optionSize(option) : 0;
+                if (needed > 0)
                 {
                     const room = lengthPointer === 0 ? 0 : guest.u32(lengthPointer);
-                    if (room >= record.length)
-                    {
-                        guest.setBytes(value, record);
-                    }
                     if (lengthPointer !== 0)
                     {
-                        guest.set32(lengthPointer, record.length);
+                        guest.set32(lengthPointer, needed);
                     }
-                    return room >= record.length ? ok(0) : fail(WSAEFAULT);
+                    if (room < needed)
+                    {
+                        return fail(WSAEFAULT);
+                    }
+                    if (option === SO_BSP_STATE)
+                    {
+                        describeState(value, socket);
+                    }
+                    else
+                    {
+                        describe(value, protocolOf(socket), option === SO_PROTOCOL_INFOW, 0);
+                    }
+                    return ok(0);
                 }
                 const answer = level === SOL_SOCKET && option === SO_TYPE
                     ? socket.type
