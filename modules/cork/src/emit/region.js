@@ -418,7 +418,6 @@ const NO_INSTRUCTIONS = [];
  * @property {number} [tablesBase]  and the one holding where its tables are
  * @property {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
  *     armHost?: boolean }} features
- * @property {number} [undo]           the undo helper's function index, in a differential build
  * @property {boolean} [callReturn] a call out of a region is a wasm call the matching `ret`
  *     returns from (`CallStack`), where the region goes on after it
  * @property {number} [guestCall]  with `callReturn`, the module's function a call out of a region
@@ -1413,7 +1412,7 @@ export class RegionEmitter extends Reused {
         this.memoryPlan = context.watchWrites || ownWindows ? null
             : planned !== null ? planned.memoryPlan : this.planAccesses();
         /** By block, the low bytes owed as it starts, as bits (`low-bytes.js`); null for none. */
-        this.owedIn = this.width.bits === 32 && context.undo === undefined
+        this.owedIn = this.width.bits === 32
             ? owedInto(this.region.blocks, this.labels) : null;
         /** The registers whose low byte is owed here, and those it is right in both of. */
         this.owedBytes = 0;
@@ -1814,8 +1813,8 @@ export class RegionEmitter extends Reused {
         this.mmWritten = this.kept.mmWritten;
         /** The instruction being emitted. @type {import('../decode/decoder.js').Instruction} */
         this.current = region.blocks[0].instructions[0];
-        /** The store whose code note `checkAccess` already made: `noteStore` for it only keeps
-         * the undo log. @type {import('../decode/decoder.js').Instruction | null} */
+        /** The store whose code note `checkAccess` already made: `noteStore` for it
+         * does nothing. @type {import('../decode/decoder.js').Instruction | null} */
         this.noted = null;
         /** A store was emitted for the current instruction: check `stale` after it. */
         this.staleCheck = false;
@@ -6144,10 +6143,8 @@ export class RegionEmitter extends Reused {
         const depth = this.controls.length;
         this.loops++;
         this.open(controlName('selfDone', index), EMPTY);
-        const copy = this.width.bits === 32 && this.context.undo === undefined
-            ? copyLoopOf(block) : null;
-        const indexed = this.width.bits === 64 && this.context.undo === undefined
-            ? indexedCopyOf(block) : null;
+        const copy = this.width.bits === 32 ? copyLoopOf(block) : null;
+        const indexed = this.width.bits === 64 ? indexedCopyOf(block) : null;
         if (copy !== null || indexed !== null)
         {
             const pending = this.pending;
@@ -6664,7 +6661,7 @@ export class RegionEmitter extends Reused {
                 emitGroupChecks(this, windows);
             }
             // With no byte apart and none written there is nothing to owe or to pay.
-            this.owing = this.width.bits === 32 && this.context.undo === undefined
+            this.owing = this.width.bits === 32
                 && ((this.owedBytes | this.heldBytes) !== 0 || writesLow(instruction))
                 && owesBytes(instruction);
             if (!this.owing && this.owedBytes !== 0)

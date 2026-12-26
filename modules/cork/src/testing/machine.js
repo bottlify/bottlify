@@ -284,7 +284,7 @@ export function createTestMachine(given = {}){
          * it, plus what the emitter said.
          *
          * @param {number} entry
-         * @param {{ maxBlocks?: number, maxBytes?: number, undoLog?: boolean,
+         * @param {{ maxBlocks?: number, maxBytes?: number,
          *     entryTop?: number, hash?: boolean, leafCalls?: boolean, wide?: boolean,
          *     narrow?: boolean, speculate?: boolean, callTargets?: Map<number, number[]>,
          *     copies?: boolean, frameFallback?: number,
@@ -298,7 +298,7 @@ export function createTestMachine(given = {}){
          *     takes it, on unless false
          */
         translate(entry, options = {}){
-            const { undoLog = false, entryTop = 0, hash = false, wide = false, narrow = false,
+            const { entryTop = 0, hash = false, wide = false, narrow = false,
                 speculate = false, copies = true, frameFallback, ...regionOptions } = options;
             const noStackRun = layout.stackHi !== undefined
                 && view().getUint32(layout.stackHi, true) === 0;
@@ -316,7 +316,7 @@ export function createTestMachine(given = {}){
             const region = formRegion(read, entry, regionOptions);
             const m = new ModuleBuilder();
             const context = prepareModule(m, emitLayout, found, {}, {
-                undoLog, hash: table !== null && hash, wide, narrow, precise, resume, looseStacks,
+                hash: table !== null && hash, wide, narrow, precise, resume, looseStacks,
                 atomic, flat: runAt !== undefined,
                 ...(trapPort === undefined ? {} : { trapPort }), leaveOut: new Set(leaveOut),
             });
@@ -400,7 +400,7 @@ export function createTestMachine(given = {}){
          * emitter leaves out. The smallest runtime there is, for tests.
          *
          * @param {number} entry
-         * @param {{ budget?: number, maxRegions?: number, undoLog?: boolean,
+         * @param {{ budget?: number, maxRegions?: number,
          *     leafCalls?: boolean, wide?: boolean, speculate?: boolean,
          *     callTargets?: Map<number, number[]>,
          *     helpers?: boolean | readonly import('../helpers.js').RuntimeHelper[] }} [options]
@@ -416,7 +416,7 @@ export function createTestMachine(given = {}){
          *     function was called from here (a transfer between regions is not one)
          */
         runProgram(entry, options = {}){
-            const { budget = 10_000_000, maxRegions = 2000, undoLog = false,
+            const { budget = 10_000_000, maxRegions = 2000,
                 leafCalls = true, callTargets, helpers } = options;
             /** @type {'wide' | 'narrow' | 'mixed'} */
             let precision = options.wide ?? true ? 'wide' : 'mixed';
@@ -446,7 +446,7 @@ export function createTestMachine(given = {}){
                             retired: budget - left,
                         };
                     }
-                    const how = { undoLog, entryTop: top, hash: true, leafCalls,
+                    const how = { entryTop: top, hash: true, leafCalls,
                         wide: precision === 'wide', narrow: precision === 'narrow', speculate,
                         frameFallback,
                         ...(callTargets ? { callTargets } : {}),

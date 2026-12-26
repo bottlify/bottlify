@@ -25,7 +25,7 @@ import { shutTo } from '../runtime/pages.js';
  * @param {NonNullable<Parameters<typeof import('./module.js').prepareModule>[4]>} options
  */
 export function moduleUnder(given, features, memory,
-    { undoLog = false, hash = false, trapPort, leaveOut = new Set(), countTransfers = false,
+    { hash = false, trapPort, leaveOut = new Set(), countTransfers = false,
         wide = false, narrow = false, blockProfile = false, precise = false,
         profileCalls = false, callReturn = false, looseStacks = false, atomic = false,
         checkReads = false, watchWrites = false, flat = false, expansion = null,
@@ -75,7 +75,7 @@ export function moduleUnder(given, features, memory,
         context.trapPort = trapPort;
     }
     // A production bundle emits no diagnostic count, whatever it is asked.
-    if (callReturn && hashed && !undoLog)
+    if (callReturn && hashed)
     {
         context.callReturn = true;
     }
@@ -97,7 +97,7 @@ export function moduleUnder(given, features, memory,
     }
     // A loose stack's access takes rsp's low half for its address and, in a space
     // past 4 GiB, rsp's high half with it (`stackLow`).
-    else if (looseStacks && undoLog !== true)
+    else if (looseStacks)
     {
         context.looseStacks = true;
     }

@@ -5051,7 +5051,7 @@ test('with callReturn a call out of a region returns into it as a wasm call: the
         const d = m.runtime.diagnostics();
         runs.push({ retired, transfers: d.transfers ?? 0, edx: m.reg(2), esp: m.reg(4) });
         assert.equal(new DataView(m.memory.buffer).getUint32(
-            m.layout.tables + Tables.UNDO_RING, true), 0, 'no call left waiting');
+            m.layout.regs + CallStack.DEPTH, true), 0, 'no call left waiting');
     }
     const [plain, called] = runs;
     assert.equal(called.retired, plain.retired);
@@ -5280,7 +5280,7 @@ test('with callReturn calls deeper than the stack of waiting calls go on as plai
             const retired = await runToHalt(m);
             results.push([retired, m.reg(1), m.reg(2), m.reg(3), m.reg(4), m.eip()]);
             assert.equal(new DataView(m.memory.buffer).getUint32(
-                m.layout.tables + Tables.UNDO_RING, true), 0, 'no call left waiting');
+                m.layout.regs + CallStack.DEPTH, true), 0, 'no call left waiting');
         }
         assert.deepEqual(results[1], results[0]);
         assert.deepEqual(results[1].slice(1, 5), [0, 300, 299, 0x80000]);

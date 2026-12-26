@@ -22,7 +22,7 @@ import { opcodeText } from './emit-rust-opcodes.js';
 import { CLOSED, CUT, LABELS, PRIVATE } from './runtime/record-words.js';
 
 /** Contexts the Rust has no code for: each asks something of every access or call. */
-const LEFT = Object.freeze(['undo', 'markBlocks', 'expansion']);
+const LEFT = Object.freeze(['markBlocks', 'expansion']);
 /** The configuration's words of a region's own (`Config::of`): the module's next function, and the
  * x87 top it is entered at. */
 const FIRST = 17, ENTRY_TOP = 22;

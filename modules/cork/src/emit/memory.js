@@ -6,9 +6,8 @@
 
 /**
  * Memory access in translated code: the page-flag test before every load
- * and store, the precise fault it leads to, the `stale` exit after a store
- * into a page that holds translated code, and the undo log a differential
- * build records before every store.
+ * and store, the precise fault it leads to, and the `stale` exit after a store
+ * into a page that holds translated code.
  *
  * Every access goes through the wasm memory's own bounds check as well; the
  * page test is what makes a fault precise (a wasm trap unwinds the function
@@ -529,8 +528,7 @@ function addHigh(e, local, whole){
 
 /**
  * Before a store of `size` bytes at `addr`, whose page flags `checkAccess`
- * left in `pflags`: records the old bytes when the module keeps an undo
- * log, and when the page holds translated code notes the address and
+ * left in `pflags`: when the page holds translated code notes the address and
  * raises `stale`, which the block turns into a `stale` exit right after the
  * instruction (`emitStaleExit`) and every other exit folds in.
  *
@@ -538,10 +536,6 @@ function addHigh(e, local, whole){
  */
 export function noteStore(e, size){
     const { b } = e;
-    if (e.context.undo !== undefined)
-    {
-        b.localGet(Local.addr).i32const(size).call(e.context.undo);
-    }
     const plan = e.memPlan;
     if (plan !== null && e.accessUsed[e.at] !== 0)
     {
@@ -3407,7 +3401,7 @@ export function leftUnwritten(e, local){
  */
 export function addressUnasked(e, size, store){
     const plan = e.memPlan;
-    if (plan === null || plan.access === null || e.context.undo !== undefined)
+    if (plan === null || plan.access === null)
     {
         return false;
     }

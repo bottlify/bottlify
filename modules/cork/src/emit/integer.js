@@ -5112,11 +5112,9 @@ function stringInstruction(e, instruction){
     const compare = op === 'cmps' || op === 'scas';
     if (repeat)
     {
-        const bulky = !long && (op === 'movs' || op === 'stos')
-            && e.context.undo === undefined && !fsSource;
+        const bulky = !long && (op === 'movs' || op === 'stos') && !fsSource;
         // Long mode's: pointers below 4 GiB (`bulkStringLong`).
-        const bulkyLong = long && (op === 'movs' || op === 'stos')
-            && e.context.undo === undefined;
+        const bulkyLong = long && (op === 'movs' || op === 'stos');
         e.open('done', EMPTY);
         if (bulky)
         {

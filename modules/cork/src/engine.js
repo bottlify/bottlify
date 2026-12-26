@@ -43,7 +43,6 @@ export { eflagsOf, setEflags } from './emit/flags.js';
 export { sharedCodeBytes } from './runtime/shared-code.js';
 export { sharedModulesOf } from './runtime/shared-modules.js';
 export { memory64 } from './wasm/features.js';
-export { readUndoLog, resetUndoLog, spansOf } from './runtime/undo-log.js';
 export { mapFramesThrough, wrappedAddress } from './runtime/layout.js';
 export { slotOf } from './runtime/entries.js';
 export { translatorWorkerUrl };

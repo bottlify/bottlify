@@ -20,7 +20,6 @@ import { importBases, helperMemory, intoTables, atState, atTables, pageFlagsAt, 
 import { importHelpers } from './helper-imports.js';
 import { Tables, mechanismAt, Mechanism, transferTargetAt } from '../runtime/layout.js';
 import { WIDTH_32 } from './width.js';
-import { addUndoHelper } from './undo-helper.js';
 import { addGuestCall, backToCall, CallStack, beginAnswer, finishAnswer } from './calls.js';
 import { I32, I64, recordOffsets } from './flags.js';
 import { firstSlot, stepSlot } from './hash-slot.js';
@@ -225,7 +224,7 @@ export const regionParams = (layout, width)=>[ValType.i32, ValType.i32,
  * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
  *     armHost?: boolean }} features
  * @param {{ shared?: boolean, maxPages?: number }} [memory]
- * @param {{ undoLog?: boolean, hash?: boolean, trapPort?: number, leaveOut?: Set<string>,
+ * @param {{ hash?: boolean, trapPort?: number, leaveOut?: Set<string>,
  *     checkTransfers?: boolean, countTransfers?: boolean, wide?: boolean, narrow?: boolean,
  *     blockProfile?: boolean, precise?: boolean, place?: number, profileCalls?: boolean,
  *     resume?: boolean, callReturn?: boolean,
@@ -243,8 +242,7 @@ export const regionParams = (layout, width)=>[ValType.i32, ValType.i32,
  *     whose threads run on more than one executor; looseStacks: a store through esp alone
  *     tests no page (`emitGroupChecks`), which holds while no translated code lies on a
  *     thread's stack (the runtime's
- *     `noteStack`); undoLog:
- *     record every store's old bytes (differential builds only; part of the cache key);
+ *     `noteStack`);
  *     hash: import the host's function table and transfer through the entry hash (needs
  *     tail calls); trapPort: `out dx, eax` to it leaves with a trap exit; place: with
  *     hash, the number of regions the module will hold, which the host places in a range
@@ -258,7 +256,7 @@ export const regionParams = (layout, width)=>[ValType.i32, ValType.i32,
  * @returns {ModuleContext}
  */
 export function prepareModule(m, given, features, memory = {}, options = {}){
-    const { undoLog = false, resume = false, place = 0 } = options;
+    const { resume = false, place = 0 } = options;
     const { context: under, limits } = moduleUnder(given, features, memory, options);
     const { layout, width, hash: hashed } = under;
     const { min, max, shared } = limits;
@@ -295,10 +293,6 @@ export function prepareModule(m, given, features, memory = {}, options = {}){
     if (hasTrap)
     {
         context.trap = trap;
-    }
-    if (undoLog)
-    {
-        context.undo = addUndoHelper(m, layout);
     }
     if (hashed)
     {
