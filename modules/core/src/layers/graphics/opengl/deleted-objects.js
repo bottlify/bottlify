@@ -58,6 +58,25 @@ export function giveBackList(list){
     list?.held.forEach(held=>held.release());
 }
 
+/** What a store given back reads as. */
+const NO_WORDS = new ArrayBuffer(0);
+
+/**
+ * A linked program's uniforms, once nothing runs it: draws have copied what they read of them.
+ *
+ * @param {import('./glsl-link.js').Executable | null} executable
+ */
+export function giveBackExecutable(executable){
+    if (executable)
+    {
+        executable.held.release();
+        executable.store = new Uint8Array(NO_WORDS);
+        executable.floats = new Float32Array(NO_WORDS);
+        executable.ints = new Int32Array(NO_WORDS);
+        executable.words = new Uint32Array(NO_WORDS);
+    }
+}
+
 /**
  * Every object of a group whose last context is deleted: no name of it can be asked for
  * again, so what they hold goes now. A context sharing the group later finds it empty.
@@ -70,6 +89,7 @@ export function giveBackGroup(kernel){
     group.renderbuffers.objects.forEach(object=>kernel.renderbufferGone?.(object));
     group.buffers.objects.forEach(buffer=>kernel.side.giveBackBuffer?.(buffer));
     group.lists.objects.forEach(giveBackList);
+    group.glsl.objects.forEach(object=>giveBackExecutable(object?.executable ?? null));
     group.framebuffers.clear();
     for (const names of [group.textures, group.renderbuffers, group.buffers, group.lists,
         group.programs, group.glsl])
