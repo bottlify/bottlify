@@ -1606,7 +1606,7 @@ export function createDirect3D7Seam(
                 // A draw in a ring holds the buffer from when the ring is made.
                 made.buffer.settleGuestRefs = ()=>aroundDevices(()=>undefined);
                 made.buffer.whenGone = ()=>{
-                    ownerOf(made.buffer)?.forgetBuffer(asShadowBuffer(made.buffer));
+                    ownerOf(made.buffer)?.forget(asShadowBuffer(made.buffer));
                     free?.(own);
                 };
             }

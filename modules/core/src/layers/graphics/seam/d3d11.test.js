@@ -39,6 +39,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { callPastSlots } from './slot-runs.fixture.js';
+import { reusingHeap } from './heap.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 
 /** @param {readonly [string, number, string?][]} slots @param {string} name */
@@ -73,6 +74,7 @@ function seamed(options = {}){
         next += (size + 16) & ~15;
         return at;
     };
+    const heap = reusingHeap(allocate);
     const memory = withPointers({ run: stagingRun,
         /** @param {number} address @param {number} length */
         readBytes: (address, length)=>bytes.slice(address, address + length),
@@ -98,7 +100,7 @@ function seamed(options = {}){
             registered.set(id, { name, fn });
             return id;
         },
-        heap: { allocate },
+        heap,
         ...options.long ? { long: ()=>true } : {},
     });
     const publisher = createPublisher({
@@ -134,7 +136,7 @@ function seamed(options = {}){
                 divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
                     divergences.push(`${api}: ${detail}`),
             };
-            const guest = { allocate, free: ()=>{}, memory: memory.guest };
+            const guest = { ...heap, memory: memory.guest };
             const shared = options.elsewhere;
             // A lending of its own for every root, as each root has.
             const own = shared?.another();
@@ -216,7 +218,7 @@ function seamed(options = {}){
         };
     };
     return { memory, place, placeGuid, call, answer, query, create, divergences, seam, registered,
-        bytes, allocate, copiedFrom };
+        bytes, allocate, copiedFrom, publisher, used: ()=>next };
 }
 
 test('D3D11CreateDevice answers S_FALSE asked for nothing, and makes a device of level 11.0'
@@ -832,4 +834,55 @@ test('constant buffers bound in part: each stage\'s windows set, read back and d
         assert.deepEqual(got(), [buffers, [0, 0], [4096, 4096]], 'bound the old way: whole');
     });
     assert.deepEqual(s.divergences, []);
+});
+
+test('ten thousand buffers and textures made and let go of leave as much as a hundred', ()=>{
+    const s = seamed({ ring: true });
+    const { device, context } = s.create();
+    const out = s.place([0]);
+    const named = s.place([0]);
+    const strides = s.place([16]);
+    const offsets = s.place([0]);
+    const descs = [
+        [64, D3D10_USAGE.DYNAMIC, D3D10_BIND.VERTEX_BUFFER, 0x10000, 0, 0],
+        [64, D3D10_USAGE.DEFAULT, D3D10_BIND.VERTEX_BUFFER, 0, 0, 0],
+    ].map(s.place);
+    const texture = s.place([4, 4, 1, 1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT,
+        D3D10_BIND.SHADER_RESOURCE, 0, 0]);
+    /** The host's path of a context's method. @param {string} name @param {number[]} args */
+    const host = (name, args)=>{
+        const entry = [...s.registered.values()].find(one=>one.name.endsWith(`}::${name}`)
+            && one.name.includes(IID.ID3D11DeviceContext));
+        assert.ok(entry, name);
+        entry.fn.handler([context, ...args]);
+    };
+    /** @param {string} name @param {number[]} args */
+    const made = (name, args)=>{
+        assert.equal(s.call(device, slot(ID3D11DEVICE_SLOTS, name), [...args, out]), S_OK);
+        return s.memory.readU32(out);
+    };
+    /** @param {number} turn */
+    const madeAndGone = turn=>{
+        const buffers = descs.map(desc=>made('CreateBuffer', [desc, 0]));
+        s.memory.writeU32(named, buffers[turn % 2]);
+        host('IASetVertexBuffers', [0, 1, named, strides, offsets]);
+        buffers.forEach(buffer=>assert.equal(s.call(buffer, RELEASE), 0));
+        const picture = made('CreateTexture2D', [texture, 0]);
+        const view = made('CreateShaderResourceView', [picture, 0]);
+        s.call(picture, RELEASE);
+        s.memory.writeU32(named, view);
+        host('PSSetShaderResources', [0, 1, named]);
+        assert.equal(s.call(view, RELEASE), 0);
+    };
+    const left = ()=>({ used: s.used(), published: s.publisher.count() });
+    for (let turn = 0; turn < 26; turn++)
+    {
+        madeAndGone(turn);
+    }
+    const few = left();
+    for (let turn = 26; turn < 2500; turn++)
+    {
+        madeAndGone(turn);
+    }
+    assert.deepEqual(left(), few);
 });

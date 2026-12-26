@@ -45,14 +45,30 @@ class CountedByTheApi {
 
     /**
      * @param {{ withdraw: (api: any) => void, cells: CountCells | null,
+     *     levels: WeakMap<object, CountedByTheApi[]>,
+     *     wholeOf: (api: any) => CountedByTheApi | null,
      *     settleOwed: () => unknown }} shared  `withdraw` removes every interface on a late
-     *     unbind; `settleOwed` makes the calls into the program a release left owing
-     *     (`createPublisher`'s `owe`)
+     *     unbind; `levels` the published ones that share a container's count, `wholeOf` how the
+     *     container itself is counted; `settleOwed` makes the calls into the program a release
+     *     left owing (`createPublisher`'s `owe`)
      * @param {import('../../bridge/com-seam.js').ComSeat} seat
      */
     constructor(shared, seat){
         this.#shared = shared;
         this.#seat = seat;
+        const { container, counter } = seat.api;
+        if (container && counter)
+        {
+            const beside = shared.levels.get(container);
+            if (beside === undefined)
+            {
+                shared.levels.set(container, [this]);
+            }
+            else
+            {
+                beside.push(this);
+            }
+        }
     }
 
     /**
@@ -72,6 +88,31 @@ class CountedByTheApi {
             descriptor.released?.(api, pointers);
         }
         this.#seat.forgetAll();
+    }
+
+    /**
+     * A texture and its levels have one count, and the last Release comes through whichever of
+     * them: the others published end with it, and nobody asks the bridge about those.
+     */
+    #finishBeside(){
+        const { api } = this.#seat;
+        if (api.counter?.destroyed !== true)
+        {
+            return;
+        }
+        const whole = api.container ?? api;
+        this.#shared.wholeOf(whole)?.endBeside();
+        this.#shared.levels.get(whole)?.forEach(one=>one.endBeside());
+        this.#shared.levels.delete(whole);
+    }
+
+    /** Its count ended through another object, if it has not itself. */
+    endBeside(){
+        if (!this.#gone)
+        {
+            this.#finish();
+            this.#shared.withdraw(this.#seat.api);
+        }
     }
 
     /**
@@ -177,6 +218,7 @@ class CountedByTheApi {
         if (left === 0 && api.destroyed !== false)
         {
             this.#finish();
+            this.#finishBeside();
         }
         else if (left === 0 && api.bound > 0 && typeof api.unbound === 'function'
             && !api[AFTER_UNBIND])
@@ -185,6 +227,12 @@ class CountedByTheApi {
             // can also restore a reference before that binding goes.
             api[AFTER_UNBIND] = ()=>this.#afterUnbind();
         }
+        else if (left === 0 && api.counter?.held > 0)
+        {
+            // Direct3D 8's and 9's: the device keeps one it binds past the program's last
+            // Release, and unbinding it is no call of the program's on it.
+            api.counter.whenUnbound = ()=>this.#afterUnbind();
+        }
         return left;
     }
 
@@ -192,8 +240,8 @@ class CountedByTheApi {
         const { api } = this.#seat;
         if (api.destroyed === true && !this.#gone)
         {
-            this.#finish();
-            this.#shared.withdraw(api);
+            this.endBeside();
+            this.#finishBeside();
             if (api.counter?.destroyed)
             {
                 this.#shared.cells?.giveBack(api.counter);
@@ -210,6 +258,7 @@ class CountedByTheApi {
  * @property {(cell: import('../d3d9/resources.js').CountCell | null) => void} place
  * @property {number} placed
  * @property {boolean} [destroyed]
+ * @property {(() => void) | null} [whenUnbound]  told as an unbinding ends it, no Release
  */
 
 /**
@@ -355,6 +404,8 @@ export function createPublisher({ publishInterface, unpublishInterface, cells, c
     };
 
     const shared = { withdraw: (/** @type {any} */ api)=>publisher.unpublish(api),
+        levels: new WeakMap(), wholeOf: (/** @type {any} */ api)=>
+            /** @type {any} */ (publisher.adapterFor(api)?.counts) ?? null,
         cells: cells ?? null, settleOwed };
     const publisher = createComPublisher({
         publishInterface,

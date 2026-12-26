@@ -206,6 +206,11 @@ class Count {
     #cell = null;
     #destroyed = false;
     /**
+     * Told where the last of it goes by an unbinding and not a Release: whoever published it
+     * takes its pointers back then. @type {(() => void) | null}
+     */
+    whenUnbound = null;
+    /**
      * The device's references to it while bound. Windows keeps a bound
      * resource alive past the program's last Release, with a count of zero,
      * and hands the same object back when asked for what is bound; it goes
@@ -358,6 +363,7 @@ class Count {
         if (this.#held === 0 && this.value === 0 && !this.#destroyed)
         {
             this.#gone();
+            this.whenUnbound?.();
         }
     }
 }
@@ -390,6 +396,11 @@ class SharedCount {
     #count;
     /** @type {{ retire: () => void }} */
     #container;
+    /** `Count.whenUnbound`, told once the container has retired. @type {(() => void) | null} */
+    #unbound = null;
+    /** Told as the program's count reaches zero, through the container or a level: a renderer
+     * drops what it keeps of it. @type {(() => void) | null} */
+    whenZero = null;
 
     /** @param {ReferenceCount} count @param {{ retire: () => void }} container */
     constructor(count, container){
@@ -405,6 +416,11 @@ class SharedCount {
         return this.#count.held;
     }
 
+    /** @param {(() => void) | null} told */
+    set whenUnbound(told){
+        this.#unbound = told;
+    }
+
     hold(){
         this.#count.hold?.();
     }
@@ -416,6 +432,7 @@ class SharedCount {
         if (!was && this.#count.destroyed)
         {
             this.#container.retire();
+            this.#unbound?.();
         }
     }
 
@@ -432,6 +449,10 @@ class SharedCount {
         if (this.#count.destroyed)
         {
             this.#container.retire();
+        }
+        if (left === 0)
+        {
+            this.whenZero?.();
         }
         return left;
     }
