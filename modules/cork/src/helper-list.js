@@ -10,8 +10,10 @@
  */
 
 import { CRT_DICTIONARY } from './crt-dictionary.js';
+import { fingerprint } from './fingerprint.js';
 
 /** @typedef {import('./helpers.js').RuntimeHelper} RuntimeHelper */
+/** @typedef {import('./helpers.js').Crt} Crt */
 
 /**
  * MSVC 7.1 and 8's `_ftol2`. Its 117 bytes are its signature whole, no byte
@@ -77,4 +79,25 @@ export function helperExtent(helper){
     }
     return [Math.min(...spans.map(([offset])=>offset)),
         Math.max(...spans.map(([offset, length])=>offset + length))];
+}
+
+/**
+ * A function known by its whole code: its name, the operation it does (a `Crt`),
+ * its bytes.
+ *
+ * @typedef {{ name: string, does: string, code: ArrayLike<number>, bits?: 32 | 64 }} KnownRoutine
+ */
+
+/**
+ * An entry for a function whose whole code is known as bytes -- an engine's own
+ * routine in place of a runtime's, written where its export lies -- told by all
+ * of them (`helpersAlso`).
+ *
+ * @param {KnownRoutine} routine
+ * @returns {RuntimeHelper}
+ */
+export function routineHelper({ name, does, code, bits }){
+    return Object.freeze({ name, does: /** @type {Crt} */ (does), length: code.length,
+        ...bits === 64 ? { bits: /** @type {64} */ (64) } : {},
+        hash: fingerprint(at=>code[at] ?? 0, 0, code.length) });
 }

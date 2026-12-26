@@ -17,12 +17,14 @@ import { keyOf } from './entries.js';
 import { heldTables, sameTables } from './held-reader.js';
 import { moveRow, rowMessage, rowOk } from './batch-rows.js';
 import { relinkPages } from './emit-jobs.js';
-import { instructionCount, releaseBlocks } from '../region.js';
 import { createClaims, ticketOf } from './claims.js';
 import { PAGE_WORDS, createPagedWords } from './paged-words.js';
 
 /** Of one not formed yet. @type {ReadonlySet<number>} */
 const NO_PAGES = new Set();
+
+/** How many addresses are kept that a translator found nothing at. */
+const NOTHING_CAP = 1 << 12;
 
 /** Whether an address lies in one of these images. @param {{ from: number, end: number }[]} images
  * @param {number} address */
@@ -34,13 +36,15 @@ export function createFirstAsked(state){
     const { codeShared, emitLayout, entries, facts, layout, leaveOut, memory,
         profiling, ramOf, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
-    const { barrenAdd, counts, dropped, formAt, freeTranslator, candidates,
+    const { barrenAdd, counts, dropped, freeTranslator, candidates,
         precisionJob, precisionNow, refused, seamStops, stackPages, stampOf } = rt;
     const registers = layout.bits === 64 ? 16 : 0;
     const claimed = createPagedWords(settings.run);
     /** @type {ReturnType<typeof createClaims> | null} */
     let claims = null;
     let astray = false;
+    /** Where a translator found nothing, once. @type {Set<number>} */
+    const foundNothing = new Set();
     /** The batches asked of translators so far. */
     let asked = 0;
     /** Where the translators' claims lie, from the first batch asked of one; null where the
@@ -160,13 +164,23 @@ export function createFirstAsked(state){
     };
 
     /** Whether nothing is to be translated at an address, asked again here: its page may have
-     * been shut, or half written, only as the translator read it. @param {number} entry */
-    const nothingAt = entry=>{
-        const region = formAt(entry, {});
-        const own = region.blocks.find(block=>block.start === entry);
-        const nothing = own === undefined || instructionCount(own) === 0;
-        releaseBlocks(region);
-        return nothing;
+     * been shut, or half written, only as the translator read it.
+     * @param {number} entry @param {number} entryTop */
+    const nothingAt = (entry, entryTop)=>{
+        if (rt.former !== null)
+        {
+            return rt.former.nothingAt(entry);
+        }
+        // Asked of a translator again, and taken at its word the second time.
+        const key = keyOf(entry, entryTop);
+        if (foundNothing.delete(key))
+        {
+            return true;
+        }
+        foundNothing.size >= NOTHING_CAP && foundNothing.clear();
+        foundNothing.add(key);
+        rt.askAgain({ region: { entry }, entryTop });
+        return false;
     };
 
     /**
@@ -219,7 +233,7 @@ export function createFirstAsked(state){
                 if (none === 'nothing')
                 {
                     counts.firstsGone++;
-                    if (nothingAt(entry))
+                    if (nothingAt(entry, entryTop))
                     {
                         barrenAdd(entry, entryTop, 'formed nothing');
                     }

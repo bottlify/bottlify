@@ -55,6 +55,7 @@ import { createStore } from './store.js';
 import { createPublish } from './publish.js';
 import { createRelink } from './relink.js';
 import { createFirstAsked } from './first-asked.js';
+import { hasX87 } from './summary-words.js';
 import { createByFunction } from './by-function.js';
 import { createForming } from './forming.js';
 
@@ -80,6 +81,7 @@ const KINDS = /** @type {ExitKind[]} */ (
 /** @typedef {import('./state.js').Publishing} Publishing */
 /** @typedef {import('./state.js').Lookup} Lookup */
 /** @typedef {import('./state.js').Forming} Forming */
+/** @typedef {import('./standing-region.js').SummedRegion} SummedRegion */
 
 /** An address no program has code at: a page Windows keeps. */
 const NOWHERE = 0xffffffff;
@@ -90,10 +92,16 @@ const FIRST_STEPS = 64;
 const FIRST_MODULES = 4;
 
 /**
- * What emits batches on this thread (`emit-built.js`), null where nothing does: they are the
+ * What forms and emits on this thread (`emit-built.js`), null where nothing does: that is the
  * translators' alone then, and what is asked for with none free waits for one.
  * @typedef {typeof import('./emit-built.js') | null} OwnEmitter
  */
+
+/** Asked of a region where none is formed: what its summary says. @param {SummedRegion} region */
+const toldSummary = region=>/** @type {import('./standing-region.js').RegionSummary} */ (
+    region.summary);
+/** @param {SummedRegion} region */
+const toldX87 = region=>hasX87(toldSummary(region));
 
 /**
  * @param {OwnEmitter} emitter
@@ -102,7 +110,8 @@ const FIRST_MODULES = 4;
  */
 export function createRuntimeBy(emitter, env){
     const rt = /** @type {import('./state.js').State} */ (baseState(env));
-    join(rt, { emitter });
+    join(rt, { emitter, usesX87: emitter?.usesX87 ?? toldX87,
+        summaryOf: emitter?.summaryOf ?? toldSummary });
     if (emitter === null && rt.settings.translateFirst)
     {
         throw new Error('cork: translateFirst emits on the thread that runs the code, which has'
@@ -176,6 +185,7 @@ export function createRuntimeBy(emitter, env){
     const { openTranslator, coveredOut, attachTranslator, detachTranslator,
         closeTranslators
     } = join(rt, createTranslators(rt));
+    join(rt, { former: emitter === null ? null : emitter.createOwnForming(rt) });
     const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
     join(rt, createPublish(rt, env.onPublished));
     join(rt, createRelink(rt));

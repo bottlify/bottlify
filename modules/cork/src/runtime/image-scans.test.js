@@ -22,7 +22,7 @@ import { openRunCache } from '../../../core/src/process/run-cache.js';
 import { finish, readerOf } from '../testing/images.js';
 import { machine, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
-import { codeMapSteps } from './code-map.js';
+import { codeMapSteps } from './code-map-made.js';
 import { SCAN_HOT, SCAN_TAKEN, codeMapKey } from './code-maps.js';
 import * as recordFrames from './record-frame.js';
 import { openTranslationWorker } from './translator.js';

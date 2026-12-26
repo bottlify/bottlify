@@ -20,8 +20,8 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { createApp } from '../../modules/core/src/app.js';
 import { headOf } from '../../modules/cork/src/image.js';
-import { codeMapSteps, functionAt, isBlockIn, isWeakIn }
-    from '../../modules/cork/src/runtime/code-map.js';
+import { functionAt, isBlockIn, isWeakIn } from '../../modules/cork/src/runtime/code-map.js';
+import { codeMapSteps } from '../../modules/cork/src/runtime/code-map-made.js';
 import { readerOf } from '../../modules/cork/src/testing/images.js';
 import { isMain } from '../lib/common.mjs';
 

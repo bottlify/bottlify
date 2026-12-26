@@ -21,7 +21,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
-import { fingerprint, maskedFingerprint, QUICK_BYTES } from '../helpers.js';
+import { fingerprint, maskedFingerprint, QUICK_BYTES } from '../fingerprint.js';
 import { PageFlag } from '../runtime/pages.js';
 import { formRegion } from '../region.js';
 import { CRT_BODIES, CRT_DICTIONARY } from '../crt-dictionary.js';

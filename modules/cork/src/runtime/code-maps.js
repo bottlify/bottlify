@@ -11,7 +11,7 @@
  * loaded it.
  */
 
-import { CODE_MAP_VERSION, isCodeMap, packCodeMap } from './code-map.js';
+import { CODE_MAP_VERSION, emptyCodeMap, isCodeMap } from './code-map.js';
 
 /** @typedef {import('../../../core/src/system/laid-image.js').BodiesPlace} BodiesPlace */
 /** @typedef {import('@bottlify/cellar').Reader} Reader */
@@ -25,7 +25,7 @@ export const CODE_MAPS = 'code-maps';
 /** An image's word: its code runs hot; its map is made or being made. */
 export const SCAN_HOT = 1, SCAN_TAKEN = 2;
 /** Of an image with no code: kept as any, or every start would look at the file again. */
-const NONE = packCodeMap({ blocks: new Int32Array(0), marks: new Uint8Array(0) });
+const NONE = emptyCodeMap();
 
 /** A map's name in its space. @param {BodiesPlace} place */
 export const codeMapKey = ({ space, prefix, firstBlock, size })=>

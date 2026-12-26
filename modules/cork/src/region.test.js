@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DecodeWorkspace, MODE_64 } from './decode/decoder.js';
-import { fingerprint } from './helpers.js';
+import { fingerprint } from './fingerprint.js';
 import { random } from './testing/sequences.js';
 import { summaryOf, trackedAt, usesX87 } from './runtime/summary.js';
 import { eachCall } from './runtime/summary-words.js';

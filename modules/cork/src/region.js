@@ -29,6 +29,8 @@ import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/de
 import { flagsWritten } from './decode/flag-word.js';
 import { KeptList } from './kept-list.js';
 import { LeafNotes, Numbers } from './leaf-notes.js';
+import { formationOf, formedWith } from './region-told.js';
+import { readOf } from './runtime/standing-region.js';
 import { whole } from './whole.js';
 import { PageSet } from './page-set.js';
 import { switchTable64 } from './region-switch64.js';
@@ -1481,9 +1483,6 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
 /** What regions formed over the same bytes share. @typedef {LeafNotes} FormShared */
 
 const NO_PAGES = new PageSet();
-/** @type {{ callTargets?: Map<number, number[]>, stops?: number[],
- *     baseOf?: (reg: number) => number | null }} */
-const NO_FORMATION = Object.freeze({});
 
 /** A start gets a row only when a block or a whole callee has room for it. */
 const BLOCK_LIMIT = REGION_BLOCKS + PREDICTED_ROOM.blocks;
@@ -1775,53 +1774,6 @@ function extend(into, address, length){
     }
     into.push(address);
     into.push(address + length);
-}
-
-/**
- * The inputs to replay a region's formation, shared by the worker, the
- * relinker and the cache. Targets belong to the caller, stops and switch
- * bases to the region that used them.
- * @param {{ stops?: number[], bases?: [number, number][] }} region
- * @param {[number, number[]][]} [targets]
- */
-export function formationOf(region, targets){
-    if (targets === undefined && region.stops === undefined && region.bases === undefined)
-    {
-        return NO_FORMATION;
-    }
-    return {
-        ...targets === undefined ? {} : { targets },
-        ...region.stops === undefined ? {} : { stops: region.stops },
-        ...region.bases === undefined ? {} : { bases: region.bases },
-    };
-}
-
-/** The bases forming is told, by register. @param {[number, number][]} bases */
-export function basesBy(bases){
-    const known = new Map(bases);
-    return (/** @type {number} */ reg)=>known.get(reg) ?? null;
-}
-
-/**
- * What a region was formed with that its bytes do not say, as `formRegion` takes it: by
- * indirect call the callees formed in (`targets`), the code left out (`stops`), the switch
- * tables' bases (`bases`). Formed again from its record, job or shape it is the same region.
- *
- * @param {{ targets?: [number, number[]][], stops?: number[], bases?: [number, number][],
- *     ran?: (address: number) => boolean }} of  `ran`: of a region formed for the first time
- * @returns {{ callTargets?: Map<number, number[]>, stops?: number[],
- *     ran?: (address: number) => boolean, baseOf?: (reg: number) => number | null }}
- */
-export function formedWith({ targets, stops, bases, ran }){
-    if (targets === undefined && stops === undefined && bases === undefined
-        && ran === undefined)
-    {
-        return NO_FORMATION;
-    }
-    return { ...targets === undefined ? {} : { callTargets: new Map(targets) },
-        ...stops === undefined ? {} : { stops },
-        ...ran === undefined ? {} : { ran },
-        ...bases === undefined ? {} : { baseOf: basesBy(bases) } };
 }
 
 /** @returns {FormShared} */
@@ -2180,33 +2132,6 @@ function recordedBlocks(blocks, read, mode){
         return lastRecords;
     };
     return Array.from(blocks, block=>(unrecorded(block) ? new Recorded(block, decoded) : block));
-}
-
-/**
- * The bytes a region read (`sources`), as `read` answers: zeros past them.
- * @param {{ start: number, bytes: Uint8Array }[]} sources
- * @param {(address: number) => number} [past]
- */
-export function readOf(sources, past = undefined){
-    let [last] = sources;
-    return (/** @type {number} */ address)=>{
-        if (last === undefined || address < last.start || address >= last.start + last.bytes.length)
-        {
-            // A loop, not `find`: a callback each was an object a span crossed.
-            let k = 0;
-            while (k < sources.length && !(address >= sources[k].start
-                && address < sources[k].start + sources[k].bytes.length))
-            {
-                k++;
-            }
-            if (k === sources.length)
-            {
-                return past === undefined ? 0 : past(address);
-            }
-            last = sources[k];
-        }
-        return last.bytes[address - last.start];
-    };
 }
 
 /** What a region was formed by, or the bytes kept of it.

@@ -10,7 +10,8 @@
  * translator that forms by the Rust alone has none of it.
  */
 
-import { formRegion, formShared, basesBy, instructionCount, releaseBlocks } from '../region.js';
+import { formRegion, formShared, instructionCount, releaseBlocks } from '../region.js';
+import { basesBy } from '../region-told.js';
 import { knownBy, noteStops } from './by-function.js';
 import { withCodeMap } from './code-maps.js';
 import { formAgain, formFirst } from './first-form.js';
@@ -84,7 +85,7 @@ export class FirstForming {
     /** @param {number} reg */
     registerNow = reg=>this.batch?.job?.registers?.[reg] ?? null;
 
-    /** @param {Parameters<typeof import('../region.js').formedWith>[0]} told
+    /** @param {Parameters<typeof import('../region-told.js').formedWith>[0]} told
      * @param {boolean} [first] */
     formed = (told, first = false)=>{
         const { options } = this;

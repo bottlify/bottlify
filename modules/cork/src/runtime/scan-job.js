@@ -13,7 +13,7 @@
 
 import { createReader } from '@bottlify/cellar';
 import { createScanRoom } from '../scan-room.js';
-import { codeMapSteps } from './code-map.js';
+import { codeMapSteps } from './code-map-made.js';
 import { fileIn } from './code-maps.js';
 
 /** The most a batch that came meanwhile waits, a step of the scan apart. */

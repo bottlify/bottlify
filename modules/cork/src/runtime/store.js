@@ -19,12 +19,7 @@
  * page's going away ends leaves it all the same.
  */
 
-import { NO_FACTS } from './region-facts.js';
-import { formRegion, formShared, formationOf, formedWith } from '../region.js';
-import { observedBytes } from './live-bytes.js';
-import { stopKinds } from './block-profile.js';
-import { formFirst } from './first-form.js';
-import { ownSpan } from './translated-once.js';
+import { formationOf } from '../region-told.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { turning } from '@bottlify/cellar/advanced';
 import { Cut, cutWorth } from './cut-module.js';
@@ -32,8 +27,7 @@ import { same } from './stored-functions.js';
 import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
     unpackRegion } from './cache.js';
 import { pieceKeys } from './record-frame.js';
-import { regionOfSummary, summaryOf } from './summary.js';
-import { usesX87 } from './variants.js';
+import { regionOfSummary } from './standing-region.js';
 import { WordPage } from './record-words.js';
 import { StoredBlocks } from './stored-blocks.js';
 
@@ -56,8 +50,8 @@ const NO_MODULE = new Uint8Array(0);
  */
 export function createStore(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { cacheVersion, emitLayout, entries, formHere, formedAs, found, leaveOut, profiling,
-        copiesCode, readsHere, layout, read, settings, sharedMemory, view
+    const { cacheVersion, emitLayout, entries, formedAs, found, leaveOut, profiling,
+        copiesCode, readsHere, read, settings, sharedMemory
     } = /** @type {import('./state.js').Base} */ (state);
     /**
      * The regions this run took from the store, by store key: their entries with their tops
@@ -66,9 +60,9 @@ export function createStore(state){
      * @type {Map<string, number>}
      */
     const takenHere = new Map();
-    const { batchInstances, checkedAt, counts, formableAt, formableFrom, precisionAt,
+    const { batchInstances, checkedAt, counts, formableAt, precisionAt,
         precisionFlags,
-        precisionOf, refused, regions, sharedModule, stampOf, stubPage, trace,
+        precisionOf, refused, regions, sharedModule, stampOf, trace,
         translatable } = rt;
     // The store is opened (a directory store reads its index) while the host
     // is still starting, so it can answer the first batch's lookups at once.
@@ -145,7 +139,7 @@ export function createStore(state){
     const regionKey = one=>{
         // A candidate not formed yet is named by its entry alone, and asked at both.
         one.anyTop ??= ('summary' in one.region || one.region.blocks !== undefined)
-            && !usesX87(/** @type {import('../region.js').Region} */ (one.region));
+            && !rt.usesX87(/** @type {import('../region.js').Region} */ (one.region));
         return keyFor(one.region.entry, one.entryTop, one.anyTop, one.loose, one.wrapped, one.flat,
             one.byMap);
     };
@@ -193,7 +187,7 @@ export function createStore(state){
         }
         storedShape.frameFallback = one.frameFallback;
         storedShape.summary = settings.summaries === false || one.summary === null ? undefined
-            : one.summary ?? summaryOf(/** @type {any} */ (region), one.entryTop);
+            : one.summary ?? rt.summaryOf(/** @type {any} */ (region), one.entryTop);
         return storedShape;
     };
     /** The one shape `shapeOf` answers with, read into a record at once.
@@ -326,35 +320,16 @@ export function createStore(state){
         }
         return { waiting, left };
     };
-    /** The runs a batch's bytes are observed in. @type {Int16Array[]} */
-    const batchRuns = [];
-    /** Those of a region formed alone, which may be while a batch is. @type {Int16Array[]} */
-    const loneRuns = [];
-    /** What the regions of one batch are formed over: the bytes as first read, and what forming
-     * found in them. @param {Int16Array[]} [runs] */
-    const formTogether = (runs = batchRuns)=>({ bytes: observedBytes(read, runs),
-        shared: formShared() });
-    /**
-     * The one way a region is formed on this thread, as a record, job or shape says it was:
-     * over bytes read once, as another executor may write them meanwhile.
-     * @param {number} eip @param {Parameters<typeof formedWith>[0]} told
-     * @param {ReturnType<typeof formTogether>} [together]  with the batch's others
-     * @param {(reg: number) => number | null} [baseOf]  where told no bases, the registers'
-     * @returns {import('../region.js').Region}
-     */
-    const formAt = (eip, told, together = formTogether(loneRuns), baseOf = undefined)=>{
-        const formable = formableFrom(eip);
-        // What forming finds shared between the regions of a call is found under their
-        // own pages: a region entered on a page of stubs may form on less than the others.
-        const sharing = stubPage(eip >>> 12) ? undefined : together.shared;
-        return formRegion(together.bytes.stable, eip, { ...formHere, translatable: formable,
-            shared: sharing, ...baseOf === undefined ? {} : { baseOf }, ...formedWith(told) });
-    };
     /** What a summary's region is looked at over (`regionOfSummary`), and formed by when asked.
-     * @type {import('./summary.js').StandsOver} */
+     * @type {import('./standing-region.js').StandsOver} */
     const standsOver = { read, now: read, copy: copiesCode, formable: formableAt, form: region=>{
         counts.storedFormed += region.stored === true ? 1 : 0;
-        return formAt(region.entry, region);
+        if (rt.former === null)
+        {
+            throw new Error(`cork: an instruction of ${region.entry.toString(16)} is asked for on`
+                + ' a thread that forms nothing');
+        }
+        return rt.former.formAt(region.entry, region);
     } };
     /** The region a summary stands for, as the bytes are now; null where they are others.
      * @param {number} entry @param {string} hash
@@ -372,97 +347,12 @@ export function createStore(state){
         }
         return region;
     };
-    /**
-     * A long-mode register's value as the guest holds it now, below 4 GiB, else null: the
-     * base of a switch's table set before the loop the region is entered in, which the
-     * region does not see (an interpreter's dispatch); a guess the dispatch checks, its case
-     * taken only where the jump goes there. Asked only of a region formed for the first time
-     * here, where its code runs; its record keeps what it found (`Region.bases`).
-     * @param {number} reg
-     */
-    const registerBase = reg=>{
-        const at = layout.regs + reg * 8;
-        return view().getUint32(at + 4, true) === 0 ? view().getUint32(at, true) : null;
-    };
-    const liveBase = formHere.mode?.bits === 64 ? registerBase : undefined;
     /** Whether the interpreters have jumped to an address (`seenWith`); null where no host
      * says, and then every address counts as run. @type {((address: number) => boolean)
      * | null} */
     let seen = null;
     /** @type {{ at: number, mask: number } | null} */
     let seenPlace = null;
-    /** A profiling run's regions formed with stops of code that never ran: the span of
-     * their own function (`ownSpan`), and those stops (`formedPast` in forming.js), what lies
-     * past each and which lie in the function's span before it was stopped (`stopRows`).
-     * @type {{ entry: number, from: number, to: number, stops: Map<number, string>,
-     *     own: Set<number> }[]} */
-    const unrunHulls = [];
-    /** A profiling run's block starts past those stops, as forming at each reaches them
-     * before the region that stopped (`formedPast`). @type {Set<number>} */
-    const pastStops = new Set();
-    /**
-     * A region formed for the first time: stopped where other regions hold its code, unless
-     * `translateOnce` is off, and where its code never ran (`first-form.js`).
-     *
-     * @param {number} eip @param {number} entryTop
-     * @param {ReturnType<typeof formTogether>} [together]
-     * @returns {import('../region.js').Region}
-     */
-    const formNew = (eip, entryTop, together)=>{
-        /** @type {ReturnType<typeof stopKinds> | null} */
-        let stoppedAt = null;
-        let whole = [0, 0];
-        const seam = rt.seamStops.get(keyOf(eip, entryTop));
-        const { region: stopped, unrun, held } = rt.stoppedBy(eip, known=>formFirst({
-            known,
-            form: (told, first)=>formAt(eip, told, together, first ? liveBase : undefined),
-            seen,
-            running: settings.translateOnce === false ? null
-                : { holderAt: entries.holderAt, holds: rt.facts.holds,
-                    switchOnce: settings.switchOnce === true },
-            note(region, stops){
-                counts.formedBlocks += region.blocks.length;
-                for (const block of region.blocks)
-                {
-                    if (block.start !== eip
-                        && entries.holderAt(block.start, entryTop) !== NO_FACTS)
-                    {
-                        counts.formedHeld++;
-                    }
-                }
-                if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && stops.length > 0)
-                {
-                    // What lies past them is seen in the region formed without them alone.
-                    const everything = formAt(eip, { stops: seam === undefined ? [] : [seam] },
-                        together, liveBase);
-                    stoppedAt = stopKinds(everything, stops);
-                    whole = ownSpan(everything);
-                }
-            },
-        }, entryTop, seam));
-        counts.onceStops += held.length;
-        counts.unrunStops += unrun.length;
-        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && stoppedAt !== null)
-        {
-            const [from, to] = ownSpan(stopped);
-            unrunHulls.push({ entry: eip, from, to, stops: stoppedAt,
-                own: new Set(unrun.filter(at=>at >= whole[0] && at < whole[1])) });
-            // The code each stop leads to before it comes back into the region: what a
-            // region formed there would hold.
-            for (const stop of unrun)
-            {
-                for (const at of formAt(stop, { stops: stopped.entries }).entries)
-                {
-                    if (at !== stop)
-                    {
-                        pastStops.add(at);
-                    }
-                }
-            }
-        }
-        return stopped;
-    };
-
     /**
      * The stored region for a formed one, or null. Formed here beside other
      * regions than the run that stored it had, or before the callees it was
@@ -494,9 +384,16 @@ export function createStore(state){
         {
             return taken;
         }
+        if (rt.former === null)
+        {
+            // Translated as its record says it was formed, compiled as this run asks.
+            Object.assign(one, precisionFlags(stood, one.entryTop),
+                { checked: checkedAt(stood, one.entryTop) });
+            return null;
+        }
         // Refused as its record stands for it: the region is formed, and translated
         // as one formed in the first place.
-        const region = formAt(stood.entry, formationOf(stood, one.targets));
+        const region = rt.former.formAt(stood.entry, formationOf(stood, one.targets));
         if (one.formedRegion === stood)
         {
             one.formedRegion = region;
@@ -579,7 +476,7 @@ export function createStore(state){
         }
         if (region.hash !== shape.hash)
         {
-            region = formAt(region.entry, shape);
+            region = rt.former === null ? region : rt.former.formAt(region.entry, shape);
             if (region.hash !== shape.hash)
             {
                 counts.missChanged++;
@@ -1687,12 +1584,7 @@ export function createStore(state){
         cutBatches,
         relinkedElsewhere,
         modulesElsewhere,
-        formAt,
         standing,
-        formNew,
-        formTogether,
-        unrunHulls,
-        pastStops,
         get seen(){ return seen; },
         get seenPlace(){ return seenPlace; },
         /** @param {(address: number) => boolean} at  whether the interpreters jumped there

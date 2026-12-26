@@ -19,8 +19,7 @@ import { AGAINS } from './queue.js';
 import { ROOM, RUST_BYTES, RUST_MOST, addEmitters } from './emitters.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
-import { usesX87 } from './variants.js';
-import { startAt, startsOf } from './summary.js';
+import { startAt, startsOf } from './standing-region.js';
 
 /** @typedef {import('./state.js').Pending} Pending */
 /** @typedef {import('./state.js').Translator} Translator */
@@ -133,7 +132,7 @@ export function createTranslators(state){
      * work waited - it emits nothing, and the pool took the last one back as idle. */
     const translatorDemand = ()=>rt.emittedHereMs + wanted;
     /** The top a formed region's blocks will be entries at. @param {any} one */
-    const coveredTop = one=>(usesX87(one.region) ? one.entryTop : ANY_TOP);
+    const coveredTop = one=>(rt.usesX87(one.region) ? one.entryTop : ANY_TOP);
     /**
      * Where the blocks of formed regions will be entries once they are published: at
      * any top, or at its entry's where one has x87 in it -- a block whose stack
@@ -306,11 +305,13 @@ export function createTranslators(state){
     };
     /** The room the largest of a batch needs. @param {Pending} pending
      * @param {{ jobs: { entry: number }[] }} relink */
-    const rustNeedOf = ({ metas = [] }, { jobs })=>{
+    const rustNeedOf = ({ metas }, { jobs })=>{
+        const formed = metas?.length ?? 0;
         let most = 0;
-        for (let i = 0; rustNeeds.size > 0 && i < metas.length + jobs.length; i++)
+        for (let i = 0; rustNeeds.size > 0 && i < formed + jobs.length; i++)
         {
-            const { entry } = i < metas.length ? metas[i].region : jobs[i - metas.length];
+            const { entry } = metas !== undefined && i < formed ? metas[i].region
+                : jobs[i - formed];
             most = Math.max(most, rustNeeds.get(entry) ?? 0);
         }
         return most;

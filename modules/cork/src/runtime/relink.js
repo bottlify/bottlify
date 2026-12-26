@@ -20,9 +20,8 @@ import { bufferNow } from './buffer-now.js';
 import { CallSamples } from './call-samples.js';
 import { storedIn } from './stored-functions.js';
 import { relinkPages } from './emit-jobs.js';
-import { relinkJob } from './relink-forming.js';
+import { relinkJob } from './relink-job.js';
 import { readableFrameOffset } from './pages.js';
-import { formAgain } from './first-form.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Placed} Placed */
@@ -171,7 +170,7 @@ export function createRelink(state){
     const { clock, codeBase, codeShared, emitLayout, entries, formOptions, found,
         layout, ramOf, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitOptions,
-        finishBatch, forgetClosed, formAt, freeTranslator, logOf, placedLive,
+        finishBatch, forgetClosed, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stampOf, translatorReady
     } = rt;
     /** The chunks of running regions a relink still has to gather, or null between
@@ -1228,7 +1227,8 @@ export function createRelink(state){
             return { ...rt.firstOf(entry, entryTop), again, ...as };
         }
         const formedAt = clock();
-        const { region, missed } = formAgain(told=>formAt(entry, told), again);
+        const { region, missed } = /** @type {NonNullable<typeof rt.former>} */ (rt.former)
+            .anew(entry, again);
         counts.formingMs += clock() - formedAt;
         noteUnformed(record, missed);
         if (region === null)
@@ -1425,7 +1425,7 @@ export function createRelink(state){
      */
     const reformStep = store=>{
         // A part left from the last batch is due even without new samples.
-        if (!reformDue())
+        if (!reformDue() || rt.former === null && !rt.asksFirst())
         {
             return false;
         }
@@ -1496,6 +1496,10 @@ export function createRelink(state){
     const againStep = store=>{
         const formed = [];
         const apart = rt.asksFirst();
+        if (!apart && rt.former === null)
+        {
+            return false;
+        }
         // As a batch's forming is (`holdMs`): those not reached wait for the next step.
         const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
         for (const record of new Set([...copiesWanted, ...rt.flatWanted]))

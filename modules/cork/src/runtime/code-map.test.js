@@ -17,9 +17,8 @@ import { imageSteps } from '../image.js';
 import { isLooped, isStart, isWeak, scanCode } from '../scan.js';
 import { finish, imageFile, little, readerOf } from '../testing/images.js';
 import { random } from '../testing/sequences.js';
-import { codeMapSteps, functionAt, hasX87In, isBlockIn, isCodeMap, isLoopedIn, isWeakIn,
-    packCodeMap }
-    from './code-map.js';
+import { functionAt, hasX87In, isBlockIn, isCodeMap, isLoopedIn, isWeakIn } from './code-map.js';
+import { codeMapSteps, packCodeMap } from './code-map-made.js';
 
 const RET = 0xc3, NOP = 0x90, INT3 = 0xcc;
 const CODE = 0x1000, DATA = 0x3000, RELOCATIONS = 0x4000;

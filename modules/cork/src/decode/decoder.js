@@ -27,10 +27,13 @@
  * absolute address in `disp`.
  */
 
+import { MODE_64 } from './mode.js';
 import { ByMod, CONDITIONS, Group, I, ONE_BYTE, Prefixed, SYS, THREE_BYTE_38, THREE_BYTE_3A,
     TWO_BYTE, X87 } from './table.js';
 import { DF } from './flag-bits.js';
 import { flagWordOf } from './flag-word.js';
+
+export { MODE_64 };
 
 /** The longest an instruction may be; the processor faults past it. */
 const MAX_LENGTH = 15;
@@ -203,8 +206,6 @@ function newPlan(entry){
 }
 
 const MODE_32 = Object.freeze({ bits: /** @type {32 | 64} */ (32) });
-/** Long mode, for a 64-bit program. */
-export const MODE_64 = Object.freeze({ bits: /** @type {32 | 64} */ (64) });
 
 // The instruction being decoded: whose bytes, where it starts, how far it has
 // been read, its modrm byte once fetched (-1 before) and its memory operand

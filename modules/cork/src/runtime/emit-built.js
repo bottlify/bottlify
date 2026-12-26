@@ -4,11 +4,15 @@
  * See LICENSE for details
  */
 
-/** emit-built - batches of regions by the emitter in JavaScript (`emit-jobs.js`). */
+/** emit-built - what a thread that emits and forms by itself does it by, in JavaScript: batches of
+ * regions (`emit-jobs.js`), and the regions (`own-forming.js`). */
 
 import { emitRegion } from '../emit/region.js';
 import { emitBatchBy, relinkBatchBy } from './emit-jobs.js';
 import { relinkForming } from './relink-forming.js';
+
+export { createOwnForming } from './own-forming.js';
+export { summaryOf, usesX87 } from './summary.js';
 
 const HERE = { emitRegion, relinkForming };
 

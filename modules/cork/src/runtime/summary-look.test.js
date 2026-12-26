@@ -22,7 +22,8 @@ import { mmuAt, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js
 import { PageFlag } from './pages.js';
 import { sharedCodeBytes } from './shared-code.js';
 import { baseState } from './state.js';
-import { regionOfSummary, sourcesOf, startAt, startsOf, summaryOf } from './summary.js';
+import { summaryOf } from './summary.js';
+import { regionOfSummary, sourcesOf, startAt, startsOf } from './standing-region.js';
 import { memoryTranslationStore } from './cache.js';
 
 const CODE = 0x2000, RAM = 1 << 20;

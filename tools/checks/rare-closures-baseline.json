@@ -2386,7 +2386,6 @@
  "modules/cork/src/runtime/relink.js": [
   "adopt",
   "bringBack",
-  "formedAnew",
   "relinkChunk"
  ],
  "modules/cork/src/runtime/shared-modules.js": [

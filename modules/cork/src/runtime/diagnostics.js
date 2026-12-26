@@ -14,11 +14,8 @@
  * none of the journals.
  */
 
-import { copiesOf } from './copies.js';
 import { heldDigests, heldRows } from './held-rows.js';
 import { createTransferChecks } from './transfer-checks.js';
-import { formRegion, formedWith } from '../region.js';
-import { decode } from '../decode/decoder.js';
 import { noEmitters } from './emitters.js';
 import { ANY_TOP } from './entries.js';
 import { COUNT } from './met-rows.js';
@@ -164,7 +161,12 @@ const formOf = record=>({ top: record.entryTop,
  */
 export function createDiagnostics(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codePages, emitLayout, entries, formHere, found, layout, memory, pages,
+    /** The code the running regions hold more than once, and why.
+     * @param {NonNullable<typeof rt.former>} former @param {number[][]} blocks */
+    const copiesNow = (former, blocks)=>former.copiesOf([...rt.regions].map(
+        ({ entry, targets, stops, bases })=>former.formAt(entry, { targets, stops, bases })),
+    new Map(blocks.map(([start, count])=>[start, count])), [...rt.regions].map(formOf));
+    const { codePages, emitLayout, entries, found, layout, memory, pages,
         profiling, read, settings, table, transfersCounted, view
     } = /** @type {import('./state.js').Base} */ (state);
     const transferChecks = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.checkTransfers
@@ -475,7 +477,8 @@ export function createDiagnostics(state){
                     : 'translated since';
             }
         }
-        if (typeof read === 'function' && 'refused' in decode(byte=>read(byte), address))
+        if (typeof read === 'function' && rt.former !== null
+            && 'refused' in rt.former.decode(byte=>read(byte), address))
         {
             return 'refused';
         }
@@ -515,8 +518,8 @@ export function createDiagnostics(state){
      * @param {[number, number, number, number][]} blocks  `blockCounts`
      */
     const hotForms = blocks=>{
-        const { emitter } = rt;
-        if (emitter === null)
+        const { emitter, former } = rt;
+        if (emitter === null || former === null)
         {
             return null;
         }
@@ -564,10 +567,9 @@ export function createDiagnostics(state){
                 break;
             }
             held += count;
-            jobs.push({ region: formRegion(read, record.entry, { ...formHere, records: true,
-                translatable: rt.formableFrom(record.entry), ...formedWith(record) }),
-            entryTop: record.entryTop, checked: record.checked === true,
-            copies: record.copies === true, ...rt.precisionJob(record) });
+            jobs.push({ region: former.formedNow(record, true),
+                entryTop: record.entryTop, checked: record.checked === true,
+                copies: record.copies === true, ...rt.precisionJob(record) });
         }
         const forms = { ...profileForms(jobs.map(job=>job.region), executions,
             note=>emitter.emitBatch(jobs, emitLayout, found, { ...rt.emitOptions(),
@@ -987,7 +989,7 @@ export function createDiagnostics(state){
                     ...rt.seen === null ? {} : { formedReach: reachRows(rt.formedReach,
                         new Map(blocks.map(([address, count])=>[address, count])), rt.seen),
                     formedPast: rt.formedPast,
-                    stopRows: stopRows(rt.unrunHulls,
+                    stopRows: stopRows(rt.former?.unrunHulls ?? [],
                         new Map(blocks.map(([address, count])=>[address, count]))) } }
                 : {}),
             // Transfers that left a placed module through the table, as it
@@ -1021,9 +1023,8 @@ export function createDiagnostics(state){
             // With `checkStale`, the regions still published whose bytes no
             // longer form as they did: translated code a write did not drop.
             ...(settings.checkStale ? { staleRegions: [...rt.regions]
-                .filter(record=>formRegion(read, record.entry, { ...formHere,
-                    translatable: rt.formableFrom(record.entry), ...formedWith(record) }).hash
-                    !== record.hash)
+                .filter(record=>rt.former !== null
+                    && rt.former.formedNow(record).hash !== record.hash)
                 .map(record=>`0x${record.entry.toString(16)}`) } : {}),
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
                 ? { storeTrace } : {}),
@@ -1043,11 +1044,8 @@ export function createDiagnostics(state){
                 ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance, {
                     fnOf: ({ slots })=>(slots.length > 0 ? entries.fnOf(slots[0]) : undefined),
                     ageOf: ({ entry })=>rt.entered.ageOf(entry) }) } : {},
-            ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
-                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
-            new Map((blocks || []).map(([start, count])=>[start, count])),
-            [...rt.regions].map(formOf)) }
-                : {},
+            ...spanned && settings.copyCauses && rt.former !== null
+                ? { copies: copiesNow(rt.former, blocks || []) } : {},
             // Pages of stubs: regions from elsewhere stop at them (`STUB_WRITES`).
             stubPages: [...rt.dropped.values()].filter(one=>one.costs >= rt.STUB_WRITES).length,
             // The top untranslated-exit targets over the whole run (or the

@@ -12,7 +12,7 @@
  * Beside each its image's map (`code-map.js`), and that map spoiled.
  */
 
-import { codeMapSteps, packCodeMap } from '../runtime/code-map.js';
+import { codeMapSteps, packCodeMap } from '../runtime/code-map-made.js';
 import { finish, imageFile, little, readerOf } from './images.js';
 import { random } from './sequences.js';
 

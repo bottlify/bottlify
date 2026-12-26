@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, fnv1aString, positionStep } from './hash.js';
 import { moduleDigest } from './runtime/cache.js';
 import { layoutId } from './runtime/layout.js';
-import { fingerprint, maskedFingerprint } from './helpers.js';
+import { fingerprint, maskedFingerprint } from './fingerprint.js';
 import { hashOfPlan, hashPlan, hashRegion } from './region.js';
 
 /** xorshift32: the same inputs every run. @param {number} seed */

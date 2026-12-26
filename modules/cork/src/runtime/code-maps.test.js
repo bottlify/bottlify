@@ -18,7 +18,8 @@ import { cacheSpace } from '../../../core/src/layers/cache/module.js';
 import { fakeOpfs } from '../../../core/src/layers/filesystem/internal/opfs.fixture.js';
 import { openRunCache } from '../../../core/src/process/run-cache.js';
 import { finish, imageFile, little, readerOf } from '../testing/images.js';
-import { codeMapSteps, functionAt, isBlockIn } from './code-map.js';
+import { functionAt, isBlockIn } from './code-map.js';
+import { codeMapSteps } from './code-map-made.js';
 import { codeMapKey, fileIn, isFiles, keepCodeMap, withCodeMap } from './code-maps.js';
 
 const RET = 0xc3, BLOCK = 0x300;

@@ -13,7 +13,7 @@
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { headOf } from '../../modules/cork/src/image.js';
-import { codeMapSteps } from '../../modules/cork/src/runtime/code-map.js';
+import { codeMapSteps } from '../../modules/cork/src/runtime/code-map-made.js';
 import { SCAN_HOT, SCAN_TAKEN } from '../../modules/cork/src/runtime/code-maps.js';
 import { finish, readerOf } from '../../modules/cork/src/testing/images.js';
 

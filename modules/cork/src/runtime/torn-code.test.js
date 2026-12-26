@@ -15,7 +15,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MODE_64 } from '../decode/decoder.js';
-import { formRegion, formShared, formedWith } from '../region.js';
+import { formRegion, formShared } from '../region.js';
+import { formedWith } from '../region-told.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { observedBytes } from './live-bytes.js';
 import { createCorkRuntime } from './cork-runtime.js';

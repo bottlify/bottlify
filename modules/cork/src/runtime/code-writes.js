@@ -16,12 +16,11 @@
  * `markWritten`) and the threads' stacks (`noteStack`) - all end here.
  */
 
-import { hashRegion } from '../region.js';
 import { createCodeGranules } from './code-granules.js';
 import { GUEST_PAGE, PageFlag, pageOf } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 import { PAGES } from './region-words.js';
-import { sourcesOf as readBySummary } from './summary.js';
+import { sourcesOf as readBySummary } from './standing-region.js';
 import { hashOfSources, ownPageAt, pagesFrom } from './summary-words.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -255,7 +254,9 @@ export function createCodeWrites(state){
         {
             return hashOfSources(readsHere(), region.summary) !== region.looked;
         }
-        return hashRegion(read, region) !== region.hash;
+        // Formed here, with nothing told of it.
+        return /** @type {NonNullable<typeof rt.former>} */ (rt.former).hashRegion(read, region)
+            !== region.hash;
     };
     /** What forming read of a region, as it is now, for its record to keep.
      * @param {import('./summary.js').SummedRegion} region */

@@ -24,7 +24,7 @@ import { ifRoom } from '../testing/memory64.js';
 import { machine, translateUntil, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
 import { random } from '../testing/sequences.js';
 import { createRuntimeRunner64 } from '../testing/runtime-runner64.js';
-import { codeMapSteps } from './code-map.js';
+import { codeMapSteps } from './code-map-made.js';
 import { memoryTranslationStore } from './cache.js';
 import { CODE_MAPS, SCAN_HOT, SCAN_TAKEN, codeMapKey } from './code-maps.js';
 
