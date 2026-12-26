@@ -230,6 +230,7 @@ export const regionParams = (layout, width)=>[ValType.i32, ValType.i32,
  *     blockProfile?: boolean, precise?: boolean, place?: number, profileCalls?: boolean,
  *     resume?: boolean, callReturn?: boolean,
  *     looseStacks?: boolean, atomic?: boolean, checkReads?: boolean, flat?: boolean,
+ *     alignedVectors?: boolean,
  *     watchWrites?: boolean,
  *     expansion?: ExpansionNote | null, markBlocks?: boolean, crossTailCalls?: boolean }}
  *     [options]  expansion: told every instruction's wasm bytes as it is emitted

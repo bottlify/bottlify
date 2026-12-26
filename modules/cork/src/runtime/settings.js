@@ -233,6 +233,10 @@ export const SETTINGS = {
         doc: '`true` tests every read\'s pages from the start, `false` never closes a page;'
             + ' unset, reads are wrapped into RAM until the program first faults on a closed'
             + ' page, and tested from then on.' },
+    // Long mode always tests it (`prepareAddress` in emit/simd.js).
+    alignedVectors: { kind: 'debug', value: false,
+        doc: '`true` has 32-bit code fault, as a processor does, where the 16-byte operand of an'
+            + ' SSE instruction other than an unaligned move lies off its boundary.' },
     // A stack holds no code unless a program runs code there; the runtime
     // switches it off for good once translated code lies on one (`noteStack`).
     looseStacks: { kind: 'debug', value: true,

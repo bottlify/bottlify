@@ -41,7 +41,7 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     resume?: boolean, looseStacks?: boolean, stackRun?: boolean,
  *     executor?: number, hashSlots?: number,
  *     processors?: number, shared?: boolean,
- *     atomic?: boolean, features?: Partial<import('../wasm/features.js').Features>,
+ *     atomic?: boolean, alignedVectors?: boolean, features?: Partial<import('../wasm/features.js').Features>,
  *     rangeAt?: number, runAt?: number }} [given]
  *     trapPort: `out dx, eax` to it calls
  *     `trap` from inside the region (answering 1 when it moved EIP), as under a host with
@@ -67,7 +67,7 @@ export function createTestMachine(given = {}){
     const { ramSize = 1 << 20, trapPort, trap, rdtsc, leaveOut = [],
         precise = true, resume = false, looseStacks = false, stackRun = true,
         executor = 0, shared = false,
-        atomic = false, rangeAt, runAt } = given;
+        atomic = false, alignedVectors = false, rangeAt, runAt } = given;
     // A small entry hash: a test's program has few block starts, and a machine
     // per test zeroing the engine's default would be most of the suite's time.
     const laid = ownLayout({ ramSize, hashSlots: given.hashSlots ?? 1 << 16,
@@ -309,7 +309,7 @@ export function createTestMachine(given = {}){
             const m = new ModuleBuilder();
             const context = prepareModule(m, emitLayout, found, {}, {
                 hash: table !== null && hash, wide, narrow, precise, resume, looseStacks,
-                atomic, flat: runAt !== undefined,
+                atomic, alignedVectors, flat: runAt !== undefined,
                 ...(trapPort === undefined ? {} : { trapPort }), leaveOut: new Set(leaveOut),
             });
             const translation = emitRegion(context, region,

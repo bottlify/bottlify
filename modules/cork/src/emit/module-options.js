@@ -30,7 +30,8 @@ export function moduleUnder(given, features, memory,
         wide = false, narrow = false, blockProfile = false, precise = false,
         profileCalls = false, callReturn = false, looseStacks = false, atomic = false,
         checkReads = false, watchWrites = false, flat = false, expansion = null,
-        markBlocks = false, crossTailCalls = true, checkTransfers = false })
+        markBlocks = false, crossTailCalls = true, checkTransfers = false,
+        alignedVectors = false })
 {
     const layout = flat ? flatLayout(given) : given;
     const width = widthOf(layout);
@@ -103,6 +104,10 @@ export function moduleUnder(given, features, memory,
     if (checkReads)
     {
         context.checkReads = true;
+    }
+    if (alignedVectors)
+    {
+        context.alignedVectors = true;
     }
     if (flat)
     {

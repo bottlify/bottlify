@@ -102,6 +102,7 @@ export const OPTION_SETS = [
     { precise: true, wide: true },
     { narrow: true, checkReads: true },
     { atomic: true, watchWrites: true },
+    { alignedVectors: true },
     { leaveOut: ['sse', 'x87', 'mmx'] },
 ];
 

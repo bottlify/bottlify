@@ -209,6 +209,7 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
             | (context.watchWrites === true ? 1 << 17 : 0) | (layout.shared === true ? 1 << 18 : 0)
             | (context.features.armHost === true ? 1 << 19 : 0)
             | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0)
+            | (context.alignedVectors === true ? 1 << 21 : 0)
             | leftOut(context.leaveOut) | (context.precise === true ? 1 << 29 : 0)
             | (context.width.bits === 64 ? 1 << 30 : 0) | (layout.address === 'i64' ? 1 << 31 : 0);
         view.set([common,

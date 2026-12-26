@@ -66,6 +66,7 @@ the reference arm of a differential gate.
 | `exactNaN` | `false` | Every NaN a float operation makes carries x86's sign, not the host's. |
 | `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table; `true`, named, has the run on JavaScriptCore too. |
 | `checkReads` | unset | `true` tests every read's pages from the start, `false` never closes a page; unset, reads are wrapped into RAM until the program first faults on a closed page, and tested from then on. |
+| `alignedVectors` | `false` | `true` has 32-bit code fault, as a processor does, where the 16-byte operand of an SSE instruction other than an unaligned move lies off its boundary. |
 | `looseStacks` | `true` | `false` tests the pages of every store through `esp`. |
 | `leafCalls` | `true` | `false` forms no leaf callee into its caller. |
 | `translateOnce` | `true` | `false` forms a region whole wherever other regions hold its code, rather than stopping where they have an entry outside the loops left once it stops at code that never ran. |

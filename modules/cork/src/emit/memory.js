@@ -2355,7 +2355,7 @@ export function forgetAligned(){
 }
 
 /**
- * Whether a long-mode operand's address is known to lie on a 16-byte boundary: one of the same
+ * Whether an operand's address is known to lie on a 16-byte boundary: one of the same
  * registers, moved since by a known amount or not at all, was tested before in this block and
  * went on. If not, the test about to be made is remembered.
  *
@@ -2373,7 +2373,7 @@ export function alignedAlready(e, operand){
     }
     for (; ALIGNED.upTo < e.at; ALIGNED.upTo++)
     {
-        effect(instructions[ALIGNED.upTo], values, false, 8);
+        effect(instructions[ALIGNED.upTo], values, false, e.width.slot);
     }
     const { base = -1, index = -1, scale = 1, disp = 0, segment = -1 } = operand;
     const { sym, delta } = values;

@@ -448,6 +448,8 @@ const NO_INSTRUCTIONS = [];
  * @property {number} shut  the page flags that close a page to this code (`shutTo`)
  * @property {import('../../../core/src/layers/cpu/engine.js').StateLayout} given  the layout
  *     asked for, which `layout` is but for flat code's RAM (`flatLayout`)
+ * @property {boolean} [alignedVectors]  32-bit code faults where a 16-byte operand of a legacy
+ *     SSE instruction lies off its boundary, as long mode always does
  * @property {boolean} [flat]  guest memory addressed flat, the address its place in the RAM
  *     with no frame table read (`Body.frames` null): while the table is the identity
  * @property {boolean} [precise]  every relaxation off (the runtime's `precise`): the x87

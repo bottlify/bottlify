@@ -580,3 +580,36 @@ test('x87 and MMX translate in one region: an MMX write is the x87 value', { ski
     assert.equal(view.getFloat64(m.layout.ramBase + DATA + 8, true), 3.25,
         'the x87 store read R0 as the double its mantissa is');
 });
+
+test('asked for, a 16-byte operand off its boundary faults at its instruction, an unaligned'
+    + ' move\'s never, and one off esp by its own address', { skip }, ()=>{
+    /** @param {number[]} code @param {boolean} alignedVectors @param {number} eax */
+    const endOf = (code, alignedVectors, eax)=>{
+        const m = createTestMachine({ alignedVectors, precise: false, looseStacks: true });
+        m.write(CODE, [...code, 0xf4]);
+        m.setReg('eax', eax);
+        m.setReg('esp', 0x80000 + eax % 16);
+        const { kind } = m.runProgram(CODE);
+        return [kind, m.eip() - CODE];
+    };
+    const FAULT = 4, HALT = 3;
+    const cases = [
+        ['movaps xmm1, [eax]', [0x0f, 0x28, 0x08]],
+        ['movaps [eax], xmm1', [0x0f, 0x29, 0x08]],
+        ['movdqa xmm1, [eax]', [0x66, 0x0f, 0x6f, 0x08]],
+        ['movntps [eax], xmm1', [0x0f, 0x2b, 0x08]],
+        ['addps xmm1, [eax]', [0x0f, 0x58, 0x08]],
+        ['paddd xmm1, [eax]', [0x66, 0x0f, 0xfe, 0x08]],
+        ['movaps xmm1, [esp + 16]', [0x0f, 0x28, 0x4c, 0x24, 0x10]],
+        ['movaps [esp + 16], xmm1', [0x0f, 0x29, 0x4c, 0x24, 0x10]],
+    ];
+    for (const [name, code] of /** @type {[string, number[]][]} */ (cases))
+    {
+        assert.deepEqual(endOf(code, true, DATA + 4), [FAULT, 0], name);
+        assert.equal(endOf(code, true, DATA + 16)[0], HALT, `${name}, on its boundary`);
+        assert.equal(endOf(code, false, DATA + 4)[0], HALT, `${name}, not asked`);
+    }
+    assert.equal(endOf([0x0f, 0x10, 0x08], true, DATA + 4)[0], HALT, 'movups');
+    // The second off the same register, 4 on, was not told by the first.
+    assert.deepEqual(endOf([0x0f, 0x28, 0x08, 0x0f, 0x28, 0x50, 0x04], true, DATA), [FAULT, 3]);
+});

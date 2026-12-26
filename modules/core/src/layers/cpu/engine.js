@@ -333,6 +333,8 @@ export function engineContractProblem(engineModule, url){
  * @property {string} [bundleId]         The cache's namespace.
  * @property {boolean} [translate]       Test-only: false keeps the translator off, so a run
  *     is the interpreter tier's alone. Default true.
+ * @property {boolean} [alignedVectors]  32-bit code faults where a legacy SSE instruction's 16-byte
+ *     operand lies off its boundary, as a processor does and long mode's code. Default false.
  * @property {boolean} [crossTailCalls]  False keeps every tail call inside its instance, a
  *     transfer to another region entered by the runtime's loop, a guest call still a wasm call;
  *     `withoutFaultingTailCalls` sets it, where asked, for an iPhone whose WebKit faults on one

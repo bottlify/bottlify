@@ -3951,7 +3951,7 @@ impl<'a> Emitter<'a> {
         }
         self.stack_run = None;
         self.forget_lows();
-        if self.is_long() {
+        if self.cfg.aligned {
             self.aligned = Aligned::new(self.cfg.width.regs);
         }
         self.start_bytes(index);
