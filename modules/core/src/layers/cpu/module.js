@@ -635,9 +635,7 @@ export function createCpuModule(){
                 executorsUnopened: [],
                 lostRemotes: [],
                 loss,
-                // The store the executors this bundle's threads ran on at once are
-                // kept in, and what it holds, once read: none in a run that opens
-                // them all. And the most this run's threads ran on at once.
+                // The most other executors this run's threads ran on at once.
                 ranAtOnce: 0,
                 // The write watch over the host's page marks, made at the first watch.
                 writes: null,

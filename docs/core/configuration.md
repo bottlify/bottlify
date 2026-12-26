@@ -41,8 +41,7 @@ The program is told of one processor for each executor (GetSystemInfo, the proce
 `cpuid`'s count and cores, GetLogicalProcessorInformation, `NUMBER_OF_PROCESSORS`, the registry's
 CentralProcessor keys), and `cpuid` answers each executor's number as its APIC id. A thread's
 affinity mask names the executors it may run on. Executors the run names all open before the
-program starts; automatic ones open as its threads want them, and the count a bundle's threads
-opened is kept in the translation store so the next run opens as many at its start. The process's
+program starts; automatic ones open as its threads want them, in every run anew. The process's
 own executor answers every call the others make, and keeps itself for those answers while a thread
 is pinned to its processor: another executor plays that processor. On a thread that may not block
 (the engine on a page's own thread), the program runs on one executor, is told
