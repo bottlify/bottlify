@@ -177,8 +177,8 @@ export function createPlainDraws({ pointers, pass, width, height, uniformBytes }
     let [newPipeline, newVertex, newPixel, newGroup] = [true, true, true, true];
     let [pipeline, group, vertexAt, pixelAt, top] = [0, 0, 0, 0, 0];
     // What the pass has.
-    let [setPipeline, setGroup, setVertexAt, setPixelAt, setBuffer, setBufferAt, setIndices,
-        setIndicesAt] = [0, 0, -1, -1, 0, 0, 0, 0];
+    let [setPipeline, setGroup, setVertexAt, setPixelAt, setBuffer, setBufferAt,
+        setIndices] = [0, 0, -1, -1, 0, 0, 0];
 
     /**
      * Constants laid down, and whether one of the first `read` words changed.
@@ -278,13 +278,12 @@ export function createPlainDraws({ pointers, pass, width, height, uniformBytes }
             setBufferAt = bufferAt;
             pass.setVertexBuffer(0, things[buffer], bufferAt);
         }
-        if (indices !== setIndices || first * 2 !== setIndicesAt)
+        if (indices !== setIndices)
         {
             setIndices = indices;
-            setIndicesAt = first * 2;
-            pass.setIndexBuffer(things[indices], 'uint16', setIndicesAt);
+            pass.setIndexBuffer(things[indices], 'uint16', 0);
         }
-        pass.drawIndexed(verticesOf(type, count), 1, 0, base);
+        pass.drawIndexed(verticesOf(type, count), 1, first, base);
     };
     return {
         uniforms,

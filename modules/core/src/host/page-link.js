@@ -15,6 +15,7 @@
 import { liesIn } from '../system/buffer-now.js';
 import { LinkClosed, createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
 import { errorText, toldFailure } from '../system/error-text.js';
+import { ownBytes } from '../system/events-across.js';
 import { linkSide } from '../system/run-link.js';
 
 /** Each way's ring: events are a few hundred bytes, a frame's a few dozen. */
@@ -320,7 +321,9 @@ export function openPageEnd(end, event, said = console.error, journal = async()=
 {
     // The page holds no part of the run's memory: it reads what the engine placed, and
     // gives it back through the engine.
-    const side = linkSide({ handlers: { page: { event, journal, process } }, lost: said });
+    /** @type {(name: string, payload: unknown) => void} */
+    const heard = (name, payload)=>event(name, ownBytes(link, payload));
+    const side = linkSide({ handlers: { page: { event: heard, journal, process } }, lost: said });
     const link = side.open(openLink(end, side.handlers, { onTellFailure: (e, target, method)=>
         said(toldFailure(e, target, method)) }));
     link.serve().catch(e=>said(`the engine's link stopped: ${errorText(e)}`));

@@ -165,7 +165,7 @@ test('a record that is not the job\'s is not taken: the region is emitted, the m
             ['its module gone', /no module/, ({ jobs, bodies })=>{
                 bodies.delete(jobs[1].from.module);
             }],
-            ['its module cut short', /no module/, ({ jobs, bodies })=>{
+            ['its module cut short', /does not read/, ({ jobs, bodies })=>{
                 const body = /** @type {Uint8Array} */ (bodies.get(jobs[1].from.module));
                 bodies.set(jobs[1].from.module, body.subarray(0, 40));
             }],

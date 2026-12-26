@@ -76,11 +76,14 @@ export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1, ca
  * @param {number} [options.reserve]  address room past the RAM (`lendingOver`)
  * @param {(detail: string) => void} [options.lost]  a store that waited for a read that
  *     did not end in time; absent, the test fails
+ * @param {boolean} [options.putOut]  every frame is out by the time a call is played but those a
+ *     lend holds, as a full bottle puts them out: the played side finds nothing else
+ * @param {(detail: string) => void} [options.unread]  told what the played side found nowhere
  */
 export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize = 4, more = 1,
     cacheBytes = 0, reserve = 0, lost = detail=>{
         throw new Error(detail);
-    } } = {})
+    }, putOut = false, unread = undefined } = {})
 {
     const over = await lendingOver(ramBytes, -1, more, cacheBytes, reserve);
     const { ram, run, lending } = over;
@@ -167,8 +170,9 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
             base },
         /** The ring of calls played where they are made (`playedAtOnce`), in the run. */
         calls: atOnceRing(run),
-        borrower: createBorrower(lending, address=>ram.byteOffset + address - base,
-            over.borrowing),
+        borrower: createBorrower(lending, (address, length)=>(putOut
+            && !holds.borrowed(address, length) ? -1 : ram.byteOffset + address - base),
+        over.borrowing, unread, 0, ()=>putOut),
         /**
          * Another root's lending in the same run, as each root has its own (`connect.js`):
          * what its sender lends through and its played side's borrower. One of the run's

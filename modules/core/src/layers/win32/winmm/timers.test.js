@@ -118,13 +118,15 @@ function machine({ clock = false, width = 4 } = {}){
         }
     };
 
+    /** What is called next is called by `thread`. @param {any} thread */
+    const as = thread=>{ current = thread; };
     /** The next routine due, asked for. */
     const next = ()=>{
         assert.equal(ask(), RUN);
         return record();
     };
 
-    return { memory, timers, created, woken, blocked, signalled, pulsed, ask, next, tick,
+    return { as, memory, timers, created, woken, blocked, signalled, pulsed, ask, next, tick,
         clocks, runClock };
 }
 
@@ -189,11 +191,40 @@ test('a one-shot timer fires once, and killing a timer takes it out of the table
     assert.equal(m.blocked.at(-1)?.timed, undefined, 'nothing armed: parked with no deadline');
 });
 
+for (const [kind, flags] of /** @type {const} */ ([['one-shot', 0], ['periodic', 1]]))
+{
+    test(`a ${kind} timer killed under TIME_KILL_SYNCHRONOUS waits for its routine`, ()=>{
+        const TIME_KILL_SYNCHRONOUS = 0x100;
+        const m = machine();
+        const id = m.timers.set(5, 0x402000, 1, flags | TIME_KILL_SYNCHRONOUS);
+        const other = m.timers.set(500, 0x403000, 1, TIME_KILL_SYNCHRONOUS);
+        m.tick(5);
+        assert.equal(m.next().entry, 0x402000, 'handed to the timer thread, not returned yet');
+        m.as('program');
+        assert.equal(m.timers.kill(other), 0, 'one whose routine is not running, at once');
+        assert.equal(m.timers.kill(id), PARKED);
+        assert.equal(m.blocked.at(-1)?.thread, 'program');
+        assert.equal(m.woken.length, 0);
+        assert.equal(m.ask(), PARKED, 'returned, and it fires no more');
+        assert.deepEqual(m.woken, [{ thread: 'program', result: 0 }], 'TIMERR_NOERROR then');
+        assert.equal(m.timers.diagnostics().armed, 0);
+    });
+}
+
+test('a timer killed without TIME_KILL_SYNCHRONOUS is not waited for', ()=>{
+    const m = machine();
+    const id = m.timers.set(5, 0x402000, 1, 1);
+    m.tick(5);
+    m.next();
+    m.as('program');
+    assert.equal(m.timers.kill(id), 0);
+});
+
 test('a one-shot routine may kill its own timer', ()=>{
     // winmm's timer tests call timeKillEvent from the callback, one shot and
     // TIME_KILL_SYNCHRONOUS, and expect TIMERR_NOERROR.
     const m = machine();
-    const once = m.timers.set(5, 0x402000, 1, 0);
+    const once = m.timers.set(5, 0x402000, 1, 0x100);
     m.tick(5);
     assert.equal(m.next().entry, 0x402000);
     assert.equal(m.timers.kill(once), 0, 'still its timer while the routine runs');

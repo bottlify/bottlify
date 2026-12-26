@@ -68,6 +68,9 @@
   "src/layers/audio/module.js": {
    "host -> guest (writeMemory)": 2
   },
+  "src/layers/bridge/internal/arguments.js": {
+   "block copied (.slice)": 3
+  },
   "src/layers/bridge/internal/dispatch.js": {
    "block into block (.set)": 1
   },
@@ -89,6 +92,9 @@
    "block into block (.set)": 10,
    "host -> guest (writeMemory)": 1
   },
+  "src/layers/cpu/internal/executor.worker.js": {
+   "cloned to another thread (postMessage)": 2
+  },
   "src/layers/cpu/internal/fpu-image.js": {
    "block into block (.set)": 2
   },
@@ -103,7 +109,7 @@
    "block into block (.set)": 1
   },
   "src/layers/cpu/internal/translation-store.js": {
-   "block copied (.slice)": 3,
+   "block copied (.slice)": 4,
    "block into a JS array ([...])": 1,
    "block into block (.set)": 7
   },
@@ -235,7 +241,7 @@
    "block into a JS array ([...])": 1,
    "block into block (.set)": 26,
    "guest -> host (readMemory)": 10,
-   "guest -> unverified destination": 4,
+   "guest -> unverified destination": 2,
    "guest read use": 10
   },
   "src/layers/graphics/d3d8/stateblock.js": {
@@ -310,6 +316,10 @@
   "src/layers/graphics/internal/held-bytes.js": {
    "block into block (.set)": 1
   },
+  "src/layers/graphics/internal/spill.js": {
+   "block copied (.slice)": 1,
+   "block into block (.set)": 1
+  },
   "src/layers/graphics/internal/texel-store.js": {
    "block copied (.slice)": 1
   },
@@ -368,10 +378,6 @@
    "block into block (.set)": 25,
    "guest -> host (readMemory)": 5,
    "guest read use": 5
-  },
-  "src/layers/graphics/opengl/level-spill.js": {
-   "block copied (.slice)": 1,
-   "block into block (.set)": 1
   },
   "src/layers/graphics/opengl/objects.js": {
    "block copied (.slice)": 1
@@ -515,7 +521,6 @@
   },
   "src/layers/graphics/webgpu/backend.js": {
    "block copied (.slice)": 2,
-   "block into a JS array ([...])": 1,
    "guest -> host (readMemory)": 1,
    "guest read use": 1
   },
@@ -1321,7 +1326,7 @@
   "src/layers/win32/kernel32/vfs.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 3,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/libcef/functions.js": {
    "host -> guest (writeMemory)": 1
@@ -1442,6 +1447,9 @@
    "guest -> host, string": 1,
    "host -> guest (writeMemory)": 3
   },
+  "src/layers/win32/msvcrt/console.js": {
+   "guest -> host, string": 2
+  },
   "src/layers/win32/msvcrt/convert.js": {
    "guest -> host, string": 10,
    "host -> guest (writeMemory)": 2
@@ -1485,6 +1493,9 @@
   "src/layers/win32/msvcrt/known-routines.js": {
    "block into a JS array ([...])": 1
   },
+  "src/layers/win32/msvcrt/locale-objects.js": {
+   "host -> guest (writeMemory)": 2
+  },
   "src/layers/win32/msvcrt/locale.js": {
    "host -> guest (writeMemory)": 1
   },
@@ -1492,13 +1503,13 @@
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/msvcrt/mbstate.js": {
-   "block into a JS array (Array.from)": 1,
-   "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 3
+   "block into a JS array (Array.from)": 2,
+   "guest -> host, string": 3,
+   "host -> guest (writeMemory)": 5
   },
   "src/layers/win32/msvcrt/mbstring.js": {
    "block copied (.slice)": 1,
-   "guest -> host, string": 10,
+   "guest -> host, string": 11,
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/msvcrt/msvcp60-streams.js": {
@@ -1529,7 +1540,7 @@
    "block into block (.set)": 2
   },
   "src/layers/win32/msvcrt/process.js": {
-   "guest -> host, string": 1
+   "guest -> host, string": 2
   },
   "src/layers/win32/msvcrt/scan.js": {
    "guest -> host, string": 6,
@@ -1541,7 +1552,7 @@
   "src/layers/win32/msvcrt/stdio.js": {
    "block into block (.set)": 1,
    "guest -> host, string": 3,
-   "host -> guest (writeMemory)": 4
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/msvcrt/strings.js": {
    "block copied (new TypedArray)": 1,
@@ -1557,9 +1568,6 @@
   },
   "src/layers/win32/msvcrt/time.js": {
    "guest -> host, string": 4
-  },
-  "src/layers/win32/msvcrt/ucrt-math.js": {
-   "guest -> host, string": 1
   },
   "src/layers/win32/msvcrt/ucrtbase.js": {
    "guest -> host, string": 1
@@ -1838,6 +1846,9 @@
    "guest -> host (readMemory)": 1,
    "guest read use": 1,
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/riched/format-structures.js": {
+   "guest -> host, string": 1
   },
   "src/layers/win32/riched/richedit.js": {
    "guest -> host, string": 3
@@ -2185,6 +2196,9 @@
   "src/system-link.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 1
+  },
+  "src/system/answer-parts.js": {
+   "block into block (.set)": 2
   },
   "src/system/byte-range.js": {
    "block into block (.set)": 2

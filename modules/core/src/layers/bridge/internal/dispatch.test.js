@@ -224,8 +224,8 @@ test('a prompt call allocates nothing: the arguments, the frame and the record a
 });
 
 test('a call that answers later keeps its arguments; the next call gets fresh ones', ()=>{
-    // A handler that parks or returns a promise reads its arguments after
-    // the dispatcher has moved on. Writing the next call's arguments into the
+    // A handler that returns a promise reads its arguments after the
+    // dispatcher has moved on. Writing the next call's arguments into the
     // array it holds would hand it another call's values, silently.
     const { dispatcher, parking } = machine({ args: [5] });
     /** @type {any[]} */
@@ -246,11 +246,20 @@ test('a call that answers later keeps its arguments; the next call gets fresh on
     dispatcher.dispatch(1);
     assert.notEqual(givenArgs[0], givenArgs[1], 'after a promise, a new array');
     assert.notEqual(givenFrames[0], givenFrames[1], 'and a new frame');
+    // One that parks has done with them as it returns: the kernel wakes its thread.
     park = true;
     dispatcher.dispatch(1);
-    assert.notEqual(givenArgs[1], givenArgs[2], 'after parking too');
+    dispatcher.dispatch(1);
+    assert.equal(givenArgs[2], givenArgs[3], 'after a parked call, the same array');
+    assert.equal(givenFrames[2], givenFrames[3], 'and the same frame');
     assert.deepEqual(givenArgs[0], [5], 'what the first call was given is still its own');
-    const [waiting, parked] = dispatcher.detailed(3).slice(1);
+    dispatcher.release(givenFrames[0]);
+    park = false;
+    dispatcher.dispatch(1);
+    dispatcher.dispatch(1);
+    assert.equal(givenArgs[5], givenArgs[0], 'once answered, its array serves another call');
+    assert.equal(givenFrames[5], givenFrames[0], 'and its frame');
+    const [waiting, parked] = dispatcher.detailed(6).slice(1);
     assert.deepEqual([waiting.result, parked.result], ['waiting', 'parked']);
 });
 
@@ -1903,22 +1912,6 @@ test('the report counts every call by function and charges each the host time sa
     assert.deepEqual(rows.find((/** @type {string[]} */ row)=>row[0] === 'X!Once'), ['X!Once', '1']);
     assert.ok(report.hostMs >= 0);
 });
-
-test('what executors waited on is named by the call, all of them together, the longest first',
-    ()=>{
-        const m = machine();
-        m.dispatcher.register(1, { name: 'X!Often', ...STDCALL, argBytes: 0, handler: ()=>0 });
-        m.dispatcher.register(2, { name: 'X!Slow', ...STDCALL, argBytes: 0, handler: ()=>0 });
-        assert.deepEqual(m.dispatcher.awaited([
-            { id: 1, calls: 500, ms: 4, longestMs: 0.5 },
-            { id: 2, calls: 1, ms: 30, longestMs: 30 },
-            { id: 1, calls: 100, ms: 2, longestMs: 1.25 },
-            { id: 9, calls: 3, ms: 0.5, longestMs: 0.2 }]), [
-            'X!Slow 1 calls 30.0ms, the longest 30.00ms',
-            'X!Often 600 calls 6.0ms, the longest 1.25ms',
-            'call 9 3 calls 0.5ms, the longest 0.20ms']);
-        assert.deepEqual(m.dispatcher.awaited([]), []);
-    });
 
 test('a function\'s host time is its timed calls weighed by its own calls, not the sampling rate',
     ()=>{

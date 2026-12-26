@@ -33,7 +33,8 @@ async function watchedRun(executable){
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
-    const { thread, openWorker } = graphicsThread({ frames: 'none', watchBuffers: true });
+    const { thread, openWorker } = graphicsThread({ frames: 'none', watchBuffers: true },
+        undefined, { keeps: true });
     try
     {
         const app = await createApp({

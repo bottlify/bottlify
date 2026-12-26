@@ -35,6 +35,8 @@ export const runLate = timeoutMs=>Object.assign(
  * that is not a promise makes one to await, at every turn.
  */
 const SETTLED = Promise.resolve();
+/** The promises between a parked caller's answer and its thread, at most: 2 to 4 were met. */
+const ANSWER_TICKS = 4;
 
 /** How many of the hottest sampled addresses a report carries the code around. */
 const HOT_CODE_SAMPLES = 64;
@@ -386,6 +388,7 @@ export function processController(deps){
                         try
                         {
                             await turnYield;
+                            clock.hostAnswered();
                             pacing.resumed?.();
                         }
                         finally
@@ -442,6 +445,13 @@ export function processController(deps){
                         noteLook();
                         idlers.look();
                         await SETTLED;
+                        // One that did not park again has its answer, a few promises from its
+                        // thread: slept on, each MsgWaitForMultipleObjects cost a second sleep.
+                        for (let tick = 0; tick < ANSWER_TICKS && idlers.parked < queued
+                            && !kernel.threadReady(); tick++)
+                        {
+                            await SETTLED;
+                        }
                         journal.end('idlers');
                     }
 
@@ -530,6 +540,7 @@ export function processController(deps){
                         until.deadlineMs = nextDeadlineMs();
                         rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake,
                             wait.timer));
+                        clock.hostAnswered();
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
                         // is parked on `hlt` and still counts as runnable, so the
@@ -553,6 +564,13 @@ export function processController(deps){
                                 onHost > 0 ? bridge.lastSuspended() : '',
                                 othersRung !== null), journal.measured());
                         }
+                    }
+
+                    // Disposed while the turn waited above: there is no machine to run, and
+                    // what is left of one would be read as a program all of whose threads ended.
+                    if (wasDisposed())
+                    {
+                        continue;
                     }
 
                     // What the machine's state says before it is given another
@@ -669,6 +687,10 @@ export function processController(deps){
                     // Its mirrors in the guest's memory hear of it as the next turn begins.
                     creditClock(undefined, !step.ran, false);
 
+                    if (step.ran || step.elsewhere)
+                    {
+                        clock.guestRan();
+                    }
                     if (step.ran)
                     {
                         worked++;
@@ -708,12 +730,15 @@ export function processController(deps){
                             journal.begin('idle-deadline', journal.PhaseKind.HOST);
                             wakes.length = 0;
                             until.sleep = true;
-                            until.deadlineMs = nextDeadlineMs();
+                            // A jump of the clock's that waits for the host's answers waits for
+                            // one turn of the event loop, no longer.
+                            until.deadlineMs = clock.heldBack() ? 0 : nextDeadlineMs();
                             // A window timer nobody reads the messages for is no deadline:
                             // only a look, later, sees that somebody does.
                             until.timer = until.deadlineMs === null;
                             rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs,
                                 ROUND.WOKEN));
+                            clock.hostAnswered();
                             journal.end('idle-deadline');
                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                             {
@@ -1084,6 +1109,13 @@ export function processController(deps){
              * @param {boolean} [on]
              */
             ringPlay: on=>core.api('graphics').ringPlay?.(on) ?? [],
+            /**
+             * Which pieces of the program's memory lent to the graphics worker need not have been:
+             * as `ringPlay`, and never beside it, as it costs time of its own.
+             *
+             * @param {boolean} [on]
+             */
+            lendPlay: on=>core.api('graphics').lendPlay?.(on) ?? [],
             /**
              * A stretch of the run recorded, to be run again with nothing of the engine
              * around it (the cpu layer's `stretch`; a run begun with `cpu.stretch`).
@@ -1512,6 +1544,7 @@ export function processController(deps){
         // What the layers count: asked while a program plays, so nothing that grows is walked
         // for it (`ModuleDiagnostics`); a report has the rest.
         diagnostics: (/** @type {string | undefined} */ layer)=>tablesOf(layer, false),
+        executorsGone: ()=>cpu.executorsGone?.() ?? [],
 
         /**
          * Where the machine is standing, right now, asked from outside.

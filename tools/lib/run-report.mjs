@@ -237,6 +237,49 @@ export function describeStretches({ stretches }){
 }
 
 /**
+ * Why an executor's translated code went over to reads that test their pages, and how often it
+ * came back (cork's `readSwitchesBy`): `faulted`, the program met a page it cannot reach;
+ * `holed`, a page of the space's run went away.
+ *
+ * @param {{ readSwitchesBy?: Record<string, { switched: number, returned: number }> }} cork
+ */
+export const describeReadSwitches = ({ readSwitchesBy: by })=>
+    `reads gone over to tested: ${by === undefined ? 'by reason not measured'
+        : Object.entries(by).map(([why, { switched, returned }])=>
+            `${why} ${switched}, came back ${returned}`).join('; ')}`;
+
+/**
+ * The calls the executors past the process's own waited for the process to answer, the longest in
+ * all first. Past the handler's own time (`byFunction`) a wait is the way there and back, and the
+ * process's thread busy meanwhile.
+ *
+ * @param {{ name: string, count: number, ms: number, worstMs: number, long: number }[]
+ *     | null | undefined} rows  the bridge's `awaitedAnswers`; null where the process runs on one
+ *     executor
+ * @param {number} [most]  rows told
+ * @returns {string[]}
+ */
+export function describeAwaitedAnswers(rows, most = 20){
+    if (!rows)
+    {
+        return [`calls executors waited on: not measured (${rows === null
+            ? 'one executor, or a build without diagnostics' : 'the report has none'})`];
+    }
+    if (rows.length === 0)
+    {
+        return ['calls executors waited on: none'];
+    }
+    const sum = (/** @type {'count' | 'ms' | 'long'} */ of)=>
+        rows.reduce((all, row)=>all + row[of], 0);
+    return [`calls executors waited on: ${sum('count')}, ${(sum('ms') / 1000).toFixed(2)} s waited,`
+        + ` ${sum('long')} for 5 ms or more (call, times, ms in all, the longest,`
+        + ' of 5 ms or more):',
+    ...rows.slice(0, most).map(({ name, count, ms, worstMs, long })=>
+        `  ${name} ${count} ${ms.toFixed(1)} ${worstMs.toFixed(2)} ${long}`),
+    ...rows.length > most ? [`  and ${rows.length - most} calls more`] : []];
+}
+
+/**
  * What several executors of a process hold alike (cork's `heldDigests`): of the modules by
  * their bytes, and of the regions, which one executor may hold in a module of its own, the
  * wasm held past one holding of each.
@@ -994,6 +1037,41 @@ export function describeProcesses(processes, failed = null){
         + `${one.worker ? ' (worker)' : ''}:`
         + ` ${one.frames === null ? 'frames not measured' : `${one.frames} frames`}`
         + `${one.created?.length ? `, graphics ${one.created.join(' ')}` : ''}`)];
+}
+
+/**
+ * What each process of a run made its processor do, one that is over too, and all of them: a
+ * launcher and its game told apart (`app.debug.accounts`).
+ *
+ * @param {any} accounts @returns {string[]}
+ */
+export function describeAccounts(accounts){
+    if (!accounts?.processes)
+    {
+        return [`processors by process: not measured (${accounts?.notAnswered
+            ?? 'the report has none'})`];
+    }
+    /** @param {number | undefined} instructions @param {any} sum */
+    const counts = (instructions = 0, sum)=>{
+        const refused = Object.values(sum?.refused ?? {}).reduce((all, one)=>all + one, 0);
+        const share = 100 * (sum?.retired ?? 0) / Math.max(1, instructions);
+        return `${(instructions / 1e6).toFixed(1)} M instructions, ${
+            share.toFixed(1)} % translated, ${
+            sum?.regions ?? 0} regions in ${sum?.modules ?? 0} modules, refused ${refused}${
+            sum?.answerWaitMs === undefined ? '' : `, ${sum.answerWaitMs.toFixed(0)} ms of waits`}`;
+    };
+    /** @param {any} one */
+    const emitted = one=>describeEmitters(one.sum).map(line=>`    ${line}`);
+    const { processes, earlier, sum } = accounts;
+    return [`processors by process: ${processes.length + earlier}, in all ${
+        counts(sum.instructions, sum)}`,
+    ...processes.flatMap((/** @type {any} */ one)=>[`  ${one.image} (${one.id}) ${one.state}${
+        one.code === undefined ? '' : ` with ${one.code}`}: ${
+        one.why ?? counts(one.instructions, one.sum)}`,
+    ...(one.executors ?? []).filter((/** @type {any} */ each)=>each.why)
+        .map((/** @type {any} */ each)=>`    executor ${each.index}: ${each.why}`),
+    ...emitted(one)]),
+    ...earlier > 0 ? [`  and ${earlier} that ended before these, in the sum alone`] : []];
 }
 
 /**

@@ -128,6 +128,19 @@ export const TEXTMETRICA = TEXTMETRIC.at(4, 1);
 /** POINT, which every *Ex function hands the previous value back through. */
 export const POINT = POINT_LAYOUT.at(4);
 
+/** LUID. */
+const LUID = struct([['LowPart', 'u32'], ['HighPart', 'i32']]);
+
+/** d3dkmthk.h's, a handle or a pointer among their dwords: laid out at the process's width. */
+export const D3DKMT_CREATEDCFROMMEMORY = struct([['pMemory', 'ptr'], ['Format', 'u32'],
+    ['Width', 'u32'], ['Height', 'u32'], ['Pitch', 'u32'], ['hDeviceDc', 'handle'],
+    ['pColorTable', 'ptr'], ['hDc', 'handle'], ['hBitmap', 'handle']]);
+export const D3DKMT_DESTROYDCFROMMEMORY = struct([['hDc', 'handle'], ['hBitmap', 'handle']]);
+export const D3DKMT_OPENADAPTERFROMDEVICENAME = struct([['pDeviceName', 'ptr'],
+    ['hAdapter', 'u32'], ['AdapterLuid', LUID]]);
+export const D3DKMT_OPENADAPTERFROMHDC = struct([['hDc', 'handle'], ['hAdapter', 'u32'],
+    ['AdapterLuid', LUID], ['VidPnSourceId', 'u32']]);
+
 /** SIZE, the same shape under different field names. */
 export const SIZE = struct(all(['cx', 'cy'], 'i32')).at(4);
 

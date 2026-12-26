@@ -66,7 +66,7 @@ const LABELS = [
 ];
 
 /** A label handed on, which is listed where it is written, a number added to it or not. */
-const HANDED_ON = /^(label|`\$\{this\.label\}#\$\{this\.#generation\+\+\}`)$/;
+const HANDED_ON = /^(label|\w+Label\([\w.]+\)|`\$\{this\.label\}#\$\{this\.#state\.generation\+\+\}`)$/;
 
 /** @param {string} source @param {number} from  past an opening bracket @returns {string} */
 const within = (source, from)=>{
@@ -110,6 +110,11 @@ function written(){
             const found = literals(expression.replace(/===\s*'[^']*'/g, ''));
             assert.ok(found.length > 0, `${file}: a label the test cannot read: ${expression}`);
             found.forEach(one=>labels.set(one, file));
+        }
+        // Those made once for each name.
+        for (const [, name] of source.matchAll(/\w+Label = madeOnce\(\w+=>(`[^`]*`)\)/g))
+        {
+            literals(name).forEach(one=>labels.set(one, file));
         }
         // The rings and the passes' scratch buffers, named where they are asked for.
         for (const [, kind, name] of source.matchAll(/\b(ring|scratchOf)\((`[^`]*`|'[^'/]*')/g))

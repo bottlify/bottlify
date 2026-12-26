@@ -606,11 +606,11 @@ export function createThreadPool(host){
             fire(timer);
             if (period > 0)
             {
-                kernel.armTimer(timer.clock, now + period, period, ()=>fire(timer));
+                kernel.armTimer(timer.clock, dueAfter(now, period), period, ()=>fire(timer));
             }
             return;
         }
-        kernel.armTimer(timer.clock, now + due, period, ()=>fire(timer));
+        kernel.armTimer(timer.clock, dueAfter(now, due), period, ()=>fire(timer));
     };
 
     /**

@@ -23,6 +23,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { listProblems } from '../gates/all.mjs';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 
 /** The folders of tools/, in the order the catalog's page lists them, and what each holds. */
@@ -203,6 +204,9 @@ if (isMain(import.meta.url))
         .split('\n').filter(Boolean);
     const found = problems(catalog, files, path=>existsSync(join(REPO_ROOT, path)),
         existsSync(page) ? readFileSync(page, 'utf8').replace(/\r\n/g, '\n') : '');
+    // Every gate in a browser is in the one list that is run, or said to be none.
+    found.push(...listProblems(JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'))
+        .scripts));
     for (const line of found)
     {
         console.error(line);

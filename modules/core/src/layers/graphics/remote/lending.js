@@ -97,6 +97,29 @@ export function placeOf(ram, frames, base, address, length, entryBytes = 4,
         : placeIn(tableAt(ram.buffer, frames, entryBytes, frameCount), base, address, length);
 }
 
+/**
+ * Whether a frame of `length` bytes from guest `address` is out on the disk, by the frame table as
+ * `placeOf` reads it: the program's still, where one it gave back or never had is not.
+ *
+ * @param {Uint8Array} ram @param {number} frames  -1 for no table, which puts nothing out
+ * @param {number} address @param {number} length
+ * @param {number} [entryBytes] @param {number} [frameCount]
+ */
+export function putOutOf(ram, frames, address, length, entryBytes = 4, frameCount = LOW_FRAMES){
+    if (frames < 0)
+    {
+        return false;
+    }
+    const table = tableAt(ram.buffer, frames, entryBytes, frameCount);
+    const last = Math.min(frameOf(address + length - 1), table.length - 1);
+    let out = false;
+    for (let frame = frameOf(address); !out && frame <= last; frame++)
+    {
+        out = (frameBits(table, frame) & NOT_THERE) !== 0;
+    }
+    return out;
+}
+
 /** The view of each table by its memory's buffer and its place there: a table is one, and is
  * asked at every look for where an address lies.
  * @type {WeakMap<ArrayBufferLike, Map<number, Int32Array | BigInt64Array>>} */
@@ -746,10 +769,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     };
 }
 
-/**
- * @typedef {Object} BorrowerSide @property {ReturnType<typeof createWriteStamps>} stamps
+/** @typedef {Object} BorrowerSide @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
  * @property {(address: number, length: number) => number} placed  a span's place, or -1
+ * @property {(address: number, length: number) => boolean} putOut  whether that is for the disk
  * @property {(end: number) => Uint8Array} memory  the lending's memory, as far as `end` at least
  * @property {number} from  where the program's memory begins in the lending's
  * @property {(end: number) => Uint8Array} past  the same from `from` on: a place a small number
@@ -774,18 +797,44 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 /**
  * This thread's views of a memory, from its first byte (0) and from others, one each for all who
  * read it: a view of its own for each root kept the buffer that root had last needed, and each
- * buffer is counted at the memory's whole length.
+ * buffer is counted at the memory's whole length. One goes with the last borrower that reads
+ * through it.
  *
- * @type {WeakMap<object, Map<number, { view: Uint8Array }>>}
+ * @type {WeakMap<object, Map<number, WholeView>>}
  */
 const wholeOf = new WeakMap();
-/** @param {{ buffer: ArrayBufferLike } | ArrayBufferLike} memory @param {number} from */
+/** @typedef {{ view: Uint8Array, readers: number }} WholeView */
+/** @param {object} memory @param {number} from @returns {WholeView} */
 const wholeFrom = (memory, from)=>{
     const views = wholeOf.get(memory) ?? new Map();
     wholeOf.set(memory, views);
-    const one = views.get(from) ?? { view: new Uint8Array(0) };
+    const one = views.get(from) ?? { view: new Uint8Array(0), readers: 0 };
     views.set(from, one);
+    one.readers++;
     return one;
+};
+/** @param {object} memory @param {number} from  `wholeFrom`'s, read through no more */
+const wholeLeft = (memory, from)=>{
+    const views = wholeOf.get(memory);
+    const one = views?.get(from);
+    if (one && --one.readers === 0)
+    {
+        views?.delete(from);
+    }
+};
+/**
+ * The memory has another buffer: the views from other bytes are made on it too, as a process
+ * that draws nothing asks for none and would keep the old.
+ *
+ * @param {object} memory @param {ArrayBufferLike} buffer
+ */
+const wholeMoved = (memory, buffer)=>{
+    wholeOf.get(memory)?.forEach((one, from)=>{
+        if (one.view.buffer !== buffer && one.view.byteLength > 0)
+        {
+            one.view = new Uint8Array(buffer, from);
+        }
+    });
 };
 
 /**
@@ -795,10 +844,10 @@ const wholeFrom = (memory, from)=>{
  * @param {Borrower['placed']} placed  as the lender found it (`placeOf`): the frame table
  *     holds while a range is lent
  * @param {BorrowerRun} run  this thread's part of the run, which takes the lending back
- * @param {Borrower['lost']} [lost] @param {number} [from]  `Borrower.from`
+ * @param {Borrower['lost']} [lost] @param {number} [from] @param {Borrower['putOut']} [putOut]
  * @returns {Borrower}
  */
-export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
+export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0, putOut = ()=>false){
     const stamps = createWriteStamps(run);
     const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
     // As long as this thread last saw the memory, made again where a place lies past them: the
@@ -811,14 +860,32 @@ export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
     return {
         lends,
         from,
-        past: end=>(past.view.byteLength >= end ? past.view
-            : (past.view = new Uint8Array(bufferReaching(held, from + end), from))),
+        past(end){
+            if (past.view.byteLength < end)
+            {
+                past.view = new Uint8Array(bufferReaching(held, from + end), from);
+                wholeMoved(lending.memory, past.view.buffer);
+            }
+            return past.view;
+        },
         lost,
+        putOut,
         stamps,
         placed,
-        memory: end=>(whole.view = viewReaching(whole.view, held, end)),
+        memory(end){
+            const view = viewReaching(whole.view, held, end);
+            if (view !== whole.view)
+            {
+                whole.view = view;
+                wholeMoved(lending.memory, view.buffer);
+            }
+            return view;
+        },
         close(){
+            // Refused the second time: a view is left once.
             lends.close();
+            wholeLeft(lending.memory, 0);
+            wholeLeft(lending.memory, from);
             stamps.close();
             // The lender closed first (its rings closed after it), so nothing writes here.
             run.give(lending.at);

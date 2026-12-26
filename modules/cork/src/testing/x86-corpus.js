@@ -39,13 +39,12 @@
  * - An MMX case's registers are compared by their 64 bits.
  * - MXCSR's exception flags are not compared: the model keeps none.
  *
- * Test support only: nothing in the product reads a corpus.
+ * Test support only: nothing in the product reads a corpus. A page of a browser runs it as well
+ * (`tools/run/webkit-probe/x86-corpus.mjs`): only `loadX86Corpus` needs node.
  */
 
-import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
 import { eflagsOf, setEflags } from '../emit/flags.js';
-import { judged } from './x86-known.js';
+import { KNOWN_FAILURES, judged } from './x86-known.js';
 
 /** Where a case's code and its buffer lie, as the runner maps them. */
 export const CORPUS_LAYOUT = Object.freeze({
@@ -173,7 +172,8 @@ export function fillData(seed, size = CORPUS_LAYOUT.DATA_SIZE){
  */
 
 /** @param {string} hex */
-const bytesOf = hex=>Uint8Array.from(Buffer.from(hex, 'hex'));
+const bytesOf = hex=>Uint8Array.from({ length: hex.length / 2 },
+    (_, k)=>parseInt(hex.slice(k * 2, k * 2 + 2), 16));
 
 /** @param {string[]} [registers] @returns {Uint32Array} */
 function xmmOf(registers){
@@ -189,21 +189,38 @@ function xmmOf(registers){
 }
 
 /**
- * The corpus, gunzipped and expanded into cases.
+ * A corpus read from its file, under node, and expanded into cases.
  *
- * @param {Uint8Array} [packed]  the document's bytes; the committed corpus by default
+ * @param {'x86-corpus' | 'x86-floats'} [name]  the hardware corpus, or the dense set of float
+ *     operations beside it
+ * @param {(index: number) => boolean} [wanted]
  * @returns {X86Case[]}
  */
-export function loadX86Corpus(
-    packed = readFileSync(new URL('../x86-corpus.json.gz', import.meta.url)))
-{
-    const document = JSON.parse(new TextDecoder().decode(gunzipSync(packed)));
+export function loadX86Corpus(name = 'x86-corpus', wanted = undefined){
+    const { readFileSync } = process.getBuiltinModule('node:fs');
+    const { gunzipSync } = process.getBuiltinModule('node:zlib');
+    return expandX86Corpus(gunzipSync(
+        readFileSync(new URL(`../${name}.json.gz`, import.meta.url))), wanted);
+}
+
+/**
+ * A corpus's document expanded into cases: 16 KB each, so a thread that runs a part of them asks
+ * for that part.
+ *
+ * @param {Uint8Array} json @param {(index: number) => boolean} [wanted] @returns {X86Case[]}
+ */
+export function expandX86Corpus(json, wanted = ()=>true){
+    const document = JSON.parse(new TextDecoder().decode(json));
     if (document.codeAt !== CORPUS_LAYOUT.CODE_AT || document.dataAt !== CORPUS_LAYOUT.DATA_AT
         || document.dataSize !== CORPUS_LAYOUT.DATA_SIZE)
     {
         throw new Error('x86 corpus: made for another layout');
     }
-    return document.cases.map((/** @type {any} */ one, /** @type {number} */ index)=>{
+    return document.cases.flatMap((/** @type {any} */ one, /** @type {number} */ index)=>{
+        if (!wanted(index))
+        {
+            return [];
+        }
         const code = new Uint8Array(one.code.length / 2 + 1);
         code.set(bytesOf(one.code));
         code[code.length - 1] = 0xf4;
@@ -574,10 +591,13 @@ export function diffCase(one, actual){
     return out;
 }
 
+/** A case's bytes as hex, its `hlt` aside. @param {X86Case} one */
+export const codeOf = one=>[...one.code.subarray(0, -1)]
+    .map(byte=>byte.toString(16).padStart(2, '0')).join('');
+
 /** One line for a failing case. @param {X86Case} one @param {ReturnType<typeof diffCase>} divergences */
 function describe(one, divergences){
-    const bytes = Buffer.from(one.code.subarray(0, -1)).toString('hex');
-    return `${one.name} [${bytes}]: ${divergences.slice(0, 6)
+    return `${one.name} [${codeOf(one)}]: ${divergences.slice(0, 6)
         .map(d=>`${d.name} expected ${d.expected} got ${d.actual}`).join('; ')}`;
 }
 
@@ -603,10 +623,14 @@ function describe(one, divergences){
  *
  * @param {X86Case[]} cases @param {'interpreter' | 'wasm' | 'translated'} tier
  * @param {(one: X86Case) => Ran} run
+ * @param {readonly import('./x86-known.js').KnownFailure[]} [list]  the known failures of
+ *     another corpus than the hardware's own
  */
-export function judgeAll(cases, tier, run){
+export function judgeAll(cases, tier, run, list = KNOWN_FAILURES){
     /** @type {string[]} */
     const failures = [];
+    /** @type {{ one: X86Case, divergences: ReturnType<typeof diffCase> }[]} */
+    const diverged = [];
     /** @type {string[]} */
     const stale = [];
     /** @type {Map<string, number>} */
@@ -641,7 +665,7 @@ export function judgeAll(cases, tier, run){
             divergences = diffCase(one, ran.outcome);
             faulted += ran.outcome.fault ? 1 : 0;
         }
-        const verdict = judged(one, divergences, tier);
+        const verdict = judged(one, divergences, tier, list);
         if (verdict === 'known')
         {
             known++;
@@ -653,11 +677,12 @@ export function judgeAll(cases, tier, run){
         else if (divergences.length > 0)
         {
             failures.push(describe(one, divergences));
+            diverged.push({ one, divergences });
         }
     }
     const top = [...leftOut].sort((a, b)=>b[1] - a[1]).slice(0, 24)
         .map(([opcode, count])=>`${opcode}×${count}`).join(' ');
-    return { failures, stale, known, judged: judgedCount, leftOut, summary:
+    return { failures, diverged, stale, known, faulted, judged: judgedCount, leftOut, summary:
         `${judgedCount} of ${cases.length} cases judged (${faulted} faulted), ${failures.length}`
         + ` diverged, ${known} known failures, ${stale.length} stale`
         + `${leftOut.size > 0 ? `; left to another tier: ${top}` : ''}` };

@@ -12,9 +12,9 @@
  */
 
 import { Session } from 'node:inspector/promises';
+import { MAIN } from './thread-kinds.mjs';
 
-/** This thread's name among the readings. */
-export const MAIN = 'main';
+export { MAIN };
 
 /**
  * Follows every worker made from here on; nothing is sampled before `begin`.

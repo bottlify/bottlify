@@ -34,7 +34,6 @@
 
 import { effectiveStride } from './arrays.js';
 import { GL } from './constants.js';
-import { createBufferObject } from './objects.js';
 import { GENERIC_ATTRIBS } from './context-programs.js';
 
 /** The binding points (GL_MAX_VERTEX_ATTRIB_BINDINGS, the specification's least). */
@@ -236,7 +235,7 @@ export function installAttribBindingCalls(context, kernel){
         }
         if (buffers.reserved.has(name))
         {
-            buffers.define(name, createBufferObject(name));
+            buffers.make(name);
             kernel.shareGroup().used = true;
             return true;
         }

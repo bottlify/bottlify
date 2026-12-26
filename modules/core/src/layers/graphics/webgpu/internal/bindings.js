@@ -34,11 +34,115 @@ import { ObjectCache, generationOf } from './object-cache.js';
 const NUMBER = Symbol('resource number');
 let nextIdentity = 1;
 
+/** On a view, the texture it is of; on a texture, the numbers of its views that were bound, one
+ * or a list. */
+const TEXTURE = Symbol('texture of a view');
+const BOUND_VIEWS = Symbol('numbers of the views bound');
+const CREATE_VIEW = Symbol('the createView it had');
+/** What a property out of sight is set by, written over for each. */
+const HIDDEN = { value: /** @type {any} */ (undefined), writable: true };
+/** @param {any} on @param {symbol | string} name @param {any} value */
+const hide = (on, name, value)=>{
+    HIDDEN.value = value;
+    Object.defineProperty(on, name, HIDDEN);
+    HIDDEN.value = undefined;
+};
+
+/** @this {any} @param {any} descriptor */
+function viewOfOwn(descriptor){
+    const view = this[CREATE_VIEW](descriptor);
+    hide(view, TEXTURE, this);
+    return view;
+}
+/** A texture whose views are known for its own, so that what names them goes with it
+ * (`createGoneResources`). @param {any} texture */
+export const ownsItsViews = texture=>{
+    hide(texture, CREATE_VIEW, texture.createView);
+    hide(texture, 'createView', viewOfOwn);
+    return texture;
+};
+
 /** @param {any} resource @returns {number} */
 const numbered = resource=>{
     const id = nextIdentity++;
-    Object.defineProperty(resource, NUMBER, { value: id });
+    hide(resource, NUMBER, id);
+    const texture = resource[TEXTURE];
+    if (texture !== undefined)
+    {
+        const others = texture[BOUND_VIEWS];
+        if (others === undefined)
+        {
+            hide(texture, BOUND_VIEWS, id);
+        }
+        else if (typeof others === 'number')
+        {
+            texture[BOUND_VIEWS] = [others, id];
+        }
+        else
+        {
+            others.push(id);
+        }
+    }
     return id;
+};
+
+/** The fewest resources gone that a look through what names them is made for. */
+const GONE_AT_ONCE = 64;
+
+/**
+ * What was bound and is destroyed: the groups that name it can be bound no more, and each holds
+ * some kilobytes in the GPU's process until its generation turns - a level's, after the next is
+ * loaded. They are looked for once an eighth as many resources are gone as there are groups kept,
+ * so a texture's end costs eight groups' look, however many are kept.
+ *
+ * @param {{ held: () => number, dropNaming: (gone: ReadonlySet<number>) => void }[]} caches
+ */
+export function createGoneResources(caches){
+    /** Their numbers. @type {Set<number>} */
+    const gone = new Set();
+    /** @param {number} id */
+    const add = id=>{
+        gone.add(id);
+    };
+    return {
+        /** @param {any} resource  a texture or a buffer, destroyed now */
+        add(resource){
+            const views = resource[BOUND_VIEWS] ?? resource[NUMBER];
+            if (views === undefined)
+            {
+                return;
+            }
+            typeof views === 'number' ? add(views) : views.forEach(add);
+            let held = 0;
+            for (const cache of caches)
+            {
+                held += cache.held();
+            }
+            if (gone.size >= Math.max(GONE_AT_ONCE, held >> 3))
+            {
+                for (const cache of caches)
+                {
+                    cache.dropNaming(gone);
+                }
+                gone.clear();
+            }
+        },
+    };
+}
+
+/** On a binding's word, that a buffer's three follow: its number, the offset and the size. */
+const OF_BUFFER = 1 << 30;
+
+/** Whether a group's key names one of them. @param {Int32Array} words @param {ReadonlySet<number>} gone */
+const namesGone = (words, gone)=>{
+    for (let at = 1; at < words.length; at += (words[at] & OF_BUFFER) !== 0 ? 4 : 2)
+    {
+        if (gone.has(words[at + 1]))
+        {
+            return true;
+        }
+    }
+    return false;
 };
 
 /**
@@ -171,6 +275,26 @@ export function createBindingCache(options){
             }
         } });
     let words = new Int32Array(64);
+    const DESCRIPTOR = { label: /** @type {string | undefined} */ (undefined),
+        layout: /** @type {any} */ (null), entries: /** @type {any} */ (null) };
+    /** The first of the entries, handed on at once. @type {any[]} */
+    const some = [];
+    /** @param {any[]} entries @param {number} length */
+    const firstOf = (entries, length)=>{
+        if (entries.length === length)
+        {
+            return entries;
+        }
+        if (some.length !== length)
+        {
+            some.length = length;
+        }
+        for (let index = 0; index < length; index++)
+        {
+            some[index] = entries[index];
+        }
+        return some;
+    };
     /** The kind of the first object met for the first time in the key being made. */
     let fresh = '';
 
@@ -187,10 +311,10 @@ export function createBindingCache(options){
 
     /**
      * The key's words for `layout` and `entries`, how many.
-     * @param {any} layout @param {any[]} entries @returns {number}
+     * @param {any} layout @param {any[]} entries @param {number} length @returns {number}
      */
-    const wordsOf = (layout, entries)=>{
-        const needed = 1 + entries.length * 4;
+    const wordsOf = (layout, entries, length)=>{
+        const needed = 1 + length * 4;
         if (needed > words.length)
         {
             words = new Int32Array(Math.max(needed, words.length * 2));
@@ -198,11 +322,11 @@ export function createBindingCache(options){
         let at = 0;
         fresh = '';
         words[at++] = idOf(layout, 'layout');
-        for (let i = 0; i < entries.length; i++)
+        for (let i = 0; i < length; i++)
         {
             const resource = entries[i].resource;
-            words[at++] = entries[i].binding;
             const buffer = resource.buffer;
+            words[at++] = buffer ? entries[i].binding | OF_BUFFER : entries[i].binding;
             if (buffer)
             {
                 // The dynamic offset is not part of the group: it is given at
@@ -229,13 +353,14 @@ export function createBindingCache(options){
          * @param {any[]} entries
          * @param {string} [label]
          * @param {number} [place]  where it is bound: what was found there last is tried first
+         * @param {number} [length]  how many of the entries it is of, the first
          */
-        get(layout, entries, label, place = 0){
+        get(layout, entries, label, place = 0, length = entries.length){
             if (!layout || typeof layout !== 'object')
             {
                 throw new Error('A bind group needs an explicit layout object');
             }
-            const count = wordsOf(layout, entries);
+            const count = wordsOf(layout, entries, length);
             const last = lastAt[place];
             if (last !== undefined && sameWords(last.words, words, count))
             {
@@ -255,18 +380,12 @@ export function createBindingCache(options){
             }
             const kind = fresh === '' ? 'combination' : fresh;
             stats.missedFor[kind] = (stats.missedFor[kind] ?? 0) + 1;
-            // The entries are the caller's, and may be written over for its
-            // next draw, a buffer binding's too: the group is made from a copy
-            // of them as they are.
-            const group = options.device.createBindGroup({
-                label,
-                layout,
-                entries: entries.map(entry=>({
-                    binding: entry.binding,
-                    resource: entry.resource && typeof entry.resource === 'object'
-                        && entry.resource.buffer ? { ...entry.resource } : entry.resource,
-                })),
-            });
+            // The browser reads them at the call, and keeps none.
+            DESCRIPTOR.label = label;
+            DESCRIPTOR.layout = layout;
+            DESCRIPTOR.entries = firstOf(entries, length);
+            const group = options.device.createBindGroup(DESCRIPTOR);
+            DESCRIPTOR.layout = DESCRIPTOR.entries = null;
             const made = { words: words.slice(0, count), group, next: undefined };
             if (first === undefined)
             {
@@ -290,6 +409,18 @@ export function createBindingCache(options){
         stats(){
             return { ...stats, held: stats.created - stats.letGo, generations: groups.turns,
                 missedFor: { ...stats.missedFor } };
+        },
+
+        held: ()=>stats.created - stats.letGo,
+
+        /** Groups that name what is gone go. @param {ReadonlySet<number>} gone */
+        dropNaming(gone){
+            lastAt.length = 0;
+            groups.cut(one=>{
+                const names = namesGone(one.words, gone);
+                stats.letGo += names ? 1 : 0;
+                return names;
+            });
         },
 
         /** Groups built so far: a number, read around every draw's `get`. */
@@ -329,8 +460,8 @@ const PAGE_BYTES = 1 << 20;
  * browser's collector alone.
  */
 const PAGES_A_BUFFER = 4;
-/** @param {number} size */
-const alignTo = size=>Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
+/** A whole number throughout: rounded as a fraction it was one on the heap. @param {number} size */
+const alignTo = size=>(size + UNIFORM_ALIGNMENT - 1) & -UNIFORM_ALIGNMENT;
 
 /**
  * @typedef {ReturnType<ReturnType<typeof createUniformPool>['recording']>} UniformRecording
@@ -604,6 +735,8 @@ export function createUniformPool(options){
     /** Those given back, for the recordings to come: one a frame, and its list, were garbage.
      * @type {Recorded[]} */
     const spareRecorded = [];
+    /** How many of them wait: the list is never shortened, or it makes its store anew each time. */
+    let spareCount = 0;
     /** The uniforms of one recording, whose pages are held until it is replayed. */
     class Recorded {
         /** Whether it is a recording's; given back, it is another's to come. */
@@ -672,7 +805,7 @@ export function createUniformPool(options){
             {
                 this.open = false;
                 this.bytes = 0;
-                spareRecorded.push(this);
+                spareRecorded[spareCount++] = this;
             }
         }
     }
@@ -704,7 +837,7 @@ export function createUniformPool(options){
         },
 
         recording(){
-            const made = spareRecorded.pop() ?? new Recorded();
+            const made = spareCount > 0 ? spareRecorded[--spareCount] : new Recorded();
             made.open = true;
             return made;
         },

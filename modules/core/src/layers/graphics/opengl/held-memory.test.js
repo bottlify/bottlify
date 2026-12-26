@@ -552,3 +552,65 @@ test('a texture\'s levels given to a device and uploaded hold nothing in the run
         runCache.close();
     }
 });
+
+/** @param {any} gl @param {[number, string][]} stages @param {boolean} [separable] */
+const programOf = (gl, stages, separable = false)=>{
+    const program = gl.glCreateProgram();
+    for (const [type, source] of stages)
+    {
+        const shader = gl.glCreateShader(type);
+        gl.glShaderSource(shader, [source]);
+        gl.glCompileShader(shader);
+        gl.glAttachShader(program, shader);
+        gl.glDeleteShader(shader);
+    }
+    if (separable)
+    {
+        gl.glProgramParameteri(program, GL.PROGRAM_SEPARABLE, 1);
+    }
+    gl.glLinkProgram(program);
+    assert.deepEqual(gl.glGetProgramiv(program, GL.LINK_STATUS), [1],
+        gl.glGetProgramInfoLog(program));
+    return program;
+};
+const TINTED = 'uniform vec4 tint; void main() { gl_FragColor = tint; }';
+
+test('a program\'s uniforms are held until it is deleted and nothing runs it, or it links again',
+    ()=>{
+        const { gl, live } = fixture();
+        const stores = ()=>[...live.values()].filter(({ name })=>name === 'gl/uniforms').length;
+        const tint = ()=>[...gl.side.glslExecutable().floats];
+        const tinted = (/** @type {number} */ program, /** @type {number} */ value)=>{
+            gl.glUseProgram(program);
+            gl.uniform(gl.glGetUniformLocation(program, 'tint'), 1, [value, 0, 0, 1], 'f', 4);
+        };
+        const first = programOf(gl, [[GL.FRAGMENT_SHADER, TINTED]]);
+        assert.equal(stores(), 1);
+        gl.glLinkProgram(first);
+        assert.equal(stores(), 1, 'what the link before made went with it');
+        tinted(first, 0.5);
+        gl.glDeleteProgram(first);
+        assert.deepEqual([stores(), ...tint()], [1, 0.5, 0, 0, 1], 'in use, it is drawn with');
+        gl.glUseProgram(0);
+        assert.equal(stores(), 0);
+
+        const [pipeline] = gl.genProgramPipelines(1);
+        const staged = programOf(gl, [[GL.FRAGMENT_SHADER, TINTED]], true);
+        tinted(staged, 0.25);
+        gl.glUseProgram(0);
+        gl.glUseProgramStages(pipeline, 2, staged);
+        gl.glActiveShaderProgram(pipeline, staged);
+        gl.glBindProgramPipeline(pipeline);
+        gl.glDeleteProgram(staged);
+        assert.deepEqual(tint(), [0.25, 0, 0, 1], 'a pipeline runs it still');
+        assert.equal(stores(), 2, 'its own and the pipeline\'s');
+        gl.glUseProgramStages(pipeline, 2, 0);
+        assert.equal(stores(), 2, 'glUniform writes it through the pipeline');
+        gl.glDeleteProgramPipelines([pipeline]);
+        assert.equal(stores(), 0);
+
+        tinted(programOf(gl, [[GL.FRAGMENT_SHADER, TINTED]]), 1);
+        assert.equal(gl.glGetError(), GL.NO_ERROR);
+        gl.destroy();
+        assert.equal(stores(), 0, 'the group went with its last context');
+    });

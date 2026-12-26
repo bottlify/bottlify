@@ -14,7 +14,7 @@
  */
 
 import { copyOnWrite, writtenCopy } from './view-rights.js';
-import { guestPut, viewsOver } from './vfs.js';
+import { guestPut, roomAgain, viewsOver } from './vfs.js';
 
 const PAGE = 4096;
 /** The most of a view compared with its file at once. */
@@ -286,12 +286,13 @@ export function createFileViews(){
                 }
                 const start = Math.max(first * PAGE, from);
                 const stop = Math.min((first + count) * PAGE, end);
-                // Its frames let go of between the two: room is made of them.
-                if (!store(view, files, start, stop - start)
-                    && !(files.makeRoom(view.node) && store(view, files, start, stop - start)))
+                // Its frames let go of between two tries: room is made of them.
+                for (let asked = 1; !store(view, files, start, stop - start); asked++)
                 {
-                    files.sayFull(view.node);
-                    return false;
+                    if (!roomAgain(files, view.node, asked))
+                    {
+                        return false;
+                    }
                 }
                 for (let page = first; page < first + count; page++)
                 {

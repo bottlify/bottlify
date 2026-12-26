@@ -16,11 +16,12 @@
  * rest crosses, as each is called once or on a failure.
  */
 
+import { addSecondNames, MSVCR80_SECOND_NAMES } from './second-names.js';
 import { createByteSwaps } from './bits.js';
 import { guestEntry } from './guest-code.js';
 import { LATER_PRINTERS } from './functions.js';
 import { LATER_HEAP } from './heap.js';
-import { IOINFO_EXPORT, IOINFO_LAYOUTS, settle } from './io.js';
+import { IOINFO_EXPORT, IOINFO_LAYOUTS, O_CREAT, S_PERMISSIONS, settle } from './io.js';
 import { INVALID_CRUNTIME_PARAMETER, INVALID_PARAMETERS, createInvalidParameterRuntime,
     watchedExports } from './invalid-parameter.js';
 import * as inGuest from './inguest.js';
@@ -39,6 +40,7 @@ const EINVAL = 22;
  *           What calls the program's invalid-parameter handler.
  * @property {() => unknown} [currentThread]
  * @property {(values: Record<string, number>) => void} [setRegisters]
+ * @property {string[]} [secondNames]  Its second names, MSVCR80.dll's unless said.
  * @property {string} [library]  The DLL's name, MSVCR80.dll unless said: the
  *           2008 runtime, MSVCR90.dll, is the same table under its own name.
  * @property {(crt: Record<string, any>, fail: (code: number) => number) =>
@@ -148,7 +150,9 @@ export function createMsvcr80Functions(crt, host){
                 return fail(EINVAL);
             }
             guest.set32(out, -1);
-            if (wholeAddress(path) === 0)
+            // A file made for other permissions than to read and write is refused here alone.
+            if (wholeAddress(path) === 0
+                || (flags & O_CREAT) !== 0 && (mode & ~S_PERMISSIONS) !== 0)
             {
                 return fail(EINVAL);
             }
@@ -385,6 +389,7 @@ export function createMsvcr80Functions(crt, host){
         '?what@exception@std@@UEBAPEBDXZ': crt['?what@exception@@UBEPBDXZ'],
     };
     Object.assign(table, createByteSwaps(host), host.later?.(table, fail));
+    addSecondNames(table, host.secondNames ?? MSVCR80_SECOND_NAMES);
     // Every export a call of this runtime: what its functions refuse reaches
     // its handler, where msvcrt.dll's same function answers EINVAL alone.
     return seam ? watchedExports(table, seam.watch, invalid) : table;

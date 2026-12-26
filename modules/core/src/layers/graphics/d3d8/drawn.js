@@ -7,6 +7,7 @@
 import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DSHADE } from './constants.js';
 import { inGuestAlone } from '../internal/held-by.js';
 import { widenGuestBounds } from '../internal/index-bounds.js';
+import { ringTally } from '../seam/ring-tally.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
 const DYNAMIC = 0x200;
@@ -39,6 +40,10 @@ const DYNAMIC = 0x200;
 export function reportDynamicReads(drawsFrom, streams, first, count, indices, startIndex = 0,
     indexCount = 0, indexed = undefined)
 {
+    if (ringTally.on)
+    {
+        ringTally.drew(whatIsWritten(streams, indices));
+    }
     if (indexed && indices && namedRange(streams, count, indices, startIndex, indexCount,
         indexed))
     {
@@ -65,6 +70,18 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
     }
 }
 
+/**
+ * Which of a draw's buffers the program may be writing, in words for a count of draws: one of
+ * none needs the engine's device for no byte of them.
+ *
+ * @param {readonly ({ buffer: any } | undefined)[]} streams @param {any} indices
+ */
+const whatIsWritten = (streams, indices)=>{
+    const vertices = streams.some(stream=>stream?.buffer && mayBeWritten(stream.buffer));
+    const order = !!indices && mayBeWritten(indices);
+    return vertices ? order ? 'vertices and indices' : 'vertices' : order ? 'indices' : 'none';
+};
+
 /** Whether the program may write a buffer now: a dynamic one, or one it holds locked. @param {any} buffer */
 const mayBeWritten = buffer=>(buffer.usage & DYNAMIC) !== 0 || buffer.locks?.count > 0;
 
@@ -81,14 +98,14 @@ const reportClamped = (drawsFrom, buffer, from, to)=>{
 /**
  * Tells `reads` what the processor reads of buffers whose bytes are guest memory's alone
  * (`inGuestAlone`), to make a draw: the indices of one rewritten, and the vertices of points.
- *
  * @param {((address: number, length: number) => void) | undefined} reads
- * @param {Map<number, number>} states  the device's render states @param {number} type  D3DPT
+ * @param {import('../../../system/port.js').Port | undefined} guest @param {number} type  D3DPT
+ * @param {Map<number, number>} states  the device's render states
  * @param {{ buffer: any, offset?: number, stride: number }} stream  the first
  * @param {number} first  the first vertex named @param {number} count  how many may be
  * @param {any} indices @param {number} startIndex @param {number} indexCount
  */
-export function reportProcessorReads(reads, states, type, stream, first, count, indices,
+export function reportProcessorReads(reads, guest, states, type, stream, first, count, indices,
     startIndex, indexCount)
 {
     if (!reads)
@@ -105,7 +122,7 @@ export function reportProcessorReads(reads, states, type, stream, first, count, 
         if (inGuestAlone(indices)
             && (type === D3DPT.TRIANGLESTRIP || type === D3DPT.LINESTRIP))
         {
-            noteStrip(reads, indices, startIndex, indexCount);
+            reportStrip(reads, guest, indices, startIndex, indexCount);
         }
         return;
     }
@@ -139,50 +156,78 @@ const reportRange = (reads, buffer, from, to)=>{
 const indexBytes = indices=>(indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2);
 
 /**
- * A strip the GPU draws as it is, unless WebGPU's restart value is among its indices: whether
- * one is, is looked for when the program next locks the buffer (`namesRestart`), or never.
+ * A strip the GPU draws as it is, unless WebGPU's restart value is among its indices: then it is
+ * rewritten from guest memory where it is played, and is read as any rewritten draw is. The value
+ * is looked for once among what the strips drawn since the last writing lock span.
  *
  * @param {(address: number, length: number) => void} reads
+ * @param {import('../../../system/port.js').Port | undefined} guest
  * @param {any} indices @param {number} startIndex @param {number} indexCount
  */
-const noteStrip = (reads, indices, startIndex, indexCount)=>{
+const reportStrip = (reads, guest, indices, startIndex, indexCount)=>{
     const size = indexBytes(indices);
     const from = startIndex * size;
-    const to = from + indexCount * size;
-    if (indices.locks.count > 0)
+    const to = Math.min(from + indexCount * size, indices.length);
+    // Under a lock its bytes may change with no lock to come.
+    if (indices.locks.count > 0 || !guest || spansRestart(guest, indices, from, to))
     {
-        // Its bytes may change with no lock to come.
         reportRange(reads, indices, from, to);
-        return;
     }
-    const { strips } = indices;
-    strips.from = strips.to > strips.from ? Math.min(strips.from, from) : from;
-    strips.to = Math.max(strips.to, Math.min(to, indices.length));
 };
 
 /**
- * Whether WebGPU's restart value is among the indices of the strips drawn from a buffer since
- * it was last looked for, asked where a lock lets the program write any of them: a strip that
- * names it is rewritten whole from guest memory where it is played, so the program may write
- * there only after that.
+ * Whether the restart value is among the indices the strips drawn from a buffer span, with
+ * `[from, to)` now of them: a strip beside one that names it is taken for one too.
  *
- * @param {import('../../../system/port.js').Port | undefined} guest  none where no strip is
- *     noted: a device that draws elsewhere has one
+ * @param {import('../../../system/port.js').Port} guest
+ * @param {any} buffer @param {number} from @param {number} to
+ */
+const spansRestart = (guest, buffer, from, to)=>{
+    const { strips } = buffer;
+    if (strips.to === 0)
+    {
+        strips.from = from;
+        strips.to = from;
+    }
+    if (from < strips.from)
+    {
+        strips.restarts ||= namesRestart(guest, buffer, from, strips.from);
+        strips.from = from;
+    }
+    if (to > strips.to)
+    {
+        strips.restarts ||= namesRestart(guest, buffer, strips.to, to);
+        strips.to = to;
+    }
+    return strips.restarts;
+};
+
+/** What the strips drawn from an index buffer span, and whether the restart value is there. */
+export const noStrips = ()=>({ from: 0, to: 0, restarts: false });
+
+/**
+ * A lock that lets the program write what the strips drawn span: it is looked through again.
+ *
  * @param {any} buffer @param {number} offset @param {number} size  of the lock, 0 to the end
  */
-export function namesRestart(guest, buffer, offset, size){
-    const { strips } = buffer;
-    const { from, to } = strips;
-    if (!guest || offset >= to || (size !== 0 && offset + size <= from))
+export function forgetStrips({ strips }, offset, size){
+    if (offset < strips.to && (size === 0 || offset + size > strips.from))
     {
-        return false;
+        strips.from = 0;
+        strips.to = 0;
+        strips.restarts = false;
     }
-    strips.from = 0;
-    strips.to = 0;
+}
+
+/**
+ * @param {import('../../../system/port.js').Port} guest
+ * @param {any} buffer @param {number} from @param {number} to
+ */
+const namesRestart = (guest, buffer, from, to)=>{
     const bytes = indexBytes(buffer);
     return guest.foldRuns(buffer.base + from, Math.floor((to - from) / bytes) * bytes,
         bytes === 2 ? restartIn16 : restartIn32, false);
-}
+};
 
 /**
  * @param {boolean} found @param {number} at @param {Uint8Array} bytes  the piece, or what it

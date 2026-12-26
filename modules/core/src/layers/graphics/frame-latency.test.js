@@ -44,7 +44,7 @@ async function hostWith(){
                 describeDrawable: ()=>({ key: 'window', width: 4, height: 4 }),
             }),
         }),
-        kernel: { pumpMemory: ()=>0 },
+        kernel: { pumpMemory: ()=>0, onThreadEnd: ()=>{} },
         bridge: { callGuest: ()=>Promise.resolve(0), callerThread: ()=>null },
         cache: roomy.api,
         // A log of its own, as every layer is handed one.

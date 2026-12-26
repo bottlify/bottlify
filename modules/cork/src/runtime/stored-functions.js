@@ -12,7 +12,7 @@
 
 import { createReader } from '@bottlify/cellar';
 import { atWorkspaceEnd } from '../emit/workspace.js';
-import { unpackRegion } from './cache.js';
+import { UNREADABLE, unpackRegion } from './cache.js';
 import { ModuleFunctions } from './module-functions.js';
 import { compressedLength, inflateInto, unframe } from './record-frame.js';
 
@@ -75,19 +75,14 @@ export function storedFunctions(withBody){
     const functions = new ModuleFunctions();
     /** Its module's bytes, in the thread's room (`roomFor`). @type {Uint8Array | null} */
     let wasm = null;
-    /** Whether the module of that name was one. */
-    let opened = false;
-    /** @param {string} wanted */
-    const open = wanted=>{
-        // One that was not in memory may be by now.
-        if (wanted === name && opened && roomIn === functions)
+    /** Whether the module of that name was one, and whether its record was there to no use. */
+    let opened = false, spoiled = false;
+    /** Reads a record of no use as none: a byte of it wrong is no reason for the thread to end.
+     * @param {Uint8Array} framed */
+    const readIn = framed=>{
+        const length = compressedLength(framed);
+        try
         {
-            return true;
-        }
-        name = wanted;
-        opened = false;
-        return opened = withBody(wanted, framed=>{
-            const length = compressedLength(framed);
             const size = length < 0 ? framed.length - 1 : length;
             const record = roomFor(size, functions).subarray(0, size);
             if (length >= 0)
@@ -99,8 +94,24 @@ export function storedFunctions(withBody){
                 record.set(/** @type {Uint8Array} */ (unframe(framed)));
             }
             wasm = unpackRegion(record)?.module ?? null;
-            return wasm !== null && wasm.length > 0 && functions.open(wasm);
-        }) ?? false;
+            opened = wasm !== null && wasm.length > 0 && functions.open(wasm);
+        }
+        catch {
+            opened = false;
+        }
+        spoiled = !opened;
+        return opened;
+    };
+    /** @param {string} wanted */
+    const open = wanted=>{
+        // One that was not in memory may be by now.
+        if (wanted === name && opened && roomIn === functions)
+        {
+            return true;
+        }
+        name = wanted;
+        opened = spoiled = false;
+        return withBody(wanted, readIn) ?? false;
     };
     return {
         /** A stored module's bytes, lent until another is asked for; null where it is not in
@@ -140,9 +151,10 @@ export function storedFunctions(withBody){
             catch {
                 // Cut short, or bytes of something else: made again.
                 opened = false;
+                spoiled = true;
                 m.functions.length = before;
             }
-            return index < 0 ? 'no module' : { index,
+            return index < 0 ? spoiled ? UNREADABLE : 'no module' : { index,
                 copies: m.functions.length - before > 1 ? index + 1 : -1, words: record.words };
         },
         /** Lets go of the module read last: a batch done, nothing of it is held. */

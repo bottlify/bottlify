@@ -119,7 +119,7 @@ export function createDynamicVerify(guest){
         const entry = storyOf(source);
         return {
             kind, size: source.length, base: (source.base >>> 0).toString(16), from, to,
-            // Which of its storages the buffer was on (`d3d8/storages.js`), -1 without them.
+            // Which of its storages the buffer was on (`DeviceBuffer.storages`), -1 without them.
             storage: Array.isArray(source.storages) ? source.storages.indexOf(source.base) : -1,
             frame: at.frame, draw: at.draw, moves: entry.moves,
             sinceMove: entry.movedAt

@@ -1,0 +1,57 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  Does this browser's interpreter have wasm's widening multiply (i64x2.extmul_low_i32x4_u)? Three
+  modules of a few instructions, each called once: with operands from constants, another
+  instruction (i64x2.mul) with operands loaded from memory, and extmul with operands loaded. Right
+  are 5, 5 and 5. WebKitGTK 2.52.6 with JSC_useWasmIPIntSIMD=1 throws "Unreachable code should not
+  be executed" at the first and ends the page's process at the third; without the switch all three
+  are right. The third runs a second after the others, so that they can be read.
+-->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>extmul probe</title>
+<h1>extmul probe</h1>
+<p><code id="agent"></code></p>
+<pre id="out"></pre>
+<script type="module">
+const say = text=>{ document.getElementById('out').textContent += `${text}\n`; };
+document.getElementById('agent').textContent = navigator.userAgent;
+/** v128.const i32x4 of four words. */
+const words = (...four)=>[0xfd, 12, ...new Uint8Array(Uint32Array.from(four).buffer)];
+/** i32.const at, v128.load. */
+const load = at=>[0x41, at, 0xfd, 0, 4, 0];
+const EXTMUL = [0xfd, 0xde, 1];
+const MUL = [0xfd, 0xd5, 1];
+/** (func (export "f") i32.const 0, the operands, the instruction, v128.store), its memory "m". */
+const module = (operands, instruction)=>{
+    const body = [0, 0x41, 0, ...operands, ...instruction, 0xfd, 11, 4, 0, 0x0b];
+    return new WebAssembly.Module(Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0,
+        1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 5, 3, 1, 0, 1, 7, 9, 2, 1, 109, 2, 0, 1, 102, 0, 0,
+        10, body.length + 2, 1, body.length, ...body]));
+};
+const called = (name, made)=>{
+    const { m, f } = new WebAssembly.Instance(made).exports;
+    new Uint32Array(m.buffer, 16, 8).set([1, 0, 3, 0, 5, 0, 7, 0]);
+    try
+    {
+        f();
+        const answer = new Uint32Array(m.buffer, 0, 1)[0];
+        say(`${name}: ${answer}, ${answer === 5 ? 'right' : 'WRONG, 5 is right'}`);
+    }
+    catch (e){
+        say(`${name}: THREW ${e.message}`);
+    }
+};
+called('extmul of constants', module([...words(1, 0, 3, 0), ...words(5, 0, 7, 0)], EXTMUL));
+called('mul of loaded operands', module([...load(16), ...load(32)], MUL));
+say('extmul of loaded operands: called in a second; nothing after this line is a crash');
+await new Promise(done=>setTimeout(done, 1000));
+called('extmul of loaded operands', module([...load(16), ...load(32)], EXTMUL));
+document.title = 'extmul probe: done';
+</script>
+</html>

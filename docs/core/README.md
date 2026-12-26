@@ -115,7 +115,7 @@ engine's worker (the engine itself only for `host: 'thread'` or `assembleModules
 how long a file is good (`Cache-Control: max-age`, or `Last-Modified`): with neither, a run of two
 processes downloads all of it twice. A file's name carries the hash of its family's contents, so it
 can be served as `immutable`; the files without one
-(`core.js`, `*.worker.js`, `cork/index.js`) change with a release. `cork/` is the build of the `@bottlify/cork`
+(`core.js`, `*.worker.js`, `cork/index-rust.js`) change with a release. `cork/` is the build of the `@bottlify/cork`
 version the package depends on, installed with it. Another cork named by `moduleUrl` must implement
 the same engine contract (its `contract` export); one that does not is refused at start. The FFmpeg video decoder is a subpath,
 `@bottlify/core/video-decoder.wasm`, passed as `media: { wasmBytes }`; without it a program is told

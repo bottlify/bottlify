@@ -252,10 +252,11 @@ const PROCESS = `
                 // A memory has several buffers: the same bytes are what tells it.
                 inCache: seenThrough(served.channel, workerData.joined.shared.memory.buffer),
                 texels: texels.prefix, root: served.prefix });
-            const { word } = await next();
+            const { word, busy } = workerData;
+            await next();
             Atomics.store(word, 0, await root.ask('c', 4096) ? 1 : 2);
             Atomics.notify(word, 0);
-            const { word: busy } = await next();
+            await next();
             Atomics.store(busy, 0, await root.ask('d', 4096) ? 1 : 2);
             await next();
             const released = { texels: await texels.close(), root: await root.close() };
@@ -274,7 +275,10 @@ test('a process in a worker of its own is served names of its own: its scratches
     const system = openLink(a, across.handlers, { words: across.words });
     const serving = system.serve();
     const joined = run.join();
-    const worker = new Worker(PROCESS, { eval: true, workerData: {
+    // Two words the thread says its answers in, handed to it as it is made.
+    const word = new Int32Array(new SharedArrayBuffer(8));
+    const busy = new Int32Array(new SharedArrayBuffer(8));
+    const worker = new Worker(PROCESS, { eval: true, workerData: { word, busy,
         link: import.meta.resolve('@bottlify/cellar'),
         runCache: new URL('./run-cache.js', import.meta.url).href,
         cache: new URL('../layers/cache/module.js', import.meta.url).href,
@@ -323,14 +327,12 @@ test('a process in a worker of its own is served names of its own: its scratches
         assert.equal(run.figures().served, 1);
         // This thread blocked on the worker while the worker asks the keeper: the keeper's
         // thread answers it from inside the wait, or both wait out the deadline.
-        const word = new Int32Array(new SharedArrayBuffer(8));
-        worker.postMessage({ word });
+        worker.postMessage('ask');
         assert.notEqual(waitFor(word, 0, 0, 1, deadlineOf(10_000)), 'timed-out');
         assert.equal(word[0], 1, 'answered');
         // A thread busy with turns of its own, neither waiting nor at its event loop,
         // answers it between them: the worker waits a turn, not a yield.
-        const busy = new Int32Array(new SharedArrayBuffer(8));
-        worker.postMessage({ word: busy });
+        worker.postMessage('ask');
         const until = Date.now() + 10_000;
         while (Atomics.load(busy, 0) === 0 && Date.now() < until)
         {

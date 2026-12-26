@@ -31,6 +31,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { REPO_ROOT, isMain, number, option } from '../lib/common.mjs';
+import { parseSettings, settingsText } from '../lib/settings-option.mjs';
 
 /** Frames with fewer instructions wait for something, and are no measure of the code's speed. */
 const WORKING = 2e6;
@@ -114,10 +115,10 @@ function treeOf(root){
 /** `flag JSON` of a list of arguments with `more` laid under what it says.
  * @param {string[]} flags @param {string} flag @param {object} more */
 function withJson(flags, flag, more){
-    const said = JSON.parse(option(flags, flag, '{}') ?? '{}');
+    const said = parseSettings(option(flags, flag, '{}') ?? '{}');
     const where = flags.indexOf(flag);
     return [...where < 0 ? flags : flags.toSpliced(where, 2), flag,
-        JSON.stringify({ ...more, ...said })];
+        settingsText({ ...more, ...said })];
 }
 
 /** What a run needs to go on by the guest's own clock, whatever the stops.

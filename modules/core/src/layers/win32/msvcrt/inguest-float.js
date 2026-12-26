@@ -58,7 +58,7 @@ const EM_DENORMAL = 0x80000;
 const CHANGEABLE = 0x0008001f | 0x40000 | 0x300 | 0x30000;
 
 /** The x87 control word's bits the translation keeps as they are: the reserved ones. */
-const RESERVED = 0xe0c0;
+export const RESERVED = 0xe0c0;
 
 /** `_fpclass`'s answers. */
 const FPCLASS_SNAN = 0x1;
@@ -126,11 +126,11 @@ export const HARDWARE_PRECISION = Uint16Array.from({ length: 4 },
     (_, index)=>hardwareOf(index << 16) & 0x300);
 
 /** `abstractOf`, through the tables. */
-const readBack = (/** @type {number} */ word)=>EXCEPTIONS[word & 0x3f]
+export const readBack = (/** @type {number} */ word)=>EXCEPTIONS[word & 0x3f]
     | ROUNDING_PRECISION[word >>> 8 & 0xf] | (word & 0x1000) << 6;
 
 /** `hardwareOf`, through the tables. */
-const loadable = (/** @type {number} */ bits)=>HARDWARE_EXCEPTIONS[bits & 0x1f | bits >>> 14 & 0x20]
+export const loadable = (/** @type {number} */ bits)=>HARDWARE_EXCEPTIONS[bits & 0x1f | bits >>> 14 & 0x20]
     | (bits & 0x300) << 2 | HARDWARE_PRECISION[bits >>> 16 & 3] | (bits & 0x40000) >>> 6;
 
 /** The bits a 64-bit process's `_control87` changes: `_MCW_EM`, `_MCW_RC` and `_MCW_DN`. */
@@ -143,13 +143,13 @@ const CHANGEABLE_SSE = 0x0008001f | 0x300 | 0x03000000;
  * `_DN_FLUSH_OPERANDS_SAVE_RESULTS` 0x02000000, flush-to-zero alone
  * `_DN_SAVE_OPERANDS_FLUSH_RESULTS` 0x03000000.
  */
-const readBackSse = (/** @type {number} */ word)=>EXCEPTIONS[word >>> 7 & 0x3f]
+export const readBackSse = (/** @type {number} */ word)=>EXCEPTIONS[word >>> 7 & 0x3f]
     | word >>> 5 & 0x300
     | ((word & 0x8040) === 0x8040 ? 0x01000000 : (word & 0x8040) === 0x40 ? 0x02000000
         : (word & 0x8040) === 0x8000 ? 0x03000000 : 0);
 
 /** The runtime's bits as MXCSR's masks, rounding and denormal bits. */
-const loadableSse = (/** @type {number} */ bits)=>
+export const loadableSse = (/** @type {number} */ bits)=>
     HARDWARE_EXCEPTIONS[bits & 0x1f | bits >>> 14 & 0x20] << 7 | (bits & 0x300) << 5
     | ((bits & 0x03000000) === 0x01000000 ? 0x8040 : (bits & 0x03000000) === 0x02000000 ? 0x40
         : (bits & 0x03000000) === 0x03000000 ? 0x8000 : 0);

@@ -14,7 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { D3DLOCK, D3DPT, D3DRS } from '../d3d8/constants.js';
+import { D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS } from '../d3d8/constants.js';
 import { RESERVE_BYTES } from '../../cache/scratch.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
@@ -119,6 +119,8 @@ async function direct3D(version, refuse, reserved){
             return one;
         };
         const still = buffer(0, 90 * STRIDE, 1);
+        /** Counted while rooms are refused: a query left open has the GPU refuse the frame. */
+        const query = version === 9 ? (ok(device.CreateQuery(9, made)), made.query) : null;
         for (let frame = 0; frame < FRAMES; frame++)
         {
             const from = reads.length;
@@ -135,6 +137,7 @@ async function direct3D(version, refuse, reserved){
             ok(texture.LockRect(0, out, null, 0));
             fill(out.pBits, 16 * out.Pitch, 30 + frame);
             ok(texture.UnlockRect(0));
+            query?.Issue(2);
             for (const [vertices, sampled] of [[still, null], [fresh, texture], [still, texture],
                 [fresh, null]])
             {
@@ -143,9 +146,20 @@ async function direct3D(version, refuse, reserved){
                     : device.SetStreamSource(0, vertices, 0, STRIDE));
                 ok(device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 30));
             }
+            // By index, out of a buffer new each frame too.
+            ok(device.CreateIndexBuffer(60 + frame * 512, D3DUSAGE.DYNAMIC, D3DFMT_INDEX.INDEX16,
+                D3DPOOL.DEFAULT, made));
+            const indices = made.buffer;
+            ok(indices.Lock(0, 0, out, D3DLOCK.DISCARD));
+            fill(out.pBits, 60 + frame * 512, 0);
+            ok(indices.Unlock());
+            ok(version === 8 ? device.SetIndices(indices, 0) : device.SetIndices(indices));
+            ok(version === 8 ? device.DrawIndexedPrimitive(D3DPT.TRIANGLELIST, 0, 1, 0, 10)
+                : device.DrawIndexedPrimitive(D3DPT.TRIANGLELIST, 0, 0, 1, 0, 10));
             // Out of the program's own memory, through the renderer's rings.
             ok(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 10,
                 new Uint8Array(30 * STRIDE).fill(frame), STRIDE));
+            query?.Issue(1);
             ok(device.EndScene());
             const shown = device.Present();
             take();

@@ -32,9 +32,7 @@ const core = [
     { path: 'dist/engine.worker.js', size: 4096 },
     { path: 'dist/worklet.js', size: 4096 },
     { path: 'dist/vendor/manifest.json', size: 64 },
-    { path: 'dist/cork/index.js', size: 4096 },
     { path: 'dist/cork/index-rust.js', size: 4096 },
-    { path: 'dist/cork/translator.worker.js', size: 4096 },
     { path: 'dist/cork/translator-rust.worker.js', size: 4096 },
     { path: 'dist/cork/ahead.worker.js', size: 4096 },
     { path: 'dist/cork/cork-emit-rust-0123ABCD.wasm', size: 900 * 1024 },
@@ -61,6 +59,11 @@ test('a dist without the emitter in Rust, or with a stub of it, fails', ()=>{
     }
 });
 
+test('a dist with the emitter in JavaScript fails', ()=>{
+    assert.deepEqual(packageProblems([...core, { path: 'dist/cork/index.js', size: 4096 }], manifest),
+        ['dist/cork/index.js: brings the emitter in JavaScript, which no run of a package has']);
+});
+
 test('a binary present is held to the size floor', ()=>{
     const files = [...core, { path: 'dist/vendor/video-decoder.wasm', size: 1024 }];
     const problems = packageProblems(files, manifest);
@@ -83,7 +86,7 @@ test('a file the package promises and is not optional still fails', ()=>{
 test('a package without its translator fails', ()=>{
     const files = core.filter(file=>!file.path.startsWith('dist/cork/'));
     const problems = packageProblems(files, manifest);
-    assert.ok(problems.some(problem=>problem.includes('dist/cork/index.js')),
+    assert.ok(problems.some(problem=>problem.includes('dist/cork/index-rust.js')),
         JSON.stringify(problems));
 });
 

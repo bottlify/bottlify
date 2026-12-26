@@ -201,7 +201,7 @@ const floatBits = floats=>[...new Uint32Array(Float32Array.from(floats).buffer)]
  * The whole assembly as a program reaches it, over a recording GPU.
  *
  * @param {{ gdi?: import('./ddraw.js').SurfaceDcServices,
- *     frameQueued?: import('../webgpu/internal/latency.js').FrameQueued }} [assembly]
+ *     frames?: import('../webgpu/internal/latency.js').FrameBound }} [assembly]
  */
 function seamed(assembly = {}){
     const box = machine();
@@ -229,7 +229,7 @@ function seamed(assembly = {}){
             backend,
             createSampler: descriptor=>({ kind: 'sampler', descriptor }),
             divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
-            ...(assembly.frameQueued ? { frameQueued: assembly.frameQueued } : {}),
+            ...(assembly.frames ? { frames: assembly.frames } : {}),
         }),
         divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
         gdi: assembly.gdi,
@@ -337,7 +337,8 @@ test('the window a swap chain shows a frame in is remembered; a test present sho
 });
 
 test('a present held until the GPU takes its frame is remembered when it answers', async()=>{
-    const h = seamed({ frameQueued: ()=>new Promise(resolve=>setTimeout(resolve, 0)) });
+    const h = seamed({ frames: { recorded: ()=>1, submitted(){}, dropped(){},
+        held: ()=>new Promise(resolve=>setTimeout(resolve, 0)) } });
     const { swapChain } = h.createDeviceAndSwapChain();
     h.swapChain(swapChain, 'Present', [0, 0]);
     assert.equal(h.seam.presentedWindow(), null, 'not before the present answers');

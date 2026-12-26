@@ -199,3 +199,9 @@ export function sameViewport(held, given){
     const words = held.depthWords ?? depthWordsOf({ MinZ: a.minDepth, MaxZ: a.maxDepth });
     return words[0] === given.depthWords?.[0] && words[1] === given.depthWords[1];
 }
+
+/** Whether a clip plane is the one held, as floats. @param {ArrayLike<number>} held
+ * @param {ArrayLike<number>} plane */
+export const samePlane = (held, plane)=>Object.is(held[0], Math.fround(plane[0]))
+    && Object.is(held[1], Math.fround(plane[1])) && Object.is(held[2], Math.fround(plane[2]))
+    && Object.is(held[3], Math.fround(plane[3]));

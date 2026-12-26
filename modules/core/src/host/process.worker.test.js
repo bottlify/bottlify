@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { receiveResult } from '../process/result.js';
 import { openProcessWorker } from './process-worker.js';
 import { plainOf } from '../process/report.js';
 import { processDisplay, sendFrames } from '../layers/graphics/remote/pictures.js';
@@ -153,8 +154,9 @@ test('a process that fails during startup reports it over its link', async t=>{
         });
         worker.onLost(reason=>reject(new Error(reason)));
     });
+    const received = receiveResult(()=>link, report=>result(report));
     const { link } = await run.attach(worker.raw, { extra: { options: {}, cache: null },
-        handlers: { process: { result } } });
+        handlers: { process: { result: received.result } } });
     const serving = link.serve();
     try
     {

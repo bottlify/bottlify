@@ -133,6 +133,8 @@ test('EnumObjects hands each pen and brush to the callback until it answers zero
     const machine = painted(1, 1, {
         answer: (entry, args)=>{
             seen.push([...machine.bytes.slice(args[0], args[0] + 16)]);
+            // The buffer is the program's while it is called.
+            machine.bytes.fill(0xcc, args[0], args[0] + 16);
             return --budget > 0 ? 7 : 0;
         },
     });
@@ -149,8 +151,8 @@ test('EnumObjects hands each pen and brush to the callback until it answers zero
     called.length = 0;
     assert.equal(await fns.EnumObjects.handler([dc, 2, 0x401000, 0]), 7);
     assert.equal(called.length, 22, 'sixteen solid brushes, six hatched');
-    assert.deepEqual(seen.at(-1)?.slice(0, 12), [2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0],
-        'the last a black cross-hatch');
+    assert.deepEqual(seen.at(-1), [2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0],
+        'the last a black cross-hatch, its hatch whole in a 64-bit process');
     assert.equal(fns.EnumObjects.handler([dc, 3, 0x401000, 0]), 0, 'no such kind');
     assert.equal(fns.EnumObjects.handler([dc, 1, 0, 0]), 0, 'no callback');
     assert.equal(argBytesOf(fns.EnumObjects), 16);

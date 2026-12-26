@@ -11,6 +11,7 @@
       "/sandbox/drawing-device.mjs": ["./gates/drawing-device.mjs"],
       "/sandbox/gl-stages-draw.mjs": ["./gates/gl-stages-draw.mjs"],
       "/sandbox/gl-texel-draw.mjs": ["./gates/gl-texel-draw.mjs"],
+      "/sandbox/kept-textures-draw.mjs": ["./gates/kept-textures-draw.mjs"],
       "/cork/*": ["../modules/cork/*"]
     }
   },

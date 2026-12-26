@@ -11,7 +11,8 @@
  * runtime carries: a byte is the character of its own value, U+0000 to
  * U+00FF, and a character past that has no byte (EILSEQ). No character takes
  * more than one byte, so a conversion state is never left part-way, and each
- * function that is handed one leaves it zero.
+ * function that is handed one leaves it zero. The conversions of a string that
+ * take a `_locale_t` go by its page (`createLocaleConversions`).
  */
 
 import { EILSEQ, EINVAL, ERANGE } from './globals.js';
@@ -26,6 +27,9 @@ const MAX_STRING = 1 << 20;
 const TRUNCATE = 0xffffffff;
 const STRUNCATE = 80;
 
+/** WideCharToMultiByte's flag against a character that only looks alike. */
+const WC_NO_BEST_FIT_CHARS = 0x400;
+
 const EOF = -1;
 const WEOF = 0xffff;
 
@@ -33,16 +37,19 @@ const WEOF = 0xffff;
 const FAILED = 0xffffffff;
 const INCOMPLETE = 0xfffffffe;
 
+/** @typedef {NonNullable<ReturnType<ReturnType<typeof
+ *     import('../kernel32/locale.js').carriedPages>>>} Page */
+/** @param {string} text */
+const unitsOf = text=>Array.from({ length: text.length }, (_, at)=>text.charCodeAt(at));
+
 /**
  * @typedef {Object} RestartableHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} [errno]
  */
 
-/**
- * @param {RestartableHost} host
- */
-export function createRestartableFunctions(host){
+/** What every conversion here is made of. @param {RestartableHost} host */
+function conversionsOver(host){
     const { guest } = host;
 
     /**
@@ -86,14 +93,6 @@ export function createRestartableFunctions(host){
         return code;
     };
 
-    /** The state a conversion was handed, left zero: no character is ever part-way. */
-    const clear = (/** @type {number} */ state)=>{
-        if (wholeAddress(state) !== 0)
-        {
-            guest.set32(state, 0);
-        }
-    };
-
     /**
      * mbstowcs_s's and wcstombs_s's shared body: the units converted, the
      * terminator counted in `*converted`.
@@ -102,8 +101,11 @@ export function createRestartableFunctions(host){
      * @param {number[]} units  The source up to its terminator.
      * @param {number} count @param {(at: number, units: number[]) => void} write
      * @param {boolean} narrowing  Whether a unit past a byte has no conversion.
+     * @param {(room: number) => number} [fit]  How much of so many units is whole characters.
      */
-    const secure = (converted, destination, size, units, count, write, narrowing)=>{
+    const secure = (converted, destination, size, units, count, write, narrowing,
+        fit = (/** @type {number} */ room)=>room)=>
+    {
         const truncate = (count >>> 0) === TRUNCATE;
         const wanted = truncate ? units : units.slice(0, count >>> 0);
         if ((destination >>> 0) === 0)
@@ -135,13 +137,32 @@ export function createRestartableFunctions(host){
                 setCount(converted, 0);
                 return fail(ERANGE);
             }
-            write(destination, [...wanted.slice(0, (size >>> 0) - 1), 0]);
-            setCount(converted, size >>> 0);
+            const kept = fit((size >>> 0) - 1);
+            write(destination, [...wanted.slice(0, kept), 0]);
+            setCount(converted, kept + 1);
             return STRUNCATE;
         }
         write(destination, [...wanted, 0]);
         setCount(converted, wanted.length + 1);
         return 0;
+    };
+
+    return { setCount, narrowUnits, wideUnits, writeUnits, fail, secure };
+}
+
+/**
+ * @param {RestartableHost} host
+ */
+export function createRestartableFunctions(host){
+    const { guest } = host;
+    const { setCount, narrowUnits, wideUnits, writeUnits, fail, secure } = conversionsOver(host);
+
+    /** The state a conversion was handed, left zero: no character is ever part-way. */
+    const clear = (/** @type {number} */ state)=>{
+        if (wholeAddress(state) !== 0)
+        {
+            guest.set32(state, 0);
+        }
     };
 
     /**
@@ -357,18 +378,10 @@ export function createRestartableFunctions(host){
                     writeUnits, false);
             }),
 
-        /**
-         * And _wcstombs_s_l, whose locale is the C one: mbstowcs_s's answers, and
-         * EILSEQ with an empty buffer for a character past U+00FF.
-         */
+        /** mbstowcs_s's answers, and EILSEQ with an empty buffer for a character past U+00FF. */
         wcstombs_s: cdecl(
             'errno_t wcstombs_s(size_t *converted, char *dest, size_t size, const wchar_t *src, '
                 + 'size_t count)',
-            ([converted, destination, size, source, count])=>
-                wideSecure(converted, destination, size, source, count)),
-        _wcstombs_s_l: cdecl(
-            'errno_t _wcstombs_s_l(size_t *pReturnValue, char *mbstr, size_t sizeInBytes, '
-                + 'const wchar_t *wcstr, size_t count, _locale_t locale)',
             ([converted, destination, size, source, count])=>
                 wideSecure(converted, destination, size, source, count)),
     };
@@ -386,4 +399,109 @@ export function createRestartableFunctions(host){
         return secure(converted, destination, size, wideUnits(source), count,
             (at, bytes)=>guest.setBytes(at, Uint8Array.from(bytes)), true);
     }
+}
+
+/**
+ * The conversions of a whole string that take a locale: by its page, or for the C one as `plain`
+ * does. A character the page has not is EILSEQ, never its best fit.
+ *
+ * @param {RestartableHost & { pageOf: (locale: number) =>
+ *     Page | null,
+ *     plain: (name: string) => (args: number[]) => number }} host
+ */
+export function createLocaleConversions(host){
+    const { guest, pageOf, plain } = host;
+    const { setCount, writeUnits, fail, secure } = conversionsOver(host);
+    /** @param {number} at */
+    const bytesAt = at=>encodeAnsi(guest.cstr(at, MAX_STRING));
+    /** (size_t)-1. */
+    const refused = ()=>{
+        fail(EILSEQ);
+        return -1;
+    };
+    /**
+     * A function by its name with no `_l`, and what it does by the page of the locale it is
+     * given last.
+     *
+     * @param {string} name @param {string} sig
+     * @param {(page: Page, args: number[]) => number} handler
+     */
+    const by = (name, sig, handler)=>[`_${name}_l`, cdecl(sig, args=>{
+        const page = pageOf(wholeAddress(args[args.length - 1]));
+        return page ? handler(page, args.map(wholeAddress)) : plain(name)(args.slice(0, -1));
+    })];
+    return Object.fromEntries([
+        by('wcstombs', 'size_t _wcstombs_l(char *mbstr, const wchar_t *wcstr, size_t count, '
+            + '_locale_t locale)', (page, [destination, source, count])=>{
+            const { bytes, fit, usedDefault } = page.encode(guest.W.read(source),
+                WC_NO_BEST_FIT_CHARS, null);
+            const kept = destination === 0 ? bytes.length : fit(Math.min(count, bytes.length));
+            if (usedDefault(kept))
+            {
+                return refused();
+            }
+            if (destination !== 0)
+            {
+                guest.setBytes(destination, bytes.subarray(0, kept));
+                if (kept === bytes.length && kept < count)
+                {
+                    guest.set8(destination + kept, 0);
+                }
+            }
+            return kept;
+        }),
+        by('mbstowcs', 'size_t _mbstowcs_l(wchar_t *wcstr, const char *mbstr, size_t count, '
+            + '_locale_t locale)', (page, [destination, source, count])=>{
+            const text = page.decode(bytesAt(source), true);
+            if (text === null)
+            {
+                return refused();
+            }
+            if (destination === 0)
+            {
+                return text.length;
+            }
+            const units = unitsOf(text).slice(0, count);
+            writeUnits(destination, units.length < count ? [...units, 0] : units);
+            return units.length;
+        }),
+        by('wcstombs_s', 'errno_t _wcstombs_s_l(size_t *pReturnValue, char *mbstr, '
+            + 'size_t sizeInBytes, const wchar_t *wcstr, size_t count, _locale_t locale)',
+        (page, [converted, destination, size, source, count])=>{
+            if (source === 0 || (destination === 0) !== (size === 0))
+            {
+                setCount(converted, 0);
+                return fail(EINVAL);
+            }
+            const { bytes, fit, usedDefault } = page.encode(guest.W.read(source),
+                WC_NO_BEST_FIT_CHARS, null);
+            const wanted = fit(Math.min(count, bytes.length));
+            if (usedDefault(wanted))
+            {
+                if (destination !== 0)
+                {
+                    guest.set8(destination, 0);
+                }
+                setCount(converted, 0);
+                return fail(EILSEQ);
+            }
+            return secure(converted, destination, size, Array.from(bytes.subarray(0, wanted)),
+                count, (at, units)=>guest.setBytes(at, Uint8Array.from(units)), false, fit);
+        }),
+        by('mbstowcs_s', 'errno_t _mbstowcs_s_l(size_t *pReturnValue, wchar_t *wcstr, '
+            + 'size_t sizeInWords, const char *mbstr, size_t count, _locale_t locale)',
+        (page, [converted, destination, size, source, count])=>{
+            const text = source === 0 ? null : page.decode(bytesAt(source), true);
+            if (text === null)
+            {
+                if (destination !== 0 && size !== 0)
+                {
+                    guest.set16(destination, 0);
+                }
+                setCount(converted, 0);
+                return fail(source === 0 ? EINVAL : EILSEQ);
+            }
+            return secure(converted, destination, size, unitsOf(text), count, writeUnits, false);
+        }),
+    ]);
 }

@@ -21,8 +21,9 @@ function sharedIn(value, at){
     {
         return [];
     }
-    const shared = value instanceof SharedArrayBuffer || value instanceof WebAssembly.Memory
-        || ArrayBuffer.isView(value) && value.buffer instanceof SharedArrayBuffer;
+    const bytes = ArrayBuffer.isView(value) ? value.buffer : value;
+    const shared = value instanceof WebAssembly.Memory
+        || typeof SharedArrayBuffer === 'function' && bytes instanceof SharedArrayBuffer;
     return shared ? [at] : ArrayBuffer.isView(value) || value instanceof ArrayBuffer ? []
         : Object.entries(value).flatMap(([name, one])=>sharedIn(one, `${at}.${name}`));
 }

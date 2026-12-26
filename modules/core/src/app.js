@@ -97,20 +97,24 @@ import { joinedScratches, openRunCache } from './process/run-cache.js';
 import { runPlaces } from './process/run-places.js';
 import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
+import { createAccounts } from './process/accounts.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
 import { HOST_MS, hostNow, readHost } from './system/host-clock.js';
+import { placeSleeps, watchSleeps } from './system/sleeps.js';
 import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.js';
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
+import { onWorkers, withEmitter } from './process/cork-emitter.js';
 import {
-    corkArtifacts, engineVersion, inputRecipient, journalEvents,
+    corkArtifacts, engineVersion, settingProblemsOf, inputRecipient, journalEvents,
     recordFramesOf,
 } from './process/system-host.js';
+import { optionProblems } from './option-shapes.js';
 import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
 import { createLibraryLoader } from './process/library-loader.js';
@@ -850,8 +854,8 @@ async function openTranslationPool(options){
     {
         return null;
     }
-    const wanted = config.translators === undefined
-        && (config.worker ?? (config.feed !== 'slice' && typeof globalThis.Worker === 'function'));
+    const wanted = config.translators === undefined && config.worker !== 'here'
+        && onWorkers(config);
     if (!wanted)
     {
         return null;
@@ -3869,6 +3873,13 @@ export async function runMemoryOf(options){
         threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
+    if (options.sleeps)
+    {
+        // Before any thread joins the run: each is handed the table as it does.
+        const at = placeSleeps(run);
+        watchSleeps(run, at, 'engine');
+        typeof options.sleeps === 'function' && options.sleeps(run.memory, at);
+    }
     return run;
 }
 
@@ -4002,11 +4013,39 @@ function askAhead(options){
 }
 
 /**
+ * The machine every process of the run is on (`AppOptions.machine`): as the caller says, else as
+ * wide as the run's first program. A memory past 2 GiB is a 64-bit Windows's: only there does a
+ * 32-bit program get addresses past 2 GiB, under WOW64. An image that cannot be read here is left
+ * for its own build to refuse.
+ *
+ * @param {AppOptions} options @returns {'x86' | 'amd64'}
+ */
+function firstMachine({ machine, memorySize = 0, executable }){
+    if (machine !== undefined || memorySize > 2 ** 31)
+    {
+        return machine ?? 'amd64';
+    }
+    try
+    {
+        return executable && programImage(executable).bits === 64 ? 'amd64' : 'x86';
+    }
+    catch {
+        return 'x86';
+    }
+}
+
+/**
  * @param {AppOptions} options
  * @param {(close: () => any) => void} onFailure
  * @returns {Promise<any>}
  */
 async function startApp(options, onFailure){
+    const runMachine = firstMachine(options);
+    const stretch = /** @type {any} */ (options.cpu)?.stretch === true;
+    options = { ...options, cork: withEmitter(options.cork, stretch) };
+    // A process of the run has what the run was given, and the run has said it.
+    const wrong = options.run ? [] : optionProblems(options)
+        .concat(await settingProblemsOf(options.cork)); // cold: once a run
     // The Windows the program was made for where the run names none, chosen once for
     // the whole run, so a process it starts runs on the same one.
     /** @type {{ windows: any, because: string, raised?: string }} */
@@ -4074,6 +4113,8 @@ async function startApp(options, onFailure){
     const turn = /** @type {() => Promise<void>} */ (turnBell.turn);
     const nap = napOn(turnBell);
     options = { ...options, run, turn, nap, ...options.onRunMemory?.(run, turn, nap) };
+    // A starter hands the translator's settings back as it had them, with its bell: named again.
+    options.cork = withEmitter(options.cork, stretch);
     // The run's graphics worker joins its memory as every worker of the run does, over a
     // link its frames come back on, which the devices are handed with it.
     if (!options.system && !options.device?.link
@@ -4151,6 +4192,8 @@ async function startApp(options, onFailure){
     {
         events.onAny(options.relay);
     }
+    // cold: once a run
+    wrong.forEach(detail=>events.emit('divergence', { api: 'createApp', detail }));
     if (machineSaid !== null)
     {
         events.emit('divergence', { api: 'machineMemory', detail: machineSaid });
@@ -4429,30 +4472,6 @@ async function startApp(options, onFailure){
     /** What a machine's translator is told where the run lends it its translators. */
     const lentConfig = translationPool ? { worker: true, translators: 0 } : {};
 
-    /**
-     * The machine every process of the run is on (`AppOptions.machine`): as
-     * the caller says, else as wide as the run's first program. A memory past
-     * 2 GiB is a 64-bit Windows's: only there does a 32-bit program get addresses
-     * past 2 GiB, under WOW64. An image that cannot be read here is left for its
-     * own build to refuse.
-     *
-     * @type {'x86' | 'amd64'}
-     */
-    const runMachine = options.machine ?? (()=>{
-        if ((options.memorySize ?? 0) > 2 ** 31)
-        {
-            return 'amd64';
-        }
-        try
-        {
-            return options.executable && programImage(options.executable).bits === 64
-                ? 'amd64' : 'x86';
-        }
-        catch {
-            return 'x86';
-        }
-    })();
-
     // The network is the run's, one link for every process; each process's
     // sockets are a view of it, so what arrives reaches the process it is for.
     // An address space of the embedder's own (an adapter, which binds) is
@@ -4525,6 +4544,17 @@ async function startApp(options, onFailure){
     const images = new WeakMap();
     /** Each machine's process id, as GetCurrentProcessId answers it. @type {WeakMap<any, number>} */
     const processIds = new WeakMap();
+    /** What each process made its processor do, those over too. */
+    const accounts = createAccounts();
+    /** A process of this thread as `accounts` reads it. cold: for a report, and as it ends
+     * @param {any} made */
+    const accountable = made=>({ // cold: the same
+        id: processIds.get(made) ?? programId, image: images.get(made) || imagePath,
+        state: /** @type {'standing' | 'ended'} */ (standing.has(made) ? 'standing' : 'ended'),
+        look: ()=>made.diagnostics('cpu'), // cold: the same
+        gone: ()=>made.executorsGone() });
+    // cold: the same, of those not taken down
+    const accountables = ()=>[...new Set([current, ...processes.values()])].map(accountable);
     /** @type {Set<Promise<unknown>>} */
     const servers = new Set();
     /** @type {Set<{ current: any, main: boolean, service: string | null }>} */
@@ -4681,9 +4711,11 @@ async function startApp(options, onFailure){
      * A process is over: everything its proxies held goes back -- which is
      * what lets a server it was using see its last client go.
      *
-     * @param {any} ended
+     * @param {any} ended @param {number} code
+     * @returns {Promise<() => void>}  told once its machine is taken down
      */
-    const retire = async ended=>{
+    const retire = async(ended, code)=>{
+        const over = accounts.ends(accountable(ended), code);
         standing.delete(ended);
         translationPool?.removeProcess(processIds.get(ended)
             ?? options.processId ?? FIRST_PROCESS_ID);
@@ -4694,6 +4726,7 @@ async function startApp(options, onFailure){
         await classTable.ended(names.get(ended));
         processes.delete(names.get(ended));
         names.delete(ended);
+        return over;
     };
 
     /** @type {any} */
@@ -4841,6 +4874,7 @@ async function startApp(options, onFailure){
      *     diagnostics: (whole?: boolean) => Promise<any>,
      *     profile: (worst: number) => Promise<any>,
      *     input: (event: any, size: { width: number, height: number } | null) => boolean,
+     *     ask: () => Promise<import('./process/accounts.js').RunAccount | null>,
      *     read: (address: number, length: number) => Promise<Uint8Array | null>,
      *     standing: (journal: number) => Promise<{ image: string, diagnostics: any }[]
      *         | null> }>}
@@ -5092,7 +5126,8 @@ async function startApp(options, onFailure){
     ];
 
     const processesBesideParts = processesBeside({
-        across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
+        accounts, across, besides,
+        bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
         events, facade, inWorker, processGone, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
         presenter, replayLogLevels, retire,
@@ -5140,8 +5175,9 @@ async function startApp(options, onFailure){
          * them: this one's, the graphics worker's, each process worker's.
          */
         async report(){
-            const made = { ...await current.report(), windows: { ...chosenWindows,
-                ...folders.length > 0 ? { folders } : {} } };
+            const made = { ...await current.report(), processes: await own.accounts(),
+                windows: { ...chosenWindows,
+                    ...folders.length > 0 ? { folders } : {} } };
             if (!watchingBuffers())
             {
                 return made;
@@ -5152,6 +5188,15 @@ async function startApp(options, onFailure){
             return { ...made, buffers: runBuffers([made.diagnostics,
                 ...found.map(each=>each.diagnostics)]) };
         },
+        /**
+         * What every process of the run made its processor do, standing and ended, and their
+         * sum (`accounts.js`): a launcher's game is in it, whichever thread it runs on.
+         */
+        // cold: for a report
+        accounts: ()=>accounts.read(accountables(), [...standingAcross]),
+        /** The same as this thread ends with its processes: asked before they are taken down,
+         * told by what it returns, after. */
+        lastAccounts: ()=>accounts.leave(accountables()),
         /**
          * The run's translation pool as it stands: its workers, the idle ones,
          * how many work for each process, and its journal of joins and leaves;

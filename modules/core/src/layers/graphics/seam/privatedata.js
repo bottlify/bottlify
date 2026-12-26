@@ -347,9 +347,13 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
          */
         released(object){
             const store = stores.get(object);
+            if (store === undefined)
+            {
+                return;
+            }
             stores.delete(object);
             holders.delete(object);
-            for (const entry of store?.values() ?? [])
+            for (const entry of store.values())
             {
                 forgetBytes(entry);
                 entry.adapter?.release(entry.held ?? undefined);

@@ -89,7 +89,7 @@ export function recordedDirect3D10(factory, options, transport){
         backend: undefined,
         createSampler: undefined,
         // The played side's renderer paces the frames, through the channel.
-        frameQueued: undefined,
+        frames: undefined,
         // What the played device has to say about the program is the whole
         // of it; this one would add what only lacking a renderer makes it say.
         divergence: undefined,

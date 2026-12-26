@@ -101,7 +101,7 @@ async function run(){
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
-    const { thread, openWorker } = graphicsThread({ frames: 'none' });
+    const { thread, openWorker } = graphicsThread({ frames: 'none' }, undefined, { keeps: true });
     try
     {
         const app = await createApp({

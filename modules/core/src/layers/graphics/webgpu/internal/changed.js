@@ -181,7 +181,10 @@ export class PageMarks
         this.first = first;
         this.place = place;
         this.count = count;
-        this.words = new Uint32Array((count + 31) >>> 5);
+        /** A bit a page, 32 a word: one word lies here, more in a list. A buffer of a few pages is
+         * made and let go of by the thousand. */
+        this.word = 0;
+        this.words = count > 32 ? new Int32Array((count + 31) >>> 5) : null;
         /** How many pages are marked. */
         this.size = 0;
         if (all)
@@ -192,12 +195,28 @@ export class PageMarks
 
     /** Every page marked, or none. @param {boolean} all */
     reset(all){
-        this.words.fill(all ? 0xffffffff : 0);
+        this.words?.fill(all ? -1 : 0);
+        this.word = 0;
         this.size = all ? this.count : 0;
         if (all && this.count > 0)
         {
-            this.words[this.words.length - 1] = bitsFrom(0, (this.count - 1) & 31);
+            this.#put((this.count - 1) >>> 5, bitsFrom(0, (this.count - 1) & 31));
         }
+    }
+
+    /** @param {number} at */
+    #get(at){
+        return this.words === null ? this.word : this.words[at];
+    }
+
+    /** @param {number} at @param {number} word */
+    #put(at, word){
+        if (this.words === null)
+        {
+            this.word = word | 0;
+            return;
+        }
+        this.words[at] = word;
     }
 
     /** Marks a page of the buffer; one outside it is not the buffer's. @param {number} page */
@@ -206,10 +225,10 @@ export class PageMarks
         if (at >= 0 && at < this.count)
         {
             const bit = 1 << (at & 31);
-            const word = this.words[at >>> 5];
+            const word = this.#get(at >>> 5);
             if ((word & bit) === 0)
             {
-                this.words[at >>> 5] = word | bit;
+                this.#put(at >>> 5, word | bit);
                 this.size++;
             }
         }
@@ -218,7 +237,7 @@ export class PageMarks
     /** @param {number} page */
     has(page){
         const at = page - this.first;
-        return at >= 0 && at < this.count && (this.words[at >>> 5] & (1 << (at & 31))) !== 0;
+        return at >= 0 && at < this.count && (this.#get(at >>> 5) & (1 << (at & 31))) !== 0;
     }
 
     /**
@@ -231,7 +250,7 @@ export class PageMarks
         const end = Math.min(last - this.first, this.count - 1);
         while (at <= end)
         {
-            const word = set ? this.words[at >>> 5] : ~this.words[at >>> 5];
+            const word = set ? this.#get(at >>> 5) : ~this.#get(at >>> 5);
             const bits = word >>> (at & 31);
             if (bits !== 0)
             {
@@ -255,8 +274,9 @@ export class PageMarks
         {
             const mask = bitsFrom(Math.max(low, word << 5) & 31,
                 Math.min(high, (word << 5) + 31) & 31);
-            this.size += bitsIn(mask & ~this.words[word]);
-            this.words[word] |= mask;
+            const marked = this.#get(word);
+            this.size += bitsIn(mask & ~marked);
+            this.#put(word, marked | mask);
         }
     }
 
@@ -264,7 +284,8 @@ export class PageMarks
     clear(){
         if (this.size > 0)
         {
-            this.words.fill(0);
+            this.words?.fill(0);
+            this.word = 0;
             this.size = 0;
         }
     }
@@ -286,17 +307,19 @@ export class PageMarks
         {
             const mask = bitsFrom(Math.max(low, word << 5) & 31,
                 Math.min(high, (word << 5) + 31) & 31);
-            const taken = this.words[word] & mask;
+            const marked = this.#get(word);
+            const taken = marked & mask;
             if (taken === 0)
             {
                 continue;
             }
-            this.words[word] &= ~mask;
+            this.#put(word, marked & ~mask);
             this.size -= bitsIn(taken);
             if (into)
             {
-                into.size += bitsIn(taken & ~into.words[word]);
-                into.words[word] |= taken;
+                const there = into.#get(word);
+                into.size += bitsIn(taken & ~there);
+                into.#put(word, there | taken);
             }
         }
     }
@@ -327,6 +350,9 @@ const holdsPage = (length, start, low, high)=>Math.max(0, start) >= low
 /** What of one page was sent: `ends`' first `count`, a start and an end a part, sorted, apart.
  * @typedef {{ count: number, ends: number[] }} PageParts */
 
+/** @type {Map<number, PageParts>} */
+const NO_LISTS = new Map();
+
 /** @param {PageParts} parts */
 const emptied = parts=>{
     parts.count = 0;
@@ -337,8 +363,8 @@ const emptied = parts=>{
  */
 export class SentParts {
     constructor(){
-        /** @type {Map<number, PageParts>}  every page held once, those let go of with no part */
-        this.lists = new Map();
+        /** Every page held once, those let go of with no part. @type {Map<number, PageParts>} */
+        this.lists = NO_LISTS;
         /** The pages held. */
         this.size = 0;
     }
@@ -379,6 +405,8 @@ export class SentParts {
         if (parts === undefined)
         {
             parts = { count: 0, ends: [] };
+            // Its own with the first part: a buffer sent whole has none.
+            this.lists = this.lists === NO_LISTS ? new Map() : this.lists;
             this.lists.set(page, parts);
         }
         this.size += Number(parts.count === 0);

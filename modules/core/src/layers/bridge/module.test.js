@@ -82,7 +82,7 @@ async function bridge(record = 0){
                 const id = nextTrap++;
                 return { id, address: 0x00900000 + id * 16 };
             },
-            awaitedCalls: ()=>[{ id: nextTrap - 1, calls: 2, ms: 3, longestMs: 2 }],
+            awaitedAnswers: ()=>null,
             /** @param {any} fn */
             onTrap: fn=>{
                 onTrap = fn;
@@ -182,8 +182,8 @@ test('each suspended thread keeps its own call frame through the answer', async(
     machine.trap(id, machine.worker, WORKER.top - 0x100);
     assert.equal(machine.api.waitingOnHost(), 2);
     assert.notEqual(calls[0], calls[1]);
-    assert.equal(/** @type {any} */ (machine.main).hostCalls[0], calls[0]);
-    assert.equal(/** @type {any} */ (machine.worker).hostCalls[0], calls[1]);
+    assert.equal(/** @type {any} */ (machine.main).hostCalls.items[0], calls[0]);
+    assert.equal(/** @type {any} */ (machine.worker).hostCalls.items[0], calls[1]);
     await settle();
     assert.equal(machine.api.waitingOnHost(), 0);
     assert.deepEqual(machine.resumed.map(where=>where.esp), [MAIN.top - 0xf8, WORKER.top - 0xf8]);
@@ -572,10 +572,7 @@ test('the diagnostics table carries the last 256 calls in detail, not the whole 
         machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
     }
     await settle();
-    const { recentDetailed: detailed, awaited } = /** @type {any} */ (
-        bridgeModule.diagnostics()).whole();
-    // What the other executors waited in, by the name this layer has for it.
-    assert.deepEqual(awaited, ['TEST.dll!Often 2 calls 3.0ms, the longest 2.00ms']);
+    const detailed = /** @type {any} */ (bridgeModule.diagnostics()).whole().recentDetailed;
     assert.equal(detailed.length, 256);
     assert.equal(detailed.at(-1).name, 'TEST.dll!Often');
     await bridgeModule.dispose();

@@ -68,8 +68,7 @@ import { compressedDigest, compressedDigests, imageDigests, imageTimes, keptImag
     pixelDigests } from './texel-digests.js';
 import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
-import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
-import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
+import { createCommandReader, placeCommandRing, pointThread } from '../seam/shadow.js';
 import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
     GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS, SHADOW
 } from '../seam/block.js';
@@ -82,6 +81,7 @@ import { READS_STORES } from './context-arrays.js';
 import { labelAt } from '../internal/guest-text.js';
 import { toBase64 } from '../../../system/base64.js';
 import { sourceAt } from '../internal/guest-span.js';
+import { sizedList } from '../internal/sized-list.js';
 import { wholeAddress } from '../../../system/address.js';
 import { utf8 } from '../../../system/text.js';
 
@@ -511,6 +511,8 @@ const LIST_TYPES = new Map([
  * @property {() => void} [presented]  Told of every frame a program swaps.
  * @property {() => number} [currentThread]
  * @property {() => number} [currentTeb]
+ * @property {(listener: (thread: { id: number, teb: number }) => void) => void} [onThreadEnd]
+ *           `listener` told of each thread that ends, its TEB still there
  * @property {(teb: number) => boolean} [threadStands]  whether the thread of a TEB runs nowhere
  *     now and stands inside no routine of the ring's; not given, any may run
  *           The calling thread's TEB, where the routines of the command ring
@@ -923,6 +925,7 @@ export function createOpengl(services){
             unsure: false, wrong: true, failed: 0,
             pointers: new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS) };
         guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
+        guest.set32(block + GL_REPEATS.STAMP, GL_REPEATS.NONE);
         rings.set(context, entry);
         return entry;
     };
@@ -968,7 +971,8 @@ export function createOpengl(services){
             }
             if (own)
             {
-                doubts.settle(own, context.takeError(), ringCalls !== calls);
+                doubts.settle(own, context.takeError(), ringCalls !== calls,
+                    context.errorCause());
                 if (services.verifyBlock && !own.wrong && !context.listOpen)
                 {
                     verifyWords(guest, own.block, context,
@@ -981,13 +985,12 @@ export function createOpengl(services){
      * An error on the context taken over by its ring's doubts, so that a later one is seen.
      *
      * @param {import('./doubts.js').Doubted} ring @param {any} context
-     * @param {string} [name]  the call that raised it
      */
-    const takeError = (ring, context, name = 'the host')=>{
+    const takeError = (ring, context)=>{
         const error = context.takeError();
         if (error !== GL.NO_ERROR)
         {
-            doubts.failure(ring, error, name);
+            doubts.failure(ring, error, context.errorCause());
         }
     };
     /**
@@ -1092,7 +1095,7 @@ export function createOpengl(services){
      * calling thread's context as the context holds it, after each entry into
      * the host: the routines keep it only for the calls they take.
      */
-    const publishSources = (stand = false, name = 'the host')=>{
+    const publishSources = (stand = false)=>{
         const context = current();
         const ring = context ? rings.get(context) : undefined;
         if (ring !== undefined)
@@ -1110,7 +1113,7 @@ export function createOpengl(services){
             }
             stampRepeats(ring, context);
             ring.wrong = false;
-            takeError(ring, context, name);
+            takeError(ring, context);
         }
     };
     /**
@@ -1130,7 +1133,7 @@ export function createOpengl(services){
             ring.stamp++;
             repeatsForgotten++;
         }
-        STAMP[0] = context.listOpen ? 0 : ring.stamp;
+        STAMP[0] = context.listOpen ? GL_REPEATS.NONE : ring.stamp;
         writeChanged(ring, GL_REPEATS.STAMP, STAMP);
     };
     /**
@@ -1153,7 +1156,11 @@ export function createOpengl(services){
             }
         }
         const ring = context ? ringOf(context) : null;
-        guest.set32(teb + TEB_GL_CONTEXT, ring?.block ?? 0);
+        if (!pointThread(guest, teb, ring?.block ?? 0))
+        {
+            services.divergence?.('OpenGL', 'a context\'s block has no command ring for its'
+                + ' thread\'s routines: each of its calls enters the engine');
+        }
         if (context && ring)
         {
             tebsOf.set(context, teb);
@@ -1174,7 +1181,7 @@ export function createOpengl(services){
             if (ring && guest.u32(ring.block + GL_DOUBT.SHARED) !== shared)
             {
                 // What another wrote of a program both have is not in this one's table.
-                guest.set32(ring.block + GL_REPEATS.STAMP, 0);
+                guest.set32(ring.block + GL_REPEATS.STAMP, GL_REPEATS.NONE);
                 ring.wrong = true;
                 guest.set32(ring.block + GL_DOUBT.SHARED, shared);
                 ring.proved = true;
@@ -1535,6 +1542,32 @@ export function createOpengl(services){
      * @returns {number}
      */
     const answer = result=>(typeof result === 'number' ? result : 0);
+    /** Names a context generated, into the program's memory where it gave some.
+     * @param {number} out @param {number[] | undefined} names */
+    const namesInto = (out, names)=>{
+        if (names !== undefined && names.length > 0 && wholeAddress(out) !== 0)
+        {
+            guest.set32s(wholeAddress(out), names);
+        }
+        return 0;
+    };
+    /** @type {number[][]} */
+    const nameLists = [];
+    /**
+     * The names a program deletes, in a list filled again by the next such call: who is given
+     * it keeps none.
+     *
+     * @param {number} list @param {number} count
+     */
+    const namesAt = (list, count)=>{
+        const at = wholeAddress(list);
+        const names = sizedList(nameLists, count > 0 && at !== 0 ? count : 0);
+        for (let k = 0; k < names.length; k++)
+        {
+            names[k] = guest.u32(at + k * 4);
+        }
+        return names;
+    };
     /**
      * An answer written once it is there: the drawing side's comes later (`ANSWERED`).
      *
@@ -1876,6 +1909,22 @@ export function createOpengl(services){
         return 1;
     };
 
+    services.onThreadEnd?.(({ id, teb })=>{
+        if (!wgl.threadEnded(id))
+        {
+            return;
+        }
+        for (const [context, at] of tebsOf)
+        {
+            if (at === teb)
+            {
+                pointThread(guest, teb, 0);
+                tebsOf.delete(context);
+                noteShared();
+            }
+        }
+    });
+
     /**
      * wglMakeCurrent, and wglMakeContextCurrentARB with a DC to read from.
      *
@@ -2034,7 +2083,7 @@ export function createOpengl(services){
             const teb = tebsOf.get(context);
             if (teb !== undefined)
             {
-                guest.set32(teb + TEB_GL_CONTEXT, 0);
+                pointThread(guest, teb, 0);
                 tebsOf.delete(context);
                 noteShared();
             }
@@ -2329,15 +2378,10 @@ export function createOpengl(services){
 
         // --- texture objects ---
 
-        glGenTextures: ([count, out])=>call(context=>{
-            const names = context.glGenTextures(count | 0);
-            if (names.length > 0 && wholeAddress(out) !== 0)
-            {
-                guest.set32s(wholeAddress(out), names);
-            }
-        }),
+        glGenTextures: ([count, out])=>
+            namesInto(out, current()?.glGenTextures(count | 0)),
         glDeleteTextures: ([count, list])=>answer(current()?.glDeleteTextures(
-            (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0) : [])),
+            namesAt(list, count | 0))),
         glBindTexture: ([target, name])=>
             answer(current()?.glBindTexture(target >>> 0, name >>> 0)),
         glIsTexture: ([name])=>current()?.glIsTexture(name >>> 0) ?? GL.FALSE,
@@ -2472,15 +2516,10 @@ export function createOpengl(services){
 
         // --- GL_ARB_vertex_buffer_object ---
 
-        glGenBuffersARB: ([count, out])=>call(context=>{
-            const names = context.glGenBuffersARB(count | 0);
-            if (names.length > 0 && wholeAddress(out) !== 0)
-            {
-                guest.set32s(wholeAddress(out), names);
-            }
-        }),
+        glGenBuffersARB: ([count, out])=>
+            namesInto(out, current()?.glGenBuffersARB(count | 0)),
         glDeleteBuffersARB: ([count, list])=>answer(current()?.glDeleteBuffersARB(
-            (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0) : [])),
+            namesAt(list, count | 0))),
         glBindBufferARB: ([target, name])=>
             answer(current()?.glBindBufferARB(target >>> 0, name >>> 0)),
         glIsBufferARB: ([name])=>current()?.glIsBufferARB(name >>> 0) ?? GL.FALSE,
@@ -2499,15 +2538,10 @@ export function createOpengl(services){
 
         // --- GL_ARB_vertex_program and GL_ARB_fragment_program ---
 
-        glGenProgramsARB: ([count, out])=>call(context=>{
-            const names = context.glGenProgramsARB(count | 0);
-            if (names.length > 0 && wholeAddress(out) !== 0)
-            {
-                guest.set32s(wholeAddress(out), names);
-            }
-        }),
+        glGenProgramsARB: ([count, out])=>
+            namesInto(out, current()?.glGenProgramsARB(count | 0)),
         glDeleteProgramsARB: ([count, list])=>answer(current()?.glDeleteProgramsARB(
-            (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0) : [])),
+            namesAt(list, count | 0))),
         glIsProgramARB: ([name])=>current()?.glIsProgramARB(name >>> 0) ?? GL.FALSE,
         glBindProgramARB: ([target, name])=>
             answer(current()?.glBindProgramARB(target >>> 0, name >>> 0)),
@@ -3077,7 +3111,7 @@ export function createOpengl(services){
                 }
                 finally
                 {
-                    publishSources(stand, name);
+                    publishSources(stand);
                 }
             }
             untilTimed = TIMED_EVERY;
@@ -3090,7 +3124,7 @@ export function createOpengl(services){
             }
             finally
             {
-                publishSources(stand, name);
+                publishSources(stand);
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }

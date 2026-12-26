@@ -279,6 +279,8 @@ export function channelSpace(joined, { channel, prefix }, { pages, identity } = 
         prefix,
         /** The bodies this owner holds, as it counts them. */
         held: ()=>held.size,
+        /** Its calls the keeper's thread was a second and more to answer (Cellar's). */
+        slowCalls: ()=>client.pageCalls(),
         /** The memory it holds (`space.hold`), as it counts it. */
         holding: ()=>holdingOf(holds),
         /**

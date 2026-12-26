@@ -25,6 +25,9 @@ export async function openWorker(url, name){
             raw: worker,
             post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
                 worker.postMessage(message, transfer),
+            // cold: heard from once, as it is opened
+            onMessage: (/** @type {(data: any) => void} */ handler)=>worker.addEventListener(
+                'message', /* cold: the same */ (/** @type {any} */ event)=>handler(event.data)),
             // What its worker threw and nothing caught is its loss, not the run's: unhandled,
             // a page's worker hands it on to the thread that made it, which it ended.
             onLost: (/** @type {(reason: string) => void} */ handler)=>worker.addEventListener(
@@ -43,6 +46,7 @@ export async function openWorker(url, name){
         raw: worker,
         post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
             worker.postMessage(message, transfer),
+        onMessage: (/** @type {(data: any) => void} */ handler)=>void worker.on('message', handler),
         onLost: (/** @type {(reason: string) => void} */ handler)=>{
             worker.on('error', error=>handler(error?.stack ?? String(error)));
             worker.on('exit', code=>handler(`the worker exited (${code})`));

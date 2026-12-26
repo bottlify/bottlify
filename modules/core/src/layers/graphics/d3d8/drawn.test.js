@@ -6,8 +6,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createIndexRanges, namesRestart, noIndexReads, reportDynamicReads } from './drawn.js';
-import { D3DFMT_INDEX } from './constants.js';
+import {
+    createIndexRanges, forgetStrips, noIndexReads, noStrips, reportDynamicReads,
+    reportProcessorReads,
+} from './drawn.js';
+import { D3DFMT_INDEX, D3DPT } from './constants.js';
+import { ringPlay, ringTally } from '../seam/ring-tally.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const DYNAMIC = 0x200;
@@ -281,16 +285,18 @@ test('a write forgets the index ranges on its pages and no other', ()=>{
     assert.deepEqual([0, 1, 2, 1].map(draw), [0, 300, 0, 0]);
 });
 
-test('a lock that lets the program write any of the strips drawn looks through them all for the'
-    + ' restart value', ()=>{
+test('the indices of strips are handed over where the restart value is among what the strips drawn'
+    + ' since a writing lock span, and looked through once', ()=>{
     const draw = random(9);
     const next = { below: (/** @type {number} */ n)=>Math.floor(draw() * n) };
     const ram = new Uint8Array(0x20000);
     const views = portOver(ram);
+    let looked = 0;
     /** Memory that hands each page as a place in the bytes it lies in. @type {any} */
     const places = { ...views };
     /** @param {number} address @param {number} length @param {any} take @param {any} state */
     places.foldRuns = (address, length, take, state)=>{
+        looked += length;
         for (let at = 0; at < length;)
         {
             const part = Math.min(length - at, 0x1000 - (address + at) % 0x1000);
@@ -300,31 +306,88 @@ test('a lock that lets the program write any of the strips drawn looks through t
         return state;
     };
     const base = 0x10000;
+    const length = 9000;
     let named = 0;
-    for (let round = 0; round < 3000; round++)
+    let clean = 0;
+    for (let round = 0; round < 400; round++)
     {
         const wide = next.below(2) === 1;
         const bytes = wide ? 4 : 2;
-        const length = 9000;
-        ram.fill(1, base, base + length);
-        const strips = { from: next.below(1000) * bytes, to: 0 };
-        strips.to = strips.from + (1 + next.below(1200)) * bytes;
-        const at = next.below(length / bytes) * bytes;
-        ram.fill(0xff, base + at, base + at + bytes);
-        // Half of the value, and one lying across two indices: neither names it.
-        ram.fill(0xff, base + 8000 + bytes / 2, base + 8000 + bytes * 3 / 2);
-        const offset = next.below(length);
-        const size = next.below(4) === 0 ? 0 : 1 + next.below(length - offset);
-        const end = size === 0 ? length : offset + size;
-        const touched = offset < strips.to && end > strips.from;
-        const wanted = touched && at >= strips.from && at < strips.to;
-        const buffer = { base, length, strips: { ...strips },
+        const buffer = { base, length, usage: 0, pool: 1, locks: { count: 0 }, strips: noStrips(),
             format: wide ? D3DFMT_INDEX.INDEX32 : D3DFMT_INDEX.INDEX16 };
-        const found = namesRestart(round % 2 ? views : places, buffer, offset, size);
-        assert.equal(found, wanted, `${round}: ${at} of ${bytes} in ${strips.from}-${strips.to},`
-            + ` locked ${offset}-${end}`);
-        assert.deepEqual(buffer.strips, touched ? { from: 0, to: 0 } : strips);
-        named += Number(found);
+        let at = 0;
+        const write = ()=>{
+            ram.fill(1, base, base + length);
+            at = next.below(length / bytes) * bytes;
+            ram.fill(0xff, base + at, base + at + bytes);
+            // Half of the value, and one lying across two indices: neither names it.
+            ram.fill(0xff, base + bytes / 2, base + bytes * 3 / 2);
+        };
+        write();
+        let from = 0;
+        let to = 0;
+        looked = 0;
+        for (let step = 0; step < 12; step++)
+        {
+            if (next.below(4) === 0)
+            {
+                // A lock past what was drawn leaves it as it was; any other has it looked at anew.
+                const offset = next.below(length);
+                const size = next.below(4) === 0 ? 0 : 1 + next.below(length - offset);
+                forgetStrips(buffer, offset, size);
+                if (offset < to && (size === 0 || offset + size > from))
+                {
+                    write();
+                    from = 0;
+                    to = 0;
+                    looked = 0;
+                }
+                continue;
+            }
+            const start = next.below(1000);
+            const count = 1 + next.below(1200);
+            from = to === 0 ? start * bytes : Math.min(from, start * bytes);
+            to = Math.max(to, Math.min((start + count) * bytes, length));
+            /** @type {number[][]} */
+            const read = [];
+            reportProcessorReads((...one)=>void read.push(one), round % 2 ? views : places,
+                new Map(), D3DPT.TRIANGLESTRIP, { buffer: null, stride: 0 }, 0, 0, buffer,
+                start, count);
+            const wanted = at >= from && at < to;
+            assert.deepEqual(read, wanted ? [[base + start * bytes,
+                Math.min(count * bytes, length - start * bytes)]] : [],
+            `${round}.${step}: ${at} of ${bytes} in ${from}-${to}`);
+            assert.ok(looked <= to - from, 'nothing is looked at twice');
+            named += Number(wanted);
+            clean += Number(!wanted);
+        }
     }
-    assert.ok(named > 100 && named < 2900, `${named} named it`);
+    assert.ok(named > 100 && clean > 100, `${named} named it, ${clean} did not`);
+});
+
+test('a count of draws tells which of their buffers the program may be writing', ()=>{
+    const kept = { usage: 0, length: 64, base: 0 };
+    const written = { usage: DYNAMIC, length: 64, base: 0 };
+    const locked = { usage: 0, length: 64, base: 0, locks: { count: 1 } };
+    /** @param {any[]} buffers @param {any} [indices] */
+    const drawn = (buffers, indices)=>reportDynamicReads(()=>{},
+        buffers.map(buffer=>({ buffer, stride: 16 })), 0, 1, indices, 0, 3);
+    drawn([written]);
+    ringPlay(true);
+    try
+    {
+        drawn([kept]);
+        drawn([kept, null], kept);
+        drawn([kept, written], kept);
+        drawn([kept], locked);
+        drawn([written], written);
+        assert.deepEqual(ringTally.draws, { none: 2, vertices: 1, indices: 1,
+            'vertices and indices': 1 });
+    }
+    finally
+    {
+        ringPlay(false);
+    }
+    drawn([kept]);
+    assert.deepEqual(ringTally.draws, {}, 'off, none is counted');
 });

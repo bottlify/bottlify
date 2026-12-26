@@ -26,6 +26,7 @@
  * saying why, and the read with it.
  */
 
+import { putPart } from '../../../system/put.js';
 import { ErrorCode, fsError } from './errors.js';
 import { URGENT, keptForRead } from './urgent.js';
 import { foldName } from './paths.js';
@@ -96,7 +97,7 @@ export function createSessionSource(files, options){
      * @param {import('./memory-store.js').Put} put @param {number} into
      */
     const handOut = (index, from, to, put, into)=>kept.with(String(index), body=>{
-        put(body.subarray(from, to), into);
+        putPart(put, body, from, to - from, into);
         return true;
     }, { wait: true }) === true;
 

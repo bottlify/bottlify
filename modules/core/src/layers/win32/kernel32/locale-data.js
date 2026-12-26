@@ -256,6 +256,35 @@ const languageOf = (tag, language, rest, region)=>{
     }
 };
 
+/** @type {{ language: Intl.DisplayNames, region: Intl.DisplayNames } | null} */
+let inEnglish = null;
+/**
+ * What a specific locale is called in English, and Windows' three letters for its language and
+ * its country, with none of the rest a locale answers: for whoever looks one up by them.
+ *
+ * @param {Locale} locale
+ */
+export function englishNames(locale){
+    const [language, ...rest] = locale.name.split('_')[0].split('-');
+    const region = rest.find(part=>/^([A-Z]{2}|\d{3})$/.test(part)) ?? '';
+    const tag = locale.name.split('_')[0];
+    inEnglish ??= { language: new Intl.DisplayNames('en', { type: 'language',
+        languageDisplay: 'standard' }), region: new Intl.DisplayNames('en', { type: 'region' }) };
+    const called = (/** @type {Intl.DisplayNames} */ by, /** @type {string} */ code)=>{
+        try
+        {
+            return by.of(code) ?? code;
+        }
+        catch {
+            return code;
+        }
+    };
+    return { language: called(inEnglish.language, languageOf(tag, language, rest, region)),
+        country: region === '' ? '' : called(inEnglish.region, region),
+        languageLetters: LANGUAGE_ABBREVIATIONS.get(tag) ?? language.toUpperCase(),
+        countryLetters: REGION_ALPHA3.get(region) ?? region };
+}
+
 /**
  * A locale's answers, its identity from the table and the rest from the
  * platform; en-US's where the platform has nothing to say.
@@ -304,7 +333,7 @@ function derive(locale){
         const standard = /** @type {const} */ ({ type: 'language', languageDisplay: 'standard' });
         const english = new Intl.DisplayNames('en', standard);
         const native = new Intl.DisplayNames(tag, standard);
-        const englishLanguage = english.of(languageTag) ?? language;
+        const englishLanguage = englishNames(locale).language;
         strings.set(T.SENGLANGUAGE, englishLanguage);
         strings.set(T.SLOCALIZEDLANGUAGENAME, englishLanguage);
         strings.set(T.SNATIVELANGNAME, native.of(languageTag) ?? englishLanguage);
@@ -326,9 +355,8 @@ function derive(locale){
     try
     {
         const intlTag = `${tag}-u-nu-latn`;
-        const englishRegion = new Intl.DisplayNames('en', { type: 'region' });
         const nativeRegion = new Intl.DisplayNames(tag, { type: 'region' });
-        const country = region === '' ? '' : englishRegion.of(region) ?? region;
+        const { country } = englishNames(locale);
         strings.set(T.SENGCOUNTRY, country);
         strings.set(T.SCOUNTRY, country);
         strings.set(T.SNATIVECTRYNAME, region === '' ? '' : nativeRegion.of(region) ?? country);

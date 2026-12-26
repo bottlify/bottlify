@@ -28,7 +28,7 @@ import { REPO_ROOT, isMain } from '../lib/common.mjs';
 
 const BASELINE = new URL('./rare-closures-baseline.json', import.meta.url);
 /** Where a function may be called for every call, draw, block or turn of the program's. */
-const HOT = ['modules/core/src/layers/{memory,cpu,bridge,kernel,filesystem,graphics,audio}',
+export const HOT = ['modules/core/src/layers/{memory,cpu,bridge,kernel,filesystem,graphics,audio}',
     'modules/core/src/layers/win32/{common,kernel32,ntdll,msvcrt,gdi32,user32}',
     // The engine's own loop, its waits and what it is fed by.
     'modules/core/src/app.js', 'modules/core/src/{process,host}',
@@ -37,10 +37,11 @@ const HOT = ['modules/core/src/layers/{memory,cpu,bridge,kernel,filesystem,graph
 const ADVICE = 'a scope made at every call for a closure made only sometimes, a list to set'
     + ' variables from, or an empty default: put the rare road into a function of its own, set the'
     + ' variables one by one, make the default once';
-const NOT_SHIPPED = /\.(?:i?test|fixture|setup|preload)\.js$|\/testing\/|\.x(?:86|64)\.js$/;
+export const NOT_SHIPPED = /\.(?:i?test|fixture|setup|preload)\.js$|\/testing\/|\.x(?:86|64)\.js$/;
 /** A function called to make the functions it holds, by its name. */
 const FACTORY = /^(?:create|open|make|build|install|register|place|define|start)/;
 const FUNCTION = /Function/;
+const ARROW = 'ArrowFunctionExpression';
 /** The children of a node that are not always reached when it is. @type {Record<string, string[]>} */
 const SOMETIMES = { IfStatement: ['consequent', 'alternate'], LogicalExpression: ['right'],
     ConditionalExpression: ['consequent', 'alternate'], SwitchCase: ['consequent', 'test'],
@@ -125,9 +126,26 @@ export function rareClosures(text){
         loc: true });
     /** @type {{ line: number, what: string }[]} */
     const found = [];
+    /** The outermost arrows in a function that read its `this`. @type {Map<any, Set<any>>} */
+    const caughtThis = new Map();
+    /** @param {any} node */
+    const noteThis = node=>{
+        let arrow = null;
+        let owner = node.parent;
+        while (owner !== null && (!FUNCTION.test(owner.type) || owner.type === ARROW))
+        {
+            arrow = owner.type === ARROW ? owner : arrow;
+            owner = owner.parent;
+        }
+        if (owner !== null && arrow !== null)
+        {
+            caughtThis.set(owner, (caughtThis.get(owner) ?? new Set()).add(arrow));
+        }
+    };
     /** @param {any} node @param {any} parent */
     const link = (node, parent)=>{
         node.parent = parent;
+        node.type === 'ThisExpression' && noteThis(node);
         const what = madeEachCall(node);
         if (what !== null)
         {
@@ -153,8 +171,9 @@ export function rareClosures(text){
         {
             continue;
         }
-        /** The closures written in this function that catch a variable of it. @type {Set<any>} */
-        const closures = new Set();
+        /** The closures written in this function that catch a variable of it, or its `this`.
+         * @type {Set<any>} */
+        const closures = new Set(caughtThis.get(block));
         for (const { defs, references } of scope.variables)
         {
             for (const { identifier } of defs.length > 0 ? references : [])

@@ -126,7 +126,13 @@ function richEdit(source, step = 7, pointerSize = 4){
             return 0;
         },
     };
-    const definitions = createRichEditControls(host, toolkit);
+    const definitions = createRichEditControls(host, /** @type {any} */ ({ ...toolkit,
+        /** @type {(record: any, from: number, to: number, text: string) => void} */
+        replaceText: (record, from, to, text)=>{
+            record.title = record.title.slice(0, from) + text + record.title.slice(to);
+        },
+        rememberUndo: ()=>{},
+    }));
     const record = { hwnd: 0x40, title: '' };
     const STREAM = 0x100;
     guest.setPtr(STREAM, 0x1234);
