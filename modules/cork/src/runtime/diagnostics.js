@@ -219,6 +219,8 @@ export function createDiagnostics(state){
         predictDue: 0, predictNoShare: 0, predictReformsOut: 0, predictNotFormed: 0,
         predictNoRegion: 0, predictHeld: 0, predictQuiet: 0,
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
+        // Modules the wasm engine refused, and the regions they were refused for.
+        refusedModules: 0, refusedRegions: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
         formedApart: 0, formedOther: 0, absorbed: 0,
@@ -903,6 +905,8 @@ export function createDiagnostics(state){
             factBytes: rt.facts.bytes(),
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
+            refusedModules: counts.refusedModules,
+            refusedRegions: counts.refusedRegions,
             formedApart: counts.formedApart,
             formedOther: counts.formedOther,
             // Regions that gave way to a larger one with all of their entries.
