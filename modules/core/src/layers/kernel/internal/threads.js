@@ -2023,6 +2023,11 @@ export function createScheduler(options){
      */
     let dweller = null;
     let dwellsOn = 0;
+    /** The windows running through which it called the host more often than `HOST_BOUND`. */
+    let windowsBound = 0;
+    /** Whether `thread` calls the host too often to run elsewhere. @param {any} thread */
+    const hostBound = thread=>thread.crossSeen === true
+        && threadFields.numbers(thread)[CROSS] > HOST_BOUND;
     let dwellerMoves = 0;
     /** The one that may be it, and for how many windows; the windows it no longer filled.
      * @type {any} */
@@ -2042,6 +2047,16 @@ export function createScheduler(options){
         }
         return Math.min(ran, took);
     };
+    /**
+     * Whether `thread` called the host more often than `HOST_BOUND` through the window: not at its
+     * last moment, a burst's. By the time it ran, as a slice still out has told no instructions.
+     * @param {any} thread @param {number} at @param {number} took
+     */
+    const boundInWindow = (thread, at, took)=>{
+        const row = threadFields.numbers(thread);
+        return thread.crossings - row[WINDOW_CROSSED]
+            > ranInWindow(thread, at, took) * row[RATE] * HOST_BOUND;
+    };
     /** @param {any[]} remotes @param {number} at @param {number} took  the window's host ms */
     const settleDweller = (remotes, at, took)=>{
         let fills = null;
@@ -2059,15 +2074,17 @@ export function createScheduler(options){
         {
             windowsRested = ranInWindow(dweller, at, took) >= took * FILLS / 2 ? 0
                 : windowsRested + 1;
-            if (windowsRested < FILLS_FOR && dweller.state !== ThreadState.TERMINATED
-                && isOpen(remotes, dwellsOn) && allowedOn(dweller, dwellsOn))
+            windowsBound = boundInWindow(dweller, at, took) ? windowsBound + 1 : 0;
+            if (windowsRested < FILLS_FOR && windowsBound < FILLS_FOR
+                && dweller.state !== ThreadState.TERMINATED && isOpen(remotes, dwellsOn)
+                && allowedOn(dweller, dwellsOn))
             {
                 return;
             }
             dweller = null;
         }
         windowsFilled = filled === 1 && fills === filling ? windowsFilled + 1 : filled;
-        filling = filled === 1 ? fills : null;
+        filling = filled === 1 && !boundInWindow(fills, at, took) ? fills : null;
         if (filling === null || windowsFilled < FILLS_FOR)
         {
             return;
@@ -2081,6 +2098,7 @@ export function createScheduler(options){
                 dweller.ranHere = false;
                 dwellerMoves++;
                 windowsRested = 0;
+                windowsBound = 0;
                 return;
             }
         }
@@ -3005,7 +3023,10 @@ export function createScheduler(options){
      */
     const keptHere = thread=>allowedOn(thread, 0)
         && (concentrated || coupledNow(thread) > COUPLED
-        || thread.crossSeen === true && threadFields.numbers(thread)[CROSS] > HOST_BOUND);
+        // One that lives on another executor has its translations there, and none here: a game's
+        // main thread, brought here for its calls as it entered a room, was interpreted for four
+        // turns in one frame. Windows of such calls end its living there (`settleDweller`).
+        || thread !== dweller && hostBound(thread));
 
     /**
      * Whether `thread` runs less between its waits than `other`, or has by now; one that never
