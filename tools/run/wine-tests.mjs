@@ -688,9 +688,9 @@ async function runChild(exePath, test, settings){
             // the test's own closing count is told from a child's by it.
             processId: MAIN_PROCESS,
             cork: { config: { feed: 'slice', timings: true,
-                worker: true, workerUrl: new URL(settings.engine
-                    ? 'tools/run/safari-name.worker.mjs'
-                    : 'modules/cork/src/runtime/translator.worker.js', ROOT).href,
+                worker: true, ...settings.engine
+                    ? { emitRust: false,
+                        workerUrl: new URL('tools/run/safari-name.worker.mjs', ROOT).href } : {},
                 ...settings.corkConfig } },
             storage: null,
             ...settings.windows ? { windows: /** @type {any} */ (settings.windows) } : {},
