@@ -6,7 +6,8 @@
 
 /**
  * Builds the trial emitter: the Rust of `src/emit-rust/` compiled by rustc for wasm32 into
- * `src/emit-rust.bytes.js`, base64 beside the SHA-256 of the sources it came from. The
+ * `src/emit-rust.wasm`, and beside it in `src/emit-rust.built.js` the SHA-256 of the file and
+ * of the sources it came from. The
  * opcode map and what a runtime's routines do are not written twice: `tables.rs` is made
  * here from `decode/table.js` and `helpers.js`. `emit-rust.itest.js` fails when a source or
  * a table changed and this was not run again.
@@ -26,14 +27,18 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from '../../../tools/lib/common.mjs';
 import { CPUID_LEAVES, SYSTEM_TABLES } from '../src/cpuid.js';
 import * as table from '../src/decode/table.js';
+import { CMPXCHG16B, LONG_BRANCHES, LONG_INVALID, LONG_STACK, MOVSXD, XCHG_R8 }
+    from '../src/decode/decoder.js';
 import { CRT_EFFECTS, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
-import { LIBM } from '../src/emit/module.js';
+import { LIBM } from '../src/emit/math-imports.js';
+import { withSharedMemoryImport } from '../src/wasm/shared-import.js';
 import { SIMD } from '../src/wasm/simd.js';
 import { recordOffsets } from '../src/emit/flags.js';
 import { ownLayout } from '../src/runtime/layout.js';
 
 const SOURCES = new URL('../src/emit-rust/', import.meta.url);
-const BYTES = new URL('../src/emit-rust.bytes.js', import.meta.url);
+const WASM = new URL('../src/emit-rust.wasm', import.meta.url);
+const BUILT = new URL('../src/emit-rust.built.js', import.meta.url);
 const LICENSE = ['/*', ' * Copyright © 2026 Bottlify Project',
     ' * Licensed under the Mozilla Public License, version 2.0',
     ' * See LICENSE for details', ' */', ''];
@@ -45,11 +50,13 @@ const RUSTC = '1.100.1';
  * own. A layer adds its own list; `tables.rs` gives each layer the range its numbers lie in. */
 const LAYERS = {
     integer: ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp', 'test', 'mov', 'movzx',
-        'movsx', 'lea', 'inc', 'dec', 'not', 'neg', 'shl', 'sal', 'shr', 'sar', 'imul', 'push',
+        'movsx', 'movsxd', 'lea', 'inc', 'dec', 'not', 'neg', 'shl', 'sal', 'shr', 'sar', 'imul',
+        'push',
         'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc', 'out'],
     rest: ['setcc', 'cmovcc', 'cdq', 'cwde', 'leave', 'mul', 'div', 'idiv', 'rol', 'ror', 'shld',
         'shrd', 'bsf', 'bsr', 'bt', 'bts', 'btr', 'btc', 'bswap', 'xchg', 'cmpxchg', 'xadd', 'cld',
-        'std', 'rdtsc', 'cmpxchg8b', 'pushf', 'popf', 'pushad', 'popad', 'lahf', 'sahf', 'clc',
+        'std', 'rdtsc', 'cmpxchg8b',
+        'cmpxchg16b', 'pushf', 'popf', 'pushad', 'popad', 'lahf', 'sahf', 'clc',
         'stc', 'cmc'],
     calls: ['crt'],
     strings: ['movs', 'cmps', 'stos', 'lods', 'scas'],
@@ -108,7 +115,7 @@ export const LEFT = ['iret', 'in', 'cli', 'sti', 'fxsave', 'fxrstor', 'rdrand'];
 const CONDITIONAL = new Map(['j', 'set', 'cmov'].flatMap(op=>table.CONDITIONS.map(cc=>
     [`${op}${cc}`, `${op}cc`])));
 const FAULTS = ['none', 'halt', 'trap', 'invalid', 'divide'];
-const SIZES = { '': 0, b: 1, w: 2, v: 3, z: 3, d: 4, y: 4, ss: 4, q: 5, sd: 5, ps: 6, pd: 6, dq: 6,
+const SIZES = { '': 0, b: 1, w: 2, v: 3, z: 3, d: 4, y: 7, ss: 4, q: 5, sd: 5, ps: 6, pd: 6, dq: 6,
     x: 6 };
 /** The sizes of the memory forms that name their own: `FIXED_SIZES` of `decode.rs`. */
 const FIXED_SIZES = [2, 4, 8, 10, 28, 108];
@@ -157,7 +164,7 @@ function formCode(form){
     const size = form.slice(1);
     if (form[0] === 'I')
     {
-        return 0x50 | { b: 1, bs: 2, w: 3, z: 4, v: 4, zs: 5 }[/** @type {'b'} */ (size)];
+        return 0x50 | { b: 1, bs: 2, w: 3, z: 4, zs: 5, v: 6 }[/** @type {'b'} */ (size)];
     }
     if (form[0] === 'J')
     {
@@ -230,6 +237,15 @@ function stateLines(bits){
         ...fields.map(name=>`    ${name.replace(/[A-Z](?=[a-z])/g, one=>`_${one.toLowerCase()}`)}: ${
             at(name)},`),
         '};', ''];
+}
+
+/** The number of an opcode of long mode's lists by its text: `Ins::opcode` of `decode.rs`.
+ * @param {string} text  a byte, one after `0f`, either with a group's row */
+function numberOf(text){
+    const [, two, byte, row] = /** @type {RegExpExecArray} */ (
+        /^(0f )?([0-9a-f]{2})(?: \/(\d))?$/.exec(text));
+    return (two === undefined ? 0 : 256) | parseInt(byte, 16)
+        | (row === undefined ? 0 : Number(row) + 1 << 9);
 }
 
 /** `tables.rs`, and the operations' names by the number the Rust gives each. */
@@ -317,6 +333,21 @@ export function tablesOf(){
         words('X87_REG', table.X87.flatMap(({ reg })=>Array.from({ length: 64 },
             (_, k)=>refer(/** @type {any} */ (reg)[0xc0 + k])))),
     ];
+    const numbers = (/** @type {Iterable<string>} */ texts)=>[...texts].map(numberOf)
+        .sort((a, b)=>a - b);
+    const long = [
+        '/// Long mode: the one-byte opcodes it dropped; the near branches, of 64 bits whatever the',
+        '/// prefixes say, and the stack operations, of 64 or 16, by their opcodes (`Ins::opcode`);',
+        '/// and the rows of those it has of its own.',
+        'pub mod long {',
+        `    pub static INVALID: [u16; ${LONG_INVALID.size}] = [${[...LONG_INVALID]}];`,
+        `    pub static BRANCHES: [u16; ${LONG_BRANCHES.size}] = [${numbers(LONG_BRANCHES)}];`,
+        `    pub static STACK: [u16; ${LONG_STACK.size}] = [${numbers(LONG_STACK)}];`,
+        `    pub const MOVSXD: u16 = ${refer(MOVSXD)};`,
+        `    pub const XCHG_R8: u16 = ${refer(XCHG_R8)};`,
+        `    pub const CMPXCHG16B: u16 = ${refer(CMPXCHG16B)};`,
+        '}', '',
+    ];
     // A routine is a call's, made one as the region is formed.
     const unknown = names.filter((name, at)=>!met.has(at) && !LAYERS.calls.includes(name));
     if (unknown.length > 0)
@@ -372,6 +403,7 @@ export function tablesOf(){
         '}',
         '',
         `pub static ENTRIES: [Entry; ${entries.length}] = [\n${entries.join('\n')}\n];\n`,
+        ...long,
         rows('GROUPS', groups, 8), rows('PREFIXED', prefixed, 4), rows('BY_MOD', byMod, 2),
         ...maps,
         '',
@@ -422,10 +454,15 @@ function placeOf(bytes){
     return { statics, places };
 }
 
-/** Whether the bytes are whole and of the sources as they are. */
+/** @param {Uint8Array} bytes */
+const sha256 = bytes=>createHash('sha256').update(bytes).digest('hex');
+
+/** Whether the module is whole and of the sources as they are. */
 function isBuilt(){
-    const held = existsSync(BYTES) ? readFileSync(BYTES, 'utf8') : '';
-    return held.includes(`SOURCE_SHA256 = '${digestOf()}'`) && !/^(<{7}|={7}|>{7})/m.test(held);
+    const held = existsSync(BUILT) ? readFileSync(BUILT, 'utf8') : '';
+    return existsSync(WASM) && held.includes(`SOURCE_SHA256 = '${digestOf()}'`)
+        && held.includes(`WASM_SHA256 = '${sha256(readFileSync(WASM))}'`)
+        && !/^(<{7}|={7}|>{7})/m.test(held);
 }
 
 function build(){
@@ -460,13 +497,10 @@ function build(){
             fileURLToPath(new URL('lib.rs', SOURCES))], { stdio: 'inherit' });
         const bytes = readFileSync(out);
         const { statics, places } = placeOf(bytes);
-        const base64 = bytes.toString('base64');
-        const lines = [];
-        for (let at = 0; at < base64.length; at += 88)
-        {
-            lines.push(`    '${base64.slice(at, at + 88)}',`);
-        }
-        writeFileSync(BYTES, [
+        // As a run links it: compiled as it is fetched, no thread can change it then.
+        const shared = withSharedMemoryImport(bytes);
+        writeFileSync(WASM, shared);
+        writeFileSync(BUILT, [
             ...LICENSE,
             '// Generated by scripts/build-emit-rust.mjs from emit-rust/: run it again after',
             '// changing the sources, never edit this file.',
@@ -474,19 +508,17 @@ function build(){
             '/** The SHA-256 of the sources this module was built from. */',
             `export const SOURCE_SHA256 = '${digestOf()}';`,
             '',
+            '/** The SHA-256 of `emit-rust.wasm`. */',
+            `export const WASM_SHA256 = '${sha256(shared)}';`,
+            '',
             '/** The compiler that built it. */',
             `export const COMPILER = '${compiler}';`,
             '',
             '/** The bytes its statics take, and the places its functions take in a table. */',
             `export const STATICS = ${statics}, TABLE = ${places};`,
             '',
-            '/** The module, base64. */',
-            'export const MODULE_BASE64 = [',
-            ...lines,
-            "].join('');",
-            '',
         ].join('\n'));
-        console.log(`emit-rust: ${bytes.length} bytes, statics ${statics}, ${compiler}`);
+        console.log(`emit-rust: ${shared.length} bytes, statics ${statics}, ${compiler}`);
     }
     finally
     {

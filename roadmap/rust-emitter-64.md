@@ -1,9 +1,9 @@
 # 64 bits in the Rust emitter
 
-Status: a plan, 2026-12-26; its piece 0 is done, no 64-bit region is emitted yet. Of piece D the
-module around the regions is the JavaScript's byte for byte, but for a memory64; its part in
-`region.rs` is written and compared with nothing until A's decoding lets a region through. Numbers
-marked (guess) were not measured.
+Status: a plan, 2026-12-26. Done: piece 0; of piece A the decoder (`decode.rs`, `told.rs`; judged by
+`emit-rust-decode.itest.js` on random bytes at both widths); of piece D the module around the
+regions, the JavaScript's byte for byte but for a memory64. D's part in `region.rs` is written and
+not yet compared. No 64-bit region is emitted yet. Numbers marked (guess) were not measured.
 
 The product's translator is to be wasm alone at both widths, with the JavaScript kept as the tests'
 reference. The Rust refuses every 64-bit region today, by the name of the piece it lacks
@@ -64,8 +64,31 @@ At 32 bits the Rust is 24,000 lines past its tables, and took several sessions a
 first commit to every region of the corpus (2026-12-25, 18:40 to 22:43). The JavaScript names the
 width or an i64 operation in some 850 lines. The Rust to add is 5,000 to 7,000 lines (guess).
 
-## The interpreter
+## F. The interpreter
 
-It stays C. `interp-wasm.c` (5,987 lines) is built five ways from one source, both widths and every
-layout among them, so an instruction added there serves all; in Rust it would be written again first
-and gain nothing until done. What it lacks (`cpuid`, and what the counters of runs find) goes there.
+The interpreter goes to Rust too and shares its reading of an instruction with the translator (the
+owner's decision, 2026-12-26). It begins once A has the decoder at both widths. `interp-wasm.c` stays
+the product's until the Rust passes what it passes, and is then a reference beside the JavaScript.
+
+**Shared.** `decode.rs` and `Ins`: prefixes, operands, their sizes and addresses, which forms are
+refused. The tables of what an instruction reads, writes and may fault on; the state's places
+(`tables.rs`, from `layout.js`); the flags' bits and the record's kinds. Of the C's 5,987 lines 552
+name an opcode, a prefix or a ModRM byte, 271 of them its cases: some 700 lines go (guess).
+
+**Not shared.** What an instruction does. The emitter writes wasm that does it, the interpreter does
+it: a flag folded, an 80-bit number read, a page's flags tested are code in one and code that writes
+code in the other. One text for both would be a generator of its own; not planned. What the two must
+agree on is held by the gates.
+
+**First, a measurement, before any of it is written.** The C decodes as it executes and keeps
+nothing. A whole `Ins` a step costs more, and nobody has measured how much: the first step decodes
+the benchmark's instructions by `decode.rs` and says the time of one beside the C's time to run it.
+If it is not small, decoded instructions are kept by address, and a write to code has to drop them,
+which the C never needed.
+
+**Two modules of one crate**: the threads that run a program need no translator, and the translator's
+is 940 KB where an interpreter's is some 120. Five builds of the C become fewer if the width is a field,
+as in the emitter; which costs less is measured with the first step.
+
+**Judged by** the processor's corpus at both widths, the forms the wasm interpreter is held to now,
+Wine's programs, a speed no lower than the C's on its own benchmark and in a game, and the size.

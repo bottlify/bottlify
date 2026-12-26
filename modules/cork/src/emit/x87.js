@@ -57,7 +57,8 @@
 
 import { unpackState, interned, successorTable, trackRegion } from './x87-track.js';
 import { CF, PF, ZF, AF, SF, OF } from '../decode/flag-bits.js';
-import { EMPTY, ValType } from '../wasm/encoder.js';
+import { EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { I32, floatConditionOf } from './flags.js';
 import { controlName } from './region.js';
 import { Local, MMX_WRITTEN_SHIFT, Exit, STATE_PARAMS } from './module.js';

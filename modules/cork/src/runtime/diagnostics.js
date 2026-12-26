@@ -792,7 +792,9 @@ export function createDiagnostics(state){
             workerCompileMs: counts.workerCompileMs,
             workerPackMs: counts.workerPackMs,
             ...counts.emitters.left.regions + counts.emitters.taken.regions === 0 ? {}
-                : { emitters: counts.emitters },
+                : { emitters: counts.emitters,
+                    // By worker, the bytes of the program's memory its emitter lies in.
+                    rustRooms: rt.translators.map(({ rust })=>rust?.bytes ?? 0) },
             inFlightMs: counts.inFlightMs,
             behindMs: counts.behindMs,
             queueMax: counts.queueMax,

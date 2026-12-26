@@ -590,10 +590,7 @@ pub fn keep(formed: &Region, out: &mut [u32; crate::ANSWER]) {
 pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: T<u8>,
     copies: bool, out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
-    if config.width.bits == 64 {
-        return (Why::LongDecoding, words[0]);
-    }
-    let formed = match told::read_formed(arena, words, code) {
+    let formed = match told::read_formed(arena, words, code, config.width.bits == 64) {
         Ok(region) => region,
         Err(why) => return why,
     };

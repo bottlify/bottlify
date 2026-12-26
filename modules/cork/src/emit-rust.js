@@ -11,13 +11,12 @@
  */
 
 import { tellHelpers } from './emit-rust-helpers.js';
-import { MODULE_BASE64, STATICS, TABLE } from './emit-rust.bytes.js';
+import { STATICS, TABLE } from './emit-rust.built.js';
 import { bufferReaching } from '@bottlify/cellar';
-import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** Why a region is not its own, by the answer's first word (`Why` of `emit-rust/lib.rs`). */
 export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room',
-    'ways out', ...['decoding', 'integers', 'accesses', 'functions', 'x87 and vectors'].map(what=>
+    'ways out', ...['integers', 'accesses', 'functions', 'x87 and vectors'].map(what=>
         `long mode: ${what}`)]);
 
 /** The answer's words, past why and what. */
@@ -39,29 +38,14 @@ export const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
 /** The bytes an instance is placed in, 16 bytes aligned. */
 export const PLACE_BYTES = BEFORE + TABLES;
 
-/** The module's bytes, no object made of each. */
-function moduleBytes(){
-    const text = atob(MODULE_BASE64);
-    const bytes = new Uint8Array(text.length);
-    for (let at = 0; at < bytes.length; at++)
-    {
-        bytes[at] = text.charCodeAt(at);
-    }
-    return bytes;
-}
-
-/** The emitter's module, compiled. */
-export const compileRustEmitter = ()=>new WebAssembly.Module(
-    /** @type {Uint8Array<ArrayBuffer>} */ (withSharedMemoryImport(moduleBytes())));
-
 /**
  * An instance in the memory the guest's code lies in: one thread's, `room` bytes from `at` its
  * own. A region whose tables pass that room is left (`WHY`).
  *
  * @param {WebAssembly.Memory} memory  shared @param {number} at
- * @param {WebAssembly.Module} [module] @param {number} [room]
+ * @param {WebAssembly.Module} module  `loadRustEmitter`'s @param {number} [room]
  */
-export function createRustEmitter(memory, at, module = compileRustEmitter(), room = PLACE_BYTES){
+export function createRustEmitter(memory, at, module, room = PLACE_BYTES){
     const buffer = bufferReaching(memory, at + room);
     const stack = at + BEFORE - STACK;
     // Its statics that begin as zeros are not in the module: the room may be another's old one.
@@ -89,6 +73,10 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
         bytes,
         /** The bytes of its tables. */
         room: room - BEFORE,
+        /** The memory's bytes, as far as `end` at least: it may have grown.
+         * @param {number} end */
+        bytesTo: end=>(end <= buffer.byteLength ? bytes
+            : new Uint8Array(bufferReaching(memory, end))),
         exports,
         module,
         /** Ready again after a call that did not come back. */

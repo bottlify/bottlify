@@ -218,15 +218,17 @@ registerHooks({ load(url, context, next){
     if (width && !url.endsWith('/system/x86.js')) widths.add(width);
     return next(url, context);
 } });
-const [module, exe] = process.argv.slice(2);
+const [module, exe, emitRust] = process.argv.slice(2);
 const { createApp } = await import(module);
 const app = await createApp({ executable: new Uint8Array(await readFile(exe)),
-    cork: { config: { feed: 'slice', hotThreshold: 2, worker: false } } });
+    cork: { config: { feed: 'slice', hotThreshold: 2, worker: emitRust === 'alone',
+        ...emitRust ? { emitRust } : {} } } });
 const output = [];
 app.attachLog((_, text)=>output.push(text));
 const code = await app.run({ timeoutMs: 150_000 });
 const cpu = (await app.debug.tables()).find(one=>one.name === 'cpu');
 console.log(JSON.stringify({ code, output: output.join(''), regions: cpu.metrics.cork.regions,
+    byRust: cpu.metrics.cork.emitters?.taken.regions, refused: cpu.metrics.cork.refused,
     widths: [...widths] }));
 await app.dispose();
 process.exit(0);
@@ -261,11 +263,12 @@ test('a production bundle carries no diagnostic instrument and runs a program as
         const scratch = await mkdtemp(join(tmpdir(), 'bottlify-prod-'));
         t.after(()=>rm(scratch, { recursive: true, force: true }));
         await writeFile(join(scratch, 'run.mjs'), RUN);
-        const exe = join(PACKAGE, 'test', 'fixtures', 'qsort.exe');
-        /** @param {string} module */
-        const run = module=>{
-            const child = spawnSync(process.execPath, [join(scratch, 'run.mjs'), module, exe],
-                { encoding: 'utf8' });
+        /** @param {string} module @param {string[]} more */
+        const run = (module, ...more)=>{
+            const child = spawnSync(process.execPath, [join(scratch, 'run.mjs'), module,
+                join(PACKAGE, 'test', 'fixtures', more.length > 0 ? 'cxxeh.exe' : 'qsort.exe'),
+                ...more],
+            { encoding: 'utf8' });
             assert.equal(child.status, 0, `${module}:\n${child.stderr}`);
             return JSON.parse(child.stdout.trim().split('\n').at(-1) ?? '{}');
         };
@@ -277,4 +280,9 @@ test('a production bundle carries no diagnostic instrument and runs a program as
         assert.deepEqual(built.widths, ['x86']);
         assert.deepEqual(source.widths, ['x86']);
         assert.ok(built.regions >= 1, `the built translator formed no region: ${built.regions}`);
+        // Its translator that has the Rust alone finds the emitter's file beside it, asked by a
+        // program that runs longer than a worker takes to load.
+        const alone = run(pathToFileURL(join(dist, 'core.js')).href, 'alone');
+        assert.equal(alone.code, 0, alone.output);
+        assert.ok(alone.byRust > 0, `the Rust emitted nothing: ${JSON.stringify(alone.refused)}`);
     });

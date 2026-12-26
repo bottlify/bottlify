@@ -24,8 +24,9 @@ export const ROOM = 'room';
 
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;
- * by why, and by the layers a region lacks, how many the Rust left. */
-export const noEmitters = ()=>({ taken: none(), left: none(), formed: none(), grown: 0,
+ * by why, and by the layers a region lacks, how many the Rust left. `grown`: how often a worker's
+ * was given twice the room; `again`: regions asked for once more, as there was none for them. */
+export const noEmitters = ()=>({ taken: none(), left: none(), formed: none(), grown: 0, again: 0,
     why: /** @type {Record<string, number>} */ ({}),
     layers: /** @type {Record<string, number>} */ ({}) });
 

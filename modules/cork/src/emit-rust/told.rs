@@ -9,7 +9,7 @@
 //! here (`form.rs`), written for JavaScript.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{decode, Decoded, Ins, Routine};
+use crate::decode::{decode, decode_by, Decoded, Ins, Routine};
 use crate::shape::{Block, Exit, Kind, Region, Table};
 use crate::sites::SITE_BLOCKS;
 use crate::tables::*;
@@ -17,8 +17,12 @@ use crate::Why;
 
 /// A region JavaScript formed, from the words that tell it - the entry, how many blocks, and
 /// each: its start and end, its exit's kind and next, its targets, its switch - and the code of
-/// its blocks, one after another. The instructions are decoded here.
-pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Region, (Why, u32)> {
+/// its blocks, one after another. The instructions are decoded here. Of `long` mode an exit's next
+/// and its targets take two words each, the low one first, and a switch says how wide its entries
+/// are and where its index is read, one more, or 0 for at the jump.
+pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>, long: bool)
+    -> Result<Region, (Why, u32)>
+{
     let mut at = 0;
     let mut next = || {
         at += 1;
@@ -36,7 +40,12 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
     let mut ins: Vek<Ins> = arena.list(code.len() + 2 * words.len() + 1);
     let mut from = 0;
     for k in 0..count {
-        let (start, end, told, after) = (next(), next(), next(), next());
+        let (start, end, told) = (next(), next(), next());
+        let mut address = || {
+            let low = next();
+            low as u64 | if long { (next() as u64) << 32 } else { 0 }
+        };
+        let after = address();
         let first = ins.n as u32;
         // The routines its calls are made as, by the call's address, in order.
         let mut routines = if told & ROUTINE != 0 { next() } else { 0 };
@@ -47,7 +56,7 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
                 let offset = address.wrapping_sub(start) as usize + from;
                 if offset < code.len() { code[offset] } else { 0xf4 }
             };
-            let Decoded::One(one) = decode(read, eip) else {
+            let Decoded::One(one) = decode_by(read, eip, long) else {
                 return Err((Why::Undecodable, eip));
             };
             eip = one.next();
@@ -96,7 +105,8 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
         let held = next();
         let place = targets.n as u32;
         for _ in 0..held {
-            targets.push(next() as u64);
+            let low = next();
+            targets.push(low as u64 | if long { (next() as u64) << 32 } else { 0 });
         }
         let entries = next();
         let mut table = 0;
@@ -105,22 +115,24 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
                 return Err((Why::Room, start));
             }
             let (index, address) = (next() as u8, next());
+            let (wide, before) = if long { (next() == 8, next()) } else { (false, 0) };
             let first = table_entries.n as u32;
             for _ in 0..entries {
                 table_entries.push(next());
             }
-            table = tables.push(Table { index, address, first, count: entries }) as u8 + 1;
+            table = tables.push(Table { index, address, first, count: entries, wide,
+                before }) as u8 + 1;
         }
         let calls = ins.n as u32 > first && ins[ins.n - 1].op == CALL;
         blocks[k] = Block {
             start: start as u64, end: end as u64, first, count: ins.n as u32 - first,
-            exit: Exit { kind, calls, predicted: told & PREDICTED != 0, quiet: told & QUIET != 0, apart: 0,
-                cold: (told >> 16) as u8, table, count: held as u16, first: place,
-                next: after as u64 },
+            exit: Exit { kind, calls, predicted: told & PREDICTED != 0, quiet: told & QUIET != 0,
+                apart: 0, cold: (told >> 16) as u8, table, count: held as u16, first: place,
+                next: after },
         };
     }
     arena.trim(&mut ins);
-    Ok(Region { entry, blocks, ins, targets, tables, table_entries, bytes: code.len(), full: false,
+    Ok(Region { entry, long, blocks, ins, targets, tables, table_entries, bytes: code.len(), full: false,
         hash: [0; 2], pages: Vek::none(), reads: Vek::none(), granted: Vek::none(),
         sources: Vek::none(), source_bytes: T::none(), called: T::none() })
 }
@@ -177,8 +189,9 @@ pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
     // The slot a block's last call goes through, where it was one of an import's stub.
     let stub = |block: &Block| region.code(block).last().filter(|last| last.stub)
         .map(|last| last.ops[0].value);
-    let held = |block: &Block| 8 + block.exit.count as usize + 5 * routines_of(region, block).count()
-        + if block.exit.table > 0 { 2 + region.entries(block.exit.table).len() } else { 0 };
+    let width = 1 + region.long as usize;
+    let held = |block: &Block| 10 + width * block.exit.count as usize + 5 * routines_of(region, block).count()
+        + if block.exit.table > 0 { 4 + region.entries(block.exit.table).len() } else { 0 };
     let mut words = arena.list(2 + region.blocks.items().iter().map(held).sum::<usize>());
     words.push(region.entry);
     words.push(region.blocks.len() as u32);
@@ -190,7 +203,13 @@ pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
             | if exit.quiet { QUIET } else { 0 } | (exit.cold as u32) << 16
             | if stub(block).is_some() { STUB } else { 0 }
             | if routines_of(region, block).next().is_some() { ROUTINE } else { 0 });
-        words.push(exit.next as u32);
+        let address = |words: &mut Vek<u32>, to: u64| {
+            words.push(to as u32);
+            if region.long {
+                words.push((to >> 32) as u32);
+            }
+        };
+        address(&mut words, exit.next);
         let count = routines_of(region, block).count();
         if count > 0 {
             words.push(count as u32);
@@ -203,13 +222,17 @@ pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
             words.push(slot);
         }
         words.push(exit.count as u32);
-        region.targets(block).iter().for_each(|&target| { words.push(target as u32); });
+        region.targets(block).iter().for_each(|&target| address(&mut words, target));
         let entries = if exit.table > 0 { region.entries(exit.table) } else { &[] };
         words.push(entries.len() as u32);
         if exit.table > 0 {
             let table = &region.tables[exit.table - 1];
             words.push(table.index as u32);
             words.push(table.address);
+            if region.long {
+                words.push(if table.wide { 8 } else { 4 });
+                words.push(table.before);
+            }
             entries.iter().for_each(|&entry| { words.push(entry); });
         }
     }
