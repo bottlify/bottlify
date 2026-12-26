@@ -39,7 +39,10 @@ flowchart LR
    Whether it keeps decoded instructions or just their locations and marks, formation
    stops at 24,576 instructions. If a helper expansion would cross that limit, the region
    ends before the call.
-3. **Translation.** Each batch makes one WebAssembly module. By default the translator takes
+   In Bottlify the translator forms the region itself, on its own thread, from the program's
+   memory; the thread that runs the program only tells it the entry.
+3. **Translation.** Each batch makes one WebAssembly module, by the translator in Rust
+   ([`emit-rust/`](../../modules/cork/src/emit-rust/)), itself WebAssembly. By default the translator takes
    32 candidates or a quarter of the queue, whichever is larger, up to 256. When fewer than
    64 remain, it takes them together to save a round trip and a second module.
 4. **Running.** Translated regions call each other directly. They leave only when there is no
@@ -56,8 +59,9 @@ flowchart LR
   R -->|"fault"| F["Host, with the exact<br/>address and registers"]
 ```
 
-5. **The next run.** Translations are kept in OPFS, so the second run of the same program loads
-   what the first one translated instead of translating it again. A region is kept under its entry,
+5. **The next run.** A run by the Rust translator keeps no translations and makes them again
+   (A363). Where a store is given, they are kept in OPFS, and the second run of the same program
+   loads what the first one translated. A region is kept under its entry,
    the x87 stack top it is entered at (any top when it has no x87 code) and the translator's modes;
    a version of other bytes at the same entry - code the program patches as it runs - is kept beside
    it under its bytes' hash, so each version is found. A block reached first in another order is

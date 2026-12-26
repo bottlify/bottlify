@@ -25,7 +25,6 @@ import { createJournal, Level } from '../layers/log/internal/journal.js';
 import { createMetrics } from '../layers/log/internal/metrics.js';
 import { soundDirectory, connectSound, deviceOf } from '../layers/audio/output/directory.js';
 import { testRun } from '../layers/log/testing.fixture.js';
-import { withStarters } from '../process/cork-emitter.js';
 import {
     createProfiler, FRAME_COLUMNS, PHASE_COLUMNS, PHASE_ROWS,
 } from '../layers/log/internal/profiler.js';
@@ -394,8 +393,8 @@ async function connect(options = {}, { journal, duringBuild, on, run = testRun, 
             // The run's memory, which the page's link is placed in - the one the fake
             // app's journal lies in, as in a run - and what the starter makes over
             // it, as `createApp` does.
-            const given = withStarters(appOptions, appOptions.onRunMemory?.(run,
-                ()=>Promise.resolve(), ()=>Promise.resolve()));
+            const given = { ...appOptions, ...appOptions.onRunMemory?.(run,
+                ()=>Promise.resolve(), ()=>Promise.resolve()) };
             built = given;
             app.options = given;
             // What `buildApp` does for real: emit before the `start` request's
@@ -1037,13 +1036,14 @@ test('a message crosses as it is: a refused field leaves the original bytes inta
             [memory.buffer]), false);
         assert.equal(memory.buffer.byteLength, 65536, 'still the memory\'s');
         const shared = new Uint8Array(new SharedArrayBuffer(12));
-        assert.equal(postAsItIs(port1, { kept: 1, shared, dropped: ()=>1 }), false);
+        // As a thread's set-up has it: no other message carries any (`shared-messages.mjs`).
+        assert.equal(postAsItIs(port1, { type: 'page-link', end: shared, dropped: ()=>1 }), false);
         await settled();
         assert.deepEqual(seen[0].bytes, Uint8Array.of(1, 2, 3));
         assert.deepEqual([...seen[1].view], [4, 5]);
         shared[3] = 24;
-        assert.equal(seen[2].shared[3], 24);
-        assert.deepEqual(seen[2], { kept: 1, shared });
+        assert.equal(seen[2].end[3], 24);
+        assert.deepEqual(seen[2], { type: 'page-link', end: shared });
     });
 
 test('a run is given the limits the page named, and none where it named none', async()=>{

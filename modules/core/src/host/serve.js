@@ -603,7 +603,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             const { bundle, storage, watch, hooks, network: relay,
                 ...rest } = options;
             // Neither worker setup nor pacing needs to keep the image after loading.
-            const { concurrency, watchBuffers } = rest;
+            const { concurrency, cork, watchBuffers } = rest;
             const software = rest.gpuAdapter === 'software';
             const returned = graphicsWorker === 'pixels' ? 'pixels' : 'bitmap';
             /** An answer of the graphics worker's that leaves the showing, or all, to this thread. */
@@ -687,7 +687,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 frameClock = createFrameClock(run);
                 return { ...deviceOptions ? { device: { ...deviceOptions, frameClock } } : {},
                     ...enginePacing({ run, link, turn, concurrency, threaded,
-                        hidden: ()=>hidden, now: clock }) };
+                        hidden: ()=>hidden, now: clock, cork }) };
             };
             /**
              * A layer read as the bundle is, its preload told as its own: the

@@ -64,7 +64,9 @@ test('the buffers of a run whose program stands in a worker of its own list that
         /** @type {any[]} */
         let listed = [];
         const held = ()=>listed.filter(one=>one.purpose === 'program file');
-        for (let asked = 0; asked < 2 || held().length > 0 && asked < 30; asked++)
+        // Nor is the worker there after a time of the clock's: its start waits for the machine.
+        const isThere = ()=>new Set(listed.map(one=>one.realm)).size >= 2;
+        for (let asked = 0; asked < 2 || (held().length > 0 || !isThere()) && asked < 60; asked++)
         {
             await new Promise(resolve=>setTimeout(resolve, 50));
             listed = (await app.report()).buffers?.metrics?.listed ?? [];

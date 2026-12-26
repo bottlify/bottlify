@@ -28,8 +28,8 @@ export const WORKER_YIELD_MS = 4;
  *
  * @typedef {{ run: import('../system/run-link.js').PlacingRun, turn: () => Promise<void>,
  *     link: import('@bottlify/cellar').Link,
- *     concurrency?: number, threaded: boolean, hidden: () => boolean,
- *     now?: () => number }} PacingDeps
+ *     concurrency?: number, threaded: boolean, hidden: () => boolean, now?: () => number,
+ *     cork?: AppOptions['cork'] }} PacingDeps
  */
 
 /**
@@ -40,7 +40,7 @@ export const WORKER_YIELD_MS = 4;
  * @returns {Pick<AppOptions, 'pacing' | 'cork'>}  what the run is given
  */
 export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidden,
-    now = hostNow })
+    now = hostNow, cork })
 {
     const yieldMs = threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS;
     if (concurrency <= 1)
@@ -54,6 +54,7 @@ export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidde
         /** @type {unknown} */ (bufferReaching(run.memory, postedAt + 4))), index: postedAt / 4 };
     return {
         pacing: ringPacing({ inbound: link, macrotask: turn, now, intervalMs: yieldMs, posted }),
-        cork: { config: { doorbell: { posted, bell: link.bell.memory } } },
+        cork: { ...cork, config: { ...cork?.config,
+            doorbell: { posted, bell: link.bell.memory } } },
     };
 }

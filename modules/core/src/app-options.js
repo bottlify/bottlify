@@ -89,8 +89,7 @@
  *     nap: Nap) => Partial<AppOptions> | void} [onRunMemory]
  *           Told the run's memory once it is made, and this thread's turn of its event
  *           loop and nap over it, before anything is built: what a starter places there (the
- *           page's link) and makes over them (the pacing), answered as options,
- *           a translator's setting beside the run's own.
+ *           page's link) and makes over them (the pacing), answered as options.
  * @property {() => Promise<void>} [turn]
  *           A turn of this thread's event loop, a wait on a doorbell of the run's
  *           memory (its `turn`): set by the run.

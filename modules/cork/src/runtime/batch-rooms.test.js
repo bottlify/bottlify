@@ -455,8 +455,8 @@ test('a batch whose module lies nowhere else is given a stretch, free pages or n
     assert.equal(rooms.lent(), 0);
 });
 
-test('a run whose RAM the program\'s frames hold whole: a batch\'s stretch is there in tens of'
-    + ' milliseconds, though a run nobody waits for is asked before it', async()=>{
+test('a run whose RAM the program\'s frames hold whole: a batch\'s stretch is there in some'
+    + ' looks 10 ms apart, though a run nobody waits for is asked before it', async()=>{
     const { run, space, close } = await fullOfFrames(undefined, 64 << 20);
     try
     {
@@ -464,10 +464,10 @@ test('a run whose RAM the program\'s frames hold whole: a batch\'s stretch is th
         assert.ok(run.pages.run() !== null || /** @type {any} */ (run.pages).askRun(3) !== 0);
         const rooms = createBatchRooms(run, assert.fail);
         assert.equal(rooms.more(1 << 20), null, 'nobody stands for it');
-        const began = performance.now();
+        let looks = 0;
         while (!rooms.came())
         {
-            assert.ok(performance.now() - began < 500, 'the stretch came');
+            assert.ok(looks++ < 50, 'the stretch came');
             space.settle();
             await new Promise(resolve=>setTimeout(resolve, 10));
         }

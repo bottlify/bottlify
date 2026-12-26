@@ -5,7 +5,9 @@ of the program's code. What it is, how it translates and runs code, what it supp
 is: [`modules/cork/README.md`](../../modules/cork/README.md). This section is about how it sits in
 Bottlify.
 
-The engine does not import cork: the `cpu` layer loads it by URL (`/engine/cork/index-rust.js`, whose threads load no emitter, or `index.js` for a run that emits by the one in JavaScript), and
+The engine does not import cork: the `cpu` layer loads it by URL: `/engine/cork/index-rust.js`, whose
+threads load no emitter. A build of the sources also has `index.js`, for a run that emits by the
+reference in JavaScript; a package has not (A366).
 `createEngine` implements the executor contract in
 [`core/src/layers/cpu/engine.js`](../../modules/core/src/layers/cpu/engine.js); `@bottlify/core` adds
 Win32, threads and the scheduler on top. Only user-mode code runs: nothing reaches a Windows
@@ -13,9 +15,9 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 
 | Where | What it does |
 | --- | --- |
-| Engine thread | The interpreters, region forming, store lookups, publishing and running translated code, traps into the bridge |
-| Translation threads | The emitter and the encoder: a batch of regions becomes the bytes of a wasm module in the run's memory. The engine's thread has them compiled from there (`WebAssembly.compile`, on the browser's own threads) and is the module's one owner: one made on a translation thread stayed there, whole, until that thread collected. Several may work for one process, each with a batch of its own |
-| OPFS | The translation store: records as bodies of the run's cache, `records/<id>/`, kept in the origin's store `bottlify-cache.v1/` |
+| Engine thread | The interpreter, asking for hot code, publishing and running translated code, traps into the bridge |
+| Translation threads | The translator in Rust: it forms the regions of a batch from the program's memory and makes them the bytes of a wasm module in the run's memory. The engine's thread has them compiled from there (`WebAssembly.compile`, on the browser's own threads) and is the module's one owner: one made on a translation thread stayed there, whole, until that thread collected. Several may work for one process, each with a batch of its own |
+| OPFS | The translation store, where a run names one (none by default, A363): records as bodies of the run's cache, `records/<id>/`, kept in the origin's store `bottlify-cache.v1/` |
 | Server | The code of cork and its worker (`/engine/cork/`). A bundle may bring translations ready-made |
 
 **Memory.** Every process is a space (2 GiB, 4 GiB for a large-address-aware program, 16 GiB at

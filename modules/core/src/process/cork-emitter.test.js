@@ -6,8 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emitByRustHere, withEmitter, withStarters } from './cork-emitter.js';
-import { enginePacing } from '../host/engine-pacing.js';
+import { emitByRustHere, withEmitter } from './cork-emitter.js';
 import { corkArtifacts } from './system-host.js';
 
 /** @param {object} [config] */
@@ -78,23 +77,4 @@ test('in a pass by the Rust a run in Node has it on its own thread, unless it as
     {
         emitByRustHere(false);
     }
-});
-
-test('what a starter makes over the run\'s memory leaves the run\'s translator as named', ()=>{
-    const link = /** @type {any} */ ({ bell: { memory: 'bell' } });
-    const run = /** @type {any} */ ({ memory: { buffer: new SharedArrayBuffer(64) },
-        place: ()=>16 });
-    const asked = { cork: withEmitter({ moduleUrl: 'here', config: { worker: true, slots: 3 } }) };
-    for (const concurrency of [1, 2, 4])
-    {
-        const { cork, pacing } = /** @type {any} */ (withStarters(/** @type {any} */ (asked),
-            enginePacing({ run, link, turn: async()=>{}, concurrency, threaded: true,
-                hidden: ()=>false })));
-        assert.ok(pacing);
-        assert.equal(cork.moduleUrl, 'here');
-        const { doorbell, ...rest } = cork.config;
-        assert.deepEqual(rest, { worker: true, slots: 3, emitRust: 'alone' });
-        assert.equal(doorbell?.bell, concurrency > 1 ? 'bell' : undefined);
-    }
-    assert.deepEqual(withStarters(asked, undefined), asked);
 });

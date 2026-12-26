@@ -91,6 +91,9 @@
   "wait: spread": 1,
   "writeMapped: spread": 4
  },
+ "modules/core/src/system/put.js": {
+  "putPart: view made": 1
+ },
  "modules/core/src/layers/filesystem/internal/memory-store.js": {
   "(anonymous): view made": 1,
   "bytesOf: arrow handed over": 1,
@@ -155,7 +158,6 @@
  "modules/core/src/layers/filesystem/internal/bundle/source.js": {
   "(anonymous): object answered": 2,
   "(anonymous): spread": 1,
-  "handPart: view made": 1,
   "list: arrow handed over": 1,
   "placeOf: object answered": 1,
   "read: arrow handed over": 2,
@@ -183,14 +185,12 @@
   "list: spread": 1,
   "move: key taken off": 1,
   "over: object answered": 1,
-  "part: view made": 1,
   "placed: arrow handed over": 2,
   "placed: entries walked": 1,
   "placed: object answered": 1,
   "putOldest: set or map walked": 1,
   "putOne: key taken off": 1,
   "putTo: arrow handed over": 1,
-  "read: view made": 1,
   "release: key taken off": 1,
   "remove: key taken off": 1,
   "stat: object answered": 1,
@@ -316,10 +316,12 @@
  },
  "modules/core/src/system/layout.js": {
   "(anonymous): list answered": 2,
-  "laid: arrow handed over": 2,
-  "name: spread": 1,
+  "laid: arrow handed over": 1,
+  "listed: arrow handed over": 2,
+  "namesOf: arrow handed over": 1,
   "struct: empty default": 1,
-  "union: arrow handed over": 1
+  "union: arrow handed over": 1,
+  "walked: object answered": 1
  },
  "modules/core/src/system/undname.js": {
   "argumentList: list answered": 1,
@@ -345,10 +347,9 @@
   "withCv: spread": 2
  },
  "modules/core/src/system/signature.js": {
-  "(anonymous): arrow handed over": 4,
+  "(anonymous): arrow handed over": 3,
   "(anonymous): list answered": 5,
   "(anonymous): spread": 1,
-  "declarationOf: arrow handed over": 1,
   "declarationOf: empty default": 1,
   "declarationOf: spread": 2,
   "isDeclared: arrow handed over": 1,
@@ -357,7 +358,6 @@
   "parameterLayout: object answered": 2,
   "parametersOf: list answered": 1,
   "partsOf: object answered": 1,
-  "placed: arrow handed over": 2,
   "placesByHand: arrow handed over": 1,
   "pointerWords: list answered": 1,
   "pointersOf: empty default": 1,
@@ -466,6 +466,9 @@
   "derive: arrow handed over": 9,
   "derive: object answered": 2,
   "derive: taken apart": 1,
+  "englishNames: arrow handed over": 1,
+  "englishNames: object answered": 1,
+  "englishNames: taken apart": 1,
   "field: arrow handed over": 1,
   "format: spread": 1,
   "languageOf: arrow handed over": 1,
@@ -473,7 +476,7 @@
   "separator: arrow handed over": 1
  },
  "modules/core/src/layers/win32/kernel32/locale.js": {
-  "(anonymous): list answered": 2,
+  "(anonymous): list answered": 3,
   "(anonymous): spread": 4,
   "amountFormat: object answered": 1,
   "answerLanguages: arrow handed over": 1,
@@ -482,6 +485,7 @@
   "calendarNamesOf: object answered": 1,
   "calendarValue: object answered": 1,
   "digitOf: arrow handed over": 1,
+  "encode: object answered": 1,
   "encodeIn: arrow handed over": 1,
   "encodeIn: object answered": 3,
   "encodeIn: spread": 1,
@@ -506,6 +510,7 @@
   "numberPicture: arrow handed over": 1,
   "numberPicture: object answered": 3,
   "numberPicture: taken apart": 1,
+  "ownPage: object answered": 1,
   "pageInfo: arrow handed over": 1,
   "pageInfo: spread": 1,
   "repeatless: object answered": 1,
@@ -527,8 +532,6 @@
  "modules/core/src/layers/win32/common/text.js": {
   "decode: arrow handed over": 1,
   "field: view made": 1,
-  "paired: arrow handed over": 1,
-  "paired: spread": 3,
   "typesAt: arrow handed over": 1,
   "unitForUnit: object answered": 1,
   "write: view made": 1
@@ -589,15 +592,12 @@
  "modules/core/src/layers/bridge/internal/vtable.js": {
   "(anonymous): spread": 1,
   "answerAfter: arrow handed over": 1,
-  "forget: key taken off": 3,
+  "forget: key taken off": 2,
+  "othersZeroed: arrow handed over": 1,
   "queryInterface: arrow handed over": 1,
   "releaseAfter: arrow handed over": 1,
-  "releasedToZero: spread": 1,
   "shapeOf: arrow handed over": 2,
-  "sharedTable: arrow handed over": 2,
-  "sweepHeld: entries walked": 1,
-  "sweepHeld: key taken off": 1,
-  "sweepHeld: set or map walked": 1
+  "sharedTable: arrow handed over": 2
  },
  "modules/core/src/layers/bridge/com-seam.js": {
   "(anonymous): list answered": 1,
@@ -735,6 +735,7 @@
   "moveRest: awaited": 2,
   "openNamed: object answered": 1,
   "parsed: view made": 1,
+  "part: view made": 1,
   "pathOfFileId: arrow handed over": 1,
   "placeNow: arrow handed over": 1,
   "placeNow: object answered": 1,
@@ -967,14 +968,11 @@
   "watchSlice: arrow handed over": 1
  },
  "modules/core/src/layers/cpu/internal/cork-host.js": {
-  "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 2,
   "(anonymous): object answered": 1,
   "ask: object answered": 1,
   "back: arrow handed over": 1,
   "backRange: spread": 1,
-  "bringBlock: arrow handed over": 1,
-  "bringBlock: awaited": 2,
   "broughtFor: arrow handed over": 1,
   "buildFault: object answered": 1,
   "buildFault: spread": 1,
@@ -986,7 +984,7 @@
   "corkDiagnostics: object answered": 1,
   "corkDiagnostics: spread": 4,
   "corkFigures: object answered": 1,
-  "corkFigures: spread": 5,
+  "corkFigures: spread": 4,
   "counted: object answered": 1,
   "counted: spread": 1,
   "done: key taken off": 1,
@@ -1011,10 +1009,11 @@
   "homesNow: object answered": 1,
   "host[name]: arrow handed over": 1,
   "inPageAt: object answered": 1,
+  "interpretWasm: arrow handed over": 1,
   "isAwaited: arrow handed over": 1,
   "keepFrames: object answered": 1,
   "letGo: arrow handed over": 1,
-  "loadHostEngine: awaited": 1,
+  "loadHostEngine: awaited": 2,
   "loadHostEngine: spread": 2,
   "makePiece: arrow handed over": 1,
   "makePiece: view made": 1,
@@ -1054,7 +1053,6 @@
   "takeExecutorPages: object answered": 1,
   "takeFault: spread": 3,
   "takeFrames: arrow handed over": 1,
-  "tellImage: spread": 2,
   "translationMemory: object answered": 1,
   "twoBlockRuntime: arrow handed over": 1,
   "twoBlockRuntime: spread": 1,
@@ -1238,7 +1236,8 @@
   "unbrokenTable: object answered": 1
  },
  "modules/core/src/layers/cpu/internal/write-clock.js": {
-  "(anonymous): list answered": 1
+  "(anonymous): list answered": 1,
+  "startOver: set or map walked": 1
  },
  "modules/core/src/layers/cpu/internal/thunks.js": {
   "putSlot: spread": 1,
@@ -1291,6 +1290,7 @@
   "longState: arrow handed over": 1,
   "longState: object answered": 1,
   "openExecutor: awaited": 1,
+  "openNow: arrow handed over": 3,
   "openOne: arrow handed over": 1,
   "openOne: spread": 2,
   "spaceEnded: awaited": 1,
@@ -1299,7 +1299,6 @@
   "stretch: awaited": 2,
   "stretch: object answered": 2,
   "useGuestClock: arrow handed over": 1,
-  "wantExecutor: arrow handed over": 3,
   "warmBody: arrow handed over": 1,
   "whole: arrow handed over": 1,
   "whole: object answered": 1
@@ -1321,7 +1320,6 @@
   "line: spread": 1
  },
  "modules/core/src/layers/graphics/internal/room.js": {
-  "device[name]: arrow handed over": 1,
   "free: key taken off": 1
  },
  "modules/core/src/layers/graphics/internal/buffer-words.js": {
@@ -1473,7 +1471,6 @@
  },
  "modules/core/src/layers/graphics/d3d9/resources.js": {
   "#addDirty: spread": 1,
-  "#move: object answered": 3,
   "#surfaceOptions: object answered": 1,
   "#whole: object answered": 1,
   "(anonymous): list answered": 1,
@@ -1483,6 +1480,7 @@
   "clear: cleared": 1,
   "clear: entries walked": 1,
   "clear: set or map walked": 1,
+  "extent: list answered": 1,
   "lockSurface: arrow handed over": 1,
   "packColour: arrow handed over": 5,
   "rectMoveOf: object answered": 1,
@@ -1532,7 +1530,9 @@
   "blendPart: object answered": 1
  },
  "modules/core/src/layers/graphics/webgpu/internal/object-cache.js": {
+  "(anonymous): key taken off": 1,
   "ObjectCache: empty default": 1,
+  "cut: arrow handed over": 1,
   "get: key taken off": 1,
   "stats: object answered": 1
  },
@@ -1669,11 +1669,10 @@
   "releaseDynamicBuffer: key taken off": 1
  },
  "modules/core/src/layers/graphics/webgpu/internal/bindings.js": {
-  "(anonymous): object answered": 1,
-  "(anonymous): spread": 1,
+  "add: cleared": 1,
+  "dropNaming: arrow handed over": 1,
   "dynamicOffsetsOf: arrow handed over": 3,
   "floats: view made": 1,
-  "get: arrow handed over": 1,
   "make: spread": 1,
   "placeOf: arrow handed over": 1,
   "placeOf: object answered": 2,
@@ -1798,11 +1797,11 @@
   "run: view made": 1
  },
  "modules/core/src/layers/graphics/d3d8/render.js": {
-  "(anonymous): arrow handed over": 5,
+  "(anonymous): arrow handed over": 7,
   "(anonymous): awaited": 1,
-  "(anonymous): key taken off": 1,
+  "(anonymous): key taken off": 3,
   "(anonymous): list answered": 3,
-  "(anonymous): object answered": 18,
+  "(anonymous): object answered": 17,
   "(anonymous): spread": 28,
   "(anonymous): view made": 2,
   "[D3DFMT.X8R8G8B8]: view made": 1,
@@ -1821,8 +1820,6 @@
   "blendConstantOf: spread": 1,
   "block: cleared": 1,
   "block: view made": 1,
-  "builtDraw: arrow handed over": 2,
-  "builtDraw: spread": 4,
   "bumpMatricesOf: arrow handed over": 2,
   "bumpOf: object answered": 2,
   "checksOut: arrow handed over": 1,
@@ -1836,6 +1833,7 @@
   "compareDraw: view made": 1,
   "comparisonSamplerFor: spread": 1,
   "countedFrame: object answered": 1,
+  "declaredKeyOf: arrow handed over": 1,
   "depthBiasOf: object answered": 3,
   "depthBiasOf: spread": 2,
   "depthSamplerFor: arrow handed over": 1,
@@ -1844,9 +1842,8 @@
   "drawPrimitiveUp: view made": 1,
   "drawText: arrow handed over": 1,
   "drawText: view made": 1,
-  "dropBuffers: arrow handed over": 1,
-  "dropBuffers: entries walked": 1,
-  "dropBuffers: key taken off": 2,
+  "dropBuffers: arrow handed over": 2,
+  "dropTextures: arrow handed over": 1,
   "dropTextures: key taken off": 1,
   "dropTextures: set or map walked": 1,
   "dropUnused: key taken off": 1,
@@ -1858,7 +1855,10 @@
   "expandTexels: view made": 1,
   "extraFormatsIdOf: arrow handed over": 1,
   "finishBuild: awaited": 1,
-  "gpuOf: spread": 1,
+  "fixedPiecesOf: object answered": 1,
+  "fixedPiecesOf: spread": 4,
+  "foldBytes: view made": 1,
+  "giveUp: arrow handed over": 1,
   "handSnapshots: arrow handed over": 1,
   "instancesOf: entries walked": 1,
   "joinDump: arrow handed over": 1,
@@ -1881,6 +1881,7 @@
   "mixedPiecesOf: spread": 3,
   "narrowed: arrow handed over": 1,
   "narrowed: object answered": 3,
+  "newStandIn: arrow handed over": 1,
   "noTarget: object answered": 1,
   "noteDumpIndices: spread": 1,
   "noteDumpVertices: arrow handed over": 3,
@@ -1905,7 +1906,7 @@
   "plainTranslationOf: arrow handed over": 1,
   "planOf: object answered": 1,
   "pointsOf: object answered": 1,
-  "prepareDraw: cleared": 1,
+  "prepareDraw: cleared": 2,
   "present: spread": 1,
   "programPiecesOf: arrow handed over": 14,
   "programPiecesOf: object answered": 1,
@@ -1935,6 +1936,7 @@
   "samplerDescriptorOf: object answered": 1,
   "samplerDescriptorOf: spread": 1,
   "samplerLike: spread": 1,
+  "samplersOf: arrow handed over": 1,
   "samplesSkipped: arrow handed over": 1,
   "screenExtent: arrow handed over": 4,
   "screenExtent: object answered": 1,
@@ -2005,8 +2007,9 @@
   "vector: object answered": 1
  },
  "modules/core/src/layers/graphics/seam/com.js": {
-  "#finish: set or map walked": 1,
   "#finishBeside: arrow handed over": 1,
+  "kindOf: arrow handed over": 3,
+  "kindOf: spread": 1,
   "of: spread": 1
  },
  "modules/core/src/layers/graphics/seam/vtables.js": {
@@ -2163,9 +2166,6 @@
   "noStrips: object answered": 1,
   "whatIsWritten: arrow handed over": 1
  },
- "modules/core/src/layers/graphics/d3d8/storages.js": {
-  "storageCalls: object answered": 1
- },
  "modules/core/src/layers/graphics/d3d8/stateblock.js": {
   "applyBlock: entries walked": 8,
   "applyBlock: key taken off": 1,
@@ -2315,11 +2315,10 @@
   "(anonymous): list answered": 1,
   "addSpare: arrow handed over": 1,
   "adoptBuffer: arrow handed over": 1,
-  "attachBuffer: arrow handed over": 1,
-  "attachTexture: spread": 1,
   "copiedBytes: arrow handed over": 1,
   "copy8: arrow handed over": 1,
   "deviceLock: object answered": 1,
+  "dynamicPlaced: arrow handed over": 2,
   "familyBusy: arrow handed over": 1,
   "filling: arrow handed over": 1,
   "forgetNow: key taken off": 5,
@@ -2373,7 +2372,6 @@
   "UpdateSurface: empty default": 1,
   "UpdateTexture: arrow handed over": 2,
   "UpdateTexture: empty default": 1,
-  "allocate: arrow handed over": 1,
   "answeredAfter: arrow handed over": 1,
   "answeredLater: arrow handed over": 1,
   "black: object answered": 1,
@@ -2395,6 +2393,7 @@
   "drawnStreams: spread": 1,
   "drawnVertexShader: arrow handed over": 1,
   "flip: arrow handed over": 1,
+  "gone: key taken off": 1,
   "identityRamp: object answered": 1,
   "makeImplicitSurfaces: object answered": 1,
   "makeTexture: spread": 1,
@@ -2411,6 +2410,7 @@
   "scissor: object answered": 1,
   "scissor: spread": 2,
   "solidBlock: spread": 3,
+  "spare: arrow handed over": 1,
   "streamAt: object answered": 1,
   "streamBias: arrow handed over": 1,
   "streamBias: spread": 1,
@@ -2455,7 +2455,6 @@
   "SetLight: spread": 1,
   "UpdateTexture: empty default": 1,
   "UpdateTexture: taken apart": 1,
-  "allocate: arrow handed over": 1,
   "black: object answered": 1,
   "channel: arrow handed over": 1,
   "commands: empty default": 1,
@@ -2468,6 +2467,7 @@
   "presented: arrow handed over": 1,
   "readBack: arrow handed over": 2,
   "sizeAt: list answered": 1,
+  "spare: arrow handed over": 1,
   "streamAt: object answered": 1,
   "targetPixels: object answered": 2,
   "unbindAll: cleared": 1,
@@ -2593,11 +2593,11 @@
   "[box ? 'LockBox' : 'LockRect']: arrow handed over": 1,
   "[box ? 'UnlockBox' : 'UnlockRect']: arrow handed over": 1,
   "adapterModes: arrow handed over": 1,
-  "guestState: arrow handed over": 1,
   "levelGuests: object answered": 1,
   "levelGuests: spread": 1,
   "moveCopy: arrow handed over": 1,
   "pacingOfParameters: object answered": 1,
+  "playedFirst: arrow handed over": 1,
   "presentPacing: object answered": 1,
   "presentPacing: spread": 1,
   "readArrayOf: arrow handed over": 1,
@@ -2606,6 +2606,7 @@
   "readPresentParameters: object answered": 1,
   "resourceMethods: object answered": 1,
   "resourceMethods: spread": 1,
+  "surfaceState: arrow handed over": 1,
   "textureKind: object answered": 3
  },
  "modules/core/src/layers/graphics/d3d9/caps.js": {
@@ -2633,11 +2634,11 @@
   "filteredModes: list answered": 1,
   "frontOf: arrow handed over": 1,
   "fullScreenUnlikeAnyMode: arrow handed over": 1,
-  "guestState: arrow handed over": 1,
   "levelGuests: arrow handed over": 3,
   "levelGuests: object answered": 1,
   "levelGuests: spread": 1,
   "moveCopy: arrow handed over": 1,
+  "playedFirst: arrow handed over": 1,
   "presentPacing: object answered": 1,
   "presentPacing: spread": 1,
   "readBox: object answered": 1,
@@ -2646,8 +2647,10 @@
   "readTokens: arrow handed over": 1,
   "resourceMethods: object answered": 1,
   "resourceMethods: spread": 1,
+  "stateBlockDescriptors: arrow handed over": 1,
   "stateBlockDescriptors: list answered": 1,
   "stateBlockGuest: arrow handed over": 1,
+  "surfaceState: arrow handed over": 1,
   "textureFamily: empty default": 1,
   "textureFamily: list answered": 1,
   "textureFamily: spread": 2,
@@ -2954,12 +2957,15 @@
   "takeWide: taken apart": 1
  },
  "modules/core/src/layers/win32/msvcrt/cdecl.js": {
-  "(anonymous): list answered": 1,
+  "(anonymous): arrow handed over": 2,
+  "(anonymous): list answered": 2,
   "cdecl: object answered": 1,
+  "cdecl: spread": 1,
   "half: arrow handed over": 1,
   "passOn: arrow handed over": 1,
   "passOn: spread": 6,
   "slots: arrow handed over": 1,
+  "twins: arrow handed over": 1,
   "variadic: object answered": 1,
   "variadic: spread": 1
  },
@@ -2968,9 +2974,9 @@
   "(anonymous): list answered": 1,
   "bound: spread": 3,
   "codeWith: arrow handed over": 1,
-  "guestEntry: arrow handed over": 4,
-  "guestEntry: object answered": 1,
-  "guestEntry: spread": 9,
+  "guestEntry: arrow handed over": 5,
+  "guestEntry: object answered": 2,
+  "guestEntry: spread": 11,
   "guestExport: arrow handed over": 1,
   "guestExport: object answered": 1,
   "guestExport: spread": 7,
@@ -3025,9 +3031,6 @@
   "watchWaits: object answered": 1,
   "watched: arrow handed over": 1
  },
- "modules/core/src/layers/graphics/remote/write-stamps.js": {
-  "watch: object answered": 1
- },
  "modules/core/src/layers/graphics/remote/lend-tally.js": {
   "figures: object answered": 1,
   "lendLines: arrow handed over": 2,
@@ -3068,7 +3071,7 @@
   "window: view made": 1
  },
  "modules/core/src/layers/graphics/remote/replay.js": {
-  "(anonymous): key taken off": 1,
+  "(anonymous): key taken off": 2,
   "(anonymous): object answered": 2,
   "afterEnd: arrow handed over": 1,
   "answerOf: arrow handed over": 1,
@@ -4172,6 +4175,22 @@
   "sample2D: list answered": 1,
   "unpackRun: view made": 1
  },
+ "modules/core/src/layers/graphics/internal/by-number.js": {
+  "delete: key taken off": 1,
+  "forEachFar: arrow handed over": 1
+ },
+ "modules/core/src/layers/graphics/internal/spill.js": {
+  "(anonymous): object answered": 1,
+  "(anonymous): spread": 1,
+  "figures: object answered": 1,
+  "figures: spread": 1,
+  "forget: entries walked": 1,
+  "forget: key taken off": 1,
+  "moveInto: arrow handed over": 1,
+  "settle: key taken off": 1,
+  "spill: arrow handed over": 1,
+  "waits: arrow handed over": 1
+ },
  "modules/core/src/layers/graphics/opengl/formats.js": {
   "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 1,
@@ -4209,13 +4228,7 @@
   "BoundNames: arrow handed over": 1,
   "addRect: arrow handed over": 2,
   "addRect: spread": 1,
-  "clear: cleared": 3,
-  "clear: spread": 1,
-  "delete: key taken off": 1,
-  "holdsFourthColour: set or map walked": 1,
   "noteSpan: arrow handed over": 1,
-  "ownsBytes: arrow handed over": 1,
-  "remove: key taken off": 2,
   "swizzleTexel: arrow handed over": 1,
   "swizzleTexel: spread": 1,
   "swizzledTexel: arrow handed over": 1,
@@ -4521,6 +4534,9 @@
  "modules/core/src/layers/graphics/opengl/buffer-reads.js": {
   "stats: object answered": 1
  },
+ "modules/core/src/layers/graphics/opengl/sets-met.js": {
+  "held: arrow handed over": 1
+ },
  "modules/core/src/layers/graphics/opengl/texture-transfer.js": {
   "(anonymous): view made": 3,
   "clientLayout: object answered": 1,
@@ -4783,18 +4799,10 @@
   "uniform: object answered": 1
  },
  "modules/core/src/layers/graphics/opengl/level-spill.js": {
-  "(anonymous): key taken off": 1,
   "figures: object answered": 1,
   "figures: spread": 1,
-  "forget: entries walked": 1,
-  "forget: key taken off": 1,
   "kindOf: object answered": 2,
-  "letGo: key taken off": 1,
-  "made: object answered": 1,
-  "spill: arrow handed over": 1,
-  "takeBack: arrow handed over": 1,
-  "takeBack: key taken off": 1,
-  "waits: arrow handed over": 1
+  "made: object answered": 1
  },
  "modules/core/src/layers/graphics/opengl/glsl-state.js": {
   "times: list answered": 1
@@ -4806,7 +4814,6 @@
   "(anonymous): spread": 4,
   "(anonymous): taken apart": 2,
   "(anonymous): view made": 3,
-  "applyWrites: key taken off": 1,
   "beginFeedback: arrow handed over": 1,
   "bindPlanOf: arrow handed over": 6,
   "bindPlanOf: object answered": 2,
@@ -4851,16 +4858,14 @@
   "layoutFor: spread": 3,
   "letGoOfUnused: spread": 1,
   "levelSide: object answered": 1,
-  "lodRange: object answered": 3,
-  "madeSampler: arrow handed over": 1,
-  "madeSampler: spread": 4,
   "makeObjectTarget: arrow handed over": 4,
   "makeObjectTarget: object answered": 1,
   "makeObjectTarget: set or map walked": 1,
   "makeObjectTarget: spread": 1,
   "newGlslBlock: arrow handed over": 2,
   "newGlslBlock: object answered": 1,
-  "ownSurfaceOf: key taken off": 1,
+  "newSampler: arrow handed over": 1,
+  "newSampler: spread": 1,
   "planOfKinds: arrow handed over": 1,
   "planOfKinds: spread": 1,
   "presentAfter: arrow handed over": 1,
@@ -4875,15 +4880,13 @@
   "readSurface: arrow handed over": 3,
   "record: arrow handed over": 7,
   "record: spread": 7,
-  "replaceCopy: cleared": 2,
   "replayAfter: arrow handed over": 1,
   "rewrittenIndices: arrow handed over": 1,
   "ring: object answered": 1,
+  "samplerAsked: object answered": 1,
   "samplesOf: arrow handed over": 1,
-  "selectUpload: key taken off": 1,
   "sendDecoded: arrow handed over": 1,
   "sendWaitingBlocks: arrow handed over": 2,
-  "sizedTextureFor: key taken off": 1,
   "slotBound: view made": 1,
   "snapshotTexture: arrow handed over": 2,
   "stagePasses: arrow handed over": 2,
@@ -4898,7 +4901,6 @@
   "uniform: object answered": 1,
   "uniformBlocksFor: empty default": 1,
   "unitStateOf: object answered": 1,
-  "uploadDirty: key taken off": 1,
   "uploadKept: arrow handed over": 1,
   "uploadWaiting: arrow handed over": 4,
   "uploadWritten: arrow handed over": 2,
@@ -5097,12 +5099,13 @@
  "modules/core/src/layers/graphics/opengl/deleted-objects.js": {
   "(anonymous): arrow handed over": 1,
   "(anonymous): spread": 1,
-  "collectDeleted: arrow handed over": 2,
-  "collectDeleted: spread": 2,
-  "giveBackGroup: arrow handed over": 3,
+  "attachedIn: arrow handed over": 1,
+  "attachedIn: spread": 1,
+  "giveBackGroup: arrow handed over": 4,
   "giveBackGroup: cleared": 1,
   "giveBackList: arrow handed over": 1,
-  "giveBackTexture: cleared": 1
+  "viewedIn: arrow handed over": 1,
+  "viewedIn: spread": 1
  },
  "modules/core/src/layers/graphics/opengl/version.js": {
   "chooseContextVersion: object answered": 8,
@@ -5205,6 +5208,7 @@
   "getObjectParameterARB: list answered": 1,
   "getUniform: object answered": 2,
   "getUniform: view made": 1,
+  "giveBackPrograms: arrow handed over": 1,
   "glCreateProgram: taken apart": 1,
   "glCreateShader: taken apart": 1,
   "glDeleteProgramPipelines: key taken off": 1,
@@ -5356,7 +5360,6 @@
   "giveBackDefaults: arrow handed over": 1,
   "glAreTexturesResident: arrow handed over": 1,
   "glCopyTexImage2D: spread": 2,
-  "glGenTextures: list answered": 2,
   "glGetCompressedTexImageARB: arrow handed over": 1,
   "glGetMultisamplefv: list answered": 1,
   "glGetTexImage: arrow handed over": 3,
@@ -5365,18 +5368,13 @@
   "keptFormatOf: object answered": 2,
   "namedLevel: object answered": 1,
   "pasteRect: view made": 1,
-  "refreshBufferLevel: cleared": 2,
   "refreshBufferLevel: view made": 2,
   "restoreServerTextures: arrow handed over": 1,
   "saveServerTextures: arrow handed over": 1,
   "saveServerTextures: object answered": 1,
-  "setProxyLevel: key taken off": 1,
   "sizedImage: spread": 1,
   "sizedSubImage: spread": 1,
   "sliceOf: object answered": 1,
-  "texBuffer: cleared": 1,
-  "texImageMultisample: cleared": 2,
-  "texStorage: cleared": 3,
   "transferState: object answered": 2,
   "unitValue: list answered": 5
  },
@@ -5479,10 +5477,7 @@
   "drawElementsIndirectly: arrow handed over": 1,
   "glArrayElement: arrow handed over": 1,
   "glCopyBufferSubData: view made": 1,
-  "glDeleteBuffersARB: set or map walked": 1,
-  "glDeleteBuffersARB: spread": 2,
   "glDrawElementsIndirect: arrow handed over": 1,
-  "glGenBuffersARB: list answered": 2,
   "glGetBufferParameterivARB: list answered": 9,
   "glGetBufferPointervARB: list answered": 1,
   "glGetBufferSubDataARB: arrow handed over": 1,
@@ -5554,6 +5549,8 @@
   "derivedLevel: arrow handed over": 2,
   "derivedLevel: object answered": 3,
   "derivedLevel: spread": 4,
+  "detachFrom: entries walked": 1,
+  "detachFrom: key taken off": 1,
   "downsampleBytes: arrow handed over": 1,
   "downsampleBytes: taken apart": 1,
   "getFramebufferParameter: list answered": 6,
@@ -5573,8 +5570,7 @@
   "glRenderbufferStorageMultisample: set or map walked": 1,
   "glRenderbufferStorageMultisample: spread": 1,
   "layerWhole: spread": 1,
-  "targetsOf: list answered": 3,
-  "textureDeleted: entries walked": 1
+  "targetsOf: list answered": 3
  },
  "modules/core/src/layers/graphics/opengl/context-vao.js": {
   "glCreateVertexArrays: list answered": 2,
@@ -5646,6 +5642,7 @@
   "drawableGone: key taken off": 3,
   "forgetDestroyed: entries walked": 1,
   "holderOf: entries walked": 1,
+  "threadEnded: key taken off": 1,
   "wglCreateContext: arrow handed over": 1,
   "wglDeleteContext: key taken off": 2,
   "wglDestroyPbufferARB: key taken off": 2,
@@ -5653,7 +5650,8 @@
  },
  "modules/core/src/layers/graphics/opengl/root.js": {
   "close: set or map walked": 1,
-  "give: key taken off": 1
+  "give: key taken off": 1,
+  "groupGone: key taken off": 2
  },
  "modules/core/src/layers/graphics/opengl/exports-debug.js": {
   "debugEntryPoints: object answered": 1,
@@ -5675,6 +5673,8 @@
  },
  "modules/core/src/layers/graphics/opengl/exports.js": {
   "(anonymous): arrow handed over": 3,
+  "(anonymous): entries walked": 1,
+  "(anonymous): key taken off": 1,
   "(anonymous): list answered": 1,
   "(anonymous): object answered": 3,
   "(anonymous): spread": 2,
@@ -5693,9 +5693,6 @@
   "glDrawPixels: arrow handed over": 1,
   "glFinish: arrow handed over": 1,
   "glFlush: arrow handed over": 1,
-  "glGenBuffersARB: arrow handed over": 1,
-  "glGenProgramsARB: arrow handed over": 1,
-  "glGenTextures: arrow handed over": 1,
   "glGetBooleanv: arrow handed over": 1,
   "glGetBufferParameterivARB: arrow handed over": 1,
   "glGetBufferPointervARB: arrow handed over": 1,
@@ -5722,7 +5719,6 @@
   "glGetnTexImage: arrow handed over": 1,
   "headOf: list answered": 2,
   "heldTextureBytes: object answered": 1,
-  "heldTextureBytes: set or map walked": 1,
   "implemented[`${stem}fv`]: arrow handed over": 1,
   "implemented[`${stem}iv`]: arrow handed over": 1,
   "implemented[`glVertexAttrib${suffix}ARB`: arrow handed over": 1,
@@ -5916,6 +5912,9 @@
   "recent: spread": 2,
   "weigh: key taken off": 1
  },
+ "modules/core/src/layers/graphics/webgpu/internal/binding-sets.js": {
+  "dropNaming: arrow handed over": 1
+ },
  "modules/core/src/layers/graphics/webgpu/internal/profiler.js": {
   "(anonymous): arrow handed over": 2,
   "(anonymous): list answered": 1,
@@ -5990,9 +5989,7 @@
   "release: key taken off": 1,
   "storedDepth: object answered": 1,
   "storedDepth: spread": 3,
-  "surfaceOver: arrow handed over": 1,
   "surfaceOver: object answered": 1,
-  "surfaceOver: spread": 3,
   "writeDepth: spread": 1
  },
  "modules/core/src/layers/graphics/buffer-totals.js": {
@@ -6314,6 +6311,7 @@
   "desktop: spread": 1,
   "direct3d10: spread": 1,
   "direct3d: spread": 2,
+  "onThreadEnd: arrow handed over": 1,
   "openDevice: arrow handed over": 1,
   "opengl: spread": 2,
   "presentDesktop: arrow handed over": 2,
@@ -7000,10 +6998,6 @@
   "debugService: list answered": 1,
   "taken: awaited": 1
  },
- "modules/core/src/layers/win32/kernel32/machine-status.js": {
-  "storeMachineStatus: object answered": 1,
-  "storeMachineStatus: spread": 1
- },
  "modules/core/src/layers/win32/kernel32/routine-faults.js": {
   "(anonymous): arrow handed over": 1,
   "again: arrow handed over": 1,
@@ -7055,7 +7049,7 @@
   "lastChance: object answered": 2,
   "lastChance: spread": 1,
   "onFault: awaited": 1,
-  "onFault: object answered": 6,
+  "onFault: object answered": 5,
   "onFault: spread": 3,
   "pointedAt: arrow handed over": 2,
   "raiseFromCall: arrow handed over": 1,
@@ -7646,6 +7640,7 @@
   "formatRect: spread": 1,
   "giveFocus: arrow handed over": 1,
   "glyph: arrow handed over": 1,
+  "heldNow: object answered": 1,
   "imagePlace: object answered": 4,
   "layEdge: arrow handed over": 1,
   "listBoxMessage: arrow handed over": 9,
@@ -8051,8 +8046,8 @@
   "environmentBlock: arrow handed over": 2,
   "expand: arrow handed over": 2,
   "handler: arrow handed over": 1,
-  "handler: cleared": 2,
   "sessionEnvironment: spread": 1,
+  "setVariable: cleared": 1,
   "sortedBlock: arrow handed over": 1,
   "spelling: arrow handed over": 2,
   "startupInfo: object answered": 1,
@@ -8511,6 +8506,7 @@
   "copyCounted: object answered": 1,
   "fold: object answered": 1,
   "handler: arrow handed over": 2,
+  "moving: arrow handed over": 1,
   "set: object answered": 1,
   "toText: object answered": 1
  },
@@ -8574,9 +8570,8 @@
  "modules/core/src/layers/win32/msvcrt/time.js": {
   "accessor: object answered": 1,
   "asctime: arrow handed over": 1,
-  "ctime: object answered": 1,
-  "ctimeInto: object answered": 1,
   "data: view made": 1,
+  "datesTold: object answered": 1,
   "fromLocal: object answered": 1,
   "fromUtc: object answered": 1,
   "getter: object answered": 1,
@@ -8592,6 +8587,8 @@
   "setVariable: set or map walked": 1,
   "stampInto: object answered": 1,
   "strftimeEntry: object answered": 1,
+  "textInto: object answered": 1,
+  "textOf: object answered": 1,
   "timeNameList: list answered": 1,
   "timeNameList: spread": 4,
   "timeNamesOf: object answered": 1,
@@ -8599,16 +8596,19 @@
   "wcsftimeEntry: object answered": 1
  },
  "modules/core/src/layers/win32/msvcrt/paths.js": {
-  "(anonymous): arrow handed over": 1,
+  "(anonymous): arrow handed over": 3,
   "(anonymous): key taken off": 1,
-  "(anonymous): list answered": 1,
+  "(anonymous): list answered": 3,
   "(anonymous): object answered": 1,
   "(anonymous): spread": 1,
   "findFirst: object answered": 1,
   "findNext: object answered": 1,
-  "handler: arrow handed over": 7,
+  "handler: arrow handed over": 13,
   "handler: spread": 2,
+  "mounted: arrow handed over": 1,
   "operation: arrow handed over": 1,
+  "outcome: arrow handed over": 1,
+  "removes: arrow handed over": 1,
   "searchEnvironment: arrow handed over": 2,
   "searchSecure: object answered": 1,
   "splitPath: arrow handed over": 1,
@@ -8632,8 +8632,9 @@
   "underShiftJis: object answered": 1
  },
  "modules/core/src/layers/win32/msvcrt/math.js": {
-  "modffEntry: arrow handed over": 1,
-  "modffEntry: spread": 1
+  "handler: arrow handed over": 1,
+  "handler: taken apart": 1,
+  "modffEntry: arrow handed over": 1
  },
  "modules/core/src/layers/win32/msvcrt/startup.js": {
   "(anonymous): arrow handed over": 4,
@@ -8658,7 +8659,9 @@
   "utf8At: object answered": 2
  },
  "modules/core/src/layers/win32/msvcrt/io.js": {
-  "(anonymous): arrow handed over": 1,
+  "(anonymous): arrow handed over": 5,
+  "(anonymous): list answered": 1,
+  "(anonymous): taken apart": 1,
   "(anonymous): view made": 6,
   "adopt: spread": 1,
   "close: key taken off": 1,
@@ -8683,22 +8686,27 @@
   "readAhead: arrow handed over": 2,
   "readAheadInto: arrow handed over": 1,
   "round: arrow handed over": 1,
+  "stats: arrow handed over": 1,
   "take: arrow handed over": 1,
   "take: view made": 1,
   "unicodeOf: arrow handed over": 1
  },
  "modules/core/src/layers/win32/msvcrt/stdio.js": {
-  "(anonymous): arrow handed over": 7,
+  "(anonymous): arrow handed over": 4,
+  "(anonymous): cleared": 1,
   "(anonymous): set or map walked": 1,
-  "(anonymous): spread": 3,
+  "(anonymous): spread": 4,
   "attempt: arrow handed over": 3,
   "attempt: spread": 1,
   "fileLayout: object answered": 1,
   "forget: key taken off": 1,
   "integer: arrow handed over": 1,
+  "lineEnded: arrow handed over": 1,
+  "lineInto: arrow handed over": 1,
+  "lineTaken: arrow handed over": 1,
   "nextByte: arrow handed over": 1,
   "nextUnit: arrow handed over": 1,
-  "openInto: arrow handed over": 1,
+  "openInPlace: arrow handed over": 1,
   "openStream: arrow handed over": 1,
   "parseMode: object answered": 3,
   "printWide: spread": 1,
@@ -8707,8 +8715,10 @@
   "scanStream: empty default": 1,
   "standardRecords: arrow handed over": 1,
   "standardRecords: list answered": 1,
+  "streamInto: arrow handed over": 1,
   "take: arrow handed over": 1,
   "takeInto: arrow handed over": 2,
+  "temporaryStream: arrow handed over": 1,
   "text: arrow handed over": 1
  },
  "modules/core/src/layers/win32/msvcrt/text-forms.js": {
@@ -8721,7 +8731,13 @@
   "listed: object answered": 1
  },
  "modules/core/src/layers/win32/msvcrt/threads.js": {
-  "release: key taken off": 1
+  "end: key taken off": 1
+ },
+ "modules/core/src/layers/win32/msvcrt/console.js": {
+  "functionsOf: arrow handed over": 8,
+  "functionsOf: object answered": 1,
+  "functionsOf: spread": 1,
+  "functionsOf: taken apart": 1
  },
  "modules/core/src/layers/win32/msvcrt/sort.js": {
   "(anonymous): arrow handed over": 8,
@@ -8731,11 +8747,16 @@
   "sort: taken apart": 1
  },
  "modules/core/src/layers/win32/msvcrt/mbstate.js": {
-  "(anonymous): arrow handed over": 2,
-  "(anonymous): spread": 2,
+  "(anonymous): arrow handed over": 3,
+  "(anonymous): spread": 3,
+  "(anonymous): view made": 2,
+  "by: arrow handed over": 1,
+  "by: list answered": 1,
+  "conversionsOver: object answered": 1,
   "restartable: spread": 1,
   "secure: arrow handed over": 1,
   "secure: spread": 2,
+  "unitsOf: arrow handed over": 1,
   "wideSecure: arrow handed over": 1,
   "wideUnits: arrow handed over": 1,
   "writeUnits: arrow handed over": 1
@@ -8750,10 +8771,26 @@
   "start: arrow handed over": 2,
   "startWide: arrow handed over": 1
  },
+ "modules/core/src/layers/win32/msvcrt/locale-names.js": {
+  "namedLocale: object answered": 1
+ },
+ "modules/core/src/layers/win32/msvcrt/locale-objects.js": {
+  "(anonymous): arrow handed over": 2,
+  "(anonymous): list answered": 1,
+  "named: arrow handed over": 1
+ },
  "modules/core/src/layers/win32/msvcrt/process.js": {
-  "(anonymous): arrow handed over": 1,
-  "handler: arrow handed over": 1,
-  "handler: awaited": 1
+  "(anonymous): arrow handed over": 4,
+  "(anonymous): list answered": 1,
+  "(anonymous): taken apart": 2,
+  "handler: awaited": 1,
+  "member: arrow handed over": 2,
+  "member: list answered": 2,
+  "member: spread": 1,
+  "split: list answered": 1,
+  "split: spread": 1,
+  "start: arrow handed over": 3,
+  "waited: awaited": 1
  },
  "modules/core/src/layers/win32/msvcrt/functions.js": {
   "(anonymous): object answered": 2,
@@ -8762,6 +8799,7 @@
   "cutShort: spread": 1,
   "expand: arrow handed over": 1,
   "handler: spread": 1,
+  "plain: spread": 2,
   "printStyle: spread": 1,
   "printed: spread": 2,
   "printers: object answered": 1,
@@ -8773,7 +8811,8 @@
  "modules/core/src/layers/win32/msvcrt/second-names.js": {
   "addSecondNames: arrow handed over": 2,
   "sourceOf: arrow handed over": 1,
-  "sourceOf: object answered": 4,
+  "sourceOf: object answered": 5,
+  "spellings: list answered": 1,
   "withLocale: spread": 1
  },
  "modules/core/src/layers/win32/msvcrt/msvcr80.js": {
@@ -8789,6 +8828,21 @@
   "longMembers: object answered": 1,
   "longMembers: spread": 10,
   "thiscall: object answered": 1
+ },
+ "modules/core/src/layers/win32/msvcrt/fenv.js": {
+  "(anonymous): arrow handed over": 2,
+  "(anonymous): taken apart": 2,
+  "control: list answered": 1,
+  "each: arrow handed over": 1,
+  "raise: arrow handed over": 1,
+  "restore: taken apart": 2,
+  "store: taken apart": 1,
+  "unpack: list answered": 2
+ },
+ "modules/core/src/layers/win32/msvcrt/c99-math.js": {
+  "remainderOf: object answered": 2,
+  "split: object answered": 1,
+  "stirlingTail: arrow handed over": 1
  },
  "modules/core/src/layers/win32/msvcrt/ucrt-math.js": {
   "(anonymous): arrow handed over": 1,
@@ -8854,7 +8908,9 @@
   "write: arrow handed over": 1
  },
  "modules/core/src/layers/win32/msvcrt/ucrtbase.js": {
-  "(anonymous): arrow handed over": 2,
+  "(anonymous): arrow handed over": 7,
+  "(anonymous): list answered": 4,
+  "(anonymous): spread": 1,
   "handler: arrow handed over": 18,
   "handler: spread": 3,
   "pointersAt: arrow handed over": 1,
@@ -9231,6 +9287,9 @@
   "windowsAt: arrow handed over": 1,
   "windowsAt: spread": 1
  },
+ "modules/core/src/layers/win32/ntdll/loader.js": {
+  "handler: arrow handed over": 3
+ },
  "modules/core/src/layers/win32/gdi32/target-draws.js": {
   "boxOf: object answered": 1,
   "described: object answered": 6,
@@ -9371,10 +9430,9 @@
   "fontUnitsOf: spread": 1,
   "glyphBitmap: arrow handed over": 1,
   "glyphIndices: arrow handed over": 1,
-  "handler: arrow handed over": 26,
+  "handler: arrow handed over": 23,
   "handler: key taken off": 1,
   "handler: spread": 4,
-  "handler: taken apart": 3,
   "handler: view made": 1,
   "knownFace: arrow handed over": 1,
   "knownFace: object answered": 1,
@@ -9472,9 +9530,6 @@
   "handler: arrow handed over": 2,
   "lookup: arrow handed over": 1,
   "writeExpanded: arrow handed over": 1
- },
- "modules/core/src/layers/win32/ntdll/loader.js": {
-  "handler: arrow handed over": 3
  },
  "modules/core/src/layers/win32/ntdll/pool.js": {
   "act: arrow handed over": 1,
@@ -9952,8 +10007,9 @@
   "openRunCache: awaited": 8,
   "openRunCache: empty default": 1,
   "openRunCache: object answered": 1,
-  "openStore: arrow handed over": 1,
+  "openStore: arrow handed over": 2,
   "openStore: awaited": 6,
+  "openStore: spread": 2,
   "originRoom: arrow handed over": 1,
   "originRoom: awaited": 1,
   "own: object answered": 2,
@@ -10013,7 +10069,6 @@
   "(anonymous): object answered": 1,
   "drives: arrow handed over": 1,
   "drives: spread": 1,
-  "hand: view made": 1,
   "placeOf: spread": 1,
   "read: arrow handed over": 1,
   "read: view made": 1,
@@ -10079,7 +10134,6 @@
   "(anonymous): awaited": 1,
   "(anonymous): object answered": 1,
   "(anonymous): spread": 1,
-  "(anonymous): view made": 1,
   "fetch: arrow handed over": 1,
   "fetch: awaited": 1,
   "handOut: arrow handed over": 1,
@@ -10171,11 +10225,27 @@
   "startServer: awaited": 5,
   "startServer: spread": 2
  },
+ "modules/core/src/system/sleeps.js": {
+  "(anonymous): arrow handed over": 5,
+  "(anonymous): object answered": 3,
+  "attach: spread": 2,
+  "named: arrow handed over": 1,
+  "openSleeps: object answered": 1,
+  "place: arrow handed over": 1,
+  "placeOf: shared length": 1,
+  "sleepers: arrow handed over": 3,
+  "waitAsync: arrow handed over": 1
+ },
  "modules/core/src/process/run-waits.js": {
   "(anonymous): arrow handed over": 1,
   "answeringWhile: object answered": 1,
   "parkedCallers: object answered": 1,
   "runDeadlines: object answered": 1
+ },
+ "modules/core/src/process/cork-emitter.js": {
+  "needsJavaScript: arrow handed over": 1,
+  "withEmitter: object answered": 2,
+  "withEmitter: spread": 6
  },
  "modules/core/src/process/system-host.js": {
   "(anonymous): arrow handed over": 1,
@@ -10529,6 +10599,7 @@
   "newProcessIds: object answered": 1,
   "offerPcm: view made": 1,
   "onFull: arrow handed over": 1,
+  "open: awaited": 2,
   "openTranslationPool: awaited": 1,
   "ownExports: arrow handed over": 1,
   "ownExports: spread": 1,
@@ -10567,7 +10638,7 @@
   "standing: spread": 5,
   "startApp: arrow handed over": 7,
   "startApp: awaited": 14,
-  "startApp: spread": 17,
+  "startApp: spread": 18,
   "stopAll: arrow handed over": 1,
   "stopAll: entries walked": 1,
   "stopAll: set or map walked": 1,
@@ -10669,6 +10740,20 @@
   "serveKeeper: empty default": 1,
   "serveKeeper: object answered": 1
  },
+ "modules/core/src/host/frame-clock.js": {
+  "openFrameClock: object answered": 1,
+  "tickFrameClock: object answered": 1
+ },
+ "modules/core/src/host/stall-watch.js": {
+  "(anonymous): arrow handed over": 1,
+  "look: arrow handed over": 4,
+  "placesOf: arrow handed over": 1,
+  "placesOf: object answered": 1,
+  "rings: entries walked": 1,
+  "rings: spread": 1,
+  "standing: arrow handed over": 1,
+  "watchStalls: arrow handed over": 1
+ },
  "modules/core/src/host/exit-volume.js": {
   "(anonymous): object answered": 1,
   "exitVolume: awaited": 1,
@@ -10709,6 +10794,7 @@
   "run: awaited": 2,
   "run: key taken off": 1,
   "run: spread": 1,
+  "say: arrow handed over": 1,
   "stats: awaited": 1,
   "stats: object answered": 1,
   "tell: arrow handed over": 1,
@@ -10727,10 +10813,6 @@
   "enginePacing: object answered": 2,
   "enginePacing: spread": 2
  },
- "modules/core/src/host/frame-clock.js": {
-  "openFrameClock: object answered": 1,
-  "tickFrameClock: object answered": 1
- },
  "modules/core/src/host/serve.js": {
   "'debug.read': awaited": 1,
   "'debug.tables': awaited": 1,
@@ -10740,6 +10822,7 @@
   "handOver: arrow handed over": 2,
   "handle: awaited": 2,
   "linkPage: arrow handed over": 3,
+  "linkPage: spread": 1,
   "on: arrow handed over": 1,
   "onRunMemory: object answered": 1,
   "onRunMemory: spread": 3,
@@ -10980,11 +11063,51 @@
   "work: arrow handed over": 1,
   "work: awaited": 2
  },
+ "modules/cork/src/runtime/layout.js": {
+  "(anonymous): object answered": 1,
+  "basesOf: object answered": 1,
+  "blockFields: spread": 1,
+  "executorControls: object answered": 1,
+  "executorLayout: object answered": 1,
+  "executorLayout: spread": 2,
+  "flatAddressing: object answered": 3,
+  "flatLayout: object answered": 1,
+  "flatLayout: spread": 1,
+  "foundSettled: arrow handed over": 1,
+  "frameRuns: arrow handed over": 2,
+  "frameRuns: object answered": 1,
+  "frameRuns: spread": 1,
+  "inRun: object answered": 1,
+  "inRun: spread": 2,
+  "longLayout: empty default": 1,
+  "longLayout: object answered": 1,
+  "longLayout: spread": 4,
+  "ownLayout: object answered": 1,
+  "ownLayout: spread": 7,
+  "placedLayout: object answered": 1,
+  "placedLayout: spread": 4,
+  "sharedLayout: object answered": 1,
+  "sharedLayout: spread": 2,
+  "spaceLayout: object answered": 1,
+  "spaceLayout: spread": 4
+ },
+ "modules/cork/src/runtime/shared-code.js": {
+  "counts: object answered": 1,
+  "counts: spread": 1,
+  "holdModule: arrow handed over": 1
+ },
+ "modules/cork/src/runtime/pages.js": {
+  "codeBlockPages: object answered": 1,
+  "codeRange: list answered": 1
+ },
+ "modules/cork/src/emit/math-imports.js": {
+  "mathImports: object answered": 1
+ },
  "modules/cork/src/emit/workspace.js": {
   "(anonymous): object answered": 1,
   "leaveWorkspace: key taken off": 1,
   "listOf: arrow handed over": 1,
-  "placeWorkerWorkspace: arrow handed over": 2,
+  "placeWorkerWorkspace: arrow handed over": 1,
   "placeWorkspace: shared length": 1,
   "releaseWorkspace: cleared": 1,
   "takeFromRun: arrow handed over": 2
@@ -11015,43 +11138,22 @@
   "vector: list answered": 1,
   "vector: spread": 2
  },
- "modules/cork/src/runtime/record-words.js": {
-  "pairsOf: view made": 1
+ "modules/cork/src/emit/bases.js": {
+  "helperMemory: arrow handed over": 1,
+  "importBases: object answered": 3,
+  "inRange: object answered": 1,
+  "memory64Of: object answered": 1,
+  "offsetPast: object answered": 1
  },
- "modules/cork/src/emit/x87-stack.js": {
-  "stackUseRecord: object answered": 1
+ "modules/cork/src/emit/helper-imports.js": {
+  "importHelpers: object answered": 1
  },
  "modules/cork/src/emit/flags.js": {
   "addMaterialiseHelper: arrow handed over": 2,
   "addMaterialiseHelper: spread": 1
  },
- "modules/cork/src/runtime/layout.js": {
-  "(anonymous): object answered": 1,
-  "basesOf: object answered": 1,
-  "blockFields: spread": 1,
-  "executorControls: object answered": 1,
-  "executorLayout: object answered": 1,
-  "executorLayout: spread": 2,
-  "flatAddressing: object answered": 5,
-  "flatLayout: object answered": 1,
-  "flatLayout: spread": 1,
-  "foundSettled: arrow handed over": 1,
-  "frameRuns: arrow handed over": 2,
-  "frameRuns: object answered": 1,
-  "frameRuns: spread": 1,
-  "inRun: object answered": 1,
-  "inRun: spread": 2,
-  "longLayout: empty default": 1,
-  "longLayout: object answered": 1,
-  "longLayout: spread": 5,
-  "ownLayout: object answered": 1,
-  "ownLayout: spread": 8,
-  "placedLayout: object answered": 1,
-  "placedLayout: spread": 4,
-  "sharedLayout: object answered": 1,
-  "sharedLayout: spread": 2,
-  "spaceLayout: object answered": 1,
-  "spaceLayout: spread": 4
+ "modules/cork/src/runtime/spare-pages.js": {
+  "newAsk: object answered": 1
  },
  "modules/cork/src/runtime/paged-words.js": {
   "(anonymous): arrow handed over": 1,
@@ -11067,44 +11169,78 @@
   "tables: object answered": 1,
   "view: shared length": 1
  },
- "modules/cork/src/emit/bases.js": {
-  "helperMemory: arrow handed over": 1,
-  "importBases: object answered": 3,
-  "inRange: object answered": 1,
-  "memory64Of: object answered": 1,
-  "offsetPast: object answered": 1
- },
  "modules/cork/src/emit/calls.js": {
   "sampleWaiting: arrow handed over": 2
  },
- "modules/cork/src/emit/width.js": {
-  "widthOf: empty default": 1
+ "modules/cork/src/emit/module.js": {
+  "declareImports: object answered": 1,
+  "finishModule: arrow handed over": 1,
+  "prepareModule: empty default": 2,
+  "prepareModule: key taken off": 1,
+  "prepareModule: spread": 3,
+  "regionParams: arrow handed over": 1,
+  "regionParams: list answered": 1,
+  "regionParams: spread": 2,
+  "writeCarried: arrow handed over": 1
  },
- "modules/cork/src/runtime/shared-code.js": {
-  "counts: object answered": 1,
-  "counts: spread": 1,
-  "holdModule: arrow handed over": 1
+ "modules/cork/src/runtime/region-words.js": {
+  "span: list answered": 1,
+  "tableAt: list answered": 1
  },
- "modules/cork/src/runtime/pages.js": {
-  "codeBlockPages: object answered": 1,
-  "codeRange: list answered": 1
+ "modules/cork/src/emit/x87-stack.js": {
+  "stackUseRecord: object answered": 1
+ },
+ "modules/cork/src/emit/x87-helpers.js": {
+  "addF80Helpers: object answered": 1,
+  "placesOnly: object answered": 1
+ },
+ "modules/cork/src/emit/x87.js": {
+  "analyseX87: arrow handed over": 1,
+  "analyseX87: object answered": 1,
+  "floatsOf: object answered": 1,
+  "instructionFacts: object answered": 1,
+  "keepOf: object answered": 1,
+  "keepsCompare: arrow handed over": 1,
+  "noSingles: object answered": 1,
+  "noteFault: arrow handed over": 1,
+  "noteLoaded: arrow handed over": 1,
+  "noteStored: arrow handed over": 1,
+  "ownX87: object answered": 1,
+  "planStack: object answered": 1,
+  "shapeOf: object answered": 1,
+  "storeTopPrecise: arrow handed over": 1,
+  "unknown: object answered": 1,
+  "x87Context: object answered": 1
+ },
+ "modules/cork/src/emit/x87-track.js": {
+  "stateOf: object answered": 1,
+  "successorTable: object answered": 1,
+  "trackTables: object answered": 1
+ },
+ "modules/cork/src/runtime/summary.js": {
+  "putCrt: entries walked": 1,
+  "usesX87: arrow handed over": 1
+ },
+ "modules/cork/src/runtime/summary-words.js": {
+  "crtOf: view made": 1
+ },
+ "modules/cork/src/runtime/standing-region.js": {
+  "(anonymous): object answered": 1,
+  "(anonymous): taken apart": 1,
+  "sourcesOf: arrow handed over": 1
  },
  "modules/cork/src/emit/register-values.js": {
   "newValues: object answered": 1
  },
  "modules/cork/src/emit/memory.js": {
   "(anonymous): list answered": 1,
-  "(anonymous): object answered": 1,
   "emitStreamWindow: empty default": 1,
   "placedPointer: arrow handed over": 1,
   "planLoop: object answered": 1,
   "planRegion: arrow handed over": 3,
   "planRegion: empty default": 1,
   "planRegion: object answered": 1,
-  "readUndoLog: object answered": 1,
   "snapshot: object answered": 1,
-  "spansOf: arrow handed over": 2,
-  "spansOf: spread": 1,
   "streamableString: arrow handed over": 1
  },
  "modules/cork/src/emit/crt.js": {
@@ -11143,20 +11279,20 @@
   "emitIndexedCopyAtOnce: arrow handed over": 1,
   "indexedCopyOf: object answered": 1
  },
- "modules/cork/src/emit/helpers.js": {
-  "addDoorstep: arrow handed over": 1,
-  "addDoorstep: spread": 2,
-  "buildHelpersModule: empty default": 1,
-  "importHelpers: object answered": 1
+ "modules/cork/src/runtime/record-words.js": {
+  "pairsOf: view made": 1
+ },
+ "modules/cork/src/runtime/batch-rows.js": {
+  "end: object answered": 1
  },
  "modules/cork/src/emit/region.js": {
   "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 1,
   "RegionEmitter: empty default": 1,
   "RegionEmitter: spread": 1,
+  "alignsAny: arrow handed over": 1,
   "checkedPlan: view made": 1,
   "clear: cleared": 2,
-  "declareImports: object answered": 1,
   "emit: spread": 3,
   "emitBlockCode: view made": 1,
   "emitCopies: spread": 1,
@@ -11164,83 +11300,54 @@
   "emptyMap: cleared": 1,
   "entryBlockKnown: arrow handed over": 1,
   "fillFrames: entries walked": 1,
-  "finishModule: arrow handed over": 1,
   "formedIndexOf: arrow handed over": 1,
   "headsOf: set or map walked": 2,
-  "libm: arrow handed over": 2,
-  "mathImports: object answered": 1,
   "noFlags: object answered": 1,
   "planStructure: object answered": 1,
-  "prepareModule: empty default": 2,
-  "prepareModule: key taken off": 1,
-  "prepareModule: spread": 2,
   "recordAtEnd: object answered": 1,
-  "regionParams: arrow handed over": 1,
-  "regionParams: list answered": 1,
-  "regionParams: spread": 2,
   "rejoinAt: entries walked": 1,
   "shapeCut: spread": 3,
   "tabled: spread": 1,
-  "wideMemoryOf: arrow handed over": 1,
-  "writeCarried: arrow handed over": 1
+  "wideMemoryOf: arrow handed over": 1
  },
- "modules/cork/src/emit/x87.js": {
-  "addBcdHelper: empty default": 1,
-  "addF80Helpers: empty default": 1,
-  "addF80Helpers: object answered": 1,
-  "analyseX87: arrow handed over": 1,
-  "analyseX87: object answered": 1,
-  "floatsOf: object answered": 1,
-  "instructionFacts: object answered": 1,
-  "keepOf: object answered": 1,
-  "keepsCompare: arrow handed over": 1,
-  "noSingles: object answered": 1,
-  "noteFault: arrow handed over": 1,
-  "noteLoaded: arrow handed over": 1,
-  "noteStored: arrow handed over": 1,
-  "ownX87: object answered": 1,
-  "placesOnly: object answered": 1,
-  "planStack: object answered": 1,
-  "shapeOf: object answered": 1,
-  "stateOf: object answered": 1,
-  "storeTopPrecise: arrow handed over": 1,
-  "successorTable: object answered": 1,
-  "trackTables: object answered": 1,
-  "unknown: object answered": 1,
-  "x87Context: object answered": 1
+ "modules/cork/src/emit/module-options.js": {
+  "moduleUnder: object answered": 1
  },
- "modules/cork/src/runtime/region-words.js": {
-  "span: list answered": 1,
-  "tableAt: list answered": 1
+ "modules/cork/src/runtime/emitters.js": {
+  "noEmitters: object answered": 1,
+  "none: object answered": 1
  },
- "modules/cork/src/runtime/summary.js": {
-  "(anonymous): object answered": 1,
-  "(anonymous): taken apart": 1,
-  "crtOf: view made": 1,
-  "putCrt: entries walked": 1,
-  "sourcesOf: arrow handed over": 1,
-  "usesX87: arrow handed over": 1
+ "modules/cork/src/runtime/cache.js": {
+  "(anonymous): list answered": 1,
+  "append: view made": 1,
+  "finish: view made": 1,
+  "layRecord: arrow handed over": 1,
+  "memoryTranslationStore: object answered": 1,
+  "seedRecords: arrow handed over": 1,
+  "seedRecords: spread": 1,
+  "shapeOfWords: arrow handed over": 3,
+  "shapeOfWords: view made": 1,
+  "unpackRegion: view made": 2,
+  "view: view made": 1
  },
- "modules/cork/src/runtime/batch-rows.js": {
-  "end: object answered": 1
- },
- "modules/cork/src/wasm/features.js": {
-  "features: arrow handed over": 2,
-  "features: object answered": 1
+ "modules/cork/src/runtime/held-under.js": {
+  "(anonymous): list answered": 1,
+  "copied: arrow handed over": 1
  },
  "modules/cork/src/runtime/compiled-ahead.js": {
-  "(anonymous): list answered": 1,
-  "compileFunctions: arrow handed over": 1,
-  "compileFunctions: set or map walked": 1,
-  "compileFunctions: spread": 1,
-  "firstCallsOf: arrow handed over": 2,
-  "firstCallsOf: object answered": 1,
-  "firstCallsOf: spread": 1
+  "noFirstCalls: object answered": 1,
+  "paramsOf: arrow handed over": 1
  },
  "modules/cork/src/runtime/live-bytes.js": {
   "forget: cleared": 1,
   "observedBytes: empty default": 1,
   "observedBytes: object answered": 1
+ },
+ "modules/cork/src/runtime/relink-forming.js": {
+  "formAt: arrow handed over": 1,
+  "formAt: spread": 1,
+  "relinkForming: object answered": 1,
+  "relinkForming: spread": 1
  },
  "modules/cork/src/runtime/module-bytes.js": {
   "(anonymous): object answered": 1,
@@ -11263,45 +11370,54 @@
   "unframeLater: view made": 1
  },
  "modules/cork/src/runtime/stored-functions.js": {
-  "(anonymous): view made": 1,
-  "open: arrow handed over": 1,
+  "readIn: view made": 1,
   "storedFunctions: object answered": 1,
   "storedIn: arrow handed over": 1,
   "take: object answered": 1
  },
- "modules/cork/src/runtime/emit-built.js": {
+ "modules/cork/src/runtime/emit-jobs.js": {
+  "(anonymous): arrow handed over": 1,
   "contextKey: spread": 2,
-  "emitBatch: arrow handed over": 1,
-  "emitBatch: empty default": 1,
-  "emitJobs: object answered": 1,
-  "emitJobs: spread": 2,
-  "formAt: arrow handed over": 1,
-  "formAt: spread": 1,
-  "relinkBatch: arrow handed over": 1,
-  "relinkBatch: empty default": 1,
-  "relinkBatch: spread": 2,
-  "relinkJob: object answered": 1,
-  "relinkJob: spread": 3,
-  "relinkPages: object answered": 1
- },
- "modules/cork/src/runtime/cache.js": {
-  "(anonymous): list answered": 1,
-  "append: view made": 1,
-  "finish: view made": 1,
-  "layRecord: arrow handed over": 1,
-  "memoryTranslationStore: object answered": 1,
-  "seedRecords: arrow handed over": 1,
-  "seedRecords: spread": 1,
-  "shapeOfWords: arrow handed over": 3,
-  "shapeOfWords: view made": 1,
-  "unpackRegion: view made": 2,
-  "view: view made": 1
+  "emitBatchBy: empty default": 1,
+  "relinkBatchBy: empty default": 1,
+  "run: spread": 1
  },
  "modules/cork/src/runtime/word-runs.js": {
   "release: cleared": 1
  },
- "modules/cork/src/runtime/region-facts.js": {
-  "granules: arrow handed over": 1
+ "modules/cork/src/runtime/kept-view.js": {
+  "KeptView: arrow handed over": 1
+ },
+ "modules/cork/src/runtime/held-reader.js": {
+  "(anonymous): arrow handed over": 1,
+  "heldTables: object answered": 1,
+  "placesOf: arrow handed over": 1
+ },
+ "modules/cork/src/runtime/translated-once.js": {
+  "ownSpan: list answered": 2,
+  "tooSmallFor: arrow handed over": 2
+ },
+ "modules/cork/src/runtime/first-form.js": {
+  "formAgain: arrow handed over": 3,
+  "formAgain: object answered": 1,
+  "formFirst: arrow handed over": 1,
+  "formFirst: spread": 2
+ },
+ "modules/cork/src/runtime/first-forming.js": {
+  "begin: spread": 1,
+  "over: object answered": 1
+ },
+ "modules/cork/src/runtime/first-batch.js": {
+  "begin: shared length": 1,
+  "compiledAs: object answered": 1,
+  "compiledAs: spread": 1,
+  "form: cleared": 1,
+  "keep: spread": 1,
+  "newRecord: object answered": 1
+ },
+ "modules/cork/src/wasm/features.js": {
+  "features: arrow handed over": 2,
+  "features: object answered": 1
  },
  "modules/cork/src/wasm/shared-import.js": {
   "readLeb: list answered": 1,
@@ -11310,10 +11426,46 @@
   "withSharedMemoryImport: taken apart": 1,
   "withSharedMemoryImport: view made": 2
  },
+ "modules/cork/src/runtime/built-module.js": {
+  "BuiltByEncoder: spread": 1
+ },
+ "modules/cork/src/runtime/block-profile.js": {
+  "(anonymous): arrow handed over": 2,
+  "(anonymous): list answered": 2,
+  "(anonymous): object answered": 1,
+  "(anonymous): spread": 1,
+  "blockCounts: arrow handed over": 1,
+  "mechanismCounts: arrow handed over": 1,
+  "past: spread": 1,
+  "reachRows: entries walked": 1,
+  "reachesOf: arrow handed over": 2,
+  "stopKinds: arrow handed over": 2,
+  "stopRows: arrow handed over": 1,
+  "stopRows: entries walked": 1,
+  "stopRows: spread": 1,
+  "topBlocks: arrow handed over": 1,
+  "transferTargets: arrow handed over": 1
+ },
+ "modules/cork/src/runtime/copies.js": {
+  "(anonymous): arrow handed over": 4,
+  "(anonymous): list answered": 3,
+  "(anonymous): object answered": 1,
+  "(anonymous): spread": 1,
+  "copiesOf: arrow handed over": 10,
+  "copiesOf: empty default": 1,
+  "copiesOf: entries walked": 2,
+  "copiesOf: object answered": 1,
+  "copiesOf: spread": 1
+ },
  "modules/cork/src/runtime/stack-probe.js": {
   "probeBytes: spread": 11,
   "section: list answered": 1,
   "section: spread": 2
+ },
+ "modules/cork/src/runtime/translator.js": {
+  "onLost: arrow handed over": 2,
+  "openTranslationWorker: awaited": 1,
+  "openTranslationWorker: object answered": 2
  },
  "modules/cork/src/runtime/settings.js": {
   "(anonymous): list answered": 1,
@@ -11338,65 +11490,33 @@
   "stats: object answered": 1,
   "sweep: entries walked": 1
  },
- "modules/cork/src/runtime/code-maps.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): view made": 1,
-  "keepCodeMap: awaited": 1,
-  "withCodeMap: arrow handed over": 1
+ "modules/cork/src/runtime/first-rows.js": {
+  "endJobs: view made": 1,
+  "newJob: object answered": 1
  },
- "modules/cork/src/runtime/by-function.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): cleared": 1,
-  "formsByMap: arrow handed over": 1,
-  "knownBy: object answered": 1,
-  "stoppedBy: arrow handed over": 1,
-  "withStarts: arrow handed over": 1
+ "modules/cork/src/runtime/batch-record.js": {
+  "newJob: object answered": 1,
+  "transferOf: arrow handed over": 1,
+  "transferOf: spread": 1,
+  "words32: view made": 1
  },
- "modules/cork/src/runtime/translated-once.js": {
-  "leftOut: arrow handed over": 1,
-  "ownSpan: list answered": 2,
-  "stopsOf: arrow handed over": 1,
-  "tooSmallFor: arrow handed over": 2
- },
- "modules/cork/src/runtime/first-form.js": {
-  "formAgain: arrow handed over": 3,
-  "formAgain: object answered": 1,
-  "formFirst: arrow handed over": 1,
-  "formFirst: spread": 2
- },
- "modules/cork/src/runtime/held-reader.js": {
-  "(anonymous): arrow handed over": 1,
-  "heldTables: object answered": 1,
-  "placesOf: arrow handed over": 1
- },
- "modules/cork/src/runtime/first-batch.js": {
-  "addCallee: spread": 1,
-  "begin: spread": 3,
-  "compiledAs: object answered": 1,
-  "compiledAs: spread": 1,
-  "firstIn: arrow handed over": 1,
-  "form: object answered": 1,
-  "giveWay: arrow handed over": 1,
-  "imageAt: arrow handed over": 1,
-  "keep: spread": 1,
-  "newRecord: object answered": 1,
-  "noStops: object answered": 1
- },
- "modules/cork/src/runtime/translator.js": {
-  "onLost: arrow handed over": 2,
-  "openTranslationWorker: awaited": 1,
-  "openTranslationWorker: object answered": 2
- },
- "modules/cork/src/runtime/copies.js": {
-  "(anonymous): arrow handed over": 4,
-  "(anonymous): list answered": 3,
-  "(anonymous): object answered": 1,
-  "(anonymous): spread": 1,
-  "copiesOf: arrow handed over": 10,
-  "copiesOf: empty default": 1,
-  "copiesOf: entries walked": 2,
-  "copiesOf: object answered": 1,
-  "copiesOf: spread": 1
+ "modules/cork/src/runtime/batch-rooms.js": {
+  "(anonymous): list answered": 1,
+  "compilesShared: view made": 1,
+  "ended: view made": 2,
+  "figures: object answered": 1,
+  "figures: spread": 1,
+  "giveNow: key taken off": 1,
+  "giveOnceRead: awaited": 1,
+  "here: taken apart": 1,
+  "here: view made": 1,
+  "longestOf: arrow handed over": 1,
+  "namedRanges: arrow handed over": 1,
+  "noStretch: object answered": 1,
+  "piecesOf: spread": 1,
+  "rangesNamed: taken apart": 1,
+  "readUntil: entries walked": 1,
+  "take: view made": 2
  },
  "modules/cork/src/runtime/held-rows.js": {
   "(anonymous): list answered": 3,
@@ -11411,15 +11531,25 @@
   "heldRows: spread": 1,
   "nameIn: arrow handed over": 1
  },
+ "modules/cork/src/runtime/transfer-checks.js": {
+  "(anonymous): list answered": 1,
+  "cellOf: object answered": 1,
+  "inspect: set or map walked": 1,
+  "pagesOf: arrow handed over": 1,
+  "pagesOf: object answered": 3,
+  "pagesOf: taken apart": 1,
+  "readSlot: object answered": 1
+ },
  "modules/cork/src/runtime/met-rows.js": {
   "clear: arrow handed over": 1
  },
  "modules/cork/src/runtime/hot-waits.js": {
   "asked: key taken off": 1,
   "below: arrow handed over": 1,
+  "figures: entries walked": 1,
   "figures: object answered": 1,
-  "figures: set or map walked": 1,
   "figures: spread": 1,
+  "leftOn: entries walked": 1,
   "ready: key taken off": 1
  },
  "modules/cork/src/runtime/queue.js": {
@@ -11429,23 +11559,6 @@
   "(anonymous): object answered": 1,
   "(anonymous): spread": 1,
   "over: arrow handed over": 3
- },
- "modules/cork/src/runtime/block-profile.js": {
-  "(anonymous): arrow handed over": 2,
-  "(anonymous): list answered": 2,
-  "(anonymous): object answered": 1,
-  "(anonymous): spread": 1,
-  "blockCounts: arrow handed over": 1,
-  "mechanismCounts: arrow handed over": 1,
-  "past: spread": 1,
-  "reachRows: entries walked": 1,
-  "reachesOf: arrow handed over": 2,
-  "stopKinds: arrow handed over": 2,
-  "stopRows: arrow handed over": 1,
-  "stopRows: entries walked": 1,
-  "stopRows: spread": 1,
-  "topBlocks: arrow handed over": 1,
-  "transferTargets: arrow handed over": 1
  },
  "modules/cork/src/runtime/profile-forms.js": {
   "(anonymous): object answered": 1,
@@ -11458,8 +11571,10 @@
   "(anonymous): arrow handed over": 6,
   "(anonymous): list answered": 5,
   "(anonymous): object answered": 6,
-  "(anonymous): spread": 7,
-  "figures: arrow handed over": 3,
+  "(anonymous): spread": 5,
+  "copiesNow: arrow handed over": 2,
+  "copiesNow: spread": 2,
+  "figures: arrow handed over": 4,
   "figures: object answered": 1,
   "figures: spread": 20,
   "first: object answered": 1,
@@ -11471,7 +11586,7 @@
   "heldWeight: set or map walked": 1,
   "hotForms: arrow handed over": 3,
   "hotForms: set or map walked": 1,
-  "hotForms: spread": 5,
+  "hotForms: spread": 3,
   "hottestExits: arrow handed over": 3,
   "missReason: arrow handed over": 2,
   "nanFirst: object answered": 1,
@@ -11484,6 +11599,21 @@
   "stateBytesOf: set or map walked": 1,
   "stateBytesOf: spread": 1,
   "trace: arrow handed over": 1
+ },
+ "modules/cork/src/runtime/entered.js": {
+  "(anonymous): list answered": 1,
+  "perAge: arrow handed over": 1,
+  "perAge: spread": 1
+ },
+ "modules/cork/src/runtime/made-log.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): list answered": 2,
+  "(anonymous): object answered": 5,
+  "lastOf: arrow handed over": 3,
+  "lastOf: object answered": 1,
+  "lastOf: spread": 4,
+  "timesOf: arrow handed over": 1,
+  "timesOf: set or map walked": 1
  },
  "modules/cork/src/runtime/variants.js": {
   "askFlat: set or map walked": 1,
@@ -11507,23 +11637,13 @@
   "shapeMissed: entries walked": 1,
   "shapeMissed: key taken off": 1,
   "stackAstray: arrow handed over": 1,
-  "stackCodeSeen: arrow handed over": 1,
-  "stopAtSeam: arrow handed over": 1
+  "stackCodeSeen: arrow handed over": 1
  },
  "modules/cork/src/runtime/holders.js": {
   "delete: key taken off": 1,
   "of: list answered": 2
  },
- "modules/cork/src/runtime/made-log.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 2,
-  "(anonymous): object answered": 3,
-  "lastOf: arrow handed over": 3,
-  "lastOf: object answered": 1,
-  "lastOf: spread": 4
- },
  "modules/cork/src/runtime/regions.js": {
-  "countExtents: arrow handed over": 1,
   "forgetClosed: key taken off": 1,
   "unpublish: key taken off": 4,
   "unpublish: set or map walked": 1
@@ -11549,9 +11669,14 @@
   "sourcesMet: arrow handed over": 1,
   "storedInto: set or map walked": 2
  },
+ "modules/cork/src/emit/helpers.js": {
+  "addDoorstep: arrow handed over": 1,
+  "addDoorstep: spread": 2,
+  "buildHelpersModule: empty default": 1
+ },
  "modules/cork/src/runtime/gone-regions.js": {
   "(anonymous): list answered": 1,
-  "cameBack: arrow handed over": 1,
+  "countBack: arrow handed over": 1,
   "note: cleared": 1
  },
  "modules/cork/src/runtime/weak-instances.js": {
@@ -11584,39 +11709,6 @@
   "readMarks: set or map walked": 1,
   "releaseModules: set or map walked": 2
  },
- "modules/cork/src/runtime/entered.js": {
-  "(anonymous): list answered": 1,
-  "perAge: arrow handed over": 1,
-  "perAge: spread": 1
- },
- "modules/cork/src/runtime/batch-rooms.js": {
-  "(anonymous): awaited": 1,
-  "compilesShared: view made": 1,
-  "figures: object answered": 1,
-  "figures: spread": 1,
-  "giveBack: arrow handed over": 1,
-  "giveNow: key taken off": 1,
-  "here: taken apart": 1,
-  "here: view made": 1,
-  "piecesOf: spread": 1,
-  "readUntil: entries walked": 1,
-  "take: view made": 2
- },
- "modules/cork/src/runtime/batch-record.js": {
-  "(anonymous): list answered": 1,
-  "RecordWords: empty default": 1,
-  "readAnswer: object answered": 1,
-  "readAnswer: spread": 2,
-  "readRequest: arrow handed over": 1,
-  "readRequest: object answered": 1,
-  "readRequest: spread": 2,
-  "transferOf: arrow handed over": 1,
-  "transferOf: spread": 1,
-  "writeAnswer: object answered": 1,
-  "writeAnswer: spread": 2,
-  "writeRequest: object answered": 1,
-  "writeRequest: spread": 1
- },
  "modules/cork/src/runtime/cut-module.js": {
   "(anonymous): arrow handed over": 6,
   "(anonymous): list answered": 5,
@@ -11638,8 +11730,23 @@
   "section: spread": 2
  },
  "modules/cork/src/runtime/refused-module.js": {
+  "changedIn: object answered": 1,
+  "from: arrow handed over": 1,
+  "functionIn: arrow handed over": 1,
+  "functionIn: object answered": 1,
+  "said: arrow handed over": 1,
+  "said: view made": 1,
   "soundPart: object answered": 2,
   "without: arrow handed over": 1
+ },
+ "modules/cork/src/runtime/relink-job.js": {
+  "relinkJob: object answered": 1,
+  "relinkJob: spread": 3
+ },
+ "modules/cork/src/runtime/used-again.js": {
+  "parts: list answered": 1,
+  "takeWatched: arrow handed over": 1,
+  "usedAgain: object answered": 1
  },
  "modules/cork/src/runtime/named-modules.js": {
   "left: key taken off": 1
@@ -11647,18 +11754,20 @@
  "modules/cork/src/runtime/publish.js": {
   "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 1,
+  "(anonymous): object answered": 1,
   "again: spread": 1,
   "applyBuilt: arrow handed over": 1,
   "applyRelink: empty default": 1,
   "compileOn: arrow handed over": 5,
-  "compiledFirst: arrow handed over": 3,
+  "compiledFirst: arrow handed over": 1,
   "compiledHere: object answered": 3,
   "emitJob: object answered": 1,
   "emitJob: spread": 1,
-  "finishBatch: arrow handed over": 4,
-  "finishBatch: spread": 5,
-  "heldWhole: arrow handed over": 1,
-  "heldWhole: entries walked": 1,
+  "exportsOf: arrow handed over": 1,
+  "finishBatch: arrow handed over": 2,
+  "finishBatch: spread": 3,
+  "largeOf: arrow handed over": 1,
+  "namesAll: arrow handed over": 1,
   "publishBatch: empty default": 2,
   "publishCompiled: arrow handed over": 1,
   "publishCompiled: awaited": 1,
@@ -11666,82 +11775,85 @@
   "publishLater: empty default": 1,
   "roomed: arrow handed over": 1,
   "startOn: arrow handed over": 1,
+  "stillWaiting: arrow handed over": 1,
+  "takenAgain: key taken off": 1,
+  "wholeOf: entries walked": 1,
   "without: arrow handed over": 1,
   "withoutRefused: object answered": 1,
   "withoutRefused: spread": 2
  },
  "modules/cork/src/runtime/table-room.js": {
-  "askAgain: arrow handed over": 1,
   "askAgain: cleared": 1,
   "askAgain: spread": 1
  },
- "modules/cork/src/runtime/scan-job.js": {
-  "(anonymous): arrow handed over": 1,
-  "ended: key taken off": 1,
-  "steps: cleared": 1,
-  "steps: spread": 1,
-  "turn: key taken off": 1
+ "modules/cork/src/runtime/lent-ranges.js": {
+  "rangesFrom: object answered": 1
  },
- "modules/cork/src/runtime/image-scans.js": {
-  "(anonymous): object answered": 2,
-  "answered: arrow handed over": 1,
-  "bring: arrow handed over": 1,
-  "bring: awaited": 1,
-  "cache: arrow handed over": 1,
-  "figures: object answered": 1,
-  "figures: spread": 1,
-  "known: arrow handed over": 1,
-  "lend: set or map walked": 1,
-  "lend: spread": 1,
-  "mapped: arrow handed over": 2,
-  "mappedAt: arrow handed over": 1,
-  "step: arrow handed over": 4,
-  "told: arrow handed over": 2
+ "modules/cork/src/runtime/ahead-compiler.js": {
+  "answered: key taken off": 1,
+  "end: arrow handed over": 1,
+  "end: cleared": 1,
+  "end: key taken off": 1,
+  "end: spread": 1,
+  "look: set or map walked": 2,
+  "look: taken apart": 1,
+  "openNext: arrow handed over": 1,
+  "refuseAll: arrow handed over": 1,
+  "take: arrow handed over": 2,
+  "workers: object answered": 1
  },
- "modules/cork/src/runtime/last-words.js": {
-  "tellLastWords: arrow handed over": 2
- },
- "modules/cork/src/runtime/first-rows.js": {
-  "(anonymous): arrow handed over": 1,
-  "readJobs: arrow handed over": 1,
-  "writeFirsts: object answered": 1
- },
- "modules/cork/src/runtime/translator.worker.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): spread": 5,
-  "aheadHere: object answered": 2,
-  "connection: arrow handed over": 2,
+ "modules/cork/src/runtime/translating.js": {
+  "(anonymous): arrow handed over": 4,
+  "(anonymous): awaited": 1,
+  "(anonymous): spread": 3,
+  "addFormed: spread": 5,
   "connection: view made": 1,
+  "loaded: spread": 2,
   "receivePort: arrow handed over": 1,
   "receivePort: awaited": 1,
-  "storedHere: object answered": 2,
-  "withFormed: object answered": 1,
-  "withFormed: spread": 7
+  "storedHere: object answered": 3,
+  "translate: arrow handed over": 2,
+  "translate: awaited": 1
+ },
+ "modules/cork/src/runtime/translating-rust.js": {
+  "emittingByRust: object answered": 1,
+  "load: object answered": 1
+ },
+ "modules/cork/src/runtime/translator-here.js": {
+  "connected: object answered": 1,
+  "loadTranslatorHere: awaited": 1,
+  "open: spread": 1,
+  "tellSoon: arrow handed over": 1
  },
  "modules/cork/src/runtime/translators.js": {
-  "(anonymous): arrow handed over": 4,
-  "(anonymous): key taken off": 3,
-  "(anonymous): spread": 2,
+  "(anonymous): awaited": 1,
+  "(anonymous): key taken off": 1,
+  "(anonymous): spread": 1,
+  "answerRefused: spread": 1,
   "attachTranslator: arrow handed over": 2,
+  "begin: spread": 2,
   "closeTranslators: spread": 1,
-  "compileAnswer: arrow handed over": 4,
+  "compileAnswer: awaited": 2,
+  "compileAnswer: key taken off": 1,
+  "compiledAhead: awaited": 1,
   "detachTranslator: arrow handed over": 1,
   "dropTranslator: arrow handed over": 1,
   "dropTranslator: cleared": 1,
   "emitOptions: object answered": 1,
   "emitOptions: spread": 2,
+  "holds: set or map walked": 1,
+  "isPublishing: arrow handed over": 1,
   "makeStored: awaited": 2,
   "makeStored: object answered": 1,
   "makeStored: spread": 1,
-  "moduleOf: arrow handed over": 1,
-  "onWorkerResults: arrow handed over": 1,
   "openTranslator: arrow handed over": 2,
   "optionsNow: object answered": 1,
-  "postBatch: spread": 5,
+  "postBatch: spread": 3,
   "publishRest: awaited": 1,
   "readerOf: arrow handed over": 2,
-  "takingOver: set or map walked": 2,
-  "translatorLoading: arrow handed over": 1
+  "rustPlace: object answered": 1,
+  "translatorWaits: object answered": 1,
+  "withAhead: awaited": 1
  },
  "modules/cork/src/runtime/store.js": {
   "(anonymous): arrow handed over": 12,
@@ -11755,10 +11867,7 @@
   "flushStore: awaited": 3,
   "flushStore: cleared": 1,
   "flushStore: entries walked": 1,
-  "formAt: spread": 3,
-  "formNew: arrow handed over": 2,
-  "formNew: taken apart": 1,
-  "formTogether: object answered": 1,
+  "forgetSoon: awaited": 1,
   "got: awaited": 1,
   "linkedRecords: arrow handed over": 1,
   "lookUpLater: arrow handed over": 2,
@@ -11784,6 +11893,7 @@
   "storeModule: arrow handed over": 1,
   "storeVersionFor: object answered": 2,
   "storedModule: arrow handed over": 2,
+  "storedModule: key taken off": 1,
   "storedOf: object answered": 1,
   "storedOwner: cleared": 1,
   "summaryKept: arrow handed over": 1,
@@ -11791,7 +11901,7 @@
   "table: spread": 1
  },
  "modules/cork/src/runtime/relink.js": {
-  "(anonymous): arrow handed over": 8,
+  "(anonymous): arrow handed over": 7,
   "(anonymous): list answered": 4,
   "(anonymous): spread": 1,
   "addCallees: arrow handed over": 2,
@@ -11805,9 +11915,9 @@
   "bringBack: arrow handed over": 1,
   "byModule: arrow handed over": 2,
   "byModule: spread": 1,
-  "formedAnew: arrow handed over": 2,
-  "formedAnew: object answered": 2,
-  "formedAnew: spread": 5,
+  "formedAnew: arrow handed over": 1,
+  "formedAnew: object answered": 1,
+  "formedAnew: spread": 3,
   "lightenStep: arrow handed over": 1,
   "liveOf: arrow handed over": 1,
   "logLook: arrow handed over": 5,
@@ -11837,7 +11947,6 @@
   "relinkChunk: arrow handed over": 6,
   "relinkChunk: spread": 1,
   "relinkEnded: arrow handed over": 1,
-  "relinkOut: set or map walked": 2,
   "storedAt: object answered": 1,
   "takeChunk: arrow handed over": 3,
   "takeRelinked: arrow handed over": 2,
@@ -11848,37 +11957,37 @@
   "waveBegins: spread": 6
  },
  "modules/cork/src/runtime/first-asked.js": {
-  "(anonymous): arrow handed over": 1,
-  "askOf: object answered": 1,
-  "askOf: set or map walked": 1,
-  "askOf: spread": 1,
-  "claimsPlace: arrow handed over": 1,
-  "claimsPlace: object answered": 1,
-  "firstOf: object answered": 1,
-  "firstOf: spread": 1,
-  "formedApart: arrow handed over": 1,
-  "formedApart: object answered": 1,
-  "inOne: arrow handed over": 1,
-  "nothingAt: arrow handed over": 2,
+  "(anonymous): list answered": 3,
+  "(anonymous): object answered": 1,
+  "newClaimed: object answered": 1,
+  "nothingAt: cleared": 1,
+  "nothingAt: key taken off": 1,
   "registersNow: arrow handed over": 1,
   "releaseClaims: arrow handed over": 1,
-  "take: arrow handed over": 2,
-  "take: spread": 1
+  "stubsInto: arrow handed over": 1,
+  "takeFirst: spread": 1
  },
  "modules/cork/src/runtime/forming.js": {
   "armResume: arrow handed over": 1,
-  "askElsewhere: arrow handed over": 1,
   "askElsewhere: cleared": 1,
   "askElsewhere: entries walked": 1,
+  "blockAt: arrow handed over": 1,
   "entriesOf: arrow handed over": 1,
-  "formOn: arrow handed over": 9,
-  "formOn: entries walked": 1,
+  "formOn: arrow handed over": 2,
   "formOn: spread": 2,
-  "hasCompile: arrow handed over": 1,
+  "noteFormedHere: arrow handed over": 3,
+  "noteFormedHere: entries walked": 1,
   "notePhases: arrow handed over": 1,
   "phasesNow: arrow handed over": 1,
-  "sendNext: arrow handed over": 1,
   "translateStep: arrow handed over": 1
+ },
+ "modules/cork/src/runtime/runtime.js": {
+  "(anonymous): object answered": 1,
+  "(anonymous): spread": 1,
+  "flush: awaited": 1,
+  "run: cleared": 1,
+  "translateAt: arrow handed over": 1,
+  "waysInWanted: arrow handed over": 1
  },
  "modules/cork/src/runtime/state.js": {
   "(anonymous): list answered": 1,
@@ -11889,23 +11998,16 @@
   "placeOfBytes: shared length": 1,
   "view: shared length": 1
  },
- "modules/cork/src/runtime/transfer-checks.js": {
-  "(anonymous): list answered": 1,
-  "cellOf: object answered": 1,
-  "inspect: set or map walked": 1,
-  "pagesOf: arrow handed over": 1,
-  "pagesOf: object answered": 3,
-  "pagesOf: taken apart": 1,
-  "readSlot: object answered": 1
- },
- "modules/cork/src/runtime/runtime.js": {
-  "(anonymous): object answered": 1,
-  "(anonymous): spread": 1,
-  "flush: awaited": 1,
-  "published: awaited": 1,
-  "run: cleared": 1,
-  "translateAt: arrow handed over": 1,
-  "waysInWanted: arrow handed over": 1
+ "modules/cork/src/runtime/own-forming.js": {
+  "anew: arrow handed over": 1,
+  "atSeams: object answered": 1,
+  "formAt: spread": 3,
+  "formNew: arrow handed over": 1,
+  "formNew: taken apart": 1,
+  "formTogether: object answered": 1,
+  "formedNow: spread": 3,
+  "nothingAt: arrow handed over": 1,
+  "seamOf: arrow handed over": 1
  },
  "modules/cork/src/runtime/write-trace.js": {
   "(anonymous): arrow handed over": 6,
@@ -11918,5 +12020,8 @@
   "storeObserver: object answered": 1,
   "target[method]: arrow handed over": 1,
   "write: arrow handed over": 1
+ },
+ "modules/cork/src/runtime/last-words.js": {
+  "tellLastWords: arrow handed over": 2
  }
 }

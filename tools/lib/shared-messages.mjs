@@ -27,6 +27,16 @@ const SET_UPS = [
         message=>message.memory instanceof WebAssembly.Memory],
     ['the words a scan of an image counts in', message=>typeof message.scan === 'number'],
     ['a translator lent by the pool', message=>message.type === 'translator-port'],
+    ['the page\'s links with the engine and with its log keeper, told once as a run starts',
+        message=>message.type === 'page-link' && message.end !== undefined],
+    ['a run\'s start answered: the table of its sound output, for the page\'s audio thread',
+        message=>message.result?.audio?.memory !== undefined],
+    ['a process\'s sound table for the page\'s audio thread, told as it opens sound',
+        message=>message.type === 'event' && message.name === 'sound-table'],
+    ['the buffers of a run\'s files, answered once as it ends', message=>message.type === 'answer'
+        && Array.isArray(message.result) && message.result.every((/** @type {any} */ one)=>
+        one instanceof SharedArrayBuffer || one instanceof ArrayBuffer)],
+    ['the page\'s log keeper joining its link', message=>message.type === 'join'],
     // Its pages are the run's in a process, whose messages `rust-forming.itest.js` looks through.
     ['the program\'s memory where it is no run\'s: the package\'s machine in a test',
         message=>typeof message.batch === 'number' && message.ram !== undefined],
