@@ -3175,7 +3175,7 @@ function newForming(){
             }
         }
         callTargets = hotTargets;
-        translates = emitted ?? (wide ? translatesLong : undefined);
+        translates = emitted ?? (wide ? translatesLong : translatesShort);
         told = base;
         switchEntries = entriesFollowed;
         coldReach = reach;
@@ -3992,6 +3992,11 @@ export function hashOfPlan(read, { spans, named, tables, helpers }){
     }
     return laneText(2) + laneText(0);
 }
+
+/** Whether 32-bit code's instruction is the emitter's: not a call or a return of 16 bits, a word
+ * on the stack, which the interpreters alone do.
+ * @param {import('./decode/decoder.js').Instruction} instruction */
+const translatesShort = ({ op, prefixes })=>!prefixes.operand || op !== 'call' && op !== 'ret';
 
 /**
  * How an instruction ends a block, or null when it does not.

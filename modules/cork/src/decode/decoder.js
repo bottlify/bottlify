@@ -624,6 +624,7 @@ function decodeAt(eip){
     }
     /** A relative operand's displacement, until the instruction's end is known. */
     let relative = 0;
+    let shortTarget = false;
 
     for (let index = 0; index < plan.forms.length; index++)
     {
@@ -683,11 +684,9 @@ function decodeAt(eip){
                 break;
             case 'J':
             {
-                // The value `bs` or `zs` immediates take, as `immediate` reads them.
-                const size = long ? 4 : operandSize;
-                const displacement = sizeLetter === 'b'
-                    ? (size === 2 ? next() << 24 >> 24 & 0xffff : (next() << 24 >> 24) >>> 0)
-                    : size === 2 ? readU16(next) << 16 >> 16 : readU32(next) | 0;
+                // An operand of 16 bits cuts the target, and in long mode is ignored: as an Intel
+                // processor does both (Xeon, asked 2026-12-26).
+                shortTarget = operandSize === 2 && !long;
                 operand = scratch?.relative ?? { kind: 'rel', size: 0, target: 0 };
                 operand.size = long ? 8 : 4;
                 if (scratch)
@@ -696,8 +695,8 @@ function decodeAt(eip){
                 }
                 // The target is relative to the end of the instruction, which
                 // is known only once every byte is consumed: patched below.
-                // Signed in long mode, where the target is not taken mod 2^32.
-                relative = long ? displacement | 0 : displacement;
+                relative = sizeLetter === 'b' ? next() << 24 >> 24
+                    : shortTarget ? readU16(next) << 16 >> 16 : readU32(next) | 0;
                 break;
             }
             case 'O':
@@ -780,7 +779,9 @@ function decodeAt(eip){
         const operand = operands[index];
         if (operand.kind === 'rel')
         {
-            operand.target = long ? eip + length + relative : (eip + length + relative) >>> 0;
+            const target = eip + length + relative;
+            // Of long mode it is not taken mod 2^32.
+            operand.target = long ? target : shortTarget ? target & 0xffff : target >>> 0;
         }
         else if (operand.rip)
         {
