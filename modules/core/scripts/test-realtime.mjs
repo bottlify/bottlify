@@ -6,11 +6,12 @@
 
 /**
  * The tests that time what a page hears or sees against a clock - a worklet
- * taking sound a block at a time, the engine meeting its deadlines, an executor its slices, and a measure whose
- * number moves with when the code compiles (a worker's garbage) - run here,
- * one after another, where nothing else takes the processor from them: beside
- * the rest of the integration tests a gap was the neighbours', not the
- * engine's. In the parallel run they are skipped, saying they run here.
+ * taking sound a block at a time, the engine meeting its deadlines, an
+ * executor keeping its slices, and a measure whose number moves with when the
+ * code compiles (a worker's garbage) - run here, one after another, where
+ * nothing else takes the processor from them: beside the rest of the
+ * integration tests a gap was the neighbours', not the engine's. In the
+ * parallel run they are skipped, saying they run here.
  */
 
 import { spawnSync } from 'node:child_process';
