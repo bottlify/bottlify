@@ -1081,6 +1081,8 @@ class DynamicBuffer {
             id: this.#id,
             label: this.label,
             size: this.size,
+            // Its owner's bytes: a store may be smaller than the room made for it to grow in.
+            asked: this.#options.sourceSize?.() ?? this.size,
             renames: this.#renames,
             writes: this.#writes,
             written: this.#written,

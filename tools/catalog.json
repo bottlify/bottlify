@@ -2981,16 +2981,6 @@
    ]
   },
   {
-   "path": "tools/lib/report-buffers.mjs",
-   "category": "lib",
-   "kind": "library",
-   "browser": false,
-   "question": "Of a run's saved report, or of two of them: which GPU buffers are held, by their labels, how much of it the program asked for, how much is ours past that, and what the spares of renames take (`node tools/lib/report-buffers.mjs <report.json> [<later>]`)",
-   "tests": [
-    "tools/lib/report-buffers.test.js"
-   ]
-  },
-  {
    "path": "tools/lib/submit-bytes.mjs",
    "category": "lib",
    "kind": "library",
