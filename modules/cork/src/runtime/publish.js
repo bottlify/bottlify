@@ -590,6 +590,24 @@ export function createPublish(state, onPublished){
         }
         return met === null ? NONE : wholeOf(met, record);
     };
+    /** Whether `targets` name every call `those` do.
+     * @param {RegionRecord['targets']} targets @param {RegionRecord['targets']} those */
+    const namesSites = (targets, those)=>{
+        for (let i = 0; i < (those?.length ?? 0); i++)
+        {
+            const [site] = /** @type {NonNullable<typeof those>} */ (those)[i];
+            let k = (targets?.length ?? 0) - 1;
+            while (k >= 0 && /** @type {NonNullable<typeof targets>} */ (targets)[k][0] !== site)
+            {
+                k--;
+            }
+            if (k < 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
     /** Apart from `heldWhole`: what an inner function takes of its caller is an object made at each
      * call, and few regions meet another.
      * @param {Map<RegionRecord, number>} met @param {RegionRecord} record */
@@ -598,8 +616,7 @@ export function createPublish(state, onPublished){
         const whole = [];
         for (const [old, count] of met)
         {
-            if (count === old.slots.length && (old.targets ?? []).every(([site])=>
-                record.targets?.some(([named])=>named === site)))
+            if (count === old.slots.length && namesSites(record.targets, old.targets))
             {
                 whole.push(old);
             }

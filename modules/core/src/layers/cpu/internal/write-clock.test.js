@@ -32,10 +32,10 @@ function marks(){
                 state.set(page, 'written');
             }
         },
-        /** @param {number} address @param {number} length @param {number[]} written */
-        take(address, length, written){
+        /** @param {number} first @param {number} last @param {number[]} written */
+        take(first, last, written){
             let count = 0;
-            for (let page = address >>> 12; page <= (address + length - 1) >>> 12; page++)
+            for (let page = first; page <= last; page++)
             {
                 if (unwatched.has(page) || state.get(page) !== 'armed')
                 {
@@ -55,10 +55,11 @@ const clockOver = engine=>createWriteClock({ take: engine.take, epochs: ()=>engi
 test('every watch takes the engine\'s marks into the clock\'s one scratch list', ()=>{
     const lists = new Set();
     const clock = createWriteClock({
-        take(address, length, out){
+        take(first, last, out){
+            assert.equal(first, last);
             assert.ok(Array.isArray(out));
             lists.add(out);
-            out[0] = address / 4096;
+            out[0] = first;
             return 1;
         },
         epochs: ()=>[],
@@ -301,7 +302,7 @@ function pageByPageClock(engine){
         tick++;
         /** @type {number[]} */
         const out = [];
-        const count = engine.take(first * 4096, (last - first + 1) * 4096, out);
+        const count = engine.take(first, last, out);
         const now = [...engine.epochs];
         for (const page of out.slice(0, count))
         {

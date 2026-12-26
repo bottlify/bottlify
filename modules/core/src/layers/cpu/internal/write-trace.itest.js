@@ -241,9 +241,9 @@ test('a fault before a store is not a write and a dirty-page reader cannot disar
         assert.ok(host.fault());
         assert.equal(host.corkDiagnostics().writeWatch.ranges[0].count, 0);
         host.pageAccess(0x31000, 4096, true);
-        host.takeWrites(0x30000, 8192, []);
+        host.takeWrites(0x30, 0x31, []);
         host.writeU32Data(DATA, 0x1234);
-        host.takeWrites(0x30000, 8192, []);
+        host.takeWrites(0x30, 0x31, []);
         host.writeU32Data(DATA, 0x5678);
         host.clearFault();
         host.setHaltedFlag(0);

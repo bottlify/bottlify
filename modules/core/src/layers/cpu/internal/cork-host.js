@@ -5786,12 +5786,12 @@ export function createCorkHost(config){
         /** Every store through esp tested from now on. @param {string} said  why */
         testStacks: said=>runtime.checkStackStores?.('stackLeft', said),
         /**
-         * @param {number} address @param {number} length
+         * @param {number} first @param {number} last  pages
          * @param {number[]} written  filled from its start
          * @returns {number | null}  how many pages, or null where the engine cannot say
          */
-        takeWrites: (address, length, written)=>
-            runtime.takeWrites?.(address, length, written) ?? null,
+        takeWrites: (first, last, written)=>
+            runtime.takeWrites?.(first, last, written) ?? null,
         /** @param {number} address @param {number} length */
         markWritten: (address, length)=>runtime.markWritten?.(address, length),
         /**
@@ -6918,9 +6918,9 @@ function twoBlockRuntime(image, low){
         untestedFrom,
         // Both blocks can write the same low stack. Arm the shared flags once
         // and trust the mark only when stores from both blocks would set it.
-        /** @param {number} address @param {number} length @param {number[]} written */
-        takeWrites: (address, length, written)=>
-            image.takeWrites?.(address, length, written, untestedFrom),
+        /** @param {number} first @param {number} last @param {number[]} written */
+        takeWrites: (first, last, written)=>
+            image.takeWrites?.(first, last, written, untestedFrom),
         translatePending: ()=>Promise.all([image.translatePending(), low.translatePending()]),
         /** @param {number} address @param {number} length @param {boolean} [guest] */
         stored: (address, length, guest)=>{

@@ -70,7 +70,7 @@ test('a copy out of a space past 2 GiB of the memory makes no number', async()=>
 });
 
 for (const [name, one] of /** @type {[string, (h: any) => (k: number) => void][]} */ ([
-    ['asking which pages were written', h=>k=>h.takeWrites(0x400010 + (k & 7) * 4, 0x1234,
+    ['asking which pages were written', h=>k=>h.takeWrites(0xc0400 + (k & 7), 0xc0410,
         written)],
     ['marking pages written', h=>()=>h.markWritten(0x400010, 64)],
     ['reading a dword', h=>k=>h.readU32(0x400010 + (k & 7) * 4)],

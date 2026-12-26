@@ -231,6 +231,13 @@ export function createFirstAsked(state){
         request.jobs = NO_JOBS;
         request.around.held = request.around.claimed = null;
     }, ask=>[ask, ask.request, ask.claimed]);
+    /** The pages of stubs, few programs' and apart from `askOf`. @param {number[]} into */
+    const stubsInto = into=>{
+        for (const page of dropped.keys())
+        {
+            rt.stubPage(page) && into.push(page);
+        }
+    };
     /** An ask's answer is read. @param {any} ask */
     const askDone = ask=>asksUsed.give(ask);
 
@@ -240,9 +247,7 @@ export function createFirstAsked(state){
         const { fresh, request } = ask;
         const { ram, around } = request;
         around.stubs.length = 0;
-        dropped.size > 0 && dropped.forEach((_, page)=>{
-            rt.stubPage(page) && around.stubs.push(page);
-        });
+        dropped.size > 0 && stubsInto(around.stubs);
         compileAsNow(fresh, -1, 0);
         beginJobs();
         for (let i = 0; i < metas.length; i++)

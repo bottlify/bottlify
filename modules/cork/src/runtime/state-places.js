@@ -73,7 +73,14 @@ export const CallProfile = Object.freeze({ ASKED: 0, COUNT: 4, SITE: 8, TARGET: 
  */
 export const BLOCK_MARK_AT = 1020;
 
-/** All of them, for the identity. */
+/**
+ * Where in the state page a number goes to a function of `Math` and its answer comes back
+ * (`addSlotted`): short of `runTop`, the page's last word. No region reads it, so it is in no
+ * identity.
+ */
+export const MATH_SLOT_AT = 4080;
+
+/** What translated code finds there, for the identity. */
 export const STATE_PLACES = Object.freeze({ callStack: CallStack, callProfile: CallProfile,
     BLOCK_MARK_AT, record: OFFSETS,
     wideRecord: WIDE_OFFSETS, nanRecord: NanRecord });
