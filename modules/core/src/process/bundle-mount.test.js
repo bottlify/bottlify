@@ -488,7 +488,7 @@ test('a block a read waits on that the run\'s cache refuses even as room that mu
         for (const index of [1, 3])
         {
             const lost = new RegExp(`block ${index} of bundle bundle \\(${BLOCK} bytes\\) not kept`
-                + ' for the read waiting on it: the run\'s cache has no room \\(nothing\\)');
+                + ' for the read waiting on it: the run\'s cache has no room \\(.*nothing that could leave');
             await assert.rejects(readOf(run.bundle, index * BLOCK, BLOCK), lost);
             assert.equal(run.losses.length, index === 1 ? 1 : 2, 'said as a loss');
             assert.deepEqual(run.losses.at(-1).api, 'bundle');
