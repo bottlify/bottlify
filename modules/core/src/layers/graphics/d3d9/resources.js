@@ -1599,6 +1599,11 @@ class ResourceTexture {
         return this.counter.destroyed;
     }
 
+    /** Its top level's width, height and depth; null for a cube, whose faces are given whole. */
+    get extent(){
+        return this.cube ? null : [this.#how.width, this.#how.height, 1];
+    }
+
     /** Its lower levels are the device's to make, and the program sees the top one alone. */
     get autoGen(){
         return (this.#how.usage & D3DUSAGE.AUTOGENMIPMAP) !== 0;
@@ -2246,6 +2251,7 @@ export function createVolumeTexture(options){
         width: options.width,
         height: options.height,
         depth: options.depth,
+        extent: [options.width, options.height, options.depth],
         type: D3DRTYPE.VOLUMETEXTURE,
         ...createPriority(options.pool),
         ...createAutoGenFilter(),

@@ -156,6 +156,12 @@ const IUNKNOWN_IN_HOST = Object.freeze(IUNKNOWN_METHODS.map(method=>(
  * @property {(target: any, pointers: Iterable<number>) => void} [released]
  *           Not read here: a counting that ends objects calls it
  *           (`graphics/seam/com.js`).
+ * @property {(target: any, pointers: any) => void} [settles]
+ *           Nor this: what the program did in the guest that the object's count has to meet is
+ *           made, before a reference is taken or given back on the host.
+ * @property {(target: any) => number} [state]
+ *           Nor this: the object's state word (`ComCounting`), asked as it is published. Said of
+ *           the kind, as closures of each object's own were most of what publishing one made.
  */
 
 /** By head, then by description. @type {WeakMap<object, WeakMap<object, readonly any[]>>} */
