@@ -644,6 +644,64 @@ test('a put refused while its writer\'s bytes are lent waits for room once they 
     assert.match(said[0], /no room for what the program wrote/);
 });
 
+/** A page file whose cache makes no room while a write is under way (`inWrite`), as where all of
+ * the memory is the writer's own. */
+const roomBetweenWrites = async()=>{
+    const { space } = await pieceSpace(cacheSpace, { budget: 64 * PIECE_SIZE, disk: false });
+    const state = { inWrite: false, holdRefused: 0 };
+    const [read, hold] = [space.with.bind(space), space.hold.bind(space)];
+    space.with = (key, use, options)=>{
+        if (state.inWrite)
+        {
+            throw new NoRoom(key, PIECE_SIZE, 'nothing');
+        }
+        return read(key, use, options);
+    };
+    space.hold = (key, length, how)=>(state.inWrite && state.holdRefused-- > 0 ? null
+        : hold(key, length, how));
+    // All a store has is on the disk by now.
+    space.look = ()=>'cold';
+    const store = createPageFileStore(createPageFile(space));
+    /** A write made again as its caller does: how often. @param {number} at
+     * @param {Uint8Array} bytes */
+    const written = (at, bytes)=>{
+        for (let tries = 1; tries < 5; tries++)
+        {
+            state.inWrite = true;
+            const { error } = answer(()=>store.write('save', at, bytes));
+            state.inWrite = false;
+            if (error === undefined)
+            {
+                return tries;
+            }
+            assert.equal(error, 'DISK_FULL');
+            assert.equal(store.makeRoom?.(true), true);
+        }
+        return -1;
+    };
+    return { store, state, written };
+};
+
+test('a write over a piece on the disk goes on in the copy made of it between two tries', async()=>{
+    const { store, written } = await roomBetweenWrites();
+    const bytes = Uint8Array.from({ length: PIECE_SIZE }, (_, at)=>at * 7 >>> 3);
+    store.write('save', 0, bytes);
+    assert.equal(written(5000, Uint8Array.of(1, 2, 3)), 2);
+    bytes.set([1, 2, 3], 5000);
+    assert.deepEqual(Buffer.compare(store.read('save', 0, PIECE_SIZE), bytes), 0);
+});
+
+test('a write that makes a piece longer goes on where the piece itself was put for the room',
+    async()=>{
+        const { store, state, written } = await roomBetweenWrites();
+        const half = Uint8Array.from({ length: PIECE_SIZE / 2 }, (_, at)=>at * 5 >>> 2);
+        store.write('save', 0, half);
+        state.holdRefused = 1;
+        assert.equal(written(half.length, half), 2);
+        assert.equal(Buffer.compare(store.read('save', 0, PIECE_SIZE),
+            Buffer.concat([half, half])), 0);
+    });
+
 test('in a cache and a disk with room for a few, every write lands whole or is a full disk, '
     + 'and what landed reads back or is said lost', async()=>{
     // Room for a few pieces (each a segment of its own) and a disk of one.

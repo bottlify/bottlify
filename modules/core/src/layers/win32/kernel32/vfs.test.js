@@ -979,3 +979,41 @@ test('volume refusals report a short transfer and close owned outputs even on a 
     assert.throws(()=>truncateTo(files, node, 7), /BLOCK_MISS/);
     assert.equal(closed, 4);
 });
+
+test('a read of a piece the program wrote that has no room to come back in the call is made again'
+    + ' once the call is over, and said a loss only as it is given up', async()=>{
+    const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
+    const writer = createVolume(fs, null);
+    const node = writer.open('C:\\data.dat', { read: true, write: true, create: true });
+    const contents = Uint8Array.from({ length: 4096 }, (_, at)=>at * 13 & 0xff);
+    writer.write(node, 0, contents);
+    let refused = 0;
+    let said = 0;
+    let inCall = true;
+    const short = Object.create(fs);
+    /** @type {(most: number) => Promise<number[]>} */
+    const reading = async most=>{
+        refused = said = 0;
+        inCall = true;
+        short.readInto = (/** @type {any[]} */ ...asked)=>{
+            if (inCall || refused < most)
+            {
+                refused++;
+                throw Object.assign(new Error('no room to bring it back'),
+                    { code: 'PIECE_AWAY', say: ()=>said++ });
+            }
+            return fs.readInto(...asked);
+        };
+        const into = new Uint8Array(4096);
+        const answer = createVolume(short, null).readInto(node, 0, 4096,
+            (bytes, at)=>into.set(bytes, at));
+        inCall = false;
+        assert.equal(await answer, 4096);
+        return [...into];
+    };
+    assert.deepEqual(await reading(0), [...contents]);
+    assert.equal(said, 0);
+    await assert.rejects(reading(100), /no room to bring it back/);
+    assert.equal(said, 1);
+    writer.close(node);
+});

@@ -177,6 +177,24 @@ export const lengthSet = (set, lost)=>{
 };
 
 /**
+ * Whether a write refused `asked` times in a row for a full disk is to be made again, room made
+ * for it; else the disk is full, and that is said. For whoever writes the program's bytes from
+ * where they lie, with them let go of: the room is made of the program's own pages, and others may
+ * have it first.
+ *
+ * @param {{ makeRoom?: (node: any) => boolean, sayFull?: (node: any) => void }} files
+ * @param {any} node @param {number} asked
+ */
+export function roomAgain(files, node, asked){
+    if (asked <= ROOM_TRIES && files.makeRoom?.(node) === true)
+    {
+        return true;
+    }
+    files.sayFull?.(node);
+    return false;
+}
+
+/**
  * A synchronous volume write keeps its short count. Refusal by the page
  * file commits no bytes. Other failures belong to the caller, including a
  * bundle miss which may still be retried.
@@ -803,6 +821,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
      */
     const readIntoInPieces = async(node, offset, length, put)=>{
         let total = 0;
+        let away = 0;
         while (total < length)
         {
             const from = total;
@@ -818,8 +837,15 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             }
             catch (e){
                 const miss = /** @type {any} */ (e);
+                if (miss?.code === 'PIECE_AWAY' && away++ < ROOM_TRIES)
+                {
+                    // Asked again once the call that reads is over: its room may be made then.
+                    await null;
+                    continue;
+                }
                 if (miss?.code !== 'BLOCK_MISS')
                 {
+                    miss?.say?.();
                     throw miss;
                 }
                 count = await fetchedAgain(piece, miss,
@@ -1378,12 +1404,13 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 return here.readInto(node, offset, length, put);
             }
             catch (e){
-                if (/** @type {any} */ (e)?.code !== 'BLOCK_MISS' || !fetchBlocks)
+                const code = /** @type {any} */ (e)?.code;
+                if (code !== 'PIECE_AWAY' && (code !== 'BLOCK_MISS' || !fetchBlocks))
                 {
                     throw e;
                 }
                 // What was handed before the miss is handed again once the
-                // blocks are here.
+                // blocks, or a piece the program wrote, are here.
             }
             return readIntoInPieces(node, offset, length, put);
         },
@@ -1435,8 +1462,11 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         writeWithRoom(node, offset, bytes){
             // Holds none of the program's memory: `write` sends no bytes that lie in it here.
             return outside(()=>{
-                for (let tries = 0; tries < ROOM_TRIES
-                    && node.tree?.roomAhead?.(runs, bytes.length) === true; tries++)
+                // A volume another thread keeps has it made for all of the write; one here, for
+                // what the write was refused for last.
+                const make = ()=>(node.tree?.roomAhead ? node.tree.roomAhead(runs, bytes.length)
+                    : node.tree?.makeRoom?.(runs)) === true;
+                for (let tries = 0; tries < ROOM_TRIES && make(); tries++)
                 {
                     try
                     {
