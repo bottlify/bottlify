@@ -17,8 +17,31 @@
 
 import { keyOf } from './entries.js';
 
+/**
+ * How many addresses had a region published so many times, and moved to another module so many
+ * (`relinked`): what the regions of a run are made once and moved once is read off it. `more`:
+ * past `TIMES_TOLD`.
+ * @param {Map<number, Record<string, number>>} met
+ */
+function timesOf(met){
+    /** @type {Record<'published' | 'moved', Record<string, number>>} */
+    const told = { published: {}, moved: {} };
+    /** @param {'published' | 'moved'} what @param {number} times */
+    const put = (what, times)=>{
+        const at = times > TIMES_TOLD ? 'more' : `${times}`;
+        told[what][at] = (told[what][at] ?? 0) + 1;
+    };
+    for (const by of met.values())
+    {
+        const moved = by.relinked ?? 0;
+        put('published', Object.values(by).reduce((sum, times)=>sum + times, 0) - moved);
+        put('moved', moved);
+    }
+    return told;
+}
+
 /** The most often met addresses told, the last minutes told apart, and what is remembered. */
-const TOLD = 20, MINUTES = 30, REMEMBERED = 1 << 16;
+const TOLD = 20, TIMES_TOLD = 6, MINUTES = 30, REMEMBERED = 1 << 16;
 
 /**
  * Why a region is published. `new`: none was at its address. `returned`: let go and brought back.
@@ -273,6 +296,7 @@ export function createMadeLog(nowMs, ran = ()=>true, wholeRows = false){
             modules: { ...lives, why: gone, minutes: lastOf(modulesByMinute, (into, one)=>
                 ({ made: into.made + one.made, gone: into.gone + one.gone }),
             ()=>({ made: 0, gone: 0 })) },
+            times: timesOf(met),
             // Those met more than once, with how often for each reason.
             often: [...met].map(([entry, by])=>/** @type {const} */ ([entry, by,
                 Object.values(by).reduce((sum, times)=>sum + times, 0)]))

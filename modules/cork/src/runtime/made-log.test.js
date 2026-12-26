@@ -28,11 +28,13 @@ test('each region published is of one reason, in the minute it came', ()=>{
     log.published({ ...one, again: true, calls: true });
     log.published({ ...one, again: true });
     log.relinked(0x1000, 10);
-    const { minutes, often, rows } = log.report();
+    log.published({ ...one, entry: 0x2000 });
+    const { minutes, often, rows, times } = log.report();
+    assert.deepEqual(times, { published: { 1: 1, more: 1 }, moved: { 0: 1, 1: 1 } });
     assert.deepEqual(minutes[0], { new: { regions: 1, guest: 10, stored: 0 } });
     assert.deepEqual(Object.fromEntries(Object.entries(minutes[1]).map(([why, { regions }])=>
-        [why, regions])), { top: 1, form: 1, same: 1, code: 1, returned: 1, copies: 1, calls: 2,
-        quieted: 1, relinked: 1 });
+        [why, regions])), { new: 1, top: 1, form: 1, same: 1, code: 1, returned: 1, copies: 1,
+        calls: 2, quieted: 1, relinked: 1 });
     assert.equal(minutes[1].same.stored, 1);
     assert.deepEqual(often, [['1000', { new: 1, top: 1, form: 1, same: 1, code: 1, returned: 1,
         copies: 1, calls: 2, quieted: 1, relinked: 1 }]]);
