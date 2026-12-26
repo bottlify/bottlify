@@ -1036,13 +1036,14 @@ test('a message crosses as it is: a refused field leaves the original bytes inta
             [memory.buffer]), false);
         assert.equal(memory.buffer.byteLength, 65536, 'still the memory\'s');
         const shared = new Uint8Array(new SharedArrayBuffer(12));
-        assert.equal(postAsItIs(port1, { kept: 1, shared, dropped: ()=>1 }), false);
+        // As a thread's set-up has it: no other message carries any (`shared-messages.mjs`).
+        assert.equal(postAsItIs(port1, { type: 'page-link', end: shared, dropped: ()=>1 }), false);
         await settled();
         assert.deepEqual(seen[0].bytes, Uint8Array.of(1, 2, 3));
         assert.deepEqual([...seen[1].view], [4, 5]);
         shared[3] = 24;
-        assert.equal(seen[2].shared[3], 24);
-        assert.deepEqual(seen[2], { kept: 1, shared });
+        assert.equal(seen[2].end[3], 24);
+        assert.deepEqual(seen[2], { type: 'page-link', end: shared });
     });
 
 test('a run is given the limits the page named, and none where it named none', async()=>{

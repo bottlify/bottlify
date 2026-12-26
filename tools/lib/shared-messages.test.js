@@ -29,6 +29,9 @@ test('a message past a thread\'s set-up throws where it is sent; a set-up goes',
         assert.throws(()=>port1.postMessage({ id: 1, room: [view] }), /message\.room\.0 is shared/);
         assert.doesNotThrow(()=>port1.postMessage({ ready: true, workspace: { memory: MEMORY } }));
         assert.doesNotThrow(()=>port1.postMessage({ id: 1, room: [64, 64] }));
+        assert.doesNotThrow(()=>port1.postMessage({ type: 'page-link', end: { of: view } }));
+        assert.doesNotThrow(()=>port1.postMessage({ type: 'join', link: { of: view } }));
+        assert.throws(()=>port1.postMessage({ type: 'log-memory', end: view }), /message\.end/);
         assert.throws(()=>checkMessage({ record: { module: view } }), /message\.record\.module/);
     }
     finally
