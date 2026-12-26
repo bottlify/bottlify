@@ -38,6 +38,8 @@ const TIME_PERIODIC = 0x0001;
 const TIME_CALLBACK_EVENT_SET = 0x0010;
 const TIME_CALLBACK_EVENT_PULSE = 0x0020;
 const CALLBACK_MASK = 0x0030;
+/** No routine of the timer's runs once timeKillEvent has answered. */
+const TIME_KILL_SYNCHRONOUS = 0x0100;
 /** MMSYSERR_INVALPARAM: no such timer was ever made. */
 const MMSYSERR_INVALPARAM = 11;
 /** TIMERR_NOCANDO: the timer was made and is gone -- a one shot that has fired. */
@@ -137,6 +139,11 @@ export function createTimerService(deps){
      * @type {Timer | null}
      */
     let calling = null;
+    /** The timer, of either kind, whose routine the loop has and has not returned from.
+     * @type {Timer | null} */
+    let inRoutine = null;
+    /** The threads that killed it and wait for that. @type {any[]} */
+    const killers = [];
     /**
      * The kernel's timers of event timers gone, armed again by the next: the
      * kernel keeps every object it made.
@@ -201,6 +208,11 @@ export function createTimerService(deps){
     const fetch = ([at])=>{
         record = at >>> 0;
         const me = deps.currentThread();
+        inRoutine = null;
+        while (killers.length > 0)
+        {
+            deps.wake(killers.pop(), 0);
+        }
         if (calling !== null)
         {
             drop(calling);
@@ -240,6 +252,7 @@ export function createTimerService(deps){
                 continue;
             }
             writeJob(deps.guest, record, ARGUMENTS, timer.target, [timer.id, 0, timer.user]);
+            inRoutine = timer;
             if (timer.period > 0)
             {
                 advance(timer);
@@ -334,7 +347,12 @@ export function createTimerService(deps){
             return id;
         },
 
-        /** MMRESULT timeKillEvent(UINT uTimerID) @param {number} id */
+        /**
+         * MMRESULT timeKillEvent(UINT uTimerID): under TIME_KILL_SYNCHRONOUS answered once
+         * the routine has returned, unless it is the routine that asks.
+         *
+         * @param {number} id
+         */
         kill(id){
             const timer = timers.get(id);
             if (timer)
@@ -345,6 +363,14 @@ export function createTimerService(deps){
                     spareClocks.push(timer.clock);
                 }
                 drop(timer);
+                const me = deps.currentThread();
+                if (timer === inRoutine && (timer.flags & TIME_KILL_SYNCHRONOUS) !== 0
+                    && me !== thread)
+                {
+                    killers.push(me);
+                    deps.block(me, 'a multimedia timer\'s routine');
+                    return deps.park(me);
+                }
                 return 0;
             }
             return id > 0 && id < nextId ? TIMERR_NOCANDO : MMSYSERR_INVALPARAM;
