@@ -61,7 +61,8 @@ import { countReturn } from './calls.js';
 import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
-    armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow, forgetAligned,
+    armFixed, asksBoundary, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
+    forgetAligned,
     fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables, WindowPlan,
     readsWrapped, stackWindow, HOST_OPS, FRAME_REACH, fixedOpen,
 } from './memory.js';
@@ -72,8 +73,8 @@ import { KeptList, emptyPlaces } from '../kept-list.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask } from './width.js';
 import { atState, atTables, baseOf, memory64Of, mmuAt, offsetPast, deltaType, usedAt }
     from './bases.js';
-import { Mechanism, NULL_RANGE, STACK_SLACK, Tables, WIDEST, blockProfileAt, blockSlot, mechanismAt,
-    ENTERED_NOW, usedSlot } from '../runtime/layout.js';
+import { BlockSlot, Mechanism, NULL_RANGE, STACK_SLACK, Tables, WIDEST, blockProfileAt,
+    blockSlot, mechanismAt, ENTERED_NOW, usedSlot } from '../runtime/layout.js';
 import { shutTo } from '../runtime/pages.js';
 import { closeTables, f64Table, giveUp, fillWords, i32Table, lastingI32Table, LastingWords, listOf,
     openTables, optionalTables, u16Table, u8Table, wordTable }
@@ -101,7 +102,7 @@ import {
     x87Prologue, x87StoreRegisters, x87DropExact, instructionFacts,
 } from './x87.js';
 import { isX87 } from './x87-stack.js';
-import { CallStack, recordOffsets } from '../runtime/state-places.js';
+import { BLOCK_MARK_AT, CallStack, recordOffsets } from '../runtime/state-places.js';
 
 /** @typedef {import('./workspace.js').Words} Words */
 /** @typedef {import('../wasm/encoder.js').Body} Body */
@@ -155,12 +156,6 @@ const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from
 export const BLOCK_MARK_END = 0xfff;
 /** The copy a switch's case arm is marked with (`markArm`): one arm runs a turn, not all. */
 export const BLOCK_MARK_ARM = 0xf;
-/**
- * Where in the state page a block's mark is stored: short of `nanFirst` and in no
- * field, past the 32-bit state block, in the 64-bit one's unused tail.
- */
-const BLOCK_MARK_AT = 1020;
-
 /**
  * A block's mark as a diagnostic build stores it (`markBlocks`): a constant no
  * translation otherwise holds, its low twelve bits the block and the four above
@@ -1214,6 +1209,10 @@ function storesAny(streams){
     }
     return false;
 }
+
+/** Whether a window of the streams asks a boundary of one (`Stream.align`).
+ * @param {import('./memory.js').Stream[]} streams */
+const alignsAny = streams=>streams.some(stream=>stream.align >= 0);
 
 /** Whether instructions are all of those a loop that only reads may have (`readsOnlyLoop`).
  * @param {import('../decode/decoder.js').Instruction[]} instructions */
@@ -6023,10 +6022,12 @@ export class RegionEmitter extends Reused {
         const { startOf, descriptors } = this.sources;
         const planned = this.selfLoop && !x.active && !this.context.watchWrites
             ? planLoop(block.instructions, this.width.bits === 64, this.layout.codeBase ?? 0,
-                descriptors.subarray(startOf[index], startOf[index + 1]))
+                descriptors.subarray(startOf[index], startOf[index + 1]), asksBoundary(this))
             : null;
         const reads = planned !== null && this.readsOnlyLoop(block, planned);
+        // One whose vectors are to lie on a boundary pays for both: they are asked it once.
         const streams = planned !== null && (reads || storesAny(planned.streams)
+            || alignsAny(planned.streams)
             || !readsWrapped(this.context)) ? planned : null;
         if (streams !== null && reads)
         {
@@ -6515,7 +6516,7 @@ export class RegionEmitter extends Reused {
         const at = this.layout.tables + blockProfileAt(this.layout)
             + blockSlot(start) * Tables.BLOCK_SLOT;
         const { context } = this;
-        atTables(context, atTables(context, b)).loadAt('i32', at + 4);
+        atTables(context, atTables(context, b)).loadAt('i32', at + BlockSlot.COUNT);
         if (times < 0)
         {
             b.i32const(1);
@@ -6524,13 +6525,13 @@ export class RegionEmitter extends Reused {
         {
             b.localGet(times);
         }
-        b.op(I32.add).storeAt('i32', at + 4);
-        atTables(context, b).loadAt('i32', at).i32const(start | 0).op(I32.ne);
+        b.op(I32.add).storeAt('i32', at + BlockSlot.COUNT);
+        atTables(context, b).loadAt('i32', at + BlockSlot.START).i32const(start | 0).op(I32.ne);
         this.openIf('profileSlot');
-        atTables(context, atTables(context, b)).loadAt('i32', at + 8);
-        atTables(context, b).loadAt('i32', at).i32const(0).op(I32.ne).op(I32.or)
-            .storeAt('i32', at + 8);
-        atTables(context, b).i32const(start | 0).storeAt('i32', at);
+        atTables(context, atTables(context, b)).loadAt('i32', at + BlockSlot.SHARED);
+        atTables(context, b).loadAt('i32', at + BlockSlot.START).i32const(0).op(I32.ne).op(I32.or)
+            .storeAt('i32', at + BlockSlot.SHARED);
+        atTables(context, b).i32const(start | 0).storeAt('i32', at + BlockSlot.START);
         this.close();
     }
 

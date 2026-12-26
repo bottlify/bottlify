@@ -17,7 +17,8 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { MODE_64, decode } from '../../../../../cork/src/decode/decoder.js';
+import { INSTRUCTION_READER_BYTES, createInstructionReader, loadInstructionReader }
+    from '../../../../../cork/src/instruction-reader.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import { CODE_64, ENTRY_64, KEPT_64, QUADS, STACK_64, callLong, longMachine }
     from '../../../../scripts/guest-code/long.mjs';
@@ -32,6 +33,11 @@ import { createUnwinder } from './unwind.js';
 const SRC = fileURLToPath(new URL('../../../', import.meta.url));
 const [RETURN, TRAP] = [0x0f00, 0x0f80];
 const DATA = 0x10000;
+await loadInstructionReader();
+const memory = new WebAssembly.Memory({ initial: 1 });
+/** What the unwinder reads an instruction by, at either width. */
+const reads = { 32: createInstructionReader({ memory, at: 0, bits: 32 }),
+    64: createInstructionReader({ memory, at: INSTRUCTION_READER_BYTES, bits: 64 }) };
 const PLACED = { dirBase: 0x400000, dirSpan: 0x1000000, directory: 0x30000, classMap: 0x31000 };
 /** XMM register `i` as `callLong` gives it. @param {number} i */
 const xmmAt = i=>Array.from({ length: 16 },
@@ -79,7 +85,7 @@ test('every x86-64 routine gives its caller\'s frame back wherever it is stopped
             }), imageOf: ()=>null,
             routineOf: at=>(at >= CODE_64 && at < CODE_64 + code.length
                 ? { from: CODE_64, to: CODE_64 + code.length } : null),
-            instructionAt: (read, at)=>decode(read, at, MODE_64) });
+            instructionAt: reads[64] });
             for (const stop of STOPS)
             {
                 m.write(DATA, text);
@@ -145,8 +151,8 @@ test('every x86-64 routine gives its caller\'s frame back wherever it is stopped
 test('a routine that does what is not followed is not answered, nor a place its entry does not'
     + ' reach', ()=>{
     /** @param {number[]} code @param {number} pc */
-    const at = (code, pc)=>callerFrameAt(from=>/** @type {any} */ (decode(
-        address=>code[address - 0x1000] ?? 0xcc, from, MODE_64)),
+    const at = (code, pc)=>callerFrameAt(from=>reads[64](
+        address=>code[address - 0x1000] ?? 0xcc, from),
     { from: 0x1000, to: 0x1000 + code.length }, 0x1000 + pc);
     const whole = [0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0x01, 0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3];
     // push rbx; sub rsp, 32; mov eax, [rcx]; add rsp, 32; pop rbx; ret
@@ -191,8 +197,8 @@ test('an i386 routine\'s frame is read off its bytes too, and what its stretches
             { from: 9, to: 11, at: 9, args: 1, heard: 'unheard' }]);
         assert.equal(length, 12);
         const code = [0x56, 0x57, 0x31, 0xf6, 0x8b, 0x07, 0x5f, 0x5e, 0xc3];
-        const frame = callerFrameAt(from=>/** @type {any} */ (decode(
-            address=>code[address - 0x1000] ?? 0xcc, from)),
+        const frame = callerFrameAt(from=>reads[32](
+            address=>code[address - 0x1000] ?? 0xcc, from),
         { from: 0x1000, to: 0x1000 + code.length }, 0x1004, { word: 4 });
         assert.ok(frame);
         assert.equal(frame.up, 8);

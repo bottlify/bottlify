@@ -36,7 +36,7 @@ async function staleRun(){
 test('a batch\'s words are seen whole', async()=>{
     const run = await staleRun();
     const at = run.place(4096);
-    assert.equal(batchWords({ memory: run.memory, at, bytes: 4096 })?.length, 512);
+    assert.equal(batchWords({ memory: run.memory, at, bytes: 4096 }).limit, 512);
 });
 
 test('a table\'s pages are the run\'s', async()=>{

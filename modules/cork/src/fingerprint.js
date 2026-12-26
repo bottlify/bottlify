@@ -6,7 +6,7 @@
 
 /** fingerprint - a function told by its bytes, whole or but for those that differ from copy to copy. */
 
-import { FNV_OFFSET, FNV_PRIME, POSITION_OFFSET } from './hash.js';
+import { FNV_OFFSET, FNV_PRIME, POSITION_OFFSET, hexOf } from './hash.js';
 
 /**
  * The fingerprint of `length` bytes at `address`: the two FNV lanes a region's
@@ -34,9 +34,7 @@ export const QUICK_BYTES = 16;
  */
 export function maskedFingerprint(read, address, spans, masks){
     maskedHash(read, address, spans, masks);
-    const high = lanes[0] * 0x10000 + lanes[1];
-    const low = lanes[2] * 0x10000 + lanes[3];
-    return high.toString(16).padStart(8, '0') + low.toString(16).padStart(8, '0');
+    return hexOf(lanes[0] << 16 | lanes[1], lanes[2] << 16 | lanes[3]);
 }
 
 /**

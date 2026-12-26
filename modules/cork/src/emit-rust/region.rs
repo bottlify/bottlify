@@ -18,7 +18,7 @@ use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, ZF, Operand};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
     JUMP, RESET, TEST as TESTS};
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
-use crate::memory::{reads_alone, stores_any};
+use crate::memory::{aligns_any, reads_alone, stores_any};
 use crate::integer::StackRun;
 use crate::mmx::Mmx;
 use crate::module::Module;
@@ -100,21 +100,8 @@ pub mod lazy {
     pub const COUNT: usize = 17;
 }
 
-/// The return stack, in the state page.
-pub mod call_stack {
-    pub const DEPTH: u32 = 2560;
-    pub const BUDGET: u32 = 2564;
-    /// How many calls fewer than `LIMIT` the thread's native stack holds.
-    pub const SHORT: u32 = 2568;
-    pub const NEXT: u32 = 2572;
-    pub const SITE: u32 = 2576;
-    /// The work within instructions, counted apart from them.
-    pub const WORK: u32 = 2584;
-    pub const STACK: u32 = 2592;
-    pub const LIMIT: i32 = 256;
-    /// A profiling run's: the last `ret` was counted as one that left.
-    pub const COUNTED: u32 = 2580;
-}
+pub use crate::places::call_stack;
+use crate::places::{call_profile, entry_hash, reach::{NULL_RANGE, STACK_SLACK, WIDEST}, sampled};
 
 /// The ways a check of transfers is told of, by `TransferPath`.
 const PREDICTED: i32 = 3;
@@ -188,10 +175,6 @@ pub fn close_all() {
 }
 
 // The state block's fields, from where it begins.
-const STACK_SLACK: i32 = 0x10000;
-const NULL_RANGE: i64 = 0x10000;
-
-const WIDEST: i64 = 16;
 pub const PARAMS: u32 = 6;
 /// The parameter a placed function takes its process's range in.
 pub const RANGE: u32 = 5;
@@ -1700,29 +1683,27 @@ impl<'a> Emitter<'a> {
         self.cfg.profile > 0 && !self.region.blocks[self.block_index].exit.quiet
     }
 
-    /// Notes where a way out went, one in `STRIDE`: its site, and its target or what COUNT holds.
+    /// Notes where a way out went, one in `CALL_STRIDE`: its site, and its target or what COUNT holds.
     pub fn sample(&mut self, site: u32, target: Option<u32>) {
-        const HASH: i32 = 0x9e3779b1u32 as i32;
-        const STRIDE: i32 = 6;
         if !self.samples() {
             return;
         }
         let at = self.cfg.profile;
-        self.push_state().at(LOAD, at);
+        self.push_state().at(LOAD, at + call_profile::ASKED);
         self.b.when(EMPTY);
         self.push_state();
-        self.push_state().at(LOAD, at + 4).tee(local::T1).i32(1).op(op::ADD).at(STORE, at + 4);
-        self.b.get(local::T1).i32(HASH).op(op::MUL).i32(32 - STRIDE).op(op::SHR_U).op(op::EQZ);
+        self.push_state().at(LOAD, at + call_profile::COUNT).tee(local::T1).i32(1).op(op::ADD).at(STORE, at + call_profile::COUNT);
+        self.b.get(local::T1).i32(sampled::HASH).op(op::MUL).i32(32 - sampled::SHIFT).op(op::SHR_U).op(op::EQZ);
         self.b.when(EMPTY);
-        self.b.get(local::T1).i32(STRIDE).op(op::SHR_U).i32(15).op(op::AND).i32(3).op(op::SHL);
+        self.b.get(local::T1).i32(sampled::SHIFT).op(op::SHR_U).i32(15).op(op::AND).i32(3).op(op::SHL);
         self.add_state().tee(local::T1);
-        self.b.i32(site as i32).at(STORE, at + 8);
+        self.b.i32(site as i32).at(STORE, at + call_profile::SITE);
         self.b.get(local::T1);
         match target {
             Some(target) => self.b.i32(target as i32),
             None => self.b.get(local::COUNT),
         };
-        self.b.at(STORE, at + 12).end().end();
+        self.b.at(STORE, at + call_profile::TARGET).end().end();
     }
 
     /// Notes a branch to code left out as cold.
@@ -1978,7 +1959,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn prologue(&mut self) {
-        let used = self.cfg.used + (self.region.entry.wrapping_mul(0x9e3779b1) >> 14);
+        let used = self.cfg.used + (self.region.entry.wrapping_mul(entry_hash::FACTOR as u32) >> entry_hash::USED_SHIFT);
         let placed = self.cfg.placed;
         let offset = if placed { used } else { 0 };
         let base = |e: &mut Self| {
@@ -2481,7 +2462,7 @@ impl<'a> Emitter<'a> {
             self.hold_stack_bounds();
         }
         let reach = windows.map_or(low.max(high), |windows| windows.reach);
-        let quick = reach <= STACK_SLACK;
+        let quick = reach as i64 <= STACK_SLACK;
         if quick {
             self.push_stack_low();
             self.at_state(self.cfg.at().stack_safe).op(op::SUB);
@@ -3669,7 +3650,7 @@ impl<'a> Emitter<'a> {
             let code = region.code(&block);
             let planned = if self.x87.active || self.cfg.watch_writes { None } else {
                 plan_loop(self.arena, code, self.sources.part(index), self.cfg.width.regs,
-                    (self.cfg.code_block as i64) << 32)
+                    (self.cfg.code_block as i64) << 32, self.cfg.aligned)
             };
             if let Some(streams) = planned {
                 let stores = stores_any(&streams);
@@ -3679,7 +3660,7 @@ impl<'a> Emitter<'a> {
                     self.emit_read_loop(&block, index);
                     return;
                 }
-                if stores || self.cfg.check_reads {
+                if stores || self.cfg.check_reads || aligns_any(&streams) {
                     self.streams = streams;
                     self.emit_hoisted_loop(&block, index);
                     return;

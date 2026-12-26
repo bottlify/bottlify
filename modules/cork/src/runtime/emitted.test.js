@@ -368,6 +368,8 @@ const EMITTED = {
     316: '914ac07cfc851ed5',
     // A jump with an operand-size prefix goes to 16 bits, one short told for it among these.
     317: '87a26be657c8d820',
+    // A loop's vectors looked at ahead of it (`Stream.align`).
+    318: '280ac082396038ff',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

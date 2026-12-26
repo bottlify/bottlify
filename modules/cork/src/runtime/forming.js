@@ -616,12 +616,11 @@ export function createForming(state){
 
     /** The run's modes a store's keys say, as the candidates that wait were looked for. */
     let lookedModes = 0;
-    /** @param {any} stood  the region its record stands for, or null
-     * @param {any} record @param {number} eip @param {number} entryTop
-     * @param {ReturnType<ReturnType<typeof own>['formTogether']>} [together] */
-    const formedHere = (stood, record, eip, entryTop, together)=>{
-        const made = stood ?? (record === null ? own().formNew(eip, entryTop, together)
-            : own().formAt(eip, record.shape, together));
+    /** @param {any} record @param {number} eip @param {number} entryTop
+     * @param {ReturnType<NonNullable<typeof rt.former>['formTogether']>} together */
+    const formedHere = (record, eip, entryTop, together)=>{
+        const made = record === null ? own().formNew(eip, entryTop, together)
+            : own().formAt(eip, record.shape, together);
         // Its summary is made here too, by tables of its own; kept, it is asked again.
         rt.summaryOf(made, entryTop);
         return made;
@@ -714,9 +713,9 @@ export function createForming(state){
         }
         // Nothing runs while this call forms, so its regions share what
         // decoding finds; the guest runs between two calls, which may write
-        // the code over. Made with the first of them formed here: most are a translator's.
-        /** @type {ReturnType<ReturnType<typeof own>['formTogether']> | undefined} */
-        let together;
+        // the code over. Made with the first of them: most are a translator's.
+        /** @type {ReturnType<NonNullable<typeof rt.former>['formTogether']> | null} */
+        let together = null;
         for (; step.next < batch.length; step.next++)
         {
             if (step.next > first && (performance.now() >= until || waitedFor()) || asking())
@@ -805,8 +804,8 @@ export function createForming(state){
                 covered.add(key);
                 continue;
             }
-            const stood = regionOfRecord(record, eip);
-            if (stood === null && rt.former === null)
+            let region = regionOfRecord(record, eip);
+            if (region === null && rt.former === null)
             {
                 if (record !== null)
                 {
@@ -819,12 +818,15 @@ export function createForming(state){
                     : askOther(step, key);
                 continue;
             }
-            if (stood === null)
+            if (region === null)
             {
                 together ??= own().formTogether();
+                region = rt.withTables(formedHere, noRegion, record, eip, entryTop, together);
             }
-            const region = rt.withTables(formedHere, noRegion, stood, record, eip, entryTop,
-                together);
+            else if (rt.withTables(rt.summaryOf, noRegion, region, entryTop) === null)
+            {
+                region = null;
+            }
             if (region === null)
             {
                 stays || rt.askWithRoom(eip, entryTop);

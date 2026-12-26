@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { corpus, HOST } from '../../../tools/lib/emit-corpus.mjs';
-import { digestOf, tablesOf } from '../scripts/build-emit-rust.mjs';
+import { digestOf, placesOf, tablesOf } from '../scripts/build-emit-rust.mjs';
 import { emitRegion } from './emit/region.js';
 import { finishModule, prepareModule } from './emit/module.js';
 import { Answer, PLACE_BYTES, createRustEmitter } from './emit-rust.js';
@@ -142,6 +142,8 @@ function compare(regions){
 test('the module is built from the sources beside it, its tables from the decoder\'s', ()=>{
     assert.equal(readFileSync(new URL('./emit-rust/tables.rs', import.meta.url), 'utf8'),
         tablesOf().text, 'decode/table.js or helpers.js changed: run build-emit-rust.mjs');
+    assert.equal(readFileSync(new URL('./emit-rust/places.rs', import.meta.url), 'utf8'),
+        placesOf(), 'runtime/layout.js or what it names changed: run build-emit-rust.mjs');
     assert.equal(SOURCE_SHA256, digestOf(), 'emit-rust/ changed: run build-emit-rust.mjs');
     for (const { wide, sha256 } of BUILDS)
     {

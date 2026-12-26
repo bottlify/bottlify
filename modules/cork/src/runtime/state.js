@@ -393,11 +393,11 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     fresh: how a region the translator adds is compiled; jobs: `first-rows.js` */
 
 /**
- * A translation worker: loaded once it has answered its first message (`ready`), with at
- * most one batch out (`pending`); one asked to go (`leaving`) takes no batch and goes when its
- * last one is back.
+ * A translation worker: loaded once it has answered its first message (`ready`), with at most one
+ * batch out (`pending`); one asked to go (`leaving`) takes no batch, and goes once that is back.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, own: boolean, ready: boolean,
- *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
+ *     workspace: number | null, words?: import('./batch-record.js').RecordWords,
+ *     progress?: Int32Array,
  *     rust: { at: number, bytes: number } | null,
  *     asked: Map<number, (answer: any) => void>, stored?: object, pending: Pending | null,
  *     leaving: boolean }} Translator

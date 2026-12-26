@@ -21,7 +21,7 @@ import { I32, I64 } from './flags.js';
 import { firstSlot } from './hash-slot.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
 import { ANY_TOP, TransferPath } from '../runtime/entries.js';
-import { CallStack } from '../runtime/state-places.js';
+import { CallProfile, CallStack } from '../runtime/state-places.js';
 import { atState, atTables, helperMemory, intoState, intoTables } from './bases.js';
 import { Exit, Local, STATE_PARAMS, checkSlot, writeCarried } from './module.js';
 
@@ -51,10 +51,10 @@ function count(context, b, mechanism, by = 1n){
  */
 export function sampleCall(context, b, scratch, site, target){
     const at = /** @type {number} */ (context.layout.callProfile);
-    atState(context, b).loadAt('i32', at);
+    atState(context, b).loadAt('i32', at + CallProfile.ASKED);
     b.if(EMPTY);
-    atState(context, atState(context, b)).loadAt('i32', at + 4).localTee(scratch)
-        .i32const(1).op(I32.add).storeAt('i32', at + 4);
+    atState(context, atState(context, b)).loadAt('i32', at + CallProfile.COUNT).localTee(scratch)
+        .i32const(1).op(I32.add).storeAt('i32', at + CallProfile.COUNT);
     b.localGet(scratch).i32const(CALL_HASH | 0).op(I32.mul)
         .i32const(32 - Math.log2(CALL_STRIDE)).op(I32.shrU).op(I32.eqz);
     b.if(EMPTY);
@@ -62,10 +62,10 @@ export function sampleCall(context, b, scratch, site, target){
         .i32const(3).op(I32.shl);
     intoState(context, b).localTee(scratch);
     site();
-    b.storeAt('i32', at + 8);
+    b.storeAt('i32', at + CallProfile.SITE);
     b.localGet(scratch);
     target();
-    b.storeAt('i32', at + 12);
+    b.storeAt('i32', at + CallProfile.TARGET);
     b.end();
     b.end();
 }

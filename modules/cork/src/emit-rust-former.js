@@ -11,6 +11,7 @@
  */
 
 import { Answer, WHY, WHY_APART, wordAt } from './emit-rust.js';
+import { hexOf } from './hash.js';
 import { tellHelpers } from './emit-rust-helpers.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES } from './region-limits.js';
 import { opcodeText } from './emit-rust-opcodes.js';
@@ -115,9 +116,6 @@ class PagesThere {
 
 /** A page of another's table, -1 where it is out of reach. @param {number} at */
 const pageAt = at=>(at < 0 ? at : wordAt(at));
-
-/** @param {number} word */
-const hex = word=>word.toString(16).padStart(8, '0');
 
 /**
  * @param {ReturnType<typeof import('./emit-rust.js').createRustEmitter>} rust
@@ -281,7 +279,7 @@ export function createRustFormer({ exports, formed, words, bytes, looks, room, a
             return false;
         }
         const count = formed[STOPS + 1];
-        region.hash = hex(formed[Answer.HASH]) + hex(formed[Answer.HASH + 1]);
+        region.hash = hexOf(formed[Answer.HASH], formed[Answer.HASH + 1]);
         region.bytes = formed[Answer.BYTES];
         region.empty = formed[EMPTY] !== 0;
         region.unrun = formed[UNRUN];

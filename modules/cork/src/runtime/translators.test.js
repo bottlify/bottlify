@@ -14,10 +14,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
-import { fakeTranslator } from '../testing/fake-translator.fixture.js';
+import { fakeCompiler, fakeTranslator } from '../testing/fake-translator.fixture.js';
 import { relinkBatch } from './emit-built.js';
 import { tablesSize } from './layout.js';
 import { growElsewhere } from '../../../core/src/system/memory-reach.fixture.js';
+import { batchWords, readRequest } from './batch-record.js';
 import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 import { resultsOf } from '../testing/batch-results.fixture.js';
@@ -418,8 +419,10 @@ test('a silent loan names the current job and a late answer cannot read its work
             m.runtime.noteHot(address, 0, address === 0x2000 ? 8 : 2);
         }
         await translateUntil(m, ()=>fake.batches.length > 0);
-        const [{ id, record }] = fake.batches;
-        assert.equal(record.count, 2);
+        const [sent] = fake.batches;
+        const { id, relink } = readRequest(batchWords({ memory: run.memory, at: space,
+            bytes: WORKER_WORKSPACE_BYTES }), sent, { maxBlocks: 128 }, run.memory);
+        assert.equal(relink.jobs.length, 2);
         assert.equal(Atomics.load(progress, 0), 0);
         for (let job = 1; job <= 2; job++)
         {
@@ -432,8 +435,8 @@ test('a silent loan names the current job and a late answer cannot read its work
         const { refusedWhy } = /** @type {any} */ (m.runtime.diagnostics());
         assert.match(Object.keys(refusedWhy).join(), /silent at 3000/);
         assert.equal(returned, false);
-        fake.say({ id, get record(){
-            return { get count(){ throw new Error('read a cancelled record'); } };
+        fake.say({ batch: id, get tail(){
+            throw new Error('read a cancelled record');
         } });
         assert.ok(m.runtime.entryOf(0x3000) < 0);
     }
@@ -551,8 +554,9 @@ for (const [when, config, wait] of /** @type {const} */ ([
 /** A batch of three regions a translator answered, the second with a function its first call
  * would be felt of. */
 async function withOneLarge(config = {}){
+    const compiler = fakeCompiler();
     const m = machine({ worker: true, translators: 0, leafCalls: false, formsApart: false,
-        ...config }, { placed: true });
+        openAhead: compiler.open, ...config }, { placed: true });
     const fake = fakeTranslator();
     const starts = [0x2000, 0x3000, 0x4000];
     m.runtime.attachTranslator?.(fake.adapter);
@@ -574,7 +578,7 @@ async function withOneLarge(config = {}){
         await m.runtime.translatePending();
         await later(1);
     }
-    return { m, fake, held: entries[1], published: ()=>has()[1] };
+    return { m, fake, compiler, held: entries[1], published: ()=>has()[1] };
 }
 
 /** `WebAssembly.compile` answering only as the test says, till `restore`. */
@@ -708,12 +712,13 @@ test('a module compiled after its machine closed publishes nothing', async()=>{
 
 test('where the engine compiles nothing at a first call no translator is handed a module',
     async()=>{
-        const { m, fake, published } = await withOneLarge({ engine: 'JavaScriptCore',
+        const { m, fake, compiler, published } = await withOneLarge({ engine: 'JavaScriptCore',
             maxRegionBlocks: undefined });
         try
         {
             await translateUntil(m, published);
-            assert.equal(fake.batches.length, 1, 'the batch alone');
+            assert.deepEqual([fake.batches.length, compiler.workers.opened], [1, 0],
+                'the batch alone');
             assert.equal(/** @type {any} */ (m.runtime.diagnostics()).firstCalls.left, 0);
         }
         finally
@@ -724,24 +729,24 @@ test('where the engine compiles nothing at a first call no translator is handed 
 
 test('a region with a function its first call would be felt of waits for it, and no other does',
     async()=>{
-        const { m, fake, held, published } = await withOneLarge();
+        const { m, fake, compiler, held, published } = await withOneLarge();
         try
         {
-            const [, asked] = fake.batches;
+            const [asked] = compiler.asked;
             assert.deepEqual([asked.ahead, published()], [['r1'], false]);
             // Its loop's head met meanwhile is on its way: not formed again. Another is taken.
             m.write(0x5000, piece(9, 20, 2).code);
             m.runtime.noteHot(held + piece(0, 0, 0).loop, 0, 64);
             m.runtime.noteHot(0x5000, 0, 64);
-            while (fake.batches.length === 2)
+            while (fake.batches.length === 1)
             {
                 await m.runtime.translatePending();
                 await later(1);
             }
-            assert.deepEqual(fake.batches[2].relink.jobs.map((/** @type {any} */ job)=>job.entry),
+            assert.deepEqual(fake.batches[1].relink.jobs.map((/** @type {any} */ job)=>job.entry),
                 [0x5000]);
             assert.equal(published(), false);
-            fake.say({ compile: asked.compile, compiledAhead: 1 });
+            asked.say(1);
             await translateUntil(m, published);
             assert.ok(published());
             const { waitedCompiled } = /** @type {any} */ (m.runtime.diagnostics());
@@ -771,12 +776,12 @@ test('a translator silent over a large function does not keep its region from ru
 
 test('a region that waits for its large function is not published once its code is written',
     async()=>{
-        const { m, fake, held, published } = await withOneLarge();
+        const { m, compiler, held, published } = await withOneLarge();
         try
         {
             m.write(held, piece(77, 20, 2).code);
             m.runtime.stored(held, 16);
-            fake.say({ compile: fake.batches[1].compile, compiledAhead: 1 });
+            compiler.asked[0].say(1);
             await later(5);
             await m.runtime.translatePending();
             assert.equal(published(), false);

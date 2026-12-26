@@ -42,6 +42,7 @@ const THREADS = Object.freeze({
     // Without the emitter in JavaScript: what they are for.
     'engine-rust': { entry: 'cork/src/index-rust.js', under: 'cork/src/' },
     'translator-rust': { entry: 'cork/src/runtime/translator-rust.worker.js', under: 'cork/src/' },
+    ahead: { entry: 'cork/src/runtime/ahead.worker.js', under: 'cork/src/' },
 });
 
 /** What forms, decodes, emits and encodes in JavaScript: the Rust's reference, never a part of its

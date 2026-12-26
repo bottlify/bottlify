@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { dueAfter } from '../../../system/guest-time.js';
 import {
     ANY_WINDOW, QS_KEY, QS_MOUSEBUTTON, QS_MOUSEMOVE, QS_PAINT, QS_POSTMESSAGE, QS_TIMER,
     WM_QUIT, WM_TIMER, createMessageQueue,
@@ -1006,4 +1007,29 @@ test('what a program posts is taken before the input waiting, each in its own or
         [WM_KEYDOWN, 0x0d], 'a filter for the key finds it past them');
     assert.deepEqual([take(), take(), take(), take()],
         [[WM_CHAR, 0x65], [WM_APP, 1], [WM_KEYDOWN, 0x0d], null]);
+});
+
+test('a loop that sleeps half a timer\'s period has a tick at each second sleep, wherever in a'
+    + ' millisecond its looks fall', ()=>{
+    // Each sleep ends at a whole millisecond, as a wait does, and the look comes some part of one
+    // later: every fortieth part for the timer's setting, and steps of each for the looks.
+    const PERIOD = 10;
+    const SLEEPS = 40;
+    const PARTS = 40;
+    for (let set = 0; set < PARTS; set++)
+    {
+        for (let step = 0; step < PARTS; step++)
+        {
+            const { clock, queue } = timed();
+            clock.at = 100 + set / PARTS;
+            queue.setTimer(0x40, 1, PERIOD, 0);
+            let ticks = 0;
+            for (let sleep = 1; sleep <= SLEEPS; sleep++)
+            {
+                clock.at = dueAfter(clock.at, PERIOD / 2) + sleep * step % PARTS / PARTS;
+                ticks += queue.peek({ hwnd: null, first: 0, last: 0, remove: true }) ? 1 : 0;
+            }
+            assert.equal(ticks, SLEEPS / 2, `set at ${set}, looks by ${step} of ${PARTS} parts`);
+        }
+    }
 });

@@ -8,8 +8,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { observe } from '../testing/seeded-pieces.js';
-import { batchWords, readAnswer, readRequest, transferOf, writeAnswer, writeRequest }
-    from './batch-record.js';
+import { RecordWords, batchWords, isBatch, readAnswer, readRequest, transferOf, writeAnswer,
+    writeRequest } from './batch-record.js';
 import { RowWriter, rowAt } from './batch-rows.js';
 import { resultOf, resultsOf } from '../testing/batch-results.fixture.js';
 import { packRegion, packWords, unpackRegion } from './cache.js';
@@ -17,12 +17,12 @@ import { relinkBatch } from './emit-built.js';
 
 /** @param {boolean} indexed @param {number} seed */
 async function publish(indexed, seed){
-    /** @type {Map<string, Uint8Array>} */
+    /** As text: what differs of two maps of bytes took gigabytes to say. @type {Map<string, string>} */
     const records = new Map();
     const store = {
         get: async()=>null,
         put: async(/** @type {string} */ name, /** @type {Uint8Array} */ bytes)=>{
-            records.set(name, bytes);
+            records.set(name, Buffer.from(bytes).toString('base64'));
         },
     };
     /** @type {number[][]} */
@@ -33,7 +33,7 @@ async function publish(indexed, seed){
         let receive;
         /** @type {any} */
         let setup;
-        /** @type {Float64Array | null} */
+        /** @type {ReturnType<typeof batchWords>} */
         let words;
         m.runtime.attachTranslator?.({
             post(message, transfer){
@@ -42,20 +42,19 @@ async function publish(indexed, seed){
                 {
                     setup = data.setup;
                     words = batchWords(data.workspace);
-                    assert.ok(words);
+                    assert.ok(words.limit > 0);
                     queueMicrotask(()=>receive({ ready: true, indexed }));
                     return;
                 }
-                const request = indexed ? readRequest(words, data.record, setup.form) : data.relink;
+                assert.equal(isBatch(data), indexed);
+                const asked = indexed ? readRequest(words, data, setup.form) : data;
+                const request = asked.relink;
                 const { layout, features } = indexed ? setup : data;
                 batches.push(request.jobs.map((/** @type {any} */ job)=>job.entry));
-                const options = indexed ? { ...setup.options, ...data.options } : data.options;
+                const options = indexed ? { ...setup.options, ...asked.options } : data.options;
                 const batch = relinkBatch(request, layout, features, options);
-                const compiled = new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (
-                    batch.module));
-                const answer = structuredClone({ id: data.id, compiled,
-                    ...indexed ? { record: writeAnswer(words, batch) } : { batch } },
-                { transfer: transferOf(batch) });
+                const answer = structuredClone(indexed ? writeAnswer(words, { id: asked.id, batch })
+                    : { id: data.id, batch }, { transfer: transferOf(batch) });
                 assert.equal(batch.module.byteLength, 0);
                 queueMicrotask(()=>receive(answer));
             },
@@ -75,25 +74,94 @@ async function publish(indexed, seed){
 for (const seed of [11, 23])
 {
     test(`indexed and ordinary messages publish identical regions and modules (seed ${seed})`,
-        async()=>assert.deepEqual(await publish(true, seed), await publish(false, seed)));
+        async t=>{
+            // A region stops at a loop already published, and takes in one that is not yet: with
+            // modules compiled beside the test, which it is was the engine's to say.
+            t.mock.method(WebAssembly, 'compile',
+                async(/** @type {Uint8Array<ArrayBuffer>} */ bytes)=>new WebAssembly.Module(bytes));
+            assert.deepEqual(await publish(true, seed), await publish(false, seed));
+        });
 }
 
 test('job offsets preserve optional formation lists, high addresses and an overflow tail', ()=>{
     const form = { maxBlocks: 128 };
-    /** @type {Parameters<typeof writeRequest>[1]} */
-    const request = { form, formable: [1, 3], from: [undefined, { record: 'r/1', key: 'module/x', module: 'r/2' }], jobs: [
-        { entry: 0xfffffff0, hash: 'high', entryTop: 7, floats: true, precision: 'narrow',
+    /** @type {Parameters<typeof writeRequest>[1]['relink']} */
+    const request = { form, formable: [1, 3], from: [undefined, { record: 'r/1', key: 'module/x',
+        module: 'r/2' }], jobs: [
+        { entry: 0xfffffff0, hash: 'fedcba9876543210', entryTop: 7, floats: true,
+            precision: 'narrow',
             ownWindows: true, copies: true, checked: true, frameFallback: 255, formable: [],
             targets: [[1, [2, 3]], [4, []]], stops: [0xffffffff], bases: [[5, 2 ** 40]] },
-        { entry: 0, hash: 'zero', entryTop: -1, checked: false, copies: false, floats: false,
+        { entry: 0, hash: '0000000000000001', entryTop: -1, checked: false, copies: false,
+            floats: false,
             ownWindows: false, precision: undefined, frameFallback: 0, formable: undefined,
-            bases: undefined, stops: undefined },
+            bases: undefined, stops: undefined, targets: undefined },
     ], pages: [[1, new Uint8Array([0x90])]] };
+    const options = { checkReads: true, flat: false, looseStacks: true };
     for (const words of [null, new Float64Array(11), new Float64Array(256)])
     {
-        const record = structuredClone(writeRequest(words, request));
-        assert.deepEqual(readRequest(words, record, form), { ...request, ram: undefined });
+        const row = new RecordWords(words);
+        const sent = structuredClone(writeRequest(row, { id: 7, relink: request, options,
+            keeps: true, ahead: ['r1'], storeVersion: 316, frames: true }));
+        assert.ok(isBatch(sent));
+        assert.deepEqual(readRequest(row, sent, form), { id: 7,
+            relink: { ...request, ram: undefined }, options, keeps: true, ahead: ['r1'],
+            storeVersion: 316, frames: true, first: undefined, room: null });
     }
+});
+
+/** What a runtime asks of a translator with all the run's places in it. @param {number} high */
+const firstAsked = high=>{
+    const { buffer } = RUN;
+    const ram = { buffer, tables: high + 1, mmu: undefined, pageFlags: high + 3,
+        entryBytes: /** @type {const} */ (8), ramBase: high, codeBase: 2 ** 33, pages: [] };
+    return { relink: { form: { maxBlocks: 128 }, jobs: [],
+        ram: { ...ram, pages: [5, 2 ** 20] } }, first: {
+        jobs: Uint32Array.of(1, 0xffffffff, 3), count: 1, ram, around: { buffer, most: 100,
+            held: { buffer, keyMask: 0xffff, keys: [high, -1, 4096], rows: [8192], facts: [] },
+            switchOnce: true, seen: { at: high + 9, mask: 0xfffff },
+            stacks: { runs: [1, 5, 9, 12] }, stubs: [7, 8],
+            claimed: { buffer, at: 4096, length: 1024, ticket: 1023, before: [3, 4] },
+            fresh: { checked: true, precision: /** @type {const} */ ('wide'), floats: undefined,
+                frameFallback: 5, ownWindows: true } } },
+    room: [new Uint8Array(buffer, 65536, 4096), new Uint8Array(buffer, 0, 8)] };
+};
+const RUN = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
+
+test('a batch whose places are the run\'s is a number, whatever it asks to be formed', ()=>{
+    const row = new RecordWords(new Float64Array(512));
+    for (const high of [16, 2 ** 40])
+    {
+        const { relink, first, room } = firstAsked(high);
+        const sent = writeRequest(row, { id: 3, relink, first, room, ownRam: true,
+            ownAround: true });
+        assert.equal(sent, 3);
+        const asked = readRequest(row, sent, relink.form, RUN);
+        assert.deepEqual(asked.relink.ram, relink.ram);
+        const { jobs, ...rest } = /** @type {NonNullable<typeof asked.first>} */ (asked.first);
+        const { jobs: given, ...wanted } = first;
+        assert.deepEqual([...jobs.subarray(0, 3)], [...given]);
+        assert.deepEqual(rest, wanted);
+        assert.deepEqual(asked.room?.map(one=>[one.byteOffset, one.length]),
+            [[65536, 4096], [0, 8]]);
+        // The next one's, with none of it: nothing of the last is left.
+        const bare = { ...first, around: { ...first.around, held: null, seen: null, stacks: null,
+            stubs: [], claimed: null } };
+        writeRequest(row, { id: 4, relink, first: bare, ownRam: true, ownAround: true });
+        assert.deepEqual(readRequest(row, 4, relink.form, RUN).first?.around, bare.around);
+    }
+});
+
+test('memories that are not the run\'s go with the message', ()=>{
+    const { relink, first } = firstAsked(16);
+    const row = new RecordWords(new Float64Array(512));
+    const other = new SharedArrayBuffer(16);
+    const sent = writeRequest(row, { id: 3, relink: { ...relink, ram: { ...relink.ram,
+        buffer: other } }, first: { ...first, ram: { ...first.ram, buffer: other } },
+    ownAround: true });
+    const asked = readRequest(row, sent, relink.form, RUN);
+    assert.deepEqual([asked.relink.ram?.buffer, asked.first?.ram.buffer], [other, other]);
+    assert.equal(asked.first?.around.buffer, RUN.buffer);
 });
 
 /** A batch of one region with every list, and one that failed. */
@@ -109,11 +177,37 @@ function answerOf(){
     return writer.end();
 }
 
+/** What a translator says past its batch. */
+const PAST = { large: ['r1'], firstCalls: { functions: 2, bytes: 300, largest: 200 }, busyMs: 1.5,
+    packMs: 0.25, made: { needed: 4096, own: 3, short: true },
+    emitters: { counts: [1, 20, 0.5, 0, 0, 0, 1, 20, 0.125], why: /** @type {[string, number][]} */ (
+        [['a routine', 2]]), layers: undefined },
+    formed: { stops: { unrun: 2, held: 1 }, rows: { count: 1, text: ['c8'],
+        words: Uint32Array.of(1, 0xffffffff, 3) } } };
+
+test('an answer that lies in the run is a number', ()=>{
+    const module = new Uint8Array(RUN.buffer, 128, 64);
+    const batch = { module, packed: new Uint8Array(RUN.buffer, 64, 128),
+        options: '0123456789abcdef',
+        emitMs: 0, encodeMs: 0, digest: '1fedcba98-40',
+        rows: { count: 1, text: [], words: Uint32Array.of(0, 0) } };
+    const row = new RecordWords(new Float64Array(128));
+    const { formed } = PAST;
+    const sent = writeAnswer(row, { ...PAST, id: 5, batch,
+        emitters: { counts: PAST.emitters.counts },
+        formed: { ...formed, rows: { ...formed.rows, text: [] } } });
+    assert.equal(sent, 5);
+    const answer = readAnswer(row, sent, RUN);
+    assert.deepEqual([answer.batch.module.byteOffset, answer.batch.module.length,
+        answer.batch.packed?.byteOffset, answer.batch.digest], [128, 64, 64, '1fedcba98-40']);
+    assert.deepEqual(transferOf(batch), []);
+});
+
 test('results own their lists after reuse, including failures and diagnostics', ()=>{
     const body = new Uint8Array([3, 5, 7]);
-    /** @type {Parameters<typeof writeAnswer>[1]} */
+    /** @type {Parameters<typeof writeAnswer>[1]['batch']} */
     const batch = { module: body, packed: body.subarray(0, 2),
-        framed: body.subarray(1), digest: 'digest', options: '0123456789abcdef',
+        framed: body.subarray(1), digest: 'abc01234567-3', options: '0123456789abcdef',
         how: ['taken', 'emitted: changed', 'taken'], emitMs: 1, encodeMs: 2, rows: answerOf() };
     const said = [{ ok: true, region: { exportName: 'r0', entryTop: 6, instructions: 4,
         labels: [0xffffffff, 2, 3, 5], closed: [3], cut: [5], x87RelaxedReads: 9,
@@ -127,10 +221,15 @@ test('results own their lists after reuse, including failures and diagnostics', 
     for (const words of [null, new Float64Array(4), new Float64Array(Math.ceil(whole / 2)),
         new Float64Array(256)])
     {
-        const record = structuredClone(writeAnswer(words, batch));
-        assert.equal(record.rows.words === null, words !== null && 2 * words.length >= whole);
-        const answer = readAnswer(words, record);
+        const row = new RecordWords(words);
+        const sent = structuredClone(writeAnswer(row, { id: 9, batch, ...PAST }));
+        assert.equal(/** @type {any} */ (sent).rows === undefined, words?.length === 256);
+        const { id, batch: answer, ...past } = readAnswer(row, sent);
+        assert.deepEqual({ ...past, formed: { ...past.formed, rows: { ...past.formed?.rows,
+            words: [...past.formed?.rows.words ?? []] } } }, { ...PAST, formed: { ...PAST.formed,
+            rows: { ...PAST.formed.rows, words: [...PAST.formed.rows.words] } } });
         words?.fill(0);
+        assert.equal(id, 9);
         assert.deepEqual(resultsOf(answer), said);
         assert.deepEqual({ ...answer, rows: undefined }, { ...batch, rows: undefined });
         assert.equal(transferOf(answer).length, 1);
@@ -198,13 +297,14 @@ test('an answer read and its regions stored make the words they are kept as, and
         writer.emitted(row, { entryTop: 0, instructions: 90, labels, closed: [0x401002], cut: [3],
             x87RelaxedReads: 0, unsupported: [], refusals: [], relaxedReads: [] });
     }
-    const words = new Float64Array(4096);
-    const record = writeAnswer(words, { module: new Uint8Array(1), options: '', emitMs: 0,
-        encodeMs: 0, rows: writer.end() });
-    const kept = 4 * record.length;
+    const words = new RecordWords(new Float64Array(4096));
+    const rowsMade = writer.end();
+    const record = writeAnswer(words, { id: 1, batch: { module: new Uint8Array(1),
+        options: '0123456789abcdef', emitMs: 0, encodeMs: 0, rows: rowsMade } });
+    const kept = 4 * rowsMade.words.length;
     const answer = await bytesPerCall(()=>readAnswer(words, record), { calls: 2000 });
     assert.ok(answer < kept + 32 * count, `${answer} bytes for an answer of ${kept}`);
-    const { rows } = readAnswer(words, record);
+    const { batch: { rows } } = readAnswer(words, record);
     const as = { moduleKey: 'cork/1/module/12', options: '00ff00ff12345678',
         shape: { hash: '0123456789abcdef' } };
     let row = 0;

@@ -103,6 +103,8 @@ async function run(code, config){
         markFrameClosed(new Int32Array(m.memory.buffer, mmuAt(m.layout), 2 ** 16),
             nullFrameOf(m.layout), CLOSED >>> 16, true);
         m.runtime.framesWritten?.(CLOSED >>> 16, (CLOSED >>> 16) + 1);
+        // As a host says of a page its program closed: reads test their pages from now on.
+        m.runtime.runHoled?.();
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
         const stop = await m.run({ maxInstructions: 1_000_000 });
@@ -363,6 +365,8 @@ async function closedMidWalk(config){
         markFrameClosed(new Int32Array(m.memory.buffer, mmuAt(m.layout), 2 ** 16),
             nullFrameOf(m.layout), CLOSED >>> 16, true);
         m.runtime.framesWritten?.(CLOSED >>> 16, (CLOSED >>> 16) + 1);
+        // As a host says of a page its program closed: reads test their pages from now on.
+        m.runtime.runHoled?.();
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
         const first = await m.run({ maxInstructions: 1_000_000 });

@@ -107,7 +107,8 @@ function hostOf(arm, workload, profile){
         // holds, and the calls let go past it differ by machine.
         cork: { ...profile ? { callDepth: WORK_CALL_DEPTH } : {}, ...arm.cork,
             clock: 'virtual', worker: false,
-            ...profile ? { blockProfile: true } : {} } });
+            ...profile ? { blockProfile: true } : {} },
+    });
     // A space's frames are given as a kernel gives them: the RAM the workload has.
     host.back(0, 16 << 20);
     host.writePhysical(IMAGE_BASE, workload.image);

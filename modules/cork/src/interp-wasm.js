@@ -31,6 +31,7 @@ import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runt
 import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 import { CallStack } from './runtime/state-places.js';
+import { INSTRUCTION_READER_BYTES, loadInstructionReader } from './instruction-reader.js';
 
 /** How a run of the tier ended. `interp-wasm.c` has the same numbers. */
 export const WasmExit = Object.freeze({
@@ -67,9 +68,11 @@ const FAULT_WRITES = 2;
 export const HOT_SLOTS = 1 << 20;
 /** Starts the ring of recent ones holds. */
 const RING_STARTS = 256;
-/** Bytes the tier keeps past the tables: the counts, the ring, the ring's next index and
- * what its runs from translated code have retired. */
-export const WASM_INTERPRETER_AREA = HOT_SLOTS + RING_STARTS * 4 + 8;
+/** Where the instruction reader's bytes lie in the area: past the counts, the ring, the ring's
+ * next index and what the tier's runs from translated code have retired. */
+export const INSTRUCTION_READER_AT = HOT_SLOTS + RING_STARTS * 4 + 16;
+/** Bytes the tier keeps past the tables. */
+export const WASM_INTERPRETER_AREA = INSTRUCTION_READER_AT + INSTRUCTION_READER_BYTES;
 /** Bytes an executor keeps for an instance's data and stack, its statics: the module is
  * position-independent, so each executor's instance has its own (the build fails past it). */
 export const WASM_INTERPRETER_STATICS = 12288;
@@ -123,6 +126,8 @@ const buildOf = ({ bits, space, address })=>(space !== undefined
  * @param {import('../../core/src/layers/cpu/engine.js').WasmInterpreterModule | null} [handed]
  */
 export async function loadInterpreter(shape, handed = null){
+    await (shape ? loadInstructionReader(shape.address)
+        : Promise.all([loadInstructionReader('i32'), loadInstructionReader('i64')]));
     const only = shape && buildOf(shape);
     // Its key is the build's, with an `s` over a shared memory (`createWasmInterpreter`).
     if (only && handed?.module instanceof WebAssembly.Module

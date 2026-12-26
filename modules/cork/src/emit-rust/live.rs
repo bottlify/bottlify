@@ -9,6 +9,7 @@
 //! is decoded, hashed and kept of a region is one text. And which of its pages code is formed on.
 
 use crate::arena::{place, Arena, T};
+use crate::places::{frame, page};
 use core::sync::atomic::{AtomicU8, Ordering};
 
 /// A run of bytes observed: which are, a bit each, and they.
@@ -27,12 +28,12 @@ const BUCKETS: usize = 1024;
 const PAGE: u32 = 4096;
 
 /// A frame's entry (Cellar's `frame-table.js`): pages of it may be closed; its low bits.
-const FRAME_CHECK: u32 = 1;
-const FRAME_BITS: u32 = 0xffff;
+const FRAME_CHECK: u32 = frame::CHECK as u32;
+const FRAME_BITS: u32 = frame::ENTRY_BITS as u32;
 /// A page's flags (`PageFlag` of `runtime/pages.js`): no read of it; and no code formed on it, one
 /// that is that, no execute or volatile.
-const INACCESSIBLE: u8 = 1;
-const SHUT: u8 = INACCESSIBLE | 16 | 32;
+const INACCESSIBLE: u8 = page::INACCESSIBLE as u8;
+const SHUT: u8 = INACCESSIBLE | (page::NO_EXECUTE | page::VOLATILE) as u8;
 
 /// Where no bytes are: they read as zeros.
 const NOWHERE: u64 = u64::MAX;

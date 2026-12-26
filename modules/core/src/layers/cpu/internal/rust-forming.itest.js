@@ -11,6 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { createCorkHost } from './cork-host.js';
 import { testAccount } from '../testing.fixture.js';
@@ -86,6 +87,13 @@ async function leaves(seed, cork, program = undefined, most = Infinity, bits = 3
             turn < TURNS && seen.push(names.map(name=>(bits === 32
                 ? host.readReg32(name) >>> 0 : host.readReg64(name))),
             Buffer.from(host.readPhysical(IMAGE + DATA, 0x1000)).toString('hex'));
+        }
+        // What is compiled ahead is by a worker opened for it.
+        for (let looks = 0; looks < 2000 && Number(cork.firstCallBytes) === 1
+            && !(host.corkDiagnostics?.()?.compiledAhead > 0); looks++)
+        {
+            await host.cork().translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 5));
         }
         // A worker with a batch out lies where that needs it to.
         const roomsNow = ()=>host.corkDiagnostics?.()?.rustRooms ?? [];
@@ -164,6 +172,45 @@ for (const [bits, seed] of /** @type {[32 | 64, number][]} */ ([[64, 1], [64, 2]
         assert.deepEqual(emitters.why, {});
     }));
 }
+
+test('a batch and its answer are a number each on the threads\' messages, all else in the run',
+    async()=>{
+        /** What went each way once the translator was ready: the worker that compiles functions
+         * ahead is another, handed modules. @type {any[][]} */
+        const [asked, answered] = [[], []];
+        const { postMessage, emit } = Worker.prototype;
+        /** @type {Worker | null} */
+        let translator = null;
+        Worker.prototype.postMessage = function(/** @type {any} */ data,
+            /** @type {any[]} */ ...rest)
+        {
+            this === translator && asked.push(data);
+            return postMessage.call(this, data, ...rest);
+        };
+        Worker.prototype.emit = function(/** @type {any} */ event,
+            /** @type {any[]} */ ...rest)
+        {
+            if (event === 'message')
+            {
+                this === translator && answered.push(rest[0]);
+                translator ??= rest[0]?.ready ? this : null;
+            }
+            return emit.call(this, event, ...rest);
+        };
+        try
+        {
+            const { regions } = await leaves(1, { worker: true, emitRust: 'alone' });
+            assert.ok(regions > 0, 'translated');
+        }
+        finally
+        {
+            Object.assign(Worker.prototype, { postMessage, emit });
+        }
+        assert.ok(asked.length > 0 && answered.length >= asked.length, `${asked.length} asked`);
+        // An emitter short of room asks for more in the midst of a batch.
+        const batches = [...asked, ...answered].filter(data=>data?.lack === undefined);
+        assert.deepEqual(batches.filter(data=>typeof data !== 'number'), []);
+    });
 
 test('a run of one value stored in a memory64, a word at a time, as interpreted', ifRoom(async()=>{
     const le = (/** @type {number} */ value)=>[0, 8, 16, 24].map(by=>value >> by & 0xff);

@@ -74,7 +74,7 @@ export function testTranslatedCorpus(part, of,
                 bytes.fill(0xff, frames, frames + 4096);
             }
             // The state where the machine keeps it, the case's bytes in its run.
-            const judged = flatLayout(m.layout);
+            const judged = flat ? flatLayout(m.layout) : m.layout;
             placeCase(view, judged, one);
             const exit = m.runProgram(CORPUS_LAYOUT.CODE_AT, { budget: 100_000 });
             // The region entered marks itself where the process's range is.

@@ -33,7 +33,8 @@ import { LOW_ALONE, LOW_ZERO, ZERO_VECTOR, keepsFlags } from './region.js';
 import { Exit, Local, MMX_HELD, MMX_TOP, MMX_WRITTEN_SHIFT } from './module.js';
 import { STORE_ONLY, THROUGH, accessAddress, beginWrite, finishWrite, fixedAddress,
     prepare, readOp, writeReg } from './integer.js';
-import { alignedAlready, checkAccess, noteStore, ram, ramAt } from './memory.js';
+import { alignedAlready, alignedStream, asksBoundary, checkAccess, noteStore, onBoundary, ram,
+    ramAt } from './memory.js';
 import { RARE } from './exit-vectors.js';
 import { x87Forget, x87FromMmx, x87TopZero } from './x87.js';
 import { hasMm } from './x87-stack.js';
@@ -1862,9 +1863,6 @@ function validElements(e, instruction, words, vector, length, into){
 // --- operand access ---
 
 const STORED = Object.freeze({ store: true }), READ = Object.freeze({ store: false });
-/** The SSE instructions whose 16-byte memory operand need not be aligned. */
-const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'pcmpestri', 'pcmpestrm',
-    'pcmpistri', 'pcmpistrm']);
 
 /**
  * Computes a memory operand's address into `addr` (`prepare`, long mode's
@@ -1877,11 +1875,11 @@ const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'pcmpestri', '
  */
 function prepareAddress(e, operand, store = false, through = false){
     const aligned = operand.kind === 'mem' && operand.size === 16
-        && (e.width.bits === 64 || e.context.alignedVectors === true)
-        && !UNALIGNED.has(e.current.op);
+        && asksBoundary(e) && onBoundary(e.current.op);
     // One at an address the code fixes is told now.
     const fixed = aligned ? fixedAddress(e, operand) : -1;
-    const tested = aligned && !(fixed >= 0 && fixed % 16 === 0) && !alignedAlready(e, operand);
+    const tested = aligned && !(fixed >= 0 && fixed % 16 === 0) && !alignedStream(e)
+        && !alignedAlready(e, operand);
     // The test asks for the address in its local, which `through` may leave unwritten.
     prepare(e, operand, through && !tested ? store ? STORE_ONLY : THROUGH
         : store ? STORED : READ);

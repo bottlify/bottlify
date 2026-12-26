@@ -10,10 +10,12 @@
  * its entry's: `translator.worker.js`, `translator-rust.worker.js`.
  */
 
-import { bufferReaching, openDoorbell, openWords } from '@bottlify/cellar';
+import { bufferReaching, openWords } from '@bottlify/cellar';
+import { answerBell } from './answer-bell.js';
 import { piecesOf } from './batch-rooms.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
-import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
+import { batchOf, batchWords, isBatch, readRequest, transferOf, writeAnswer }
+    from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { RUST_GIVEN, loadRustEmitter, takeRustEmitter } from '../emit-rust-file.js';
 import { moduleDigest, packRegion } from './cache.js';
@@ -22,7 +24,7 @@ import { framing } from './record-frame.js';
 import { relinkBatchBy } from './emit-jobs.js';
 import { formBatchBy } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
-import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
+import { FIRST_CALL_BYTES, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 
 /**
@@ -34,23 +36,6 @@ import { cutWorth } from './cut-module.js';
  */
 const WORKED = 0, REGIONS = 1, BEGAN = 2, STATE = 3, JOB = 4;
 const SERVING = 1, FORGET = 0, RETURNED = -1;
-
-/**
- * How many of a module's functions were compiled here (`compileFunctions`), or why they were
- * not: the engine thread then compiles each as it meets it, and the reason is counted.
- *
- * @param {Parameters<typeof compileFunctions>} of
- * @returns {{ compiledAhead?: number, aheadError?: string }}
- */
-function aheadHere(...of){
-    try
-    {
-        return { compiledAhead: compileFunctions(...of) };
-    }
-    catch (e){
-        return { aheadError: String(e).slice(0, 160) };
-    }
-}
 
 /**
  * What an engine's thread wants of a stored batch: its record's name, the exports of the
@@ -80,7 +65,8 @@ function storedHere(stored, { name, names, spent }, room){
 }
 
 /** Puts the regions formed here past those a batch's request named.
- * @param {ReturnType<typeof readRequest>} asked @param {ReturnType<typeof formBatchBy>} formed */
+ * @param {ReturnType<typeof readRequest>['relink']} asked
+ * @param {ReturnType<typeof formBatchBy>} formed */
 function addFormed(asked, { jobs, pages }){
     const { ram } = asked;
     asked.jobs = asked.jobs.length === 0 ? jobs : [...asked.jobs, ...jobs];
@@ -100,7 +86,7 @@ function connection(emitting, send, loan = null){
     /** The stored functions of a relink, where the store's records lie in the run's cache.
      * @type {ReturnType<typeof storedIn> | undefined} */
     let stored;
-    /** @type {Float64Array | null} */
+    /** @type {import('./batch-record.js').RecordWords | null} */
     let words = null;
     /** Where the batch under way makes its module and the functions it hands over. */
     let room = piecesOf(null);
@@ -146,34 +132,116 @@ function connection(emitting, send, loan = null){
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
-    /** @type {{ posted: Int32Array, postedAt: number,
-     *     bell: import('@bottlify/cellar').Doorbell } | null} */
-    let doorbell = null;
-    /**
-     * Rings the engine's doorbell (Cellar's, whose layout is its own), after the answer
-     * is posted, and counts the message in the host's `posted` word.
-     */
-    const ring = ()=>{
-        if (doorbell)
+    /** After an answer is posted. */
+    let ring = ()=>{};
+    /** Forms, emits and packs a batch, and answers. @param {import('./batch-record.js').Sent} sent */
+    const serveBatch = sent=>{
+        // The whole of what the batch held this worker for, forming a relink and
+        // compiling included: how busy the worker is, which its parts do not say.
+        const started = performance.now();
+        if (loan)
         {
-            Atomics.add(doorbell.posted, doorbell.postedAt, 1);
-            doorbell.bell.ring();
+            // The low word of the shared clock, with zero reserved for idle.
+            loan.store(BEGAN, (Math.floor(performance.timeOrigin + started) | 0) || 1);
         }
+        const id = current = batchOf(sent);
+        const { layout, features, options } = setup;
+        next = job ? started + interval : 0;
+        options.progress = emits;
+        options.room = take;
+        try
+        {
+            if (!workspace || words === null)
+            {
+                throw new Error('cork: no workspace for this translator');
+            }
+            const { form } = setup;
+            placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
+            // Before the first table is taken, which lies where it is written.
+            const asked = readRequest(words, sent, form, workspace.memory);
+            const { relink, first, storeVersion } = asked;
+            options.checkReads = asked.options.checkReads;
+            options.flat = asked.options.flat;
+            options.looseStacks = asked.options.looseStacks;
+            room = piecesOf(asked.room, asked.keeps, lend);
+            emitting.first(rust, room);
+            const forms = rust?.forms ? rust : null;
+            named = relink.jobs.length;
+            const formed = first === undefined ? null
+                : formBatchBy(emitting.firstForming, { ram: first.ram, around: first.around, form,
+                    jobs: readJobs(first.jobs, first.count), former: forms?.former }, forming);
+            order = formed?.from ?? null;
+            formed !== null && addFormed(relink, formed);
+            // One with jobs of its own reads them anew.
+            const batch = relinkBatchBy(emitting, relink, layout, features, options,
+                stored, named === 0 ? formed?.over : undefined, forms);
+            // Before the answer, with which what was lent goes back.
+            rust?.rust.narrow();
+            // Its bytes alone go back: a module made here is this thread's too, whole with its
+            // machine code, until this thread collects, which it seldom does in a scene that
+            // stands. Those of its functions a first call would be felt of are said: the engine's
+            // thread asks for each apart (`publishCompiled`), past those it asks for at once.
+            const { large, firstCalls } = firstCallsOf(batch.bodies ?? [], asked.ahead ?? [],
+                options.firstCallBytes ?? FIRST_CALL_BYTES);
+            const packAt = performance.now();
+            // What the engine stores the module under, and as: hashing and
+            // compressing its megabytes there held the thread some twenty
+            // milliseconds a megabyte.
+            if (storeVersion !== undefined)
+            {
+                batch.digest = moduleDigest(batch.module);
+                batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
+                    entryTop: 0, instructions: 0 }, storeVersion, true);
+                if (asked.frames)
+                {
+                    const { length, write } = framing(batch.packed);
+                    write(batch.framed = take(length));
+                }
+            }
+            const busyMs = performance.now() - started;
+            // The part of `busyMs` the batch does not time itself (its emitting and encoding are
+            // `emitMs` and `encodeMs`).
+            const packMs = started + busyMs - packAt;
+            send(writeAnswer(words, { id, batch, large, firstCalls, busyMs, packMs,
+                formed: formed === null ? undefined
+                    : { rows: writeFirsts(formed.firsts), stops: formed.stops },
+                emitters: rust?.take(), made: room }), transferOf(batch));
+            if (loan)
+            {
+                loan.add(WORKED, Math.round(busyMs * 10));
+                loan.add(REGIONS, batch.rows.count);
+                loan.store(BEGAN, 0);
+            }
+        }
+        catch (e){
+            if (loan)
+            {
+                loan.add(WORKED, Math.round((performance.now() - started) * 10));
+                loan.store(BEGAN, 0);
+            }
+            rust?.rust.narrow();
+            const message = e instanceof Error ? e.message : String(e);
+            send({ id, batch: null, message: message.slice(0, 160) }, []);
+        }
+        ring();
     };
-    /** @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
-     *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
+    /** A batch, or what a translator is told and asked beside them.
+     * @param {{ ready?: boolean, setup?: any, current?: Int32Array,
+     *     doorbell?: any, compile?: number, ahead?: string[],
      *     from?: StoredWanted,
-     *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
-     *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null, keeps?: boolean,
+     *     room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     rust?: import('./emitters.js').RustPlace,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
      */
     return data=>{
+        if (isBatch(data))
+        {
+            serveBatch(/** @type {any} */ (data));
+            return;
+        }
         if (data?.ready === true)
         {
-            const given = data.doorbell;
             // The range of the run's memory its runtime took for this worker's
             // translations: placed at each of its batches, as a lent worker serves others.
             workspace = data.workspace ?? null;
@@ -182,10 +250,7 @@ function connection(emitting, send, loan = null){
             job = progress ?? data.current;
             interval = Math.min(250, (setup?.inFlightMs ?? 1000) / 4);
             stored = data.stored ? storedIn(data.stored) : undefined;
-            doorbell = given ? {
-                posted: new Int32Array(given.posted.buffer), postedAt: given.posted.index,
-                bell: openDoorbell(given.bell),
-            } : null;
+            ring = answerBell(data.doorbell);
             // Loaded: the runtime sends batches from here on.
             /** @param {string} [noRust]  why the emitter asked for did not come */
             const loaded = noRust=>{
@@ -213,8 +278,6 @@ function connection(emitting, send, loan = null){
             }).then(()=>loaded(), e=>loaded(String(e).slice(0, 200)));
             return;
         }
-        const { id, storeVersion, frames } = data;
-        const { layout, features, options } = setup;
         if (data.from !== undefined)
         {
             const answer = workspace === null || stored === undefined ? {}
@@ -224,100 +287,6 @@ function connection(emitting, send, loan = null){
             ring();
             return;
         }
-        if (data.module !== undefined)
-        {
-            // A stored module, compiled on the engine's side of the store's read.
-            send({ compile: data.compile, ...workspace === null ? {}
-                : aheadHere(data.module, workspace.memory, layout, data.ahead ?? []) }, []);
-            ring();
-            return;
-        }
-        // The whole of what the batch held this worker for, forming a relink and
-        // compiling included: how busy the worker is, which its parts do not say.
-        const started = performance.now();
-        if (loan)
-        {
-            // The low word of the shared clock, with zero reserved for idle.
-            loan.store(BEGAN, (Math.floor(performance.timeOrigin + started) | 0) || 1);
-        }
-        current = id;
-        next = job ? started + interval : 0;
-        Object.assign(options, data.options);
-        options.progress = emits;
-        room = piecesOf(data.room, data.keeps, lend);
-        options.room = take;
-        try
-        {
-            if (!workspace)
-            {
-                throw new Error('cork: no workspace for this translator');
-            }
-            placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
-            emitting.first(rust, room);
-            const asked = readRequest(words, data.record, setup.form);
-            const forms = rust?.forms ? rust : null;
-            named = asked.jobs.length;
-            const { first } = /** @type {{ first?: any }} */ (data);
-            const formed = first === undefined ? null
-                : formBatchBy(emitting.firstForming, { ...first, form: setup.form,
-                    jobs: readJobs(first.jobs, first.count), former: forms?.former }, forming);
-            order = formed?.from ?? null;
-            formed !== null && addFormed(asked, formed);
-            // One with jobs of its own reads them anew.
-            const batch = relinkBatchBy(emitting, asked, layout, features, options,
-                stored, named === 0 ? formed?.over : undefined, forms);
-            // Before the answer, with which what was lent goes back.
-            rust?.rust.narrow();
-            // Its bytes alone go back: a module made here is this thread's too, whole with its
-            // machine code, until this thread collects, which it seldom does in a scene that
-            // stands. Those of its functions a first call would be felt of are said: the engine's
-            // thread asks for each apart (`publishCompiled`), past those it asks for at once.
-            const waits = firstCallsOf(batch.bodies ?? [], data.ahead ?? [],
-                options.firstCallBytes ?? FIRST_CALL_BYTES);
-            const packAt = performance.now();
-            // What the engine stores the module under, and as: hashing and
-            // compressing its megabytes there held the thread some twenty
-            // milliseconds a megabyte.
-            if (typeof storeVersion === 'number')
-            {
-                batch.digest = moduleDigest(batch.module);
-                batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
-                    entryTop: 0, instructions: 0 }, storeVersion, true);
-                if (frames)
-                {
-                    const { length, write } = framing(batch.packed);
-                    write(batch.framed = take(length));
-                }
-            }
-            const record = writeAnswer(words, batch);
-            const busyMs = performance.now() - started;
-            // The part of `busyMs` the batch does not time itself (its emitting and encoding are
-            // `emitMs` and `encodeMs`).
-            const packMs = started + busyMs - packAt;
-            send({ id, record, ...waits, busyMs, packMs,
-                ...formed === null ? {}
-                    : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
-                ...rust === null ? {} : { emitters: rust.take() },
-                made: { needed: room.needed, own: room.own, short: room.short } },
-            transferOf(batch));
-            if (loan)
-            {
-                loan.add(WORKED, Math.round(busyMs * 10));
-                loan.add(REGIONS, batch.rows.count);
-                loan.store(BEGAN, 0);
-            }
-        }
-        catch (e){
-            if (loan)
-            {
-                loan.add(WORKED, Math.round((performance.now() - started) * 10));
-                loan.store(BEGAN, 0);
-            }
-            rust?.rust.narrow();
-            const message = e instanceof Error ? e.message : String(e);
-            send({ id, batch: null, message: message.slice(0, 160) }, []);
-        }
-        ring();
     };
 }
 

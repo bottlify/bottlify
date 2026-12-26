@@ -339,7 +339,19 @@ export async function createMachine({ ramSize = 16 << 20, config = {}, trapPort,
                 }
                 if (exit.kind === 'fault')
                 {
-                    return ended({ reason: 'fault', vector: exit.vector });
+                    // Left before an access the run of frames may not have: the program's first
+                    // 64 KiB and the RAM's last bytes are left so too. The interpreter makes it,
+                    // or faults, and a region that keeps leaving reads the frame table.
+                    const from = eip();
+                    const { retired: made, stop } = step(1, true);
+                    retired += made;
+                    elapsed += made;
+                    if (stop !== null)
+                    {
+                        return ended(stop);
+                    }
+                    runtime.runMissed?.(from);
+                    continue;
                 }
                 if (exit.kind === 'trap')
                 {

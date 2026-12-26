@@ -15,6 +15,7 @@
  * the bytes there when the answer comes, and the rest chooses how much one region holds.
  */
 
+import { KeptList, ListsByLength } from '../kept-list.js';
 import { createClaims } from './claims.js';
 import { NO_FACTS } from './region-facts.js';
 import { KeySet } from './key-set.js';
@@ -131,12 +132,12 @@ export function formBatchBy(forming, request, progress = undefined){
  */
 const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet(),
     STUBS = new KeySet(), STARTS = new KeySet(), TAKEN = new KeySet();
-/** The entries of the last batch's formed on a stub's page or a stack's. @type {Set<number>} */
-const ALONE = new Set();
 /** @param {number} key */
 const START = key=>{
     STARTS.add(key);
 };
+/** The entries of the last batch's formed on a stub's page or a stack's. @type {Set<number>} */
+const ALONE = new Set();
 /** @type {[string, number][]} */
 const NO_REFUSED = [];
 
@@ -152,15 +153,14 @@ const newRecord = ()=>({ entry: 0, entryTop: 0, hash: '', x87: false, summary: N
     bases: undefined, missed: undefined, targets: undefined,
     others: null });
 const NO_SUMMARY = new Uint32Array(0);
+/** Which of a batch's a region left out is. */
+const LEFT_OUT = -1;
 /** @type {Made[]} */
 const RECORDS = [];
 
 /** Pages in a row, a `PageSet` or as the Rust has them.
  * @typedef {{ size: number, at(i: number): number }} Pages */
 const NO_BYTES = new Uint8Array(0);
-
-/** The stops a batch's regions were given, none yet (`Formed`). */
-const noStops = ()=>({ unrun: 0, held: 0 });
 
 /** @typedef {Parameters<typeof formBatchBy>[1]} Request */
 /** @typedef {ReturnType<typeof createClaims>} Claims */
@@ -189,18 +189,25 @@ export class Batch {
     words = null;
     /** @type {import('./first-form.js').Running | null} */
     running = null;
-    /** The jobs asked for, and the callees they bring. @type {FirstJob[]} */
-    all = [];
-    /** What came of each. @type {First[]} */
-    firsts = [];
+    /** The jobs asked for, and the callees they bring. @type {KeptList<FirstJob>} */
+    all = new KeptList();
+    /** What came of each. @type {KeptList<First>} */
+    firsts = new KeptList();
     /** The jobs a batch emits those formed by, and which of `firsts` each is.
-     * @type {Made[]} */
-    made = [];
-    /** @type {number[]} */
-    from = [];
-    /** @type {number[]} */
-    pages = [];
-    stops = noStops();
+     * @type {KeptList<Made>} */
+    made = new KeptList();
+    /** @type {KeptList<number>} */
+    from = new KeptList();
+    /** @type {KeptList<number>} */
+    pages = new KeptList();
+    /** As its answer gives them, the next batch's too. */
+    lists = { firsts: /** @type {ListsByLength<First>} */ (new ListsByLength()),
+        made: /** @type {ListsByLength<import('./emit-jobs.js').RelinkJob>} */ (
+            new ListsByLength()),
+        from: /** @type {ListsByLength<number>} */ (new ListsByLength()),
+        pages: /** @type {ListsByLength<number>} */ (new ListsByLength()) };
+    /** The stops its regions were given (`Formed`). */
+    stops = { unrun: 0, held: 0 };
     // The place being formed.
     /** @type {FirstJob | null} */
     job = null;
@@ -209,7 +216,7 @@ export class Batch {
     apart = false;
     /** Of each job made, where the Rust holds its region and the bytes of its code: 0 where it is
      * to form it again, nothing where it did not form it. The last batch's stay
-     * till the next. @type {number[]} */
+     * till the next. @type {(number | undefined)[]} */
     held = [];
     /** Asked before the JavaScript, null where it does not form as this batch asks.
      * @type {NonNullable<Helped['former']> | null} */
@@ -242,25 +249,23 @@ export class Batch {
         this.running = held === null ? null : createHeldReader(held, switchOnce);
         this.forming = forming;
         forming?.begin(this, request);
-        this.all = [...jobs];
-        this.firsts = [];
-        this.made = [];
-        this.from = [];
-        this.pages = [];
-        this.held.length = 0;
-        this.stops = noStops();
+        for (let i = 0; i < jobs.length; i++)
+        {
+            this.all.push(jobs[i]);
+        }
+        this.stops.unrun = this.stops.held = 0;
         COVERED.clear();
         ASKED.clear();
         this.absorbed.length = 0;
         PAGES.clear();
         STUBS.clear();
-        for (const page of around.stubs)
+        for (let i = 0; i < around.stubs.length; i++)
         {
-            STUBS.add(page);
+            STUBS.add(around.stubs[i]);
         }
-        for (const { entry, entryTop } of jobs)
+        for (let i = 0; i < jobs.length; i++)
         {
-            ASKED.add(keyOf(entry, entryTop));
+            ASKED.add(keyOf(jobs[i].entry, jobs[i].entryTop));
         }
     }
 
@@ -271,12 +276,11 @@ export class Batch {
         this.forming?.end();
         this.forming = this.running = this.job = null;
         this.bytes = NO_BYTES;
-        this.all = [];
-        this.firsts = [];
-        this.made = [];
-        this.from = [];
-        this.pages = [];
-        this.stops = noStops();
+        this.all.clear();
+        this.firsts.clear();
+        this.made.clear();
+        this.from.clear();
+        this.pages.clear();
     }
 
     /** Whether the program jumped there, asked where marks are kept. @param {number} address */
@@ -347,14 +351,16 @@ export class Batch {
      */
     keep(index, region, reads, formable, summary, missed = undefined){
         const { hash, stops: given, bases, refused } = region;
-        const job = this.all[index];
+        const job = this.all.items[index];
         const { entry, entryTop } = job;
         const x87 = hasX87(summary);
         for (let i = 0; i < reads.size; i++)
         {
             PAGES.add(reads.at(i)) && this.pages.push(reads.at(i));
         }
-        const one = RECORDS[this.made.length] ??= newRecord();
+        const at = this.made.length;
+        this.held[2 * at] = this.held[2 * at + 1] = undefined;
+        const one = RECORDS[at] ??= newRecord();
         one.entry = entry;
         one.entryTop = entryTop;
         one.hash = hash;
@@ -406,7 +412,7 @@ export class Batch {
         const { made, absorbed } = this;
         for (let at = 0; at < made.length; at++)
         {
-            const one = made[at];
+            const one = made.items[at];
             const { others } = one;
             if (others === null || !STARTS.has(keyOf(one.entry, top)))
             {
@@ -427,12 +433,30 @@ export class Batch {
 
     /** Leaves out a region made: another answers for its address. @param {number} at */
     leaveOut(at){
-        const { made, from, firsts, held } = this;
-        const { entry, entryTop } = made[at];
-        firsts[from[at]] = { entry, entryTop, none: 'covered' };
-        made.splice(at, 1);
-        held.length > 0 && held.splice(2 * at, 2);
-        from.splice(at, 1);
+        const { made, from, firsts } = this;
+        const { entry, entryTop } = made.items[at];
+        firsts.items[from.items[at]] = { entry, entryTop, none: 'covered' };
+        // Its place goes with the others' (`closeUp`).
+        from.items[at] = LEFT_OUT;
+    }
+
+    /** The regions made that are not left out, one after another. */
+    closeUp(){
+        const { made, from, held } = this;
+        let left = 0;
+        for (let i = 0; i < made.length; i++)
+        {
+            if (from.items[i] !== LEFT_OUT)
+            {
+                made.items[left] = made.items[i];
+                from.items[left] = from.items[i];
+                held[2 * left] = held[2 * i];
+                held[2 * left + 1] = held[2 * i + 1];
+                left++;
+            }
+        }
+        made.cut(left);
+        from.cut(left);
     }
 
     /** @param {number} key */
@@ -503,7 +527,7 @@ export class Batch {
         for (let index = 0; index < all.length; index++)
         {
             progress?.(index);
-            const job = this.job = all[index];
+            const job = this.job = all.items[index];
             const { entry, entryTop, again } = job;
             this.entry = entry;
             // One formed again runs, and takes the place of itself alone.
@@ -544,13 +568,19 @@ export class Batch {
             }
             forming.first(index);
         }
-        this.absorbed.sort((a, b)=>b - a).forEach(at=>this.leaveOut(at));
+        for (let i = 0; i < this.absorbed.length; i++)
+        {
+            this.leaveOut(this.absorbed[i]);
+        }
+        this.absorbed.length > 0 && this.closeUp();
         const before = this.request?.around.claimed?.before ?? [];
         if (claims !== null && before.length > 0)
         {
             this.giveWay(claims, before);
         }
-        return { firsts, jobs: this.made, from: this.from, pages: this.pages, stops,
+        const { lists } = this;
+        return { firsts: lists.firsts.of(firsts), jobs: lists.made.of(this.made),
+            from: lists.from.of(this.from), pages: lists.pages.of(this.pages), stops,
             over: { formed: forming?.over(ALONE),
                 held: this.former === null ? undefined : this.held } };
     }
@@ -560,11 +590,12 @@ export class Batch {
     giveWay(claims, before){
         const { all, made, from, firsts, ticket } = this;
         claims.await(before);
-        for (let i = made.length - 1; i >= 0; i--)
+        for (let i = 0; i < made.length; i++)
         {
-            const { entry, entryTop } = made[i];
-            const first = firsts[from[i]];
-            if ('none' in first || all[from[i]].again !== undefined
+            const { entry, entryTop } = made.items[i];
+            const at = from.items[i];
+            const first = firsts.items[at];
+            if ('none' in first || all.items[at].again !== undefined
                 || !claims.taken(keyOf(entry, ANY_TOP), ticket)
                 && !claims.taken(keyOf(entry, entryTop), ticket))
             {
@@ -573,6 +604,7 @@ export class Batch {
             eachKey(first, key=>claims.release(key, ticket));
             this.leaveOut(i);
         }
+        this.closeUp();
     }
 }
 

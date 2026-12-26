@@ -1520,6 +1520,17 @@
    "tests": []
   },
   {
+   "path": "tools/checks/check-emit-places.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No emitter writes a place in the tables or the state page as a number",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-emit-places.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-guest-pointers.mjs",
    "category": "checks",
    "kind": "check",

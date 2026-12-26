@@ -2302,10 +2302,6 @@
   "an empty default of emitRegion",
   "emitHoistedLoop"
  ],
- "modules/cork/src/runtime/batch-record.js": [
-  "an empty default of constructor",
-  "readRequest"
- ],
  "modules/cork/src/runtime/cache.js": [
   "an empty default of packRegion",
   "layRecord",
@@ -2390,7 +2386,6 @@
   "pagesOf"
  ],
  "modules/cork/src/runtime/translators.js": [
-  "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"
  ],

@@ -79,6 +79,7 @@ export const D3DLOCK_NO_DIRTY_UPDATE = 0x00008000;
  * @property {(cell: CountCell | null) => void} place  Keeps the count in the
  *           cell from now on, or, given null, back on the host.
  * @property {number} placed  The address of the cell it is kept in, or 0.
+ * @property {boolean} [shared]  Whether a texture and its levels are counted by it.
  * @property {ReferenceCount} [owner]  The count a first reference is one on:
  *           an implicit resource's device, whose count its crossings of zero
  *           move by one -- here, or in the guest's AddRef and Release when
@@ -205,6 +206,11 @@ class Count {
     /** @type {CountCell | null} */
     #cell = null;
     #destroyed = false;
+    /**
+     * Told where the last of it goes by an unbinding and not a Release: whoever published it
+     * takes its pointers back then. @type {(() => void) | null}
+     */
+    whenUnbound = null;
     /**
      * The device's references to it while bound. Windows keeps a bound
      * resource alive past the program's last Release, with a count of zero,
@@ -358,6 +364,7 @@ class Count {
         if (this.#held === 0 && this.value === 0 && !this.#destroyed)
         {
             this.#gone();
+            this.whenUnbound?.();
         }
     }
 }
@@ -386,10 +393,17 @@ export function createReferenceCount(options = {}){
  * then the surface it asked for -- and the storage has to go whichever it is.
  */
 class SharedCount {
+    /** Whoever keeps something by an object ends it for all of them (`seam/com.js`). */
+    shared = true;
     /** @type {ReferenceCount} */
     #count;
     /** @type {{ retire: () => void }} */
     #container;
+    /** `Count.whenUnbound`, told once the container has retired. @type {(() => void) | null} */
+    #unbound = null;
+    /** Told as the program's count reaches zero, through the container or a level: a renderer
+     * drops what it keeps of it. @type {(() => void) | null} */
+    whenZero = null;
 
     /** @param {ReferenceCount} count @param {{ retire: () => void }} container */
     constructor(count, container){
@@ -405,6 +419,11 @@ class SharedCount {
         return this.#count.held;
     }
 
+    /** @param {(() => void) | null} told */
+    set whenUnbound(told){
+        this.#unbound = told;
+    }
+
     hold(){
         this.#count.hold?.();
     }
@@ -416,6 +435,7 @@ class SharedCount {
         if (!was && this.#count.destroyed)
         {
             this.#container.retire();
+            this.#unbound?.();
         }
     }
 
@@ -432,6 +452,10 @@ class SharedCount {
         if (this.#count.destroyed)
         {
             this.#container.retire();
+        }
+        if (left === 0)
+        {
+            this.whenZero?.();
         }
         return left;
     }

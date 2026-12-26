@@ -59,7 +59,7 @@ import { HeldUnder } from './held-under.js';
 /** @typedef {import('./relink-forming.js').FormedOver} FormedOver */
 /** What a batch's jobs were formed over just now on this thread: `formed` what the JavaScript read
  * and found; `held`, by job, where the Rust holds its region and the bytes of its code (`hold` of
- * `emit-rust-former.js`). @typedef {{ formed?: FormedOver, held?: number[] }} Over */
+ * `emit-rust-former.js`). @typedef {{ formed?: FormedOver, held?: (number | undefined)[] }} Over */
 
 /**
  * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`);

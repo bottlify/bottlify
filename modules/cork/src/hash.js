@@ -58,6 +58,30 @@ export function fnv1aString(text, hash = FNV_OFFSET){
     return h >>> 0;
 }
 
+const DIGITS = Uint8Array.from('0123456789abcdef', digit=>digit.charCodeAt(0));
+
+/** Two words as sixteen digits, one string made: put together of `toString` and `padStart` it was
+ * five times that, of every region. @param {number} high @param {number} low */
+export const hexOf = (high, low)=>String.fromCharCode(
+    DIGITS[high >>> 28], DIGITS[high >>> 24 & 15], DIGITS[high >>> 20 & 15],
+    DIGITS[high >>> 16 & 15], DIGITS[high >>> 12 & 15], DIGITS[high >>> 8 & 15],
+    DIGITS[high >>> 4 & 15], DIGITS[high & 15],
+    DIGITS[low >>> 28], DIGITS[low >>> 24 & 15], DIGITS[low >>> 20 & 15],
+    DIGITS[low >>> 16 & 15], DIGITS[low >>> 12 & 15], DIGITS[low >>> 8 & 15],
+    DIGITS[low >>> 4 & 15], DIGITS[low & 15]);
+
+/** Eight digits of a text as a word, 0 for none there, `hexOf` read back. @param {string} digits
+ * @param {number} from @param {number} [to] */
+export function hexWord(digits, from, to = from + 8){
+    let word = 0;
+    for (let i = from; i < to && i < digits.length; i++)
+    {
+        const code = digits.charCodeAt(i) | 0x20;
+        word = word << 4 | (code > 0x39 ? code - 0x57 : code - 0x30);
+    }
+    return word;
+}
+
 /** A text in sixteen digits, both lanes over its characters. @param {string} text */
 export function digestOfText(text){
     let low = FNV_OFFSET;
@@ -68,5 +92,5 @@ export function digestOfText(text){
         low = fnv1aStep(low, unit);
         high = positionStep(high, unit, i);
     }
-    return [high, low].map(lane=>(lane >>> 0).toString(16).padStart(8, '0')).join('');
+    return hexOf(high, low);
 }
