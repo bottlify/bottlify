@@ -195,12 +195,15 @@ test('a wait of the run\'s loop on the link makes one promise over the link\'s o
             await link.idleAsync(1);
         }
     };
-    const own = async()=>{
+    const refused = ()=>'closed';
+    const one = async()=>{
         for (let k = 0; k < WAITS; k++)
         {
-            await ended;
+            await ended.then(undefined, refused);
         }
     };
-    const made = (await settledBytes(waits, 0) - await settledBytes(own, 0)) / WAITS;
-    assert.ok(made < 200, `${made} bytes a wait`);
+    // Held to what one promise costs here: builds of node differ by a factor of two.
+    const made = await settledBytes(waits, 0) / WAITS;
+    const least = await settledBytes(one, 0) / WAITS;
+    assert.ok(made < least * 1.25, `${made} bytes a wait, ${least} with one promise`);
 });
