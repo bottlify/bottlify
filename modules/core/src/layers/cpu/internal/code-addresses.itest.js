@@ -153,8 +153,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
             test(`${name} ${where}, ${bits} bits: read as interpreted`, async()=>{
                 const wanted = await run(name, bits, data, { translate: false });
                 for (const how of /** @type {const} */ ([{}, { checkReads: true },
-                    // On a worker, which a clock that stands gets none of.
-                    { worker: true, emitRust: 'alone', clock: 'host' }]))
+                    // On a worker, which a clock that stands gets none of. Its code goes as it is
+                    // met: of so short a program the wait for more (`gatherMs`) is a good part.
+                    { worker: true, emitRust: 'alone', clock: 'host', gatherMs: 0 }]))
                 {
                     const got = await run(name, bits, data, how);
                     assert.deepEqual(got.left, wanted.left);

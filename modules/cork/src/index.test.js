@@ -39,3 +39,12 @@ test('the package resolves by name and exposes its building blocks', async()=>{
     assert.equal(root.createMachine, machine.createMachine);
     assert.equal(typeof root.regionModule, 'function');
 });
+
+test('a setting of no name is said by the engine of the Rust alone too, a package\'s only one',
+    async()=>{
+        for (const engine of [await import('./index.js'), await import('./index-rust.js')])
+        {
+            assert.deepEqual(engine.settingProblems({ emitRst: 'alone' }, 'cork.config.'),
+                ['cork.config.emitRst is no setting this engine has']);
+        }
+    });
