@@ -2820,6 +2820,9 @@ function exitWindow(e, at){
  *     tested: some access of it is a read tested where reads go untested (a string
  *     instruction's), which a page's flags fault; align: where in sixteen bytes the accesses
  *     lie that are to lie on a boundary, below 0 where none is or not all can at every turn
+ */
+
+/**
  * @typedef {{ base: number, index: number, scale: number, lo: number, hi: number,
  *     stride: number }} Range
  *     the values a long-mode loop's dword writes cut (`longWrite`), off a base and an
