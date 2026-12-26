@@ -108,9 +108,10 @@ import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
 import {
-    corkArtifacts, engineVersion, inputRecipient, journalEvents,
+    corkArtifacts, engineVersion, settingProblemsOf, inputRecipient, journalEvents,
     recordFramesOf,
 } from './process/system-host.js';
+import { optionProblems } from './option-shapes.js';
 import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
 import { createLibraryLoader } from './process/library-loader.js';
@@ -4002,6 +4003,9 @@ function askAhead(options){
  * @returns {Promise<any>}
  */
 async function startApp(options, onFailure){
+    // A process of the run has what the run was given, and the run has said it.
+    const wrong = options.run ? [] : optionProblems(options)
+        .concat(await settingProblemsOf(options.cork)); // cold: once a run
     // The Windows the program was made for where the run names none, chosen once for
     // the whole run, so a process it starts runs on the same one.
     /** @type {{ windows: any, because: string, raised?: string }} */
@@ -4146,6 +4150,8 @@ async function startApp(options, onFailure){
     {
         events.onAny(options.relay);
     }
+    // cold: once a run
+    wrong.forEach(detail=>events.emit('divergence', { api: 'createApp', detail }));
     if (machineSaid !== null)
     {
         events.emit('divergence', { api: 'machineMemory', detail: machineSaid });

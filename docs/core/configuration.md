@@ -19,6 +19,9 @@ not settings to ship with.
   that error; a `dispose` that throws does not stop the rest, and the teardown rejects with an
   `AggregateError` of every cause.
 - An unknown name or a cycle is a configuration error before anything is created
+- An option of `createApp` or a setting of `cork.config` that has no such name here, or a value of
+  another kind, is told once a run as a `divergence` of `createApp`, and the run goes on.
+  The names are the types' (`AppOptions`, `EngineConfig`)
   (`src/system/registry.js`).
 - `npm run check:boundaries` checks that a layer imports only what its `requires` names.
 

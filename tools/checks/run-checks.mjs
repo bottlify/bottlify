@@ -75,6 +75,7 @@ export const CHECKS = [
     'tools/checks/check-signatures.mjs',
     'tools/checks/check-module-registries.mjs',
     'tools/checks/check-no-room.mjs',
+    'tools/checks/check-option-shapes.mjs',
     'tools/checks/check-out-before-park.mjs',
     'tools/checks/check-overlapped-layout.mjs',
     'tools/checks/check-package-files.mjs',

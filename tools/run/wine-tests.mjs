@@ -96,6 +96,7 @@ import { listResources, loadString }
 import { windowsHaving } from '../../modules/core/src/layers/win32/kernel32/versions.js';
 import { runsJavaScriptCore } from '../../modules/core/src/layers/cpu/internal/gc-nudge.js';
 import { isMain } from '../lib/common.mjs';
+import { parseSettings, settingsOf, settingsText } from '../lib/settings-option.mjs';
 import { AS_SAFARI } from './webkit.mjs';
 
 const ROOT = new URL('../../', import.meta.url);
@@ -973,7 +974,7 @@ function runInBrowser(bundle, module, test, settings){
             ...settings.adapter === 'hardware' ? []
                 : ['--chrome-flag', '--use-webgpu-adapter=swiftshader'],
             ...settings.graphicsConfig
-                ? ['--graphics-config', JSON.stringify(settings.graphicsConfig)] : [],
+                ? ['--graphics-config', settingsText(settings.graphicsConfig)] : [],
         ], { cwd: fileURLToPath(ROOT), stdio: ['ignore', 'pipe', 'pipe'] });
         let printed = '';
         // The report's path is caught as it goes by: the program's own output
@@ -1084,11 +1085,10 @@ export function parseArgs(argv){
         translateFirst: reads !== undefined,
         corkConfig: { ...reads === undefined ? {} : { translateFirst: true,
             ...reads === 'played' ? { checkReads: null } : {} },
-        ...JSON.parse(value('--cork-config', '{}') ?? '{}') },
+        ...settingsOf(argv, '--cork-config') },
         volume: value('--volume'),
         windows: value('--windows'),
-        graphicsConfig: value('--graphics-config')
-            ? JSON.parse(/** @type {string} */ (value('--graphics-config'))) : undefined,
+        graphicsConfig: settingsOf(argv, '--graphics-config') ?? undefined,
         specs,
     };
 }
@@ -1585,7 +1585,7 @@ if (isMain(import.meta.url))
     if (process.argv[2] === '--child')
     {
         const [, , , exePath, test, settings] = process.argv;
-        await runChild(exePath, test === '--' ? '' : test, JSON.parse(settings));
+        await runChild(exePath, test === '--' ? '' : test, parseSettings(settings));
     }
     else
     {

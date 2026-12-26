@@ -1947,6 +1947,15 @@
    ]
   },
   {
+   "path": "tools/checks/check-option-shapes.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Are the names and kinds createApp and the translator hold their options to those the types declare?",
+   "command": "node tools/checks/check-option-shapes.mjs [--write]",
+   "tests": []
+  },
+  {
    "path": "tools/checks/check-out-before-park.mjs",
    "category": "checks",
    "kind": "check",
@@ -3098,6 +3107,17 @@
    "command": "",
    "tests": [
     "tools/lib/profile.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/settings-option.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How does a tool take the engine's settings from its command line, Infinity among them, and refuse a name the engine has not?",
+   "command": "import { settingsOf } from '../lib/settings-option.mjs'",
+   "tests": [
+    "tools/lib/settings-option.test.js"
    ]
   },
   {

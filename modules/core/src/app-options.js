@@ -395,7 +395,8 @@
  * @property {{ presenter?: any, compressedTextures?: boolean, maxFrameLatency?: number,
  *     videoMemory?: number, guestCode?: boolean, guestTraps?: string[], worker?: any,
  *     driverRules?: 'legacy' | 'current', display?: { send: (frame: any) => void,
- *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> } }}
+ *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> },
+ *     raster?: boolean, ringBytes?: number }}
  *           [graphics]
  *           The graphics layer's configuration (docs/core/configuration.md,
  *           graphics), forwarded to it as given: `compressedTextures`

@@ -77,6 +77,7 @@ import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise
     workerSnapshots } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
+import { settingsOf, settingsText } from '../lib/settings-option.mjs';
 import { describeModules, watchModules } from '../lib/wasm-modules.mjs';
 import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
     from '../lib/memory-dump.mjs';
@@ -277,9 +278,8 @@ function parse(argv){
     // The run mode by name, the player's own (`tools/run/play/modes.js`); an
     // explicit --executors or --cork-config goes over it.
     const mode = modeOf(argv.includes('--mode') ? argv[argv.indexOf('--mode') + 1] : null);
-    const cork = argv.includes('--cork-config')
-        ? { ...mode.cork, ...JSON.parse(argv[argv.indexOf('--cork-config') + 1]) }
-        : mode.cork;
+    const corkGiven = settingsOf(argv, '--cork-config');
+    const cork = corkGiven ? { ...mode.cork, ...corkGiven } : mode.cork;
     const ranges = parseWriteWatches(argv);
     if (argv.includes('--graphics-worker') && !argv.includes('--worker'))
     {
@@ -485,8 +485,7 @@ function parse(argv){
         // an ordinary one that differs by a Win32 path and nothing else.
         win32Config: argv.includes('--win32-config') || argv.includes('--roots')
             ? {
-                ...argv.includes('--win32-config')
-                    ? JSON.parse(argv[argv.indexOf('--win32-config') + 1]) : {},
+                ...settingsOf(argv, '--win32-config'),
                 // `--roots FILE`: a PEM bundle the machine trusts beside
                 // Windows' defaults (relay-option.mjs), as base64 for the page.
                 ...argv.includes('--roots') ? { trustedRoots: /** @type {Uint8Array[]} */ (
@@ -507,8 +506,7 @@ function parse(argv){
         // read by ticketsFromArgv, for a run with no session to ask with.
         // createApp's `cpu` as JSON ('{"cores":1}'), for a run that sets
         // what the flags here do not.
-        cpuConfig: argv.includes('--cpu-config')
-            ? JSON.parse(argv[argv.indexOf('--cpu-config') + 1]) : undefined,
+        cpuConfig: settingsOf(argv, '--cpu-config') ?? undefined,
         // The display the program is told it has, as `WxH`; by default the
         // launcher's 1024x768. A program centres its windows on it, so a run
         // on another size is a different picture and different click points.
@@ -733,7 +731,7 @@ function parse(argv){
         // them: `--graphics-config {"compressedTextures":false}`. Generic, so a
         // run can turn any switch the layer has without a flag of its own.
         graphics: argv.includes('--graphics-config')
-            ? JSON.parse(argv[argv.indexOf('--graphics-config') + 1])
+            ? settingsOf(argv, '--graphics-config')
             : null,
         // Everything the graphics worker is sent, written to FILE for
         // `tools/read/graphics-replay.mjs`: `--graphics-capture FILE`, with the
@@ -760,9 +758,7 @@ function parse(argv){
         // Fields of the audio layer's configuration, the same way:
         // `--audio-config {"mp3":false}` runs the program's own MP3 decoder.
         entry: argv.includes('--entry') ? argv[argv.indexOf('--entry') + 1] : null,
-        audio: argv.includes('--audio-config')
-            ? JSON.parse(argv[argv.indexOf('--audio-config') + 1])
-            : null,
+        audio: settingsOf(argv, '--audio-config'),
         // What the device mixed from FROM to TO seconds of the run, written as
         // a WAV beside the report: `--capture-audio 20:50`.
         captureAudio: argv.includes('--capture-audio')
@@ -2828,7 +2824,7 @@ export async function game(options){
         // Where the bundle is mounted and the program started from: where its
         // installation put it, when the manifest says, as the launcher does.
         const { prefix: bundlePrefix, imagePath } = placementOf({ ...manifest, entry });
-        const request = JSON.stringify({
+        const request = settingsText({
             exeUrl: `http://127.0.0.1:${server.port}/entry/entry.exe`,
             bundleUrl: `http://127.0.0.1:${server.port}/bundle/bundle.btl`,
             discUrl: options.disc
@@ -3776,7 +3772,7 @@ the run as it stands: ${path}`;
             watchWrites: watching,
             instruments: options,
             mode: `${options.mode}, ${options.executors || 1} executor(s), cork`
-                + ` ${JSON.stringify(options.corkConfig ?? {})}`,
+                + ` ${settingsText(options.corkConfig ?? {})}`,
         }, options.calls, symbols);
         writeFileSync(reportPath, text);
         if (options.outputFile)
