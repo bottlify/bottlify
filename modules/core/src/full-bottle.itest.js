@@ -35,6 +35,10 @@ const HELD_MOST = 2000;
 const READS = [0x03, 0x03, 0xff, 0xc9, 0x75, 0xfa, 0xf4];
 const TURNS = 1000;
 
+/** The page every Windows process reads without a call (KUSER_SHARED_DATA): past the bottle's RAM,
+ * so it has no home of its own. */
+const SHARED_PAGE = 0x7ffe0000;
+
 /** The lengths of a game's vertex buffers, most under 2 KB, the same in every run. */
 function lengths(){
     let state = 1;
@@ -50,7 +54,8 @@ for (const [bits, executors] of /** @type {const} */ (
         const run = await createMemory({ memory: { hot: RAM, window: 2 ** 31 }, threads: 8 });
         const home = await openRunCache({ memory: run.arena, pages: run.pages,
             store: fakeOpfs().root, sweepMs: Infinity });
-        const config = { ...configOf(bits), memorySize: RAM, executors };
+        const config = { ...configOf(bits), cork: { ...configOf(bits).cork, sliceMs: Infinity },
+            memorySize: RAM, executors };
         await loadHostEngine({ ...config, engine, run });
         const opened = { ...config, engine, memoryBudget: testAccount(), run,
             pageFile: home.pageFile };
@@ -124,5 +129,25 @@ for (const [bits, executors] of /** @type {const} */ (
                 holed: readSwitchesBy.holed.switched, formChanges },
             { away: 0, wentHome: 0, runLeft: null, holed: 0, formChanges: 0 });
         }
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`${bits} bits: the system's shared page stands in no home of the program's`, async t=>{
+        const run = await createMemory({ memory: { hot: RAM, window: 2 ** 31 }, threads: 8 });
+        const config = { ...configOf(bits), cork: { ...configOf(bits).cork, sliceMs: Infinity },
+            memorySize: RAM };
+        await loadHostEngine({ ...config, engine, run });
+        const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run });
+        t.after(()=>{
+            host.dispose?.();
+            run.close();
+        });
+        assert.ok(host.back(0, STEP));
+        assert.ok(host.back(SHARED_PAGE, SHARED_PAGE + FRAME));
+        assert.ok(host.back(STEP, GROWN_LEAST + STEP));
+        const { runHomes } = host.corkDiagnostics();
+        assert.deepEqual([runHomes.strays, runHomes.largest], [0, []]);
     });
 }
