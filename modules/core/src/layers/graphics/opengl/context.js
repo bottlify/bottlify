@@ -1051,6 +1051,7 @@ export function createGlContext(options = {}){
             destroyed = true;
             gpu?.detach?.(context);
             kernel.side.giveBackDefaults?.();
+            kernel.side.giveBackPrograms?.();
             giveBackList(compiling ?? undefined);
             compiling = null;
             shareGroup.contexts--;

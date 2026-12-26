@@ -59,8 +59,10 @@ import {
 } from './objects.js';
 import { ASTC_BLOCKS, BLOCK_BYTES } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
-import { UniformSlot } from '../webgpu/internal/bindings.js';
+import { UniformSlot, resourceId } from '../webgpu/internal/bindings.js';
+import { ObjectCache } from '../webgpu/internal/object-cache.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
+import { MetSet, createSetsMet } from './sets-met.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { Numbers, Part } from '../internal/part.js';
 import { SIZED_FORMATS, TEX, gpuStorageOf, sizedFormatOf } from './formats.js';
@@ -1076,16 +1078,21 @@ export function createGpuRenderer(services){
         return false;
     };
 
-    /** @type {Map<string, Promise<any>>} */
-    const pipelines = new Map();
     /**
-     * A draw's generated source, by the same key its pipeline is cached under.
+     * The pipelines built, those no draw asked for lately let go of: a key names a program by
+     * its version, so what was built for one deleted, or given another text, is never asked for.
+     *
+     * @type {ObjectCache<string, Promise<any>>}
+     */
+    const pipelines = backend.createCache('pipeline');
+    /**
+     * A draw's generated source, by the same key its pipeline is cached under, and as long.
      * The pipeline is built from the source once; without this the source was
      * still built for every draw, which is per-draw work for identical state.
      *
-     * @type {Map<string, { generated: ReturnType<typeof generateDraw>, plan: BindPlan }>}
+     * @type {ObjectCache<string, { generated: ReturnType<typeof generateDraw>, plan: BindPlan }>}
      */
-    const generatedDraws = new Map();
+    const generatedDraws = new ObjectCache('pipeline', { frames: backend.frames });
     /** By descriptor's content, as its JSON string was before. @type {ValueMap<any>} */
     const samplers = new ValueMap();
     const stats = {
@@ -4817,7 +4824,8 @@ export function createGpuRenderer(services){
      * @property {boolean} nothing  a draw by it reaches no pixel
      * @property {string} diverges  why it draws nothing as a program should not see, or ''
      * @property {string} loses  why it draws nothing though it should, or ''
-     * @property {Map<string, any>} pipelines  by the kinds of its textures no sampler filters
+     * @property {any} pipeline  the one of textures a sampler filters, once it was asked for
+     * @property {Map<string, any> | null} byKinds  and those of some no sampler does
      */
 
     /** Each context's pipeline part, by its scene. @type {WeakMap<object, Part<DrawPipeline>>} */
@@ -5020,7 +5028,8 @@ export function createGpuRenderer(services){
         const made = { key: '', generated: /** @type {any} */ (null),
             plan: /** @type {any} */ (null), writesDepth: state.depth.write,
             nothing: !!scene.cull && scene.cull.mode === GL.FRONT_AND_BACK
-                && topology === 'triangle-list', diverges: '', loses: '', pipelines: new Map() };
+                && topology === 'triangle-list', diverges: '', loses: '', pipeline: undefined,
+            byKinds: /** @type {Map<string, any> | null} */ (null) };
         if (made.nothing)
         {
             return made;
@@ -5367,8 +5376,6 @@ export function createGpuRenderer(services){
 
     /** Whether the draw being recorded samples its depth-stencil attachment, held read-only. */
     let samplesDepth = false;
-    /** Each binding's kind of sample. @type {string[]} */
-    const kindsNow = [];
     /**
      * Vertex buffers are held until replay. The caller fills its slots at the next draw.
      * @param {any} command @param {readonly { gpu: any, offset: number }[]} slots
@@ -5474,45 +5481,46 @@ export function createGpuRenderer(services){
         return texture;
     };
 
-    /** What a draw's textures were last bound as, and what for. */
+    /** What the last draw's textures were found for, and as what. */
     const setBy = { drawnBy: /** @type {DrawPipeline | null} */ (null),
         target: /** @type {DrawTarget | null} */ (null), recording: -1,
-        edits: 0, copies: 0, turn: 0, stands: false,
-        /** The texture bound where each entry of the plan reads. @type {any[]} */
-        sources: [],
-        /** Each one's view and sampler, in the plan's order. */
-        entries: /** @type {{ binding: number, resource: any }[]} */ ([]),
-        /** Whether each is the depth the draw tests against. @type {boolean[]} */
-        depths: [],
-        set: /** @type {any} */ (null),
-        /** The kinds of the textures where one of them no sampler filters, or ''. */
-        kinds: '', readsDepth: false };
+        edits: 0, copies: 0, turn: 0, stands: false, met: /** @type {MetSet | null} */ (null) };
+    const setsMet = createSetsMet();
+    /** What a set is met by: the numbers of its pipeline, its target and each of its textures. */
+    const ofSet = new Numbers();
+    /** The one filled where nothing is kept. */
+    const setAlone = new MetSet();
+    /** Each view and sampler of the set being filled, in the plan's order. */
+    const setEntries = /** @type {{ binding: number, resource: any }[]} */ ([]);
     const setCounts = { kept: 0, found: 0, textures: 0 };
     /** What a clear binds of textures. @type {any} */
     let noTextures = null;
 
     /**
      * The views and samplers a draw binds, as one kept set (`backend.bindingSet`): the last
-     * draw's while its textures, target and what the device holds of them are the same, and
-     * after a bind only the texture that is another found again.
+     * draw's while its textures, target and what the device holds of them are the same, else one
+     * met before of the same textures, none of which was edited since.
      *
      * @param {import('./pipeline.js').Scene} scene @param {any} executable
      * @param {DrawPipeline} drawnBy @param {DrawTarget} target @param {Recording} recording
-     * @returns {typeof setBy}
+     * @returns {MetSet}
      */
     const setOf = (scene, executable, drawnBy, target, recording)=>{
-        const { plan, writesDepth } = drawnBy;
+        const { plan } = drawnBy;
         const by = setBy;
-        const again = by.stands && sampledBy.stands && drawnBy === by.drawnBy
+        if (by.met !== null && by.stands && sampledBy.stands && drawnBy === by.drawnBy
             && target === by.target && recording.id === by.recording
             && textureEdits === by.edits && textureCopies.version === by.copies
-            && !scene.samplers;
-        if (again && by.turn === sampledBy.turn)
+            && !scene.samplers && by.turn === sampledBy.turn)
         {
             setCounts.kept++;
-            return by;
+            return by.met;
         }
         setCounts.found++;
+        setsMet.sweep(recording.id);
+        // Sampler objects raise no mark.
+        const keeps = services.keepDraws !== false && !scene.samplers;
+        const met = keeps ? setMet(scene, executable, drawnBy, target) : setAlone;
         by.drawnBy = drawnBy;
         by.target = target;
         by.recording = recording.id;
@@ -5520,64 +5528,90 @@ export function createGpuRenderer(services){
         by.edits = textureEdits;
         by.copies = textureCopies.version;
         by.turn = sampledBy.turn;
-        // Units of no program and sampler objects raise no mark.
-        by.stands = services.keepDraws !== false && !scene.samplers
-            && (!!executable || !!plan.fragmentBlock);
-        const { length } = plan.textures;
-        for (let k = 0; k < length; k++)
+        // Units of no program raise no mark either.
+        by.stands = keeps && (!!executable || !!plan.fragmentBlock);
+        by.met = met;
+        if (!keeps || met.edits !== textureEdits || met.copies !== textureCopies.version)
         {
-            const entry = plan.textures[k];
-            const source = boundAt(scene, executable, plan, entry);
-            if (!again || source !== by.sources[k])
+            fillSet(met, scene, executable, drawnBy, target, recording);
+            met.edits = by.edits;
+            met.copies = by.copies;
+        }
+        else if (met.usedIn !== recording.id)
+        {
+            for (let k = 0; k < met.textures; k++)
             {
-                by.sources[k] = source;
-                bindTexture(k, scene, executable, plan, target, writesDepth, entry, recording);
+                met.records[k].usedIn = recording.id;
             }
         }
-        let unfiltered = false;
-        by.readsDepth = false;
-        for (let k = 0; k < length; k++)
-        {
-            unfiltered ||= kindsNow[k] === 'u';
-            by.readsDepth ||= by.depths[k];
-        }
-        // A texture no sampler filters makes the draw a pipeline of its own.
-        by.kinds = unfiltered ? kindsNow.slice(0, length).join('') : '';
-        by.set = backend.bindingSet(by.entries, length * 2);
-        return by;
+        met.usedIn = recording.id;
+        return met;
     };
 
     /**
-     * One texture of a draw's plan into `setBy`.
+     * The set of `setsMet` for a draw's textures, which may be blank or older than they are.
      *
-     * @param {number} k @param {import('./pipeline.js').Scene} scene @param {any} executable
-     * @param {BindPlan} plan @param {DrawTarget} target @param {boolean} writesDepth
-     * @param {BindPlan['textures'][number]} entry @param {Recording} recording
+     * @param {import('./pipeline.js').Scene} scene @param {any} executable
+     * @param {DrawPipeline} drawnBy @param {DrawTarget} target @returns {MetSet}
      */
-    const bindTexture = (k, scene, executable, plan, target, writesDepth, entry, recording)=>{
-        setCounts.textures++;
-        const { entries } = setBy;
-        while (entries.length < k * 2 + 2)
+    const setMet = (scene, executable, drawnBy, target)=>{
+        const { plan } = drawnBy;
+        ofSet.count = 0;
+        ofSet.put(resourceId(drawnBy));
+        ofSet.put(resourceId(target));
+        for (let k = 0; k < plan.textures.length; k++)
         {
-            entries.push({ binding: 0, resource: null });
+            const texture = boundAt(scene, executable, plan, plan.textures[k]);
+            ofSet.put(texture === null ? 0 : resourceId(texture));
         }
+        return setsMet.find(ofSet.words, ofSet.count);
+    };
+
+    /**
+     * The textures of a draw's plan found on the device, uploaded where they are not there yet,
+     * into `met`.
+     *
+     * @param {MetSet} met @param {import('./pipeline.js').Scene} scene @param {any} executable
+     * @param {DrawPipeline} drawnBy @param {DrawTarget} target @param {Recording} recording
+     */
+    const fillSet = (met, scene, executable, { plan, writesDepth }, target, recording)=>{
+        const { length } = plan.textures;
+        while (setEntries.length < length * 2)
+        {
+            setEntries.push({ binding: 0, resource: null });
+        }
+        let kinds = '';
+        met.textures = length;
         samplesDepth = false;
-        const texture = sampledTexture(scene, executable, plan, target, writesDepth, entry);
-        setBy.depths[k] = samplesDepth;
-        const copy = textureFor(texture, recording);
-        const kind = copy.kind ?? 'f';
-        kindsNow[k] = kind;
-        const compared = entry.layout?.sampleType === 'depth';
-        // An integer texture is loaded, never sampled: its sampler is a placeholder.
-        const loaded = entry.layout?.sampleType === 'sint' || entry.layout?.sampleType === 'uint';
-        // A unit's sampler object samples in place of the texture's own state.
-        const unit = scene.samplers ? unitOf(scene, executable, entry, plan.fragmentBlock) : -1;
-        entries[k * 2].binding = entry.binding;
-        entries[k * 2].resource = sampledView(texture, copy);
-        entries[k * 2 + 1].binding = entry.binding + 1;
-        // A comparison filters a depth texture as any other is.
-        entries[k * 2 + 1].resource = samplerFor(scene.samplers?.[unit] ?? texture,
-            kind === 'f' || compared || loaded, compared);
+        for (let k = 0; k < length; k++)
+        {
+            setCounts.textures++;
+            const entry = plan.textures[k];
+            const texture = sampledTexture(scene, executable, plan, target, writesDepth, entry);
+            const copy = textureFor(texture, recording);
+            met.records[k] = copy;
+            const kind = copy.kind ?? 'f';
+            kinds += kind;
+            const compared = entry.layout?.sampleType === 'depth';
+            // An integer texture is loaded, never sampled: its sampler is a placeholder.
+            const loaded = entry.layout?.sampleType === 'sint'
+                || entry.layout?.sampleType === 'uint';
+            // A unit's sampler object samples in place of the texture's own state.
+            const unit = scene.samplers ? unitOf(scene, executable, entry, plan.fragmentBlock)
+                : -1;
+            const view = setEntries[k * 2];
+            view.binding = entry.binding;
+            view.resource = sampledView(texture, copy);
+            const sampler = setEntries[k * 2 + 1];
+            sampler.binding = entry.binding + 1;
+            // A comparison filters a depth texture as any other is.
+            sampler.resource = samplerFor(scene.samplers?.[unit] ?? texture,
+                kind === 'f' || compared || loaded, compared);
+        }
+        met.readsDepth = samplesDepth;
+        // A texture no sampler filters makes the draw a pipeline of its own.
+        met.kinds = kinds.includes('u') ? kinds : '';
+        met.set = backend.bindingSet(setEntries, length * 2);
     };
 
     /**
@@ -5689,7 +5723,7 @@ export function createGpuRenderer(services){
         samplesDepth = readsDepth;
         const passes = generated.glsl?.geometry ?? null;
         const tessellation = generated.glsl?.tessellation ?? null;
-        let pipeline = drawnBy.pipelines.get(kinds);
+        let pipeline = kinds === '' ? drawnBy.pipeline : drawnBy.byKinds?.get(kinds);
         if (pipeline === undefined)
         {
             const { vertexBuffers, ...descriptor } = drawDescriptor(
@@ -5699,7 +5733,14 @@ export function createGpuRenderer(services){
             pipeline = pipelineFor(kinds ? `${key}~${kinds}` : key, generated,
                 { ...descriptor, vertexBuffers: passes || tessellation ? [] : vertexBuffers },
                 kinds ? planOfKinds(plan, kinds) : plan);
-            drawnBy.pipelines.set(kinds, pipeline);
+            if (kinds === '')
+            {
+                drawnBy.pipeline = pipeline;
+            }
+            else
+            {
+                (drawnBy.byKinds ??= new Map()).set(kinds, pipeline);
+            }
         }
         // One draw, one MVP: shared with any program stage that reads the
         // same state matrix, instead of each reader multiplying it out again
@@ -8092,13 +8133,14 @@ export function createGpuRenderer(services){
         }
         const code = firstMask | (depth ? 16 : 0) | stencilMask << 5;
         const known = byMask?.get(code);
-        const state = known !== undefined && pipelines.has(known) ? null : { targetFormat,
+        const kept = known === undefined ? undefined : pipelines.get(known);
+        const state = kept !== undefined ? null : { targetFormat,
             depthFormat: target.depthFormat, colourMask: firstMask, depth, stencilMask,
             targets: target.flipped ? clearedTargets(target, request, colourMask) : undefined };
         const key = known ?? clearKey(/** @type {any} */ (state));
         byMask?.set(code, key);
         // Its source and descriptor only where the key has no pipeline yet, as `record`'s.
-        const pipeline = pipelines.get(key) ?? pipelineFor(key,
+        const pipeline = kept ?? pipelines.get(key) ?? pipelineFor(key,
             generateClear(state?.targets?.length ?? 1), clearDescriptor(/** @type {any} */ (state)),
             NO_TEXTURE_PLAN);
         // The recording's own, as a draw's (`record`), its block written in its own record.
@@ -9746,7 +9788,7 @@ export function createGpuRenderer(services){
             ...stats,
             pipelinePart: { ...stats.pipelinePart, held: drawPipelines.held() },
             texturesPart: { ...sampledCounts },
-            setPart: { ...setCounts },
+            setPart: { ...setCounts, held: setsMet.held() },
             pipelineWaits: pipelineWaits.report(),
             // Texels and blocks moved into the run's cache while undrawn, and taken back.
             spills: texelStore.cached ? { ...levelSpill.figures(), store: texelStore.figures() }
@@ -9755,7 +9797,7 @@ export function createGpuRenderer(services){
             // among it.
             keptTexels: texelStore.figures(),
             texelsHeld: texelStore.line(),
-            resident: pipelines.size,
+            resident: pipelines.stats().held,
             samplers: samplers.size,
             keptSpares: { count: keptSpares.length, bytes: keptSpareBytes },
             unflushed,

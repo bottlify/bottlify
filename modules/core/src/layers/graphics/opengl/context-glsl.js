@@ -33,6 +33,7 @@
  */
 
 import { GL } from './constants.js';
+import { giveBackExecutable } from './deleted-objects.js';
 import { compileFront } from './glsl-front.js';
 import { GLSL_EXTENSIONS } from './glsl-versions.js';
 import { GLSL_CONSTANTS } from './glsl-library.js';
@@ -137,6 +138,8 @@ const OBJECT_SUBTYPE_ARB = 0x8b4f;
  *     glTransformFeedbackVaryings', for the next link
  * @property {Executable | null} executable
  * @property {number} users  the contexts it is current in
+ * @property {number} staged  the pipelines' stages that run it, and those glUniform writes it
+ *     through: a deleted one is run by them still
  * @property {boolean} [retrievable]  PROGRAM_BINARY_RETRIEVABLE_HINT (4.1)
  * @property {boolean} [separable]  PROGRAM_SEPARABLE (4.1)
  * @property {{ vertex: ShaderUnit[], geometry: ShaderUnit[], fragment: ShaderUnit[] }}
@@ -202,10 +205,12 @@ function executableOf(linked, hold){
         floats,
         ints,
         words: new Uint32Array(store.buffer, store.byteOffset, words),
+        held,
         version: 0,
         blockBindings: Int32Array.from(linked.blocks, block=>block.binding),
         storageBindings: Int32Array.from(linked.storageBlocks ?? [], block=>block.binding),
     };
+    // Given back sooner where the program says (`giveBackExecutable`).
     held.until(executable);
     return executable;
 }
@@ -469,6 +474,56 @@ export function installShaderCalls(context, kernel){
         }
         program.shaders = [];
         namespace().remove(program.name);
+        giveBackProgram(program);
+    };
+    /** What no context nor pipeline runs any more. @param {ProgramObject} program */
+    const giveBackProgram = program=>{
+        if (program.deleted && program.users === 0 && program.staged === 0)
+        {
+            giveBackExecutable(program.executable);
+        }
+    };
+    /**
+     * @param {PipelineObject} pipeline @param {keyof PipelineObject['stages']} stage
+     * @param {ProgramObject | null} program
+     */
+    const runStage = (pipeline, stage, program)=>{
+        const left = pipeline.stages[stage];
+        pipeline.stages[stage] = program;
+        if (program)
+        {
+            program.staged++;
+        }
+        if (left)
+        {
+            left.staged--;
+            giveBackProgram(left);
+        }
+    };
+    /** The program glUniform writes through a pipeline, kept as one it runs.
+     * @param {PipelineObject} pipeline @param {ProgramObject | null} program */
+    const writeBy = (pipeline, program)=>{
+        const left = pipeline.active;
+        pipeline.active = program;
+        if (program)
+        {
+            program.staged++;
+        }
+        if (left)
+        {
+            left.staged--;
+            giveBackProgram(left);
+        }
+    };
+    /** A pipeline gone: what its stages made together, and its hold on each. @param {PipelineObject} pipeline */
+    const giveBackPipeline = pipeline=>{
+        for (const [stage] of STAGE_BITS)
+        {
+            runStage(pipeline, stage, null);
+        }
+        writeBy(pipeline, null);
+        giveBackExecutable(pipeline.made?.executable ?? null);
+        pipeline.made = null;
     };
 
     /** @param {ProgramObject | null} program */
@@ -729,6 +784,7 @@ export function installShaderCalls(context, kernel){
         });
         pipeline.log = result.log;
         const executable = result.ok ? executableFor(result.program, 'a pipeline\'s link') : null;
+        giveBackExecutable(pipeline.made?.executable ?? null);
         pipeline.made = { key, executable, versions: [] };
         return { executable, log: result.log };
     };
@@ -797,6 +853,18 @@ export function installShaderCalls(context, kernel){
         values: [boundPipeline?.name ?? 0] }));
 
     Object.assign(kernel.side, {
+        /** The context deleted: its pipelines, which no other shares, and its use of a program. */
+        giveBackPrograms(){
+            pipelines.forEach((/** @type {PipelineObject | null} */ pipeline)=>
+                pipeline && giveBackPipeline(pipeline));
+            boundPipeline = null;
+            if (currentProgram)
+            {
+                currentProgram.users--;
+                releaseProgram(currentProgram);
+                currentProgram = null;
+            }
+        },
         /**
          * The program in use, for a draw: what it runs and the uniform values
          * it runs with, or null for the fixed pipeline. With none in use, a
@@ -997,7 +1065,7 @@ export function installShaderCalls(context, kernel){
             /** @type {ProgramObject} */
             const program = { kind: 'program', name, shaders: [], deleted: false, linked: false,
                 validated: false, log: '', bindings: new Map(), fragData: new Map(),
-                feedback: null, executable: null, users: 0 };
+                feedback: null, executable: null, users: 0, staged: 0 };
             namespace().define(name, program);
             kernel.shareGroup().used = true;
             return name;
@@ -1129,6 +1197,7 @@ export function installShaderCalls(context, kernel){
             }
             program.stageUnits = { vertex: units(GL.VERTEX_SHADER),
                 geometry: units(GL.GEOMETRY_SHADER), fragment: units(GL.FRAGMENT_SHADER) };
+            giveBackExecutable(program.executable);
             program.executable = executable;
         },
 
@@ -1215,6 +1284,11 @@ export function installShaderCalls(context, kernel){
                 {
                     boundPipeline = null;
                 }
+                const pipeline = pipelines.get(name);
+                if (pipeline)
+                {
+                    giveBackPipeline(pipeline);
+                }
                 pipelines.delete(name);
             }
         },
@@ -1285,8 +1359,8 @@ export function installShaderCalls(context, kernel){
                 if ((stages & bit) !== 0)
                 {
                     // A program without the stage takes it away (4.1 section 7.4).
-                    pipeline.stages[stage] = program
-                        && (program.stageUnits?.[stage].length ?? 0) > 0 ? program : null;
+                    runStage(pipeline, stage, program
+                        && (program.stageUnits?.[stage].length ?? 0) > 0 ? program : null);
                 }
             }
             pipeline.validated = false;
@@ -1311,7 +1385,7 @@ export function installShaderCalls(context, kernel){
             const pipeline = pipelineNamed(name);
             if (pipeline)
             {
-                pipeline.active = program;
+                writeBy(pipeline, program);
             }
         },
 

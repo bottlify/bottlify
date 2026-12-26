@@ -31,7 +31,7 @@ test('a device opened when a program asks for one brings what draws on it', asyn
         memory: withPointers({ readBytes: (/** @type {number} */ _at,
             /** @type {number} */ length)=>new Uint8Array(length), writeBytes: ()=>{} }),
         win32: graphicsWin32(),
-        kernel: { pumpMemory: ()=>0 },
+        kernel: { pumpMemory: ()=>0, onThreadEnd: ()=>{} },
         bridge: { callGuest: ()=>Promise.resolve(0), callerThread: ()=>null },
         cache: cache.api,
         log: await testLog(),
