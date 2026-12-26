@@ -568,7 +568,7 @@ pub static ROUTINES: [Kind; 37] = [
 ];
 
 /// The state block's fields at 32 bits.
-pub static STATE_32: crate::width::State = crate::width::State {
+pub static STATE_32: crate::state::State = crate::state::State {
     record: [44, 48, 52, 56, 60],
     eip: 32,
     previous_ip: 36,
@@ -594,7 +594,7 @@ pub static STATE_32: crate::width::State = crate::width::State {
 };
 
 /// The state block's fields at 64 bits.
-pub static STATE_64: crate::width::State = crate::width::State {
+pub static STATE_64: crate::state::State = crate::state::State {
     record: [768, 776, 784, 792, 772],
     eip: 128,
     previous_ip: 136,

@@ -12,7 +12,8 @@ use crate::decode::{Ins, MM, XMM};
 use crate::module::IMPORTED;
 use crate::x87::math;
 use crate::x87_stack::is_x87;
-use crate::width::{State, Width, WIDTH_32, WIDTH_32_PLACED, WIDTH_64};
+use crate::state::State;
+use crate::width::{Width, WIDTH_32, WIDTH_32_PLACED, WIDTH_64};
 
 /// The words, in the order `emit-rust-regions.js` writes them.
 pub const WORDS: usize = 53;

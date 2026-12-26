@@ -31,11 +31,11 @@ export {
     LOW_STATE,
     STATE_BLOCK_SIZE, STATE_BLOCK_SIZE_64, stateBlockSize, PAGE, apicWord,
 } from './runtime/layout.js';
-export { decode } from './decode/decoder.js';
+export { createInstructionReader } from './instruction-reader.js';
 export { createWriteTrace, storeObserver, writeTraceBytes } from './runtime/write-trace.js';
 export {
     createWasmInterpreter, loadInterpreter, WasmExit, WASM_INTERPRETER_AREA,
-    WASM_INTERPRETER_STATICS, WASM_INTERPRETER_STATICS_AT, HOT_SLOTS,
+    WASM_INTERPRETER_STATICS, WASM_INTERPRETER_STATICS_AT, HOT_SLOTS, INSTRUCTION_READER_AT,
 } from './interp-wasm.js';
 export { eflagsOf, setEflags } from './emit/flags.js';
 export { sharedCodeBytes } from './runtime/shared-code.js';
