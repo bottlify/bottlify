@@ -11,7 +11,7 @@
 use crate::arena::{Arena, Vek, T};
 use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Body, Locals, RangeAt, Wide,
     EMPTY,
-    I32, I64, LOAD, LOAD_8U, STORE, STORE_8, V128, LOAD_I64, STORE_I64};
+    F64, I32, I64, LOAD, LOAD_8U, STORE, STORE_8, V128, LOAD_I64, STORE_I64};
 use crate::config::Config;
 use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, ZF, Operand};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
@@ -1275,6 +1275,7 @@ impl<'a> Emitter<'a> {
         if self.lazy[which] < 0 {
             self.lazy[which] = self.new_local(match which {
                 lazy::WHOLE => I64,
+                lazy::FRAME_ENTRY | lazy::RUN_DELTA => self.cfg.delta_type(),
                 lazy::RUN_TOP | lazy::STACK_FROM | lazy::STACK_SPAN | lazy::STACK_WAS =>
                     self.cfg.width.register,
                 _ => I32,
@@ -1437,7 +1438,7 @@ impl<'a> Emitter<'a> {
 
     pub fn stack_delta(&mut self) -> u32 {
         if self.stack_delta < 0 {
-            self.stack_delta = self.new_local(I32) as i32;
+            self.stack_delta = self.new_local(self.cfg.delta_type()) as i32;
         }
         self.stack_delta as u32
     }
@@ -1454,7 +1455,7 @@ impl<'a> Emitter<'a> {
         let frame = address >> 16;
         let held = self.fixed_frames.items().iter().position(|fixed| fixed.frame == frame);
         let at = held.unwrap_or_else(|| {
-            let (local, pages) = (self.new_local(I32), self.arena.list(16));
+            let (local, pages) = (self.new_local(self.cfg.delta_type()), self.arena.list(16));
             self.fixed_frames.push(Fixed { frame, local, pages })
         });
         for page in [address >> 12, (address + (size as u32 - 1)) >> 12] {
@@ -1800,7 +1801,7 @@ impl<'a> Emitter<'a> {
     /// Pushes where the state begins.
     pub fn push_state(&mut self) -> &mut Body {
         if self.cfg.moved {
-            self.b.get(RANGE);
+            self.b.range_at(RANGE);
         } else if self.cfg.shared {
             self.push_base(self.cfg.state_global, lazy::STATE_BASE);
         } else {
@@ -1812,7 +1813,7 @@ impl<'a> Emitter<'a> {
     /// Pushes where the tables begin.
     pub fn at_tables(&mut self) -> &mut Body {
         if self.cfg.moved {
-            self.b.get(RANGE);
+            self.b.range_at(RANGE);
         } else if self.cfg.shared {
             self.push_base(self.cfg.tables_global, lazy::TABLES_BASE);
         } else {
@@ -1924,7 +1925,7 @@ impl<'a> Emitter<'a> {
         self.b.ranged |= placed;
         let offset = if placed { used } else { 0 };
         let base = |b: &mut Body| {
-            if placed { b.get(RANGE) } else { b.i32(used as i32) };
+            if placed { b.range_at(RANGE) } else { b.i32(used as i32) };
         };
         base(&mut self.b);
         self.b.at(LOAD_8U, offset).i32(1).op(op::AND).op(op::EQZ).when(EMPTY);
@@ -2295,9 +2296,11 @@ impl<'a> Emitter<'a> {
         }
         let delta = self.stack_delta();
         self.push_stack_low();
-        self.b.i32(1).op(op::SUB).i32(16).op(op::SHR_U).i32(2).op(op::SHL);
+        self.b.i32(1).op(op::SUB);
+        self.frame_slot();
         self.load_mmu();
-        self.b.i32(!0xffff).op(op::AND).set(delta);
+        self.mask_entry();
+        self.b.set(delta);
     }
 
     fn fill_frames(&mut self) {
@@ -2305,17 +2308,39 @@ impl<'a> Emitter<'a> {
         self.b.i32(0).set(bits);
         for k in 0..self.fixed_frames.n {
             let Fixed { frame, local, pages } = self.fixed_frames[k];
-            self.b.i32(4 * frame as i32);
+            self.b.i32(self.cfg.entry_bytes() as i32 * frame as i32);
             self.load_mmu();
             self.b.set(local);
             self.fixed_frame_miss(local, pages.items());
             self.b.get(bits).op(op::OR).set(bits);
-            self.b.get(local).i32(!0xffff).op(op::AND).set(local);
+            self.b.get(local);
+            self.mask_entry();
+            if self.cfg.memory64 {
+                // Its frame's high half, none below 4 GiB, where every fixed one lies.
+                self.b.i64(0).op(op::ADD_64);
+            }
+            self.b.set(local);
+        }
+    }
+
+    /// The way out's stores of the x87 to a memory64 park their values, before any check does.
+    fn plan_x87_scratch(&mut self) {
+        if !self.x87.active || self.mmx.any() {
+            return;
+        }
+        if (0..8).any(|k| self.b.writes(self.x87.register(k))) {
+            self.roster.scratch(F64, false);
+        }
+        if self.x87.has_marks() && self.cfg.at().x87_exact != 0 {
+            self.roster.scratch(I64, false);
         }
     }
 
     /// The locals the fills need, and the entries' stack windows.
     fn plan_fixup_locals(&mut self) -> Option<Windows> {
+        if self.cfg.memory64 {
+            self.plan_x87_scratch();
+        }
         let mut windows = None;
         for k in (0..self.deferred.n).rev() {
             let fix = self.deferred[k].1;

@@ -319,11 +319,11 @@ impl Emitter<'_> {
         self.b.get(local::T2).when(EMPTY).get(to);
         self.placed_in(to);
         if what == does::MEMSET {
-            self.b.get(local::T1).get(local::T2).raw(&[0xfc, 0x0b, 0]);
+            self.b.get(local::T1).get(local::T2).fill_bytes();
         } else {
             self.b.get(from);
             self.placed_in(from);
-            self.b.get(local::T2).raw(&[0xfc, 0x0a, 0, 0]);
+            self.b.get(local::T2).copy_bytes();
         }
         self.b.end().get(to);
         self.answer();
