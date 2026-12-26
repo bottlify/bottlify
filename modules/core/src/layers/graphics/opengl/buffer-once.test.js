@@ -129,11 +129,12 @@ async function run(seed, reference){
                 const [count, , first] = call.args;
                 for (const { buffer, offset } of slots.get(call.pass)?.values() ?? [])
                 {
-                    if (buffer.descriptor?.label?.startsWith('gl-buffer'))
+                    // Its own, or a page it shares with others (`buffer-pages.js`).
+                    if (/^(gl-buffer|pages)/.test(buffer.descriptor?.label ?? ''))
                     {
                         const start = offset + first * 8;
-                        reads.push(`${buffer.descriptor.label.split('#')[0]}:`
-                            + [...buffer.bytes.subarray(start, start + count * 8)].join(','));
+                        reads.push([...buffer.bytes.subarray(start, start + count * 8)]
+                            .join(','));
                     }
                 }
             }
@@ -208,8 +209,8 @@ async function run(seed, reference){
                 gl.glVertexPointer(2, GL.FLOAT, 8, offset);
                 gl.glDrawArrays(GL.POINTS, 0, drawn);
                 // What GL says the draw reads: the store as it is now.
-                expected.push(`gl-buffer:${name}:`
-                    + [...gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, offset, drawn * 8)].join(','));
+                expected.push([...gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, offset, drawn * 8)]
+                    .join(','));
             }
         }
         else

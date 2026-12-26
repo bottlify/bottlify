@@ -308,6 +308,12 @@ flowchart TB
   `storeFor`, the context's `holds`), made by `glBufferData` and `glBufferStorage`, let go of when
   the store is made again, the buffer deleted or the last context of its share group; where the cache has
   no room the call is `GL_OUT_OF_MEMORY`, said as a loss, and the buffer keeps the store it had.
+  Its copy on the device, up to 64 KiB of it, lies in a page of 1 MiB shared with others
+  (`webgpu/internal/buffer-pages.js`), bound by the page and where it begins; whatever else than a
+  vertex buffer it is bound as moves it into a buffer of its own. It goes once no draw has asked
+  for it in 600 frames that drew from buffer objects (`gpu.js` `lookAtCopies`), a part of the
+  copies looked at each, and the next draw makes it again from the store; one bound where the
+  device writes stays (`buffer-age.itest.js`).
   With a graphics worker the store is the worker's alone: the engine keeps none until a call there
   reads a buffer's bytes (`storesAsked`: a read, a map that shows them, the bounds of indices over
   client arrays, an unpack buffer), which waits for the worker's answer once and keeps them from

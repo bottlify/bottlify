@@ -462,12 +462,13 @@ test('a draw from a buffer object binds the buffer as it lies, unread here', asy
 
     const bound = r.gpu.of('setVertexBuffer');
     assert.equal(bound.length, 1, 'one slot: both arrays share the vertex');
-    assert.match(bound[0].buffer.descriptor.label, /gl-buffer:1/);
+    // A small one is a part of a page (`webgpu/internal/buffer-pages.js`), the first at its start.
+    assert.match(bound[0].buffer.descriptor.label, /^pages of small buffers/);
     assert.equal(bound[0].offset, 0);
     const indexed = r.gpu.of('drawIndexed');
     assert.deepEqual(indexed[0].args, [3, 1, 0, 0]);
     assert.equal(r.gpu.of('setIndexBuffer')[0].format, 'uint32');
-    const uploads = r.gpu.of('writeBuffer').filter(w=>/gl-buffer:1/.test(w.buffer.descriptor.label));
+    const uploads = r.gpu.of('writeBuffer').filter(w=>w.buffer === bound[0].buffer);
     assert.equal(uploads.length, 1, 'the buffer object\'s bytes travelled once');
     assert.equal(uploads[0].size, 3 * STRIDE);
     assert.equal(r.renderer.diagnostics().fallbacks, 0);
@@ -488,9 +489,11 @@ test('a buffer object given other sizes keeps one GPU copy while it fits and let
     context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
     context.glTexCoordPointer(2, GL.FLOAT, STRIDE, 12);
     r.words(0x2000, [0, 1, 2]);
-    const copies = ()=>r.gpu.of('createBuffer')
-        .filter(call=>/^gl-buffer:1#/.test(call.descriptor.label)).map(call=>call.createBuffer);
-    const destroyed = ()=>new Set(r.gpu.of('destroy').map(call=>call.buffer));
+    /** The copies placed on the device, and those given back. */
+    const copies = ()=>{
+        const { placed, given } = /** @type {any} */ (r.backend.diagnostics()).bufferPages;
+        return [placed, given];
+    };
     /** @param {number} size */
     const drawWith = async size=>{
         context.glBufferDataARB(GL.ARRAY_BUFFER, size, 0x1000, GL.STATIC_DRAW);
@@ -498,18 +501,18 @@ test('a buffer object given other sizes keeps one GPU copy while it fits and let
         await r.swap();
     };
     await drawWith(3 * STRIDE);
-    assert.equal(copies().length, 1);
+    assert.deepEqual(copies(), [1, 0]);
     await drawWith(6 * STRIDE);
-    assert.equal(copies().length, 2, 'outgrown: a second copy');
     await r.swap();
-    assert.ok(destroyed().has(copies()[0]), 'and the first one gone once its frame was submitted');
+    assert.deepEqual(copies(), [2, 1], 'outgrown: a second copy, and the first one gone once its'
+        + ' frame was submitted');
     await drawWith(3 * STRIDE);
     await drawWith(5 * STRIDE);
-    assert.equal(copies().length, 2, 'smaller sizes fit the copy there is');
+    assert.deepEqual(copies(), [2, 1], 'smaller sizes fit the copy there is');
     context.glDeleteBuffersARB([1]);
     await r.swap();
     await r.swap();
-    assert.ok(copies().every(copy=>destroyed().has(copy)), 'deleted: every copy gone');
+    assert.deepEqual(copies(), [2, 2], 'deleted: every copy gone');
     assert.equal(r.renderer.diagnostics().fallbacks, 0);
 });
 
@@ -538,7 +541,8 @@ test('a write into a range a recorded draw read renames; one elsewhere does not'
     assert.equal(r.renderer.diagnostics().renames, 1);
     await r.swap();
 
-    const backings = new Set(r.gpu.of('setVertexBuffer').map(call=>call.buffer.id));
+    const backings = new Set(r.gpu.of('setVertexBuffer')
+        .map(call=>`${call.buffer.id}+${call.offset}`));
     assert.equal(backings.size, 2, 'the draws before the rename bind the retired backing');
 
     // Once the frame that read the range has been flushed, a write into it
@@ -4703,8 +4707,9 @@ test('an index list over a buffer unwritten for long is not scanned, a write int
     draw();
     await r.swap();
     assert.deepEqual(figures(), { renames: 1, rangesWhole: 2 });
-    const bound = r.gpu.of('setVertexBuffer').slice(0, 2).map((/** @type {any} */ { buffer })=>
-        new Float32Array(buffer.bytes.slice(3 * STRIDE, 3 * STRIDE + 4).buffer)[0]);
+    const bound = r.gpu.of('setVertexBuffer').slice(0, 2)
+        .map((/** @type {any} */ { buffer, offset })=>new Float32Array(
+            buffer.bytes.slice(offset + 3 * STRIDE, offset + 3 * STRIDE + 4).buffer)[0]);
     assert.notEqual(bound[0], 9, 'the draw before the write');
     assert.equal(bound[1], 9, 'the draw behind it');
     // Caught once, it is asked exactly from here on, however long it stands.

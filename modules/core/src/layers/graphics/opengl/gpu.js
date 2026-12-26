@@ -324,6 +324,8 @@ const S3TC_KINDS = Object.freeze({
  * @property {boolean} [keepBlocks]  an S3TC texture the device takes as BC blocks keeps
  *           its blocks after the upload as well: the reference arm of the gate that
  *           holds letting them go to every answer and upload (`blocks-let-go.test.js`)
+ * @property {number} [bufferFrames]  for how many frames a buffer object's copy waits for a
+ *           draw (`BUFFER_FRAMES` where not said): for `buffer-age.itest.js`
  * @property {boolean} [compressedTextures]  the device has `texture-compression-bc`:
  *           an S3TC texture whose every level kept its blocks travels as
  *           blocks instead of the texels the context decoded them into
@@ -414,6 +416,18 @@ const CHECKED_BYTES = 1 << 18;
 const OPEN_CUTS = 8;
 /** Bytes of kept ranges' device buffers let go that wait for a range of their size. */
 const KEPT_SPARE_BYTES = 8 << 20;
+
+/**
+ * How many frames a buffer object's copy on the device waits for a draw before it goes: a level
+ * walked through leaves thousands behind, and the store a next draw makes one from again is here.
+ * Of the frames that draw from buffer objects: a pause under a menu ages nothing.
+ */
+const BUFFER_FRAMES = 600;
+/** Of those copies a part this small is looked at in such a frame, and so many at least. */
+const BUFFER_LOOK_FRAMES = 64;
+const BUFFERS_LOOKED_AT = 8;
+/** Given with a buffer that may lie in a page shared with others (`buffer-pages.js`). */
+const NO_ROOM_MADE = ()=>false;
 
 /** The bytes a check compares at once: what the program had is kept as a hash a block. */
 const CHECK_BLOCK = 16;
@@ -780,6 +794,7 @@ const askedOf = image=>`gl ${hex(image.internalFormat)}${image.compressed ? ' in
  */
 export function createGpuRenderer(services){
     const { backend, createSampler } = services;
+    const { bufferFrames = BUFFER_FRAMES } = services;
     const BufferUsage = backend.BufferUsage;
     const TextureUsage = backend.TextureUsage;
     const liveDump = services.liveDump ?? null;
@@ -1458,15 +1473,26 @@ export function createGpuRenderer(services){
 
     /**
      * @typedef {Object} BufferRecord
-     * @property {any} gpu    the dynamic buffer
+     * @property {any} gpu    the dynamic buffer, null once it went for its age
      * @property {number} size
      * @property {ReturnType<typeof createBufferReads>} reads
      * @property {number} writtenIn  the frame it was last written in, for `readsWhole`; past
      *           every frame, once a write met a draw taken to read all of it
      * @property {number} wholeIn  the recording a draw was last taken to in
+     * @property {import('./objects.js').BufferObject} buffer
+     * @property {number} usedIn  the frame a command last asked for it in, as `buffersDrawn`
+     *           counts them
+     * @property {number} at  its place in `onDevice`
      */
     /** @type {WeakMap<import('./objects.js').BufferObject, BufferRecord>} */
     const buffers = new WeakMap();
+    /** The records whose copy is on the device, in no order. */
+    const onDevice = new CommandList();
+    /** The one looked at next. */
+    let lookedAt = 0;
+    /** The frames that asked for a buffer object, this one too once it has. */
+    const buffersDrawn = { frames: 0, now: false };
+    const copiesGone = { gone: 0, again: 0 };
 
     /**
      * @typedef {Object} TextureRecord
@@ -3385,33 +3411,33 @@ export function createGpuRenderer(services){
      * A buffer object's new GPU copy, its whole store to go up: apart, since the store's
      * closure would make a context at every call of `bufferFor`.
      *
-     * @param {import('./objects.js').BufferObject} buffer @param {number} capacity
-     * @returns {BufferRecord}
+     * @param {BufferRecord} record  with no copy @param {number} capacity
      */
-    const newBufferRecord = (buffer, capacity)=>{
-        const record = {
-            gpu: backend.createDynamicBuffer({
-                size: capacity,
-                // Storage too: what a pass before a geometry shader reads
-                // an array out of.
-                // Indirect and a copy source too: what a dispatch reads its
-                // grid from, and what a read of data the device wrote
-                // copies back.
-                usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.UNIFORM
-                    | BufferUsage.STORAGE | BufferUsage.INDIRECT | BufferUsage.COPY_SRC
-                    | BufferUsage.COPY_DST,
-                label: `gl-buffer:${buffer.name}`,
-                // The store is the one copy: a lock's bytes go from it to
-                // the queue, with no shadow beside it.
-                source: ()=>buffer.data,
-                sourceSize: ()=>buffer.size,
-            }),
-            size: buffer.size,
-            reads: createBufferReads(isUnflushed),
-            writtenIn: stats.frames,
-            wholeIn: 0,
-        };
-        buffers.set(buffer, record);
+    const copyBuffer = (record, capacity)=>{
+        const { buffer } = record;
+        record.gpu = backend.createDynamicBuffer({
+            size: capacity,
+            // Storage too: what a pass before a geometry shader reads
+            // an array out of.
+            // Indirect and a copy source too: what a dispatch reads its
+            // grid from, and what a read of data the device wrote
+            // copies back.
+            usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.UNIFORM
+                | BufferUsage.STORAGE | BufferUsage.INDIRECT | BufferUsage.COPY_SRC
+                | BufferUsage.COPY_DST,
+            label: `gl-buffer:${buffer.name}`,
+            // The store is the one copy: a lock's bytes go from it to
+            // the queue, with no shadow beside it.
+            source: ()=>buffer.data,
+            sourceSize: ()=>buffer.size,
+            makeRoom: NO_ROOM_MADE,
+        });
+        record.size = buffer.size;
+        record.reads.clear();
+        record.writtenIn = stats.frames;
+        record.wholeIn = 0;
+        record.at = onDevice.length;
+        onDevice.push(record);
         // A fresh backing has the whole store to receive.
         if (buffer.size > 0)
         {
@@ -3421,9 +3447,40 @@ export function createGpuRenderer(services){
         {
             buffer.written = null;
         }
-        return record;
     };
-
+    /** A record's copy goes back once the frames that read it are submitted.
+     * @param {BufferRecord} record */
+    const letGoOfCopy = record=>{
+        backend.releaseDynamicBuffer?.(record.gpu);
+        record.gpu = null;
+        const last = onDevice.pop();
+        if (last !== record)
+        {
+            onDevice.items[record.at] = last;
+            last.at = record.at;
+        }
+    };
+    /**
+     * A part of the copies looked at, those no command asked for in `BUFFER_FRAMES` let go of.
+     * Not one bound where the device writes: those bytes are nowhere else.
+     */
+    const lookAtCopies = ()=>{
+        const { length } = onDevice;
+        for (let left = Math.min(length, Math.max(BUFFERS_LOOKED_AT,
+            Math.ceil(length / BUFFER_LOOK_FRAMES))); left > 0; left--)
+        {
+            lookedAt = lookedAt < onDevice.length ? lookedAt : 0;
+            const record = onDevice.items[lookedAt];
+            if (buffersDrawn.frames - record.usedIn <= bufferFrames || record.buffer.device)
+            {
+                lookedAt++;
+                continue;
+            }
+            // Another takes its place, looked at next.
+            letGoOfCopy(record);
+            copiesGone.gone++;
+        }
+    };
     /**
      * The GPU copy of a buffer object, with what the program wrote since the
      * last draw brought across under the flag its hazards allow.
@@ -3435,7 +3492,19 @@ export function createGpuRenderer(services){
         let record = buffers.get(buffer);
         /** @type {number} */
         let capacity = Math.max(4, alignUp(buffer.size));
-        if (record && record.size !== buffer.size)
+        if (!record)
+        {
+            record = { gpu: null, size: 0, reads: createBufferReads(isUnflushed), writtenIn: 0,
+                wholeIn: 0, buffer, usedIn: 0, at: 0 };
+            buffers.set(buffer, record);
+        }
+        else if (record.gpu === null)
+        {
+            copiesGone.again++;
+        }
+        record.usedIn = buffersDrawn.frames;
+        buffersDrawn.now = true;
+        if (record.gpu !== null && record.size !== buffer.size)
         {
             if (buffer.size <= record.gpu.size)
             {
@@ -3448,14 +3517,13 @@ export function createGpuRenderer(services){
                 // Outgrown: the old backing goes, and the new one has room to
                 // grow again -- a program that keeps respecifying a buffer at
                 // other sizes made a backing for every size, each kept.
-                backend.releaseDynamicBuffer?.(record.gpu);
+                letGoOfCopy(record);
                 capacity = Math.max(4, 2 ** Math.ceil(Math.log2(alignUp(buffer.size))));
-                record = undefined;
             }
         }
-        if (!record)
+        if (record.gpu === null)
         {
-            record = newBufferRecord(buffer, capacity);
+            copyBuffer(record, capacity);
         }
         const written = buffer.written;
         if (!written)
@@ -7065,7 +7133,8 @@ export function createGpuRenderer(services){
             const object = slot.buffer !== 0 && slot.divisor === 0
                 ? request.bufferObject(slot.buffer) : null;
             const held = object && !object.written ? buffers.get(object) : undefined;
-            if (held === undefined || stats.frames - held.writtenIn < STILL_FRAMES)
+            if (held === undefined || held.gpu === null
+                || stats.frames - held.writtenIn < STILL_FRAMES)
             {
                 return false;
             }
@@ -7147,14 +7216,14 @@ export function createGpuRenderer(services){
             const end = Math.min(slot.base + (max + 1) * slot.stride, object.size);
             if (end > start)
             {
-                checkRange(checks, { gpu: gpuBuffer.gpu.gpu, offset: start },
+                checkRange(checks, { gpu: gpuBuffer.gpu.page, offset: gpuBuffer.gpu.base + start },
                     object.data.subarray(start, end), `v${index}:buffer${object.name}+${start}`);
             }
         }
         // Read at once: the draw's command keeps its own (`ownSlots`).
         const bound = boundNow(index);
-        bound.gpu = gpuBuffer.gpu.gpu;
-        bound.offset = slot.base;
+        bound.gpu = gpuBuffer.gpu.page;
+        bound.offset = gpuBuffer.gpu.base + slot.base;
         return bound;
     };
 
@@ -7179,6 +7248,28 @@ export function createGpuRenderer(services){
         finally
         {
             drawNumbers = NO_DRAW_NUMBERS;
+        }
+    };
+
+    /**
+     * The slots bound in shared pages bound in buffers of their own: the passes before a geometry
+     * shader's draw read them as storage, which a page is not for.
+     *
+     * @param {DrawRequest} request @param {readonly import('./gpu-layout.js').DrawSlot[]} layout
+     * @param {{ gpu: any, offset: number }[]} slots
+     */
+    const slotsOfTheirOwn = (request, layout, slots)=>{
+        for (let k = 0; k < layout.length; k++)
+        {
+            const object = layout[k].buffer !== 0 ? request.bufferObject(layout[k].buffer) : null;
+            const held = object && buffers.get(object)?.gpu;
+            // Not one copied out of its buffer (`instanceSlot`).
+            if (held && slots[k].gpu === held.page)
+            {
+                const { base } = held;
+                slots[k].gpu = held.gpu;
+                slots[k].offset -= base;
+            }
         }
     };
 
@@ -7331,6 +7422,11 @@ export function createGpuRenderer(services){
                 lock, instances, baseInstance, min, max, checks, whole);
         }
         const drawn = scene();
+        if (drawn.programs.glsl && (drawn.feedback || drawn.programs.glsl.linked.geometryLayout
+            || drawn.programs.glsl.linked.tessEvaluation))
+        {
+            slotsOfTheirOwn(request, layout.slots, slots);
+        }
         // A geometry shader reads each primitive's vertices whole, adjacent
         // ones included, in the order it takes them.
         const geometryLayout = drawn.programs.glsl?.linked.geometryLayout ?? null;
@@ -7521,7 +7617,8 @@ export function createGpuRenderer(services){
         const object = slot.buffer !== 0 ? request.bufferObject(slot.buffer) : null;
         if (object && !Array.isArray(elements))
         {
-            return { gpu: bufferFor(/** @type {any} */ (object)).gpu.gpu, offset: elements.at };
+            const { gpu } = bufferFor(/** @type {any} */ (object));
+            return { gpu: gpu.page, offset: gpu.base + elements.at };
         }
         if (!Array.isArray(elements))
         {
@@ -9023,7 +9120,7 @@ export function createGpuRenderer(services){
          */
         readBuffer(context, buffer){
             const held = buffers.get(buffer);
-            if (!held || buffer.size === 0)
+            if (!held || held.gpu === null || buffer.size === 0)
             {
                 return null;
             }
@@ -9108,7 +9205,10 @@ export function createGpuRenderer(services){
             if (held)
             {
                 buffers.delete(buffer);
-                backend.releaseDynamicBuffer?.(held.gpu);
+                if (held.gpu !== null)
+                {
+                    letGoOfCopy(held);
+                }
             }
             indexScanCache.delete(buffer);
         },
@@ -9227,6 +9327,12 @@ export function createGpuRenderer(services){
             if (stats.frames % KEPT_FRAMES === 0)
             {
                 releaseSpares();
+            }
+            if (buffersDrawn.now)
+            {
+                buffersDrawn.now = false;
+                buffersDrawn.frames++;
+                lookAtCopies();
             }
             if (dumpDraws)
             {
@@ -9601,6 +9707,9 @@ export function createGpuRenderer(services){
             resident: pipelines.size,
             samplers: samplers.size,
             keptSpares: { count: keptSpares.length, bytes: keptSpareBytes },
+            // Buffer objects' copies on the device, those that went for their age, and those of
+            // them a later draw had made again.
+            buffers: { held: onDevice.length, ...copiesGone },
             unflushed,
             waiting: { ...waiting },
             failures: [...failures],
