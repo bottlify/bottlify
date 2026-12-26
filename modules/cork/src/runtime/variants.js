@@ -339,6 +339,13 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     };
     /** Whether the program ever had memory past the run's reach, which has no home in it. */
     let pastRun = false;
+    const runPassed = ()=>{
+        if (!pastRun)
+        {
+            pastRun = true;
+            codeShared?.raise(SharedSwitch.PAST_RUN);
+        }
+    };
     const flatPageClosed = ()=>{
         if (mapped || closedUnderFlat)
         {
@@ -364,8 +371,10 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         {
             return;
         }
-        pastRun ||= layout.runSize !== undefined && to < Infinity
-            && to * 0x10000 > layout.runSize;
+        if (layout.runSize !== undefined && to < Infinity && to * 0x10000 > layout.runSize)
+        {
+            runPassed();
+        }
         const { flat, closed, at } = flatAddressing(memory, layout, from, to, settled);
         if (!flat)
         {
@@ -794,6 +803,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         framesWritten,
         framesMapped,
         flatPageClosed,
+        runPassed,
+        get pastRun(){ return pastRun; },
         runWhole,
         runHoled,
         get loose(){ return stacksLoose(); },

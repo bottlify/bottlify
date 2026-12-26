@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { createEntered } from './entered.js';
 import { ownLayout, pagesFor, tablesSize, usedAt, usedSlot, ENTERED_NOW } from './layout.js';
 import { createMachine } from '../machine.js';
@@ -92,4 +93,23 @@ test('a runtime asked tells the loop that runs from one that ran', async()=>{
     {
         machine.dispose();
     }
+});
+
+test('whether a region was entered lately is looked at with nothing made', async()=>{
+    const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 10 });
+    let memory = new Uint8Array(new SharedArrayBuffer(pagesFor(layout, tablesSize(layout))
+        * 65536));
+    const entered = createEntered({ layout, buffer: ()=>memory.buffer, everyMs: 30,
+        due: ()=>false, heldModules: new Map(), spansOf: ()=>[] });
+    const made = await bytesPerCall(()=>{
+        for (let entry = 0x1000; entry < 0x5000; entry += 16)
+        {
+            assert.equal(entered.lately(entry), false);
+        }
+    }, { calls: 200 });
+    assert.ok(made / 1024 < 1, `${(made / 1024).toFixed(1)} bytes a look`);
+    // A memory that grew answers another buffer.
+    memory = new Uint8Array(new SharedArrayBuffer(memory.length + 65536));
+    memory[usedAt(layout) + usedSlot(0x1000)] = ENTERED_NOW;
+    assert.equal(entered.lately(0x1000), true);
 });
