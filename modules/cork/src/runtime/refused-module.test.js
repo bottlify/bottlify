@@ -13,7 +13,8 @@ import { HOST } from '../../../../tools/lib/emit-corpus.mjs';
 import { compileFunctions } from './compiled-ahead.js';
 import { relinkBatch } from './emit-built.js';
 import { EXPORTS, exportsAt, isRegion, sectionsOf } from './module-bytes.js';
-import { soundPart } from './refused-module.js';
+import { moduleDigest } from './cache.js';
+import { functionIn, soundPart } from './refused-module.js';
 
 const later = (/** @type {number} */ ms)=>new Promise(resolve=>setTimeout(resolve, ms));
 /** @param {Uint8Array} wasm */
@@ -101,7 +102,7 @@ test('the regions at fault are found over seeded batches, and the rest are a mod
     }
 });
 
-test('a batch the engine refuses loses the region at fault alone, said once and asked for no more',
+test('a batch the engine refuses loses the region at fault alone, asked for once more and no more',
     async()=>{
         const starts = Array.from({ length: 9 }, (_, k)=>0x2000 + k * 0x400), bad = starts[4];
         const { m, losses, asked, turns, figures } = program({}, (batch, jobs)=>{
@@ -114,7 +115,7 @@ test('a batch the engine refuses loses the region at fault alone, said once and 
             without().forEach(at=>m.runtime.noteHot(at, 0, 64));
             await turns(count);
         };
-        await translateUntilTurns(askAll, ()=>losses.length > 0 && without().length === 1);
+        await translateUntilTurns(askAll, ()=>losses.length > 1 && without().length === 1);
         // And no more, however long it is met.
         await askAll(20);
         assert.deepEqual(without(), [bad]);
@@ -123,18 +124,58 @@ test('a batch the engine refuses loses the region at fault alone, said once and 
             m.setReg(4, 0x80000);
             assert.equal(m.runtime.run(m.runtime.entryOf(at), 1e5).kind, 'halt');
         }
-        assert.equal(asked.filter(jobs=>jobs.includes(bad)).length, 1, 'asked for once');
-        assert.equal(losses.length, 1, losses.join('; '));
-        assert.match(losses[0], /1 regions of \d+ .* at 0x3000: the wasm engine refused it: Compile/);
+        assert.equal(asked.filter(jobs=>jobs.includes(bad)).length, 2, 'asked for twice');
+        assert.equal(losses.length, 2, losses.join('; '));
+        losses.forEach(loss=>assert.match(loss,
+            /1 regions of \d+ .* at 0x3000: the wasm engine refused it: Compile/));
         const { emitFailures, refusedModules, refusedRegions } = figures();
         assert.deepEqual({ emitFailures, refusedModules, refusedRegions },
-            { emitFailures: 1, refusedModules: 1, refusedRegions: 1 });
+            { emitFailures: 1, refusedModules: 2, refusedRegions: 2 });
         // Written over, it is another's code: asked for again.
         m.write(bad, piece(77, 20, 3).code);
         m.runtime.codeWritten(bad, 16);
         m.runtime.noteHot(bad, 0, 64);
         await translateUntilTurns(turns,
-            ()=>asked.filter(jobs=>jobs.includes(bad)).length === 2);
+            ()=>asked.filter(jobs=>jobs.includes(bad)).length === 3);
+        await m.runtime.flush();
+    });
+
+test('a region refused for bytes changed on the way runs as it is made again, and that is said',
+    async()=>{
+        const starts = Array.from({ length: 4 }, (_, k)=>0x2000 + k * 0x400), bad = starts[1];
+        let changed = 0, place = 0, was = 0;
+        const { m, losses, turns, figures } = program({}, (batch, jobs)=>{
+            const name = `r${jobs.findIndex(job=>job.entry === bad)}`;
+            const one = functionIn(batch.module, name);
+            if (one === null || changed++ > 0)
+            {
+                return;
+            }
+            // One byte of it, as another thread's write into its page would.
+            batch.digest = moduleDigest(batch.module);
+            for (place = one.at + 8; WebAssembly.validate(batch.module); place++)
+            {
+                was = batch.module[place];
+                batch.module[place] = 0xff;
+                WebAssembly.validate(batch.module) && (batch.module[place] = was);
+            }
+            place--;
+        });
+        starts.forEach((at, k)=>m.write(at, piece(k, 20, 3).code));
+        // The host tells of each once.
+        starts.forEach(at=>m.runtime.noteHot(at, 0, 64));
+        await translateUntilTurns(turns, ()=>starts.every(at=>m.runtime.entryOf(at) >= 0));
+        m.setReg(4, 0x80000);
+        assert.equal(m.runtime.run(m.runtime.entryOf(bad), 1e5).kind, 'halt');
+        assert.equal(losses.length, 2, losses.join('; '));
+        assert.match(losses[0], /its bytes are NOT as they were made, \d+ of their own/);
+        const [, count, first, before, after] = /** @type {RegExpExecArray} */ (
+            /0x2400 is taken as .* (\d+) of \d+, the first at 0x(\w+): ([\w ]+), made as ([\w ]+)/
+                .exec(losses[1]));
+        assert.deepEqual([count, Number(`0x${first}`)], ['1', place]);
+        assert.deepEqual([before.split(' ')[4], after.split(' ')[4]],
+            ['ff', was.toString(16).padStart(2, '0')]);
+        assert.equal(figures().emitFailures, 0);
         await m.runtime.flush();
     });
 
@@ -212,7 +253,8 @@ test('a batch made and compiled on this thread loses the region at fault alone t
     left.forEach(at=>m.runtime.noteHot(at, 0, 64));
     await m.runtime.translatePending();
     const { modules, refusedRegions } = /** @type {any} */ (m.runtime.diagnostics());
-    assert.deepEqual([modules, refusedRegions], [1, 1], 'not asked for again');
+    assert.deepEqual([modules, refusedRegions], [2, 1], 'made once more, and taken');
+    assert.ok(starts.every(at=>m.runtime.entryOf(at) >= 0));
     await m.runtime.flush();
 });
 
@@ -253,7 +295,8 @@ test('of two regions with a large function the one refused is not compiled ahead
         assert.equal(m.runtime.entryOf(bad), -1);
         assert.deepEqual(compiled.map(one=>one.ahead.length), [1]);
         assert.ok(compiled[0].functions >= 1, 'there in the module that is left');
-        assert.equal(losses.length, 1, losses.join('; '));
+        // Refused as it is made once more too, if that has come by now.
+        assert.ok(losses.length === 1 || losses.length === 2, losses.join('; '));
         await m.runtime.flush();
     });
 

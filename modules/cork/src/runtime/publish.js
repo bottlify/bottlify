@@ -17,7 +17,7 @@
  */
 
 import { turning } from '@bottlify/cellar/advanced';
-import { soundPart } from './refused-module.js';
+import { changedIn, functionIn, soundPart } from './refused-module.js';
 import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
@@ -27,7 +27,7 @@ import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
 import { RELAXED_READS, REFUSALS, UNSUPPORTED, addCounted, anyOk, relaxedX87Reads, rowAt,
     okCount, refuseRow, rowMessage, rowOk } from './batch-rows.js';
-import { packWords } from './cache.js';
+import { moduleDigest, packWords } from './cache.js';
 import { NamedModules } from './named-modules.js';
 import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportOf, listHas, placeOf }
     from './record-words.js';
@@ -664,6 +664,11 @@ export function createPublish(state, onPublished){
                 counts.dropped++;
                 askAgain(metas[i]);
             }
+            else if (message.startsWith(REFUSED)
+                && refusedNow(metas[i], refusedAs.get(i) ?? null))
+            {
+                askAgain(metas[i]);
+            }
             else
             {
                 // Nobody wrote its code, and its own copy forms another region: a record that
@@ -719,6 +724,7 @@ export function createPublish(state, onPublished){
             }
             foldTranslation(rows, i);
             const at = rowAt(rows, i);
+            refusedOnce.size > 0 && takenAgain(metas[i], batch.module, exportOf(rows.words, at));
             if (waiting !== null)
             {
                 waiting.push({ one: metas[i], words, at, instance, keep });
@@ -738,6 +744,38 @@ export function createPublish(state, onPublished){
         return published + here;
     };
 
+    /** The regions a module was refused for once, till they are taken: no emitter makes such bytes
+     * of the code its tests know, so they may have been changed on the way, and are made again.
+     * Refused twice, they are what the emitter makes. Each with its function as it was refused.
+     * @type {Map<number, { bytes: Uint8Array, lay: number } | null>} */
+    const refusedOnce = new Map();
+    /** Whether a region is refused for the first time. @param {any} one
+     * @param {{ bytes: Uint8Array, lay: number } | null} as */
+    const refusedNow = ({ region: { entry }, entryTop }, as)=>{
+        const key = keyOf(entry, entryTop);
+        return !refusedOnce.has(key) && refusedOnce.set(key, as).size > 0;
+    };
+    /** Says of one made again that the engine took it, and what was wrong with the first: the
+     * bytes and where they lay are whose write it was. @param {any} one @param {Uint8Array} module
+     * @param {string} name  its export */
+    const takenAgain = ({ region: { entry }, entryTop }, module, name)=>{
+        const key = keyOf(entry, entryTop), was = refusedOnce.get(key);
+        if (was === undefined)
+        {
+            return;
+        }
+        refusedOnce.delete(key);
+        const now = functionIn(module, name);
+        const differs = was === null || now === null ? null : changedIn(was.bytes, now.bytes);
+        settings.onLoss?.(`the code at 0x${entry.toString(16)} is taken as it is made again: the`
+            + ` bytes refused were changed after they were made${was === null || differs === null
+                ? '' : `, ${differs.count} of ${was.bytes.length}, the first at 0x${
+                    (was.lay + differs.first).toString(16)}: ${differs.before}, made as ${
+                    differs.after}`}`);
+    };
+    /** The functions of the last module refused, by their regions' rows: read before its room goes.
+     * @type {Map<number, { bytes: Uint8Array, lay: number } | null>} */
+    let refusedAs = new Map();
     /** Whether it was said that good bytes were not taken: once a run, as it is of all of it. */
     let saidNotTaken = false;
     /** The engine takes the module's bytes and made nothing of them, short of memory or of code
@@ -772,15 +810,24 @@ export function createPublish(state, onPublished){
             return null;
         }
         const said = `${REFUSED}${String(why).slice(0, 120)}`;
+        refusedAs = new Map();
+        const { module, digest } = batch, shared = !(module.buffer instanceof ArrayBuffer);
         for (let k = 0; k < part.refused.length; k++)
         {
-            refuseRow(rows, /** @type {number} */ (rowOf.get(part.refused[k])), said);
+            const row = /** @type {number} */ (rowOf.get(part.refused[k]));
+            const one = functionIn(module, part.refused[k]);
+            refusedAs.set(row, one && { bytes: one.bytes,
+                lay: one.at + (shared ? module.byteOffset : 0) });
+            refuseRow(rows, row, said);
         }
         counts.refusedModules++;
         counts.refusedRegions += part.refused.length;
         const one = ones[/** @type {number} */ (rowOf.get(part.refused[0]))];
         settings.onLoss?.(`${part.refused.length} regions of ${rowOf.size} are left as they were,`
-            + ` the first at 0x${(one.region ?? one).entry.toString(16)}: ${said}`);
+            + ` the first at 0x${(one.region ?? one).entry.toString(16)}: ${said}; its bytes ${
+                digest === undefined ? 'are not known to be' : moduleDigest(module) === digest
+                    ? 'are' : 'are NOT'} as they were made, ${module.length} ${shared
+                ? `at 0x${module.byteOffset.toString(16)} of the run's memory` : 'of their own'}`);
         return { ...batch, module: part.module ?? NO_MODULE, digest: undefined, packed: undefined,
             framed: undefined, bodies: undefined };
     };
