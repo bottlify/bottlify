@@ -1,8 +1,8 @@
 # Bottlify documentation
 
 Bottlify runs unchanged Windows programs, 32-bit and 64-bit, in a browser tab: cork translates the
-program's x86 or x86-64 code to WebAssembly, and a Win32 and DirectX layer written in JavaScript answers its calls on WebGPU,
-WebAudio and OPFS. What it is for is in the [README](../README.md); these pages are how to use it
+program's x86 or x86-64 code to WebAssembly, by a translator written in Rust, and a Win32 and DirectX
+layer written in JavaScript answers its calls on WebGPU, WebAudio and OPFS. What it is for is in the [README](../README.md); these pages are how to use it
 and how it works.
 
 <!-- This list is the site's navigation (tools/docs/site.mjs): a page is reachable when it is

@@ -43,7 +43,7 @@
   through WaitForSingleObject's guest code than one that blocks, as on Windows, so a thread whose
   waits find their objects in another state on several executors retires a few instructions more
   or fewer.
-- With several executors the translation store keeps apart the translations of the process's own
+- With several executors a translation store, where a run names one, keeps apart the translations of the process's own
   executor and of the others (the others translate for the layout they share), and those of one
   executor and of several (on several the locked instructions are atomic). Changing `cpu.cores`
   starts cold once, and a thread that ran on the process's own executor in one run and on another
@@ -111,7 +111,7 @@
 - With `concurrency` 2 or 4 a child's own journal (its calls, phase profile and frames) stays in
   its worker: the run's log holds the events every process reports and what the engine's thread
   writes. Where the run traces calls (a `trace` level in `log.categories`), a process in a worker
-  hands its journal back as it ends, as the run's `process-journal` event (`{ image, id, entries }`). A process in a worker takes its translations from the run's one store, which the
+  hands its journal back as it ends, as the run's `process-journal` event (`{ image, id, entries }`). Where a run names a translation store, a process in a worker takes its translations from it, which the
   engine's thread keeps open, and puts what it makes there; a batch's lookups cross the link
   together, one wait per batch. It places no hooks (`hooks`, `watchImport`) and reaches no network
   transport the page handed in (`win32.network`). The run's diagnostics are the program's tables as
@@ -120,7 +120,7 @@
 - The run's translation workers are a pool: each process and each of its executors is lent one,
   and more join one whose translation lags only while the run holds fewer than the host's cores
   less two, as Windows shares its processors. A process that rested (its workers idle 5 s)
-  translates on its own thread until it emits there and is lent one again. On a machine
+  keeps one of them, as only a worker has the translator. On a machine
   whose cores a loading game already keeps busy (four cores, measured), a second worker makes
   loading slower, and the pool gives it back after its trial; the gain is for machines with cores
   to spare and has not been measured on one yet. Only translation runs in the pool so far: bundle
