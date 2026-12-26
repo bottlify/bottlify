@@ -5592,24 +5592,13 @@ export function createRenderer(options){
     // A draw borrows each segment only until rewrite updates the GPU shadow.
     let drawBase = 0;
     let drawChanged = false;
-    /** @param {any} gpu @param {number} offset @param {Uint8Array} part */
-    const rewriteDraw = (gpu, offset, part)=>{
-        gpu.rewrite(drawBase + offset, part);
-        return gpu;
-    };
     /**
-     * A part of a buffer out of the guest's memory into its copy: a view of each piece is made
-     * only where a draw not submitted yet may read other bytes there.
+     * A part of a buffer out of the guest's memory into its copy.
      *
      * @param {any} source @param {any} gpu @param {number} from @param {number} to
      */
-    const takeGuest = (source, gpu, from, to)=>{
-        if (!gpu.takeIn(from, to - from, guest, source.base + from))
-        {
-            drawBase = from;
-            guest.foldBytes(source.base + from, to - from, rewriteDraw, gpu);
-        }
-    };
+    const takeGuest = (source, gpu, from, to)=>
+        gpu.takeIn(from, to - from, guest, source.base + from);
     /** @param {any} gpu @param {number} offset @param {Uint8Array} part */
     const compareDraw = (gpu, offset, part)=>{
         const at = drawBase + offset;
@@ -6270,7 +6259,8 @@ export function createRenderer(options){
         const read = into=>{
             const texels = texelsFrom(address, format, width, rows, pitch, native,
                 output, keepsBlocks, into);
-            if (inspect && width * height <= 16)
+            // For a dump alone: a game that writes a small level each frame paid for every one.
+            if (inspect && dumpDraws && width * height <= 16)
             {
                 (inspect.tails ??= {})[mipLevel] = [...texels];
             }
@@ -7027,7 +7017,7 @@ export function createRenderer(options){
                 const texel = FORMAT_INFO[record.format]?.bytesPerPixel ?? 0;
                 // A rectangle's rows alone, read and widened, where all of the
                 // level is not wanted here: a dump takes the whole of it, and
-                // a level small enough keeps its texels whole (`tails`).
+                // so does a level too small for its rows to be worth picking.
                 if (part && part.right > part.left && part.bottom > part.top && texel > 0
                     && part.right <= width && part.bottom <= height
                     && !dumpDraws && width * height > 16)
