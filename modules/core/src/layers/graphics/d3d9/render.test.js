@@ -2953,3 +2953,42 @@ test('the report counts a default buffer by its being dynamic, and the copy kept
     fixed.release();
     assert.match(h.device.diagnostics().held, /buffer-default-static 0: 0\.00 MiB/);
 });
+
+test('a light enabled between two draws lights the second, before a pixel shader as without one',
+    async()=>{
+        const h = harness({ width: 8, height: 8 });
+        const { device, gpu } = h;
+        /** @type {{ shader?: any }} */
+        const made = {};
+        // ps_2_0: dcl v0; mov oC0, v0: the colour the fixed function lights.
+        assert.equal(device.CreatePixelShader(Uint32Array.of(0xffff0200, 0x0200001f, 0x80000000,
+            0x900f0000, 0x02000001, 0x800f0800, 0x90e40000, 0x0000ffff), made), D3D_OK);
+        assert.equal(device.SetPixelShader(made.shader), D3D_OK);
+        assert.equal(device.SetFVF(FVF.XYZ | FVF.NORMAL), D3D_OK);
+        assert.equal(device.SetRenderState(D3DRS.LIGHTING, 1), D3D_OK);
+        const colour = { r: 1, g: 1, b: 1, a: 1 };
+        const none = { r: 0, g: 0, b: 0, a: 0 };
+        const light = (/** @type {number} */ Type)=>({ Type, Diffuse: colour, Specular: none,
+            Ambient: none, Position: { x: 0, y: 0, z: 0 }, Direction: { x: 0, y: 0, z: 1 },
+            Range: 10, Falloff: 1, Attenuation0: 1, Attenuation1: 0, Attenuation2: 0,
+            Theta: 0.5, Phi: 1 });
+        const triangle = new Uint8Array(3 * 24);
+        const draw = ()=>assert.equal(
+            device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle, 24), D3D_OK);
+        assert.equal(device.BeginScene(), D3D_OK);
+        draw();
+        assert.equal(device.SetLight(0, light(3)), D3D_OK);
+        assert.equal(device.LightEnable(0, true), D3D_OK);
+        draw();
+        assert.equal(device.SetLight(0, light(1)), D3D_OK);
+        draw();
+        assert.equal(device.LightEnable(0, false), D3D_OK);
+        draw();
+        assert.equal(device.EndScene(), D3D_OK);
+        await h.present();
+        const pipelines = gpu.of('setPipeline').map((/** @type {any} */ call)=>call.pipeline);
+        const modules = gpu.of('setPipeline').map((/** @type {any} */ call)=>
+            call.pipeline.descriptor.vertex.module.descriptor.code);
+        assert.equal(new Set(modules).size, 3, `none, a directional one, a point: ${
+            pipelines.length} pipelines set`);
+    });
