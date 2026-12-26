@@ -248,14 +248,18 @@ impl Emitter<'_> {
             MOVD if dst.kind == MM => {
                 self.prepare(src, PLAIN);
                 self.read_op(src);
-                self.b.op(op::EXTEND_U);
+                if src.size < 8 {
+                    self.b.op(op::EXTEND_U);
+                }
                 self.finish_mm(dst);
             }
             MOVD => {
                 self.prepare(dst, PLAIN);
                 let offset = self.begin_write(dst);
                 self.read_mm(src);
-                self.b.op(op::WRAP);
+                if dst.size < 8 {
+                    self.b.op(op::WRAP);
+                }
                 self.finish_write(dst, offset, false);
             }
             MOVQ | MOVNTQ => {
@@ -390,7 +394,7 @@ impl Emitter<'_> {
 
     /// Two doubles to two dwords, one after the other.
     fn doubles_to_ints(&mut self, rounds: bool, dst: &Operand, src: &Operand) {
-        self.prepare(src, PLAIN);
+        self.prepare_v(src, PLAIN);
         self.read_v(src, 16);
         let held = self.scratch(0);
         self.b.set(held);
@@ -401,7 +405,7 @@ impl Emitter<'_> {
                     b.op(scalar::ROUND[1][how]);
                 });
             }
-            self.scalar_to_int(true);
+            self.scalar_to_int(true, 4);
             self.b.set(into);
         }
         self.begin_mm(dst);

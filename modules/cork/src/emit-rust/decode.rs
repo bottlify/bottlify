@@ -105,7 +105,7 @@ impl Operand {
         self.way & RIP != 0
     }
 
-    fn segment(&self) -> u8 {
+    pub fn segment(&self) -> u8 {
         self.way & SEGMENT
     }
 

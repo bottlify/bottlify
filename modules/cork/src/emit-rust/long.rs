@@ -14,14 +14,13 @@ use crate::memory::{PLAIN, THROUGH};
 use crate::region::{exit, local, name, Emitter};
 use crate::tables::*;
 use crate::width::LONG_WIDE;
-use crate::x87_stack::is_x87;
 use crate::Why;
 
 /// The product's middle part, its high quadword and its low one.
 const MIDDLE: u32 = LONG_WIDE;
 const HIGH: u32 = LONG_WIDE + 1;
 const LOW: u32 = LONG_WIDE + 2;
-const HALF: i64 = 0xffff_ffff;
+pub const HALF: i64 = 0xffff_ffff;
 
 impl Emitter<'_> {
     /// The piece an instruction of long mode waits for, if any.
@@ -29,11 +28,8 @@ impl Emitter<'_> {
         if !self.is_long() {
             return None;
         }
-        if is_x87(one) || one.mmx || one.op == CRT || SIMD.contains(&one.op) || MMX.contains(&one.op) {
-            return Some(Why::LongVectors);
-        }
         let stack = matches!(one.op, PUSH | POP | CALL | RET | LEAVE | PUSHF | POPF | ENTER);
-        if one.memory && one.op != LEA || stack || STRINGS.contains(&one.op) {
+        if one.memory && one.op != LEA || stack || one.op == CRT || STRINGS.contains(&one.op) {
             return Some(Why::LongMemory);
         }
         match one.op {

@@ -11,7 +11,7 @@ use crate::body::op;
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, REG, XMM, ZF};
 use crate::memory::PLAIN;
 use crate::region::{local, Emitter, Refused};
-use crate::simd::{dwords, ROUND, ZERO};
+use crate::simd::{dwords, general, ROUND, ZERO};
 use crate::tables::{simd as v, *};
 
 const EVEN_DWORDS: [u8; 16] = [255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0];
@@ -450,12 +450,12 @@ impl Emitter<'_> {
                 return;
             }
             PINSRB | PINSRD => {
-                let (opcode, last) = if one.op == PINSRB { (v::I8X16_REPLACE_LANE, 15) }
-                    else { (v::I32X4_REPLACE_LANE, 3) };
+                let (opcode, size) = if one.op == PINSRB { (v::I8X16_REPLACE_LANE, 1) }
+                    else { (general(v::I32X4_REPLACE_LANE, src.size), src.size) };
                 self.prepare(src, PLAIN);
                 self.read_v(dst, 16);
                 self.read_op(src);
-                self.b.lane(opcode, how as u8 & last);
+                self.b.lane(opcode, how as u8 & (16 / size - 1));
             }
             INSERTPS => {
                 self.read_v(dst, 16);
@@ -569,6 +569,7 @@ impl Emitter<'_> {
         let (size, opcode, stored) = match one.op {
             PEXTRB => (1, v::I8X16_EXTRACT_LANE_U, v::STORE8_LANE),
             PEXTRW => (2, v::I16X8_EXTRACT_LANE_U, v::STORE16_LANE),
+            PEXTRD if dst.size == 8 => (8, v::I64X2_EXTRACT_LANE, v::STORE64_LANE),
             _ => (4, v::I32X4_EXTRACT_LANE, v::STORE32_LANE),
         };
         let lane = one.ops[2].value as u8 & (16 / size - 1);

@@ -14,6 +14,7 @@ use crate::packed::lanes;
 use crate::region::{local, Emitter};
 use crate::simd::ZERO;
 use crate::tables::{simd as v, *};
+use crate::width::LONG_WIDE;
 
 /// The elements' width: how many there are, and the operations on them.
 #[derive(Clone, Copy)]
@@ -192,7 +193,16 @@ impl Emitter<'_> {
             return;
         }
         // Its magnitude, held to the count: the least number's is past any.
-        self.push_register(length);
+        if one.rex & 8 != 0 {
+            // A quadword held to a doubleword's range, whose ends are past any count too.
+            let (whole, held) = (self.register(length), LONG_WIDE);
+            let (least, most) = (i32::MIN as i64, i32::MAX as i64);
+            self.b.get(whole).long(least).get(whole).long(least).op(op::GT_S_64).op(op::SELECT);
+            self.b.tee(held).long(most).get(held).long(most).op(op::LT_S_64).op(op::SELECT)
+                .op(op::WRAP);
+        } else {
+            self.push_register(length);
+        }
         self.b.set(into);
         self.b.get(into).get(into).i32(31).op(op::SHR_S).op(op::XOR).get(into).i32(31)
             .op(op::SHR_S).op(op::SUB).set(into);

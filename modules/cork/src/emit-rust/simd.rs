@@ -11,13 +11,12 @@
 use crate::body::{op, Access, EMPTY, F32, F64, V128, STORE_F64};
 use crate::decode::{Ins, Operand, ARITH_FLAGS, MEM, MM, XMM};
 use crate::flags::{self, Record};
-use crate::memory::{PLAIN, STORED, STORE_ONLY, THROUGH};
-use crate::region::{local, name, Emitter};
+use crate::memory::{Options, PLAIN, STORED, STORE_ONLY, THROUGH};
+use crate::plan::Values;
+use crate::region::{exit, local, name, Emitter, RARE};
 use crate::shape::{Kind, Region};
 use crate::tables::{simd as v, *};
 use crate::x87::Compare;
-
-/// Where the vector registers and the control word lie in the state block.
 
 const LOAD_F32: Access = Access(0x2a, 2);
 const LOAD_F64: Access = Access(0x2b, 3);
@@ -54,6 +53,7 @@ pub mod scalar {
     /// Of `add`, `sub`, `mul` and `div`.
     pub const ARITHMETIC: [[u8; 2]; 4] = [[0x92, 0xa0], [0x93, 0xa1], [0x94, 0xa2], [0x95, 0xa3]];
     pub const FROM_I32: [u8; 2] = [0xb2, 0xb7];
+    pub const FROM_I64: [u8; 2] = [0xb4, 0xb9];
     pub const FROM_BITS: [u8; 2] = [0xbe, 0xbf];
     /// To the other width.
     pub const CONVERTED: [u8; 2] = [0xbb, 0xb6];
@@ -69,14 +69,14 @@ pub const ROUND: [[u32; 4]; 2] = [
 /// A number by register, the registers in the order they were first given one.
 #[derive(Clone, Copy)]
 struct Registers {
-    order: [u8; 8],
+    order: [u8; 16],
     n: usize,
-    held: u8,
-    numbers: [u32; 8],
+    held: u16,
+    numbers: [u32; 16],
 }
 
 impl Registers {
-    const NONE: Registers = Registers { order: [0; 8], n: 0, held: 0, numbers: [0; 8] };
+    const NONE: Registers = Registers { order: [0; 16], n: 0, held: 0, numbers: [0; 16] };
 
     fn has(&self, r: u8) -> bool {
         self.held >> r & 1 != 0
@@ -116,11 +116,11 @@ pub struct SimdState {
     written: Registers,
     /// By register, the local its low lane is held in too, twice it and one for a double; -1
     /// for none.
-    lows: [i32; 8],
+    lows: [i32; 16],
     /// The registers whose low lane that local alone has, the vector's own behind it.
     owed: Registers,
     /// Those locals once made, a register's for a single and for a double.
-    low_locals: [i32; 16],
+    low_locals: [i32; 32],
     /// A fused compare's operands, kept while other instructions use the scratch floats.
     compared: [i32; 4],
     /// The scratch vectors named, as bits.
@@ -129,7 +129,7 @@ pub struct SimdState {
 
 impl SimdState {
     const NONE: SimdState = SimdState { locals: Registers::NONE, written: Registers::NONE,
-        lows: [-1; 8], owed: Registers::NONE, low_locals: [-1; 16], compared: [-1; 4], scratch: 0 };
+        lows: [-1; 16], owed: Registers::NONE, low_locals: [-1; 32], compared: [-1; 4], scratch: 0 };
 
     /// Whether the region names any vector register.
     pub fn any(&self) -> bool {
@@ -194,6 +194,55 @@ pub fn access_of(one: &Ins, at: usize) -> Option<bool> {
 /// Whether an instruction may stand between a compare and the branch that makes it.
 fn keeps_flags(one: &Ins) -> bool {
     (one.r as u32 | one.changed()) & ARITH_FLAGS == 0
+}
+
+/// The processor's fault for sixteen bytes off their boundary.
+pub const PROTECTION: u32 = 13;
+const ALIGNED_KEPT: usize = 8;
+
+/// What a block's code has shown to lie on a boundary of sixteen (`alignedAlready`).
+#[derive(Clone, Copy)]
+pub struct Aligned {
+    /// The registers against the block's start, as its instructions before `up_to` leave them.
+    values: Values,
+    up_to: usize,
+    count: usize,
+    places: [Place; ALIGNED_KEPT],
+}
+
+/// An address by what its registers held, -1 for none, and by how it is made of them.
+#[derive(Clone, Copy, PartialEq)]
+struct Place {
+    base: i32,
+    index: i32,
+    scale: u8,
+    segment: u8,
+    low: i64,
+}
+
+impl Aligned {
+    pub fn new(regs: usize) -> Self {
+        const NOWHERE: Place = Place { base: -1, index: -1, scale: 0, segment: 0, low: 0 };
+        Aligned { values: Values::new(regs), up_to: 0, count: 0, places: [NOWHERE; ALIGNED_KEPT] }
+    }
+
+    fn met(&mut self, operand: &Operand) -> bool {
+        let of = |r: i8| if r < 0 { (-1, 0) } else {
+            (self.values.sym[r as usize], self.values.delta[r as usize])
+        };
+        let ((base, first), (index, second)) = (of(operand.base), of(operand.index));
+        let place = Place {
+            base, index, scale: if operand.index < 0 { 0 } else { operand.scale },
+            segment: if operand.segmented() { operand.segment() } else { 0 },
+            low: (first + second * operand.scale as i64 + operand.disp()).rem_euclid(16),
+        };
+        if self.places[..self.count.min(ALIGNED_KEPT)].contains(&place) {
+            return true;
+        }
+        self.places[self.count % ALIGNED_KEPT] = place;
+        self.count += 1;
+        false
+    }
 }
 
 impl Emitter<'_> {
@@ -293,7 +342,7 @@ impl Emitter<'_> {
 
     /// Forgets what the block held, `owed` where nothing after its last way out runs.
     pub fn forget_lows(&mut self) {
-        self.simd.lows = [-1; 8];
+        self.simd.lows = [-1; 16];
         self.simd.owed = Registers::NONE;
     }
 
@@ -339,6 +388,40 @@ impl Emitter<'_> {
         local::VECTORS + which
     }
 
+    /// `prepare`, and long mode's test of sixteen bytes that are to lie on their own boundary, which
+    /// 32-bit code goes without.
+    pub fn prepare_v(&mut self, operand: &Operand, options: Options) {
+        let aligned = self.is_long() && operand.kind == MEM && operand.size == 16
+            && !matches!(self.current().op, MOVUPS | MOVUPD | MOVDQU | LDDQU | PCMPESTRI | PCMPESTRM
+                | PCMPISTRI | PCMPISTRM);
+        self.prepare(operand, options);
+        if !aligned || self.aligned_already(operand) {
+            return;
+        }
+        self.b.get(local::ADDR).i32(15).op(op::AND);
+        self.open_guard(name::ANY);
+        self.exit_before(exit::FAULT, PROTECTION);
+        self.close();
+    }
+
+    /// Whether an address is known to lie on a boundary of sixteen: the code fixes it there, or one
+    /// of the same registers, moved since by a known amount, was tested in this block. If not, the
+    /// test to come is remembered.
+    fn aligned_already(&mut self, operand: &Operand) -> bool {
+        let block = if operand.rip() { (self.cfg.code_block as i64) << 32 } else { 0 };
+        let fixed = operand.disp() + block;
+        if operand.base < 0 && operand.index < 0 && !operand.segmented()
+            && (0..1 << 32).contains(&fixed) && fixed % 16 == 0 {
+            return true;
+        }
+        let at = (self.block_index, self.at);
+        let code = self.region.code(&self.region.blocks[at.0]);
+        let known = &mut self.aligned;
+        code[known.up_to..at.1].iter().for_each(|one| known.values.effect(one));
+        known.up_to = at.1;
+        known.met(operand)
+    }
+
     /// Pushes an operand as a vector: a register's, or `width` bytes of memory over zeros; MMX's
     /// in both halves.
     pub fn read_v(&mut self, operand: &Operand, width: u8) {
@@ -353,7 +436,7 @@ impl Emitter<'_> {
             self.b.get(vector);
             return;
         }
-        self.prepare(operand, PLAIN);
+        self.prepare_v(operand, PLAIN);
         self.b.get(local::ADDR);
         match width {
             16 => self.vector_guest(v::LOAD, 4, None),
@@ -371,7 +454,7 @@ impl Emitter<'_> {
         if operand.kind == XMM {
             return;
         }
-        self.prepare(operand, STORED);
+        self.prepare_v(operand, STORED);
         self.note_store(width);
         self.b.get(local::ADDR);
     }
@@ -460,14 +543,14 @@ impl Emitter<'_> {
                 if dst.kind == XMM {
                     self.b.v128(&ZERO);
                     self.read_op(src);
-                    self.b.lane(v::I32X4_REPLACE_LANE, 0);
+                    self.b.lane(general(v::I32X4_REPLACE_LANE, src.size), 0);
                     self.write_v(dst);
                     return;
                 }
                 self.prepare(dst, PLAIN);
                 let offset = self.begin_write(dst);
                 self.read_v(src, 16);
-                self.b.lane(v::I32X4_EXTRACT_LANE, 0);
+                self.b.lane(general(v::I32X4_EXTRACT_LANE, dst.size), 0);
                 self.finish_write(dst, offset, false);
             }
             MOVQ => {
@@ -577,10 +660,14 @@ impl Emitter<'_> {
             }
             CVTSI2SS | CVTSI2SD => {
                 let double = one.op == CVTSI2SD;
+                if src.size == 8 {
+                    self.nearest_alone();
+                }
                 self.prepare(src, PLAIN);
                 self.read_v(dst, 16);
                 self.read_op(src);
-                self.b.op(scalar::FROM_I32[double as usize]).lane(replaced(double), 0);
+                let from = if src.size == 8 { scalar::FROM_I64 } else { scalar::FROM_I32 };
+                self.b.op(from[double as usize]).lane(replaced(double), 0);
                 self.write_v(dst);
             }
             CVTTSS2SI | CVTSS2SI | CVTTSD2SI | CVTSD2SI => {
@@ -594,7 +681,7 @@ impl Emitter<'_> {
                         b.op(scalar::ROUND[double as usize][how]);
                     });
                 }
-                self.scalar_to_int(double);
+                self.scalar_to_int(double, dst.size);
                 self.write_reg(dst, false);
             }
             CVTSS2SD | CVTSD2SS => {
@@ -931,12 +1018,15 @@ impl Emitter<'_> {
         self.simd.compared[held] as u32
     }
 
-    fn record_compare(&mut self, a: u32, c: u32, double: bool) {
+    /// The operands' bits as the record: a double's in the four fields of 32-bit code, or in long
+    /// mode's two.
+    pub fn record_compare(&mut self, a: u32, c: u32, double: bool) {
         const BITS_F32: u8 = 0xbc;
         const BITS_F64: u8 = 0xbd;
         for (from, low, high) in [(a, local::OP1, local::RES), (c, local::OP2, local::CIN)] {
-            if !double {
-                self.b.get(from).op(BITS_F32).set(low);
+            if !double || self.is_long() {
+                self.b.get(from).op(if double { BITS_F64 } else { BITS_F32 });
+                self.set_operand(low, if double { 8 } else { 4 });
                 continue;
             }
             self.b.get(from).op(BITS_F64).op(op::WRAP).set(low);
@@ -978,17 +1068,32 @@ impl Emitter<'_> {
         self.b.get(held);
     }
 
-    /// Pushes the scratch float as an integer: the indefinite for a NaN or one out of range.
-    pub fn scalar_to_int(&mut self, double: bool) {
-        const TRUNC_SAT: [[u8; 2]; 2] = [[0xfc, 0x00], [0xfc, 0x02]];
-        let which = double as usize;
+    /// Leaves before the instruction where the control word rounds otherwise than to nearest: the
+    /// host's conversion of a quadword does not read it.
+    fn nearest_alone(&mut self) {
+        self.at_state(self.cfg.at().mxcsr).i32(0x6000).op(op::AND);
+        self.open_guard(name::ANY);
+        self.exit_before(exit::UNTRANSLATED, RARE);
+        self.close();
+    }
+
+    /// Pushes the scratch float as an integer of `size` bytes: the indefinite for a NaN or one out
+    /// of range, the first past it on each side and how it is compared.
+    pub fn scalar_to_int(&mut self, double: bool, size: u8) {
+        let (which, whole) = (double as usize, size == 8);
         let held = if double { local::D0 } else { local::F0 };
-        self.b.i32(i32::MIN).get(held).raw(&TRUNC_SAT[which]);
+        let (above, below, under) = match (whole, double) {
+            (false, true) => (2147483648.0, -2147483649.0, scalar::LE),
+            (false, false) => (2147483648.0, -2147483904.0, scalar::LE),
+            _ => (9223372036854775808.0, -9223372036854775808.0, scalar::LT),
+        };
+        if whole { self.b.long(i64::MIN) } else { self.b.i32(i32::MIN) };
+        self.b.get(held).raw(&[0xfc, 4 * whole as u8 + 2 * double as u8]);
         self.b.get(held).get(held).op(scalar::NE[which]).get(held);
-        if double { self.b.f64(2147483648.0) } else { self.b.f32(2147483648.0) };
+        if double { self.b.f64(above) } else { self.b.f32(above as f32) };
         self.b.op(scalar::GE[which]).op(op::OR).get(held);
-        if double { self.b.f64(-2147483649.0) } else { self.b.f32(-2147483904.0) };
-        self.b.op(scalar::LE[which]).op(op::OR).op(op::SELECT);
+        if double { self.b.f64(below) } else { self.b.f32(below as f32) };
+        self.b.op(under[which]).op(op::OR).op(op::SELECT);
     }
 
     /// The same of the four floats on the stack.
@@ -1010,6 +1115,15 @@ impl Emitter<'_> {
         self.b.v128(&ZERO).shuffle(&dwords([0, 2, 4, 4])).set(bad);
         self.b.i32(i32::MIN).simd(v::I32X4_SPLAT);
         self.b.get(held).simd(v::I32X4_TRUNC_SAT_F64X2_SZERO).get(bad).simd(v::BITSELECT);
+    }
+}
+
+/// The lane operation of a general register's size, by the doubleword's.
+pub fn general(opcode: u32, size: u8) -> u32 {
+    match opcode {
+        v::I32X4_REPLACE_LANE if size == 8 => v::I64X2_REPLACE_LANE,
+        v::I32X4_EXTRACT_LANE if size == 8 => v::I64X2_EXTRACT_LANE,
+        _ => opcode,
     }
 }
 
