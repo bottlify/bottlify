@@ -106,13 +106,12 @@ pub enum Why {
     Room = 5,
     /// More ways out of a function than are noted (`EXITS_MOST`).
     Ways = 6,
-    /// Of long mode, what no piece has brought yet: its decoding, its integers, its accesses, its
-    /// functions and module, its x87 and vectors. Each takes its own away as it comes.
-    LongDecoding = 7,
-    LongIntegers = 8,
-    LongMemory = 9,
-    LongFunction = 10,
-    LongVectors = 11,
+    /// Of long mode, what no piece has brought yet: its integers, its accesses, its functions and
+    /// module, its x87 and vectors. Each takes its own away as it comes.
+    LongIntegers = 7,
+    LongMemory = 8,
+    LongFunction = 9,
+    LongVectors = 10,
 }
 
 /// The answer's words, which JavaScript reads: why, the place it was refused
@@ -432,6 +431,22 @@ pub extern "C" fn take_held(at: *const Region) {
     unsafe { KEPT = Some((region, arena.mark())) };
 }
 
+/// Tells back a region told at `at` (`input`), for the test of the words: their place and count at
+/// the third and fourth of `answer_at`. Answers `Why`.
+#[no_mangle]
+pub extern "C" fn retell(at: *mut u8, words: usize, bytes: usize, long: u32) -> u32 {
+    let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
+    let code = T::over(unsafe { at.add(4 * words) }, bytes);
+    match told::read_formed(arena, T::over(at as *mut u32, words), code, long != 0) {
+        Ok(region) => {
+            let words = told::tell(arena, &region);
+            (out[2], out[3]) = (words.t.address(), words.n as u32);
+            0
+        }
+        Err((why, _)) => why as u32,
+    }
+}
+
 /// Tells the region formed last to JavaScript, which emits it where this one has no code for it:
 /// the words' place and count at the third and fourth of `formed_at`.
 #[no_mangle]
@@ -471,6 +486,36 @@ pub(crate) fn deeper() {
     if core::hint::black_box(addr_of!(here)) as usize - unsafe { STACK_END } < STACK_SPARE {
         out_of_room();
     }
+}
+
+/// Decodes the instruction at `eip` from the fifteen bytes at `from`, of long mode where `long`:
+/// its fields to `out` as words, its operands eight each from the seventeenth on, for the test
+/// beside the JavaScript's. Answers how many bytes it took, or 0 where there is none, its opcode
+/// the first word.
+#[no_mangle]
+pub extern "C" fn decode_one(from: *mut u8, eip: u32, long: u32, out: *mut u32) -> u32 {
+    let (bytes, mut out) = (T::over(from, 16), T::over(out, 40));
+    let read = &mut |address: u32| bytes[address.wrapping_sub(eip) as usize];
+    let one = match decode::decode_by(read, eip, long != 0) {
+        decode::Decoded::One(one) => one,
+        decode::Decoded::Refused(opcode) => {
+            out[0] = opcode as u32;
+            return 0;
+        }
+    };
+    let words = [one.opcode as u32, one.eip, one.op as u32, one.size as u32, one.n as u32,
+        one.cc as u32, one.faults as u32, one.memory as u32 | (one.rep as u32) << 1
+            | (one.repne as u32) << 2 | (one.narrow as u32) << 3 | (one.near as u32) << 4
+            | (one.lock as u32) << 5 | (one.segmented as u32) << 6, one.rex as u32, one.r as u32,
+        one.w as u32, one.u as u32];
+    out.items_mut()[..words.len()].copy_from_slice(&words);
+    for (k, one) in one.operands().iter().enumerate() {
+        out.items_mut()[16 + 8 * k..24 + 8 * k].copy_from_slice(&[one.kind as u32, one.size as u32,
+            one.reg as u32, one.base as u32, one.index as u32,
+            one.scale as u32 | (one.high as u32) << 8 | (one.way as u32) << 16, one.value,
+            one.upper]);
+    }
+    one.length as u32
 }
 
 /// Where the answer's words are.
