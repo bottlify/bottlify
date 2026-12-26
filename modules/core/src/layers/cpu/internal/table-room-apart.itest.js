@@ -161,9 +161,10 @@ test('a region larger than the emitter\'s own room, none lent for a while: trans
     { timeout: 120_000 }, async t=>{
         const code = largeLoop();
         const whole = await sumsOf(code, ()=>false);
+        // Asked for again after 0.1 s, then twice as late each time: six are six seconds.
         let placed = false, asked = 0;
         const short = await sumsOf(code, (what, bytes)=>{
-            const refused = placed && asked < 12 && what === 'emit' && bytes >= RUST_BYTES;
+            const refused = placed && asked < 6 && what === 'emit' && bytes >= RUST_BYTES;
             placed ||= what === 'emit' && bytes === RUST_BYTES;
             asked += Number(refused);
             return refused;
@@ -173,6 +174,6 @@ test('a region larger than the emitter\'s own room, none lent for a while: trans
         assert.deepEqual(short.sums, whole.sums);
         assert.deepEqual(short.said, []);
         assert.ok(whole.did.emitters.grown > 0, 'no region passed the emitter\'s own room');
-        assert.ok(short.refused >= 12, 'room was refused');
+        assert.ok(short.refused >= 6, 'room was refused');
         assert.ok(short.did.regions > 0, 'and code was translated');
     });
