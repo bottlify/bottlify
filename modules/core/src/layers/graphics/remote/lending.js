@@ -168,13 +168,14 @@ const placeBy = (table, address, delta)=>(table.BYTES_PER_ELEMENT === 8 ? addres
     : (address + delta) % 2 ** 32);
 
 /**
- * A frame's delta. A 4-byte entry is read as any word of an array: one aligned word is never torn,
- * and who reads it here is ordered by the lend - begun and ended by atomics, or pinned at the place
- * the entry says. In Chrome `Atomics.load` makes an object of a word past 2^30, several a draw.
+ * A frame's delta. A 4-byte entry is read as any word of an array: one aligned word is never torn;
+ * who reads it here is ordered by the lend, begun and ended by atomics or pinned at the place the
+ * entry says; and one plain load is how Cellar has such an entry read, as translated code does. In
+ * Chrome `Atomics.load` makes an object of a word past 2^30, several a draw.
  *
  * @param {Int32Array | BigInt64Array} table @param {number} frame
  */
-const deltaAt = (table, frame)=>(table.BYTES_PER_ELEMENT === 8 ? frameDelta(table, frame)
+export const deltaAt = (table, frame)=>(table.BYTES_PER_ELEMENT === 8 ? frameDelta(table, frame)
     : (/** @type {Int32Array} */ (table)[frame] >>> 16) * FRAME_BYTES);
 
 /**

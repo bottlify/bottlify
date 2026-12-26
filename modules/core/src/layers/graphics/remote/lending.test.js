@@ -10,8 +10,9 @@ import { Worker } from 'node:worker_threads';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, createMemory, openMemory }
     from '@bottlify/cellar';
 import { settledBytes } from '../opengl/allocation.fixture.js';
-import { STASH_BYTES, createBorrower, createLender, placeLending, placeOf, putOutOf }
-    from './lending.js';
+import {
+    STASH_BYTES, createBorrower, createLender, deltaAt, placeLending, placeOf, putOutOf,
+} from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { NumberList } from '../internal/number-list.js';
@@ -733,4 +734,26 @@ test('the roots of a thread read the memory through one view, that of the root t
         const later = createBorrower(third, placed, borrowing, unexpected, from);
         assert.ok(later.memory(16) !== longer && later.past(16) !== further);
         later.close();
+    });
+
+test('a frame whose bytes lie past 2 GiB of the memory is placed there, not below its first byte',
+    ()=>{
+        // The table alone: an entry's upper half has its sign bit set, and nothing is read there.
+        const frames = 8;
+        const table = new Int32Array(new SharedArrayBuffer(frames * 4));
+        const memory = new Uint8Array(table.buffer);
+        /** @param {number} address @param {number} length */
+        const place = (address, length)=>placeOf(memory, 0, 0, address, length, 4, frames);
+        table[1] = table[2] = 0x90000000;
+        table[3] = 0x90010000;
+        table[4] = 0xffff0000;
+        assert.equal(deltaAt(table, 1), 0x90000000);
+        assert.equal(place(0x10010, 16), 0x90010010);
+        assert.equal(place(0x1fff0, 32), 0x9001fff0, 'over two frames together');
+        assert.equal(place(0x2fff0, 32), -1, 'over two apart');
+        assert.equal(deltaAt(table, 4), 0xffff0000);
+        assert.equal(place(0x40010, 16), 0x30010, 'a frame lying below its address: mod 2^32');
+        table[1] = 0x90000000 | FRAME_CHECK;
+        assert.equal(place(0x10010, 16), -1, 'one not to be read');
+        assert.equal(deltaAt(table, 1), 0x90000000, 'whose delta is without its bits');
     });
