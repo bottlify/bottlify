@@ -227,7 +227,7 @@ class CountedByTheApi {
         }
         else if (left === 0 && api.counter?.held > 0)
         {
-            this.#awaitUnheld();
+            this.#awaitLetGo();
         }
         return left;
     }
@@ -242,9 +242,9 @@ class CountedByTheApi {
 
     /**
      * Direct3D 8's and 9's: the device keeps one it binds past the program's last Release, and
-     * unbinding it is no call of the program's on it. Apart, as the other.
+     * unbinding it is no call of the program's on it.
      */
-    #awaitUnheld(){
+    #awaitLetGo(){
         this.#seat.api.counter.whenUnbound = ()=>this.#afterUnbind();
     }
 

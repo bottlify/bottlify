@@ -1103,8 +1103,7 @@
   "an empty default of touchedFirst"
  ],
  "modules/core/src/layers/graphics/seam/routines/proof.js": [
-  "an empty default of proofCode",
-  "proofCode"
+  "an empty default of proofCode"
  ],
  "modules/core/src/layers/graphics/seam/shader-validator.js": [
   "Instruction",
@@ -1302,7 +1301,6 @@
   "dibPatternBrush",
   "enumerateFaces",
   "glyphIndices",
-  "handler",
   "handler",
   "handler",
   "handler",

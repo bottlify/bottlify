@@ -1190,7 +1190,12 @@ export function createFakeDevice(options = {}){
             // call, so a test cannot pass over it. Nor does a group lack a
             // binding of its layout or bring another.
             const wanted = descriptor.layout?.descriptor?.entries;
-            const given = descriptor.entries ?? [];
+            // Read now, as a device does: the caller's list is written over for its next group.
+            const given = (descriptor.entries ?? []).map((/** @type {any} */ entry)=>({
+                binding: entry.binding,
+                resource: entry.resource?.buffer ? { ...entry.resource } : entry.resource,
+            }));
+            descriptor = { ...descriptor, entries: given };
             if (wanted && (given.length !== wanted.length || wanted.some(
                 (/** @type {any} */ one)=>!given.some((/** @type {any} */ entry)=>
                     entry?.binding === one.binding))))
