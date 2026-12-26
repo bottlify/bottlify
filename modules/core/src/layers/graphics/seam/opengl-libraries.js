@@ -147,6 +147,6 @@ export function createOpenglLibraries(services){
         },
         diagnostics: ()=>opengl?.diagnostics(),
         /** @param {number} least */
-        drainRings: least=>opengl?.drainRings(least) ?? 0,
+        drainRings: (/** @type {number} */ least, /** @type {boolean} */ beside)=>opengl?.drainRings(least, beside) ?? 0,
     };
 }

@@ -329,6 +329,13 @@ export const GL_REPEATS = Object.freeze({
     LEFT: 84,
 });
 
+/**
+ * And the host's word whether a thread of the program may run beside the engine's, which is then
+ * to be woken for a ring worth playing (`commandCode`'s `ringsAt`): all ones, else 0. With one
+ * executor nobody sleeps while the program draws, and ringing would call the host for nothing.
+ */
+export const GL_RINGS = 88;
+
 /** The texture targets a unit binds, in the order of its words in `GL_BOUND.TEXTURES`. */
 export const GL_TEXTURE_SLOTS = Object.freeze([0x0de1, 0x8513, 0x806f, 0x0de0, 0x84f5, 0x8c1a,
     0x8c18, 0x9009, 0x8c2a, 0x9100, 0x9102]);

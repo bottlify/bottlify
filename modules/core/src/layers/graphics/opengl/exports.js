@@ -70,7 +70,7 @@ import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { COMMAND_LONGEST, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
+import { COMMAND_LONGEST, DEVICE_RING_BYTES, GL_BLOCK, GL_RINGS, GL_BOUND, GL_DOUBT, GL_POINTERS,
     GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS, SHADOW
 } from '../seam/block.js';
 import { verifyWords } from './block-words.js';
@@ -806,13 +806,13 @@ export function createOpengl(services){
 
     /**
      * Each context's command ring (`commands.js`): a block the routines find through the TEB of
-     * the thread it is current on, and the host's reader of what they wrote; none without guest
-     * memory to make one in. `since` is `keptLooks` when the ring was last read: what the reader
-     * finds next was written after it (`playRing`). `parameters` is how many had been written
-     * then, and `stamp` what the routines keep them under (`GL_REPEATS`).
+     * the thread it is current on, and the host's reader; none without guest memory. `since` is
+     * `keptLooks` when the ring was last read (`playRing`), `parameters` how many had been written
+     * then, `stamp` what they are kept under (`GL_REPEATS`), `beside` what `GL_RINGS` says.
      *
      * @type {WeakMap<any, import('./doubts.js').Doubted & { span: number, since: number,
-     *     pointers: Int32Array, reader: CommandReader, parameters: number, stamp: number }>}
+     *     pointers: Int32Array, reader: CommandReader, parameters: number,
+     *     stamp: number, beside: boolean }>}
      */
     const rings = new WeakMap();
     /** The context whose own thread is having its ring played, by a call into the host. */
@@ -852,10 +852,16 @@ export function createOpengl(services){
     /** The TEB each context's block was written into, while it is current. @type {Map<any, number>} */
     const tebsOf = new Map();
     /** What `drainRings` asks for and how many it played, for `drainFull`. */
-    const turnDrain = { least: 0, played: 0 };
+    const turnDrain = { least: 0, played: 0, beside: false };
     /** @param {number} _teb @param {any} context */
     const drainFull = (_teb, context)=>{
-        if ((rings.get(context)?.reader.waiting() ?? 0) >= turnDrain.least)
+        const ring = rings.get(context);
+        if (ring && ring.beside !== turnDrain.beside)
+        {
+            ring.beside = turnDrain.beside;
+            guest.set32(ring.block + GL_RINGS, ring.beside ? 0xffffffff : 0);
+        }
+        if ((ring?.reader.waiting() ?? 0) >= turnDrain.least)
         {
             drainFor(context);
             turnDrain.played++;
@@ -919,7 +925,7 @@ export function createOpengl(services){
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
         const entry = { span, block, reader, parameters: 0, stamp: 1, since: 0,
-            epoch: 1, proved: false,
+            epoch: 1, proved: false, beside: false,
             unsure: false, wrong: true, failed: 0,
             pointers: new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS) };
         guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
@@ -3171,9 +3177,12 @@ export function createOpengl(services){
          * block is left alone, as nothing but the routines' own calls was made.
          *
          * @param {number} least
+         * @param {boolean} [beside]  whether the program's threads may run beside this one: then
+         *     its draws ring for a ring worth playing (`GL_RINGS`)
          */
-        drainRings(least){
+        drainRings(least, beside = false){
             turnDrain.least = least;
+            turnDrain.beside = beside;
             turnDrain.played = 0;
             tebsOf.forEach(drainFull);
             return turnDrain.played;

@@ -19,7 +19,7 @@ import {
 } from './assemble.js';
 import {
     COMMAND, D3DFMT_D24S8, D3DUSAGE_RENDERTARGET, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE,
-    GL_ARRAY_BIT, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS, GL_TEXTURE_SLOTS, GL_UNITS,
+    GL_ARRAY_BIT, GL_BLOCK, GL_RINGS, GL_BOUND, GL_DOUBT, GL_POINTERS, GL_TEXTURE_SLOTS, GL_UNITS,
     GL_UNIT_WORDS, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
 } from '../block.js';
 import { GL } from '../../opengl/constants.js';
@@ -1001,7 +1001,8 @@ export function commandCode(at, trap, shape, width = I386){
             [0x2b, 0x83, ...imm32(SHADOW.COMMANDS)],             // sub eax, [ebx+disp]
             [0x8d, 0x0c, 0x30],                                  // lea ecx, [eax+esi]
             [0x31, 0xc1],                                        // xor ecx, eax
-            [0xc1, 0xe9, ringsAt]);                              // shr ecx, ringsAt
+            [0xc1, 0xe9, ringsAt],                               // shr ecx, ringsAt
+            [0x23, 0x8b, ...imm32(GL_RINGS)]);               // and ecx, [ebx+disp]
     }
     parts.push([0x87, 0x77, COMMAND.BYTES]);                     // xchg [edi+4], esi
     if (draws)

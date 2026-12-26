@@ -439,7 +439,8 @@ flowchart TB
   behind it than before the program, sends the routines back to the start of the ring, as far as
   it has read (`sendBack`), as a frame may write more than the ring holds. The engine's
   thread sleeps while the program runs on another executor: a draw whose record takes the ring past
-  a multiple of 16 KiB returns by a trap that executor answers itself (`Bell.FILLED`), which ends
+  a multiple of 16 KiB returns, while there is another executor (`GL_RINGS`), by a trap that
+  executor answers itself (`Bell.FILLED`), which ends
   that sleep and with it the engine's turn, and the ring is played between turns. A draw (`glDrawArrays`, `glDrawElements`,
   `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
   of the program's memory would be read when the ring is played, after the program may have
