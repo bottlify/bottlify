@@ -27,6 +27,8 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from '../../../tools/lib/common.mjs';
 import { CPUID_LEAVES, SYSTEM_TABLES } from '../src/cpuid.js';
 import * as table from '../src/decode/table.js';
+import { CMPXCHG16B, LONG_BRANCHES, LONG_INVALID, LONG_STACK, MOVSXD, XCHG_R8 }
+    from '../src/decode/decoder.js';
 import { CRT_EFFECTS, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
 import { LIBM } from '../src/emit/math-imports.js';
 import { withSharedMemoryImport } from '../src/wasm/shared-import.js';
@@ -48,11 +50,13 @@ const RUSTC = '1.100.1';
  * own. A layer adds its own list; `tables.rs` gives each layer the range its numbers lie in. */
 const LAYERS = {
     integer: ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp', 'test', 'mov', 'movzx',
-        'movsx', 'lea', 'inc', 'dec', 'not', 'neg', 'shl', 'sal', 'shr', 'sar', 'imul', 'push',
+        'movsx', 'movsxd', 'lea', 'inc', 'dec', 'not', 'neg', 'shl', 'sal', 'shr', 'sar', 'imul',
+        'push',
         'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc', 'out'],
     rest: ['setcc', 'cmovcc', 'cdq', 'cwde', 'leave', 'mul', 'div', 'idiv', 'rol', 'ror', 'shld',
         'shrd', 'bsf', 'bsr', 'bt', 'bts', 'btr', 'btc', 'bswap', 'xchg', 'cmpxchg', 'xadd', 'cld',
-        'std', 'rdtsc', 'cmpxchg8b', 'pushf', 'popf', 'pushad', 'popad', 'lahf', 'sahf', 'clc',
+        'std', 'rdtsc', 'cmpxchg8b',
+        'cmpxchg16b', 'pushf', 'popf', 'pushad', 'popad', 'lahf', 'sahf', 'clc',
         'stc', 'cmc'],
     calls: ['crt'],
     strings: ['movs', 'cmps', 'stos', 'lods', 'scas'],
@@ -111,7 +115,7 @@ export const LEFT = ['iret', 'in', 'cli', 'sti', 'fxsave', 'fxrstor', 'rdrand'];
 const CONDITIONAL = new Map(['j', 'set', 'cmov'].flatMap(op=>table.CONDITIONS.map(cc=>
     [`${op}${cc}`, `${op}cc`])));
 const FAULTS = ['none', 'halt', 'trap', 'invalid', 'divide'];
-const SIZES = { '': 0, b: 1, w: 2, v: 3, z: 3, d: 4, y: 4, ss: 4, q: 5, sd: 5, ps: 6, pd: 6, dq: 6,
+const SIZES = { '': 0, b: 1, w: 2, v: 3, z: 3, d: 4, y: 7, ss: 4, q: 5, sd: 5, ps: 6, pd: 6, dq: 6,
     x: 6 };
 /** The sizes of the memory forms that name their own: `FIXED_SIZES` of `decode.rs`. */
 const FIXED_SIZES = [2, 4, 8, 10, 28, 108];
@@ -160,7 +164,7 @@ function formCode(form){
     const size = form.slice(1);
     if (form[0] === 'I')
     {
-        return 0x50 | { b: 1, bs: 2, w: 3, z: 4, v: 4, zs: 5 }[/** @type {'b'} */ (size)];
+        return 0x50 | { b: 1, bs: 2, w: 3, z: 4, zs: 5, v: 6 }[/** @type {'b'} */ (size)];
     }
     if (form[0] === 'J')
     {
@@ -233,6 +237,15 @@ function stateLines(bits){
         ...fields.map(name=>`    ${name.replace(/[A-Z](?=[a-z])/g, one=>`_${one.toLowerCase()}`)}: ${
             at(name)},`),
         '};', ''];
+}
+
+/** The number of an opcode of long mode's lists by its text: `Ins::opcode` of `decode.rs`.
+ * @param {string} text  a byte, one after `0f`, either with a group's row */
+function numberOf(text){
+    const [, two, byte, row] = /** @type {RegExpExecArray} */ (
+        /^(0f )?([0-9a-f]{2})(?: \/(\d))?$/.exec(text));
+    return (two === undefined ? 0 : 256) | parseInt(byte, 16)
+        | (row === undefined ? 0 : Number(row) + 1 << 9);
 }
 
 /** `tables.rs`, and the operations' names by the number the Rust gives each. */
@@ -320,6 +333,21 @@ export function tablesOf(){
         words('X87_REG', table.X87.flatMap(({ reg })=>Array.from({ length: 64 },
             (_, k)=>refer(/** @type {any} */ (reg)[0xc0 + k])))),
     ];
+    const numbers = (/** @type {Iterable<string>} */ texts)=>[...texts].map(numberOf)
+        .sort((a, b)=>a - b);
+    const long = [
+        '/// Long mode: the one-byte opcodes it dropped; the near branches, of 64 bits whatever the',
+        '/// prefixes say, and the stack operations, of 64 or 16, by their opcodes (`Ins::opcode`);',
+        '/// and the rows of those it has of its own.',
+        'pub mod long {',
+        `    pub static INVALID: [u16; ${LONG_INVALID.size}] = [${[...LONG_INVALID]}];`,
+        `    pub static BRANCHES: [u16; ${LONG_BRANCHES.size}] = [${numbers(LONG_BRANCHES)}];`,
+        `    pub static STACK: [u16; ${LONG_STACK.size}] = [${numbers(LONG_STACK)}];`,
+        `    pub const MOVSXD: u16 = ${refer(MOVSXD)};`,
+        `    pub const XCHG_R8: u16 = ${refer(XCHG_R8)};`,
+        `    pub const CMPXCHG16B: u16 = ${refer(CMPXCHG16B)};`,
+        '}', '',
+    ];
     // A routine is a call's, made one as the region is formed.
     const unknown = names.filter((name, at)=>!met.has(at) && !LAYERS.calls.includes(name));
     if (unknown.length > 0)
@@ -375,6 +403,7 @@ export function tablesOf(){
         '}',
         '',
         `pub static ENTRIES: [Entry; ${entries.length}] = [\n${entries.join('\n')}\n];\n`,
+        ...long,
         rows('GROUPS', groups, 8), rows('PREFIXED', prefixed, 4), rows('BY_MOD', byMod, 2),
         ...maps,
         '',
