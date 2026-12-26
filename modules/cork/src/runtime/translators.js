@@ -16,7 +16,7 @@ import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
-import { RUST_BYTES, RUST_LEAST, addEmitters } from './emitters.js';
+import { ROOM, RUST_BYTES, RUST_MOST, addEmitters } from './emitters.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
@@ -270,18 +270,37 @@ export function createTranslators(state){
         {
             return null;
         }
-        // Less where the run has no such stretch free: only the largest regions ask for all of it.
-        for (let bytes = RUST_BYTES; bytes >= RUST_LEAST; bytes /= 2)
+        return placeRust(RUST_BYTES);
+    };
+    /** @param {number} bytes */
+    const placeRust = bytes=>{
+        try
         {
-            try
-            {
-                return { at: runOfWorkspace.place(bytes), bytes };
-            }
-            catch (e){
-                refused[`emitter in Rust, ${bytes >> 20} MB: ${String(e).slice(0, 120)}`] = 1;
-            }
+            return { at: /** @type {NonNullable<typeof runOfWorkspace>} */ (runOfWorkspace)
+                .place(bytes), bytes };
         }
-        return null;
+        catch (e){
+            refused[`emitter in Rust, ${bytes >> 20} MB: ${String(e).slice(0, 120)}`] = 1;
+            return null;
+        }
+    };
+    /**
+     * A worker whose emitter had no room for a region lies in twice as much from its next batch
+     * on, up to the most there is. Its last batch is back, so nothing is read where it lay.
+     * @param {Translator} translator @returns {boolean}  whether it does
+     */
+    const growRust = translator=>{
+        const { rust } = translator;
+        const wider = rust === null || rust.bytes >= RUST_MOST ? null : placeRust(2 * rust.bytes);
+        if (rust === null || wider === null)
+        {
+            return false;
+        }
+        translator.rust = wider;
+        translator.rustMoved = true;
+        counts.emitters.grown++;
+        runOfWorkspace?.give(rust.at);
+        return true;
     };
     /** The images' scans take a translator only while no batch is out. */
     const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
@@ -352,7 +371,9 @@ export function createTranslators(state){
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
                 ...first === undefined ? {} : { first: first.request, cache }, room,
+                ...translator.rustMoved ? { rust: translator.rust } : {},
                 ahead: pending.ahead, ...version }, transfer);
+        translator.rustMoved = false;
     };
 
     /** What a worker says of the functions it compiled ahead (`compileFunctions`).
@@ -406,6 +427,8 @@ export function createTranslators(state){
         if (data.emitters !== undefined)
         {
             addEmitters(counts.emitters, data.emitters);
+            data.batch.roomGrew = data.emitters.why.some(([why])=>why.endsWith(ROOM))
+                && growRust(translator);
         }
         // Compiled again on this thread at publish, which counts its own refusal.
         if (data.compileError !== undefined)

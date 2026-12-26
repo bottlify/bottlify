@@ -21,6 +21,11 @@ const ONLY = 0x80000000;
 /** The stacks told as bits. */
 const AS_BITS = 0xffffffff;
 const REGION_BLOCKS = 128, REGION_BYTES = 8192;
+/** The bytes a batch's regions are held in till they are emitted, some hundreds of a hundred
+ * instructions: one past them is formed again. */
+const HOLD = 512 << 10;
+/** `Why`'s last (`lib.rs`): a table past its room. */
+const ROOM = 5;
 /** What a region formed is besides its words (`form_region` of `lib.rs`). */
 const MOVED = 4, STOPS = 5, SUMMARY = 7, UNRUN = 9, HELD = 10, MARKS = 11;
 const REFUSED = 1, EMPTY = 2;
@@ -67,6 +72,12 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
      * tables of what others hold. @type {number[]} */
     const around = [];
     let codeWords = 0;
+    /** Whether the regions formed are held, and whether some are. */
+    let holds = false, some = false;
+    const letGo = ()=>{
+        exports.let_go();
+        holds = some = false;
+    };
     let how = 0, marksAt = 0, marksMask = 0, blocks = REGION_BLOCKS;
     /** @type {number[]} */
     const asked = [];
@@ -101,10 +112,9 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
         around.push(ram.ramBase, mmuAt(ram), pageFlagsAt(ram), ram.buffer.byteLength / 65536);
     };
 
-    /** Has it form the region at `entry`, its own words in `asked`; answers whether it did.
-     * @param {number} entry @param {number} entryTop */
-    const run = (entry, entryTop)=>{
-        const began = performance.now();
+    /** Puts what is told of a region in and has it formed: `Why`, or what it fell on.
+     * @param {number} entry @param {number} entryTop @returns {number | string} */
+    const ask = (entry, entryTop)=>{
         const own = asked.length;
         const at = exports.input(own + around.length, 0);
         const from = at >>> 2;
@@ -122,11 +132,7 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
         }
         try
         {
-            if (exports.form_region(at + 4 * own, codeWords, 0, entry, entryTop, at, own) !== 0)
-            {
-                note(`forming: ${WHY[formed[0]]}`);
-                return false;
-            }
+            return exports.form_region(at + 4 * own, codeWords, 0, entry, entryTop, at, own);
         }
         catch (e){
             if (!(e instanceof WebAssembly.RuntimeError))
@@ -134,7 +140,24 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
                 throw e;
             }
             again();
-            note(`forming: ${e.message}`);
+            return e.message;
+        }
+    };
+
+    /** Has it form the region at `entry`, its own words in `asked`; answers whether it did.
+     * @param {number} entry @param {number} entryTop */
+    const run = (entry, entryTop)=>{
+        const began = performance.now();
+        let why = ask(entry, entryTop);
+        if (some && (why === ROOM || typeof why === 'string'))
+        {
+            // The largest have the whole of the room.
+            letGo();
+            why = ask(entry, entryTop);
+        }
+        if (why !== 0)
+        {
+            note(`forming: ${typeof why === 'string' ? why : WHY[why]}`);
             return false;
         }
         // The text of a refused opcode is the decoder's to tell, where a region is told of.
@@ -176,6 +199,8 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
                 return false;
             }
             begin(ram, form);
+            letGo();
+            holds = true;
             around.push(stubs.length, ...stubs);
             stacks === null ? around.push(0) : 'at' in stacks ? around.push(AS_BITS, stacks.at)
                 : around.push(stacks.runs.length, ...stacks.runs);
@@ -214,6 +239,30 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
             asked.push(LIVE, 0, blocks, REGION_BYTES, 0, 0, stops?.length ?? 0, ...stops ?? [], 0);
             targets?.forEach(([site, to])=>asked.push(site, to.length, ...to));
             return run(entry, entryTop);
+        },
+        /** Holds the region formed last to be emitted when all of the batch are formed: where it
+         * lies, 0 where there is no room for it. What was told of it is gone. */
+        hold(){
+            const at = holds ? exports.hold(HOLD) : 0;
+            some ||= at !== 0;
+            return at;
+        },
+        /** Makes one held the region to be emitted; false where they were let go.
+         * @param {number} at @param {number} length  its code's bytes */
+        take(at, length){
+            if (at === 0 || !some)
+            {
+                return false;
+            }
+            exports.take_held(at);
+            region.bytes = length;
+            return true;
+        },
+        /** Gives back the room of those held: whether there were any. */
+        letGo(){
+            const any = some;
+            letGo();
+            return any;
         },
         /** Whether what the region was formed with has it formed once more. */
         moved: ()=>formed[MOVED] !== 0,

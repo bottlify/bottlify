@@ -388,9 +388,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * last one is back and its scan of an image (`scanning`) over.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, own: boolean, ready: boolean,
  *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
- *     rust: { at: number, bytes: number } | null, asked: Map<number, (answer: any) => void>,
- *     stored?: object, pending: Pending | null, leaving: boolean, scanning?: boolean,
- *     toldCache?: boolean }} Translator
+ *     rust: { at: number, bytes: number } | null, rustMoved?: boolean,
+ *     asked: Map<number, (answer: any) => void>, stored?: object, pending: Pending | null,
+ *     leaving: boolean, scanning?: boolean, toldCache?: boolean }} Translator
  */
 
 /**

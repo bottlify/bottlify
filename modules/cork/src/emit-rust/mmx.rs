@@ -35,7 +35,7 @@ const XOR_64: u8 = 0x85;
 /// The state block's: the registers sixteen bytes apart, the x87 top and empty mask, the marks of
 /// exact quadwords.
 const REGISTERS: u32 = 64;
-const X87_TOP: u32 = 192;
+pub const X87_TOP: u32 = 192;
 const X87_EMPTY: u32 = 193;
 const EXACT: u32 = 198;
 

@@ -473,5 +473,5 @@ test('a batch that failed half way leaves nothing of itself in the next', ()=>{
     const next = batch(2, [0x1000, 0x2000]);
     assert.deepEqual([next.firsts, next.jobs, next.pages, next.stops],
         [whole.firsts, whole.jobs, whole.pages, whole.stops]);
-    assert.equal(next.over.alone.size, 0);
+    assert.equal(next.over.formed?.alone.size, 0);
 });

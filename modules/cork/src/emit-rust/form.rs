@@ -134,11 +134,13 @@ pub struct Left {
     pub stubs: Vek<[u32; 2]>,
 }
 
-/// The guest's code, as bytes the first of which has the address `at`, or where it runs.
+/// The guest's code, as bytes the first of which has the address `at`, where it runs, or what a
+/// region formed read of it (`Region::sources`).
 #[derive(Clone, Copy)]
 pub enum Text {
     Copied { code: T<u8>, at: u32 },
     Live(*mut Live),
+    Read { spans: T<[u32; 2]>, bytes: T<u8> },
 }
 
 impl Text {
@@ -150,13 +152,24 @@ impl Text {
                 if offset < code.len() { code[offset] } else { 0xf4 }
             }
             Text::Live(live) => unsafe { (*live).byte(address) },
+            Text::Read { spans, bytes } => {
+                let mut from = 0;
+                for &[start, length] in spans.items() {
+                    let offset = address.wrapping_sub(start);
+                    if offset < length {
+                        return bytes[(from + offset) as usize];
+                    }
+                    from += length;
+                }
+                0
+            }
         }
     }
 
     /// Whether code a region entered at `entry` has may lie there.
     fn open(&self, address: u32, entry: u32) -> bool {
         match *self {
-            Text::Copied { .. } => true,
+            Text::Copied { .. } | Text::Read { .. } => true,
             Text::Live(live) => unsafe { (*live).open(address, entry) },
         }
     }
@@ -1395,10 +1408,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
     }
     let left = f.left(arena, bytes, full);
     let kept = |arena: &mut Arena, list: Vek<u32>| filled(arena.settle(list.t.part(0, list.n)));
-    // Room for the targets of the callees' copies (`sites.rs`): a site's own list may stand beside
-    // the one it was formed with.
-    let mut targets = arena.list(2 * f.targets.n + 16 * SITE_BLOCKS as usize + 64);
-    f.targets.items().iter().for_each(|&target| { targets.push(target); });
+    let targets = with_room(arena, f.targets.items());
     let mut region = Region {
         entry,
         blocks,
@@ -1416,20 +1426,36 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
         source_bytes,
     };
     let through = arena.settle(f.through.t.part(0, f.through.n));
-    let count = blocks.items().iter().map(|block| block.count as usize).sum();
     arena.aside_to(mark);
     // The records, now that what found them is given back.
-    region.ins = arena.list(count);
-    for block in region.blocks.items_mut() {
-        let mut eip = block.start as u32;
-        block.first = region.ins.n as u32;
-        for _ in 0..block.count {
-            let one = text.one(eip, through.items());
-            region.ins.push(one);
-            eip = one.next();
+    region.decode(arena, text, through.items());
+    Ok((region, left))
+}
+
+impl Region {
+    /// The records of its instructions, by its blocks and the code; `through` are its calls of
+    /// import stubs, an address and the slot.
+    pub fn decode(&mut self, arena: &mut Arena, text: Text, through: &[[u32; 2]]) {
+        let count = self.blocks.items().iter().map(|block| block.count as usize).sum();
+        self.ins = arena.list(count);
+        for block in self.blocks.items_mut() {
+            let mut eip = block.start as u32;
+            block.first = self.ins.n as u32;
+            for _ in 0..block.count {
+                let one = text.one(eip, through);
+                self.ins.push(one);
+                eip = one.next();
+            }
         }
     }
-    Ok((region, left))
+}
+
+/// A region's targets with room for those of the callees' copies (`sites.rs`): a site's own list
+/// may stand beside the one it was formed with.
+pub fn with_room(arena: &mut Arena, from: &[u64]) -> Vek<u64> {
+    let mut targets = arena.list(2 * from.len() + 16 * SITE_BLOCKS as usize + 64);
+    from.iter().for_each(|&target| { targets.push(target); });
+    targets
 }
 
 fn filled<E: Copy>(t: T<E>) -> Vek<E> {

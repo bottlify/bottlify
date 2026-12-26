@@ -21,7 +21,7 @@ const HAS_CODE: i32 = 2;
 const WATCH: i32 = 4;
 const WRITTEN: i32 = 64;
 /// A frame entry's bits under its delta.
-const FRAME_ENTRY_BITS: i32 = 0xffff;
+pub const FRAME_ENTRY_BITS: i32 = 0xffff;
 const FRAME_CHECK: i32 = 1;
 const FRAME_SEAM: i32 = 2;
 const NOT_CLOSED: i32 = FRAME_CHECK | 4 | 8 | 16;

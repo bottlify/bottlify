@@ -20,6 +20,7 @@
 #![no_std]
 
 mod arena;
+mod batch;
 mod body;
 mod compares;
 mod config;
@@ -50,12 +51,13 @@ mod summary;
 #[rustfmt::skip]
 mod tables;
 mod told;
+mod transfer;
 mod x87;
 mod x87_plan;
 mod x87_precise;
 mod x87_stack;
 
-use arena::{Arena, T};
+use arena::{Arena, Vek, T};
 use shape::Region;
 use core::ptr::{addr_of, addr_of_mut};
 
@@ -72,10 +74,16 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
-/// Leaves a region whose tables pass the room, from wherever that is met: JavaScript reads why.
+/// Leaves a region whose tables pass the room.
 #[cold]
 pub(crate) fn out_of_room() -> ! {
-    unsafe { (*addr_of_mut!(OUT))[0] = Why::Room as u32 };
+    leave(Why::Room)
+}
+
+/// Leaves a region from wherever it is being made: JavaScript reads why.
+#[cold]
+pub(crate) fn leave(why: Why) -> ! {
+    unsafe { (*addr_of_mut!(OUT))[0] = why as u32 };
     core::arch::wasm32::unreachable()
 }
 
@@ -94,6 +102,8 @@ pub enum Why {
     Shape = 4,
     /// A table past its room.
     Room = 5,
+    /// More ways out of a function than are noted (`EXITS_MOST`).
+    Ways = 6,
 }
 
 /// The answer's words, which JavaScript reads: why, the place it was refused
@@ -114,6 +124,98 @@ static mut CONFIG: [u32; config::WORDS] = [0; config::WORDS];
 #[no_mangle]
 pub extern "C" fn config_at() -> *mut u32 {
     addr_of_mut!(CONFIG) as *mut u32
+}
+
+/// The module being made, what it is told and what it answers.
+static mut BATCH: Option<batch::Batch> = None;
+static mut MODULE: [u32; batch::WORDS] = [0; batch::WORDS];
+static mut MADE: [u32; 3] = [0; 3];
+
+/// Where the words of a batch's module go (`batch.rs`).
+#[no_mangle]
+pub extern "C" fn module_at() -> *mut u32 {
+    addr_of_mut!(MODULE) as *mut u32
+}
+
+/// Where what a call about the module answers besides lies: three words.
+#[no_mangle]
+pub extern "C" fn module_made() -> *const u32 {
+    addr_of!(MADE) as *const u32
+}
+
+/// Begins a batch's module in the `bytes` at `at`, 4 bytes aligned and its own till `module_end`,
+/// as `module_at`'s words and the configuration's say; writes the configuration's indices.
+/// Answers the index of the first region's function.
+#[no_mangle]
+pub extern "C" fn module_begin(at: *mut u8, bytes: usize) -> u32 {
+    let (arena, words) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(CONFIG)) };
+    arena.clear();
+    let made = batch::Batch::begin(at, bytes, unsafe { &*addr_of!(MODULE) }, words, arena);
+    let first = made.next();
+    unsafe { BATCH = Some(made) };
+    first
+}
+
+fn module() -> &'static mut batch::Batch {
+    unsafe { (*addr_of_mut!(BATCH)).as_mut() }.unwrap_or_else(|| unreachable!())
+}
+
+/// The module's room is longer now, from the same place.
+#[no_mangle]
+pub extern "C" fn module_grow(bytes: usize) {
+    module().grow(bytes);
+}
+
+/// Takes the functions of the region emitted last (`emit_formed`, `emit_kept`), a job's of the
+/// region at `entry`: the first one's index, the lengths of its own code and its copies' in
+/// `module_made`; or 0 where the room is short, nothing taken.
+#[no_mangle]
+pub extern "C" fn module_add(job: u32, entry: u32) -> u32 {
+    let (module, out) = (module(), unsafe { &*addr_of!(OUT) });
+    let first = module.add(out);
+    if first != 0 {
+        module_region(job, entry, (out[14] == 2) as u32, module.shape.hashed as u32);
+    }
+    first
+}
+
+/// Room for a function of another's making: its bytes, declarations before the code, its hints
+/// and the places it calls at, counted from its first byte. Answers its index, and in
+/// `module_made` where the three go; or 0 where the room is short.
+#[no_mangle]
+pub extern "C" fn module_put(kind: u32, length: usize, hints: usize, calls: usize) -> u32 {
+    let index = module().put(kind, length, hints, calls);
+    if index != 0 {
+        unsafe { MADE = module().places() };
+    }
+    index
+}
+
+/// Says the last function is a job's, of the region at `entry`; or, `two`, the last two its own
+/// and its copies', `own_first` as they lie. Their codes' lengths are in `module_made`.
+#[no_mangle]
+pub extern "C" fn module_region(job: u32, entry: u32, two: u32, own_first: u32) {
+    let lengths = module().region(job, entry, two != 0, own_first != 0);
+    unsafe { (&mut *addr_of_mut!(MADE))[..2].copy_from_slice(&lengths) };
+}
+
+/// Ends the module of a batch of so many jobs: 0, and where it lies and its length in
+/// `module_made`, room for a record's header before it; or how many bytes the room is short of,
+/// to be grown by and ended again.
+#[no_mangle]
+pub extern "C" fn module_end(jobs: u32) -> usize {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    arena.clear();
+    match module().end(arena, jobs) {
+        Ok([at, length]) => {
+            unsafe {
+                BATCH = None;
+                (&mut *addr_of_mut!(MADE))[..2].copy_from_slice(&[at, length]);
+            }
+            0
+        }
+        Err(short) => short,
+    }
 }
 
 /// Readies the room for a region JavaScript formed: `words` that tell it, then `bytes` of its
@@ -222,6 +324,75 @@ pub extern "C" fn emit_kept(copies: u32) -> u32 {
     out[0] = why as u32;
     out[1] = detail;
     out[0]
+}
+
+/// A region held: its records are made again of the bytes read of it as it is emitted, which take
+/// a tenth of their room; and its calls of import stubs, an address and the slot.
+#[derive(Clone, Copy)]
+pub struct Held {
+    region: Region,
+    through: T<[u32; 2]>,
+}
+
+/// Keeps the region formed last beside those held before it, for `take_held`, while others are
+/// formed: answers where it lies, 0 where all of them would take more than `most` bytes. What was
+/// told of it besides (`formed_at`) is gone.
+#[no_mangle]
+pub extern "C" fn hold(most: usize) -> u32 {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    let region = kept(arena);
+    unsafe { KEPT = None };
+    let calls = region.ins.items().iter().filter(|one| one.stub);
+    let mut through: Vek<[u32; 2]> = Vek { t: arena.aside(calls.clone().count()), n: 0 };
+    calls.for_each(|call| { through.push([call.eip, call.ops[0].value]); });
+    arena.let_down();
+    let from = arena.mark();
+    // Each goes down over what lay before it, in the order they lie in.
+    let held = Held {
+        region: Region {
+            blocks: arena.settle(region.blocks),
+            source_bytes: arena.settle(region.source_bytes),
+            targets: settled(arena, region.targets),
+            tables: settled(arena, region.tables),
+            table_entries: settled(arena, region.table_entries),
+            sources: settled(arena, region.sources),
+            ins: Vek::none(), pages: Vek::none(), reads: Vek::none(), granted: Vek::none(),
+            ..region
+        },
+        through: arena.settle(through.t),
+    };
+    let mut at: T<Held> = arena.room(1);
+    at[0] = held;
+    if arena.mark() > most {
+        arena.back_to(from);
+        return 0;
+    }
+    arena.keep(true);
+    at.address()
+}
+
+fn settled<E: Copy>(arena: &mut Arena, list: Vek<E>) -> Vek<E> {
+    Vek { t: arena.settle(list.t.part(0, list.n)), n: list.n }
+}
+
+/// Gives back what the regions held took: none of them is emitted after.
+#[no_mangle]
+pub extern "C" fn let_go() {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    unsafe { KEPT = None };
+    arena.keep(false);
+}
+
+/// Makes a region held the one `emit_kept` emits.
+#[no_mangle]
+pub extern "C" fn take_held(at: *const Held) {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    let Held { mut region, through } = unsafe { *at };
+    arena.clear();
+    region.targets = form::with_room(arena, region.targets.items());
+    let text = form::Text::Read { spans: region.sources.t, bytes: region.source_bytes };
+    region.decode(arena, text, through.items());
+    unsafe { KEPT = Some((region, arena.mark())) };
 }
 
 /// Tells the region formed last to JavaScript, which emits it where this one has no code for it:
