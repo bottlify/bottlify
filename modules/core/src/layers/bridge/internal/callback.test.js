@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCallbacks } from './callback.js';
 import { answerSoon } from '../../../process/run-waits.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /** Where a thread goes on, as the kernel takes it: read at once. @param {Record<string, any>} where */
@@ -837,4 +838,66 @@ test('where a thread was sent goes with the call it was in: left by an exception
         made.suspended(other, { ...inner });
         made.finish(other, 3);
         assert.deepEqual(resumed.at(-1), ['thread-3', { eip: 0x50, esp: 0x40, returnValue: 3 }]);
+    });
+
+test('a routine called back has the frame record of one that returned, and never one still in use',
+    async()=>{
+        const worker = /** @type {any} */ (thread('main'));
+        const threads = [worker];
+        const regs = /** @type {Record<string, number>} */ ({ esp: 0x9000, eip: 0, ecx: 0 });
+        const made = createCallbacks({
+            cpu: { readReg32: (/** @type {string} */ name)=>regs[name], bits: ()=>32,
+                writeReg32: (/** @type {string} */ name, /** @type {number} */ value)=>{
+                    regs[name] = value;
+                },
+                stackPointer: ()=>regs.esp,
+                setStackPointer: (/** @type {number} */ esp)=>{ regs.esp = esp; } },
+            kernel: { threads: ()=>threads },
+            memory: { writeU32: ()=>{} },
+            reserveTrap: ()=>({ id: 1, address: SENTINEL }),
+        });
+        made.reserve();
+        const frames = ()=>worker.callbackFrames;
+        /** @type {string[]} */
+        const answers = [];
+        /** @param {number} entry @param {(value: number) => void} onReturn */
+        const start = (entry, onReturn)=>made.callNow({ thread: worker, entry, args: [entry],
+            stackAtRest: 0x9000, by: 'USER32.dll!SendMessageA', onReturn });
+        /** The routine returns, its argument popped. @param {number} value */
+        const back = value=>{
+            regs.ecx = value;
+            regs.esp += 8;
+            return made.returned(worker);
+        };
+        // The first one's answer sends the thread into the second at once, as a call's steps do.
+        /** @type {any} */
+        let first = null;
+        start(0x401000, value=>{
+            answers.push(`first ${value}`);
+            start(0x402000, other=>void answers.push(`second ${other}`));
+            assert.notEqual(frames().last(), first, 'its own is not given back yet');
+        });
+        first = frames().last();
+        assert.equal(back(7), true);
+        assert.equal(back(8), true);
+        assert.equal(back(9), false, 'and none is left');
+        assert.deepEqual(answers, ['first 7', 'second 8']);
+        const given = new Set();
+        for (let n = 0; n < 4; n++)
+        {
+            start(0x403000 + n, ()=>{});
+            given.add(frames().last());
+            assert.equal(frames().last().entry, 0x403000 + n);
+            back(0);
+        }
+        assert.ok(given.size === 1 && [...given][0].settle === null, 'one record, holding nothing');
+        const call = { thread: worker, entry: 0x401000, args: [1], stackAtRest: 0x9000, by: 'x',
+            onReturn: ()=>{} };
+        const bytes = await bytesPerCall(()=>{
+            made.callNow(call);
+            back(0);
+        }, { calls: 5000 });
+        // 16 of its own; the walk of the threads is an iterator here, other tests having given
+        // lists of other kinds. 512 before.
+        assert.ok(bytes < 200, `${bytes} bytes a routine called back`);
     });

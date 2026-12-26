@@ -11,6 +11,7 @@ import {
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
 import { roomDenied } from '../../../system/byte-range.js';
+import { KeptList } from '../../../system/kept-list.js';
 import {
     argBytesOf, isDeclared, noRoomFor, placesByHand, shapeOf,
 } from '../../../system/signature.js';
@@ -155,7 +156,8 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     mismatches: number, ms: number } | null} hookStats
  * @property {boolean} readsError
  * @property {number[] & { high?: number[] }} args  A waiting call keeps both halves.
- * @property {(number[] & { high?: number[] })[]} spareArgs  Those of calls that waited, answered.
+ * @property {KeptList<number[] & { high?: number[] }> | null} spareArgs  Those of calls that
+ *     waited, answered; null while none has.
  * @property {number} kept          How many of them the ring keeps.
  * @property {number} writer
  *     Where the memory layer charges what this call writes into the guest,
@@ -738,8 +740,8 @@ class Dispatcher {
          * @type {(CallFrame | null | undefined)[]}
          */
         this.frames = [null];
-        /** Those of calls that waited and were answered. @type {CallFrame[]} */
-        this.spareFrames = [];
+        /** Those of calls that waited and were answered. @type {KeptList<CallFrame>} */
+        this.spareFrames = new KeptList();
         this.depth = 0;
         /**
          * The high half of the answer the handler running now gives, when it
@@ -1343,7 +1345,7 @@ class Dispatcher {
         // The handler can still read its arguments and frame after another
         // thread has entered the same function.
         frame.args = args;
-        entry.args = entry.spareArgs.pop() ?? argumentArray(args.length);
+        entry.args = entry.spareArgs?.pop() ?? argumentArray(args.length);
         this.frames[this.depth] = this.spareFrames.pop();
         if (this.suspend === null)
         {
@@ -1367,7 +1369,7 @@ class Dispatcher {
         const { entry, args } = frame;
         if (entry !== null && args !== null)
         {
-            entry.spareArgs.push(args);
+            (entry.spareArgs ??= new KeptList()).push(args);
             this.spareFrames.push(frame);
             frame.thread = frame.entry = frame.args = null;
             frame.sent = undefined;
@@ -1951,7 +1953,7 @@ class Dispatcher {
             plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
                 numbers, dwords }),
             args: argumentArray(site ? 8 : stackWords + registerArgs),
-            spareArgs: [],
+            spareArgs: null,
             kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,
             undeclared: fn.undeclared === true && words > 0,
