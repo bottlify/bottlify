@@ -3777,9 +3777,9 @@ function refuseNoSpace(options){
 /** What a 32-bit program addresses of its own: the user half of its 4 GiB. */
 const GUEST_SPACE = 2 ** 31;
 
-/** The RAM below the homes of a flat process's memory, a quarter of a smaller bottle's: Cellar
- * keeps it for what never moves, as the translator's tables. */
-const HOMES_AT = 128 << 20;
+/** The smallest bottle whose RAM has places enough for a program's memory (`flatBytesOf`): where
+ * they begin in it is Cellar's to say (`run.window`). */
+const FLAT_LEAST = 512 << 20;
 
 /** Where a program moved from the heap's span ends at most (`programImage`): a larger one moves
  * everything above it, and gains nothing. */
@@ -3799,10 +3799,8 @@ export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
     {
         return 0;
     }
-    const homes = Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
     // Past 4 GiB every address would be a memory64's.
-    return hot <= 2 ** 32 && (homes === GUEST_SPACE || hot >= 4 * HOMES_AT)
-        ? GUEST_SPACE : 0;
+    return hot >= FLAT_LEAST && hot <= 2 ** 32 ? GUEST_SPACE : 0;
 }
 
 /** What the run's cache keeps of a bottle a program fills: Doom 3 has 1.5 MB of translations live

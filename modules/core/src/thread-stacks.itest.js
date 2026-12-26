@@ -102,32 +102,38 @@ test('300 MiB of a program in a bottle of 512 lie in places of their own', async
     assert.ok(elsewhere < 48, `${elsewhere} frames of ${frameRuns.mapped} away from home`);
 });
 
-test('a loop over all a program has up to 0x19000000, past its places in 512 MiB, is never'
-    + ' forced on by the interpreter', async t=>{
-    const [TOP, TURNS] = [0x19000000, 40];
-    const executable = buildExe({ codeSize: 0x200,
-        imports: { 'KERNEL32.dll': ['VirtualAlloc', 'ExitProcess'] },
-        code: ({ iat })=>{
-            const ask = [0x6a, 4, 0x68, ...u32(0x3000), 0x68, ...u32(MIB), 0x6a, 0,
-                0xff, 0x15, ...u32(iat('VirtualAlloc')), 0x85, 0xc0, 0x74, 7, //  test; jz walk
-                0x3d, ...u32(TOP - MIB)]; //                    cmp eax, the last MiB below it
-            // L: mov al, [edx]; add al, [edx + 1]; mov [edx + 2], al; add edx, 64; cmp edx, TOP
-            const walk = [0x8a, 0x02, 0x02, 0x42, 1, 0x88, 0x42, 2, 0x83, 0xc2, 64,
-                0x81, 0xfa, ...u32(TOP)];
-            const turn = [0xba, ...u32(TOP - 0x10000000), ...walk, 0x72, -(walk.length + 2) & 0xff];
-            return [...ask, 0x72, -(ask.length + 2) & 0xff, 0x89, 0xc7, 0xbe, ...u32(TURNS),
-                ...turn, 0x4e, 0x75, -(turn.length + 3) & 0xff, // dec esi; jnz the walk
-                0x57, 0xff, 0x15, ...u32(iat('ExitProcess'))];
-        } });
-    const app = await createApp({ executable, memorySize: 512 * MIB, pageFile: false });
-    t.after(()=>app.dispose());
-    const last = await app.run({ timeoutMs: 100_000 }) >>> 0;
-    assert.ok(last >= TOP - MIB && last < TOP + MIB, `the last block at 0x${last.toString(16)}`);
-    const { cork } = (await app.debug.tables())
-        .find((/** @type {any} */ one)=>one.name === 'cpu').metrics;
-    const elsewhere = cork.frameRuns.mapped - cork.frameRuns.home;
-    t.diagnostic(`${elsewhere} frames away from home, ${cork.forcedSteps} steps forced,`
-        + ` ${cork.untranslatedBy.held} left held, ${cork.tabled} regions by the table`);
-    assert.ok(elsewhere >= 256 && elsewhere < 320, `${elsewhere} frames away from home`);
-    assert.ok(cork.forcedSteps < 100, `${cork.forcedSteps} steps forced`);
-});
+for (const { TOP, past } of [{ TOP: 0x19000000, past: 0 }, { TOP: 0x1d000000, past: 256 }])
+{
+    test(`a loop over all a program has up to 0x${TOP.toString(16)} in 512 MiB, ${past} frames`
+        + ' of it past its places, is never forced on by the interpreter', async t=>{
+        const TURNS = 40;
+        const executable = buildExe({ codeSize: 0x200,
+            imports: { 'KERNEL32.dll': ['VirtualAlloc', 'ExitProcess'] },
+            code: ({ iat })=>{
+                const ask = [0x6a, 4, 0x68, ...u32(0x3000), 0x68, ...u32(MIB), 0x6a, 0,
+                    0xff, 0x15, ...u32(iat('VirtualAlloc')), 0x85, 0xc0, 0x74, 7, //  test; jz walk
+                    0x3d, ...u32(TOP - MIB)]; //                    cmp eax, the last MiB below it
+                // L: mov al, [edx]; add al, [edx + 1]; mov [edx + 2], al; add edx, 64;
+                // cmp edx, TOP; jb L
+                const walk = [0x8a, 0x02, 0x02, 0x42, 1, 0x88, 0x42, 2, 0x83, 0xc2, 64,
+                    0x81, 0xfa, ...u32(TOP)];
+                const turn = [0xba, ...u32(TOP - 0x10000000), ...walk,
+                    0x72, -(walk.length + 2) & 0xff];
+                return [...ask, 0x72, -(ask.length + 2) & 0xff, 0x89, 0xc7, 0xbe, ...u32(TURNS),
+                    ...turn, 0x4e, 0x75, -(turn.length + 3) & 0xff, // dec esi; jnz the walk
+                    0x57, 0xff, 0x15, ...u32(iat('ExitProcess'))];
+            } });
+        const app = await createApp({ executable, memorySize: 512 * MIB, pageFile: false });
+        t.after(()=>app.dispose());
+        const last = await app.run({ timeoutMs: 100_000 }) >>> 0;
+        assert.ok(last >= TOP - MIB && last < TOP + MIB,
+            `the last block at 0x${last.toString(16)}`);
+        const { cork } = (await app.debug.tables())
+            .find((/** @type {any} */ one)=>one.name === 'cpu').metrics;
+        const elsewhere = cork.frameRuns.mapped - cork.frameRuns.home;
+        t.diagnostic(`${elsewhere} frames away from home, ${cork.forcedSteps} steps forced,`
+            + ` ${cork.untranslatedBy.held} left held, ${cork.tabled} regions by the table`);
+        assert.ok(elsewhere >= past && elsewhere < past + 64, `${elsewhere} frames away from home`);
+        assert.ok(cork.forcedSteps < 100, `${cork.forcedSteps} steps forced`);
+    });
+}
