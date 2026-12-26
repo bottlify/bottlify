@@ -67,6 +67,9 @@ export class DeviceBuffer {
         this.pool = pool;
         this.fvf = fvf;
         this.format = format;
+        // Set after none, the field keeps the address as the object it is past 1 GiB and hands
+        // on that one: kept as a number alone, it was made anew at each read, some a draw.
+        this.base = /** @type {any} */ (null);
         this.base = home.allocate(length, true, bufferKind(pool, usage));
         /** Its first one and the spares (`AddStorage`). */
         this.storages = [this.base];

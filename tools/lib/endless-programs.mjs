@@ -119,6 +119,13 @@ export const ENDLESS = {
     // The same where a big game's memory lies: past 1 GiB each address is a number V8 boxes.
     'd3d9-scene-high': { program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96,
         materials: 4, high: true }), graphics: true, settle: 9000 },
+    // The same in a level loaded whole, most of it not looked at yet.
+    'd3d9-level': {
+        program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96, materials: 4,
+            high: true, dynamics: 16, unseen: 300 }),
+        graphics: true,
+        settle: 9000,
+    },
     'd3d9-high': { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true,
         high: true }), graphics: true },
 };

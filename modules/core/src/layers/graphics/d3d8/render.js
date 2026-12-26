@@ -5533,10 +5533,25 @@ export function createRenderer(options){
         {
             return 1;
         }
-        let instanced = false;
-        for (const [stream, frequency] of frequencies)
+        const streams = marksOf(model)?.streams.version;
+        if (streams === undefined || streams !== instancesKept.streams)
         {
-            if (stream !== 0 && (frequency & STREAMSOURCE_INSTANCEDATA) !== 0)
+            instancesKept.count = instancesNamed(frequencies);
+            instancesKept.streams = streams;
+        }
+        return instancesKept.count;
+    };
+    /** The last answer of `instancesOf`, and the streams' version it is of: a state block that has
+     * the frequencies leaves all sixteen set, and every draw after it asks. */
+    const instancesKept = { count: 1, streams: /** @type {number | undefined} */ (undefined) };
+
+    /** @param {Map<number, number>} frequencies */
+    const instancesNamed = frequencies=>{
+        let instanced = false;
+        for (let stream = 1; stream < PROGRAM_STREAMS; stream++)
+        {
+            const frequency = frequencies.get(stream) ?? 1;
+            if ((frequency & STREAMSOURCE_INSTANCEDATA) !== 0)
             {
                 if ((frequency & STREAMSOURCE_COUNT) !== 1)
                 {

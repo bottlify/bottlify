@@ -13,6 +13,7 @@ import { bytesAllocatedBy, settledBytes } from '../opengl/allocation.fixture.js'
 import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { createWriteStamps } from './write-stamps.js';
+import { heapPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createPort, verifyGuestRange } from '../../../system/port.js';
 import { liesIn } from '../../../system/buffer-now.js';
 import { GuestSpan } from '../internal/guest-span.js';
@@ -1011,4 +1012,80 @@ test('a read of a frame out on the disk no call was lent is said apart from one 
             + ' read as zeros',
         '4 bytes at 0x38000 a call reads lie in no memory of the program: read as zeros',
     ]);
+});
+
+/**
+ * A played memory whose lends are numbers alone, for what a call costs of its own.
+ * @param {number} base
+ */
+const countedLends = base=>{
+    const ended = { done: /** @type {number[]} */ ([]), released: /** @type {number[]} */ ([]) };
+    const lends = { begin: ()=>16, readInto: ()=>{}, readBegun: ()=>true, figures: ()=>({}),
+        done: (/** @type {number} */ lend)=>void ended.done.push(lend),
+        release: (/** @type {number} */ lend)=>void ended.released.push(lend) };
+    const quiet = { ...lends, done: ()=>{}, release: ()=>{} };
+    /** @param {any} by */
+    const over = by=>createInPlace({ takesIn: true, forward: ()=>{},
+        borrower: /** @type {any} */ ({ lends: by, from: 0,
+            memory: ()=>new Uint8Array(1 << 17), stamps: { mark: ()=>{}, watch: ()=>({}) },
+            placed: (/** @type {number} */ address)=>address - base }) });
+    return { ended, told: over(lends), quiet: over(quiet) };
+};
+
+test('what a device takes in of a call makes nothing, however many lends wait and however high they'
+    + ' lie', async()=>{
+    // Past 2^31, where node makes an object of a number, as Chrome does past 2^30.
+    for (const base of [0x10000000, 0xa0000000, 2 ** 33])
+    {
+        for (const waiting of [0, 20, 300])
+        {
+            const memory = countedLends(base).quiet;
+            for (let k = 0; k < waiting; k++)
+            {
+                memory.ahead(k, base + 0x4000000 + k * 0x20000, 4096);
+            }
+            const watch = /** @type {any} */ (memory.watch(base, 16));
+            /** @type {number[]} */
+            const out = [];
+            // Among other values a number is an object already: the test hands over none it makes.
+            /** @type {any[]} */
+            const at = ['', '', '', ''];
+            at.forEach((_, k)=>{
+                at[k] = base + k * 0x3000;
+            });
+            const call = ()=>{
+                for (let k = 0; k < at.length; k++)
+                {
+                    memory.take(5000 + k, at[k], 4096);
+                }
+                for (let k = 0; k < at.length; k++)
+                {
+                    watch.brought(at[k], 4096, out);
+                    memory.tookIn(at[k], 4096);
+                }
+                memory.unlend();
+            };
+            // 19,200 bytes over 300 lends, 192 over none, while each lend kept made a number.
+            const bytes = await heapPerCall(call, { calls: 5000 });
+            assert.ok(bytes < 40, `${bytes} bytes a call, ${waiting} waiting at ${base}`);
+        }
+    }
+});
+
+test('a lend read before others are taken in is done with the call, and one not read waits', ()=>{
+    const { ended, told: memory } = countedLends(0);
+    const watch = /** @type {any} */ (memory.watch(0, 16));
+    memory.ahead(1, 0x10000, 64);
+    memory.ahead(2, 0x20000, 64);
+    memory.take(3, 0x30000, 64);
+    memory.take(4, 0x40000, 64);
+    memory.readBytes(0x10000, 4);
+    watch.brought(0x40000, 64, []);
+    memory.tookIn(0x40000, 64);
+    assert.deepEqual(ended, { done: [], released: [4] });
+    memory.unlend();
+    assert.deepEqual(ended, { done: [1], released: [4, 3] });
+    memory.readBytes(0x20000, 4);
+    memory.unlend();
+    assert.deepEqual(ended, { done: [1, 2], released: [4, 3] });
 });

@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "3755657f8",
+  "commit": "66bd55d85",
   "node": "v24.24.0",
   "browser": "Chrome/159.0.8154.112"
  },
@@ -1129,6 +1129,63 @@
    "audio": {
     "sites": {},
     "numbers": 0
+   }
+  },
+  "d3d9-level": {
+   "engine": {
+    "sites": {
+     "(anonymous) modules/core/src/process/libraries.js": 6.29,
+     "(anonymous) modules/core/src/process/run-waits.js": 160,
+     "(no JS caller)": 56.2,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 123,
+     "called modules/core/src/layers/graphics/remote/channel.js": 120,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 59.7,
+     "describeEvent modules/core/src/process/libraries.js": 8.36,
+     "enterRegion modules/cork/src/emit/module.js": 10.6,
+     "fault modules/cork/src/interp-wasm.js": 544,
+     "interfaceFor modules/core/src/layers/bridge/com-seam.js": 31.3,
+     "look modules/core/src/process/run-waits.js": 151,
+     "lookAsync cellar/src/bell.js": 146,
+     "pageMarksOf modules/core/src/layers/graphics/webgpu/internal/changed.js": 1420,
+     "readUnits cellar/src/text.js": 17.7,
+     "receive modules/core/src/layers/graphics/remote/channel.js": 68.9,
+     "record modules/core/src/layers/bridge/com-seam.js": 25,
+     "run modules/core/src/process/controller.js": 198,
+     "settle modules/core/src/layers/graphics/seam/shadow.js": 804,
+     "settleLater modules/core/src/layers/bridge/module.js": 59.2,
+     "settleRenamed modules/core/src/layers/graphics/seam/shadow.js": 591,
+     "settledLater modules/core/src/layers/graphics/seam/shadow.js": 130,
+     "sleptAsync cellar/src/bell.js": 119,
+     "soon modules/core/src/layers/graphics/remote/channel.js": 268,
+     "takeCounts modules/core/src/layers/graphics/remote/replay.js": 92.2,
+     "value modules/core/src/layers/graphics/remote/wire.js": 97,
+     "wokenHere cellar/src/bell.js": 51.2
+    },
+    "sometimes": {
+     "refused modules/core/src/layers/graphics/remote/connect.js": 7.26,
+     "report modules/core/src/app.js": 7.99
+    },
+    "numbers": 31800,
+    "waits": 1,
+    "numbersWaits": 1
+   },
+   "graphics": {
+    "sites": {
+     "(anonymous) modules/core/src/layers/graphics/remote/channel.js": 25.1,
+     "(no JS caller)": 178,
+     "came modules/core/src/layers/graphics/webgpu/internal/occlusion-rooms.js": 118,
+     "counted modules/core/src/layers/graphics/remote/channel.js": 67.1,
+     "held modules/core/src/layers/graphics/remote/counted.js": 133,
+     "heldCounts modules/core/src/layers/graphics/remote/replay.js": 180,
+     "lookAsync cellar/src/bell.js": 211,
+     "occlusionResult modules/core/src/layers/graphics/d3d8/render.js": 60,
+     "present modules/core/src/layers/graphics/d3d8/render.js": 65.8,
+     "read modules/core/src/layers/graphics/webgpu/internal/occlusion-rooms.js": 50.4,
+     "sleptAsync cellar/src/bell.js": 135,
+     "turned cellar/src/bell.js": 8.79,
+     "woken cellar/src/bell.js": 23.2
+    },
+    "numbers": 13200
    }
   },
   "d3d9-scene": {

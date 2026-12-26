@@ -23,8 +23,8 @@
 
 import { writeFileSync } from 'node:fs';
 import {
-    IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS, IDIRECT3DTEXTURE9_SLOTS,
-    IDIRECT3DVERTEXBUFFER9_SLOTS,
+    IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS,
+    IDIRECT3DSTATEBLOCK9_SLOTS, IDIRECT3DTEXTURE9_SLOTS, IDIRECT3DVERTEXBUFFER9_SLOTS,
 } from '../../modules/core/src/layers/graphics/d3d9/interfaces.js';
 import { isMain } from '../lib/common.mjs';
 import { at, held, u32, widthProgram } from './width-program.mjs';
@@ -82,18 +82,23 @@ const materialShader = k=>[PIXEL_SHADER[0], 0x05000051, 0xa00f0001, floatBits(k)
 
 /**
  * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean,
- *     kinds?: number, textures?: number, materials?: number }} [shape]
+ *     kinds?: number, textures?: number, materials?: number,
+ *     dynamics?: number, unseen?: number }} [shape]
  *     `draws` a pass, by the whole `kinds`: the quads the dynamic buffer holds too; `materials`,
- *     how many pixel shaders the draws go round
+ *     how many pixel shaders the draws go round; `dynamics`, how many dynamic buffers their
+ *     moving vertices lie in; `unseen`, textures written and never drawn, as most of a level
+ *     loaded is: what each was lent waits at the graphics worker for good
  * @returns {Uint8Array}
  */
 export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
-    high = false, kinds = 12, textures: count = 8, materials = 1 } = {})
+    high = false, kinds = 12, textures: count = 8, materials = 1,
+    dynamics = 1, unseen = 0 } = {})
 {
     const textures = Array.from({ length: count }, (_, k)=>`texture${k}`);
     const shaders = Array.from({ length: materials }, (_, k)=>`ps${k}`);
-    const pointers = ['window', 'direct3d', 'device', 'back', 'scene', 'sceneTexture', 'moving',
-        'skins', 'still', 'indices', 'vs', 'query', ...shaders, ...textures];
+    const moving = Array.from({ length: dynamics }, (_, k)=>`moving${k}`);
+    const pointers = ['window', 'direct3d', 'device', 'back', 'scene', 'sceneTexture', ...moving,
+        'skins', 'still', 'indices', 'vs', 'query', 'unseen', 'states', ...shaders, ...textures];
     return widthProgram(32, {
         reserve,
         high,
@@ -155,8 +160,8 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             at('sceneTexture'), 0);
         w.method('sceneTexture', texture('GetSurfaceLevel'), [0, at('scene')]);
         checked();
-        made('CreateVertexBuffer', kinds * 4 * STRIDE, DYNAMIC | WRITE_ONLY, 0, DEFAULT_POOL,
-            at('moving'), 0);
+        moving.forEach(name=>made('CreateVertexBuffer', kinds * 4 * STRIDE, DYNAMIC | WRITE_ONLY,
+            0, DEFAULT_POOL, at(name), 0));
         made('CreateVertexBuffer', kinds * 4 * STRIDE, DYNAMIC | WRITE_ONLY, 0, DEFAULT_POOL,
             at('skins'), 0);
         made('CreateVertexBuffer', kinds * 4 * STRIDE, WRITE_ONLY, 0, MANAGED, at('still'), 0);
@@ -175,6 +180,18 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             }
             w.method(name, texture('SetLOD'), [k % 3]);
         });
+        for (let k = 0; k < unseen; k++)
+        {
+            made('CreateTexture', 32, 32, 1, 0, ARGB, MANAGED, at('unseen'), 0);
+            w.method('unseen', texture('LockRect'), [0, at('locked'), 0, 0]);
+            w.method('unseen', texture('UnlockRect'), [0]);
+        }
+        if (unseen > 0)
+        {
+            // What a state block binds the engine cannot say: every texture written is lent for it.
+            made('CreateStateBlock', 1, at('states'));
+            w.method('states', slotIn(IDIRECT3DSTATEBLOCK9_SLOTS, 'Apply'), []);
+        }
         made('CreateQuery', OCCLUSION, at('query'));
         made('CreateVertexShader', at('vertexCode'), at('vs'));
         shaders.forEach(name=>made('CreatePixelShader', at(`${name}Code`), at(name)));
@@ -201,12 +218,13 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             for (let kind = 0; kind < kinds; kind++)
             {
                 const moves = kind % 2 === 0;
+                const from = moves ? moving[kind / 2 % dynamics] : 'still';
                 if (moves)
                 {
-                    fill('moving', kind * 4 * STRIDE, VERTICES, kind === 0 ? DISCARD
+                    fill(from, kind * 4 * STRIDE, VERTICES, kind / 2 < dynamics ? DISCARD
                         : NO_OVERWRITE);
                 }
-                device('SetStreamSource', 0, held(moves ? 'moving' : 'still'),
+                device('SetStreamSource', 0, held(from),
                     kind % 4 < 2 ? 0 : kind * 4 * STRIDE, STRIDE);
                 // A fraction that differs from draw to draw.
                 const constant = 'constants';
