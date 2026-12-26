@@ -18,6 +18,7 @@ import { fakeTranslator } from '../testing/fake-translator.fixture.js';
 import { relinkBatch } from './emit-built.js';
 import { tablesSize } from './layout.js';
 import { growElsewhere } from '../../../core/src/system/memory-reach.fixture.js';
+import { batchWords, readRequest } from './batch-record.js';
 import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 import { resultsOf } from '../testing/batch-results.fixture.js';
@@ -418,8 +419,10 @@ test('a silent loan names the current job and a late answer cannot read its work
             m.runtime.noteHot(address, 0, address === 0x2000 ? 8 : 2);
         }
         await translateUntil(m, ()=>fake.batches.length > 0);
-        const [{ id, record }] = fake.batches;
-        assert.equal(record.count, 2);
+        const [sent] = fake.batches;
+        const { id, relink } = readRequest(batchWords({ memory: run.memory, at: space,
+            bytes: WORKER_WORKSPACE_BYTES }), sent, { maxBlocks: 128 }, run.memory);
+        assert.equal(relink.jobs.length, 2);
         assert.equal(Atomics.load(progress, 0), 0);
         for (let job = 1; job <= 2; job++)
         {
@@ -432,8 +435,8 @@ test('a silent loan names the current job and a late answer cannot read its work
         const { refusedWhy } = /** @type {any} */ (m.runtime.diagnostics());
         assert.match(Object.keys(refusedWhy).join(), /silent at 3000/);
         assert.equal(returned, false);
-        fake.say({ id, get record(){
-            return { get count(){ throw new Error('read a cancelled record'); } };
+        fake.say({ batch: id, get tail(){
+            throw new Error('read a cancelled record');
         } });
         assert.ok(m.runtime.entryOf(0x3000) < 0);
     }

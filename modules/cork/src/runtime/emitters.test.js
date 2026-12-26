@@ -10,7 +10,7 @@ import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { WORKER_WORKSPACE_BYTES } from '../emit/workspace.js';
 import { formRegion } from '../region.js';
-import { batchWords, readAnswer, writeRequest } from './batch-record.js';
+import { batchWords, isBatch, readAnswer, writeRequest } from './batch-record.js';
 import { rowMessage, rowOk } from './batch-rows.js';
 import { BEFORE } from '../emit-rust.js';
 import { RUST_BYTES, addEmitters, noEmitters } from './emitters.js';
@@ -58,17 +58,17 @@ test('a worker given the emitter in Rust answers the same module, and what each 
                     layout, features: { simd: true, tailCalls: true } } });
                 await once(worker, 'message');
                 const words = batchWords(workspace);
-                worker.postMessage({ id: 1, options: {}, keeps: true,
+                worker.postMessage(writeRequest(words, { id: 1, keeps: true, ownRam: true,
                     room: [new Uint8Array(memory.buffer, lent, ROOM)],
-                    record: writeRequest(words, { jobs, form, ram }) });
+                    relink: { jobs, form, ram } }));
                 let [reply] = await once(worker, 'message');
                 while (reply.alive !== undefined)
                 {
                     [reply] = await once(worker, 'message');
                 }
-                assert.ok(reply.record, reply.message);
-                const { module, rows } = readAnswer(words, reply.record);
-                return { module: Buffer.from(module), emitters: reply.emitters,
+                assert.ok(isBatch(reply), reply.message);
+                const { batch: { module, rows }, emitters } = readAnswer(words, reply, memory);
+                return { module: Buffer.from(module), emitters: /** @type {any} */ (emitters),
                     failed: jobs.map((_, k)=>(rowOk(rows, k) ? null : rowMessage(rows, k))) };
             }
             finally

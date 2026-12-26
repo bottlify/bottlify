@@ -70,6 +70,18 @@ export const hexOf = (high, low)=>String.fromCharCode(
     DIGITS[low >>> 16 & 15], DIGITS[low >>> 12 & 15], DIGITS[low >>> 8 & 15],
     DIGITS[low >>> 4 & 15], DIGITS[low & 15]);
 
+/** Eight digits of a text as a word, 0 for none there, `hexOf` read back. @param {string} digits
+ * @param {number} from @param {number} [to] */
+export function hexWord(digits, from, to = from + 8){
+    let word = 0;
+    for (let i = from; i < to && i < digits.length; i++)
+    {
+        const code = digits.charCodeAt(i) | 0x20;
+        word = word << 4 | (code > 0x39 ? code - 0x57 : code - 0x30);
+    }
+    return word;
+}
+
 /** A text in sixteen digits, both lanes over its characters. @param {string} text */
 export function digestOfText(text){
     let low = FNV_OFFSET;

@@ -13,7 +13,7 @@ import { bufferReaching } from '@bottlify/cellar';
 import { turning } from '@bottlify/cellar/advanced';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms } from './batch-rooms.js';
-import { batchWords, readAnswer, writeRequest } from './batch-record.js';
+import { batchOf, batchWords, isBatch, readAnswer, writeRequest } from './batch-record.js';
 import { anyOk } from './batch-rows.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
@@ -60,7 +60,8 @@ const AGAIN_MOST = 4;
  */
 export function createTranslators(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { clock, emitLayout, formOptions, found, leaveOut, profiling, ramOf, resumable,
+    const { cacheVersion, clock, emitLayout, formOptions, found, leaveOut, memory, profiling,
+        ramOf, resumable,
         settings, sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
     const { candidates, met, counts, noteHeld, noteWay, refused } = rt;
@@ -396,12 +397,11 @@ export function createTranslators(state){
     /**
      * A host adapter that did not acknowledge the setup still needs a self-contained request.
      * @param {Translator} translator @param {Pending} pending
-     * @param {Parameters<typeof writeRequest>[1]} relink @param {ArrayBuffer[]} transfer
+     * @param {Parameters<typeof writeRequest>[1]['relink']} relink @param {ArrayBuffer[]} transfer
      */
     const postBatch = (translator, pending, relink, transfer)=>{
         translator.pending = pending;
         const { id, store, first } = pending;
-        const version = rt.storeVersionFor(store);
         // The Rust makes a module nowhere else; for a store that keeps its bytes they are copied.
         const whole = settings.emitRust === 'alone', keeps = !borrows(store);
         const room = pending.room = whole || !keeps
@@ -414,10 +414,12 @@ export function createTranslators(state){
         translator.adapter.post(translator.words === undefined
             ? { id, relink, layout: emitLayout, features: found, room, keeps,
                 ahead: pending.ahead,
-                options: { ...fixedOptions, ...optionsNow() }, ...version }
-            : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                ...first === undefined ? {} : { first: first.request }, room, keeps,
-                ahead: pending.ahead, ...version }, transfer);
+                options: { ...fixedOptions, ...optionsNow() }, ...rt.storeVersionFor(store) }
+            : writeRequest(translator.words, { id, relink, options: optionsNow(),
+                first: first?.request, room, keeps, ahead: pending.ahead,
+                storeVersion: store === null ? undefined : cacheVersion,
+                frames: store?.lent === true, ownRam: ramOf === runOfWorkspace?.memory,
+                ownAround: memory === runOfWorkspace?.memory }), transfer);
     };
 
     /** What a worker says of the functions it compiled ahead (`compileFunctions`).
@@ -805,13 +807,15 @@ export function createTranslators(state){
                         guest: runOfWorkspace?.memory === ramOf } } }, []);
         };
         adapter.onMessage(data=>{
-            if (data?.record)
+            if (isBatch(data))
             {
-                if (!translator.pending || translator.pending.id !== data.id)
+                if (translator.words && translator.pending?.id === batchOf(data))
                 {
-                    return;
+                    onWorkerResults(translator, readAnswer(translator.words, data,
+                        runOfWorkspace?.memory));
+                    rt.sendNext();
                 }
-                data.batch = readAnswer(translator.words ?? null, data.record);
+                return;
             }
             if (data?.ready === true)
             {

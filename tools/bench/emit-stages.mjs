@@ -468,12 +468,13 @@ function workload(bits, hooks){
                 for (const item of messages)
                 {
                     const { id, request, batch, compiled } = item;
-                    const record = writeRequest(words, request);
-                    port1.postMessage({ id, record, storeVersion: CACHE_VERSION,
-                        options: { checkReads: false, flat: true, looseStacks: true } });
+                    port1.postMessage(writeRequest(words, { id, relink: request,
+                        storeVersion: CACHE_VERSION, ownRam: request.ram?.buffer
+                            === run.memory.buffer,
+                        options: { checkReads: false, flat: true, looseStacks: true } }));
                     mark('worker');
                     const start = performance.now();
-                    const asked = readRequest(words, receive().record, form);
+                    const { relink: asked } = readRequest(words, receive(), form, run.memory);
                     worker += performance.now() - start;
                     mark('');
                     if (asked.jobs.length !== request.jobs.length)
@@ -482,18 +483,16 @@ function workload(bits, hooks){
                     }
                     mark('answer');
                     const writing = performance.now();
-                    const replyRecord = writeAnswer(words, batch);
+                    const sentBack = writeAnswer(words, { id, batch, busyMs: 1, packMs: 1 });
                     answerMs += performance.now() - writing;
                     mark('');
-                    port1.postMessage({ id, record: replyRecord, compiled,
-                        busyMs: 1, compileMs: 1, packMs: 1 }, transferOf(batch));
+                    port1.postMessage(sentBack, transferOf(batch));
                     mark('executor');
                     const sent = performance.now();
-                    const reply = receive();
-                    const answer = readAnswer(words, reply.record);
+                    const { batch: answer } = readAnswer(words, receive(), run.memory);
                     executor += performance.now() - sent;
                     mark('');
-                    if (!(reply.compiled instanceof WebAssembly.Module)
+                    if (!(compiled instanceof WebAssembly.Module)
                         || answer.rows.count !== asked.jobs.length)
                     {
                         throw new Error('delivery lost a result');
