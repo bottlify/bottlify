@@ -115,12 +115,12 @@ function callsOf(seed){
     return { name: `calls${seed}`, code: bytes, at: BASE, entry: BASE, callTargets };
 }
 
-/** The reasons the Rust left regions for since `had`, but the two it has no code for whatever the
- * region. @param {[string, number][]} had */
+/** The reasons the Rust left regions for since `had`, but a profile's, which it has no code
+ * for. @param {[string, number][]} had */
 function leftSince(had){
     const earlier = new Map(had);
     return [...left()].filter(([why, times])=>times > (earlier.get(why) ?? 0)
-        && why !== 'blockProfile' && why !== 'long mode: a memory64').map(([why])=>why);
+        && why !== 'blockProfile').map(([why])=>why);
 }
 
 for (const [what, program] of /** @type {const} */ ([['only branch', branches],

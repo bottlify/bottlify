@@ -107,7 +107,8 @@ impl Emitter<'_> {
     pub fn note_made(&mut self, a: u32, c: Option<u32>) {
         self.note_asker();
         self.push_operands(a, c);
-        self.b.i32(0).i32(0).call(self.cfg.x87_invalid).drop();
+        if self.cfg.memory64 { self.b.i64(0) } else { self.b.i32(0) };
+        self.b.i32(0).call(self.cfg.x87_invalid).drop();
     }
 
     fn push_operands(&mut self, a: u32, c: Option<u32>) {

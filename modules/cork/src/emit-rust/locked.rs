@@ -7,7 +7,7 @@
 //! locked - instructions no other executor may come between, as the host's atomics; what no atomic
 //! spans is made holding the process's lock word.
 
-use crate::body::{op, Access, EMPTY, I32, LOAD_I64, STORE_I64};
+use crate::body::{op, Access, EMPTY, I32, I64, LOAD_I64, STORE_I64};
 use crate::decode::{Ins, Operand, CF, IMM, MEM, ZF};
 use crate::flags;
 use crate::integer::{load_of, store_of};
@@ -53,17 +53,24 @@ impl Emitter<'_> {
             }
         }
         let offset = self.cfg.ram_base;
-        self.atomic(kind, size, offset);
+        self.atomic_place(kind, size, offset);
     }
 
+    /// An atomic access of so many bytes at the i32 address under its values.
     fn atomic(&mut self, kind: u8, size: u8, offset: u32) {
+        let value = if size == 8 { I64 } else { I32 };
+        self.b.widen((kind != atomic::LOAD).then_some(value), kind == atomic::CMPXCHG);
+        self.atomic_place(kind, size, offset);
+    }
+
+    fn atomic_place(&mut self, kind: u8, size: u8, offset: u32) {
         let (width, align) = match size {
             1 => (2, 0),
             2 => (3, 1),
             4 => (0, 2),
             _ => (1, 3),
         };
-        self.b.byte(0xfe).at(Access(kind + width, align), offset);
+        self.b.byte(0xfe).at_place(Access(kind + width, align), offset);
     }
 
     /// The indivisible swap at the address local: `old` takes what memory held, and memory what

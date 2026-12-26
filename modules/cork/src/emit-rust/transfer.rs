@@ -10,12 +10,13 @@
 
 use crate::arena::{Arena, Vek};
 use crate::batch::Shape;
-use crate::body::{op, Access, Body, EMPTY, I32, I64, LOAD, LOAD_16U, LOAD_8U, LOAD_I64, STORE, STORE_I64};
+use crate::body::{op, Access, Body, RangeAt, Wide, EMPTY, I32, I64, LOAD, LOAD_16U, LOAD_8U, LOAD_I64,
+    STORE, STORE_I64};
 use crate::config::Config;
 use crate::memory::FRAME_ENTRY_BITS;
 use crate::module::Function;
-use crate::region::{call_stack, exit, local, PARAMS,
-    RANGE};
+use crate::region::{call_stack, exit, local, PARAMS, RANGE};
+use crate::roster::{Roster, SCRATCHES};
 
 /// A region's address goes to the slot of its 8 KiB, then to one near it (`runtime/layout.js`).
 const HASH_BLOCK: i32 = 13;
@@ -48,6 +49,7 @@ struct Own<'a> {
     shape: &'a Shape,
     /// The process's range comes in a parameter, as a region's does; else by its global.
     ranged: bool,
+    roster: Roster,
 }
 
 /// The module's own functions, in the order of their indices. `arms`: each job's function, or 0.
@@ -61,26 +63,30 @@ pub fn functions(arena: &mut Arena, cfg: &Config, shape: &Shape, arms: &[u32]) -
     for (k, _) in arms.iter().enumerate().filter(|(_, &function)| function != 0) {
         depths[k] = k as i32;
     }
-    let mut own = |arena: &mut Arena, ranged: bool, room: usize, locals: &[u8],
+    let mut own = |arena: &mut Arena, ranged: bool, params: u32, room: usize, locals: &[u8],
         write: &dyn Fn(&mut Own)|
     {
-        let b = Body::new(arena, room, 64 + arms.len());
+        let mut b = Body::new(arena, room, 64 + arms.len());
         // Long mode's registers take the parameters.
-        let mut one = Own { b, cfg, shape, ranged: ranged && cfg.width.bits == 32 };
+        let ranged = ranged && cfg.width.bits == 32;
+        let mut roster = Roster::new(arena, params, locals.len() + SCRATCHES);
+        locals.iter().for_each(|&kind| { roster.push(kind); });
+        b.wide = cfg.memory64.then_some(Wide { roster,
+            range: cfg.placed.then_some(RangeAt::Global(0)) });
+        let mut one = Own { b, cfg, shape, ranged, roster };
         write(&mut one);
-        let made = Function::of(arena, locals, one.b);
+        let made = Function::of(arena, roster.kinds().items(), one.b);
         out.push(made);
     };
-    let checked = shape.check;
-    own(arena, cfg.placed, 4096 + 24 * arms.len(), &[I32, I32, I32, I32, I32, I64][..5 + checked as usize],
+    own(arena, cfg.placed, PARAMS, 4096 + 24 * arms.len(), &[I32; 5],
         &|e| e.transfer(arms, depths.items()));
     if shape.resume {
-        own(arena, false, 1024, &[I32, I32], &|e| e.resume());
+        own(arena, false, 1, 1024, &[I32, I32], &|e| e.resume());
     }
     if shape.call_return {
         for sampled in [false, true] {
             if !sampled || shape.profile {
-                own(arena, cfg.placed, 2048, &[I32, I32, I64], &|e| e.guest_call(sampled));
+                own(arena, cfg.placed, PARAMS, 2048, &[I32, I32, I64], &|e| e.guest_call(sampled));
             }
         }
     }
@@ -91,7 +97,11 @@ impl Own<'_> {
     // --- The state and the tables, wherever the process's lie.
 
     fn range(&mut self) {
-        if self.ranged {
+        if self.cfg.memory64 {
+            // The code's addresses are offsets from the range, which each access adds: a zero in its
+            // place, never one with a constant stored before it.
+            self.b.byte(0x41).byte(0);
+        } else if self.ranged {
             self.b.get(RANGE);
         } else {
             self.b.ranged = true;
@@ -144,14 +154,14 @@ impl Own<'_> {
 
     /// Adds where the state or the tables begin to the distance on the stack.
     fn into(&mut self, global: u32) {
-        if self.cfg.moved || self.cfg.shared {
+        if self.cfg.shared || self.cfg.moved && !self.cfg.memory64 {
             self.base(global).op(op::ADD);
         }
     }
 
     /// Loads from a table of the process's, the distance into it on the stack.
     fn load_ranged(&mut self, access: Access, table: u32) {
-        if self.cfg.placed {
+        if self.cfg.placed && !self.cfg.memory64 {
             self.range();
             self.b.op(op::ADD);
         }
@@ -222,7 +232,7 @@ impl Own<'_> {
     /// place, has in the hash. A miss leaves as the region would have.
     fn transfer(&mut self, arms: &[u32], depths: &[i32]) {
         let (eip, index, slot_at) = (local::LABEL, PARAMS, PARAMS + 1);
-        let (key, looks, word) = (PARAMS + 2, PARAMS + 3, PARAMS + 5);
+        let (key, looks) = (PARAMS + 2, PARAMS + 3);
         let placed = self.shape.place > 0;
         if self.shape.call_return {
             self.back_to_call(eip, index);
@@ -262,6 +272,8 @@ impl Own<'_> {
         if self.shape.call_return && !self.is_long() {
             self.empty_return(slot_at, key);
         }
+        // Past what a memory64's stores so far park their values in.
+        let word = if self.shape.check { self.roster.push(I64) } else { 0 };
         if self.shape.check {
             // Goes by the very index and label the check saw.
             self.b.get(slot_at).at(SLOT_WORD, SLOT_INDEX).set(word);

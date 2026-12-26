@@ -8,6 +8,7 @@
 //! peepholes over the last ones, the branch hints, the calls and the locals used.
 
 use crate::arena::{Arena, Vek, T};
+use crate::roster::Roster;
 
 pub const I32: u8 = 0x7f;
 pub const I64: u8 = 0x7e;
@@ -136,6 +137,22 @@ pub fn table_start(depths: &[i32], fallback: i32, end: usize) -> usize {
 /// The words of the locals a function may have, two bits each: read, written.
 const TOUCHED: usize = 64;
 
+/// Where a process's range lies, as a memory64's body reads it.
+#[derive(Clone, Copy)]
+pub enum RangeAt {
+    Local(u32),
+    Global(u32),
+}
+
+/// A memory64's: every access takes an i64 address. The code's own stay i32 and are widened as each
+/// access is made, from where the range lies where they are offsets from it.
+#[derive(Clone, Copy)]
+pub struct Wide {
+    /// What the values over an address are parked in.
+    pub roster: Roster,
+    pub range: Option<RangeAt>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Body {
     pub bytes: T<u8>,
@@ -166,6 +183,7 @@ pub struct Body {
     pub must_depth: u32,
     /// Reads where the process's range lies.
     pub ranged: bool,
+    pub wide: Option<Wide>,
     pub hints: Vek<u32>,
     pub calls: Vek<u32>,
 }
@@ -187,7 +205,8 @@ impl Body {
             set_end: NOWHERE, set_local: 0, set_constant: None, constant_end: NOWHERE,
             constant: None, push_at: 0, push_end: NOWHERE, if_end: NOWHERE, leap_end: NOWHERE,
             leap_depth: 0, depth: 0, touched: T::none(), written: T::none(), exposed: T::none(),
-            must: 0, must_depth: u32::MAX, ranged: false, hints: Vek::none(), calls: Vek::none(),
+            must: 0, must_depth: u32::MAX, ranged: false, wide: None,
+            hints: Vek::none(), calls: Vek::none(),
         }
     }
 
@@ -206,13 +225,13 @@ impl Body {
     /// what is written never passes what is still to be read.
     pub fn follow(&mut self, arena: &mut Arena, room: usize, marks: usize) -> Self {
         if room > self.bytes.len() {
-            return Body::new(arena, room, marks);
+            return Body { wide: self.wide, ..Body::new(arena, room, marks) };
         }
         let from = room - self.size;
         self.bytes.items_mut().copy_within(..self.size, from);
         let shared = self.bytes.part(0, room);
         self.bytes = self.bytes.part(from, self.size);
-        Body::with(arena, shared, marks)
+        Body { wide: self.wide, ..Body::with(arena, shared, marks) }
     }
 
     fn with(arena: &mut Arena, bytes: T<u8>, marks: usize) -> Self {
@@ -466,7 +485,56 @@ impl Body {
         self.byte(0x24).u32(global)
     }
 
-    pub fn at(&mut self, Access(opcode, align): Access, offset: u32) -> &mut Self {
+    /// An access at the i32 address on the stack, under the value where it stores one.
+    pub fn at(&mut self, access: Access, offset: u32) -> &mut Self {
+        self.widen(match access.0 {
+            0x37 | 0x3c..=0x3e => Some(I64),
+            0x38 => Some(F32),
+            0x39 => Some(F64),
+            0x36 | 0x3a | 0x3b => Some(I32),
+            _ => None,
+        }, false);
+        self.at_place(access, offset)
+    }
+
+    /// Makes the i32 address on the stack a memory64's, under a value of a type, or `twice` two.
+    pub fn widen(&mut self, above: Option<u8>, twice: bool) -> &mut Self {
+        let Some(Wide { mut roster, range }) = self.wide else { return self };
+        let top = above.map(|kind| roster.scratch(kind, false));
+        let under = above.filter(|_| twice).map(|kind| roster.scratch(kind, true));
+        for held in [top, under].into_iter().flatten() {
+            self.set(held);
+        }
+        self.byte(op::EXTEND_U);
+        if let Some(range) = range {
+            self.ranged = true;
+            match range {
+                RangeAt::Local(local) => self.get(local),
+                RangeAt::Global(global) => self.global_get(global),
+            }.byte(op::ADD_64);
+        }
+        for held in [under, top].into_iter().flatten() {
+            self.get(held);
+        }
+        self
+    }
+
+    /// `memory.copy` of the places and the i32 length on the stack.
+    pub fn copy_bytes(&mut self) -> &mut Self {
+        self.widen_length().raw(&[0xfc, 0x0a, 0, 0])
+    }
+
+    /// `memory.fill` of the place, the byte and the i32 length on the stack.
+    pub fn fill_bytes(&mut self) -> &mut Self {
+        self.widen_length().raw(&[0xfc, 0x0b, 0])
+    }
+
+    fn widen_length(&mut self) -> &mut Self {
+        if self.wide.is_some() { self.byte(op::EXTEND_U) } else { self }
+    }
+
+    /// The same at an address that is the memory's already.
+    pub fn at_place(&mut self, Access(opcode, align): Access, offset: u32) -> &mut Self {
         self.byte(opcode).u32(align as u32).u32(offset)
     }
 
@@ -545,8 +613,17 @@ impl Body {
         self.simd(12).raw(bytes)
     }
 
-    /// A vector's load or store, or a lane's.
+    /// A vector's load or store, or a lane's, at the i32 address on the stack.
     pub fn vector(&mut self, opcode: u32, align: u32, offset: u32, lane: Option<u8>)
+        -> &mut Self
+    {
+        let above = lane.is_some() || opcode == crate::tables::simd::STORE;
+        self.widen(above.then_some(V128), false);
+        self.vector_place(opcode, align, offset, lane)
+    }
+
+    /// The same at an address that is the memory's already.
+    pub fn vector_place(&mut self, opcode: u32, align: u32, offset: u32, lane: Option<u8>)
         -> &mut Self
     {
         self.simd(opcode).u32(align).u32(offset);

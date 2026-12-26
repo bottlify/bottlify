@@ -53,6 +53,11 @@ const LONG_MATERIALISE: Signature = (&[I32, I64, I64, I64, I32, I32], &[I32]);
 const OF_SPACE: [(&str, Signature); 4] = [("codeHit", (&[I64], &[I32])),
     ("spanHit", (&[I64, I64], &[I32])), ("windowHit", (&[I64, I32, I32, I32], &[I32])),
     ("frameEntry", (&[I64, I32, I32], &[I32]))];
+/// And those a memory64's place is given to.
+const OF_MEMORY64: [(&str, Signature); 5] = [("f80ToF64", (&[I64], &[F64])),
+    ("f64ToF80", (&[F64, I64], &[])), ("f64ToBcd", (&[F64, I64], &[])),
+    ("x87Invalid", (&[F64, F64, I64, I32], &[I32])),
+    ("frameEntry", (&[I64, I32, I64], &[I64]))];
 const TIER: Signature = (&[I32], &[I32]);
 const CHECK: Signature = (&[I32, I32, I32, I32, I32, I64], &[]);
 const UNARY: Signature = (&[F64], &[F64]);
@@ -197,12 +202,13 @@ impl Batch {
         let region = if long { LONG_REGION } else { REGION };
         for (name, signature, word) in IMPORTS {
             // A region's type comes before its helpers'.
+            let of_memory64 = OF_MEMORY64.iter().find(|one| one.0 == name && layout.memory64);
             let of_space = OF_SPACE.iter().find(|one| one.0 == name && layout.space_bits > 32);
             let signature = if name == "materialise" && long {
                 types.of(region);
                 LONG_MATERIALISE
             } else {
-                of_space.map_or(signature, |one| one.1)
+                of_memory64.or(of_space).map_or(signature, |one| one.1)
             };
             words[word] = import(&mut types, name, signature);
         }
@@ -526,7 +532,8 @@ impl Batch {
         b.u32(1 + globals + shape.hashed as u32 + places[self.imported as usize]);
         let bounded = shape.most != NOBODY;
         text(text(b, "env"), "memory").byte(2)
-            .byte(bounded as u8 | (shape.shared_memory as u8) << 1).u32(shape.least);
+            .byte(bounded as u8 | (shape.shared_memory as u8) << 1 | (cfg.memory64 as u8) << 2)
+            .u32(shape.least);
         if bounded {
             b.u32(shape.most);
         }
@@ -534,7 +541,8 @@ impl Batch {
             ("tablesBase", cfg.shared)]
         {
             if has {
-                text(text(b, "env"), name).byte(3).byte(I32).byte(0);
+                let wide = name == "rangeAt" && cfg.memory64;
+                text(text(b, "env"), name).byte(3).byte(if wide { I64 } else { I32 }).byte(0);
             }
         }
         if shape.hashed {
