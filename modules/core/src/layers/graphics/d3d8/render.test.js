@@ -2024,12 +2024,36 @@ test('recorded: a chain of levels goes up level by level, into a texture with th
         await h.present();
         assert.equal((stageFlagsWritten(gpu) >> 6) & 3, 0, 'no mip mode: the top level alone');
 
-        // The record says which levels the program wrote and what the smallest
-        // hold, because a far surface is sampled out of those and nothing else
-        // says what they are.
+        // The record says which levels the program wrote.
         const record = device.diagnostics().textureRecords.find(
             (/** @type {any} */ entry)=>entry.width === 4 && entry.levels === 3);
         assert.deepEqual(record.written, [0, 1, 2]);
+        assert.deepEqual(record.tails, {}, 'their texels are copied for a dump alone');
+    });
+
+test('a dump says what the smallest levels of a texture hold: a far surface is sampled out of them',
+    async()=>{
+        const h = harness({ dumpDraws: true });
+        const { device } = h;
+        /** @type {{ texture?: any }} */
+        const out = {};
+        assert.equal(device.CreateTexture(4, 4, 3, 0, D3DFMT.X8R8G8B8, D3DPOOL.MANAGED, out),
+            D3D_OK);
+        /** @type {{ pBits?: number }} */
+        const lock = {};
+        assert.equal(out.texture.LockRect(2, lock, null, 0), D3D_OK);
+        h.write(/** @type {number} */ (lock.pBits), new Uint8Array([30, 30, 30, 0]));
+        assert.equal(out.texture.UnlockRect(2), D3D_OK);
+        assert.equal(device.SetTexture(0, out.texture), D3D_OK);
+        selectTexture(device);
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.SetVertexShader(FVF_TEXTURED_QUAD), D3D_OK);
+        assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(84), 28),
+            D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        await h.present();
+        const record = device.diagnostics().textureRecords.find(
+            (/** @type {any} */ entry)=>entry.width === 4 && entry.levels === 3);
         assert.deepEqual(Object.keys(record.tails), ['0', '1', '2'], 'a 4x4 top is small enough');
         assert.deepEqual(record.tails[2].slice(0, 4), [30, 30, 30, 255]);
     });
@@ -3019,9 +3043,14 @@ test('a DXT1 texture copied on a device with ASTC is of texels from then on, on 
     // One of each form: apart, the device could not copy between them.
     const from = made(solidDxt1(0xf800));
     const into = made(fourth);
-    assert.equal((await astcDrawn(h, from)).descriptor.format, 'astc-4x4-unorm');
     assert.equal((await astcDrawn(h, into)).descriptor.format, 'bgra8unorm');
+    assert.equal((await astcDrawn(h, from)).descriptor.format, 'astc-4x4-unorm');
     assert.equal(device.CopyRects(top(from), null, 0, top(into), null), D3D_OK);
+    // Bound all along: what the next draw samples is the one made anew.
+    await astcDrawn(h, from);
+    const sampled = h.gpu.of('setBindGroup').at(-1).group.descriptor.entries
+        .map((/** @type {any} */ entry)=>entry.resource.texture?.format).filter(Boolean);
+    assert.deepEqual(sampled, ['bgra8unorm']);
     await astcDrawn(h, into);
     const [copy] = h.gpu.of('copyTextureToTexture');
     assert.ok(copy, 'the device\'s copy');
