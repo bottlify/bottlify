@@ -23,6 +23,8 @@ import { createSwitcher } from './switch.js';
 import { ThreadState } from './thread-state.js';
 
 const SEEDS = 40;
+/** And on, while something the programs are to come to has not been met. */
+const MOST_SEEDS = 400;
 
 for (const executors of [1, 2, 3])
 {
@@ -34,7 +36,9 @@ for (const executors of [1, 2, 3])
             const reached = { elsewhere: 0, stopped: 0, boosts: 0, late: 0, continued: 0,
                 end: 0, mask: 0, resume: 0, host: 0, make: 0,
                 ...timed && { used: 0, waited: 0, replaced: 0 } };
-            for (let seed = 1; seed <= SEEDS; seed++)
+            const missing = ()=>Object.entries(reached).filter(([what, count])=>count === 0
+                && (what !== 'elsewhere' || executors > 1)).map(([what])=>what);
+            for (let seed = 1; seed <= SEEDS || missing().length > 0 && seed <= MOST_SEEDS; seed++)
             {
                 const how = { executors, timed, ends: seed % 2 === 0 };
                 const kept = runProgram(scheduled, random(seed), how);
@@ -63,10 +67,7 @@ for (const executors of [1, 2, 3])
                     reached[what] += kept.did[what] ?? 0;
                 }
             }
-            for (const [what, count] of Object.entries(reached))
-            {
-                assert.ok(count > 0 || what === 'elsewhere' && executors === 1, `no ${what}`);
-            }
+            assert.deepEqual(missing(), [], 'never met');
         });
     }
 }
