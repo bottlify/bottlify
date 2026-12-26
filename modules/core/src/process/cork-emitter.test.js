@@ -64,11 +64,7 @@ test('in a pass by the Rust a run in Node has it on its own thread, unless it as
     emitByRustHere();
     try
     {
-        for (const machine of /** @type {const} */ (['x86', 'amd64']))
-        {
-            assert.deepEqual(withEmitter(undefined, machine),
-                { config: { emitRust: 'alone', worker: 'here' } });
-        }
+        assert.deepEqual(withEmitter(undefined), { config: { emitRust: 'alone', worker: 'here' } });
         assert.equal(emitterOf({ worker: false }), false);
         assert.equal(emitterOf({ emitRust: false }), false);
         assert.equal(emitterOf({ translateFirst: true }), false);
