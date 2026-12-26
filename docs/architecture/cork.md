@@ -14,7 +14,7 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 | Where | What it does |
 | --- | --- |
 | Engine thread | The interpreters, region forming, store lookups, publishing and running translated code, traps into the bridge |
-| Translation threads | The emitter and the encoder: a batch of regions becomes a wasm module, and the module a compiled `WebAssembly.Module`. Several may work for one process, each with a batch of its own |
+| Translation threads | The emitter and the encoder: a batch of regions becomes the bytes of a wasm module in the run's memory. The engine's thread has them compiled from there (`WebAssembly.compile`, on the browser's own threads) and is the module's one owner: one made on a translation thread stayed there, whole, until that thread collected. Several may work for one process, each with a batch of its own |
 | OPFS | The translation store: records as bodies of the run's cache, `records/<id>/`, kept in the origin's store `bottlify-cache.v1/` |
 | Server | The code of cork and its worker (`/engine/cork/`). A bundle may bring translations ready-made |
 
@@ -114,8 +114,8 @@ for the access keeps testing one window for several (`closedReached`).
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading. The worker compiles
-  the functions a program entered lately before it hands such a module over
+  most `relinkCold` per module, so a loop need not keep code used once during loading. A worker compiles
+  the functions a program entered lately before such a module is let in
   ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
   compile each at its first call, between two frames of a program already running the code.
   The others stay so: half of what a game holds is not entered again. A new region with a

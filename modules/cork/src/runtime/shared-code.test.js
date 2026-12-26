@@ -1333,8 +1333,7 @@ test('a relink is the executor\'s till its last region has moved, one that waits
                     continue;
                 }
                 const batch = relink && relinkBatch(relink, layout, features, options);
-                relink && answer({ id, batch, large: ahead === undefined ? [] : ['r0'],
-                    compiled: new WebAssembly.Module(batch.module) });
+                relink && answer({ id, batch, large: ahead === undefined ? [] : ['r0'] });
             }
         }
         assert.ok(done());
