@@ -17,7 +17,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -58,7 +58,7 @@ async function rustArm(images, at, path){
     const pages = Math.ceil((CODE_AT + ROOM + path.PLACE_BYTES) / 65536);
     const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
     const began = performance.now();
-    const rust = path.createRustEmitter(memory, CODE_AT + ROOM, path.compileRustEmitter());
+    const rust = path.createRustEmitter(memory, CODE_AT + ROOM, await path.loadRustEmitter());
     const compile = performance.now() - began;
     let end = CODE_AT;
     const placed = images.map(({ code })=>{
@@ -118,7 +118,9 @@ function build(dir, trees){
         ['region.js', 'formRegion'], ['wasm/encoder.js', 'ModuleBuilder'],
         ['emit/region.js', 'emitRegion, finishModule, prepareModule'],
         ['runtime/layout.js', 'ownLayout']];
-    const own = [['emit-rust.js', 'compileRustEmitter, createRustEmitter, PLACE_BYTES']];
+    const own = [['emit-rust.js', 'createRustEmitter, PLACE_BYTES'],
+        ['emit-rust-file.js', 'loadRustEmitter']];
+    copyFileSync(join(REPO_ROOT, 'modules/cork/src/emit-rust.wasm'), join(dir, 'emit-rust.wasm'));
     [...trees.map((tree, k)=>({ name: k === 0 ? 'js' : 'other', tree, files: emitter })),
         { name: 'rust', tree: REPO_ROOT, files: own }].forEach(({ name, tree, files })=>{
         const entry = join(dir, `${name}.entry.mjs`);

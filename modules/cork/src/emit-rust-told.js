@@ -204,7 +204,7 @@ export function takeFunctions({ m, regionType, hash }, { words, bytes }, view, t
 const HERE = Object.freeze({ tell: tellRegion, take: takeFunctions });
 
 /** `rustEmitterBy` of regions formed here too.
- * @param {WebAssembly.Memory} memory @param {number} place
- * @param {Parameters<typeof rustEmitterBy>[3]} [options] */
-export const rustEmitter = (memory, place, options)=>
-    rustEmitterBy(HERE, memory, place, options);
+ * @param {WebAssembly.Memory} memory @param {number} place @param {WebAssembly.Module} module
+ * @param {Parameters<typeof rustEmitterBy>[4]} [options] */
+export const rustEmitter = (memory, place, module, options)=>
+    rustEmitterBy(HERE, memory, place, module, options);

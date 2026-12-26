@@ -19,6 +19,7 @@ import { AGAINS } from './queue.js';
 import { RUST_BYTES, RUST_MOST, addEmitters } from './emitters.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
+import { giveRustEmitter } from '../emit-rust-file.js';
 import { usesX87 } from './variants.js';
 import { startAt, startsOf } from './summary.js';
 
@@ -684,6 +685,11 @@ export function createTranslators(state){
                     translator.words = batchWords(workspace);
                     translator.progress = data.progress ?? current;
                 }
+                if (data.noRust !== undefined)
+                {
+                    refused[`emitter in Rust: ${data.noRust}`] = 1;
+                    settings.onLoss?.(`the emitter in Rust did not load: ${data.noRust}`);
+                }
                 translator.ready = true;
                 // What waited for it goes now.
                 rt.sendNext();
@@ -752,9 +758,10 @@ export function createTranslators(state){
         {
             return;
         }
-        openTranslationWorker(workerUrl).then(adapter=>{
+        openTranslationWorker(workerUrl).then(async adapter=>{
             if (adapter !== null)
             {
+                await giveRustEmitter(adapter, settings.emitRust);
                 attachTranslator(adapter, true);
                 return;
             }

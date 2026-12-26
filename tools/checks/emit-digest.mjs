@@ -29,13 +29,15 @@ await placeTestWorkspace();
 /** With --rust the trial emitter in Rust is asked first: the same digest. */
 const told = process.argv.includes('--rust') ? await byRust() : null;
 async function byRust(){
-    const [{ rustEmitter }, { PLACE_BYTES }, { emitFirstBy }] = await Promise.all([
+    const [{ rustEmitter }, { loadRustEmitter },
+        { PLACE_BYTES }, { emitFirstBy }] = await Promise.all([
         import('../../modules/cork/src/emit-rust-told.js'),
+        import('../../modules/cork/src/emit-rust-file.js'),
         import('../../modules/cork/src/emit-rust.js'),
         import('../../modules/cork/src/emit/region.js')]);
     const pages = Math.ceil(PLACE_BYTES / 65536) + 1;
     const { emitter, told: counts } = rustEmitter(new WebAssembly.Memory({ initial: pages,
-        maximum: pages, shared: true }), 1024);
+        maximum: pages, shared: true }), 1024, await loadRustEmitter());
     emitFirstBy(emitter);
     return counts;
 }

@@ -18,11 +18,13 @@ import { flagWordOf } from './decode/flag-word.js';
 import { LEFT, MINE } from '../scripts/build-emit-rust.mjs';
 import { opcodeText } from './emit-rust-opcodes.js';
 import { PLACE_BYTES, createRustEmitter } from './emit-rust.js';
+import { loadRustEmitter } from './emit-rust-file.js';
 import { tellRegion } from './emit-rust-told.js';
 import { formRegion } from './region.js';
 import { random } from './testing/sequences.js';
 
 const KINDS = ['', 'reg', 'mem', 'imm', 'rel', '', 'seg', 'x87', 'xmm', 'mm'];
+const MODULE = await loadRustEmitter();
 /** The operations by their numbers (`tables.rs`). */
 const OPERATIONS = [...MINE, ...LEFT];
 const FAULTS = ['none', 'halt', 'trap', 'invalid', 'divide'];
@@ -63,7 +65,7 @@ const BYTES_AT = 1024, WORDS_AT = 4096, EMITTER_AT = 1 << 16;
 for (const bits of [32, 64])
 {
     test(`bytes at random decode as the JavaScript decodes them, ${bits} bits`, t=>{
-        const { exports, bytes } = createRustEmitter(memory, EMITTER_AT);
+        const { exports, bytes } = createRustEmitter(memory, EMITTER_AT, MODULE);
         const words = new Uint32Array(memory.buffer, WORDS_AT, 40);
         const next = random(bits);
         const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
@@ -126,7 +128,7 @@ for (const bits of [32, 64])
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`a region told is told back the same, its instructions decoded between, ${bits} bits`, t=>{
-        const { exports, bytes, words } = createRustEmitter(memory, EMITTER_AT);
+        const { exports, bytes, words } = createRustEmitter(memory, EMITTER_AT, MODULE);
         const view = new Uint32Array(memory.buffer);
         const met = { regions: 0, switches: 0, before: 0, far: 0 };
         const flat = (/** @type {any} */ blocks)=>blocks.map((/** @type {any} */ { exit })=>exit);
