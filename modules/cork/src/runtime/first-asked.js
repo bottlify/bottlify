@@ -211,8 +211,6 @@ export function createFirstAsked(state){
             const ok = row >= 0 && rowOk(rows, row);
             const meta = metas[known + at];
             const replaces = meta?.replaces;
-            const more = none === 'room' && rt.wantsRoom(entry, entryTop,
-                batch.rustBytes ?? 0);
             if (replaces !== undefined)
             {
                 rt.noteUnformed(replaces, first.missed);
@@ -238,9 +236,9 @@ export function createFirstAsked(state){
                         barrenAdd(entry, entryTop, 'formed nothing');
                     }
                 }
-                else if (more)
+                else if (none === 'room' && rt.askAgain({ region: { entry }, entryTop }))
                 {
-                    rt.askAgain({ region: { entry }, entryTop });
+                    counts.emitters.again++;
                 }
                 else if (none === 'room')
                 {

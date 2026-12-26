@@ -49,13 +49,18 @@ function compilesShared(range){
     return compiles;
 }
 
+/** Lends a batch under way one range more, of so many bytes at least, or null.
+ * @typedef {(bytes: number) => Uint8Array | null} Lend */
+
 /** The stretch a module is made in where it is to lie (`RustModule`), out of a batch's pieces.
  * @implements {Required<import('../emit-rust-module.js').ModuleRoom>} */
 class ModulePlace {
     /** @param {Uint8Array} range @param {{ needed: number, own: number, short: boolean }} room
      * @param {Uint8Array[]} rests  where what the module leaves goes
-     * @param {boolean} shares  whether the module is read there, or copied */
-    constructor(range, room, rests, shares){
+     * @param {boolean} shares  whether the module is read there, or copied
+     * @param {Lend} lend */
+    constructor(range, room, rests, shares, lend){
+        this.lend = lend;
         this.at = range.byteOffset;
         this.bytes = range.length;
         this.range = range;
@@ -65,8 +70,16 @@ class ModulePlace {
         this.lacked = 0;
     }
 
-    /** @param {number} bytes */
+    /** In a range twice as long, where there is one. @param {number} bytes */
     grow(bytes){
+        const range = bytes === 0 ? null : this.lend(Math.max(2 * this.bytes, this.bytes + bytes));
+        if (range !== null)
+        {
+            // Nothing is taken of the old one: the module is yet to be read out of it.
+            this.at = range.byteOffset;
+            this.range = range;
+            return range.length;
+        }
         this.room.short = true;
         this.lacked += bytes;
         return 0;
@@ -97,8 +110,9 @@ class ModulePlace {
  * @param {Uint8Array[] | null | undefined} ranges
  * @param {boolean} [keeps]  the store keeps what it is put: they are read here alone, and what is
  *     made goes into arrays of its own
+ * @param {Lend} [lend]
  */
-export function piecesOf(ranges, keeps = false){
+export function piecesOf(ranges, keeps = false, lend = ()=>null){
     const rests = [...ranges ?? []];
     const room = {
         needed: 0,
@@ -120,7 +134,7 @@ export function piecesOf(ranges, keeps = false){
                 room.needed += PAGE_BYTES;
                 return null;
             }
-            return new ModulePlace(range, room, rests, !keeps && compilesShared(range));
+            return new ModulePlace(range, room, rests, !keeps && compilesShared(range), lend);
         },
         /** @param {number} length @returns {Uint8Array} */
         take(length){
@@ -242,8 +256,9 @@ export function createBatchRooms(run, refused, clock = ()=>0){
             : giveSpare(/** @type {WorkspaceRun} */ (run), at, end - at);
     };
     /** A stretch the run makes room for, as its own places are, where none free is so long: half as
-     * much until there is one. @param {number} bytes @returns {Uint8Array | null} */
-    const place = bytes=>{
+     * much until there is one, or none where `whole`.
+     * @param {number} bytes @param {boolean} [whole] @returns {Uint8Array | null} */
+    const place = (bytes, whole = false)=>{
         for (let size = Math.ceil(bytes / PAGE_BYTES) * PAGE_BYTES; sharesPages(run)
             && size >= PAGE_BYTES; size = Math.ceil(size / 2 / PAGE_BYTES) * PAGE_BYTES)
         {
@@ -256,7 +271,7 @@ export function createBatchRooms(run, refused, clock = ()=>0){
                 return new Uint8Array(bufferReaching(run.memory, at + size), at, size);
             }
             catch (e){
-                if (/** @type {any} */ (e)?.name !== 'RoomRefused' || size === PAGE_BYTES)
+                if (/** @type {any} */ (e)?.name !== 'RoomRefused' || whole || size === PAGE_BYTES)
                 {
                     refused(String(e));
                     return null;
@@ -310,6 +325,9 @@ export function createBatchRooms(run, refused, clock = ()=>0){
             counts.none += ranges.length === 0 ? 1 : 0;
             return ranges.length === 0 ? null : ranges;
         },
+        /** One range more for a batch under way, of `bytes` at least, or null.
+         * @param {number} bytes */
+        more: bytes=>place(bytes, true),
         /** The worker's answer is here: what its batch needed in all, and how much of it
          * went into arrays of its own.
          * @param {Uint8Array[] | null | undefined} ranges @param {number} jobs

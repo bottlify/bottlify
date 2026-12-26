@@ -220,11 +220,14 @@ impl Batch {
         }
     }
 
-    /// The room is `bytes` long now, what it had still at its beginning.
-    pub fn grow(&mut self, bytes: usize) {
+    /// The room is the longer `bytes` at `at` now: where it was, or elsewhere.
+    pub fn grow(&mut self, at: *mut u8, bytes: usize) {
         let (from, bytes) = (self.room, bytes & !3);
         let records = from.part(from.bytes - from.records, from.records);
-        self.room.bytes = bytes;
+        (self.room.at, self.room.bytes) = (at, bytes);
+        if at != from.at {
+            self.room.part(0, from.used).put(0, from.part(0, from.used));
+        }
         self.room.part(bytes - from.records, from.records).put(0, records);
     }
 

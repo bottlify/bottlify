@@ -222,6 +222,49 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
     assert.ok(sum(0) > 0 && sum(1) > 0, `${sum(0)} taken, ${sum(1)} out of room`);
 });
 
+test('lent more room in the middle of a batch the Rust takes every region, the same', ()=>{
+    /** The end of the memory at first: each range lent is past what was seen of it. */
+    const LENT_AT = 1 << 20;
+    const batches = [...batchesOf(32, { regions: 6, sequences: 0 })].filter((_, k)=>k % 7 === 0);
+    let lends = 0, taken = 0;
+    for (const { jobs, layout, features, options } of batches)
+    {
+        const wanted = emitBatch(jobs(), layout, features, options);
+        let from = LENT_AT;
+        const own = new WebAssembly.Memory({ initial: LENT_AT >> 16, maximum: 1024, shared: true });
+        const { emitter, told, rust } = rustEmitter(own, 1024, MODULE, { room: 240 << 10,
+            lend(bytes){
+                const at = from;
+                lends++;
+                from += bytes;
+                own.grow(Math.max(0, (from - own.buffer.byteLength) / 65536));
+                new Uint8Array(own.buffer).fill(0xa5, at, from);
+                return at;
+            } });
+        emitFirstBy(emitter);
+        try
+        {
+            // Again after what was lent went back, and is another's.
+            for (let turn = 0; turn < 2; turn++)
+            {
+                const got = emitBatch(jobs(), layout, features, options);
+                assert.ok(Buffer.from(got.module).equals(Buffer.from(wanted.module)));
+                assert.deepEqual(got.rows, wanted.rows);
+                rust.narrow();
+                new Uint8Array(own.buffer).fill(0x5a, LENT_AT, from);
+                from = LENT_AT;
+            }
+        }
+        finally
+        {
+            emitFirstBy(null);
+        }
+        assert.equal(told.why.get('room'), undefined, 'a region left for want of room');
+        taken += told.taken.regions;
+    }
+    assert.ok(lends > 10 && taken > 100, `${lends} lent, ${taken} taken`);
+});
+
 /** Each program the same with the Rust asked first, and every one taken.
  * @param {((floats?: boolean) => { module: Buffer, rows: any, bodies: any })[]} asked
  * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own

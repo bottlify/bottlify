@@ -16,8 +16,9 @@ import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
-import { RUST_BYTES, RUST_MOST, addEmitters } from './emitters.js';
+import { RUST_BYTES, addEmitters } from './emitters.js';
 import { createImageScans } from './image-scans.js';
+import { LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
 import { openTranslationWorker } from './translator.js';
 import { giveRustEmitter } from '../emit-rust-file.js';
 import { startAt, startsOf } from './standing-region.js';
@@ -286,69 +287,33 @@ export function createTranslators(state){
         {
             return null;
         }
-        return placeRust(RUST_BYTES);
-    };
-    /** @param {number} bytes */
-    const placeRust = bytes=>{
         try
         {
-            return { at: /** @type {NonNullable<typeof runOfWorkspace>} */ (runOfWorkspace)
-                .place(bytes), bytes };
+            return { at: runOfWorkspace.place(RUST_BYTES), bytes: RUST_BYTES };
         }
         catch (e){
-            refused[`emitter in Rust, ${bytes >> 20} MB: ${String(e).slice(0, 120)}`] = 1;
+            refused[`emitter in Rust: ${String(e).slice(0, 120)}`] = 1;
             return null;
         }
     };
-    /** By address, the room a region needs of the emitter of whichever worker it goes to: those
-     * alone that had none in the least.
-     * @type {Map<number, number>} */
-    const rustNeeds = new Map();
     /**
-     * A region had no room in an emitter of so many bytes: it is to have twice as many, and is
-     * asked for again as if for the first time (`askAgain`). False where that is the most there is.
-     * @param {number} entry @param {number} entryTop @param {number} bytes
+     * A batch under way lacks room: a range more, its own until it is answered.
+     * @param {Translator} translator @param {{ id: number, lack: number, turn: number }} asked
      */
-    const wantsRoom = (entry, entryTop, bytes)=>{
-        const had = rustNeeds.get(entry) ?? 0;
-        const wider = Math.max(2 * bytes, had);
-        if (wider > RUST_MOST)
-        {
-            return false;
-        }
-        rustNeeds.set(entry, wider);
-        wider > had && met.forget(entry, entryTop, AGAINS);
-        return true;
-    };
-    /** The room the largest of a batch needs. @param {Pending} pending
-     * @param {{ jobs: { entry: number }[] }} relink */
-    const rustNeedOf = ({ metas }, { jobs })=>{
-        const formed = metas?.length ?? 0;
-        let most = 0;
-        for (let i = 0; rustNeeds.size > 0 && i < formed + jobs.length; i++)
-        {
-            const { entry } = metas !== undefined && i < formed ? metas[i].region
-                : jobs[i - formed];
-            most = Math.max(most, rustNeeds.get(entry) ?? 0);
-        }
-        return most;
-    };
-    /**
-     * Has a worker's emitter lie in so many bytes from the next batch on, while it has none:
-     * nothing is read where it lay.
-     * @param {Translator} translator @param {number} bytes
-     */
-    const layRust = (translator, bytes)=>{
-        const { rust } = translator;
-        const wider = rust === null || rust.bytes === bytes ? null : placeRust(bytes);
-        if (rust === null || wider === null)
+    const lendMore = ({ pending, rust }, { id, lack, turn })=>{
+        if (rust === null || runOfWorkspace === null)
         {
             return;
         }
-        translator.rust = wider;
-        translator.rustMoved = true;
-        counts.emitters.grown += bytes > rust.bytes ? 1 : 0;
-        runOfWorkspace?.give(rust.at);
+        const range = pending === null || pending.id !== id ? null : batchRooms.more(lack);
+        if (pending !== null && range !== null)
+        {
+            (pending.room ??= []).push(range);
+            counts.emitters.grown++;
+        }
+        const end = rust.at + rust.bytes;
+        answerLent(new Int32Array(bufferReaching(runOfWorkspace.memory, end),
+            end - LENT_WORDS_BYTES, 2), turn, range);
     };
     /** The images' scans take a translator only while no batch is out. */
     const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
@@ -399,8 +364,6 @@ export function createTranslators(state){
     const postBatch = (translator, pending, relink, transfer)=>{
         translator.pending = pending;
         const { id, store, first } = pending;
-        const need = rustNeedOf(pending, relink);
-        need > (translator.rust?.bytes ?? 0) && layRust(translator, need);
         for (const { region } of pending.metas ?? [])
         {
             imageScans.formed(region.entry);
@@ -423,9 +386,7 @@ export function createTranslators(state){
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
                 ...first === undefined ? {} : { first: first.request, cache }, room, keeps,
-                ...translator.rustMoved ? { rust: translator.rust } : {},
                 ahead: pending.ahead, ...version }, transfer);
-        translator.rustMoved = false;
     };
 
     /** What a worker says of the functions it compiled ahead (`compileFunctions`).
@@ -487,10 +448,6 @@ export function createTranslators(state){
         if (data.emitters !== undefined)
         {
             addEmitters(counts.emitters, data.emitters);
-            data.batch.rustBytes = translator.rust?.bytes;
-            data.batch.moduleShort = data.made?.short;
-            // The room of one region is the program's again: the next that needs it takes it anew.
-            layRust(translator, RUST_BYTES);
         }
         // Compiled again on this thread at publish, which counts its own refusal.
         if (data.compileError !== undefined)
@@ -728,6 +685,11 @@ export function createTranslators(state){
                 translator.asked.delete(data.compile);
                 return;
             }
+            if (typeof data?.lack === 'number')
+            {
+                lendMore(translator, data);
+                return;
+            }
             if (typeof data?.alive === 'number')
             {
                 // Its sign of life, and the job it is on (`overdue`'s clock).
@@ -844,7 +806,7 @@ export function createTranslators(state){
         coverKeys,
         cover,
         uncoverKeys,
-        askAgain, wantsRoom,
+        askAgain,
         cameOf,
         batchRooms,
         imageScans,
