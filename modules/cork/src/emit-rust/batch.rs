@@ -19,7 +19,7 @@ use crate::ANSWER;
 
 /// What a module is told beside its regions' configuration, in the order `emit-rust-module.js`
 /// writes it.
-pub const WORDS: usize = 7;
+pub const WORDS: usize = 6;
 
 /// Where the functions begin: past the room of the record's header (`RECORD_ROOM`) and most
 /// modules' own sections.
@@ -92,8 +92,6 @@ pub struct Shape {
     most: u32,
     /// How many places of the host's table its jobs are given, or 0.
     pub place: u32,
-    /// A copies' function of so many bytes is exported, to be compiled ahead of its first call.
-    first_call: u32,
     pub hash: u32,
     pub hash_shift: u32,
     pub region_type: u32,
@@ -173,8 +171,8 @@ impl Batch {
         let mut shape = Shape {
             shared_memory: flag(0), hashed: flag(1), trap: flag(2), check: flag(3),
             resume: flag(4), call_return: flag(5), profile: flag(6), cross_tail_calls: flag(7),
-            least: told[1], most: told[2], place: told[3], first_call: told[4], hash: told[5],
-            hash_shift: told[6], region_type: 0, tier_type: 0, resume_index: 0, base: 0,
+            least: told[1], most: told[2], place: told[3], hash: told[4],
+            hash_shift: told[5], region_type: 0, tier_type: 0, resume_index: 0, base: 0,
         };
         let layout = Config::of(words);
         let mut types = Types { list: arena.list(IMPORTS_MOST) };
@@ -546,15 +544,10 @@ impl Batch {
         }
     }
 
-    /// Whether a function of copies is exported.
-    fn exported(&self, record: u32) -> bool {
-        *self.room.word(record, WHAT) == COPIES && self.code_length(record) >= self.shape.first_call
-    }
-
     fn exports(&self, b: &mut Body, placed: &dyn Fn(u32) -> u32) {
         let arms = self.shape.place > 0;
-        let regions = self.records().filter(|&record| *self.room.word(record, WHAT) == OWN
-            || self.exported(record)).count() as u32;
+        let regions = self.records().filter(|&record| *self.room.word(record, WHAT) == OWN)
+            .count() as u32;
         b.u32(1 + 4 * arms as u32 + regions);
         text(b, "entered").byte(3).u32(self.cfg.entered);
         if arms {
@@ -562,25 +555,10 @@ impl Batch {
                 text(b, name).byte(3).u32(self.shape.base + k as u32);
             }
         }
-        // A job's own before its copies', whichever was put in first.
         let mut index = self.imported + self.own;
-        let mut waits = None;
         for record in self.records() {
-            let what = *self.room.word(record, WHAT);
-            let job = *self.room.word(record, JOB);
-            if what == OWN {
-                exported_as(b, job, false).byte(0).u32(placed(index));
-                if let Some((of, copies)) = waits.take_if(|(of, _)| *of == job) {
-                    exported_as(b, of, true).byte(0).u32(placed(copies));
-                }
-            } else if self.exported(record) {
-                let after = *self.room.word(record, NEXT);
-                let before_own = after != 0 && *self.room.word(after, JOB) == job;
-                if before_own {
-                    waits = Some((job, index));
-                } else {
-                    exported_as(b, job, true).byte(0).u32(placed(index));
-                }
+            if *self.room.word(record, WHAT) == OWN {
+                exported_as(b, *self.room.word(record, JOB)).byte(0).u32(placed(index));
             }
             index += 1;
         }
@@ -642,13 +620,10 @@ impl Batch {
 /// A body reads where the process's range lies: the last bit of its calls' count.
 const RANGED: u32 = 1 << 31;
 
-/// `r` and the job's number, its copies' after that (`copiesOf`).
-fn exported_as(b: &mut Body, job: u32, copies: bool) -> &mut Body {
+/// `r` and the job's number.
+fn exported_as(b: &mut Body, job: u32) -> &mut Body {
     let digits = job.checked_ilog10().unwrap_or(0) + 1;
-    b.u32(1 + digits + if copies { 7 } else { 0 }).byte(b'r');
+    b.u32(1 + digits).byte(b'r');
     (0..digits).rev().for_each(|k| { b.byte(b'0' + (job / 10u32.pow(k) % 10) as u8); });
-    if copies {
-        b.raw(b"-copies");
-    }
     b
 }
