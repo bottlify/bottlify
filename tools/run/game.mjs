@@ -391,6 +391,8 @@ function parse(argv){
         // long stall (a load): with a program that advances one step a frame,
         // the same frames of play in every run (0: not taken).
         steadyFrames: number('--steady-frames', 0),
+        // Which word each thread sleeps on, told each time the frames stop for 300 ms.
+        sleeps: argv.includes('--stalls'),
         // A row of the frame split and the draws and calls a frame every this
         // many presents, printed and written as game-<stamp>-series.json: how
         // a frame's cost moves with what it draws, over the run (0: none).
@@ -1049,6 +1051,8 @@ function describeCork(cork, say){
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
+        // Of a relink's or the store's, those a program was about to come to (`compiled-ahead.js`).
+        + (cork.compiledAhead ? `, ${cork.compiledAhead} functions compiled ahead` : '')
         + (cork.adopted ? `, ${cork.adopted} regions moved to modules another executor relinked`
             + ` (${cork.adoptions ?? 0} times between its own relinks)` : '')
         // Why a relink due by its count was not begun: each look that waited.
@@ -1072,10 +1076,11 @@ function describeCork(cork, say){
     }
     if (cork.firstCalls)
     {
-        const { functions, bytes, largest } = cork.firstCalls;
+        const { functions, bytes, largest, left } = cork.firstCalls;
         say(`    left to a first call on the engine's thread, whether it comes or not: ${functions}`
             + ` functions of ${(bytes / 1024).toFixed(0)} KB, the largest ${
-                (largest / 1024).toFixed(1)} KB`);
+                (largest / 1024).toFixed(1)} KB, and ${left} no translator was there for; ahead`
+            + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
     }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeEntryHash(cork)}`);
@@ -2766,6 +2771,14 @@ export async function game(options){
             thrown.push(`exception: ${params.exceptionDetails?.exception?.description
                 ?? JSON.stringify(params)}`);
         });
+        if (options.sleeps)
+        {
+            cdp.on('Runtime.consoleAPICalled', (/** @type {any} */ params)=>{
+                const text = String(params.args?.[0]?.value ?? '');
+                text.startsWith('stall: ') && console.log(`  ${
+                    ((Date.now() - openedAt) / 1000).toFixed(1)} s: ${text}`);
+            });
+        }
         if (options.watchLeft)
         {
             // Said on the console of whichever thread found it, a worker's of a worker too.
@@ -2897,6 +2910,7 @@ export async function game(options){
             trace: options.trace,
             pointer: options.pointer,
             steadyFrames: options.steadyFrames || undefined,
+            sleeps: options.sleeps || undefined,
             series: options.series || undefined,
             snapFrame: options.snapFrame || undefined,
             snapFromStart: options.snapFromStart,

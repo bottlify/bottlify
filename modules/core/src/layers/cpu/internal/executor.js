@@ -21,7 +21,8 @@
 
 import { BELL_WORDS, Bell, FILL_TRAPS, LINK_BYTES, STATE_WORDS, Said, WORK_WORDS, Word,
     framesPrefix, lookFor, signalStopped, stampUs } from './executor-channel.js';
-import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
+import { createDoorbell, frameName, openDoorbell, openWords, serveWhileWaiting }
+    from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
@@ -96,10 +97,10 @@ export function createBell(run){
     // own, whether an executor may go on with its thread past a slice (1 on, 0
     // not, 2 for a turn's length: `goOn`, `hold`), and the slices out, which the
     // executors count (`Bell.RUNNING`).
-    const placed = placeWords(run, BELL_WORDS);
+    const placed = placeWords(run, BELL_WORDS, 'bell');
     const words = openWords(placed);
-    const memory = { buffer: /** @type {SharedArrayBuffer} */ (words.view.buffer),
-        index: placed.at / 4 + Bell.RUNG };
+    const memory = createDoorbell({ memory: /** @type {SharedArrayBuffer} */ (words.view.buffer),
+        at: placed.at + Bell.RUNG * 4 });
     const doorbell = openDoorbell(memory);
     const look = lookFor(words, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
     return {

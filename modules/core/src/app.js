@@ -102,6 +102,7 @@ import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
 import { HOST_MS, hostNow, readHost } from './system/host-clock.js';
+import { placeSleeps, watchSleeps } from './system/sleeps.js';
 import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.js';
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
@@ -2274,6 +2275,11 @@ async function buildApp(options){
 
     /** Makes a fetch, or on the virtual clock has it take its time (`virtualPacing`). */
     let fetchedBy = (/** @type {() => Promise<any>} */ make)=>make();
+    // The blocks' room is made of the program's own pages where they fill the bottle, and none
+    // of them goes while the thread that asks stands in its section: asked for outside it. The
+    // caller waits for a promise, so it holds nothing of the program's memory over this.
+    /** @type {<T>(work: () => T) => T} */
+    let outsideFrames = work=>work();
     // What the volume's reader calls for blocks a read found absent, kept so a
     // reader outside win32 -- DirectMusic's loader -- can wait for them too.
     const fetchBundleBlocks = (/** @type {any[]} */ needed)=>{
@@ -2319,7 +2325,8 @@ async function buildApp(options){
             // A page shows that a stall is the bundle arriving, not the game.
             events.emit('bundle-fetching', { fetching: true });
         }
-        return fetchedBy(()=>/** @type {any} */ (blocks).fetch(needed)).finally(()=>{
+        return fetchedBy(()=>outsideFrames(()=>
+            /** @type {any} */ (blocks).fetch(needed))).finally(()=>{
             // What the bundle's ranges have spanned, as they stand once the wait is over.
             bundleFigures?.set(0, 1, blocks?.ranges().bytes ?? 0);
             fetching--;
@@ -2408,6 +2415,7 @@ async function buildApp(options){
      * @type {Map<number, import('./layers/cpu/engine.js').TranslatorPort>} */
     const lentTranslators = new Map();
     const memory = core.api('memory');
+    outsideFrames = memory.outsideFrames;
     const kernel = core.api('kernel');
     const loader = core.api('loader');
     const win32 = core.api('win32');
@@ -3856,6 +3864,13 @@ export async function runMemoryOf(options){
         threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
+    if (options.sleeps)
+    {
+        // Before any thread joins the run: each is handed the table as it does.
+        const at = placeSleeps(run);
+        watchSleeps(run, at, 'engine');
+        typeof options.sleeps === 'function' && options.sleeps(run.memory, at);
+    }
     return run;
 }
 

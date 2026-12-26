@@ -190,6 +190,8 @@ event, an error. Neither stops the program.
   request goes on from further back: a server on the same machine that broke at every megabyte of
   16 MiB cost up to 393 KB a break, and sending as fast as it could it was given up on after 6
   attempts (WebKitGTK 2.52.6, one run a speed; Chrome lost nothing).
+- `WSAPoll` waits without running an APC queued to its thread, which Windows runs during the wait;
+  it runs at the thread's next alertable wait.
 
 ## Files
 

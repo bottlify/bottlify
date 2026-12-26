@@ -1090,6 +1090,7 @@ function seriesRow(app, count, at){
  *           typed?: { text: string, after: number, afterSeconds?: number }[],
  *           pasted?: { text: string, after: number, afterSeconds?: number }[],
  *           steadyFrames?: number, series?: number, snapFrame?: number, snapEvery?: number,
+ *           sleeps?: boolean,
  *           snapCount?: number, snapFromStart?: boolean }} request
  * @param {PresentState} state
  * @param {any} frame
@@ -1697,7 +1698,9 @@ export const showsLive = request=>request.live === true && request.fakeGpu !== t
  * @param {any} canvas   Where the last frame is shown: the page's, or an
  *     OffscreenCanvas of it inside a worker.
  * @param {{ drainElsewhere?: (table: Uint8Array, ram: WebAssembly.Memory,
- *     sampleRate: number) => void, presented?: Int32Array }} [how]  `drainElsewhere`: where the
+ *     sampleRate: number) => void, presented?: Int32Array,
+ *     sleeps?: (memory: WebAssembly.Memory, at: number) => void }} [how]
+ *     `drainElsewhere`: where the
  *     sound is read, when not on this thread; `presented`: a shared word the presents are
  *     counted in, for a page that has to know when this thread answers nothing
  * @returns {Harness}
@@ -1745,6 +1748,9 @@ export function createHarness(canvas, how = {}){
     /** What the run holds, for the tab's account (`tools/lib/tab-account.mjs`).
      * @type {(() => import('../../../../../tools/lib/tab-account.mjs').TabHeld | null) | null} */
     let tabHeld = null;
+    /** A line put into the running program's journal.
+     * @type {((category: string, text: string) => void) | null} */
+    let noted = null;
     /** The memory of the run going on. @type {any} */
     let theRun = null;
     /** @type {any} */
@@ -1888,6 +1894,7 @@ export function createHarness(canvas, how = {}){
             openedLine: null, failures: [], missing: [], output: [], events: [], shaders: [],
             divergences: [] };
 
+        noted = (category, text)=>app.log.write('warn', category, text);
         tabHeld = ()=>{
             if (!running || !theRun)
             {
@@ -2066,6 +2073,7 @@ export function createHarness(canvas, how = {}){
             return player.options;
         };
         const app = await createApp({
+            sleeps: request.sleeps ? how.sleeps ?? true : undefined,
             win32: network || win32 ? { ...win32, ...network ? { network } : {} }
                 : undefined,
             executable: request.exe ? fromBase64(request.exe)
@@ -2462,7 +2470,7 @@ export function createHarness(canvas, how = {}){
         // The run's accounts as the cpu layer reads them (`machineMemory`, `tabMemory`): by
         // kind and holder.
         result.machineMemory = metrics('cpu').machineMemory ?? null;
-        const { mappings = null, roomWaits = null } = metrics('cpu').frames ?? {};
+        const { fileMappings: mappings = null, roomWaits = null } = metrics('cpu');
         result.fileMappings = mappings && { mappings, roomWaits };
         result.tabMemory = metrics('cpu').tabMemory ?? null;
         // When the sound played a lap it had played before, host times: a
@@ -2744,6 +2752,8 @@ export function createHarness(canvas, how = {}){
             return true;
         },
         tabHeld: ()=>tabHeld?.() ?? null,
+        /** A line of the page's own in the journal. @param {string} category @param {string} text */
+        note: (category, text)=>noted?.(category, text),
         // Asked as the run goes on: a profile of the load ends as they tell its end.
         seconds: ()=>secondsSoFar,
         frameReport: ()=>frameReport ? frameReport() : JSON.stringify({ ready: false }),

@@ -677,8 +677,8 @@
  "WS2_32.dll": {
   "old": [
     "WSAAccept", "WSAAsyncGetHostByName", "WSAAsyncSelect", "WSACancelAsyncRequest", "WSACleanup",
-    "WSACloseEvent", "WSAConnect", "WSACreateEvent", "WSADuplicateSocketW",
-    "WSAEnumNameSpaceProvidersW", "WSAEnumNetworkEvents", "WSAEnumProtocolsA",
+    "WSACloseEvent", "WSAConnect", "WSACreateEvent", "WSADuplicateSocketA",
+    "WSADuplicateSocketW", "WSAEnumNameSpaceProvidersW", "WSAEnumNetworkEvents", "WSAEnumProtocolsA",
     "WSAEnumProtocolsW", "WSAEventSelect", "WSAGetLastError", "WSAGetOverlappedResult",
     "WSAHtonl", "WSAHtons", "WSAIoctl", "WSALookupServiceBeginW", "WSALookupServiceEnd",
     "WSALookupServiceNextW", "WSANtohl", "WSANtohs", "WSARecv", "WSARecvFrom", "WSAResetEvent",
