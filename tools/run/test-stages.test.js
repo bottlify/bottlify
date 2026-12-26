@@ -20,7 +20,8 @@ test('words name stages and packages, none of either is all, and an unknown one 
     assert.deepEqual(asked(['--rust', 'unit', 'core']),
         { stages: ['unit'], packages: ['core'], paths: [], limitMs: 180_000, byRust: true });
     assert.deepEqual(asked([]),
-        { stages: ['lint', 'unit', 'integration'], packages: all, paths: [], limitMs: 180_000, byRust: false });
+        { stages: ['lint', 'unit', 'integration'], packages: all, paths: [], limitMs: 180_000,
+            byRust: false });
     assert.throws(()=>asked(['unti']), /'unti' is no stage .*, no package .* and no path/);
     assert.throws(()=>asked(['unit', '--limit', 'long']), /no number of seconds/);
 });
