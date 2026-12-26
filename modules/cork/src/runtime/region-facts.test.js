@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { random } from '../testing/sequences.js';
 import { summaryOfLists } from '../testing/summary-lists.js';
 import { Tables } from './layout.js';
@@ -207,3 +208,31 @@ test('runs never overlap, each fits its room, and room given back is taken again
         assert.equal(roomOf(room), room);
     }
 });
+
+test('a region\'s granules are told with nothing made for it, one asked within another too',
+    async()=>{
+        const facts = createRegionFacts();
+        const next = random(5);
+        const all = Array.from({ length: 200 }, ()=>putOf(facts, made(next)));
+        let told = 0;
+        /** @param {number} page @param {number} from @param {number} to */
+        const each = (page, from, to)=>{
+            told += to - from + (page & 1);
+        };
+        const bytes = await bytesPerCall(()=>{
+            for (let i = 0; i < all.length; i++)
+            {
+                facts.granules(all[i], each);
+            }
+        }, { calls: 300 });
+        assert.ok(told > 0 && bytes / all.length < 8, `${bytes / all.length} bytes a region`);
+        /** @type {number[][]} */
+        const [outer, inner, alone] = [[], [], []];
+        facts.granules(all[0], page=>alone.push(page));
+        facts.granules(all[0], page=>{
+            outer.push(page);
+            inner.length === 0 && facts.granules(all[1], one=>inner.push(one));
+        });
+        assert.deepEqual(outer, alone);
+        assert.ok(inner.length > 0);
+    });

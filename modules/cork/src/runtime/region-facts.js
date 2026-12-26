@@ -50,6 +50,11 @@ export function createRegionFacts(run){
     const runs = createWordRuns(run);
     const { pages } = runs;
     let ended = false;
+    /** Whose granules are told: one function for every piece, and none made at each call.
+     * @type {(page: number, from: number, to: number) => void} */
+    let eachGranule = ()=>{};
+    /** @param {number} start @param {number} end */
+    const tellPiece = (start, end)=>granulesOf(start, end, eachGranule);
     /** The page of words a region's facts lie in. @param {number} facts */
     const wordsAt = facts=>{
         if (facts < 0 || ended)
@@ -161,8 +166,16 @@ export function createRegionFacts(run){
          */
         granules(facts, each){
             const at = facts & PAGE_MASK;
-            eachPiece(wordsAt(facts), at, at + HEADER, (start, end)=>
-                granulesOf(start, end, each));
+            const outer = eachGranule;
+            eachGranule = each;
+            try
+            {
+                eachPiece(wordsAt(facts), at, at + HEADER, tellPiece);
+            }
+            finally
+            {
+                eachGranule = outer;
+            }
         },
         /** The hash of the bytes it was formed of, as they are now.
          * @param {number} facts @param {(address: number) => number} read */

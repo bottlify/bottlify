@@ -161,7 +161,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             && view().getUint32(layout.stackHi, true) === 0;
 
         // Of few programs, and a key asked for is a number made: none asked of an empty one.
-        const key = keyOf(entry, entryTop);
+        const key = roundedKeys.size + frameFallbacks.size + ownKeys.size > 0
+            ? keyOf(entry, entryTop) : 0;
         into.wide = precision === 'wide';
         into.narrow = precision === 'narrow';
         into.floats = precision === 'narrow' && settings.floatSingles !== false

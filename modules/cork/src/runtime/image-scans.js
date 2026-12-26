@@ -183,7 +183,16 @@ export function createImageScans(run, codeBase, { wanted, least }, idle){
     /** @param {number} entry  a region's address */
     const mappedAt = entry=>{
         const address = entry + codeBase;
-        return images.find(({ image })=>address >= image.from && address < image.end);
+        // Asked of every region formed: a loop makes no closure.
+        for (let i = 0; i < images.length; i++)
+        {
+            const { image } = images[i];
+            if (address >= image.from && address < image.end)
+            {
+                return images[i];
+            }
+        }
+        return undefined;
     };
 
     return {
