@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withEmitter } from './cork-emitter.js';
+import { emitByRustHere, withEmitter } from './cork-emitter.js';
 import { corkArtifacts } from './system-host.js';
 
 /** @param {object} [config] */
@@ -25,6 +25,9 @@ const onPage = body=>{
         globalThis.Worker = Worker;
     }
 };
+
+// What holds in a pass by the Rust is asked by name below, in whichever pass this runs.
+emitByRustHere(false);
 
 test('a page\'s run that says nothing of its emitter has the one in Rust', ()=>onPage(()=>{
     assert.equal(emitterOf(), 'alone');
@@ -56,3 +59,22 @@ test('one named stands; with no worker, or an ask the Rust does not answer, it i
                 formDepth: undefined }), 'alone');
         });
     });
+
+test('in a pass by the Rust a run in Node has it on its own thread, unless it asks otherwise', ()=>{
+    emitByRustHere();
+    try
+    {
+        for (const machine of /** @type {const} */ (['x86', 'amd64']))
+        {
+            assert.deepEqual(withEmitter(undefined, machine),
+                { config: { emitRust: 'alone', worker: 'here' } });
+        }
+        assert.equal(emitterOf({ worker: false }), false);
+        assert.equal(emitterOf({ emitRust: false }), false);
+        assert.equal(emitterOf({ translateFirst: true }), false);
+    }
+    finally
+    {
+        emitByRustHere(false);
+    }
+});

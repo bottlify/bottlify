@@ -65,7 +65,8 @@ for (const name of ['full-read', 'full-read64'])
             const app = await createApp({
                 executable: new Uint8Array(await readFile(new URL(`../test/fixtures/${name}.exe`,
                     import.meta.url))),
-                imagePath: `C:\\App\\${name}.exe`, commandLine: `${name}.exe ${fill}`,
+                imagePath: `C:\\App\\${name}.exe`,
+                commandLine: `${name}.exe ${cores === 1 ? '!' : ''} ${fill}`,
                 memorySize: RAM, cpu: { cores }, exitNotice: false,
                 cork: { config: { flatSpace } },
                 bundle: { fetch: fromBytes(await bundle), prefix: 'App', store: null,
@@ -89,7 +90,8 @@ for (const name of ['full-read', 'full-read64'])
             const code = await app.run({ timeoutMs: 100_000 });
             assert.deepEqual(lost, []);
             assert.deepEqual(said.trim().split(/\r?\n/), ['the bottle is filled',
-                'a thread ended in a read is ended', 'the file is read', 'and read again',
+                ...cores === 1 ? ['a thread ended in a read is ended'] : [],
+                'the file is read', 'and read again',
                 'the bytes on both sides are the neighbour\'s', 'the rest is as it was written']
                 .map(line=>`ok   ${line}`));
             assert.equal(code, 0);

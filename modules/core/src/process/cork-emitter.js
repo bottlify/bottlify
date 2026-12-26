@@ -35,9 +35,9 @@ export const onWorkers = config=>config.worker
 let inNode = null;
 
 /** Has this thread's runs translate by the Rust on their own thread, unless they ask otherwise: the
- * suites' second pass (`tools/run/test-stages.mjs --rust`). */
-export function emitByRustHere(){
-    inNode = { emitRust: 'alone', worker: 'here' };
+ * suites' second pass (`tools/run/test-stages.mjs --rust`). @param {boolean} [on] */
+export function emitByRustHere(on = true){
+    inNode = on ? { emitRust: 'alone', worker: 'here' } : null;
 }
 
 /** Whether a run names a setting the Rust does not answer to. @param {Record<string, any>} config */

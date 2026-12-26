@@ -245,3 +245,59 @@ test('GetFileTitleW reads a path that ends just short of the end of its memory',
     assert.equal(new TextDecoder('utf-16le').decode(memory.subarray(0x100, 0x100 + 16)),
         'slot.sav');
 });
+
+test('a 64-bit program\'s dialog structures are read where commdlg.h has their fields', ()=>{
+    const guest = guestOver(new Uint8Array(0x400), 8);
+    const fns = /** @type {any} */ (createCommonDialogFunctions({ guest,
+        isWindow: hwnd=>hwnd === 0x100 }));
+    const AT = 0x40;
+    /** The dialog's answer and its extended error, over fields by offset: dwords, then pointers.
+     * @param {string} name @param {number} size @param {[number, number][]} dwords
+     * @param {[number, number][]} pointers */
+    const asked = (name, size, dwords, pointers)=>{
+        guest.fill(AT, 0, 0x100);
+        guest.set32(AT, size);
+        dwords.forEach(([at, value])=>guest.set32(AT + at, value));
+        pointers.forEach(([at, value])=>guest.setPtr(AT + at, value));
+        const answer = fns[name].handler([AT]) >>> 0;
+        return [answer, fns.CommDlgExtendedError.handler([])];
+    };
+    const RETURNDEFAULT = 0x0400;
+    for (const spelling of ['A', 'W'])
+    {
+        assert.deepEqual(asked(`ChooseColor${spelling}`, 72, [], []), [0, 0]);
+        assert.deepEqual(asked(`ChooseFont${spelling}`, 104, [], []), [0, 0]);
+        assert.deepEqual(asked(`ChooseFont${spelling}`, 60, [], []), [0, CDERR_STRUCTSIZE]);
+        for (const [name, size, flags] of /** @type {[string, number, number][]} */ (
+            [['PrintDlg', 120, 40], ['PageSetupDlg', 128, 32]]))
+        {
+            const handler = `${name}${spelling}`;
+            assert.deepEqual(asked(handler, size, [[flags, RETURNDEFAULT]], [[8, 0x100]]),
+                [0, PDERR_NODEFAULTPRN]);
+            // A handle whose low half is zero is one all the same.
+            assert.deepEqual(asked(handler, size, [[flags, RETURNDEFAULT]], [[16, 2 ** 32]]),
+                [0, PDERR_RETDEFFAILURE], 'hDevMode');
+            assert.deepEqual(asked(handler, size, [[flags, RETURNDEFAULT]], [[24, 0x55]]),
+                [0, PDERR_RETDEFFAILURE], 'hDevNames');
+        }
+        /** @type {[number, number][]} */
+        const find = [[8, 0x100], [32, 2 ** 32]];
+        assert.deepEqual(asked(`FindText${spelling}`, 80, [[48, 80]], find),
+            [0, CDERR_DIALOGFAILURE], 'nothing wrong with it: no window is made');
+        assert.deepEqual(asked(`FindText${spelling}`, 80, [[24, 0x20], [48, 80]], find),
+            [0, CDERR_NOHINSTANCE], 'FR_ENABLETEMPLATE and no hInstance');
+        assert.deepEqual(asked(`ReplaceText${spelling}`, 80, [[48, 80]], find),
+            [0, FRERR_BUFFERLENGTHZERO], 'no lpstrReplaceWith');
+        assert.deepEqual(asked(`ReplaceText${spelling}`, 80, [[48, 80]], [...find, [40, 0x200]]),
+            [0, CDERR_DIALOGFAILURE]);
+        const [E_INVALIDARG, E_FAIL] = [0x80070057, 0x80004005];
+        /** @type {[number, number][]} */
+        const general = [[128, 0xffffffff], [56, 1]]; // nStartPage, nMaxPageRanges
+        assert.equal(asked(`PrintDlgEx${spelling}`, 136, general, [[8, 0x100]])[0], E_INVALIDARG,
+            'no lpPageRanges');
+        assert.equal(asked(`PrintDlgEx${spelling}`, 136, general,
+            [[8, 0x100], [64, 2 ** 32]])[0], E_FAIL, 'nothing wrong with it: no printer');
+        assert.equal(asked(`PrintDlgEx${spelling}`, 136, [[128, 1], [112, 2], [40, 8]],
+            [[8, 0x100]])[0], E_FAIL, 'the second of nPropertyPages, PD_NOPAGENUMS');
+    }
+});

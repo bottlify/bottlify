@@ -49,7 +49,9 @@ import { createThreadPool } from './kernel32/pool.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
 import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
-import { reportedVersion, windowsNumber, windowsVersion } from './kernel32/versions.js';
+import {
+    WINDOWS_10_2004, reportedVersion, windowsNumber, windowsVersion,
+} from './kernel32/versions.js';
 import { createSystemFunctions, imageBits } from './kernel32/system.js';
 import { wow64View } from './kernel32/wow64-files.js';
 import { wow64Hive } from './advapi32/wow64-registry.js';
@@ -1629,6 +1631,8 @@ export function createWin32Module(){
                 signalEvent: handle=>{
                     eventSignals.set(handle);
                 },
+                shared: handle=>(kernel.handles.typeOf(handle) === 'socket'
+                    ? kernel.handles.resolve(handle) : null),
                 /**
                  * Whether a handle was opened for synchronous I/O: a file or pipe
                  * end without FILE_FLAG_OVERLAPPED, which no port takes. Any other
@@ -2329,9 +2333,6 @@ export function createWin32Module(){
                 numbers: {
                     open: (/** @type {any} */ socket)=>kernel.handles.open('socket', socket),
                     // Unless the program closed the number itself (CloseHandle).
-                    // ponytail: the port association goes with it at once, so
-                    // an operation aborted by the close posts no packet; keep
-                    // it until those drain if a program waits for them.
                     close: (/** @type {number} */ handle)=>{
                         if (kernel.handles.typeOf(handle) === 'socket')
                         {
@@ -2367,6 +2368,8 @@ export function createWin32Module(){
             /** @param {typeof import('./wsock32/functions.js')} code */
             const winsockOf = code=>(winsock ??= code.createWinsockFunctions({
                 guest,
+                processId,
+                tellsFailedConnect: windows.build >= WINDOWS_10_2004,
                 callerThread,
                 answering: (thread, fn)=>bridge.answering(thread, fn),
                 // The WSA events are kernel32's events, and TransmitFile reads
