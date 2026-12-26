@@ -2868,7 +2868,8 @@ test('a relink gathers the running regions into one module; an entry another reg
     // B at CODE+0x104: dec ecx; hlt. A at CODE+0x100: inc ebx; jmp CODE+0x104 -- A holds a
     // block at B's address, whose entry is B's (label 0 in B, label 1 in A).
     // Both kept, as where the later one lacks an entry of the first.
-    const m = machine({ relinkAfter: 1, relinkQuiet: 0, absorb: false });
+    // Nor is one let go as not entered yet: nothing runs before the relink.
+    const m = machine({ relinkAfter: 1, relinkQuiet: 0, relinkUnrun: true, absorb: false });
     m.write(CODE + 0x100, [0x43, 0xeb, 0x01, 0x90, 0x49, 0xf4]);
     m.runtime.noteHot(CODE + 0x104);
     m.runtime.noteHot(CODE + 0x104);

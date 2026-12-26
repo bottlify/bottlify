@@ -346,6 +346,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {Held} [held]  the module its function is in (`cacheBytes`)
  * @property {number} [heat]  entries and sampled crossings in the last sweep interval
  * @property {number} [crossed]  crossings into it read since the last reading
+ * @property {boolean} [staysPut]  made again for a relink it was refused: not moved any more
  * @property {boolean} [movedAlone]  a merge took it alone into the module calling it
  * @property {number} [merged]  the merges that built it again (`MERGES_A_REGION`)
  * @property {number} [frameFallback]  Disabled MMU assumptions (stack or fixed frames).
