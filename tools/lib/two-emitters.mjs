@@ -78,7 +78,7 @@ export function layoutsOf(bits){
 }
 
 /** As a run has them, which each of `OPTION_SETS` changes something of. */
-const USUAL = { hash: true, callReturn: true, looseStacks: true, trapPort: 0xb077,
+export const USUAL = { hash: true, callReturn: true, looseStacks: true, trapPort: 0xb077,
     memory: { shared: true, maxPages: 65536 } };
 
 /** @type {Options[]} */
@@ -138,8 +138,8 @@ const dirtyRoom = (/** @type {number} */ length)=>
  * @param {32 | 64} bits
  * @param {{ regions?: number, sequences?: number, size?: number,
  *     programs?: Iterable<{ name: string, code: Uint8Array, at: number, entry: number,
- *         callTargets?: Map<number, number[]> }>
- * }} [of]  programs: these in the corpus' place, their indirect calls going to `callTargets`
+ *         formed?: object }>
+ * }} [of]  programs: these in the corpus' place, each formed as its `formed` says
  * @returns {Generator<Batch>}
  */
 export function* batchesOf(bits, { regions, sequences, size = 9,
@@ -161,12 +161,12 @@ export function* batchesOf(bits, { regions, sequences, size = 9,
             yield { name: `${bits} bits, ${named}, from ${some[0].name}`, bits,
                 layout: at.layout, features: host.features,
                 options: { ...USUAL, ...at.options, ...set },
-                jobs: ()=>some.map(({ code, at: base, entry, callTargets }, i)=>{
+                jobs: ()=>some.map(({ code, at: base, entry, formed }, i)=>{
                     const kind = JOB_KINDS[(kinds + i) % JOB_KINDS.length];
                     return kind === null ? null : { ...kind, region: formRegion(address=>{
                         const offset = address - base;
                         return offset >= 0 && offset < code.length ? code[offset] : 0xf4;
-                    }, entry, callTargets === undefined ? form : { ...form, callTargets }) };
+                    }, entry, formed === undefined ? form : { ...form, ...formed }) };
                 }) };
         }
     }
@@ -385,7 +385,17 @@ export function compareEmitters(one, other, batches, { most = 10, watch = new Wa
     for (const batch of batches)
     {
         const answered = answerOf(one, batch, watch);
-        const found = answersDiffer(answered, answerOf(other, batch));
+        const theirs = answerOf(other, batch);
+        const found = answersDiffer(answered, theirs);
+        // Alike and wrong is wrong: a module no engine takes loses every region of its batch.
+        for (const [whose, { built }] of /** @type {const} */ ([['first', answered],
+            ['other', theirs]]))
+        {
+            if (built !== null && !valid(built.module))
+            {
+                found.push(`the ${whose}'s module is not valid: ${faultOf(built.module)}`);
+            }
+        }
         counts.batches++;
         if ((answered.built === null) !== (batch.throws === true))
         {
@@ -418,6 +428,18 @@ export function compareEmitters(one, other, batches, { most = 10, watch = new Wa
 
 /** @param {Uint8Array} module  in shared memory, which an engine may not read one from */
 const valid = module=>WebAssembly.validate(Uint8Array.from(module));
+
+/** @param {Uint8Array} module */
+function faultOf(module){
+    try
+    {
+        new WebAssembly.Module(Uint8Array.from(module));
+        return 'nothing';
+    }
+    catch (e){
+        return /** @type {Error} */ (e).message;
+    }
+}
 
 /**
  * What an emitter answers where its room runs out: each row as with room enough, or a refusal;

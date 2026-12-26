@@ -431,7 +431,7 @@ export function createForming(state){
         const wanted = Math.min(ceiling, candidates.queued < 2 * batchSize
             ? candidates.queued : Math.max(batchSize, candidates.queued >> 2));
         covered.clear();
-        forming = { batch: rt.withStarts(candidates.hottest(wanted), settings.maxBatchRegions),
+        forming = { batch: candidates.hottest(wanted),
             next: 0, formed: [], ceiling,
             takenAt: performance.now(),
             forTranslator: freeTranslator() !== null || holding() && loading,
@@ -617,7 +617,7 @@ export function createForming(state){
             // key and a file's name made to hear the same. Not beside other executors, whose
             // record may have come since.
             const none = !stays && codeShared === null
-                && candidates.isNotStored(eip, key % 16, rt.formsByMap(eip));
+                && candidates.isNotStored(eip, key % 16);
             stays ? candidates.looked(eip, key % 16) : candidates.unqueue(eip, key % 16);
             // A block of a region the store holds: that region is formed, which the
             // store answers, and has an entry here once published.
@@ -656,7 +656,7 @@ export function createForming(state){
             {
                 if (step.absent === true && owner < 0)
                 {
-                    candidates.notStored(eip, entryTop, rt.formsByMap(eip));
+                    candidates.notStored(eip, entryTop);
                 }
                 continue;
             }
@@ -767,7 +767,7 @@ export function createForming(state){
             /** @type {any} */
             const one = { region, entryTop, candidate, stamp: stampOf(region), cached: null,
                 loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped,
-                byMap: rt.formsByMap(eip), checked: checkedAt(region, entryTop),
+                checked: checkedAt(region, entryTop),
                 unstored: none && owner < 0 };
             precisionFlags(region, entryTop, one);
             if (record !== null)

@@ -1114,7 +1114,7 @@ From `wasm-record.mjs, the first 40 regions of each 32-bit image of the stand, C
 
 ### Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?
 
-[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] [--image FILE[@BASE]]... (FILE from game.mjs --stretch or stretch-trim.mjs)`
+[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] (FILE from game.mjs --stretch or stretch-trim.mjs)`
 
 ```
 frames9.stretch: 300 M instructions, 30 frames, 120 of the guest's 64 KB frames backed at its start
@@ -1194,21 +1194,6 @@ inputs: translation zone, store a process (in memory, alone an executor), atomic
 ```
 
 From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21`. Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.
-
-### What does a scan of an image's code find before it runs - functions, blocks, loops - what does it cost, and which blocks that ran did it miss?
-
-[`translator/code-map.mjs`](translator/code-map.mjs): `node --import ./modules/cork/src/testing/workspace.preload.js tools/translator/code-map.mjs IMAGE... [--run 'vm 2'] [--json]`
-
-```
-bench-x87.exe: 32-bit, 121 KB of code: 632 functions, 630 known by data alone, 7808 blocks; the map 15880 bytes, 0.128 a byte of code
-  first and again: 96.6, 106.6 ms, the longest step 12.8, 12.3 ms of 871; 0.6 MB held on the way
-  ran 'spread 2': 4724 blocks, 0 not in the map (0.00 % of the runs), 0 of no function
-bench-x64.exe: 64-bit, 125 KB of code: 634 functions, 84 known by data alone, 7884 blocks; the map 16040 bytes, 0.125 a byte of code
-  first and again: 164.9, 63.5 ms, the longest step 18.4, 5.4 ms of 877; 0.2 MB held on the way
-  ran 'vm 2': 134 blocks, 9 not in the map (0.00 % of the runs), 0 of no function
-```
-
-From `code-map.mjs on modules/cork/bench/bin/bench-x87.exe --run 'spread 2' and bench-x64.exe --run 'vm 2', two other runs beside it, Node 24.24.0 on a 4-core Linux VM, 2026-12-24`. A function known by data alone is one only a pointer names: it is to be formed from its start once code there has run. The longest step is what a translator's batch would wait for, the first figure with the scan's own code not compiled yet. Held is array buffers past what the file takes, looked at every 64 steps, so a peak between two looks is not in it. A block not in the map is formed as without one; its share of the runs says whether that matters. The blocks that ran are those of translated code: what stayed interpreted is not told.
 
 ### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
 
@@ -1890,6 +1875,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/view-lengths.mjs`](lib/view-lengths.mjs) - In a node run (node --import), which functions of ours ask a view of a whole memory for its `length`, which V8 13.6 can take for a negative number from 2 GiB on? BOTTLIFY_VIEW_LENGTHS names the file they go to; its test holds core and cork to none.
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/emit-corpus.mjs`](lib/emit-corpus.mjs) - The image walk, seeded sequences and host options shared by the emit digest and translation benchmark
+- [`lib/guest-code.mjs`](lib/guest-code.mjs) - Core's own guest code and its call stubs as programs for a translator's gates, at either width
 - [`lib/two-emitters.mjs`](lib/two-emitters.mjs) - The same batches down two emitters, everything they answer compared, an option read with one case alone told, and what is left where room runs out
 - [`lib/region-pairs.mjs`](lib/region-pairs.mjs) - Two runtimes' live regions laid side by side, for two-writers.mjs
 - [`lib/wasm-code.mjs`](lib/wasm-code.mjs) - A wasm function's body read an instruction at a time: bytes by kind, runs of instructions that repeat, for live-wasm.mjs
@@ -1911,7 +1897,6 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
 - [`lib/thread-profile.mjs`](lib/thread-profile.mjs) - a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)
-- [`lib/stretch-image.mjs`](lib/stretch-image.mjs) - The images a recorded stretch ran, from their files: found in its memory by their code, or refused, and told to the translator.
 - [`lib/stretch-host.mjs`](lib/stretch-host.mjs) - A tree's bare cpu host, made to play a recorded stretch of a run.
 - [`lib/by-turns.mjs`](lib/by-turns.mjs) - The time of one program under two trees that run by turns, a process each.
 - [`lib/machine-causes.mjs`](lib/machine-causes.mjs) - What each machine instruction of translated code is for, by its shape and its neighbours' (pe-count's --causes)

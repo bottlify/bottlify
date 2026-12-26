@@ -13,6 +13,7 @@ use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Bo
     EMPTY,
     F64, I32, I64, LOAD, LOAD_8U, STORE, STORE_8, V128, LOAD_I64, STORE_I64};
 use crate::config::Config;
+use crate::counts::mechanism;
 use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, ZF, Operand};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
     JUMP, RESET, TEST as TESTS};
@@ -111,6 +112,8 @@ pub mod call_stack {
     pub const WORK: u32 = 2584;
     pub const STACK: u32 = 2592;
     pub const LIMIT: i32 = 256;
+    /// A profiling run's: the last `ret` was counted as one that left.
+    pub const COUNTED: u32 = 2580;
 }
 
 /// The ways a check of transfers is told of, by `TransferPath`.
@@ -1602,6 +1605,12 @@ impl<'a> Emitter<'a> {
 
     /// Leaves by a `ret`: through the hash without coming back to the function's own way out.
     pub fn return_out(&mut self) {
+        if self.cfg.counts != 0 {
+            // As one that left, till it is known to answer a call.
+            self.count(mechanism::RET_LEFT);
+            self.push_state().i32(1);
+            self.b.at(STORE, self.cfg.state + call_stack::COUNTED);
+        }
         // Long mode's goes by the shared way out: its stores in line cost a hot loop its registers.
         if !self.cfg.hash || self.is_long() {
             self.exit_dynamic(exit::UNTRANSLATED);
@@ -1619,6 +1628,8 @@ impl<'a> Emitter<'a> {
     /// Makes a call to code outside the region as a wasm call, and goes on after it where the
     /// callee came back to it. `target` is none where it lies in the count local.
     pub fn call_and_return(&mut self, next: u64, target: Option<u32>, noted: Option<u32>) {
+        self.count(if target.is_some() { mechanism::CALL_REL } else { mechanism::CALL_INDIRECT });
+        self.count_apart();
         self.charge();
         match target {
             Some(target) => self.b.i32(target as i32),
@@ -1660,6 +1671,7 @@ impl<'a> Emitter<'a> {
         self.b.call(if noted.is_some() { self.cfg.sampled_call } else { self.cfg.guest_call });
         self.b.tee(local::T0).i32(exit::RETURNED as i32).op(op::NE);
         self.open_guard(name::ANY);
+        self.count(mechanism::CALL_ELSEWHERE);
         self.b.get(local::T0).leave();
         self.close();
         self.at_state(call_stack::BUDGET).set(local::BUDGET);
@@ -1783,6 +1795,7 @@ impl<'a> Emitter<'a> {
                 let label = self.entry_label(self.layout.edges.get(callees[k]) as usize);
                 self.check_transfer(PREDICTED, callees[k], label as i64);
             }
+            self.count(mechanism::CALL_PREDICTED);
             self.jump_to(callees[k]);
             self.close();
         }
@@ -3939,6 +3952,7 @@ impl<'a> Emitter<'a> {
             self.aligned = Aligned::new(self.cfg.width.regs);
         }
         self.start_bytes(index);
+        self.count_block(block.start, None);
         if self.stack_proofs[index] && !self.stack_rebased {
             self.load_stack_delta();
             self.check_stack(block.start);
@@ -4206,6 +4220,7 @@ impl<'a> Emitter<'a> {
             self.open_if(name::ANY, EMPTY);
             // The switch's jump, retired here.
             self.b.get(local::BUDGET).i32(1).op(op::SUB).set(local::BUDGET);
+            self.count_block(self.region.blocks[falls].start, None);
             self.pay_result_for(entry as u64);
             self.jump_to(entry as u64);
             self.close();
@@ -4285,6 +4300,7 @@ impl<'a> Emitter<'a> {
         }
         if self.pairing.is_some_and(|(lo, _, turn)| turn == 1 && label == lo) {
             self.bring_count(0);
+            self.count(mechanism::JUMP_LOOP);
             self.branch(name::TURN + label as u32);
             return;
         }
@@ -4298,6 +4314,7 @@ impl<'a> Emitter<'a> {
         self.x87_after_edge(|e| e.spent_exit(target));
         let at = self.copied(label);
         if if self.copy_function { at <= 0 } else { interior(at) } {
+            self.count(mechanism::JUMP_OUT);
             if self.copy_function && self.cfg.hash && !self.x87_cut(label as usize) {
                 let held = self.rejoins.items().iter().any(|&(address, _)| address == target);
                 if !held {
@@ -4307,6 +4324,7 @@ impl<'a> Emitter<'a> {
             self.x87_after_edge(|e| e.exit_at(target, exit::UNTRANSLATED, 0));
             return;
         }
+        self.count(if around { mechanism::JUMP_LOOP } else { mechanism::JUMP_DISPATCH });
         if !around || at == ENTERED {
             let to = self.label_for(label);
             self.b.i32(to).set(local::LABEL);
@@ -4433,8 +4451,8 @@ impl<'a> Emitter<'a> {
         self.b.get(local::BUDGET).set(local::ORIGIN);
         self.store_state(local::BUDGET, self.cfg.at().origin);
         self.b.i32(0).set(local::MMX_TOUCHED).i32(0).set(local::STALE);
-        let eax = self.register(0);
-        self.b.get(eax).call(self.cfg.trap).set(local::T1);
+        self.push_register(0);
+        self.b.call(self.cfg.trap).set(local::T1);
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
         self.pending = None;
         self.load_vectors();

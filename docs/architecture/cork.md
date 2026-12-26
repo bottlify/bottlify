@@ -117,7 +117,10 @@ for the access keeps testing one window for several (`closedReached`).
   most `relinkCold` per module, so a loop need not keep code used once during loading. The engine
   compiles a function as it is first called, on the thread that calls it: half of what a game
   holds is never entered. The report counts them, and the largest, the longest such pause
-  (`firstCalls`, [`first-calls.js`](../../modules/cork/src/runtime/first-calls.js)). A stored
+  (`firstCalls`, [`first-calls.js`](../../modules/cork/src/runtime/first-calls.js)). Of a module
+  the engine refuses, the regions at fault are found by halves, said as a loss and left to the
+  interpreter until their page is written, and the others published
+  ([`refused-module.js`](../../modules/cork/src/runtime/refused-module.js)). A stored
   batch is read, inflated and cut to the regions wanted by a worker (`makeStored`), which reads
   the store itself, and compiled as any other; the engine's thread cuts it only where none can.
   Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
@@ -185,22 +188,6 @@ for the access keeps testing one window for several (`closedReached`).
   waits till those sent before have formed theirs, and gives way where they have its address. The
   engine's thread forms where there is no translator, no memory shared with one, a block profile
   is taken, or `formsApart` is `false`.
-- **An image is scanned once a process, behind the program's code**, where regions are to be
-  formed by its functions (`functionStarts`, `functionStops`, both off by default). Sixteen regions formed in an
-  image mapped from its file, on any executor, raise a word of the image's in the process's memory
-  (`MAP_WORD`, `cork-host.js`); the process's own executor then has it scanned
-  (`runtime/image-scans.js`) by a translator, begun while no batch is out. The scan
-  (`runtime/scan-job.js`) goes 3 ms or one step at a time, so a batch posted meanwhile goes next;
-  it works in pages lent of the run's free ones, given back at its end, and with none to spare it is
-  tried again later. The map of functions, blocks and loops (`runtime/code-map.js`) is one body in
-  the run's cache, named by the file's place there, and the next start finds it. It tells of the
-  file's code: a bit for each 64 KiB of an image says that the program made it its own or may write
-  it with no word of it, so code unpacked or patched there is not taken for the file's. By it
-  ([`by-function.js`](../../modules/cork/src/runtime/by-function.js)) a function is formed from its
-  start once code inside it runs hot, one known by data alone only once its start has run, and a
-  region stops at a block of its own function that another holds, on no loop of it. Where the map
-  knows nothing, regions are formed as without one; a wrong one costs time, never an answer
-  (`by-function.test.js`).
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the

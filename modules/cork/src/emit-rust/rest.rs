@@ -8,6 +8,7 @@
 //! and quotients, rotates, bits, exchanges, and a frame let go.
 
 use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_F64, STORE};
+use crate::counts::mechanism;
 use crate::decode::{Ins, Operand, CF, DF, IMM, MEM, NONE, OF, REG, TF, USER_FLAGS, ZF};
 use crate::flags;
 use crate::flags::SIGN_BITS;
@@ -256,6 +257,7 @@ impl Emitter<'_> {
                 self.b.set(local::FLAGS);
             }
             RDTSC => {
+                self.count(mechanism::RDTSC);
                 self.b.get(local::BUDGET).call(self.cfg.rdtsc);
                 let counter = self.cfg.state + self.cfg.at().tsc;
                 self.push_state().at(LOAD_F64, counter);

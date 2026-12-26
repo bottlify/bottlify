@@ -15,7 +15,7 @@ use crate::x87_stack::is_x87;
 use crate::width::{State, Width, WIDTH_32, WIDTH_32_PLACED, WIDTH_64};
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 51;
+pub const WORDS: usize = 53;
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -91,6 +91,10 @@ pub struct Config {
     /// The call that notes where it went, and where notes go in the state block, or 0.
     pub sampled_call: u32,
     pub profile: u32,
+    /// Where a profiling run counts blocks, calls and jumps (`counts.rs`), 0 in any other.
+    pub counts: u32,
+    /// Where a run counts its transfers through the hash, 0 where it does not.
+    pub transfers: u32,
     /// The port that is the host's call, and the function a write there calls, or 0.
     pub trap_port: u32,
     /// The host's function for a write to its port, all ones where a region leaves for it.
@@ -154,7 +158,7 @@ impl Config {
             materialise: 9, code_hit: 13,
             span_hit: 17, window_hit: 18, frame_entry: 19, check: 0, caller: 0,
             transfer: 0, guest_call: 0, sampled_call: 0,
-            profile: 0, trap_port: 0, trap: u32::MAX, rdtsc: 0, atomic: false, tail_calls: true, roomy: true, arm_host: false,
+            profile: 0, counts: 0, transfers: 0, trap_port: 0, trap: u32::MAX, rdtsc: 0, atomic: false, tail_calls: true, roomy: true, arm_host: false,
             first: IMPORTED, entry_top: 0, checked: true, wide: false,
             narrow: false, floats: false, signs_nan: false, owes_loads: false,
             f80_to_f64: 0, f64_to_f80: 0, f64_to_bcd: 0,
@@ -179,7 +183,7 @@ impl Config {
             code_hit: words[12], span_hit: words[13], window_hit: words[14],
             transfer: words[15], guest_call: words[16], first: words[17],
             shut: words[18] as i32, entered: words[19], sampled_call: words[20],
-            profile: words[21], entry_top: words[22], checked: flag(8), wide: flag(9),
+            profile: words[21], counts: words[51], transfers: words[52], entry_top: words[22], checked: flag(8), wide: flag(9),
             narrow: flag(10), signs_nan: flag(11), floats: flag(12),
             owes_loads: flag(20),
             f80_to_f64: words[23], f64_to_f80: words[24],

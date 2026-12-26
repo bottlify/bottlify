@@ -8,6 +8,7 @@
 //! own addresses lie in one 4 GiB block, and what leaves the block is left to the host.
 
 use crate::body::{op, EMPTY, LOAD_I64};
+use crate::counts::mechanism;
 use crate::decode::{Operand, ARITH_FLAGS, IMM};
 use crate::region::{exit, local, name, Emitter, Pushed, RARE};
 use crate::shape::Kind;
@@ -130,6 +131,7 @@ impl Emitter<'_> {
             self.add_stack(popped);
             self.charge();
             let retired = core::mem::replace(&mut self.block_retired, 0);
+            self.count(mechanism::RET_FORMED);
             self.jump_to(at);
             self.block_retired = retired;
             self.close();
