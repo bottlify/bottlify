@@ -20,7 +20,7 @@ import { turning } from '@bottlify/cellar/advanced';
 import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
-import { ROOM } from './emitters.js';
+import { NO_STRETCH, ROOM } from './emitters.js';
 import { relinkJob } from './relink-forming.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
@@ -653,7 +653,9 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (batch.roomGrew === true && message.endsWith(ROOM) && askAgain(metas[i]))
+            else if (message === NO_STRETCH ? askAgain(metas[i]) : message.endsWith(ROOM)
+                && batch.rustBytes !== undefined && rt.wantsRoom(metas[i].region.entry,
+                metas[i].entryTop, batch.rustBytes) && askAgain(metas[i]))
             {
                 counts.emitters.again++;
             }

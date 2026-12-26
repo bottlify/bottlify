@@ -10,9 +10,10 @@
  */
 
 /** The bytes a worker's emitter lies in at first, and the most. They are the program's memory, so a
- * worker has twice as many only once a region found no room (`growRust`): 200 KB are its own, its
- * tables take up to 544 KB for a region of the corpus and 5.5 MB for one of 4,800 instructions. */
-export const RUST_BYTES = 1 << 20, RUST_MOST = 8 << 20;
+ * worker has twice as many only for a region that found no room (`wantsRoom`): 200 KB are its own,
+ * its tables take up to 544 KB for a region of the corpus and 8.4 MB for one of
+ * 16,200 instructions, about as many as fit a region. */
+export const RUST_BYTES = 1 << 20, RUST_MOST = 16 << 20;
 
 /** Where a worker's emitter lies and how it is asked (`rustEmitter`).
  * @typedef {{ at: number, bytes: number, counts: boolean, layers: boolean,
@@ -20,6 +21,9 @@ export const RUST_BYTES = 1 << 20, RUST_MOST = 8 << 20;
 
 /** Why the Rust leaves a region whose tables are past the room it has (`WHY` of `emit-rust.js`). */
 export const ROOM = 'room';
+/** Why a region it emitted is left: the stretch its batch's module lies in is too short for it. The
+ * next batch has one as long (`batch-rooms.js`). */
+export const NO_STRETCH = 'the stretch its batch\'s module lies in is too short';
 
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;

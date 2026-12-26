@@ -48,6 +48,8 @@ export function translatorWorkerUrl(emitRust = undefined){
 
 /** How often in a row a region that did not come of its batch is asked for again. */
 const AGAIN_MOST = 4;
+/** @type {any[]} */
+const NO_METAS = [];
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -286,23 +288,54 @@ export function createTranslators(state){
             return null;
         }
     };
+    /** By address, the room a region needs of the emitter of whichever worker it goes to: those
+     * alone that had none in the least.
+     * @type {Map<number, number>} */
+    const rustNeeds = new Map();
     /**
-     * A worker whose emitter had no room for a region lies in twice as much from its next batch
-     * on, up to the most there is. Its last batch is back, so nothing is read where it lay.
-     * @param {Translator} translator @returns {boolean}  whether it does
+     * A region had no room in an emitter of so many bytes: it is to have twice as many, and is
+     * asked for again as if for the first time (`askAgain`). False where that is the most there is.
+     * @param {number} entry @param {number} entryTop @param {number} bytes
      */
-    const growRust = translator=>{
-        const { rust } = translator;
-        const wider = rust === null || rust.bytes >= RUST_MOST ? null : placeRust(2 * rust.bytes);
-        if (rust === null || wider === null)
+    const wantsRoom = (entry, entryTop, bytes)=>{
+        const had = rustNeeds.get(entry) ?? 0;
+        const wider = Math.max(2 * bytes, had);
+        if (wider > RUST_MOST)
         {
             return false;
+        }
+        rustNeeds.set(entry, wider);
+        wider > had && met.forget(entry, entryTop, AGAINS);
+        return true;
+    };
+    /** The room the largest of a batch needs. @param {Pending} pending
+     * @param {{ jobs: { entry: number }[] }} relink */
+    const rustNeedOf = ({ metas = NO_METAS }, { jobs })=>{
+        let most = 0;
+        for (let i = 0; rustNeeds.size > 0 && i < metas.length + jobs.length; i++)
+        {
+            const { entry } = i < metas.length ? metas[i].region : jobs[i - metas.length];
+            most = Math.max(most, rustNeeds.get(entry) ?? 0);
+        }
+        return most;
+    };
+    /**
+     * Has a worker's emitter lie in so many bytes at least from the batch it is sent now: its
+     * last one is back, so nothing is read where it lay.
+     * @param {Translator} translator @param {number} bytes
+     */
+    const widenRust = (translator, bytes)=>{
+        const { rust } = translator;
+        const wider = rust === null || rust.bytes >= Math.min(bytes, RUST_MOST) ? null
+            : placeRust(bytes);
+        if (rust === null || wider === null)
+        {
+            return;
         }
         translator.rust = wider;
         translator.rustMoved = true;
         counts.emitters.grown++;
         runOfWorkspace?.give(rust.at);
-        return true;
     };
     /** The images' scans take a translator only while no batch is out. */
     const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
@@ -353,6 +386,7 @@ export function createTranslators(state){
     const postBatch = (translator, pending, relink, transfer)=>{
         translator.pending = pending;
         const { id, store, first } = pending;
+        widenRust(translator, rustNeedOf(pending, relink));
         for (const { region } of pending.metas ?? [])
         {
             imageScans.formed(region.entry);
@@ -439,8 +473,13 @@ export function createTranslators(state){
         if (data.emitters !== undefined)
         {
             addEmitters(counts.emitters, data.emitters);
-            data.batch.roomGrew = data.emitters.why.some(([why])=>why.endsWith(ROOM))
-                && growRust(translator) || data.made?.short === true;
+            data.batch.rustBytes = translator.rust?.bytes;
+            // Beside the JavaScript nothing is asked for again: what comes next has more.
+            if (settings.emitRust !== 'alone' && translator.rust !== null
+                && data.emitters.why.some(([why])=>why.endsWith(ROOM)))
+            {
+                widenRust(translator, 2 * translator.rust.bytes);
+            }
         }
         // Compiled again on this thread at publish, which counts its own refusal.
         if (data.compileError !== undefined)
@@ -785,7 +824,7 @@ export function createTranslators(state){
         coverKeys,
         cover,
         uncoverKeys,
-        askAgain,
+        askAgain, wantsRoom,
         cameOf,
         batchRooms,
         imageScans,

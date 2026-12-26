@@ -166,7 +166,7 @@ export function rustEmitterBy(here, memory, place, { room, module, counts = fals
     /** The module whose configuration the words are, and whether by the frame table (`tabled`). */
     let configured = /** @type {WeakRef<any> | null} */ (null), byTable = false;
     /** The module asked about last, and why the Rust has no code for it. */
-    let asked = /** @type {WeakRef<any> | null} */ (null), lacks = /** @type {string | null} */ (null);
+    let asked = /** @type {WeakRef<any> | null} */ (null), missing = /** @type {string | null} */ (null);
     /** The flags of a region's own. */
     let common = 0;
     /** @param {any} context @param {EmitOptions} options */
@@ -271,11 +271,11 @@ export function rustEmitterBy(here, memory, place, { room, module, counts = fals
         if (asked?.deref() !== context)
         {
             asked = new WeakRef(context);
-            lacks = leftFor(context);
+            missing = leftFor(context);
         }
-        if (lacks !== null)
+        if (missing !== null)
         {
-            return lacks;
+            return missing;
         }
         const { m } = context;
         let refused = run(context, region, options, copies, 0);

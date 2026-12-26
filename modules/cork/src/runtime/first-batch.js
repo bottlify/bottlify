@@ -73,7 +73,7 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  *     summary: import('./summary.js').RegionSummary, stops?: number[],
  *     bases?: [number, number][], refused: [string, number][] }
  *     | { entry: number, entryTop: number, missed?: Missed,
- *         none: 'covered' | 'nothing' | 'unformed' }} First
+ *         none: 'covered' | 'nothing' | 'unformed' | 'room' }} First
  */
 /** What the engine's thread is told of a batch: each region, and how many stops they were given
  * at code that never ran, and at code others hold.
@@ -408,6 +408,11 @@ export class Batch {
         return true;
     }
 
+    /** Whether the Rust had no room to form the last. */
+    lacksRoom(){
+        return this.former?.region.roomless === true;
+    }
+
     /** The region there formed again, by the Rust: false where it leaves it.
      * @param {number} index @param {NonNullable<FirstJob['again']>} again */
     againByFormer(index, again){
@@ -467,7 +472,7 @@ export class Batch {
                 }
                 if (forming === null)
                 {
-                    firsts.push({ entry, entryTop, none: 'unformed' });
+                    firsts.push({ entry, entryTop, none: this.lacksRoom() ? 'room' : 'unformed' });
                     continue;
                 }
                 forming.again(index, again);
@@ -480,7 +485,7 @@ export class Batch {
             if (forming === null)
             {
                 // The former said why (`note`).
-                firsts.push({ entry, entryTop, none: 'nothing' });
+                firsts.push({ entry, entryTop, none: this.lacksRoom() ? 'room' : 'nothing' });
                 continue;
             }
             forming.first(index);

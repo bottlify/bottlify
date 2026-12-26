@@ -159,7 +159,7 @@ test('in a room that does not grow: what fits is a module, the rest is left for 
                 rows.taken++;
             }
             catch (e){
-                assert.match(String(e), /room$/);
+                assert.match(String(e), /too short$/);
                 assert.equal(m.nextFunction, had);
                 rows.left++;
             }
