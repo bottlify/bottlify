@@ -7,8 +7,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    agreed, anew, decide, doubted, judge, medianOf, refuseOutside, seesWhatItMade,
-    settled, shrink, whose,
+    agreed, anew, decide, doubted, grown, inDebt, judge, medianOf, owed, refuseOutside,
+    seesWhatItMade, settled, shrink, sleepLines, whose,
 } from './check-garbage.mjs';
 import { ofKnown } from './garbage-windows.mjs';
 
@@ -169,6 +169,70 @@ test('a listed site is gone only where no window of either run has it', ()=>{
     assert.deepEqual(judge(some, listed), []);
     assert.deepEqual(judge(agreed(none, some), listed), []);
     assert.equal(judge(agreed(none, none), listed).length, 1);
+});
+
+/** @param {number} bytes @param {number} was */
+const owing = (bytes, was)=>({ engine: { sites: { 'big a.js': 4000 }, numbers: 0,
+    debts: { [RUN]: { bytes, was, owner: 'the bridge' } } } });
+
+test('a debt is held as a site is: grown it fails, gone it is to be taken off', ()=>{
+    const makes = (/** @type {number} */ bytes)=>judge({ engine: thread({ 'big a.js': 4000,
+        ...bytes ? { [RUN]: bytes } : {} }) }, owing(100, 10));
+    assert.deepEqual(makes(100), []);
+    assert.deepEqual(makes(600), [`engine: ${RUN}:2034 allocates 600 bytes a step, 100 listed`]);
+    assert.match(makes(0)[0], /makes none: take it off/);
+    const doubt = thread({ [RUN]: 100 });
+    Object.assign(/** @type {any} */ (doubt.sites.get(RUN)), { steady: false, often: true });
+    assert.deepEqual(doubted({ engine: doubt }, owing(100, 10)), []);
+});
+
+test('a list written again keeps a debt one until it is what it was', ()=>{
+    const runs = (/** @type {number} */ bytes)=>Array.from({ length: 5 }, ()=>({
+        engine: thread({ 'big a.js': 4000, [RUN]: bytes }) }));
+    const kept = anew(runs(80), owing(100, 10)).engine;
+    assert.deepEqual([kept.sites, kept.debts],
+        [{ 'big a.js': 4000 }, { [RUN]: { bytes: 80, was: 10, owner: 'the bridge' } }]);
+    const paid = anew(runs(9), owing(100, 10)).engine;
+    assert.deepEqual([paid.sites, paid.debts], [{ 'big a.js': 4000, [RUN]: 9 }, undefined]);
+    const shrunk = (/** @type {number} */ bytes)=>
+        shrink(medianOf(runs(bytes)), owing(100, 10)).engine;
+    assert.equal(shrunk(20).debts?.[RUN].bytes, 20);
+    assert.deepEqual([shrunk(9).debts, shrunk(9).sites[RUN]], [undefined, 9]);
+});
+
+test('a site has grown where no run of either tree reads as the other\'s, not by its largest', ()=>{
+    const runs = (/** @type {number[]} */ ...bytes)=>bytes.map(one=>({
+        engine: thread(one > 0 ? { [RUN]: one } : {}) }));
+    const was = runs(18, 0, 4, 150, 9);
+    assert.deepEqual(grown(was, runs(148, 16, 20, 30, 12)), {}, 'the ranges overlap');
+    assert.deepEqual(grown(was, runs(160, 170, 155, 190, 165)), { engine: { [RUN]: 9 } });
+    assert.deepEqual(grown(runs(0, 0, 0), runs(80, 90, 85)), { engine: { [RUN]: 0 } });
+    assert.deepEqual(grown(runs(0, 0, 0), runs(8, 9, 8)), {}, 'too little to tell');
+});
+
+test('what grew goes among the debts with nobody named, a debt that did not is a site again', ()=>{
+    const listed = owing(100, 10);
+    const { sites, debts } = inDebt(listed, { engine: { 'big a.js': 3000 } }).engine;
+    assert.deepEqual([sites, debts], [{ [RUN]: 100 },
+        { 'big a.js': { bytes: 4000, was: 3000, owner: 'nobody yet' } }]);
+    assert.deepEqual(inDebt(listed, { engine: { [RUN]: 12 } }).engine.debts,
+        { [RUN]: { bytes: 100, was: 12, owner: 'the bridge' } });
+});
+
+test('what is owed is told with whose it is and what it was', ()=>{
+    assert.deepEqual(owed(owing(100, 10)),
+        ['owed by the bridge: engine runHere threads.js 100, was 10']);
+    assert.deepEqual(owed({ engine: { sites: {}, numbers: 0 } }), []);
+});
+
+test('sleeps are told by the step, a ring\'s apart, with the records of each', ()=>{
+    const window = { steps: 100, records: 600, threads: {
+        engine: { asked: 60, slept: 50, rings: 0 },
+        graphics: { asked: 200, slept: 200, rings: 150 } } };
+    assert.deepEqual(sleepLines([window, window]), [
+        'sleeps a step: engine 0.5 (0.6 asked), 0 on a ring\'s bell, 0.5 elsewhere',
+        'sleeps a step: graphics 2 (2 asked), 1.5 on a ring\'s bell, 0.5 elsewhere;'
+            + ' 6 records, 4 for each sleep on the bell']);
 });
 
 test('a list that names a folder of this machine is not written', ()=>{
