@@ -20,7 +20,8 @@ import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
 import { formBatch } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
-import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
+import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf, weighModule }
+    from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 import { createScanJobs } from './scan-job.js';
 
@@ -198,6 +199,7 @@ function connection(send, loan = null){
             send({ compile: data.compile, ...workspace === null ? {}
                 : aheadHere(data.module, workspace.memory, layout, features,
                     data.ahead ?? []) }, []);
+            weighModule(data.bytes ?? 0);
             ring();
             return;
         }
