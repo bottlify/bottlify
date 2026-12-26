@@ -222,9 +222,12 @@ export function createRelink(state){
                 }
             }
         }
-        if (rt.uncompiled.size === 0)
+        for (const { relink } of rt.compiling)
         {
-            return false;
+            if (relink !== undefined)
+            {
+                return true;
+            }
         }
         for (const one of rt.uncompiled)
         {

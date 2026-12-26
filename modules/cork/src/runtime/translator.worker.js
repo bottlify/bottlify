@@ -259,18 +259,12 @@ function connection(send, loan = null){
             // One with jobs of its own reads them anew.
             const batch = relinkBatch(request, layout, features, options, stored,
                 asked.jobs.length === 0 ? formed?.over : undefined);
-            // The executor only has to instantiate the compiled handle.
-            const compileAt = performance.now();
-            const { compiled, compileError } = compileHere(batch.module);
-            // Code a program is running, moved to this module: not compiled between its frames.
-            // Of the regions it asked for, those that were formed again are fewer.
-            const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
-                ? aheadHere(compiled, workspace.memory, layout, features,
-                    data.ahead.slice(0, batch.rows.count)) : {};
-            // Those of its functions a first call would be felt of: the engine's thread asks for
-            // each apart (`publishCompiled`), so what is small does not wait for them here.
-            const waits = firstCallsOf(batch.bodies ?? [], ahead.compiledAhead === undefined
-                ? [] : data.ahead ?? [], options.firstCallBytes ?? FIRST_CALL_BYTES);
+            // Its bytes alone go back: a module made here is this thread's too, whole with its
+            // machine code, until this thread collects, which it seldom does in a scene that
+            // stands. Those of its functions a first call would be felt of are said: the engine's
+            // thread asks for each apart (`publishCompiled`), past those it asks for at once.
+            const waits = firstCallsOf(batch.bodies ?? [], data.ahead ?? [],
+                options.firstCallBytes ?? FIRST_CALL_BYTES);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -288,14 +282,12 @@ function connection(send, loan = null){
             }
             const record = writeAnswer(words, batch);
             const busyMs = performance.now() - started;
-            // The parts of `busyMs` the batch does not time itself (its emitting
-            // and encoding are `emitMs` and `encodeMs`).
-            const compileMs = packAt - compileAt;
+            // The part of `busyMs` the batch does not time itself (its emitting and encoding are
+            // `emitMs` and `encodeMs`).
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
-                packMs, ...formed === null ? {}
-                    : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
-                made: { needed: room.needed, own: room.own } }, transferOf(batch));
+            send({ id, record, ...waits, busyMs, packMs, ...formed === null ? {}
+                : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
+            made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));

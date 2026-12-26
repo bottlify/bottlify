@@ -316,7 +316,7 @@ export function createDiagnostics(state){
         workerBusyMs: 0, inFlightMs: 0, behindMs: 0, queueMax: 0,
         // With `timings`: the worker's busy time by part - emitting, encoding,
         // compiling its modules, and hashing and packing them for the store.
-        workerEmitMs: 0, workerEncodeMs: 0, workerCompileMs: 0, workerPackMs: 0,
+        workerEmitMs: 0, workerEncodeMs: 0, compileMs: 0, workerPackMs: 0,
     };
     /**
      * The engine thread's long holds, host milliseconds: what a guest thread
@@ -780,7 +780,8 @@ export function createDiagnostics(state){
             workerBusyMs: counts.workerBusyMs,
             workerEmitMs: counts.workerEmitMs,
             workerEncodeMs: counts.workerEncodeMs,
-            workerCompileMs: counts.workerCompileMs,
+            // From a translator's answer until the engine had its module, waits and all.
+            compileMs: counts.compileMs,
             workerPackMs: counts.workerPackMs,
             inFlightMs: counts.inFlightMs,
             behindMs: counts.behindMs,

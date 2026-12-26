@@ -10,9 +10,11 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
+import { turning } from '@bottlify/cellar/advanced';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
+import { anyOk } from './batch-rows.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
@@ -106,7 +108,14 @@ export function createTranslators(state){
      */
     const translatorLoading = ()=>translators.some(one=>!one.ready)
         || (awaitingLend && translators.length === 0);
+    /** The batches a translator answered whose modules the engine compiles: out until they are
+     * published, their translators free. @type {Set<Pending>} */
+    const compiling = new Set();
     const batchesOut = ()=>{
+        if (compiling.size > 0)
+        {
+            return true;
+        }
         for (let k = 0; k < translators.length; k++)
         {
             if (translators[k].pending !== null)
@@ -350,10 +359,9 @@ export function createTranslators(state){
      * A matching answer returns the workspace before publication can dispatch again.
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
-     *     compiled?: WebAssembly.Module | null, compileError?: string,
      *     compiledAhead?: number, aheadError?: string, message?: string,
      *     firstCalls?: import('./compiled-ahead.js').FirstCalls, large?: string[],
-     *     busyMs?: number, compileMs?: number, packMs?: number, made?: { needed: number,
+     *     busyMs?: number, packMs?: number, made?: { needed: number,
      *     own: number }, formed?: Parameters<typeof rt.formedApart>[4] }} data
      */
     const onWorkerResults = (translator, data)=>{
@@ -363,8 +371,8 @@ export function createTranslators(state){
             return;
         }
         translator.pending = null;
-        batchRooms.answered(pending.room, (pending.relink ?? pending.metas ?? [0]).length,
-            data.made);
+        const giveRoom = ()=>batchRooms.answered(pending.room,
+            (pending.relink ?? pending.metas ?? [0]).length, data.made);
         // The regions cover their blocks until they are published.
         let covers = pending.covers ?? [];
         if (translator.leaving && translator.scanning !== true)
@@ -373,18 +381,13 @@ export function createTranslators(state){
         }
         if (!data.batch)
         {
+            giveRoom();
             (pending.metas ?? []).forEach(askAgain);
             uncoverKeys(covers);
             refused[`emit: ${data.message ?? 'the worker failed'}`] = 1;
             return;
         }
         counts.workerMs += data.batch.emitMs + data.batch.encodeMs;
-        // Compiled again on this thread at publish, which counts its own refusal.
-        if (data.compileError !== undefined)
-        {
-            refused.workerCompile = (refused.workerCompile ?? 0) + 1;
-            refused[`worker compile: ${data.compileError}`] = 1;
-        }
         noteAhead(data);
         if (settings.timings === true)
         {
@@ -398,11 +401,9 @@ export function createTranslators(state){
             counts.workerBusyMs += data.busyMs ?? 0;
             counts.workerEmitMs += data.batch.emitMs;
             counts.workerEncodeMs += data.batch.encodeMs;
-            counts.workerCompileMs += data.compileMs ?? 0;
             counts.workerPackMs += data.packMs ?? 0;
             counts.inFlightMs += performance.now() - pending.at;
         }
-        const publishedAt = clock();
         let { metas = [] } = pending;
         let { batch } = data;
         if (pending.first !== undefined && data.formed !== undefined)
@@ -411,30 +412,70 @@ export function createTranslators(state){
                 pending.store, batch, data.formed));
             covers = covers.concat(cover(coverKeys(metas.filter(one=>one.first === false))));
         }
-        // A credit's worth a call where the work here is bounded: a translator's
-        // batch of a hundred regions held the thread for ten milliseconds
-        // published at once, a relink of five hundred for six to fifteen. One
-        // emitted here has held it longer emitting, and is published in the
-        // call that emitted it.
+        const answer = { metas, batch, covers, large: data.large };
+        if (!anyOk(batch.rows))
+        {
+            // No function in its module: what became of each region is all there is to publish.
+            publishAnswer(pending, null, answer);
+            giveRoom();
+            return;
+        }
+        compiling.add(pending);
+        const compiledAt = clock();
+        // Its bytes copied by the time the call returns, from the run's memory where they lie.
+        turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (batch.module)))
+            .then(module=>compiledAhead(module, pending.ahead ?? []))
+            .then(module=>{
+                counts.compileMs += clock() - compiledAt;
+                publishAnswer(pending, module, answer);
+            }, (/** @type {unknown} */ e)=>{
+                refused.batch = (refused.batch ?? 0) + 1;
+                refused[`batch: ${String(e).slice(0, 120)}`] = 1;
+                metas.forEach(askAgain);
+                uncoverKeys(covers);
+            })
+            .finally(()=>{
+                compiling.delete(pending);
+                // Stored from there as it was published.
+                giveRoom();
+                if (candidates.covered === 0 && !batchesOut())
+                {
+                    rt.unclaimAll();
+                }
+                // A scan waits for no batch to be out.
+                imageScans.step();
+                rt.sendNext();
+            });
+        rt.sendNext();
+    };
+    /**
+     * A translator's answer published, its module compiled: a credit's worth a call where the
+     * work here is bounded, as a batch of a hundred regions held the thread for ten milliseconds
+     * published at once, a relink of five hundred for six to fifteen.
+     *
+     * @param {Pending} pending @param {WebAssembly.Module | null} module
+     * @param {{ metas: any[], batch: import('./emit-built.js').BuiltBatch, covers: number[],
+     *     large?: string[] }} answer
+     */
+    const publishAnswer = (pending, module, { metas, batch, covers, large })=>{
+        if (workerClosed)
+        {
+            uncoverKeys(covers);
+            return;
+        }
+        const publishedAt = clock();
         if (pending.relink)
         {
             uncoverKeys(covers);
-            rt.applyRelink(pending.relink, data.batch, data.compiled ?? null, pending.store,
-                rt.holding(), data.large);
+            rt.applyRelink(pending.relink, batch, module, pending.store, rt.holding(), large);
         }
         else
         {
-            rt.publishBatch(metas, batch, data.compiled ?? null, pending.store,
-                rt.holding(), covers, data.large);
+            rt.publishBatch(metas, batch, module, pending.store, rt.holding(), covers, large);
         }
         noteHeld(pending.relink ? 'a relink\'s answer' : 'a batch\'s answer', publishedAt);
         rt.stretches?.event(`${pending.relink ? 'chunk' : 'batch'} back, out ${
             Math.round(publishedAt - pending.at)} ms`);
-        if (candidates.covered === 0 && !batchesOut())
-        {
-            rt.unclaimAll();
-        }
-        rt.sendNext();
     };
 
     /** @param {Translator} translator */
@@ -473,13 +514,19 @@ export function createTranslators(state){
      * `module` once the functions exported as `ahead` are compiled on a worker
      * (`compileFunctions`), so none is at its first call here; at once where no worker is
      * ready, or where it goes meanwhile. Nor is one waited for that has a relink's chunk: the
-     * code is wanted now, that is not.
+     * code is wanted now, that is not. The worker has the module then until it collects: where
+     * the engine compiles nothing at a first call none is handed one.
      *
      * @param {WebAssembly.Module} module @param {string[]} ahead
      * @returns {Promise<WebAssembly.Module>}
      */
     const compiledAhead = (module, ahead)=>new Promise(resolve=>{
-        const translator = emitLayout.placed !== true || ahead.length === 0 ? null
+        if (ahead.length === 0 || settings.firstCallBytes === Infinity)
+        {
+            resolve(module);
+            return;
+        }
+        const translator = emitLayout.placed !== true ? null
             : freeTranslator()
             ?? translators.find(one=>one.ready && !one.leaving && one.pending?.alone !== true);
         if (!translator || translator.workspace === null)
@@ -682,6 +729,7 @@ export function createTranslators(state){
     return {
         workerUrl,
         translators,
+        compiling,
         compiledAhead,
         makesStored,
         makeStored,

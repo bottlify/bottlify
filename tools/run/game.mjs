@@ -1368,8 +1368,8 @@ function describeCork(cork, say){
         // The translation worker's own: all it was held for, by part.
         const ms = (/** @type {number | undefined} */ value)=>value?.toFixed(1) ?? 'not measured';
         say(`    worker busy ms: ${ms(cork.workerBusyMs)} (emit ${ms(cork.workerEmitMs)}`
-            + ` encode ${ms(cork.workerEncodeMs)} compile ${ms(cork.workerCompileMs)}`
-            + ` pack ${ms(cork.workerPackMs)}) for ${cork.regions ?? 'not measured'} regions`);
+            + ` encode ${ms(cork.workerEncodeMs)} pack ${ms(cork.workerPackMs)}), its modules`
+            + ` compiled in ${ms(cork.compileMs)}, for ${cork.regions ?? 'not measured'} regions`);
     }
     const refused = Object.entries(cork.refused ?? {});
     if (refused.length > 0)
