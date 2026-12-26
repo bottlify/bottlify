@@ -106,6 +106,27 @@ const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, fault
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
     takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
 
+/** How many calls the account names, those waited on the longest in all. */
+const AWAITED_KEPT = 60;
+/**
+ * What it waited for the process in, by the number of the call (the trap's value): the bridge has
+ * the names. Counted in a build with diagnostics alone.
+ * @type {Map<number, { id: number, calls: number, ms: number, longestMs: number }>}
+ */
+const awaited = new Map();
+/** @param {number} id @param {number} ms */
+const noteCall = (id, ms)=>{
+    const one = awaited.get(id);
+    if (one === undefined)
+    {
+        awaited.set(id, { id, calls: 1, ms, longestMs: ms });
+        return;
+    }
+    one.calls++;
+    one.ms += ms;
+    one.longestMs = Math.max(one.longestMs, ms);
+};
+
 /** The bucket of `ANSWER_BOUNDS_US` a wait is counted in. @param {number} us */
 const underUs = us=>{
     let bucket = 0;
@@ -151,7 +172,8 @@ const report = whole=>(running === null ? null : {
     interpreterReused,
     leftInstructions: running.leftInstructions(),
     spent: { ...spent, wallMs: performance.now() - spent.startedAt,
-        waits: waits?.figures() ?? null },
+        waits: waits?.figures() ?? null,
+        awaited: [...awaited.values()].sort((a, b)=>b.ms - a.ms).slice(0, AWAITED_KEPT) },
     storeRecords: { ...storeRelay?.counts } });
 
 /**
@@ -367,8 +389,13 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         link.sendWords();
         host.outsideFrames(waitForAnswer);
         words.add(Word.EPOCH, 1);
-        noteWaited(performance.now() - asked);
+        const ms = performance.now() - asked;
+        noteWaited(ms);
         spent.traps++;
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+        {
+            noteCall(value, ms);
+        }
         const flags = link.answer[0];
         if ((flags & Said.HALTED) !== 0)
         {

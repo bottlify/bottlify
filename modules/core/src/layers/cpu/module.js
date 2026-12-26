@@ -2001,6 +2001,15 @@ export function createCpuModule(){
                 /** Where a terminating call returns to instead of into its caller. */
                 parkAddress: ()=>state.thunks.parkAddress,
 
+                /**
+                 * What the executors waited for this thread in, by the number of the call, as
+                 * each said last (`spent.awaited`); the bridge names them.
+                 *
+                 * @returns {{ id: number, calls: number, ms: number, longestMs: number }[]}
+                 */
+                awaitedCalls: ()=>[...state.remoteFigures.values()].flatMap(figures=>
+                    figures?.spent?.awaited ?? []),
+
                 /** @param {(id: number) => void} handler */
                 onTrap(handler){
                     dispatch = handler;

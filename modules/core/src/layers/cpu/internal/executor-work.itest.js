@@ -29,6 +29,8 @@ test('an executor\'s modules, interpreted steps, time translating and exits are 
     async()=>{
         const process = createCorkHost({ ...CONFIG, engine });
         process.onTrap(()=>{});
+        /** `mov dx, 0xb077; mov eax, id; out dx, eax`. @param {number} id */
+        const call = id=>[0x66, 0xba, 0x77, 0xb0, 0xb8, id, 0, 0, 0, 0xef];
         const remote = await createRemoteExecutor({
             storeFailed: (/** @type {string} */ detail)=>assert.fail(detail), run: testRun,
             account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
@@ -38,9 +40,9 @@ test('an executor\'s modules, interpreted steps, time translating and exits are 
         try
         {
             assert.deepEqual(work(), [0, 0, 0, 0]);
-            // mov ecx, 300,000; L: add eax, ecx; dec ecx; jnz L; hlt
-            process.writePhysical(CODE, Uint8Array.of(0xb9, 0xe0, 0x93, 0x04, 0, 0x01, 0xc8, 0x49,
-                0x75, 0xfb, 0xf4));
+            // Three calls; mov ecx, 300,000; L: add eax, ecx; dec ecx; jnz L; hlt
+            process.writePhysical(CODE, Uint8Array.of(...call(7), ...call(9), ...call(7), 0xb9,
+                0xe0, 0x93, 0x04, 0, 0x01, 0xc8, 0x49, 0x75, 0xfb, 0xf4));
             remote.onBlock(()=>{
                 process.writeReg32('esp', STACK);
                 process.writeReg32('eip', CODE);
@@ -66,6 +68,15 @@ test('an executor\'s modules, interpreted steps, time translating and exits are 
             assert.ok(microseconds > 0 && microseconds <= said?.translateMs * 1000 + 1,
                 `${microseconds} us told, ${said?.translateMs} ms in its report`);
             assert.ok(exits >= 0);
+            // And which calls it waited for the process in.
+            const { traps, answerWaitMs, awaited } = /** @type {any} */ (said).spent;
+            assert.deepEqual(awaited.map((/** @type {any} */ one)=>[one.id, one.calls]).sort(),
+                [[7, 2], [9, 1]]);
+            assert.equal(traps, 3);
+            const waited = awaited.reduce((/** @type {number} */ sum, /** @type {any} */ one)=>
+                sum + one.ms, 0);
+            assert.ok(Math.abs(waited - answerWaitMs) < 0.01, `${waited} of ${answerWaitMs} ms`);
+            assert.ok(awaited.every((/** @type {any} */ one)=>one.longestMs <= one.ms));
             assert.equal(process.compiledModules(), 0, 'and none of it on the process\'s own');
         }
         finally

@@ -2213,6 +2213,16 @@ function describe(result, context, calls, symbols){
         say('');
     }
 
+    if ((result.bridge?.awaited ?? []).length > 0)
+    {
+        say('  calls another executor waited on, asking to answer, the longest in all first:');
+        for (const line of result.bridge.awaited)
+        {
+            say(`    ${line}`);
+        }
+        say('');
+    }
+
     if ((result.bridge?.hooks ?? []).length > 0)
     {
         say('  sidecar hooks:');
