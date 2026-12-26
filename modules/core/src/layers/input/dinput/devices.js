@@ -371,6 +371,10 @@ export function createInputDevice({ kind, now, cursor }){
         get queued(){
             return queue.length();
         },
+        /** Whether a full buffer lost events and no read has said so (`takeOverflow`). */
+        get overflowed(){
+            return overflowed;
+        },
 
         addRef: ()=>++references,
         release: ()=>Math.max(0, --references),

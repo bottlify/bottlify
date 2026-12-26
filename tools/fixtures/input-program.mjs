@@ -39,10 +39,11 @@ const DIPROP_BUFFERSIZE = 1;
 const object = (guidAt, offset, type)=>[...u32(guidAt), ...u32(offset), ...u32(type), ...u32(0)];
 
 /**
- * @param {{ reserve?: number }} [shape]  `buildExe`'s
+ * @param {{ reserve?: number, rounds?: number }} [shape]  `reserve`: `buildExe`'s. `rounds`: ends
+ *     with 0 after so many, its counts of events on its thread's stack, as a game has them
  * @returns {Uint8Array}
  */
-export function inputProgram({ reserve = 0 } = {}){
+export function inputProgram({ reserve = 0, rounds = 0 } = {}){
     return buildExe({
         reserve,
         imports: {
@@ -68,7 +69,7 @@ export function inputProgram({ reserve = 0 } = {}){
             // DIPROPDWORD: 32 events of the whole device.
             buffered: [20, 16, 0, 0, 32].flatMap(u32),
             message: new Array(28).fill(0),
-            count: u32(0), counter: [...u32(0), ...u32(0)],
+            count: u32(0), countAt: u32(0), left: u32(rounds), counter: [...u32(0), ...u32(0)],
             state: new Array(256).fill(0), events: new Array(32 * 20).fill(0),
         },
         code: ({ iat, at })=>{
@@ -105,6 +106,8 @@ export function inputProgram({ reserve = 0 } = {}){
                 com(name, GET_DATA, [20, 0xffff0000, at('count'), 0]);
             }
             bytes.push(...call(iat, 'PostMessageA', [0, WM_USER, 7, 8]));
+            // push 0; mov [countAt], esp
+            bytes.push(0x6a, 0, 0x89, 0x25, ...u32(at('countAt')));
             const round = bytes.length;
             // PM_NOREMOVE. A missing message would measure an empty queue.
             bytes.push(...call(iat, 'PeekMessageA', [at('message'), 0, WM_USER, WM_USER, 0]),
@@ -112,15 +115,29 @@ export function inputProgram({ reserve = 0 } = {}){
             for (const [name, size] of /** @type {const} */ ([['keyboard', 256], ['mouse', 16]]))
             {
                 com(name, GET_STATE, [size, at('state')]);
-                bytes.push(0xc7, 0x05, ...u32(at('count')), ...u32(32));
-                com(name, GET_DATA, [20, at('events'), at('count'), 0]);
+                if (rounds === 0)
+                {
+                    bytes.push(0xc7, 0x05, ...u32(at('count')), ...u32(32));
+                    com(name, GET_DATA, [20, at('events'), at('count'), 0]);
+                    continue;
+                }
+                // mov eax, [countAt]; mov dword [eax], 32; push 0; push eax
+                bytes.push(0xa1, ...u32(at('countAt')), 0xc7, 0x00, ...u32(32), 0x6a, 0, 0x50);
+                com(name, GET_DATA, [20, at('events')]);
             }
             for (const key of KEYS)
             {
                 bytes.push(...call(iat, 'GetKeyState', [key]));
             }
             bytes.push(...call(iat, 'QueryPerformanceCounter', [at('counter')]),
-                ...call(iat, 'GetTickCount'), 0xe9);
+                ...call(iat, 'GetTickCount'));
+            if (rounds > 0)
+            {
+                // dec dword [left]; jnz past the exit
+                bytes.push(0xff, 0x0d, ...u32(at('left')), 0x75, 11,
+                    ...call(iat, 'ExitProcess', [0]));
+            }
+            bytes.push(0xe9);
             bytes.push(...u32(round - (bytes.length + 4)));
             return bytes;
         },

@@ -1043,6 +1043,7 @@ export function createWin32Module(){
              *     place: (hwnd: number, x: number, y: number, width: number,
              *     height: number, how?: { announce?: boolean }) => boolean,
              *     cover: (hwnd: number) => void, active: () => number, deactivated: () => boolean,
+             *     whenActivationMoves?: (listener: (hwnd: number) => void) => void,
              *     deactivations: () => number,
              *     rawInput: (report: import('./user32/rawinput.js').RawInputEvent) => void,
              *     claimRawInput?: (usage: number, flags: number, thread?: unknown)
@@ -7933,6 +7934,13 @@ export function createWin32Module(){
                 windowExists: hwnd=>windowService.windowExists(hwnd),
                 /** The window the program is active through, as GetForegroundWindow answers. */
                 activeWindow: ()=>windowService.active(),
+                /**
+                 * Tells the window the program activated, now and as it moves; 0 while there is
+                 * none and `activeWindow` answers by which windows are shown.
+                 *
+                 * @param {(hwnd: number) => void} listener
+                 */
+                whenActivationMoves: listener=>windowService.whenActivationMoves?.(listener),
 
                 /**
                  * One of user32's functions by name, for a layer that calls it
