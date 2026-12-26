@@ -138,6 +138,21 @@ pub struct Left {
     pub moved: bool,
     /// The import stubs its calls go through, an address and a length, each once in order.
     pub stubs: Vek<[u32; 2]>,
+    /// The opcodes no instruction was decoded of, in the order met, `ZEROS` for a page's fill.
+    pub refused: T<u32>,
+}
+
+/// Two instructions of zeros in a row, which are named by one's bytes.
+const ZEROS: u32 = 0xfffe;
+
+/// Why a callee is not in the region (`Apart` of `region.js`), by its place there and one.
+pub mod apart {
+    pub const BLOCKS: u8 = 1;
+    pub const BYTES: u8 = 2;
+    pub const SHAPE: u8 = 3;
+    pub const NESTED: u8 = 4;
+    pub const UNPREDICTED: u8 = 5;
+    pub const ELSEWHERE: u8 = 6;
 }
 
 /// The guest's code, as bytes the first of which has the address `at`, where it runs, or what a
@@ -273,6 +288,10 @@ struct Former {
     why: (Why, u32),
     depth: u32,
     calling: bool,
+    /// The exit whose way or callee the candidate is.
+    leaving: u32,
+    /// The opcodes refused, in the order met.
+    refused: Vek<u32>,
     /// Two blocks share bytes.
     overlapping: bool,
     candidate: u32,
@@ -631,10 +650,12 @@ impl Former {
         for queue in 0..3 {
             while self.heads[queue] >= 0 {
                 let at = self.heads[queue];
-                let Pending { exit, next, level, target, callees, predicted } = self.pending[at];
-                let exit = self.exits[exit];
+                let Pending { exit: exit_at, next, level, target, callees, predicted } =
+                    self.pending[at];
+                let exit = self.exits[exit_at];
                 self.depth = level;
                 self.calling = callees;
+                self.leaving = exit_at;
                 self.predicting = predicted;
                 let table = exit.table > 0;
                 let resume = !callees && !table
@@ -664,14 +685,14 @@ impl Former {
 
     /// Whether the function at `target` is small enough to form with its caller: its blocks'
     /// starts are then in `seen`.
-    fn is_leaf(&mut self, target: u32, calls: bool) -> bool {
+    fn is_leaf(&mut self, target: u32, calls: bool) -> Result<(), u8> {
         self.heated = false;
         let leaf = self.looks_leaf(target, calls, false);
         // Its far branches are cold, unless seen taken: it is then looked at with them.
         if self.heated { self.looks_leaf(target, calls, true) } else { leaf }
     }
 
-    fn looks_leaf(&mut self, target: u32, calls: bool, heated: bool) -> bool {
+    fn looks_leaf(&mut self, target: u32, calls: bool, heated: bool) -> Result<(), u8> {
         self.seen.n = 0;
         self.work.n = 0;
         self.work.push(target);
@@ -684,23 +705,21 @@ impl Former {
                 continue;
             }
             if self.seen.n >= LEAF_BLOCKS {
-                return false;
+                return Err(apart::BLOCKS);
             }
             if !self.translatable(start) {
-                return false;
+                return Err(apart::SHAPE);
             }
             self.seen.push(start);
             let mut eip = start;
             loop {
                 let one = match self.decode(eip) {
                     Decoded::One(one) => one,
-                    Decoded::Refused => {
-                        return false;
-                    }
+                    Decoded::Refused(_) => return Err(apart::SHAPE),
                 };
                 bytes += one.length as usize;
                 if bytes > LEAF_BYTES {
-                    return false;
+                    return Err(apart::BYTES);
                 }
                 eip = one.next();
                 if !self.exit_of(&one, exit) {
@@ -723,19 +742,20 @@ impl Former {
                     Kind::Ret => break,
                     Kind::Indirect if !way.calls => break,
                     Kind::Call | Kind::Indirect => {
-                        if calls && self.seen.n < LEAF_BLOCKS {
+                        let more = self.seen.n < LEAF_BLOCKS;
+                        if calls && more {
                             if !self.seen.items().contains(&eip) {
                                 self.seen.push(eip);
                             }
                             continue;
                         }
-                        return false;
+                        return Err(if more { apart::NESTED } else { apart::BLOCKS });
                     }
-                    _ => return false,
+                    _ => return Err(apart::SHAPE),
                 }
             }
         }
-        true
+        Ok(())
     }
 
     /// `call` as the region has it: as the runtime's routine it goes to, itself or by an import's
@@ -870,7 +890,7 @@ impl Former {
             }
             let target = self.dword(operand.value);
             if target == 0 || self.stopped(target) || self.never_met(target)
-                || !self.is_leaf(target, false) {
+                || self.is_leaf(target, false).is_err() {
                 return;
             }
             self.targets.push(target as u64);
@@ -1061,11 +1081,12 @@ impl Former {
             }
             let mut one = match self.decode(eip) {
                 Decoded::One(one) => one,
-                Decoded::Refused if self.alone => {
+                Decoded::Refused(opcode) if self.alone => {
+                    self.refused.push(opcode as u32);
                     self.set_exit(exit, Kind::Refused, eip, &[]);
                     return false;
                 }
-                Decoded::Refused => {
+                Decoded::Refused(_) => {
                     self.nope(Why::Undecodable, eip);
                     return false;
                 }
@@ -1103,6 +1124,7 @@ impl Former {
                         self.blocks[index].count = count - 1;
                         self.blocks[index].end = before.eip;
                         *bytes -= 2;
+                        self.refused.push(ZEROS);
                         self.set_exit(exit, Kind::Refused, before.eip, &[]);
                         return false;
                     }
@@ -1153,6 +1175,9 @@ impl Former {
                     self.follow(exit, true);
                 } else if kind == Kind::Indirect {
                     self.predict(&one, exit);
+                    if !self.exits[exit].predicted {
+                        self.exits[exit].apart = apart::UNPREDICTED;
+                    }
                 }
             }
             return false;
@@ -1176,7 +1201,8 @@ impl Former {
         let cut = |block: &Forming| self.exits[block.exit].kind == Kind::Cut
             && stops.items().binary_search(&block.end).is_ok();
         let stubs = filled(arena.settle(self.stubs.t.part(0, self.stubs.n)));
-        Left { stops, stubs, moved: self.late && past || full && self.blocks.items().iter().any(cut) }
+        let refused = arena.settle(self.refused.t.part(0, self.refused.n));
+        Left { stops, stubs, refused, moved: self.late && past || full && self.blocks.items().iter().any(cut) }
     }
 
     fn run(&mut self, entry: u32) -> (usize, bool) {
@@ -1198,9 +1224,18 @@ impl Former {
     /// Forms the block at `start`, where the region has none and has room for it.
     fn form_at(&mut self, start: u32, bytes: &mut usize, capped: &mut bool) {
         let leaf = self.calling;
-        if leaf && (self.stopped(start) || self.never_met(start)
-            || !self.is_leaf(start, self.depth <= 1))
-            || self.why.0 != Why::Emitted {
+        if leaf {
+            let its = if self.stopped(start) || self.never_met(start) { Err(apart::ELSEWHERE) }
+                else { self.is_leaf(start, self.depth <= 1) };
+            if let Err(why) = its {
+                let exit = &mut self.exits[self.leaving];
+                if exit.apart == 0 {
+                    exit.apart = why;
+                }
+                return;
+            }
+        }
+        if self.why.0 != Why::Emitted {
             return;
         }
         let row = self.find(start);
@@ -1408,6 +1443,8 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
         why: (Why::Emitted, 0),
         depth: 0,
         calling: false,
+        leaving: 0,
+        refused: working(arena, BLOCK_LIMIT + 1),
         overlapping: false,
         falls: false,
         cased: false,

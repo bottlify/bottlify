@@ -114,7 +114,7 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
         let calls = ins.n as u32 > first && ins[ins.n - 1].op == CALL;
         blocks[k] = Block {
             start: start as u64, end: end as u64, first, count: ins.n as u32 - first,
-            exit: Exit { kind, calls, predicted: told & PREDICTED != 0, quiet: told & QUIET != 0,
+            exit: Exit { kind, calls, predicted: told & PREDICTED != 0, quiet: told & QUIET != 0, apart: 0,
                 cold: (told >> 16) as u8, table, count: held as u16, first: place,
                 next: after as u64 },
         };

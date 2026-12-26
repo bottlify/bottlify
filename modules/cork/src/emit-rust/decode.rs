@@ -212,7 +212,8 @@ impl Ins {
 
 pub enum Decoded {
     One(Ins),
-    Refused,
+    /// None: its opcode as an instruction's (`Ins::opcode`), or `NAMELESS`.
+    Refused(u16),
 }
 
 struct Cursor<'a, R: FnMut(u32) -> u8> {
@@ -223,7 +224,14 @@ struct Cursor<'a, R: FnMut(u32) -> u8> {
     modrm: i32,
 }
 
+/// What is longer than fifteen bytes has no opcode to name.
+pub const NAMELESS: u16 = 0xffff;
+
 impl<R: FnMut(u32) -> u8> Cursor<'_, R> {
+    fn name(&self, text: u16) -> u16 {
+        if self.long { NAMELESS } else { text }
+    }
+
     fn next(&mut self) -> u32 {
         if self.at.wrapping_sub(self.from) >= 15 {
             self.long = true;
@@ -327,7 +335,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             _ => break,
         }
         if c.long {
-            return Decoded::Refused;
+            return Decoded::Refused(NAMELESS);
         }
         opcode = c.next();
     }
@@ -383,7 +391,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         entry = BY_MOD[(entry & 0x3fff) as usize][row];
     }
     if entry < 2 || c.long {
-        return Decoded::Refused;
+        return Decoded::Refused(c.name(text));
     }
     let row = &ENTRIES[entry as usize - 2];
     if row.modrm {
@@ -402,11 +410,13 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                 let m = c.modrm();
                 if m >= 0xc0 {
                     if class == 2 {
-                        return Decoded::Refused;
+                        return Decoded::Refused(c.name(text));
                     }
                     if class == 1 { register(m & 7, size) } else { vector(form, m & 7, size) }
                 } else if class == 0xc {
-                    return Decoded::Refused;
+                    // Its address is read all the same, as the JavaScript does.
+                    c.memory(!near);
+                    return Decoded::Refused(c.name(text));
                 } else {
                     Operand { size, ..c.memory(!near) }
                 }
@@ -459,7 +469,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             0xa => vector(form, if form == 0xa0 { 0 } else { c.modrm() >> 3 & 7 }, size),
             0xd => {
                 if c.modrm() >> 3 & 7 > 5 {
-                    return Decoded::Refused;
+                    return Decoded::Refused(c.name(text));
                 }
                 Operand { kind: SEG, value: c.modrm() >> 3 & 7, ..NONE }
             }
@@ -488,7 +498,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         ops[k] = one;
     }
     if c.long {
-        return Decoded::Refused;
+        return Decoded::Refused(NAMELESS);
     }
     let length = c.at.wrapping_sub(eip);
     if row.n > 0 && ops[0].kind == REL {
@@ -498,7 +508,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         | BTC | BTR | BTS | CMPXCHG | CMPXCHG8B | XADD | XCHG);
     if lock && (!lockable || ops[0].kind != MEM) || lock && !memory
         || ops[0].kind == SEG && ops[0].value == 1 && row.op == MOV {
-        return Decoded::Refused;
+        return Decoded::Refused(c.name(text));
     }
     Decoded::One(Ins {
         eip,

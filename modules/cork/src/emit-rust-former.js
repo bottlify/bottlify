@@ -13,6 +13,8 @@
 import { Answer, WHY } from './emit-rust.js';
 import { tellHelpers } from './emit-rust-helpers.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES } from './region-limits.js';
+import { opcodeText } from './emit-rust-opcodes.js';
+import { SUMMARY_PARTS } from './runtime/summary-words.js';
 import { mmuAt, pageFlagsAt } from './runtime/layout.js';
 
 /** The bits of `Asked`'s first word (`form.rs`). */
@@ -28,8 +30,8 @@ const HOLD = 512 << 10;
 /** `Why`'s last (`lib.rs`): a table past its room. */
 const ROOM = 5;
 /** What a region formed is besides its words (`form_region` of `lib.rs`). */
-const MOVED = 4, STOPS = 5, SUMMARY = 7, UNRUN = 9, HELD = 10, MARKS = 11;
-const REFUSED = 1, EMPTY = 2;
+const MOVED = 4, STOPS = 5, SUMMARY = 7, UNRUN = 9, HELD = 10, EMPTY = 11, REFUSED = 12,
+    APART = 14;
 
 /** Whether the Rust forms as these options say, its helpers apart.
  * @param {any} form  `formOptionsOf` */
@@ -60,6 +62,9 @@ class PagesThere {
     }
 }
 
+/** Why a call's callees are not in its region, by the Rust's number of it (`Apart`). */
+const WHY_APART = ['full', 'blocks', 'bytes', 'shape', 'nested', 'unpredicted', 'translated'];
+
 /** @param {number} word */
 const hex = word=>word.toString(16).padStart(8, '0');
 
@@ -89,7 +94,19 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
         /** @type {number[] | undefined} */
         stops: undefined, reads, formable,
         /** @type {[number, number][] | undefined} */
-        bases: undefined };
+        bases: undefined,
+        /** By opcode text, how often. @type {Map<string, number> | undefined} */
+        refused: undefined };
+    const refusedOf = ()=>{
+        const refused = new Map();
+        const from = formed[REFUSED] >>> 2;
+        for (let i = from; i < from + formed[REFUSED + 1]; i++)
+        {
+            const opcode = opcodeText(view[i]);
+            refused.set(opcode, (refused.get(opcode) ?? 0) + 1);
+        }
+        return refused;
+    };
 
     /** The helpers told last, and whether it forms by them.
      * @type {boolean | readonly import('./helpers.js').RuntimeHelper[] | undefined} */
@@ -176,16 +193,10 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
             note(`forming: ${typeof why === 'string' ? why : WHY[why]}`);
             return false;
         }
-        // The text of a refused opcode is the decoder's to tell, where a region is told of.
-        if ((formed[MARKS] & EMPTY) === 0 && (formed[MARKS] & REFUSED) !== 0)
-        {
-            note('forming: a refused opcode');
-            return false;
-        }
         const count = formed[STOPS + 1];
         region.hash = hex(formed[Answer.HASH]) + hex(formed[Answer.HASH + 1]);
         region.bytes = formed[Answer.BYTES];
-        region.empty = (formed[MARKS] & EMPTY) !== 0;
+        region.empty = formed[EMPTY] !== 0;
         region.unrun = formed[UNRUN];
         region.held = formed[HELD];
         region.stops = count === 0 ? undefined : new Array(count);
@@ -193,12 +204,22 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
         {
             /** @type {number[]} */ (region.stops)[i] = view[(formed[STOPS] >>> 2) + i];
         }
+        region.refused = formed[REFUSED + 1] === 0 ? undefined : refusedOf();
         counted.regions++;
         counted.bytes += region.bytes;
         counted.ms += performance.now() - began;
         reads.lie(formed[Answer.READS], formed[Answer.READS_LENGTH]);
         formable.lie(formed[Answer.GRANTED], formed[Answer.GRANTED_LENGTH]);
         return true;
+    };
+
+    /** A region's own words where it is formed as it was: with its stops and its calls' callees.
+     * @param {number} asks @param {number[] | undefined} stops
+     * @param {[number, number[]][] | undefined} targets */
+    const askAsSaid = (asks, stops, targets)=>{
+        asked.length = 0;
+        asked.push(asks, 0, blocks, REGION_BYTES, 0, 0, stops?.length ?? 0, ...stops ?? [], 0);
+        targets?.forEach(([site, to])=>asked.push(site, to.length, ...to));
     };
 
     return {
@@ -241,6 +262,51 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
             asked.push(0);
             return run(entry, entryTop);
         },
+        /** Forms a region that runs again for what its calls were seen to go to (`formAgain`):
+         * whether there is one, with a callee new to it or for another gain, and by call the
+         * callees that did not come in, with why; null where it was not formed at all.
+         * @param {number} entry @param {number} entryTop
+         * @param {import('./runtime/first-form.js').Again} again
+         * @returns {{ taken: boolean, missed: [number, number[], string][] } | null} */
+        again(entry, entryTop, { targets, added, worth, stops }){
+            askAsSaid(how & LIVE, stops, targets);
+            if (!run(entry, entryTop))
+            {
+                return null;
+            }
+            /** @type {[number, number[], string][]} */
+            const missed = [];
+            const count = view[formed[SUMMARY] >>> 2];
+            const starts = view.subarray((formed[SUMMARY] >>> 2) + SUMMARY_PARTS,
+                (formed[SUMMARY] >>> 2) + SUMMARY_PARTS + 2 * count);
+            /** @param {(start: number, end: number) => boolean} is */
+            const blockOf = is=>{
+                let i = 0;
+                while (i < count && !is(starts[2 * i], starts[2 * i + 1]))
+                {
+                    i++;
+                }
+                return i < count ? i : -1;
+            };
+            let taken = worth;
+            for (const [site, callees] of added)
+            {
+                const at = blockOf((start, end)=>site >= start && site < end);
+                // Its far branch followed, or its callee too large for that now (`formAgain`).
+                if (at < 0)
+                {
+                    taken = true;
+                    continue;
+                }
+                const out = callees.filter(callee=>blockOf(start=>start === callee) < 0);
+                taken ||= out.length < callees.length;
+                if (out.length > 0)
+                {
+                    missed.push([site, out, WHY_APART[view[(formed[APART] >>> 2) + at]]]);
+                }
+            }
+            return { taken, missed };
+        },
         /** Whether it forms again the jobs of a batch whose code lies there.
          * @type {typeof reaches} */
         reaches,
@@ -251,9 +317,7 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
             begin(ram, form);
             around.push((pages.length | ONLY) >>> 0, ...pages, 0);
             codeWords = around.length;
-            asked.length = 0;
-            asked.push(LIVE, 0, blocks, REGION_BYTES, 0, 0, stops?.length ?? 0, ...stops ?? [], 0);
-            targets?.forEach(([site, to])=>asked.push(site, to.length, ...to));
+            askAsSaid(LIVE, stops, targets);
             return run(entry, entryTop);
         },
         /** Holds the region formed last to be emitted when all of the batch are formed: where it

@@ -19,6 +19,7 @@ import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { Answer, BEFORE, createRustEmitter } from './emit-rust.js';
 import { formRegion } from './region.js';
 import { tellHelpers } from './emit-rust-helpers.js';
+import { opcodeText } from './emit-rust-opcodes.js';
 import { QUICK_BYTES, RUNTIME_HELPERS, fingerprint, kindOfRoutine, maskedFingerprint,
     routineKinds } from './helpers.js';
 import { ANY_TOP, createEntries } from './runtime/entries.js';
@@ -33,7 +34,7 @@ import { relinkBatch } from './runtime/emit-built.js';
 import { relinkPages } from './runtime/emit-jobs.js';
 import { formBatch } from './runtime/first-forming.js';
 import { rustEmitter } from './emit-rust-told.js';
-import { ROOM as ROOM_WHY, RUST_BYTES } from './runtime/emitters.js';
+import { ROOM as ROOM_WHY, RUST_MOST } from './runtime/emitters.js';
 import { batchOptions, SETS } from './testing/emit-rust.fixture.js';
 import { WIDTHS } from './runtime/region-words.js';
 import { sourcesOf, summaryOf } from './runtime/summary.js';
@@ -120,7 +121,7 @@ function keptOf(region, top){
     const pages = (/** @type {any} */ set)=>Array.from({ length: set.size }, (_, k)=>set.at(k));
     return { words: wordsOf(region), bytes: region.bytes, full: region.full === true,
         moved: region.moved === true, stops: region.stops ?? [],
-        summary: [...summaryOf(region, top)],
+        summary: [...summaryOf(region, top)], refused: [...region.refused],
         hash: region.hash, pages: pages(region.pages), reads: pages(region.reads),
         granted: pages(region.formable),
         sources: sources.flatMap(one=>[one.start, one.bytes.length]),
@@ -135,6 +136,8 @@ function answered({ exports, formed: words, bytes }){
     const hex = (/** @type {number} */ at)=>words[at].toString(16).padStart(8, '0');
     return { words: list(Answer.WASM), bytes: words[Answer.BYTES], full: words[Answer.FULL] !== 0,
         moved: words[4] !== 0, stops: list(5), summary: list(7),
+        refused: [...list(12).reduce((all, opcode)=>all.set(opcodeText(opcode),
+            (all.get(opcodeText(opcode)) ?? 0) + 1), new Map())],
         hash: hex(Answer.HASH) + hex(Answer.HASH + 1), pages: list(Answer.PAGES),
         reads: list(Answer.READS), granted: list(Answer.GRANTED),
         sources: list(Answer.SOURCES, 2),
@@ -211,6 +214,29 @@ test('seeded programs, of integer instructions and of any: every one formed alik
     })());
     assert.deepEqual(left, {});
     assert.equal(taken, 2 * SEEDS);
+});
+
+test('bytes at random, prefixes and the longer opcodes often: what is refused is named alike', t=>{
+    const next = random(808);
+    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+    const names = new Set();
+    const cases = Array.from({ length: 30_000 }, (_, k)=>{
+        const code = Uint8Array.from({ length: 48 }, ()=>pick(256));
+        const prefixes = [0x66, 0x67, 0xf0, 0xf2, 0xf3, 0x2e, 0x64];
+        let at = 0;
+        for (let left = pick(12) === 0 ? 15 : pick(3); left > 0; left--)
+        {
+            code[at++] = prefixes[pick(prefixes.length)];
+        }
+        pick(2) === 0 && (code[at++] = 0x0f) && pick(3) === 0
+            && (code[at] = [0x38, 0x3a][pick(2)]);
+        return { name: `bytes${k}`, code, at: 0x80000, entry: 0x80000 };
+    });
+    const { left } = compare(cases);
+    assert.deepEqual(left, {});
+    cases.forEach(one=>reference(one).refused.forEach(([name])=>names.add(name)));
+    t.diagnostic(`${names.size} opcodes refused`);
+    assert.ok(names.size >= 1000 && names.has(''), `${names.size} opcodes`);
 });
 
 const FUNCTIONS = 48, APART = 0x180, FLOW_AT = 0x401000, SLOTS_AT = FUNCTIONS * APART;
@@ -726,13 +752,14 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
         const [seenAt, bitsAt, claimsAt] = [1 << 12, 1 << 17, 1 << 16].map(size=>run.place(size));
         const emitterIn = (/** @type {number} */ room)=>
             rustEmitter(run.memory, run.place(room), { room, guest: true });
-        const rust = emitterIn(RUST_BYTES);
+        const rust = emitterIn(RUST_MOST);
         const buffer = ram.buffer = run.memory.buffer;
         const bytes = new Uint8Array(buffer);
         let next = random(4242);
         const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
         const { layout, features, options, job } = batchOptions(SETS[0]);
-        const met = { made: 0, covered: 0, nothing: 0, brought: 0, unrun: 0, held: 0, stubs: 0 };
+        const met = { made: 0, covered: 0, nothing: 0, brought: 0, unrun: 0, held: 0, stubs: 0,
+            unformed: 0, again: 0, missed: 0, refused: 0, empty: 0 };
         /** By arm, the regions it formed once more to emit them. @type {Map<any, number>} */
         const again = new Map();
         /** Each batch down the JavaScript's path and by each of `arms`: all the same. `between`:
@@ -777,6 +804,24 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                     entry: start() + (pick(8) === 0 ? pick(40) : 0),
                     entryTop: pick(3) === 0 ? pick(8) : 0, checked: pick(2) === 0,
                     ...pick(6) === 0 ? { seam: start() } : {} }));
+                // Some run, and are formed again for where their calls were seen to go.
+                const running = jobs.filter(()=>pick(4) === 0).map(one=>{
+                    const { blocks } = formRegion(address=>code[address - at] ?? 0, one.entry);
+                    const places = blocks.flatMap(({ start: from, exit })=>[from, ...exit.targets]);
+                    const sites = blocks.flatMap(({ exit, instructions })=>
+                        (exit.kind === 'indirect' || exit.kind === 'call' || exit.kind === 'jcc')
+                            && pick(2) === 0 ? [instructions.at(-1)?.eip ?? 0] : []);
+                    const targets = sites.map(site=>/** @type {[number, number[]]} */ ([site,
+                        Array.from({ length: pick(4) }, ()=>(pick(2) === 0 ? start()
+                            : places[pick(places.length)]))]));
+                    return { ...one, seam: undefined, copies: pick(2) === 0, again: {
+                        targets: targets.filter(()=>pick(8) > 0),
+                        added: targets.map(([site, to])=>/** @type {[number, number[]]} */ ([site,
+                            to.filter(()=>pick(2) === 0)])).filter(([, to])=>to.length > 0),
+                        worth: pick(4) === 0, ...pick(3) > 0 ? {}
+                            : { stops: [places[pick(places.length)]].sort((a, b)=>a - b) } } };
+                });
+                jobs.push(...running);
                 const others = pick(4) === 0 ? null : heldTables(entries, facts, buffer);
                 const around = { buffer, held: others,
                     seen: pick(4) === 0 ? null : { at: seenAt, mask: (1 << 12) - 1 },
@@ -820,6 +865,12 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                 met.unrun += stops.unrun;
                 met.held += stops.held;
                 met.stubs += around.stubs.length;
+                firsts.forEach((/** @type {any} */ one)=>{
+                    met.again += one.none === 'unformed' || one.targets !== undefined ? 1 : 0;
+                    met.empty += one.summary?.[0] === 0 ? 1 : 0;
+                    met.missed += one.missed?.length > 0 ? 1 : 0;
+                    met.refused += one.refused?.length > 0 ? 1 : 0;
+                });
                 slots.forEach(({ its, place })=>{
                     its.forEach(slot=>entries.remove(slot));
                     facts.drop({ facts: place });
@@ -835,7 +886,7 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
         // Where one has no room to be formed beside those held, or to be emitted - told so here of
         // each third held - they are let go: as many are taken as where none is held.
         const room = BEFORE + (rust.rust.exports.arena_most() - (32 << 10) & ~15);
-        const [tight, bare, refusing] = [room, room, RUST_BYTES].map(emitterIn);
+        const [tight, bare, refusing] = [room, room, RUST_MOST].map(emitterIn);
         bare.former.hold = ()=>0;
         const { emitFormed, former: { take } } = refusing;
         let asked = 0;
@@ -859,6 +910,5 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
         t.diagnostic(JSON.stringify({ ...met, taken: rust.told.taken.regions,
             left: Object.fromEntries(rust.told.why) }));
         assert.ok(Object.values(met).every(count=>count >= 20), JSON.stringify(met));
-        // The rest run into the filling between functions, `int3` or no instruction at all.
-        assert.ok(rust.told.taken.regions >= met.made / 2, `${rust.told.taken.regions} taken`);
+        assert.deepEqual([...rust.told.why], [['shape', met.empty]], 'only those with no code');
     });
