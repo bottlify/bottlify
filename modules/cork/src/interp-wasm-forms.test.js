@@ -285,8 +285,6 @@ function leftOf(bits){
 const LEFT = {
     32: {
         '- 66 67 f2 f3 fs gs': 'cli sti',
-        '66': 'call ja jae jb jbe je jecxz jg jge jl jle jmp jne jno jnp jns '
-            + 'jo jp js loop loope loopne',
     },
     64: {
         '- 66 67 f2 f3 fs gs rex.w': 'cli sgdt sidt sldt smsw sti str',

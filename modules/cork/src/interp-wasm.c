@@ -5676,6 +5676,8 @@ static u32 runInteger(u32 budget)
             WRITE_CHECK(_at, 4); setGuest32(_at, _v); regs[4] = _at; } while (0)
 #define POP_AT(out, width) do { u32 _at = regs[4]; \
             READ_CHECK(_at, width); out = load(_at, width); regs[4] = _at + (width); } while (0)
+/* A transfer's place: EIP is cut to 16 bits with an operand of 16. */
+#define GO_TO(to) do { target = (to); if (opsize != 4) target &= 0xffff; jumped = 1; } while (0)
 /* TF is set from the next instruction on: the host looks at it before that one. */
 #define STEPPED(next) do { eip = (next); n++; code = W_STEP; goto done; } while (0)
 /* A software interrupt: a trap, eip past the instruction, which ran. */
@@ -5999,7 +6001,6 @@ static u32 runInteger(u32 budget)
         }
         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
         case 0x78: case 0x79: case 0x7a: case 0x7b: case 0x7c: case 0x7d: case 0x7e: case 0x7f:
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             rel = (u32)(i32)(i8)p[len];
             cc = op & 15;
             len += 1;
@@ -6026,7 +6027,7 @@ static u32 runInteger(u32 budget)
                 FOLD();
                 h = holds(cc, fl);
             }
-            if (h) { target = eip + len + rel; jumped = 1; }
+            if (h) GO_TO(eip + len + rel);
             break;
         }
         case 0x84: case 0x85: case 0xa8: case 0xa9:
@@ -6379,10 +6380,10 @@ static u32 runInteger(u32 budget)
         case 0xc2: case 0xc3:
         {
             u32 at = regs[4], extra = 0;
-            READ_CHECK(at, 4);
-            target = guest32(at);
+            READ_CHECK(at, opsize);
+            target = opsize == 4 ? guest32(at) : load(at, 2);
             if (op == 0xc2) IMM(2, extra);
-            regs[4] = at + 4 + extra;
+            regs[4] = at + opsize + extra;
             jumped = 1;
             break;
         }
@@ -6408,7 +6409,6 @@ static u32 runInteger(u32 budget)
         case 0xe0: case 0xe1: case 0xe2: case 0xe3:
         {
             u32 rel = (u32)(i32)(i8)p[len], h;
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             len += 1;
             /* Under 67 the count is cx, ecx's high half staying. */
             u32 counted = addr16 ? 0xffff : 0xffffffff;
@@ -6423,7 +6423,7 @@ static u32 runInteger(u32 budget)
                     h = ((fl & ZF) != 0) == (op == 0xe1);
                 }
             }
-            if (h) { target = eip + len + rel; jumped = 1; }
+            if (h) GO_TO(eip + len + rel);
             break;
         }
         case 0xe6: case 0xe7: case 0xee: case 0xef:
@@ -6446,12 +6446,10 @@ static u32 runInteger(u32 budget)
         case 0xe8: case 0xe9: case 0xeb:
         {
             u32 rel;
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
             if (op == 0xeb) { rel = (u32)(i32)(i8)p[len]; len += 1; }
-            else IMM(4, rel);
-            target = eip + len + rel;
-            if (op == 0xe8) PUSH(eip + len);
-            jumped = 1;
+            else IMM(opsize, rel);
+            if (op == 0xe8) PUSH_AT(eip + len, opsize);
+            GO_TO(eip + len + rel);
             break;
         }
         case 0xf4:
@@ -6617,9 +6615,8 @@ static u32 runInteger(u32 budget)
                 PUSH_AT(a, opsize);
                 break;
             }
-            if (opsize != 4) LEAVE(W_UNSUPPORTED);
-            RM_READ(4, a);
-            if (greg == 2) PUSH(eip + len);
+            RM_READ(opsize, a);
+            if (greg == 2) PUSH_AT(eip + len, opsize);
             target = a;
             jumped = 1;
             break;
@@ -6665,8 +6662,7 @@ static u32 runInteger(u32 budget)
             }
             if (op2 >= 0x80 && op2 <= 0x8f)
             {
-                if (opsize != 4) LEAVE(W_UNSUPPORTED);
-                IMM(4, rel);
+                IMM(opsize, rel);
                 cc = op2 & 15;
                 goto jcc;
             }
