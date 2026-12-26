@@ -1425,7 +1425,7 @@ From `node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, n
 
 ### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, does the played frame ask the GPU what a device of its own asks, and how far is a draw by shader from the least it can cost?
 
-[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still] [--floor]`
+[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still|appended] [--floor]`
 
 ```
 remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3

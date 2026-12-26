@@ -66,8 +66,6 @@ export class ArrayRecord {
     /** @type {number | undefined} */
     #literalStride = undefined;
     pointer = 0;
-    /** Whether the flat queries say what it holds (`mirror`). */
-    mirrored = false;
 
     /** @param {import('../internal/mark.js').Mark} shapes @param {number} size @param {number} type */
     constructor(shapes, size, type){
@@ -78,7 +76,6 @@ export class ArrayRecord {
 
     #changed(){
         this.#shapes.raise();
-        this.mirrored = false;
     }
 
     /** A generic array's or a coordinate array's own; a named one's is the context's state. */
@@ -152,7 +149,6 @@ export class ArrayRecord {
         {
             const memory = value === 0 || this.#buffer === 0;
             this.#buffer = value;
-            this.mirrored = false;
             if (memory)
             {
                 this.#shapes.raise();

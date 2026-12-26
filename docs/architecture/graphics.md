@@ -68,7 +68,8 @@ flowchart TB
   hands the graphics thread - an unlock's bytes, a dynamic buffer's pages a draw reads, a draw's
   vertices out of the program's memory, what the recorded device wrote - is lent where it lies
   (`remote/lending.js`, `remote/fence.js` `lendWhole`; one lend a run of 64 KiB frames that
-  lie together in the run's memory), the batch carrying its address, length
+  lie together in the run's memory, and one for the pieces of a buffer a run's draws read one
+  after another, up to 64 KiB, `remote/replay.js` `joinLast`), the batch carrying its address, length
   and slot, and the pages it lies on held from the program's stores until the graphics thread has
   read it. The twin reads the RAM itself (`remote/in-place.js`), through Cellar's borrower, and
   a read takes each byte from the newest lend over it, else the RAM. Every lend is read
@@ -382,7 +383,8 @@ flowchart TB
   stage or sampler state, a matrix or shader constants: it lays the values down in the ring's order
   and makes one call a state when something there may read them, a getter that reaches the host, a
   state block, a reset (`d3d8/owed-states.js`). The states a draw reads there, the fill and shade
-  modes and the scissor's switch, are set at once.
+  modes and the scissor's switch, are set at once; textures, which no draw reads there, are bound
+  once at the end of a run of the ring, as no Release of the program's comes within one.
   With several executors the routine and the host may run on different cores, and a host that
   reorders stores (arm64) may show one core's stores to another out of order. So a routine
   lets the device's lock go with a locked instruction and publishes a record's length, its last
