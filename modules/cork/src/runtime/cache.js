@@ -33,9 +33,10 @@ import { wholeSummary } from './summary-words.js';
 
 /**
  * Bumped whenever the emitter changes what it emits for the same bytes, or
- * the record's format changes: a record of another version is a miss.
+ * the record's format changes: a record of another version is a miss. A place in
+ * the tables or the state page needs no bump: it is in the layout's id (`PLACES`).
  */
-export const CACHE_VERSION = 314;
+export const CACHE_VERSION = 315;
 
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';

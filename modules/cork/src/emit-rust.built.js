@@ -11,10 +11,10 @@
 export const SOURCE_SHA256 = 'f72eaf21e4f55c23f8ce631b458a50a7a5b1eb72ee2b8d8e45a37d76275387ce';
 
 /** The SHA-256 of `emit-rust.wasm`. */
-export const WASM_SHA256 = 'a53b60ef6973ffe176afe6e5ef705af31e93f28951eef14898c56a62fadcfc17';
+export const WASM_SHA256 = '1550166f730b9cb38e8dd759030d54ee8317818cf513ebe20b86eae8473367d2';
 
 /** The compiler that built it. */
 export const COMPILER = 'rustc 1.100.1 (20ddd0171 2026-11-25)';
 
 /** The bytes its statics take, and the places its functions take in a table. */
-export const STATICS = 80584, TABLE = 59;
+export const STATICS = 80520, TABLE = 59;

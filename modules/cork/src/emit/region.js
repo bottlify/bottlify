@@ -55,11 +55,9 @@ import { EMPTY, LocalTypes, RANGE_GLOBAL, leb128Length, signedLength, tableEnd, 
     from '../wasm/encoder.js';
 import { ValType } from '../wasm/types.js';
 import { localSet } from '../wasm/local-set.js';
-import {
-    ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
-    emitFlag, kindOf, recordOffsets, widthCode,
-} from './flags.js';
-import { CallStack, countReturn } from './calls.js';
+import { ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
+    emitFlag, kindOf, widthCode } from './flags.js';
+import { countReturn } from './calls.js';
 import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
@@ -103,6 +101,7 @@ import {
     x87Prologue, x87StoreRegisters, x87DropExact, instructionFacts,
 } from './x87.js';
 import { isX87 } from './x87-stack.js';
+import { CallStack, recordOffsets } from '../runtime/state-places.js';
 
 /** @typedef {import('./workspace.js').Words} Words */
 /** @typedef {import('../wasm/encoder.js').Body} Body */

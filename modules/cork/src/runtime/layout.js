@@ -19,6 +19,7 @@
 import { FNV_OFFSET, fnv1aString } from '../hash.js';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, deltaOf, frameAt, frameBits,
     frameDelta as entryDelta, isUnmapped, markSeams } from '@bottlify/cellar';
+import { STATE_PLACES } from './state-places.js';
 
 /** Bytes the state block takes in cork's own layout. */
 export const STATE_BLOCK_SIZE = 512;
@@ -67,8 +68,7 @@ const NULL_FRAME = MMU + (1 << 18);
 /**
  * Where the tables an executor has of its own begin (`executorLayout`), with the bytes the
  * stores into code pages since the runtime last looked span (the lowest address,
- * complemented so that zero is none, and one past the highest) and the undo ring a
- * differential build fills (a count, then entries of address, size and sixteen old bytes).
+ * complemented so that zero is none, and one past the highest).
  */
 const OWN = NULL_FRAME + (1 << 17);
 /**
@@ -78,7 +78,7 @@ const OWN = NULL_FRAME + (1 << 17);
  * empty slot holds address 0, a removed one all ones. It begins on a page, as a block of code
  * has whole pages of it (`slotOf`).
  */
-const HASH = Math.ceil((OWN + 16 + 4096 * 24) / 4096) * 4096;
+const HASH = Math.ceil((OWN + 16) / 4096) * 4096;
 /** The hash's formula (`slotOf` in entries.js): the bits of an address within a block of code
  * that keeps its entries together, the bits of a slot within the block's, the factor, and the
  * slots looked at one beside another before a search leaves the block. */
@@ -92,10 +92,6 @@ export const Tables = Object.freeze({
     STALE_END: OWN + 4,
     // Transfers between regions through the hash, counted when a run asks.
     TRANSFERS: OWN + 12,
-    UNDO_HEAD: OWN + 8,
-    UNDO_RING: OWN + 16,
-    UNDO_ENTRIES: 4096,
-    UNDO_ENTRY: 24,
     CODE_RANGES,
     CODE_GRANULE_SHIFT: 5,
     USED,
@@ -1241,12 +1237,23 @@ export function placedLayout(layout, by = layout.place){
 export const basesOf = layout=>({ stateBase: layout.regs, tablesBase: layout.tables });
 
 /**
- * The identity of a layout, for cache keys: every field's value, hashed.
+ * Every place translated code reaches by an offset no field of a layout says, with the numbers it
+ * is worked out by: the tables', the state page's, and each constant of this module that the
+ * emitter takes (`layout.test.js` finds one left out).
+ */
+export const PLACES = Object.freeze({ Tables, STATE_PLACES, Mechanism, CALL_HASH, CALL_STRIDE,
+    ENTERED_NOW, HASH_BLOCK, HASH_FACTOR, HASH_NEAR, HASH_WITHIN, NULL_RANGE, STACK_SLACK,
+    WIDEST });
+
+/**
+ * The identity of a layout, for cache keys: every field's value hashed, and every place its code
+ * reaches by an offset of its own, so that a table moved is another layout.
  *
  * @param {Record<string, number | string>} fields
+ * @param {object} [places]  a test's
  */
-export function layoutId(fields){
-    let hash = FNV_OFFSET;
+export function layoutId(fields, places = PLACES){
+    let hash = fnv1aString(JSON.stringify(places), FNV_OFFSET);
     for (const key of Object.keys(fields).sort())
     {
         hash = fnv1aString(`${key}=${fields[key]};`, hash);

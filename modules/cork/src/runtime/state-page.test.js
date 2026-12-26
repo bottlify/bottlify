@@ -16,9 +16,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { wordsBytes } from '@bottlify/cellar';
 import { RUN_TOP_WORD, STATE_BLOCK_SIZE, inRun, ownLayout } from './layout.js';
-import { CallStack } from '../emit/calls.js';
 import { NanRecord } from './nan-record.js';
 import { WASM_INTERPRETER_STATICS_AT } from '../interp-wasm.js';
+import { CallStack } from './state-places.js';
 
 test('the state page\'s occupants lie apart, the word of a run\'s top past the deepest call', ()=>{
     const layout = inRun(ownLayout({ ramSize: 1 << 30, ramBase: 0, stateAt: 1 << 26,

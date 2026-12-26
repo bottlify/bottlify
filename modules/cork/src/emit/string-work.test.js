@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { CORPUS, compare } from '../testing/long-machine.js';
 import { createTestMachine } from '../testing/machine.js';
 import { Exit } from './module.js';
-import { CallStack } from './calls.js';
+import { CallStack } from '../runtime/state-places.js';
 
 const CODE = 0x1000;
 const FROM = 0x10000;

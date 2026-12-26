@@ -14,12 +14,12 @@ import { PageFlag } from './pages.js';
 import { Body, trimBodyBuffers } from '../wasm/encoder.js';
 import { createCorkRuntime } from './cork-runtime.js';
 import { eflagsOf } from '../emit/flags.js';
-import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { threadCpuMs } from '../../../../tools/fixtures/cpu-time.mjs';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { RowWriter } from './batch-rows.js';
+import { CallStack } from './state-places.js';
 
 /** Why a test of the entry hash cannot run here. */
 const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves for the host'

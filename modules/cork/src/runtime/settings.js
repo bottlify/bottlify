@@ -18,9 +18,9 @@
  * line the docs give it.
  */
 
-import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region-limits.js';
+import { CallStack } from './state-places.js';
 
 /**
  * @typedef {Object} Setting

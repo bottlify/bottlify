@@ -20,11 +20,12 @@ import { importBases, helperMemory, intoTables, atState, atTables, pageFlagsAt, 
 import { importHelpers } from './helper-imports.js';
 import { Tables, mechanismAt, Mechanism, transferTargetAt } from '../runtime/layout.js';
 import { WIDTH_32 } from './width.js';
-import { addGuestCall, backToCall, CallStack, beginAnswer, finishAnswer } from './calls.js';
-import { I32, I64, recordOffsets } from './flags.js';
+import { addGuestCall, backToCall, beginAnswer, finishAnswer } from './calls.js';
+import { I32, I64 } from './flags.js';
 import { firstSlot, stepSlot } from './hash-slot.js';
 import { ANY_TOP, TransferPath } from '../runtime/entries.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
+import { CallStack, recordOffsets } from '../runtime/state-places.js';
 
 /** @typedef {import('./region.js').ModuleContext} ModuleContext */
 /** @typedef {import('./region.js').ExpansionNote} ExpansionNote */

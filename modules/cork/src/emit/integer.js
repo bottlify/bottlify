@@ -34,7 +34,7 @@ import { EMPTY } from '../wasm/encoder.js';
 import { ValType } from '../wasm/types.js';
 import { localSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
-import { CallStack, sampleCall } from './calls.js';
+import { sampleCall } from './calls.js';
 import { controlName, keepsFlags } from './region.js';
 import { Exit, Local, STATE_PARAMS } from './module.js';
 import {
@@ -54,6 +54,7 @@ import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
 import { emitX87, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
 import { topAfterCall } from './x87-track.js';
 import { isX87 } from './x87-stack.js';
+import { CallStack } from '../runtime/state-places.js';
 
 const I32_EXTRA = Object.freeze({
     clz: 0x67, ctz: 0x68, mul: 0x6c, divS: 0x6d, divU: 0x6e, remS: 0x6f, remU: 0x70,

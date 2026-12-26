@@ -35,8 +35,8 @@ import { CRT_EFFECTS, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
 import { LIBM } from '../src/emit/math-imports.js';
 import { withSharedMemoryImport } from '../src/wasm/shared-import.js';
 import { SIMD } from '../src/wasm/simd.js';
-import { recordOffsets } from '../src/emit/flags.js';
 import { ownLayout } from '../src/runtime/layout.js';
+import { recordOffsets } from '../src/runtime/state-places.js';
 
 const SOURCES = new URL('../src/emit-rust/', import.meta.url);
 const WASM = new URL('../src/emit-rust.wasm', import.meta.url);

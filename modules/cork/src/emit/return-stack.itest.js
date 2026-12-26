@@ -18,11 +18,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createMachine } from '../machine.js';
-import { CallStack } from './calls.js';
 import { writeStackBounds } from '../runtime/layout.js';
 import { scrambleFrames } from '../testing/frames.js';
 import { CORPUS, load, machine, run } from '../testing/long-machine.js';
 import { random } from '../testing/sequences.js';
+import { CallStack } from '../runtime/state-places.js';
 
 /** The turns a program makes, and how many of them before its callee moves esp: the two are
  * translated by then. */

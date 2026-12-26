@@ -14,7 +14,6 @@
  * memory. Nothing here changes after the start.
  */
 
-import { CallStack } from '../emit/calls.js';
 import { TIER_SLOT } from '../emit/module.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { Body, ModuleBuilder, RANGE_IMPORT } from '../wasm/encoder.js';
@@ -30,6 +29,7 @@ import { CACHE_VERSION } from './cache.js';
 import { formOptionsOf, formingKey } from './form-options.js';
 import { runtimeSettings } from './settings.js';
 import { sharedStoreOf } from './shared-modules.js';
+import { CallStack } from './state-places.js';
 
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').EngineEnv} EngineEnv */
 
