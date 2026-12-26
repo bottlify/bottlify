@@ -438,7 +438,7 @@ export function createDirect3D7(ddraw, services = {}){
             freed: (/** @type {number} */ _buffer, /** @type {object} */ surface)=>{
                 const adapter = textureAdapters.get(surface);
                 textureAdapters.delete(surface);
-                adapter?.release();
+                adapter?.counter.whenZero?.();
             },
         });
     }
@@ -485,8 +485,8 @@ export function createDirect3D7(ddraw, services = {}){
         const adapter = {
             levels,
             seen: levels.map(()=>-1),
-            /** Its surface is gone. The renderer puts its own over it, and lets the GPU's go. */
-            release: ()=>0,
+            /** Told as its surface goes: the renderer lets the GPU's go. */
+            counter: { whenZero: /** @type {(() => void) | null} */ (null) },
             /** @param {number} level @param {{ surface?: any }} out */
             GetSurfaceLevel(level, out){
                 if (!views[level])
