@@ -107,7 +107,7 @@ export const OPTION_SETS = [
     { checkTransfers: true },
     { precise: true, wide: true },
     { narrow: true, checkReads: true },
-    { atomic: true, watchWrites: true },
+    { atomic: true, watchWrites: true, firstCallBytes: 0 },
     { alignedVectors: true },
     { leaveOut: ['sse', 'x87', 'mmx'] },
 ];
@@ -343,7 +343,7 @@ function answersDiffer(one, other){
     }
     const modules = modulesDiffer(a.module, b.module);
     modules !== null && found.push(modules);
-    for (const [what, x, y] of [['the first calls', a.firstCalls, b.firstCalls],
+    for (const [what, x, y] of [['the functions\' bytes', a.bodies, b.bodies],
         ['what it was emitted under', a.options, b.options],
         ['the jobs as they began', one.begun, other.begun]])
     {

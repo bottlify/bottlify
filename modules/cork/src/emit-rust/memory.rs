@@ -573,7 +573,7 @@ impl Emitter<'_> {
     }
 
     /// Whether an access at an address of its own is looked at as the function is entered.
-    fn reaches(&mut self, end: i64) -> bool {
+    pub fn reaches(&mut self, end: i64) -> bool {
         if !self.has_fixed || !self.cfg.run || end > self.cfg.ram_size as i64 {
             return false;
         }

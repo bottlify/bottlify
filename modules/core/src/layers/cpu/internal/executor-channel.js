@@ -15,6 +15,8 @@
  * executor's registers.
  */
 
+import { doorbellBytes } from '@bottlify/cellar';
+
 /**
  * An executor's state, Cellar words (`openWords`) both threads open. `EPOCH` counts its runs of
  * guest code, odd while one is on - a slice, not a trap's wait in it - which the write watch reads
@@ -119,14 +121,16 @@ export const BUSY_BESIDE = 2;
  */
 export const ANSWER_BOUNDS_US = Object.freeze([10, 25, 50, 100, 200, 500, 1000, 5000]);
 
+/** The words of a Cellar doorbell's place: all Cellar's, whichever of them it uses. */
+const DOORBELL_WORDS = doorbellBytes() / 4;
 /**
  * The words of the process's bell, as indices of its Cellar words: a Cellar
- * doorbell (the count of turns rung and the waits asleep on it), whether an
+ * doorbell (the count of turns rung first), and past its place whether an
  * executor may go on with its thread past a slice (`goOn`, `hold` in
  * `executor.js`), and the executors with a slice out (`lookFor`).
  */
-export const Bell = Object.freeze({ RUNG: 0, SLEEPING: 1, GO_ON: 2, RUNNING: 3 });
-export const BELL_WORDS = 4;
+export const Bell = Object.freeze({ RUNG: 0, GO_ON: DOORBELL_WORDS, RUNNING: DOORBELL_WORDS + 1 });
+export const BELL_WORDS = DOORBELL_WORDS + 2;
 
 /**
  * How long a wait looks before it sleeps, asked as each wait begins:

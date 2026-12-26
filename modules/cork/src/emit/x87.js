@@ -989,6 +989,7 @@ export function instructionFacts(region, leaveOut){
     const xmm = [];
     let fixed = false;
     let fixedReads = 0;
+    let switches = false;
     let ret = false;
     let controlWritten = false;
     let active = false;
@@ -998,6 +999,7 @@ export function instructionFacts(region, leaveOut){
     {
         const { instructions } = region.blocks[i];
         ret ||= instructions[instructions.length - 1]?.op === 'ret';
+        switches ||= region.blocks[i].exit.table !== undefined;
         for (let n = 0; n < instructions.length; n++)
         {
             const ins = instructions[n];
@@ -1022,7 +1024,7 @@ export function instructionFacts(region, leaveOut){
             store ||= quadwordStore(ins);
         }
     }
-    return { mm, xmm, fixed, fixedReads, ret, controlWritten,
+    return { mm, xmm, fixed, fixedReads, switches, ret, controlWritten,
         hasMmx: mm.length > 0 && !leaveOut.has('mmx'),
         active: active && !leaveOut.has('x87'), exact: load && store };
 }

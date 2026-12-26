@@ -49,6 +49,7 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                     batchRegions: 6, maxBatchRegions: 6, relinkAfter: 0, moduleBytes,
                     // None of the last machine's modules to take in place of the store's.
                     sharedModuleBytes: 0, ...config },
+                // Functions are compiled ahead only for a range placed nowhere.
                 { now: ()=>performance.now(), placed: true });
                 try
                 {
@@ -64,9 +65,9 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                         assert.equal(m.runtime.run(m.runtime.entryOf(at), 1000).kind, 'halt');
                         return [0, 1, 2, 3].map(r=>m.reg(r));
                     });
-                    const { madeApart, cacheHits, cacheMisses, cuts, refused }
+                    const { madeApart, compiledAhead, cacheHits, cacheMisses, cuts, refused }
                         = /** @type {any} */ (m.runtime.diagnostics());
-                    return { left, madeApart,
+                    return { left, madeApart, compiledAhead,
                         same: { cacheHits, cacheMisses, cuts, refused } };
                 }
                 finally
@@ -92,7 +93,13 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                 // A store no translator reads: made on the engine's thread.
                 const here = await ran({ ...store, recordIndex: undefined }, wanted);
                 assert.ok(apart.madeApart > 0, 'none made on the translator');
+                assert.ok(apart.compiledAhead >= wanted.length, `${apart.compiledAhead} compiled`
+                    + ` ahead of ${wanted.length}: ${JSON.stringify(apart.same.refused)}`);
                 assert.equal(here.madeApart, 0);
+                const none = await ran(store, wanted, { firstCallBytes: Infinity });
+                assert.deepEqual([none.madeApart > 0, none.compiledAhead], [true, 0],
+                    'none compiled ahead where a first call compiles nothing');
+                assert.deepEqual(none.left, here.left);
                 assert.equal(apart.same.cacheHits, wanted.length);
                 assert.deepEqual(apart.same, here.same);
                 assert.deepEqual(apart.left, here.left);

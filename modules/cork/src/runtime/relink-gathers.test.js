@@ -147,6 +147,7 @@ test('a relink among new code lets go of none the program had no time to come to
     }
     assert.ok(figures().relinks >= 2, `${figures().relinks} relinks`);
     assert.equal(gone, 0, 'made, let go of and to be made again');
+    assert.equal(figures().unrunCameBack, 0);
     await m.runtime.flush();
 });
 

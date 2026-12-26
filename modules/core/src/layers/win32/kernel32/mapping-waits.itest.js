@@ -53,9 +53,10 @@ for (const [how, options, local] of PATHS)
                 assert.equal(await app.run({ timeoutMs: 50_000 }), 0);
                 assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
                     SIZES.flatMap(size=>[wordAt(size / 2), wordAt(size - 4)]));
-                const { mappings, roomWaits } = (tables?.('cpu', true)
+                // As the program ended: asked for while it ran, the last one may not be in yet.
+                const { fileMappings: mappings, roomWaits } = tables?.('cpu')
                     ?? (await app.debug.tables()).find((/** @type {any} */ table)=>
-                        table.name === 'cpu').metrics).frames;
+                        table.name === 'cpu').metrics;
                 assert.ok(mappings.count >= (local ? SIZES.length : 0),
                     `${mappings.count} mappings`);
                 assert.deepEqual(roomWaits, { count: 0, ms: 0, most: 0, refused: 0 });

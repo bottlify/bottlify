@@ -9,8 +9,8 @@
 //! nothing written, and the function's own body does it.
 
 use crate::body::{op, Access, EMPTY, LOAD, LOAD_8U, LOAD_F64, LOAD_I64, STORE_F64};
-use crate::decode::Ins;
-use crate::memory::STORE_FLAGS;
+use crate::decode::{Ins, Operand, DS, LONG, MEM, NONE};
+use crate::memory::{STORE_FLAGS, THROUGH};
 use crate::region::{exit, lazy, local, name, Emitter, Refused, MADE};
 use crate::tables::{does, ROUTINES};
 
@@ -57,8 +57,7 @@ impl Emitter<'_> {
         }
         if call.slot != 0 {
             // Through an import's slot: another function written there since is called.
-            self.b.i32(call.slot as i32);
-            self.load_guest(self.word(), self.cfg.ram_base);
+            self.slot_word(call.slot, call.lead as i32);
             if self.is_long() {
                 self.b.long(call.target as i64).op(op::NE_64);
             } else {
@@ -138,6 +137,20 @@ impl Emitter<'_> {
     fn leave_call_unless(&mut self, one: &Ins) {
         self.b.get(local::ADDR).i32(-1).op(op::EQ);
         self.leave_call_if(one);
+    }
+
+    /// Pushes the word of an import's slot, read as the call itself reads it: one whose page is away,
+    /// closed or past the run leaves as any access does, and is counted as one.
+    fn slot_word(&mut self, slot: u32, lead: i32) {
+        let (size, way) = if self.is_long() { (8, DS | LONG) } else { (4, DS) };
+        let slot = Operand { kind: MEM, size, way, value: slot, ..NONE };
+        // As `leave_call_if`: none of what was formed before it ran.
+        self.block_retired -= lead;
+        self.prepare(&slot, THROUGH);
+        self.read_op(&slot);
+        // The arguments' own accesses are of other frames.
+        self.armed = -1;
+        self.block_retired += lead;
     }
 
     /// The same where the value on the stack is not zero. What was formed before it for the call

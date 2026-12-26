@@ -1557,10 +1557,6 @@ async function touchedMeanwhile(numbers){
             0xb9, ...u32(0x7fffffff), 0x49, 0x75, 0xfd, 0xf4));
         assert.equal(process.back(frame, frame + 0x20000), true);
         process.writePhysical(frame + 8, Uint8Array.of(0x5a));
-        remote.onBlock(()=>{
-            process.writeReg32('esp', 0x300000);
-            process.writeReg32('eip', CODE);
-        });
         /** The executor's slice out to its end, answered. */
         const ended = async()=>{
             let slice = null;
@@ -1571,30 +1567,41 @@ async function touchedMeanwhile(numbers){
             }
             return slice;
         };
-        // Evicted while the executor is in its slice: not quiet, so not written here; the
-        // executor writes it out as its next slice begins, and waits for the process to
-        // answer its page file.
-        remote.start(50_000_000);
-        // Not by its epoch: that turns odd before the executor enters its section of the frames,
-        // and a frame evicted between the two is quiet, so written out here.
-        while (process.readPhysical(inside, 1)[0] === 0)
+        // Any ring ends the wait, a late one of the slice before too: the frame, touched before
+        // the executor came to it, is then back without having gone out, and is put out again.
+        for (let turn = 0; turn < 5 && process.frames().figures().pagesOut === 0; turn++)
         {
-            await settle();
+            process.writePhysical(inside, Uint8Array.of(0));
+            remote.onBlock(()=>{
+                process.writeReg32('esp', 0x300000);
+                process.writeReg32('eip', CODE);
+            });
+            // Evicted while the executor is in its slice: not quiet, so not written here; the
+            // executor writes it out as its next slice begins, and waits for the process to
+            // answer its page file.
+            remote.start(50_000_000);
+            // Not by its epoch: that turns odd before the executor enters its section of the
+            // frames, and a frame evicted between the two is quiet, so written out here.
+            while (process.readPhysical(inside, 1)[0] === 0)
+            {
+                await settle();
+            }
+            process.frames().evictNow(frame, 0x10000);
+            assert.equal(remote.epoch() & 1, 1, 'evicted inside the executor\'s slice');
+            await ended();
+            assert.equal(out.size, 0, 'not put out yet');
+            const seen = bell.rung();
+            remote.start(1000);
+            turn === 0 && bell.ring();
+            bell.wait(seen, 10_000);
+            assert.deepEqual([...process.readPhysical(frame + 8, 1)], [0x5a]);
+            assert.deepEqual(lost, []);
+            await ended();
         }
-        process.frames().evictNow(frame, 0x10000);
-        assert.equal(remote.epoch() & 1, 1, 'evicted inside the executor\'s slice');
-        await ended();
-        assert.equal(out.size, 0, 'not put out yet');
-        const seen = bell.rung();
-        remote.start(1000);
-        bell.wait(seen, 10_000);
-        assert.deepEqual([...process.readPhysical(frame + 8, 1)], [0x5a]);
-        assert.deepEqual(lost, []);
         assert.equal(process.frames().figures().pagesOut, 1, 'it went out on the executor');
         // The process read it back by the name the executor's numbers stand for.
         assert.deepEqual(asked, numbers ? ['evict'] : []);
         assert.equal(out.size, 0, 'its copy dropped');
-        await ended();
     }
     finally
     {

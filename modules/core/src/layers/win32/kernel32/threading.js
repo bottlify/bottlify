@@ -25,6 +25,7 @@ import { EVENT_SLOTS, EVENT_WORD_SLOTS, LOOKS_BESIDE, MUTEX_SLOTS, SEMAPHORE_SLO
 import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED as SYNC_CODE } from './sync-guest.calls.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 
 /**
@@ -1751,8 +1752,8 @@ export function createThreadingFunctions(host){
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                const due = kernel.timeNow() + dueInMs(
-                    guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock());
+                const due = dueAfter(kernel.timeNow(), dueInMs(
+                    guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock()));
                 // A completion routine is queued to the thread that set the
                 // timer, once per expiry, with the time it expired as a
                 // FILETIME; it runs when that thread next waits alertably.

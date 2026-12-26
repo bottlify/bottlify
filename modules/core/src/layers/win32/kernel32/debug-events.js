@@ -31,6 +31,7 @@ import { DEBUG_ATTACH, DEBUG_BREAK, askChild, childThread } from './cross-proces
 import { untagged } from './handle-tags.js';
 import { dueInMs } from './due-time.js';
 import { wholeAddress } from '../common/pointers.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /** dwDebugEventCode (winbase.h). */
 export const DEBUG_EVENT = /** @type {const} */ ({
@@ -667,7 +668,7 @@ export function createDebuggerFunctions(host){
         const thread = host.currentThread();
         waiting.set(thread, { object, write, woken, win32 });
         kernel.block(thread, 'debug event', timeout === INFINITE ? undefined
-            : { deadline: kernel.timeNow() + timeout, result: expired });
+            : { deadline: dueAfter(kernel.timeNow(), timeout), result: expired });
         return host.park(thread);
     };
 

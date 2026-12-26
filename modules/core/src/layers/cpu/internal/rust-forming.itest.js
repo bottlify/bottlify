@@ -96,6 +96,7 @@ async function leaves(seed, cork, program = undefined, most = Infinity, bits = 3
             await new Promise(resolve=>setTimeout(resolve, 5));
         }
         return { seen, emitters: host.corkDiagnostics?.()?.emitters,
+            compiledAhead: host.corkDiagnostics?.()?.compiledAhead,
             regions: host.corkDiagnostics?.()?.regions, interpreted,
             rooms: roomsNow() };
     }
@@ -121,6 +122,24 @@ for (const { seed, emitRust, bits } of /** @type {const} */ ([32, 64]).flatMap(w
             assert.ok(emitters.formed.regions >= 10, 'the Rust formed them');
             assert.ok(emitRust !== 'alone' || emitters.left.regions === 0, 'none is left out');
             assert.deepEqual(Object.keys(emitters.why).filter(why=>why.startsWith('forming')), []);
+        });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`what the Rust alone made is compiled ahead where its bodies are long, ${bits} bits`,
+        async()=>{
+            // Every body is, then none: what each is long is told by the Rust (`bodies`).
+            const model = await leaves(1, { translate: false, wasmInterpreter: false },
+                undefined, Infinity, bits);
+            for (const firstCallBytes of [1, Infinity])
+            {
+                const { seen, compiledAhead, emitters } = await leaves(1, { worker: true,
+                    emitRust: 'alone', firstCallBytes }, undefined, Infinity, bits);
+                assert.deepEqual(seen, model.seen);
+                assert.ok(emitters.taken.regions > 0);
+                assert.equal(compiledAhead > 0, firstCallBytes === 1, `${compiledAhead} ahead`);
+            }
         });
 }
 

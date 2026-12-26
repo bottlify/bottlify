@@ -1032,13 +1032,15 @@ impl Emitter<'_> {
             return false;
         }
         let held = self.region.tables[table - 1];
+        if !self.fixed_open(held.address as u64 + 4 * held.count as u64) {
+            return false;
+        }
         let region = self.region;
         let entries = region.entries(table);
         let edges = self.layout.edges;
         let here = |entry: u32| edges.get(entry as u64) >= 0;
         let arms = entries.iter().filter(|&&entry| here(entry)).count();
-        let end = self.fixed_end();
-        if arms == 0 || held.address as u64 + 4 * held.count as u64 > end {
+        if arms == 0 {
             return false;
         }
         self.charge();

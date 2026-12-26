@@ -61,7 +61,7 @@ function noTierEntry(){
  * @param {EngineEnv & { features?: ReturnType<typeof probeFeatures> }} env
  */
 export function baseState({ memory, layout, sharedLayout = undefined, config = {},
-    read, imports, features, now: nowMs = ()=>performance.now() })
+    read, imports, features, onHashFull, now: nowMs = ()=>performance.now() })
 {
     const ramOf = memory;
     // A code block's (`codeBase`): the translator's addresses are offsets in it, the host's,
@@ -167,7 +167,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     // in the host's map alone (`createEntries`' own share).
     const entries = createEntries({ run: settings.run,
         ...table ? { memory, hashBase: layout.tables + Tables.HASH,
-            shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true } : {} });
+            shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true,
+            full: onHashFull } : {} });
     const facts = createRegionFacts(settings.run);
     /** @type {DataView | null} */
     let cachedView = null;
@@ -381,7 +382,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A batch replacing running regions goes alone so a competing publication
  * cannot claim their entries. A new job advances the silence clock.
  * @typedef {{ id: number, metas?: any[], relink?: RegionRecord[], store: any,
- *     at: number, alone: boolean, covers?: number[], heard?: number,
+ *     at: number, alone: boolean, ahead?: string[], covers?: number[], heard?: number,
  *     doing?: number, room?: Uint8Array[] | null, first?: FirstAsk }} Pending
  *     first: the last of `metas` are formed by the translator, and callees with them;
  *     room: what the run's memory lends it (`batch-rooms.js`)
@@ -436,7 +437,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * those done, and `instances` those instantiated as their first region is
  * published.
  * @typedef {{ waiting: Waiting[], next: number, ready: boolean,
- *     compile: { source: string | object, bytes: Uint8Array | Compiling }[],
+ *     compile: { source: string | object, bytes: Uint8Array | Compiling, ahead: string[] }[],
  *     started: Promise<void>[],
  *     compiled: Map<string | object, WebAssembly.Module | null>,
  *     instances: Map<string | object, WebAssembly.Instance | null>,
