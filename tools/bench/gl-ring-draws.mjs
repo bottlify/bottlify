@@ -178,10 +178,14 @@ async function run(profiler = null){
         }
     };
     const clock = createWriteClock({
-        // Into the clock's list, as the engine's `takeWrites` fills it.
-        take: (from, length, out)=>{
+        // By its first page and its last, into the clock's list, as the engine's `takeWrites`.
+        take: (first, last, out)=>{
+            if (!(first <= last && last < dirty.length))
+            {
+                throw new RangeError(`the clock asked for pages ${first} to ${last}`);
+            }
             let n = 0;
-            for (let page = from >>> 12; page <= (from + length - 1) >>> 12; page++)
+            for (let page = first; page <= last; page++)
             {
                 if (!armed[page] || dirty[page])
                 {
