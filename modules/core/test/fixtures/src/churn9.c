@@ -6,14 +6,15 @@
 
 /*
  * What a Direct3D 9 program that makes and releases resources as it plays costs
- * the tab: 20 s of rest, then five scenes of 35 s, 200 draws a frame in each,
+ * the tab: 20 s of rest, then six scenes of 35 s, 200 draws a frame in each,
  * then rest for good. 1: the same draws. 2: states and textures changed between.
  * 3: 16 vertex buffers of 2.7 KB made, filled and drawn a frame. 4: 16 textures
- * of 64x64 with their seven levels so. 5: both. What was made 64 frames ago is
- * released, so from its start to its end the program holds 1,024 of each. Each
+ * of 64x64 with their seven levels so. 5: both. 6: as 4, a level asked for as its
+ * texture goes, and let go of before it and after it by turns. What was made 64
+ * frames ago is released, so from its start to its end the program holds 1,024 of each. Each
  * scene's number and the frames so far go to OutputDebugString.
  *
- *     node tools/run/webkit.mjs modules/core/test/fixtures/churn9.exe --seconds 215
+ *     node tools/run/webkit.mjs modules/core/test/fixtures/churn9.exe --seconds 250
  *
  * Written against the interfaces' slots rather than d3d9.h, which this build
  * does not have: METHOD(object, slot, type) is the slot's function.
@@ -94,6 +95,7 @@ __declspec(dllimport) void *__stdcall Direct3DCreate9(UINT version);
 #define BUFFER_LOCK 11
 #define BUFFER_UNLOCK 12
 /* IDirect3DTexture9 */
+#define GET_SURFACE_LEVEL 18
 #define LOCK_RECT 19
 #define UNLOCK_RECT 20
 
@@ -106,7 +108,7 @@ __declspec(dllimport) void *__stdcall Direct3DCreate9(UINT version);
 #define LEVELS 7
 #define REST_S 20
 #define SCENE_S 35
-#define SCENES 5
+#define SCENES 6
 
 typedef HRESULT (__stdcall *PLAIN)(void *);
 
@@ -198,13 +200,38 @@ static void draw(void *buffer, int at)
         at % 30 * 3, 2);
 }
 
+static void release(void *object)
+{
+    METHOD(object, RELEASE, DWORD (__stdcall *)(void *))(object);
+}
+
+/* A texture goes with a level of it held: the level before it, or it before the level. */
+static void releaseBeside(void *texture, int levelFirst)
+{
+    void *level = 0;
+    if (METHOD(texture, GET_SURFACE_LEVEL, HRESULT (__stdcall *)(void *, UINT, void **))(texture,
+        1, &level))
+    {
+        fail("no level of a texture");
+    }
+    release(levelFirst ? level : texture);
+    release(levelFirst ? texture : level);
+}
+
 /* MADE more in the place of the oldest; `next` is the oldest's place after them. */
-static int renew(void **kept, int next, void *(*make)(int), int seed)
+static int renew(void **kept, int next, void *(*make)(int), int seed, int beside)
 {
     int i;
     for (i = 0; i < MADE; i++)
     {
-        METHOD(kept[next], RELEASE, DWORD (__stdcall *)(void *))(kept[next]);
+        if (beside)
+        {
+            releaseBeside(kept[next], i & 1);
+        }
+        else
+        {
+            release(kept[next]);
+        }
         kept[next] = make(seed + next);
         next = (next + 1) % KEPT;
     }
@@ -295,11 +322,11 @@ void __cdecl mainCRTStartup(void)
         setTexture(textures[0]);
         if (scene == 3 || scene == 5)
         {
-            nextBuffer = renew(buffers, nextBuffer, makeBuffer, second);
+            nextBuffer = renew(buffers, nextBuffer, makeBuffer, second, 0);
         }
         if (scene >= 4)
         {
-            nextTexture = renew(textures, nextTexture, makeTexture, second);
+            nextTexture = renew(textures, nextTexture, makeTexture, second, scene == 6);
         }
         if (scene > 0)
         {
