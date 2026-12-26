@@ -256,8 +256,7 @@ class CountedByTheApi {
 }
 
 /**
- * What an object counts its references with, which can keep the count in a
- * word of guest memory (`d3d9/resources.js`, `ReferenceCount`).
+ * What an object counts its references with (`d3d9/resources.js`, `ReferenceCount`).
  *
  * @typedef {Object} Counter
  * @property {(cell: import('../d3d9/resources.js').CountCell | null) => void} place
