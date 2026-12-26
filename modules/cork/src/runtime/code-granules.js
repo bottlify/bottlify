@@ -30,9 +30,9 @@ export function createCodeGranules(){
     const code = new Map();
     let unplaced = 0, long = 0;
     return {
-        /** A store at an offset of the code block. @param {number} offset @param {number} size */
-        store(offset, size){
-            const page = Math.floor(offset / 4096);
+        /** A store `into` so many bytes of a page of the code block.
+         * @param {number} page @param {number} into @param {number} size */
+        store(page, into, size){
             let at = stores.get(page);
             if (at === undefined)
             {
@@ -43,7 +43,7 @@ export function createCodeGranules(){
                 }
                 stores.set(page, at = new Uint32Array(GRANULES));
             }
-            at[offset % 4096 >>> Tables.CODE_GRANULE_SHIFT]++;
+            at[into >>> Tables.CODE_GRANULE_SHIFT]++;
             long += size > 1 << Tables.CODE_GRANULE_SHIFT ? 1 : 0;
         },
         /** Code on a page, `[from, to)` of its granules, dropped for a store there.
