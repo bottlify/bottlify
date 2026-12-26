@@ -81,3 +81,19 @@ test('one test of a block\'s operands off one pointer, and none at an address th
     assert.equal(tests([0x0f, 0x28, 0x05, 9, 0, 0, 0]) - none, 0);
     assert.equal(tests([0x0f, 0x28, 0x05, 10, 0, 0, 0]) - none, 1);
 });
+
+test('in a loop whose body is written more than once each copy tests for itself', ifRoom(()=>{
+    // mov ecx, turns; 1: movaps xmm0, [rax]; movaps [rax + 0x20], xmm0; add rax, step; dec ecx
+    // jnz 1b, off a boundary from the first turn, from a later one and never; the copy that goes
+    // without tests is for as many turns as a page has.
+    const cases = [0, 4, 8].flatMap(off=>[8, 16].flatMap(step=>[3, 300].map(turns=>({
+        ...program(POOL, 1, 1), text: `${off} off, by ${step}, ${turns} turns`,
+        code: Buffer.from([0xb8 | RAX, ...le(AT + off), 0xb9, ...le(turns), ...at(LOAD, RAX, 0),
+            ...at(STORE, RAX, 0x20), 0x48, 0x83, 0xc0, step, 0xff, 0xc9, 0x75, 0xf0])
+            .toString('hex') }))));
+    for (const budget of [7, 100000])
+    {
+        const { failures } = compare(cases, { budget });
+        assert.deepEqual(failures.slice(0, 9), [], `${failures.length} of ${cases.length}`);
+    }
+}));
