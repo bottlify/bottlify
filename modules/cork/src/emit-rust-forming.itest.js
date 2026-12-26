@@ -448,7 +448,9 @@ function withHelpers(one, pick){
         const from = one.at + APART * pick(FUNCTIONS);
         const { name, does, lead, body, precise } = kinds[pick(kinds.length)];
         const its = { name: does === undefined ? name : `own ${k}`, does, lead, body, precise,
-            ...pick(3) === 0 ? { word: pick(30) } : {} };
+            // What these two do is by that word.
+            ...does === 'gscookie' || does === 'ftol2sse' || pick(3) === 0
+                ? { word: pick(30) } : {} };
         const { spans, masks, hash, quick } = print(from);
         const told = pick(2) === 0
             ? { length: spans[0][1], hash: fingerprint(read, from, spans[0][1]) }
@@ -470,7 +472,7 @@ test('calls of a runtime\'s functions, by their prints: each region alike', t=>{
     const next = random(515);
     const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
     const met = { regions: 0, direct: 0, slot: 0, stub: 0, word: 0, body: 0, cut: 0 };
-    const cases = [...conditioned(flows(1500), 31)].map(one=>withHelpers(one, pick));
+    const cases = [...conditioned(flows(2500), 31)].map(one=>withHelpers(one, pick));
     const { left } = compare(cases);
     assert.deepEqual(left, {});
     for (const { code, at, entry, helpers, under } of cases)

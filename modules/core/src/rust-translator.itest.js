@@ -32,8 +32,8 @@ for (const [name, checks] of /** @type {const} */ ([['cxxeh', 1], ['textforms', 
                     output.push(text));
                 assert.equal(await app.run({ timeoutMs: 100_000 }), 0, output.join(''));
                 assert.ok(output.join('').split('\r\n').filter(Boolean).length >= checks);
-                const { metrics } = (await app.diagnostics()).find(({ name: layer })=>
-                    layer === 'cpu');
+                const { metrics } = (await app.diagnostics()).find(
+                    (/** @type {{ name: string }} */ layer)=>layer.name === 'cpu');
                 const { emitters } = metrics.cork;
                 t.diagnostic(JSON.stringify(emitters));
                 assert.ok(emitters.formed.regions > 0, 'none was formed by the Rust');

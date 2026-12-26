@@ -34,6 +34,9 @@ function putPrint(words, { hash, quick, length, spans = [[0, length]], masks = [
     words.push(spans.length, ...spans.flat(), masks.length, ...masks);
 }
 
+/** Whether what it does is by a word it was linked with. @param {RuntimeHelper} helper */
+const ofWord = ({ does })=>does === 'gscookie' || does === 'ftol2sse';
+
 /**
  * Tells the Rust the functions it is to look for, in their order; answers whether it can make
  * calls of all of them. `false` for none: a call is a call.
@@ -53,7 +56,7 @@ export function tellHelpers(exports, view, asked){
         }
         const kind = KINDS.get(madeAs(helper));
         const { word = -1, via } = helper;
-        if (kind === undefined || via?.via !== undefined)
+        if (kind === undefined || via?.via !== undefined || word < 0 && ofWord(helper))
         {
             return false;
         }
