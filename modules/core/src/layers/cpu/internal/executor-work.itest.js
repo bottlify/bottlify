@@ -125,6 +125,46 @@ test('a trap that only rings is answered where it is made: the process\'s bell r
     }
 });
 
+test('the process asleep on its bell wakes as a program\'s thread rings, that thread running on and'
+    + ' its slice with no end', { timeout: 20_000 }, async()=>{
+    const process = createCorkHost({ ...CONFIG, engine });
+    process.onTrap(()=>assert.fail('asked of the process'));
+    const bell = createBell(testRun);
+    bell.fillsBy(11);
+    const remote = await createRemoteExecutor({
+        storeFailed: (/** @type {string} */ detail)=>assert.fail(detail), run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+        config: CONFIG, bell });
+    try
+    {
+        // M: mov ecx, 1,000,000; L: dec ecx; jnz L; the ring; jmp M
+        process.writePhysical(CODE, Uint8Array.of(0xb9, 0x40, 0x42, 0x0f, 0, 0x49, 0x75, 0xfd,
+            0x66, 0xba, 0x77, 0xb0, 0xb8, 11, 0, 0, 0, 0xef, 0xeb, 0xec));
+        remote.onBlock(()=>{
+            process.writeReg32('esp', STACK);
+            process.writeReg32('eip', CODE);
+        });
+        remote.start(2_000_000_000);
+        // Not rung, it slept through 999 of them, to the slice's end.
+        let wakes = 0;
+        for (let filled = 0; filled < 400; filled = bell.filled())
+        {
+            const seen = bell.rung();
+            assert.equal(remote.step(), null, 'its slice goes on');
+            if (bell.filled() === filled)
+            {
+                bell.wait(seen, 60_000);
+                wakes++;
+            }
+        }
+        assert.ok(wakes > 20, `${wakes} wakes for ${bell.filled()} rings`);
+    }
+    finally
+    {
+        await remote.close();
+    }
+});
+
 test('no trap rings by a number of none, and more of them than there is room for are refused', ()=>{
     const bell = createBell(testRun);
     assert.equal(ringsBell(bell.words, 0), false);

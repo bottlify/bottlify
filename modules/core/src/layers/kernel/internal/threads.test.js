@@ -2782,8 +2782,11 @@ test('a turn that sleeps on the other executors ends as a thread there rings for
     sched.runOnce();
     assert.deepEqual(waits.splice(0), [4, 4, 4, 4, 4, 4], 'a bell for anything else: round again');
     rings = true;
-    assert.equal(sched.runOnce().elsewhere, true);
+    const { ran, elsewhere, rung: stood } = sched.runOnce();
     assert.deepEqual(waits.splice(0), [4], 'the turn over at the first ring');
+    // To its caller a turn the others ran: no idle machine, which would sleep with the ring
+    // unplayed, and no bell for it to wait on first.
+    assert.deepEqual({ ran, elsewhere, stood }, { ran: null, elsewhere: true, stood: undefined });
 });
 
 test('a thread ended while it runs on another executor runs there until its slice ends, and the'
