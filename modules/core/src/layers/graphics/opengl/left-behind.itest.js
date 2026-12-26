@@ -390,7 +390,8 @@ const MOST_MORE = 100;
 /**
  * What is kept on purpose up to a number, and swings below it: held to what it may come to and
  * not to what it grew by. The device's groups of bindings, two generations in each of two lists
- * of the two devices the tests here make, and its pipelines; the names let go of in the run's
+ * of the two devices the tests here make, and its pipelines; the numbers of what is destroyed till
+ * the groups that name it are looked for; the names let go of in the run's
  * cache, a thousand in each of its tables, and four thousand of what a reader of Cellar's ended;
  * what draws' states came to, two thousand a table; and the modules and the checked shaders of
  * the pipelines kept.
@@ -398,6 +399,7 @@ const MOST_MORE = 100;
 const BOUNDED = [
     { at: /webgpu\/internal\/object-cache\.js/,
         most: 8 * generationOf('bind group') + 16 * generationOf('pipeline') },
+    { at: /webgpu\/internal\/bindings\.js/, most: generationOf('bind group') / 4 },
     { at: /system\/names-held\.js/, most: 4 * 1024 },
     { at: /^reader\.js/, most: 4 * 4096 },
     { at: /webgpu\/internal\/word-table\.js/, most: 8 * 1024 },
