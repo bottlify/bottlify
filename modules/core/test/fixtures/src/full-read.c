@@ -24,6 +24,10 @@ __declspec(dllimport) void *__stdcall CreateThread(void *, __SIZE_TYPE__,
 __declspec(dllimport) int __stdcall TerminateThread(void *, unsigned);
 __declspec(dllimport) unsigned __stdcall WaitForSingleObject(void *, unsigned);
 __declspec(dllimport) void __stdcall Sleep(unsigned);
+__declspec(dllimport) void *__stdcall CreateFileMappingA(void *, void *, unsigned, unsigned,
+    unsigned, const char *);
+__declspec(dllimport) void *__stdcall MapViewOfFile(void *, unsigned, unsigned, unsigned,
+    __SIZE_TYPE__);
 
 #define MIB (1u << 20)
 #define PIECE MIB
@@ -118,6 +122,13 @@ int mainCRTStartup(void)
     void *file = opened();
     check("the file is read", readThrough(file));
     check("and read again", readThrough(file));
+    const unsigned char *view = MapViewOfFile(CreateFileMappingA(file, 0, 2, 0, 0, 0), 4, 0, 0, 0);
+    unsigned apart = view == 0;
+    for (unsigned at = 0; view != 0 && at < FILE_BYTES; at += 4096)
+    {
+        apart += *(const unsigned *)(view + at) != word(at);
+    }
+    check("and touched through a view", apart == 0);
     over = 1;
     WaitForSingleObject(beating, 0xffffffffu);
 

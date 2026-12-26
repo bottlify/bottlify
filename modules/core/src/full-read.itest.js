@@ -91,7 +91,7 @@ for (const name of ['full-read', 'full-read64'])
             assert.deepEqual(lost, []);
             assert.deepEqual(said.trim().split(/\r?\n/), ['the bottle is filled',
                 ...cores === 1 ? ['a thread ended in a read is ended'] : [],
-                'the file is read', 'and read again',
+                'the file is read', 'and read again', 'and touched through a view',
                 'the bytes on both sides are the neighbour\'s', 'the rest is as it was written']
                 .map(line=>`ok   ${line}`));
             assert.equal(code, 0);

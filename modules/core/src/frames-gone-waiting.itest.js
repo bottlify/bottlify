@@ -10,6 +10,9 @@
  * API, their rings so short that every few calls wait, are run with every frame not pinned put out
  * at each such wait, and the pages they lay in filled with a mark and kept for many more. A view
  * held over the wait and read hands the mark to the GPU; one written leaves its bytes in the page.
+ * An ask for room in the run's cache is one of the waits, made or not (`whileAsked`): where the
+ * device draws itself, on the program's own thread, each API asks for its uniforms, textures and
+ * staging in the middle of its calls.
  */
 
 import { test } from 'node:test';
@@ -19,7 +22,9 @@ import { d3d7FramesProgram } from '../../../tools/fixtures/ddraw-frames-program.
 import { d3d8FramesProgram } from '../../../tools/fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../../../tools/fixtures/d3d9-frames-program.mjs';
 import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
+import { createApp } from './app.js';
 import { runInGraphicsThread } from './host/graphics-thread.fixture.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 import { placeOf } from './layers/graphics/remote/lending.js';
 
@@ -129,6 +134,52 @@ for (const [name, program] of Object.entries(PROGRAMS))
         assert.equal(seen.written, 0, 'pages written after their frames went');
         // Or nobody told the graphics layer how to wait. How often it waits is the machine's: a
         // busy one lets the worker read meanwhile.
+        assert.ok(seen.waits > 2 && seen.went > 20, JSON.stringify(seen));
+    });
+}
+
+/** A disk the page file has room on. @param {import('node:test').TestContext} t */
+const diskFor = t=>{
+    const quota = 4 * RAM;
+    const disk = fakeOpfs({ quota });
+    Object.defineProperty(navigator, 'storage', { configurable: true,
+        value: { estimate: async()=>({ quota, usage: disk.used() }) } });
+    t.after(()=>Reflect.deleteProperty(navigator, 'storage'));
+    return disk;
+};
+
+/** Direct3D 8 and 9 with textures, buffers and constants made and filled again as they draw. */
+const LOADING = {
+    'Direct3D 8, many draws': ()=>d3d8FramesProgram({ frames: 8, draws: 200 }),
+    'Direct3D 9, loading': ()=>framesProgram({ frames: 8, draws: 60, queries: 1, loading: 6,
+        textures: 8, locked: 4, shaders: 4 }),
+};
+for (const [name, program] of Object.entries({ ...PROGRAMS, ...LOADING }))
+{
+    test(`${name}: every frame that may go gone at each ask for room of a device that draws itself,`
+        + ' the program and the GPU see its memory as it was', { timeout: 300_000 }, async t=>{
+        const disk = diskFor(t);
+        const { seen, whileOutside, giveBack } = evictor();
+        const gpu = createFakeDevice();
+        const device = /** @type {any} */ (gpu.device);
+        device.features = new Set();
+        device.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
+        const app = await createApp({ executable: program(), memorySize: RAM,
+            machineMemory: 2 * RAM, cpu: { cores: 1, whileOutside }, pageFile: { root: disk.root },
+            device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
+                adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 200_000 }), 0);
+        const marked = gpu.calls.filter((/** @type {any} */ call)=>(call.bytes
+            ?? call.createBuffer?.bytes)?.some?.((/** @type {number} */ byte,
+            /** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>byte === GONE
+            && bytes[at + 1] === GONE && bytes[at + 2] === GONE && bytes[at + 3] === GONE
+            && bytes[at + 15] === GONE));
+        assert.deepEqual(marked.map((/** @type {any} */ call)=>call.op), [],
+            'the GPU was given what lay in a frame gone');
+        giveBack();
+        assert.equal(seen.written, 0, 'pages written after their frames went');
+        assert.ok(gpu.calls.some((/** @type {any} */ call)=>/^draw/.test(call.op)), 'it draws');
         assert.ok(seen.waits > 2 && seen.went > 20, JSON.stringify(seen));
     });
 }

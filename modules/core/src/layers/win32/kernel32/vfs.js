@@ -1569,8 +1569,10 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @param {any} node @param {number} offset @param {Uint8Array} held @param {any} miss
          * @returns {Promise<number>} */
         writeFetched(node, offset, held, miss){
-            return fetchedAgain(()=>this.write(node, offset, held), miss,
-                `${held.length} bytes at ${offset} not written`);
+            // Once the call is over: in it the bytes are lent out of the program's memory, which
+            // the blocks' room may have to be made of.
+            return Promise.resolve().then(()=>fetchedAgain(()=>this.write(node, offset, held),
+                miss, `${held.length} bytes at ${offset} not written`));
         },
 
         /**
