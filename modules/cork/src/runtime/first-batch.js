@@ -126,10 +126,11 @@ export function formBatchBy(forming, request, progress = undefined){
 
 /**
  * What the regions of a batch will have entries at, what it was asked for, the pages it read and
- * those of stubs: a thread forms one batch at a time, and each takes the last one's room.
+ * those of stubs, the starts of the one being formed and those it takes over (`absorb`): a thread
+ * forms one batch at a time, and each takes the last one's room.
  */
 const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet(),
-    STUBS = new KeySet(), STARTS = new KeySet();
+    STUBS = new KeySet(), STARTS = new KeySet(), TAKEN = new KeySet();
 /** @param {number} key */
 const START = key=>{
     STARTS.add(key);
@@ -387,6 +388,7 @@ export class Batch {
         const top = hasX87(summary) ? entryTop : ANY_TOP;
         STARTS.clear();
         eachStart(summary, top, START);
+        TAKEN.clear();
         this.absorb(top);
         this.others.length = 0;
         eachStart(summary, top, this.cover);
@@ -412,7 +414,12 @@ export class Batch {
             eachKey(one, key=>{
                 own += Number(!STARTS.has(key) && !others.includes(key));
             });
-            own === 0 && !absorbed.includes(at) && absorbed.push(at);
+            if (own === 0 && !absorbed.includes(at))
+            {
+                absorbed.push(at);
+                // Its own are the new one's from here: whoever has that one whole has them too.
+                eachKey(one, key=>others.includes(key) || TAKEN.add(key));
+            }
         }
     }
 
@@ -428,7 +435,7 @@ export class Batch {
 
     /** @param {number} key */
     cover = key=>{
-        COVERED.add(key) || this.others.push(key);
+        COVERED.add(key) || TAKEN.has(key) || this.others.push(key);
         this.claims?.claim(key, this.ticket);
     };
 
