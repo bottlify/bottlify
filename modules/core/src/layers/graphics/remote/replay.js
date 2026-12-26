@@ -1032,6 +1032,7 @@ export function createRecording(options){
             if (counting.counts(own))
             {
                 occlusionQueries.set(number, new WeakRef(own));
+                countersGone.register(own, number);
             }
             const proxy = proxies.get(own);
             if (proxy)
@@ -1798,6 +1799,9 @@ export function createRecording(options){
     /** The objects that count, by number, from when they are made. */
     /** @type {Map<number, WeakRef<object>>} */
     const occlusionQueries = new Map();
+    /** No count comes for one never asked about, and its number stayed. */
+    const countersGone = new FinalizationRegistry((/** @type {number} */ number)=>
+        occlusionQueries.delete(number));
     /**
      * Each occlusion measurement the program closed and has not been told the
      * count of: when, and how often it has asked since.
