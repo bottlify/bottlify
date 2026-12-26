@@ -162,10 +162,6 @@ export function createSharedUserData(options){
      * Split the milliseconds before multiplying by 10000 so the count of
      * 100-nanosecond units stays exact without a BigInt per field.
      *
-     * The high word changes once in seven minutes. While it stands the low word alone is written,
-     * and by a plain store, whole as any aligned word is: what an atomic one answers is an object
-     * in Chrome where it is past 2^30, as most low words are.
-     *
      * @param {number} at @param {number} which  its place in `highs`
      */
     const writeTime = (at, which)=>{
@@ -174,6 +170,8 @@ export function createSharedUserData(options){
         const lower = whole % TWO_16 * 10_000;
         const sum = upper % TWO_16 * TWO_16 + lower;
         const high = Math.floor(upper / TWO_16) + Math.floor(sum / TWO_32);
+        // It changes once in seven minutes: till then the low word alone, by a plain store, whole
+        // as any aligned word is. What an atomic one answers is an object in Chrome past 2^30.
         if (words && highs[which] === high)
         {
             words[at >> 2] = sum | 0;
