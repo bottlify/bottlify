@@ -34,7 +34,7 @@ test('the wasm tier leaves what the processor left, on every corpus case', ()=>{
     const view = new DataView(memory.buffer);
     const tier = createWasmInterpreter({ memory, layout,
         statics: WASM_INTERPRETER_STATICS_AT, area, hotThreshold: 2,
-        trapPort: 0xb077, parkBase: 0x100000, precise: true });
+        trapPort: 0xb077, parkBase: 0x100000 });
     assert.ok(tier);
     let byTier = 0;
     let byJs = 0;

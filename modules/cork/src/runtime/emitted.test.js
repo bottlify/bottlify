@@ -362,10 +362,14 @@ const EMITTED = {
     313: '56f17f80f68cc7ee',
     // Each copy of a loop's body tests its vectors' alignment; a predicted call meets a copy.
     314: 'd9345f0919701747',
+    // An import's slot and a switch's table are looked at in flat code; none is in these images.
+    315: 'd9345f0919701747',
     // The undo ring gone from an executor's tables: the entry hash lies 96 KiB lower.
     316: '914ac07cfc851ed5',
+    // A jump with an operand-size prefix goes to 16 bits, one short told for it among these.
+    317: '87a26be657c8d820',
     // A loop's vectors looked at ahead of it (`Stream.align`).
-    318: '1e9bfb1ee9c1e888',
+    318: '280ac082396038ff',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };
@@ -423,6 +427,7 @@ function digest(){
     for (const [name, bytes] of /** @type {const} */ ([['trap', trapped],
         ['trap x87', [0xd9, 0xe8, ...trapped]],
         ['counter', [0x0f, 0x31, 0xf4]],                        // rdtsc; hlt
+        ['short', [0x40, 0x66, 0x75, 0xfd, 0xf4]], // L: inc eax; jnz L cut to 16 bits; hlt
         ['strings', [0xf3, 0xab, 0xf3, 0xa5, 0xf2, 0xae, 0xf3, 0xa6, 0xf3, 0xac, 0xf4]]]))
     {
         const call = formRegion(address=>bytes[address - 0x1000] ?? 0, 0x1000, {});

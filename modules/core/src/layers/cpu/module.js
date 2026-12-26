@@ -1288,6 +1288,7 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onNoTables: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStacksTested: (/** @type {string} */ detail)=>log.warn('cpu', detail),
+                        onHashFull: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         whileOutside: config?.whileOutside,
@@ -1771,12 +1772,14 @@ export function createCpuModule(){
                  * grown to where it grows; false where it could not.
                  *
                  * @param {number} from @param {number} to @param {string} [caller]
+                 * @param {number[]} [given]  filled with the spans of frames it was given now,
+                 *     zeroed: where each begins and ends, upwards
                  * @returns {boolean}
                  */
-                back: (from, to, caller)=>{
+                back: (from, to, caller, given)=>{
                     if (state.host)
                     {
-                        return state.host.back?.(from, to, caller) ?? true;
+                        return state.host.back?.(from, to, caller, given) ?? true;
                     }
                     if (to > (settings.space ?? settings.memorySize))
                     {
@@ -2729,7 +2732,7 @@ export function createCpuModule(){
                     // it retired, so a run that makes no progress says where it sits.
                     recent: instance.host.recentSlices ? instance.host.recentSlices() : null,
                     recentStarts: instance.host.recentStarts ? instance.host.recentStarts() : null,
-                    // What the wasm interpreter left to the JavaScript one, by opcode.
+                    // The instructions the interpreter has no code for, by opcode.
                     leftInstructions: instance.host.leftInstructions?.() ?? null,
                     // Where the guest is right now. A thread that spins in guest
                     // code makes no host call, so nothing else in this report can
@@ -2765,6 +2768,10 @@ export function createCpuModule(){
                         // The space's frames (Cellar's figures): resident, paged out, the
                         // evictions that failed and the faults answered later.
                         frames: instance.host?.framesFigures?.() ?? null,
+                        // Beside the frames, not in them: a process's end is told by the
+                        // numbers of a metric's fields, no deeper (`diagnosticsSummary`).
+                        roomWaits: instance.host?.roomWaits?.() ?? null,
+                        fileMappings: instance.host?.fileMappings?.() ?? null,
                         // The translations' store: what its opening found, kept and swept.
                         store,
                         bytesHeld: bytesHeldOf(instance, report, store),

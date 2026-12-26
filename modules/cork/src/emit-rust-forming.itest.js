@@ -18,7 +18,8 @@ import { createMemory } from '@bottlify/cellar';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { BEFORE, createRustEmitter, wordAt } from './emit-rust.js';
 import { MODE_64, decode } from './decode/decoder.js';
-import { basesBy, formRegion } from './region.js';
+import { basesBy } from './region-told.js';
+import { formRegion } from './region.js';
 import { ANY_TOP, createEntries } from './runtime/entries.js';
 import { formFirst } from './runtime/first-form.js';
 import { heldTables } from './runtime/held-reader.js';
@@ -38,7 +39,8 @@ import { APART, FLOW_AT, FUNCTIONS, LIVE, MARKS, PLAIN, ROOM, answered, compare,
     flowProgram, formHere, heldWords, keptOf, optionsOf, readerOf, reference, withHelpers,
 } from './testing/emit-rust-forming.fixture.js';
 import { WIDTHS } from './runtime/region-words.js';
-import { sourcesOf, summaryOf } from './runtime/summary.js';
+import { summaryOf } from './runtime/summary.js';
+import { sourcesOf } from './runtime/standing-region.js';
 import { SUMMARY_PARTS } from './runtime/summary-words.js';
 import { builtWords } from './testing/built-words.fixture.js';
 import { random } from './testing/sequences.js';
@@ -659,13 +661,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     const told = structuredClone(formed);
                     formedAll();
                     const once = apart?.told.formed.regions;
-                    const { module, rows, firstCalls } = relinkBatch({ jobs: formed.jobs,
+                    const { module, rows, bodies } = relinkBatch({ jobs: formed.jobs,
                         ram: { ...ram, pages: formed.pages }, form }, layout, features, options,
                     undefined, over, apart);
                     bytes.set(code, ram.ramBase + at);
                     again.set(apart, (again.get(apart) ?? 0) + apart?.told.formed.regions - once);
                     return { told, module: Buffer.from(module), rows: structuredClone(rows),
-                        firstCalls };
+                        bodies };
                 };
                 const wanted = batch(null);
                 arms.forEach((arm, k)=>{
@@ -677,7 +679,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                         readsAll(one, wanted.told.jobs[n]));
                     assert.deepEqual(got.told, wanted.told, what);
                     assert.deepEqual(got.rows, wanted.rows, what);
-                    assert.deepEqual(got.firstCalls, wanted.firstCalls, what);
+                    assert.deepEqual(got.bodies, wanted.bodies, what);
                     assert.ok(got.module.equals(wanted.module), `${what}: the module`);
                 });
                 const { firsts, stops } = wanted.told;

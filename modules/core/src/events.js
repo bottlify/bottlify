@@ -45,7 +45,7 @@ const SUMMARY_DEPTH = 2;
 
 /**
  * The numbers, flags and empties of a value, as deep as `depth` plain objects
- * go: no list, no text.
+ * go, and how long a list is in its place: no list, no text.
  *
  * @param {unknown} value @param {number} depth
  * @returns {unknown}  undefined for what is left out
@@ -55,7 +55,11 @@ const plainOf = (value, depth)=>{
     {
         return value;
     }
-    if (depth === 0 || typeof value !== 'object' || Array.isArray(value)
+    if (depth > 0 && Array.isArray(value))
+    {
+        return value.length;
+    }
+    if (depth === 0 || typeof value !== 'object'
         || Object.getPrototypeOf(value) !== Object.prototype)
     {
         return undefined;
@@ -76,7 +80,7 @@ const plainOf = (value, depth)=>{
 /**
  * What a process's diagnostics come to in an event about it: each layer's
  * name, status and its metrics' numbers and flags (and those of a metric's
- * fields), not its lists, tables or text. An event is kept for a subscriber
+ * fields), a list's length, not its lists, tables or text. An event is kept for a subscriber
  * yet to come (`REPLAY_LIMIT` of each name) and written into the run's journal
  * as text, once per process gone: the whole of a process's diagnostics was
  * kept and written each time one of a setup's helpers ended. The whole is the

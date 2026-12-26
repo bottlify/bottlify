@@ -64,7 +64,7 @@ import {
     armFixed, asksBoundary, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
     forgetAligned,
     fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables, WindowPlan,
-    readsWrapped, stackWindow, HOST_OPS, FRAME_REACH, fixedEnd,
+    readsWrapped, stackWindow, HOST_OPS, FRAME_REACH, fixedOpen,
 } from './memory.js';
 import { registersChanged } from './register-values.js';
 import { MADE, RARE, FAR, FIXED_FRAME_MISS, STACK_FRAME_MISS } from './exit-vectors.js';
@@ -1473,7 +1473,10 @@ export class RegionEmitter extends Reused {
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
         this.hasFixedOperands = !(frameFallback & 2) && (this.frames !== null ? this.use.fixed
-            : this.use.fixedReads >= FIXED_READS && readsWrapped(context));
+            : readsWrapped(context)
+                // Each case of a switch reads its own word of the table (`fixedOpen`).
+                && (this.use.fixedReads >= FIXED_READS
+                    || this.use.switches && this.width.bits === 32));
         this.stackLowOffset = 0;
         this.stackHighOffset = 0;
         this.stackProofs = u8Table(this.region.blocks.length);
@@ -6902,8 +6905,8 @@ export class RegionEmitter extends Reused {
         if (table === undefined || next.instructions.length !== 1 || this.width.bits !== 32
             || this.x87.active || this.context.precise === true || !readsWrapped(this.context)
             || branch?.op !== 'ja' || compare?.op !== 'cmp'
-            || table.address + 4 * table.entries.length > fixedEnd(this)
-        || this.layout.space !== undefined)
+            || this.layout.space !== undefined
+            || !fixedOpen(this, table.address + 4 * table.entries.length))
         {
             return false;
         }

@@ -49,10 +49,12 @@ export function takeSpare({ pages }, length){
  * @returns {number | null}  where they lie, given back by the run's `give`
  */
 export function placeSpare(run, bytes){
-    if (spareCount(run.pages) === 0)
-    {
-        return null;
-    }
+    return spareCount(run.pages) === 0 ? null : placeOf(run, bytes);
+}
+
+/** `bytes` of the run, for which it puts out what it can; null for none.
+ * @param {WorkspaceRun} run @param {number} bytes @returns {number | null} */
+export function placeOf(run, bytes){
     try
     {
         return run.place(bytes, { name: 'emit' });
@@ -62,7 +64,6 @@ export function placeSpare(run, bytes){
         {
             throw e;
         }
-        // The last of them went to another meanwhile.
         return null;
     }
 }

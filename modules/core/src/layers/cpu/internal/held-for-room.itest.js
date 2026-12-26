@@ -37,7 +37,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     initialStack: 0x300000, executors: 2,
                     cork: { hashSlots: 1 << 16, sliceMs: Infinity,
                         ...tier === 'JavaScript' ? { wasmInterpreter: false }
-                            : { wasmInterpreterAfter: 0 } } };
+                            : {} } };
                 await loadHostEngine({ ...config, engine, run });
                 const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
                     pageFile: { evict: ()=>true, restore: ()=>true, drop: ()=>true } });

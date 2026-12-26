@@ -24,10 +24,12 @@ const IMAGES = new URL('../../../../../cork/bench/micro/images/', import.meta.ur
 const IMAGE_BASE = 0x401000, ENTRY_VECTOR = 0x7000, STACK = 0x800000;
 const CALLS = 6;
 
-/** @param {string} name @param {(what: string, bytes: number) => boolean} refuses  a place
+/** @param {string | Uint8Array} name  a program of the benchmark's, or code that ends in `hlt`
+ * @param {(what: string, bytes: number, waits: boolean) => boolean} refuses  a place
  * @param {() => boolean} [full]  whether the run has no page free */
 async function sumsOf(name, refuses, full = ()=>false){
-    const image = new Uint8Array(readFileSync(new URL(`${name}-x87.bin`, IMAGES)));
+    const image = typeof name !== 'string' ? name
+        : new Uint8Array(readFileSync(new URL(`${name}-x87.bin`, IMAGES)));
     const memory = await createMemory({ memory: { hot: 128 << 20 } });
     let begun = false;
     let refused = 0;
@@ -36,9 +38,13 @@ async function sumsOf(name, refuses, full = ()=>false){
         value: ()=>(begun && full() ? 0 : memory.pages.free()) } });
     const run = /** @type {typeof memory} */ (Object.create(memory, { pages: { value: pages },
         place: { value: (/** @type {number} */ bytes, /** @type {any} */ options)=>{
-            if (begun && refuses(options?.name, bytes))
+            if (begun && refuses(options?.name, bytes, options?.wait !== false))
             {
                 refused++;
+                if (options?.wait === false)
+                {
+                    return -1;
+                }
                 throw Object.assign(new RangeError(`no room for ${bytes} bytes`),
                     { name: 'RoomRefused' });
             }
@@ -93,6 +99,7 @@ for (const name of ['crc', 'load', 'vcall', 'game'])
                 assert.deepEqual(short.said, []);
                 assert.ok(short.refused > 0, 'room was refused');
                 assert.ok(short.did.regions > 0, 'and code was translated');
+                assert.equal(short.did.refused?.batch ?? 0, 0, 'no module refused');
             });
     }
 }
@@ -120,3 +127,52 @@ for (const name of ['game', 'vcall'])
             assert.ok(short.did.regions > 0, 'and code was translated');
         });
 }
+
+test('no page is ever free: a batch has the run make room for it, and code is translated',
+    { timeout: 120_000 }, async t=>{
+        // A program that holds more than its bottle leaves none, and what waited for one never ran.
+        const whole = await sumsOf('game', ()=>false);
+        const short = await sumsOf('game', (what, bytes, waits)=>!waits, ()=>true);
+        t.diagnostic(`${short.refused} refused; regions ${whole.did.regions}, `
+            + short.did.regions);
+        assert.deepEqual(short.sums, whole.sums);
+        assert.deepEqual(short.said, []);
+        assert.ok(short.did.regions > 0, 'code was translated');
+    });
+
+/** A loop near as long as a region is, whose tables pass the emitter's own room, over and over. */
+function largeLoop(){
+    const code = [0xb8, 0, 0, 0, 0, 0xb9, 30, 0, 0, 0];
+    const from = code.length;
+    for (let k = 0; k < 1100; k++)
+    {
+        // add eax, k; xor eax, ecx; rol eax, 3
+        code.push(5, k & 255, k >> 8, 1, 0, 0x31, 0xc8, 0xc1, 0xc0, 3);
+    }
+    code.push(0x49, 0x0f, 0x85);
+    const back = from - code.length - 4;
+    code.push(back & 255, back >> 8 & 255, back >> 16 & 255, back >> 24 & 255, 0xf4, 0xe9);
+    const again = -code.length - 4;
+    code.push(again & 255, again >> 8 & 255, again >> 16 & 255, again >> 24 & 255);
+    return Uint8Array.from(code);
+}
+
+test('a region larger than the emitter\'s own room, none lent for a while: translated later',
+    { timeout: 120_000 }, async t=>{
+        const code = largeLoop();
+        const whole = await sumsOf(code, ()=>false);
+        let placed = false, asked = 0;
+        const short = await sumsOf(code, (what, bytes)=>{
+            const refused = placed && asked < 12 && what === 'emit' && bytes >= RUST_BYTES;
+            placed ||= what === 'emit' && bytes === RUST_BYTES;
+            asked += Number(refused);
+            return refused;
+        });
+        t.diagnostic(`${short.refused} refused, ${short.did.noTables} waited; regions `
+            + `${whole.did.regions}, ${short.did.regions}`);
+        assert.deepEqual(short.sums, whole.sums);
+        assert.deepEqual(short.said, []);
+        assert.ok(whole.did.emitters.grown > 0, 'no region passed the emitter\'s own room');
+        assert.ok(short.refused >= 12, 'room was refused');
+        assert.ok(short.did.regions > 0, 'and code was translated');
+    });

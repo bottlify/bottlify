@@ -11,6 +11,7 @@
 
 import { finishModule, prepareModule } from '../emit/module.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
+import { FIRST_CALL_BYTES, copiesOf } from './compiled-ahead.js';
 import { RECORD_ROOM } from './cache.js';
 import { exportNameOf } from './record-words.js';
 
@@ -33,6 +34,7 @@ class BuiltByEncoder {
             trapPort, expansion: options.expansion ?? null });
         /** Each job's function, for the dispatcher. @type {(number | null)[]} */
         this.functions = new Array(jobs).fill(null);
+        this.firstCall = options.firstCallBytes ?? FIRST_CALL_BYTES;
         this.ownBytes = this.copiesBytes = 0;
     }
 
@@ -48,6 +50,10 @@ class BuiltByEncoder {
         {
             m.nameFunction(copies, `${named}-copies`);
             this.copiesBytes = m.bodyOf(copies).length;
+            if (this.copiesBytes >= this.firstCall)
+            {
+                m.exportFunction(copiesOf(exportName), copies);
+            }
         }
         m.nameFunction(own, named);
     }

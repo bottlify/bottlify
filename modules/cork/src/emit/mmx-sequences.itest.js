@@ -126,7 +126,7 @@ test('MMX forms on the interpreter tier in wasm leave what the instruction model
     // instruction the subject runs is the tier's, or one it leaves to the
     // JavaScript interpreter -- which must be none of the pool's.
     const judge = createJudge({ pool: POOL, cork: { wasmInterpreter: true,
-        wasmInterpreterAfter: 0, interpretRange: [0, 0xffffffff] } });
+        interpretRange: [0, 0xffffffff] } });
     const next = random(SEED ^ 0x77);
     /** @type {string[]} */
     const failures = [];

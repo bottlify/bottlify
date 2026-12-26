@@ -17,7 +17,7 @@ const LONGEST = 24;
 
 /** @param {() => number} now  milliseconds */
 export function createHotWaits(now){
-    /** @type {Map<number, { at: number, asks: number }>} */
+    /** @type {Map<number, { at: number, asks: number, left: string }>} */
     const since = new Map();
     /** By `STEPS` a power of two, how many waited so many microseconds. */
     const counts = new Uint32Array(LONGEST * STEPS);
@@ -39,13 +39,34 @@ export function createHotWaits(now){
             if (waiting !== undefined)
             {
                 waiting.asks++;
+                waiting.left = '';
                 return;
             }
             if (since.size >= WAITING_MOST)
             {
                 since.delete(/** @type {number} */ (since.keys().next().value));
             }
-            since.set(address, { at: now(), asks: 1 });
+            since.set(address, { at: now(), asks: 1, left: '' });
+        },
+        /** It waits no more and has no code: why, until it is asked for again.
+         * @param {number} address @param {string} why */
+        left(address, why){
+            const waiting = since.get(address);
+            if (waiting !== undefined)
+            {
+                waiting.left = why;
+            }
+        },
+        /** The same of every one on a page that was not left for another reason.
+         * @param {number} page @param {string} why */
+        leftOn(page, why){
+            for (const [address, waiting] of since)
+            {
+                if (address >>> 12 === page && waiting.left === '')
+                {
+                    waiting.left = why;
+                }
+            }
         },
         /** @param {number} address */
         ready(address){
@@ -67,15 +88,15 @@ export function createHotWaits(now){
         },
         /**
          * `waiting`: asked for and not translated yet, or never to be, by what `standing` says
-         * of each.
-         * @param {(address: number) => string} standing
+         * of each, which is told why it was `left`.
+         * @param {(address: number, left: string) => string} standing
          */
         figures(standing){
             /** @type {Record<string, number>} */
             const by = {};
-            for (const address of since.keys())
+            for (const [address, { left }] of since)
             {
-                const why = standing(address);
+                const why = standing(address, left);
                 by[why] = (by[why] ?? 0) + 1;
             }
             return { waited, waiting: since.size, by, ...waited === 0 ? {}

@@ -152,6 +152,8 @@ export function engineContractProblem(engineModule, url){
  * @property {() => WriteWatch} [writeWatch]  Shared by the process's executors.
  * @property {CheckStackStores} [onStackChecks]  Notify the image once, before the
  *     low block retires its own unchecked stack translations.
+ * @property {(live: number, slots: number) => void} [onHashFull]  Told once, as the first entry
+ *     finds no room in the hash (`hashSlots`).
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
  * @property {(why: string) => void} [onNoTables]  Told once that the run had no page for the tables
@@ -261,6 +263,9 @@ export function engineContractProblem(engineModule, url){
  *     of (`madeLog` in the figures); `'rows'`: each of them too, megabytes for a game.
  * @property {boolean} [regionRows]  A diagnostic: every live region, what it holds and what
  *     forming it was told (`regionRows` in the figures).
+ * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a
+ *     translator to compile it, rather than its first call on the engine's thread; the rest of
+ *     its batch does not wait. Default 16384.
  * @property {number} [tableAfter]  Accesses off the space's one run a flat region leaves for before
  *     it is formed again reading the frame table; 0: never. Default 8.
  * @property {number} [tableWait]  Instructions of translated code after which a running region gone
@@ -345,13 +350,9 @@ export function engineContractProblem(engineModule, url){
  *     thread's own native stack (a probe recursion, once per thread), 256 at most;
  *     `withoutFaultingTailCalls` names fewer where asked (HACK until iOS ships
  *     https://github.com/WebKit/WebKit/pull/76671).
- * @property {boolean} [wasmInterpreter]  Under cork alone, the interpreter tier's integer, x87
- *     and SSE instructions run in wasm (`interp-wasm.js`), the JavaScript interpreter taking
- *     the rest; false runs the JavaScript interpreter alone. Default true.
- * @property {number} [wasmInterpreterAfter]  How far the JavaScript interpreter carries a
- *     process's cork hosts, between them, before the wasm tier takes over: their instructions,
- *     a jump target new to a host counting as 128. Default 8192; 0 runs the wasm tier from the
- *     first instruction.
+ * @property {boolean} [wasmInterpreter]  What is not translated yet runs on the interpreter in
+ *     wasm (`interp-wasm.js`); false runs the reference in JavaScript, on an engine that has it.
+ *     Default true.
  * @property {number} [volatileAfter]  Writes that drop one page's code, within
  *     `volatileWindowMs` of each other, before the page is left to the interpreter. Default 8.
  * @property {number} [volatileWindowMs]  The window those writes are counted in. Default 100.
@@ -508,10 +509,13 @@ export function engineContractProblem(engineModule, url){
  *     `budget` instructions; answers a `WasmExit`, with eip and the eager flags word back
  *     in the block
  * @property {() => number} retired     instructions the last run retired
- * @property {() => number} relaxedReads  x87 status words stored (`fnstsw`) while not
- *     `precise`: reads that may see what only `precise` keeps
  * @property {() => number} exitValue
  * @property {() => number} exitSize
+ * @property {() => { address: number, write: boolean } | null} fault  the access a #GP the last
+ *     run ended with is for: its lowest byte that cannot be reached. null of another cause
+ * @property {() => number} step        one instruction, or a repeated string's one round, as a
+ *     processor steps with TF set: a `WasmExit`
+ * @property {() => boolean} shadowed   whether the last one loaded SS, after which no trap comes
  * @property {() => (budget: number) => number} entry  the tier's own `enter`, a wasm function
  *     translated code calls at an untranslated exit with no region (`Runtime.interpretWith`):
  *     it counts the target as a jump's, runs from the state block's eip and answers the
@@ -522,11 +526,6 @@ export function engineContractProblem(engineModule, url){
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped
  * @property {(value: number) => void} setStartIndex
- * @property {() => boolean} started    whether the process has started the tier already (its
- *     module compiled at a first run), so a run costs no start
- * @property {{ work: number }} stretch  what the process's hosts have run on the JavaScript
- *     interpreter before the tier started, one record for every tier of the process, as the
- *     tier's start is paid once a process (`wasmInterpreterAfter`)
  */
 
 /** A record as a store keeps it: `write` lays its `length` bytes, the record borrowed till then.
@@ -781,8 +780,6 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [framesMapped]  Whether translated code reads the frame table now.
  * @property {number} [precisionSwitches]  Times an x87 entry went to another precision control,
  *     or from one to a test at every rounding operation.
- * @property {number} [interpretedRelaxedReads]  x87 status words the interpreter tier in wasm
- *     stored (`fnstsw`) while not `precise`: reads that may see a bit only `precise` keeps.
  * @property {boolean} [looseStacks]  Whether stores through esp alone go untested: until code
  *     is translated on a thread's stack (`noteStack`).
  * @property {string | null} [stacksTestedFor]  What switched that off, in words: the address of

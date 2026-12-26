@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../../../tools/lib/common.mjs';
-import { CPUID_LEAVES, SYSTEM_TABLES } from '../src/cpuid.js';
+import { CPUID_LEAVES } from '../src/cpuid.js';
 import * as table from '../src/decode/table.js';
 import { LOCKABLE, LONG_OPS, LONG_SIMD_LEFT, LONG_SIMD_QUAD, STRING_OPS, X87_LEFT }
     from '../src/emit/long-ops.js';
@@ -470,14 +470,9 @@ export function tablesOf(){
         '/// The selectors the segment registers hold.',
         `pub const SELECTORS: [u32; 6] = [${table.SELECTORS.join(', ')}];`,
         '',
-        '/// What the processor answers of itself (`cpuid.js`): its tables, limit and base; and by',
-        '/// leaf and subleaf, all ones where it has none, eax, ebx, ecx and edx.',
+        '/// What the processor answers of itself (`cpuid.js`), by leaf and subleaf, all ones where',
+        '/// it has none: eax, ebx, ecx and edx.',
         'pub mod system {',
-        `    pub const IDT: [u32; 2] = [${SYSTEM_TABLES.idt.limit}, ${SYSTEM_TABLES.idt.base}];`,
-        `    pub const GDT: [u32; 2] = [${SYSTEM_TABLES.gdt.limit}, ${SYSTEM_TABLES.gdt.base}];`,
-        `    pub const LDT: u32 = ${SYSTEM_TABLES.ldt};`,
-        `    pub const TR: u32 = ${SYSTEM_TABLES.tr};`,
-        `    pub const CR0: u32 = ${SYSTEM_TABLES.cr0};`,
         `    pub static LEAVES: [[u32; 6]; ${leaves.length}] = [`,
         ...leaves.map(row=>`        [${row.join(', ')}],`),
         '    ];',

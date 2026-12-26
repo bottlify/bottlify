@@ -321,9 +321,9 @@ test('a process in a worker of its own opens the executors its threads want, as 
     try
     {
         assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
-        const cpu = tables('cpu', true);
-        assert.equal(cpu?.executors?.length, 2, 'executors open; did not open:'
-            + ` ${JSON.stringify(cpu?.executorsUnopened)}`);
+        const cpu = tables('cpu');
+        assert.equal(cpu?.executors, 2, 'executors open; did not open:'
+            + ` ${cpu?.executorsUnopened}`);
     }
     finally
     {
@@ -837,9 +837,9 @@ test('a thread on another executor calling into the host is answered at the proc
 });
 
 test('a thread sleeping on the process\'s executor wakes at its time while the other executor'
-    + ' runs a thread that never calls into the host', async t=>{
+    + ' runs a thread that never calls into the host', async()=>{
     const SLEEPS = 5;
-    const SLEEP_MS = 20;
+    const SLEEP_MS = 120; // A byte of the push that hands it over: 127 at most.
     const executable = buildProgram(['CreateThread', 'WaitForSingleObject', 'ExitProcess',
         'Sleep', 'GetTickCount'], {
         spinner: [0, 0, 0, 0], flag: [0, 0, 0, 0], count: [0, 0, 0, 0], began: [0, 0, 0, 0],
@@ -861,19 +861,16 @@ test('a thread sleeping on the process\'s executor wakes at its time while the o
             0x31, 0xc0, 0xc2, 0x04, 0x00, //                   xor eax, eax; ret 4
         ],
     }));
-    // Every wait of the process's thread for the other executor, read off the
-    // waits it made: a look of EXECUTORS_WAIT_MS at most, so it comes back to
-    // the sleeper's deadline -- not the quarter of a second each the other
-    // executor went without a word. Its wall time, which a busy machine
-    // stretches past any figure, is held only from below.
-    const waits = t.mock.method(Atomics, 'wait');
-    const { code } = await run(executable, 2);
-    const asked = waits.mock.calls.map(one=>Number(one.arguments[3] ?? Infinity));
-    waits.mock.restore();
+    // The process's thread comes back from the other executor each EXECUTORS_WAIT_MS at most,
+    // though it hears no word of it: to its deadlines, and to the event loop. Whole waits, by
+    // the scheduler's clock, however many sleeps Cellar makes of each: 3.4 ms each, 6.4 with the
+    // processors taken, and 48 and more where one lasted to its deadline.
+    const { code, scheduler } = await run(executable, 2);
     assert.ok(code >= SLEEPS * SLEEP_MS, `${SLEEPS} sleeps of ${SLEEP_MS} ms took ${code} ms`);
-    assert.ok(asked.length > 0 && asked.every(ms=>ms <= EXECUTORS_WAIT_MS),
-        `the process waited for the other executor ${asked.length} times, up to`
-        + ` ${Math.max(...asked)} ms`);
+    const { waits, waitMs } = JSON.parse(scheduler.sharedTime);
+    assert.ok(waits >= SLEEPS, `it waited ${waits} times in ${SLEEPS} sleeps`);
+    assert.ok(waitMs / waits < EXECUTORS_WAIT_MS * 5, `the process waited for the other executor ${
+        waits} times, ${(waitMs / waits).toFixed(1)} ms each`);
 });
 
 /** CONTEXT_i386 | CONTEXT_CONTROL: eip, esp and the flags. */

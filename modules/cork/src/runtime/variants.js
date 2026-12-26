@@ -15,23 +15,19 @@
  */
 
 import {
-    FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, frameBits,
+    FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, frameBits,
 } from '@bottlify/cellar';
 import { regionMark } from '../emit/module.js';
 import { FrameFallback } from '../emit/module-options.js';
-import { recorded } from '../region.js';
 import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf, framesHome } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
 import { PageRuns } from './page-runs.js';
 import { SharedSwitch } from './shared-code.js';
-import { seamStop } from './seam.js';
-import { usesX87 } from './summary.js';
 
 /** @typedef {import('../emit/region.js').X87Precision} X87Precision */
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
-export { usesX87 };
 
 /**
  * How often a region leaves held before it is translated again with each access
@@ -84,7 +80,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      * @returns {X87Precision}
      */
     const precisionOf = region=>{
-        if (settings.wideFirst !== true || !usesX87(region))
+        if (settings.wideFirst !== true || !rt.usesX87(region))
         {
             return 'mixed';
         }
@@ -515,20 +511,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     };
     /** @param {RegionRecord} record */
     const stopAtSeam = record=>{
-        const region = rt.formAt(record.entry, record);
-        // Its entry block's records, decoded again: formed here, the region has none.
-        const block = recorded(region).blocks.find(one=>one.start === record.entry);
-        if (!block || region.hash !== record.hash)
-        {
-            return;
-        }
-        const long = layout.bits === 64;
-        const table = frameTableOf(memory, layout);
-        const stop = seamStop(block, { word: long ? 8 : 4,
-            reg: index=>(long ? Number(view().getBigInt64(layout.regs + index * 8, true))
-                : view().getUint32(layout.regs + index * 4, true)),
-            seam: frame=>frame >= 0 && frame < table.length
-                && (frameBits(table, frame) & FRAME_SEAM) !== 0 });
+        const stop = rt.former?.seamOf(record) ?? -1;
         if (stop >= 0)
         {
             seamStops.set(keyOf(record.entry, record.entryTop), stop);
@@ -773,7 +756,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     };
     /** Whether a formed x87 region is to be translated checked.
      * @param {import('../region.js').Region} region @param {number} entryTop */
-    const checkedAt = (region, entryTop)=>usesX87(region)
+    const checkedAt = (region, entryTop)=>rt.usesX87(region)
         && (!settings.x87Shapes || checkedKeys.has(keyOf(region.entry, entryTop)));
     return {
         precisionAt,

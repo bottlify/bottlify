@@ -106,7 +106,7 @@ function hostOf(arm, workload, profile){
         // Counted at one depth of calls: by default it is what this thread's native stack
         // holds, and the calls let go past it differ by machine.
         cork: { ...profile ? { callDepth: WORK_CALL_DEPTH } : {}, ...arm.cork,
-            clock: 'virtual', worker: false, wasmInterpreterAfter: 0,
+            clock: 'virtual', worker: false,
             ...profile ? { blockProfile: true } : {} },
     });
     // A space's frames are given as a kernel gives them: the RAM the workload has.

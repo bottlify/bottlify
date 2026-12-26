@@ -138,16 +138,15 @@ export const factsIn = (rows, row)=>
 
 /**
  * @param {{ memory?: WebAssembly.Memory, hashBase?: number, shift?: number,
- *     load?: number, zeroed?: boolean,
+ *     load?: number, zeroed?: boolean, full?: (live: number, slots: number) => void,
  *     run?: import('./spare-pages.js').WorkspaceRun }} [hash]  the memory and the offset of
  *     the entry hash in it, and the layout's slot shift; without them the rows alone answer.
- *     `run`: whose spare pages the rows lie in. `load`: the
- *     share of the slots live past which entries stay in the map alone (three quarters).
- *     `zeroed`: the hash is known to be all empty slots already, and is not cleared at the
- *     start -- the clear wrote every page of it, where a memory just made holds none
+ *     `run`: whose spare pages the rows lie in. `load`: the share of the slots live past which
+ *     entries stay in the map alone (three quarters), `full` told once. `zeroed`: the hash is
+ *     all empty slots already, and not cleared: that wrote every page of it
  */
 export function createEntries({ memory, hashBase = -1, shift = 16, load: share = 0.75,
-    zeroed = false, run = undefined } = {})
+    zeroed = false, run = undefined, full = undefined } = {})
 {
     const identity = run?.identity;
     const hashed = memory !== undefined && hashBase >= 0;
@@ -177,6 +176,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
      */
     const mine = ()=>ended === undefined && identity?.fenced() !== true;
     let inHash = 0;
+    let toldFull = false;
     let removed = 0;
     if (hashed && !zeroed)
     {
@@ -190,6 +190,11 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
      * @param {number} empty
      */
     const insert = (eip, table, label, top, empty)=>{
+        if (hashed && inHash >= load && !toldFull)
+        {
+            toldFull = true;
+            full?.(inHash, slotCount);
+        }
         // A sentinel would give two entries the same slot on the next collision.
         if (!hashed || table < 0 || inHash >= load || eip === EMPTY || eip === REMOVED || !mine())
         {
@@ -526,6 +531,8 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         },
         /** The pages of the rows and of their keys, and the keys' mask. */
         tables: ()=>({ rows: pages, keys: keys.pages, keyMask }),
+        /** Whether they all lie in the run now (`home` of `paged-words.js`). */
+        tablesHome: ()=>rows.home() && keys.home(),
         /** @param {number} index */
         fnOf: index=>/** @type {EntryFunction} */ (fns.get(rowOf(index))),
         /** @param {number} index */

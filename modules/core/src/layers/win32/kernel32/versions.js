@@ -105,6 +105,9 @@ const USERS = Object.freeze({
     public: 'C:\\Users\\Public',
 });
 
+/** The build of Windows 10's version 2004. */
+export const WINDOWS_10_2004 = 19041;
+
 /**
  * The four choices, each the last service pack its release had: a program
  * that asks for a minimum service pack asks for one that shipped.

@@ -61,7 +61,7 @@ the reference arm of a differential gate.
 | `translate` | `true` | `false` interprets everything: the reference a translated run is compared with. |
 | `leaveOut` | `[]` | Instruction classes (`'x87'`, `'mmx'`, `'sse'`) left to the interpreter. |
 | `interpretRange` | none | `[from, to)`: addresses left to the interpreter. |
-| `wasmInterpreter` | `true` | `false` runs the JavaScript interpreter alone (the core's host). |
+| `wasmInterpreter` | `true` | `false` runs what is not translated on the interpreter in JavaScript, the reference the wasm one is tested against (the core's host). |
 | `precise` | `false` | x87 exception flags, signalling NaNs, underflow, C1 and the flags an instruction leaves undefined kept as the processor keeps them; the conformance tests and the hardware corpus turn it on. |
 | `exactNaN` | `false` | Every NaN a float operation makes carries x86's sign, not the host's. |
 | `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table; `true`, named, has the run on JavaScriptCore too. |
@@ -84,7 +84,7 @@ the reference arm of a differential gate.
 | `floatSingles` | `true` | `false` rounds every single-precision x87 result from a double. |
 | `x87Shapes` | `true` | `false` checks every x87 register access rather than the stack's shape once at an entry. |
 | `blockProfile` | `false` | Execution counts per block, with `mechanisms` (how calls, returns and jumps went) and `forms` (each instruction form's executions and wasm bytes); a run with it keeps no translation store. |
-| `enteredMs` | 20000 | Milliseconds a window: in which of the last seven a held region was entered is known, by which a relink tells those that run, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
+| `enteredMs` | 20000 | Milliseconds a window: in which of the last seven a held region was entered is known, so a relink has the functions of those that run compiled ahead, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
 | `copyCauses` | `false` | `copies` in the diagnostics: the guest code live regions hold more than once, by what brought each copy. Every region is formed again for it, seconds of a game's run each time the diagnostics are asked. |
 | `heldDigests` | `false` | `heldDigests` in the diagnostics: every held module and region by a digest, with its wasm bytes, by which a run's report says what several executors hold. |
 | `regionRows` | `false` | `regionRows` in the diagnostics: every live region, what it holds and what forming it was told, so the regions of two executors can be compared. Megabytes for a game. |
@@ -106,6 +106,7 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
+| `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. `Infinity`, as on JavaScriptCore: the engine compiles nothing at a first call, and no function is compiled ahead. |
 | `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store: a short program judges the translator. Its reads are tested from the start, a game's from its first fault on: `checkReads: null` has that, and `false`, none ever tested, is no game's. What the translator refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
 | `emitRust` | `false` | The trial emitter in Rust asked first for each region a translation worker emits, the JavaScript taking what it leaves: the same modules (`emitters` in the diagnostics). Each worker takes 1 MiB of the run's memory for it, and up to 8 once a region needs them. `'counted'`: the JavaScript alone, counted as with it; `'layers'`: what the regions left need counted too, which makes garbage; `'alone'`: neither the workers nor the threads that run the program load an emitter in JavaScript (`index-rust.js`), 32-bit code alone; what waits for a translator is interpreted meanwhile, and what the Rust has no code for is a loss and the interpreter's, as is all of it where no translator can be opened. |
 | `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash: the reference the JavaScript emitter's calls are held to. Refused with `emitRust: 'alone'`, and by Bottlify, which never runs so. |
@@ -148,7 +149,6 @@ default is the product's.
 | `yieldChunk` | 2^24 | `createMachine` alone (cork's machine for its tests): the instructions translated code runs at a time. |
 | `lowBlock` | `true` | The core's host: over a space whose code block is past 4 GiB, the block below it translated by a runtime of its own (`twoBlockRuntime`); false leaves its code to the interpreter tier. |
 | `sliceMs` | 8 | How long an interpreting slice may take. |
-| `wasmInterpreterAfter` | 8192 | Work the JavaScript interpreter does before the wasm tier takes over. |
 | `clock` | `host` | The clock the cork host and the translator decide by. `virtual`: the instructions the guest retired, a million a millisecond, for a slice's length, the time-stamp counter and a page's rewrites, the translation done on the engine thread. The same program then translates and runs the same code on any machine however busy it is; the time it took is the machine's alone. For stands, not the product. |
 <!-- /settings -->
 

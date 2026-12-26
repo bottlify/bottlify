@@ -51,7 +51,7 @@ import {
     INADDR_ANY, SD_BOTH, SD_RECEIVE, SD_SEND, SOCK_DGRAM, SOCK_STREAM,
     SO_ERROR, SO_RCVBUF, SO_SNDBUF, WSAEADDRINUSE, WSAECONNREFUSED, WSAECONNRESET, WSAEINVAL,
     WSAEISCONN, WSAENOBUFS,
-    WSAENOTCONN, WSAENOTSOCK, WSAEOPNOTSUPP, WSAEWOULDBLOCK,
+    WSAENOTCONN, WSAENOTSOCK, WSAEOPNOTSUPP, WSAETIMEDOUT, WSAEWOULDBLOCK,
 } from './constants.js';
 import { ownedBytes, writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
@@ -66,6 +66,17 @@ import { TRANSPORT_LOST, asNetwork } from './transport.js';
  * @property {(offset: number, out: Uint8Array) => void} readInto
  * @property {(offset: number) => number} streamLength
  * @typedef {Uint8Array | SendSource} Payload
+ */
+
+/**
+ * @typedef {Object} Operation  What `onceReady` runs until it can answer.
+ * @property {any[]} watched
+ * @property {() => any} attempt
+ * @property {(outcome: any) => void} settle
+ * @property {(error: unknown) => void} refuse
+ * @property {boolean} trying
+ * @property {boolean} ended
+ * @property {ReturnType<typeof timerAt> | null} timer
  */
 
 /**
@@ -155,13 +166,62 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
     let disposed = false;
 
     /**
-     * Everything waiting on this socket becoming readable runs and is forgotten.
-     * Waking is never conditional: a waiter re-checks for itself, because the
-     * condition it waited on may have been taken by whoever woke first.
+     * An operation tried once more, and taken off its sockets once it has ended. A try moves
+     * bytes, which wakes the other end and may come back here: the one under way goes on.
+     *
+     * @param {Operation} operation
+     */
+    const tryAgain = operation=>{
+        if (operation.trying || operation.ended)
+        {
+            return;
+        }
+        operation.trying = true;
+        try
+        {
+            const outcome = operation.attempt();
+            const closed = operation.watched[0].closed;
+            if (outcome.error === WSAEWOULDBLOCK && !closed)
+            {
+                return;
+            }
+            leave(operation);
+            operation.settle(outcome.error === WSAEWOULDBLOCK ? failure(WSAENOTSOCK) : outcome);
+        }
+        catch (e){
+            leave(operation);
+            operation.refuse(e);
+        }
+        finally
+        {
+            operation.trying = false;
+        }
+    };
+
+    /** @param {Operation} operation */
+    const leave = operation=>{
+        operation.ended = true;
+        operation.timer?.clear();
+        for (const socket of operation.watched)
+        {
+            socket.operations = socket.operations.filter(
+                (/** @type {Operation} */ other)=>other !== operation);
+        }
+    };
+
+    /**
+     * The operations under way on this socket are tried in the order they were asked, then who
+     * waits on it runs and is forgotten: what an operation took is not there for who only
+     * looks. A waiter re-checks for itself, as whoever woke first may have taken it.
      *
      * @param {any} socket
      */
     const wake = socket=>{
+        // The list is replaced as one ends, so this walks the one it began with.
+        for (const operation of socket.operations)
+        {
+            tryAgain(operation);
+        }
         const waiters = socket.waiters;
         socket.waiters = [];
         for (const waiter of waiters)
@@ -434,6 +494,7 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
                 // Recorded as well as returned: a non-blocking connect learns
                 // why from getsockopt(SO_ERROR) and never sees this value.
                 socket.error = opened.error;
+                wake(socket);
                 return failure(opened.error);
             }
             socket.remote = wanted;
@@ -486,11 +547,15 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
             backlog: [],
             /** @type {(() => void)[]} */
             waiters: [],
+            /** @type {Operation[]} */
+            operations: [],
             /** @type {Map<number, number>} */
             options: new Map(),
             error: 0,
             /** Overlapped operations with nowhere to report completion yet. */
             pending: [],
+            /** The numbers it has beside `handle`. @type {number[]} */
+            others: [],
         };
         socket.handle = numbers ? numbers.open(socket) : nextHandle++;
         sockets.set(socket.handle, socket);
@@ -780,7 +845,8 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
 
             if (socket.rx.length === 0)
             {
-                return failure(WSAEWOULDBLOCK);
+                // With no port nobody can send to it: refused, not waited for.
+                return failure(socket.bound ? WSAEWOULDBLOCK : WSAEINVAL);
             }
             const datagram = socket.rx.shift();
             const size = datagram.bytes.length;
@@ -845,11 +911,36 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
             }
         },
 
-        /** @param {any} socket */
-        close(socket){
+        /**
+         * Another number for the same socket: what either is given or takes, the other has.
+         *
+         * @param {any} socket
+         */
+        duplicate(socket){
+            const handle = numbers ? numbers.open(socket) : nextHandle++;
+            sockets.set(handle, socket);
+            socket.others.push(handle);
+            return count(handle);
+        },
+
+        /**
+         * One number of a socket given up; the socket ends with its last.
+         *
+         * @param {any} socket @param {number} [handle]
+         */
+        close(socket, handle = socket.handle){
             if (socket.closed)
             {
                 return failure(WSAENOTSOCK);
+            }
+            const at = socket.others.indexOf(handle);
+            if (socket.others.length > 0)
+            {
+                socket.handle = at >= 0 ? socket.handle : socket.others[0];
+                socket.others.splice(Math.max(at, 0), 1);
+                sockets.delete(handle);
+                numbers?.close(handle);
+                return count(0);
             }
             socket.closed = true;
             discard(socket);
@@ -876,24 +967,37 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
             socket.backlog = [];
             finish(socket);
             wake(socket);
-            sockets.delete(socket.handle);
-            numbers?.close(socket.handle);
+            sockets.delete(handle);
+            numbers?.close(handle);
             return count(0);
         },
 
         /**
-         * A promise that settles when this socket has something to report --
-         * bytes, a connection to accept, or a peer that has gone.
+         * Runs an operation until it can answer: tried now and at every change of a socket it
+         * watches, ended in that change. A promise later the clock may have passed a wait's end.
          *
-         * @param {any} socket
-         * @returns {Promise<void>}
+         * @param {any[]} watched  Its own socket first: the operation ends when that one closes.
+         * @param {() => any} attempt  Returns an outcome, or an error of WSAEWOULDBLOCK.
+         * @param {(outcome: any) => void} settle
+         * @param {(error: unknown) => void} refuse  What `attempt` or `settle` threw.
+         * @param {number | null} [timeoutMs]  After it the outcome is WSAETIMEDOUT; null for none.
          */
-        readableSoon(socket){
-            if (readable(socket))
+        onceReady(watched, attempt, settle, refuse, timeoutMs = null){
+            /** @type {Operation} */
+            const operation = { watched, attempt, settle, refuse, trying: false, ended: false,
+                timer: null };
+            for (const socket of watched)
             {
-                return Promise.resolve();
+                socket.operations.push(operation);
             }
-            return new Promise(resolve=>socket.waiters.push(resolve));
+            tryAgain(operation);
+            if (timeoutMs !== null && !operation.ended)
+            {
+                operation.timer = timerAt(deadlineOf(timeoutMs), ()=>{
+                    leave(operation);
+                    settle(failure(WSAETIMEDOUT));
+                });
+            }
         },
 
         /**
@@ -989,22 +1093,6 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
         available: socket=>queued(socket),
 
         writable,
-
-        /**
-         * A promise that settles when a send on this socket would hand over
-         * something, or it is closed or its peer has gone.
-         *
-         * @param {any} socket
-         * @returns {Promise<void>}
-         */
-        writableSoon(socket){
-            if (writable(socket) || socket.closed || socket.finished
-                || (socket.peer && socket.peer.closed))
-            {
-                return Promise.resolve();
-            }
-            return new Promise(resolve=>socket.waiters.push(resolve));
-        },
 
         /**
          * SO_ERROR is documented to clear itself, and frameworks depend on it:

@@ -6,31 +6,17 @@
 
 /**
  * relink-forming - the forming in JavaScript of a relink's regions, as each job says it was formed
- * (`relinkJob`, `relinkBatchBy`): over copies of their pages, or where they lie in the guest's
+ * (`relink-job.js`, `relinkBatchBy`): over copies of their pages, or where they lie in the guest's
  * memory.
  */
 
 import { DecodeWorkspace } from '../decode/decoder.js';
-import { formRegion, formShared, formationOf, formedWith } from '../region.js';
+import { formRegion, formShared } from '../region.js';
+import { formedWith } from '../region-told.js';
 import { createLiveBytes } from './live-bytes.js';
 
 /** @typedef {import('./emit-jobs.js').RelinkPages} RelinkPages */
 /** @typedef {import('./emit-jobs.js').RelinkJob} RelinkJob */
-
-/**
- * @param {Pick<import('../region.js').Region,
- *     'entry' | 'hash' | 'stops' | 'bases'>
- *     & { formable?: Iterable<number>, pages?: Iterable<number> }} region
- * @param {{entryTop: number, checked?: boolean, copies?: boolean,
- *     targets?: [number, number[]][]}} one
- * @param {Pick<RelinkJob, 'precision' | 'floats' | 'frameFallback' | 'ownWindows'>} precision
- * @returns {RelinkJob}
- */
-export function relinkJob(region, one, precision){
-    return { entry: region.entry, entryTop: one.entryTop, hash: region.hash,
-        checked: one.checked === true, copies: one.copies === true, ...precision,
-        ...formationOf(region, one.targets), formable: [...region.formable ?? region.pages ?? []] };
-}
 
 /**
  * What a translator read and found forming a batch's regions, for forming them once more as it

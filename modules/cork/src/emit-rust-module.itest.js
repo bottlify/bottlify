@@ -17,7 +17,6 @@ import { beginRustModule } from './emit-rust-module.js';
 import { loadRustEmitter } from './emit-rust-file.js';
 import { rustEmitter } from './emit-rust-told.js';
 import { PLACE_BYTES } from './emit-rust.js';
-import { addFirstCall, noFirstCalls } from './runtime/first-calls.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { ModuleFunctions } from './runtime/module-functions.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
@@ -64,7 +63,8 @@ function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()
     {
         return null;
     }
-    const firstCalls = noFirstCalls();
+    /** @type {{ name: string, bytes: number }[]} */
+    const bodies = [];
     jobs.forEach((job, index)=>{
         if (job === null)
         {
@@ -85,13 +85,13 @@ function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()
             copies = made.copiesIndex;
         }
         m.region(index, job.region.entry, own, copies);
-        addFirstCall(firstCalls, m.ownBytes);
+        bodies.push({ name: `r${index}`, bytes: m.ownBytes });
         if (copies >= 0)
         {
-            addFirstCall(firstCalls, m.copiesBytes);
+            bodies.push({ name: `r${index}-copies`, bytes: m.copiesBytes });
         }
     });
-    return { module: Buffer.from(m.end()), firstCalls };
+    return { module: Buffer.from(m.end()), bodies };
 }
 
 /** The first byte two modules differ at, and where. @param {Uint8Array} one @param {Buffer} other */
@@ -118,7 +118,7 @@ function gate(room, every, moves = false){
         }
         made++;
         assert.ok(got.module.equals(wanted.module), `${name}: ${apart(wanted.module, got.module)}`);
-        assert.deepEqual(got.firstCalls, wanted.firstCalls, name);
+        assert.deepEqual(got.bodies, wanted.bodies, name);
     }
     return { made, left };
 }

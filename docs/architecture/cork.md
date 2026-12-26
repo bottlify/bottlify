@@ -114,10 +114,14 @@ for the access keeps testing one window for several (`closedReached`).
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading. The engine
-  compiles a function as it is first called, on the thread that calls it: half of what a game
-  holds is never entered. The report counts them, and the largest, the longest such pause
-  (`firstCalls`, [`first-calls.js`](../../modules/cork/src/runtime/first-calls.js)). Of a module
+  most `relinkCold` per module, so a loop need not keep code used once during loading. A worker compiles
+  the functions a program entered lately before such a module is let in
+  ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
+  compile each at its first call, between two frames of a program already running the code.
+  The others stay so: half of what a game holds is not entered again. A new region with a
+  function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
+  published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
+  and the next do not wait. The report counts what is left to first calls (`firstCalls`). Of a module
   the engine refuses, the regions at fault are found by halves, said as a loss and left to the
   interpreter until their page is written, and the others published
   ([`refused-module.js`](../../modules/cork/src/runtime/refused-module.js)). A stored
@@ -260,8 +264,10 @@ for the access keeps testing one window for several (`closedReached`).
   solo turn of ten quanta) is in [`core/configuration.md`](../core/configuration.md#kernel). While
   other executors run threads, a solo turn comes only where their calls interrupt the process's
   slice.
-- **Two interpreters.** The first 8192 units of a process's work (instructions, plus 128 for each new
-  jump target) run on the JS interpreter, the rest on the wasm interpreter.
+- **One interpreter.** What is not translated yet runs on the interpreter in wasm
+  (`interp-wasm.c`), from the first instruction. The one in JavaScript is the reference it is tested
+  against, form by form (`interp-wasm-forms.test.js`), and a debug run's write trace; an engine
+  entry without an emitter in JavaScript (`index-rust.js`) does not load it.
 - **Memory and self-modifying code.** Every access goes through the frame table
   ([`roadmap/mmu.md`](../../roadmap/mmu.md)), a 64 KiB frame of the address space to where it lies
   in the RAM; a frame nothing is mapped to, or holding a page the program or the engine closed,
@@ -276,8 +282,8 @@ for the access keeps testing one window for several (`closedReached`).
   them is closed; a loop's window keeps the page it found open while it stays in it, until the
   run leaves translated code or a call comes back, so a page the program closes in a host call
   faults on the next turn and one another executor closes at this one's next slice. A frame paged out or trimmed is read on no tier: translated code and the
-  wasm interpreter leave at the access, and the JS interpreter asks the host to bring the frame
-  back (`frameAway`) before it reads. A process may ask for its memory
+  interpreter leave at the access, and the host brings the frame back before it is made again. A
+  process may ask for its memory
   as one run of the run's memory (`flatSpace`): each frame then lies as far past
   its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
   frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
@@ -465,8 +471,8 @@ for the access keeps testing one window for several (`closedReached`).
   with locked instructions (`tools/checks/check-lock-release.mjs`).
 - **Exact exceptions.** A region exits right before the faulting instruction, with its EIP and
   registers. Division by zero gives #DE, an unknown instruction #UD, an access to a page the program cannot
-  reach #PF with its address (translated code leaves, and the JavaScript interpreter runs the
-  instruction once more to name the address), a jump below `0x10000` (a call through a null
+  reach #PF with its address (translated code leaves, and the interpreter runs the instruction once
+  more to name the address), a jump below `0x10000` (a call through a null
   pointer, say) #PF. The first 64 KiB are closed, so a read through a null pointer is a #PF
   too, as the .NET runtime's JIT counts on; translated reads test their page from the run's
   first fault on a closed page, and one translated warm before it reads zeros there

@@ -174,7 +174,7 @@ test('with no room for the copies either the wait ends, and says what was in the
             lendAll(one, lender.reader, at=>lender.lend(at, F));
             assert.throws(()=>host.readPhysical(AWAY, 1),
                 /frame 0x100 of the space was given no page: .*pinned/);
-            const { count, refused } = host.framesFigures().roomWaits;
+            const { count, refused } = host.roomWaits();
             assert.deepEqual([count, refused], [1, 1], 'one wait, and its end');
         }
         finally
@@ -203,7 +203,7 @@ test('a report of the program waits for no page: what is not in memory is said n
                 .buffer).getUint32(0, true) },
         kernel: { currentThread: ()=>null, diagnosticsSnapshot: ()=>[] },
         bridge: { chain: ()=>[], recent: ()=>[], symbolize: ()=>null } }));
-        assert.equal(host.framesFigures().roomWaits.count, 0, 'no page was waited for');
+        assert.equal(host.roomWaits().count, 0, 'no page was waited for');
         const text = formatTrace(trace);
         assert.match(text, /eax -> .*\n +not read: its page is not in memory/);
         assert.match(text, /ebx -> .*\n +00 00 /, 'what is there is told');

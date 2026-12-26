@@ -14,18 +14,14 @@
  * none of the journals.
  */
 
-import { copiesOf } from './copies.js';
 import { heldDigests, heldRows } from './held-rows.js';
 import { createTransferChecks } from './transfer-checks.js';
-import { formRegion, formedWith } from '../region.js';
-import { decode } from '../decode/decoder.js';
 import { noEmitters } from './emitters.js';
 import { ANY_TOP } from './entries.js';
 import { COUNT } from './met-rows.js';
 import { EXIT_BACK, EXIT_FIRST, EXIT_HELD, EXIT_LAST, EXIT_TOPS, exitTime } from './queue.js';
 import { createStretches } from './untranslated-stretches.js';
 import { PageFlag } from './pages.js';
-import { noFirstCalls } from './first-calls.js';
 import { Tables, frameRuns, hashSlotsOf } from './layout.js';
 import { blockCounts, mechanismCounts, reachRows, stopRows, topBlocks, transferTargets }
     from './block-profile.js';
@@ -165,7 +161,12 @@ const formOf = record=>({ top: record.entryTop,
  */
 export function createDiagnostics(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codePages, emitLayout, entries, formHere, found, layout, memory, pages,
+    /** The code the running regions hold more than once, and why.
+     * @param {NonNullable<typeof rt.former>} former @param {number[][]} blocks */
+    const copiesNow = (former, blocks)=>former.copiesOf([...rt.regions].map(
+        ({ entry, targets, stops, bases })=>former.formAt(entry, { targets, stops, bases })),
+    new Map(blocks.map(([start, count])=>[start, count])), [...rt.regions].map(formOf));
+    const { codePages, emitLayout, entries, found, layout, memory, pages,
         profiling, read, settings, table, transfersCounted, view
     } = /** @type {import('./state.js').Base} */ (state);
     const transferChecks = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.checkTransfers
@@ -263,9 +264,10 @@ export function createDiagnostics(state){
         // Calls that formed part of a batch and left the rest to a later one
         // (`holdMs`), that published part of a batch's store hits, and asks
         // the spent credit put off; the hits' modules compiled off this thread.
-        formedInPart: 0, publishedInPart: 0, heldBack: 0, madeApart: 0,
-        // Functions this thread compiles should it call them (`first-calls.js`).
-        firstCalls: noFirstCalls(),
+        formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledAhead: 0, madeApart: 0,
+        // Functions this thread compiles should it call them (`compiled-ahead.js`), and those
+        // no translator was there to compile; regions that waited for theirs to be compiled.
+        firstCalls: { functions: 0, bytes: 0, largest: 0 }, leftToCall: 0, waitedCompiled: 0,
         compiledApart: 0, answeredFirst: 0,
         // Calls that found a batch whole and every translator busy (`holdMs`).
         formedWaiting: 0,
@@ -285,7 +287,8 @@ export function createDiagnostics(state){
         // always agree.
         relinks: 0, relinked: 0, modulesDropped: 0,
         adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
-        relinkBytes: 0, unrunLetGo: 0, lightened: { steps: 0, regions: 0, dead: 0 },
+        relinkBytes: 0, unrunLetGo: 0, unrunCameBack: 0,
+        lightened: { steps: 0, regions: 0, dead: 0 },
         merges: 0, merged: 0, reforms: 0, copied: 0,
         // Whence a relink's or merge's functions came: taken from the store's modules, or why
         // emitted again (`BuiltBatch.how`).
@@ -334,8 +337,8 @@ export function createDiagnostics(state){
      * @type {Record<string, { times: number, longestMs: number }>} */
     const heldBy = {};
     /** Where an address asked for and not translated stands (`hotWaits`): the first that fits.
-     * @param {number} address */
-    const standingOf = address=>{
+     * @param {number} address @param {string} left  why it waits no more (`hotWaits.left`) */
+    const standingOf = (address, left)=>{
         const tops = Array.from({ length: 8 }, (_, top)=>top);
         const heat = Math.max(...tops.map(top=>rt.candidates.heatOf(address, top)));
         const barren = rt.barrenAt(address);
@@ -346,7 +349,7 @@ export function createDiagnostics(state){
                         : tops.some(top=>rt.entries.entryOf(address, top) >= 0)
                             ? 'has an entry of another\'s'
                             : rt.entries.isBlocked(address) ? 'a region\'s block with no entry'
-                                : 'turned away, not asked for since';
+                                : `not asked for since it was ${left || 'let go'}`;
     };
     /** @param {string} what @param {number} since @param {number} [floorMs] */
     const noteStall = (what, since, floorMs = 5)=>{
@@ -477,7 +480,8 @@ export function createDiagnostics(state){
                     : 'translated since';
             }
         }
-        if (typeof read === 'function' && 'refused' in decode(byte=>read(byte), address))
+        if (typeof read === 'function' && rt.former !== null
+            && 'refused' in rt.former.decode(byte=>read(byte), address))
         {
             return 'refused';
         }
@@ -517,8 +521,8 @@ export function createDiagnostics(state){
      * @param {[number, number, number, number][]} blocks  `blockCounts`
      */
     const hotForms = blocks=>{
-        const { emitter } = rt;
-        if (emitter === null)
+        const { emitter, former } = rt;
+        if (emitter === null || former === null)
         {
             return null;
         }
@@ -566,10 +570,9 @@ export function createDiagnostics(state){
                 break;
             }
             held += count;
-            jobs.push({ region: formRegion(read, record.entry, { ...formHere, records: true,
-                translatable: rt.formableFrom(record.entry), ...formedWith(record) }),
-            entryTop: record.entryTop, checked: record.checked === true,
-            copies: record.copies === true, ...rt.precisionJob(record) });
+            jobs.push({ region: former.formedNow(record, true),
+                entryTop: record.entryTop, checked: record.checked === true,
+                copies: record.copies === true, ...rt.precisionJob(record) });
         }
         const forms = { ...profileForms(jobs.map(job=>job.region), executions,
             note=>emitter.emitBatch(jobs, emitLayout, found, { ...rt.emitOptions(),
@@ -728,6 +731,8 @@ export function createDiagnostics(state){
             batchRooms: rt.batchRooms.figures(),
             // Regions no entry ever reached, let go as a relink began.
             unrunLetGo: counts.unrunLetGo,
+            // Of those, how many the program came to after, each counted once.
+            unrunCameBack: counts.unrunCameBack,
             // Gathered modules built again without their dead functions (`lightenStep`).
             lightened: { ...counts.lightened },
             merges: counts.merges,
@@ -844,10 +849,11 @@ export function createDiagnostics(state){
             answeredFirst: counts.answeredFirst,
             publishedInPart: counts.publishedInPart,
             heldBack: counts.heldBack,
-            // Compiled at their first call, whether it comes or not, and the largest one's bytes:
-            // the longest pause such a call makes.
-            firstCalls: { ...counts.firstCalls },
-            // Stored modules a translator read and cut (`makeStored`).
+            // Regions' functions a translator compiled before the program came to them.
+            compiledAhead: counts.compiledAhead,
+            firstCalls: { ...counts.firstCalls, left: counts.leftToCall },
+            waitedCompiled: counts.waitedCompiled,
+            // Stored modules a translator read, cut and compiled (`makeStored`).
             madeApart: counts.madeApart,
             compiledApart: counts.compiledApart,
             formedWaiting: counts.formedWaiting,
@@ -957,8 +963,8 @@ export function createDiagnostics(state){
             translators: rt.translators.length,
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
-            // Batches back and not yet published.
-            publishing: rt.compiling.size + rt.toPublish.length,
+            // Batches back and not yet published, regions whose large function is compiled now.
+            publishing: rt.compiling.size + rt.toPublish.length + rt.uncompiled.size,
             prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
                 reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
                 noRegion: counts.predictNoRegion, held: counts.predictHeld,
@@ -993,7 +999,7 @@ export function createDiagnostics(state){
                     ...rt.seen === null ? {} : { formedReach: reachRows(rt.formedReach,
                         new Map(blocks.map(([address, count])=>[address, count])), rt.seen),
                     formedPast: rt.formedPast,
-                    stopRows: stopRows(rt.unrunHulls,
+                    stopRows: stopRows(rt.former?.unrunHulls ?? [],
                         new Map(blocks.map(([address, count])=>[address, count]))) } }
                 : {}),
             // Transfers that left a placed module through the table, as it
@@ -1027,9 +1033,8 @@ export function createDiagnostics(state){
             // With `checkStale`, the regions still published whose bytes no
             // longer form as they did: translated code a write did not drop.
             ...(settings.checkStale ? { staleRegions: [...rt.regions]
-                .filter(record=>formRegion(read, record.entry, { ...formHere,
-                    translatable: rt.formableFrom(record.entry), ...formedWith(record) }).hash
-                    !== record.hash)
+                .filter(record=>rt.former !== null
+                    && rt.former.formedNow(record).hash !== record.hash)
                 .map(record=>`0x${record.entry.toString(16)}`) } : {}),
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
                 ? { storeTrace } : {}),
@@ -1049,11 +1054,8 @@ export function createDiagnostics(state){
                 ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance, {
                     fnOf: ({ slots })=>(slots.length > 0 ? entries.fnOf(slots[0]) : undefined),
                     ageOf: ({ entry })=>rt.entered.ageOf(entry) }) } : {},
-            ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
-                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
-            new Map((blocks || []).map(([start, count])=>[start, count])),
-            [...rt.regions].map(formOf)) }
-                : {},
+            ...spanned && settings.copyCauses && rt.former !== null
+                ? { copies: copiesNow(rt.former, blocks || []) } : {},
             // Pages of stubs: regions from elsewhere stop at them (`STUB_WRITES`).
             stubPages: [...rt.dropped.values()].filter(one=>one.costs >= rt.STUB_WRITES).length,
             // The top untranslated-exit targets over the whole run (or the

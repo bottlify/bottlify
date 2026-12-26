@@ -112,34 +112,47 @@ export const AF_INET6 = 23;
 export const FROM_PROTOCOL_INFO = -1;
 
 /**
- * WSAPROTOCOL_INFOA, as far as WSASocket reads it: the family, type and
- * protocol, after four service flags, the provider flags, its GUID, the
- * catalogue entry, the protocol chain and the version.
+ * WSAPROTOCOL_INFO, the description of a protocol the catalogue lists and
+ * WSASocket takes: its name's 256 characters come last, of either width.
  */
-export const WSAPROTOCOL_INFO = Object.freeze({
-    iAddressFamily: 76,
-    iSocketType: 88,
-    iProtocol: 92,
-});
+export const WSAPROTOCOL_INFO = struct([['dwServiceFlags1', 'u32'], ['dwServiceFlags2', 'u32'],
+    ['dwServiceFlags3', 'u32'], ['dwServiceFlags4', 'u32'], ['dwProviderFlags', 'u32'],
+    ['ProviderId', 'u8', 16], ['dwCatalogEntryId', 'u32'], ['ChainLen', 'i32'],
+    ['ChainEntries', 'u32', 7], ['iVersion', 'i32'], ['iAddressFamily', 'i32'],
+    ['iMaxSockAddr', 'i32'], ['iMinSockAddr', 'i32'], ['iSocketType', 'i32'], ['iProtocol', 'i32'],
+    ['iProtocolMaxOffset', 'i32'], ['iNetworkByteOrder', 'i32'], ['iSecurityScheme', 'i32'],
+    ['dwMessageSize', 'u32'], ['dwProviderReserved', 'u32'], ['szProtocol', 'tchar', 256]]);
 
-/**
- * WSAOVERLAPPED: the status and the byte count the system keeps in the first
- * two words, and the event it signals at completion.
- */
-export const WSAOVERLAPPED = Object.freeze({ Internal: 0, InternalHigh: 4, hEvent: 16 });
+/** WSAPOLLFD: a socket, what WSAPoll is asked of it and what it answers. */
+export const WSAPOLLFD = struct([['fd', 'ptr'], ['events', 'i16'], ['revents', 'i16']]);
+export const POLLERR = 0x0001;
+export const POLLHUP = 0x0002;
+export const POLLNVAL = 0x0004;
+export const POLLWRNORM = 0x0010;
+export const POLLRDNORM = 0x0100;
+export const POLLRDBAND = 0x0200;
 
-/** ADDRINFOA on 32-bit Windows, eight words; a node's address follows it here. */
-export const ADDRINFO = Object.freeze({
-    ai_flags: 0,
-    ai_family: 4,
-    ai_socktype: 8,
-    ai_protocol: 12,
-    ai_addrlen: 16,
-    ai_canonname: 20,
-    ai_addr: 24,
-    ai_next: 28,
-    SIZE: 32,
-});
+/** WSABUF, one piece of what a call sends or receives. */
+export const WSABUF = struct([['len', 'u32'], ['buf', 'ptr']]);
+
+/** WSAMSG, WSASendMsg's arguments in one. */
+export const WSAMSG = struct([['name', 'ptr'], ['namelen', 'i32'], ['lpBuffers', 'ptr'],
+    ['dwBufferCount', 'u32'], ['Control', WSABUF], ['dwFlags', 'u32']]);
+
+/** SOCKET_ADDRESS: where a sockaddr of either family lies, and its bytes. */
+export const SOCKET_ADDRESS = struct([['lpSockaddr', 'ptr'], ['iSockaddrLength', 'i32']]);
+
+/** CSADDR_INFO, which SO_BSP_STATE answers; the two addresses follow it in the buffer. */
+export const CSADDR_INFO = struct([['LocalAddr', SOCKET_ADDRESS], ['RemoteAddr', SOCKET_ADDRESS],
+    ['iSocketType', 'i32'], ['iProtocol', 'i32']]);
+
+/** SOCKET_ADDRESS_LIST, as far as its one address goes. */
+export const SOCKET_ADDRESS_LIST = struct([['iAddressCount', 'i32'], [null, SOCKET_ADDRESS]]);
+
+/** ADDRINFOA, which getaddrinfo answers a list of; a node's address follows it here. */
+export const ADDRINFO = struct([['ai_flags', 'i32'], ['ai_family', 'i32'], ['ai_socktype', 'i32'],
+    ['ai_protocol', 'i32'], ['ai_addrlen', 'ptr'], ['ai_canonname', 'ptr'], ['ai_addr', 'ptr'],
+    ['ai_next', 'ptr']]);
 
 /** getaddrinfo's flags, as Windows XP takes them. */
 export const AI_PASSIVE = 0x1;
@@ -201,19 +214,21 @@ export const SO_SNDBUF = 0x1001;
 export const SO_RCVBUF = 0x1002;
 export const SO_ERROR = 0x1007;
 export const SO_TYPE = 0x1008;
+export const SO_BSP_STATE = 0x1009;
+export const SO_PROTOCOL_INFOA = 0x2004;
+export const SO_PROTOCOL_INFOW = 0x2005;
 export const TCP_NODELAY = 0x0001;
 
-/** WSAStartup's WSADATA, laid out the way the guest compiled it. */
-export const WSADATA = Object.freeze({
-    wVersion: 0,
-    wHighVersion: 2,
-    szDescription: 4,
-    szSystemStatus: 261,
-    iMaxSockets: 390,
-    iMaxUdpDg: 392,
-    lpVendorInfo: 394,
-    SIZE: 400,
-});
+/** WSAStartup's WSADATA: winsock2.h puts the texts last at 64 bits, before the limits at 32. */
+const WSADATA_TEXTS = /** @type {const} */ ([['szDescription', 'u8', 257],
+    ['szSystemStatus', 'u8', 129]]);
+const WSADATA_LIMITS = /** @type {const} */ ([['iMaxSockets', 'u16'], ['iMaxUdpDg', 'u16'],
+    ['lpVendorInfo', 'ptr']]);
+const WSADATA_VERSIONS = /** @type {const} */ ([['wVersion', 'u16'], ['wHighVersion', 'u16']]);
+const WSADATA32 = struct([...WSADATA_VERSIONS, ...WSADATA_TEXTS, ...WSADATA_LIMITS]);
+const WSADATA64 = struct([...WSADATA_VERSIONS, ...WSADATA_LIMITS, ...WSADATA_TEXTS]);
+/** @param {number} pointerSize */
+export const wsaDataAt = pointerSize=>(pointerSize === 8 ? WSADATA64 : WSADATA32).at(pointerSize);
 
 /** What we tell a caller about ourselves, once it has asked. */
 export const WSADESCRIPTION = 'Bottlify Sockets';

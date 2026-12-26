@@ -47,7 +47,7 @@ const SEGMENT: u8 = 7;
 /// Of 16 bits of address, or of 64; and from the instruction's end, the displacement the address
 /// itself.
 const SHORT: u8 = 1 << 3;
-const LONG: u8 = 1 << 4;
+pub const LONG: u8 = 1 << 4;
 const RIP: u8 = 1 << 5;
 
 /// An operand: a register and whether its high byte, an address, a value or a target.
@@ -574,11 +574,9 @@ fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> D
                 Operand { kind: IMM, size, value, upper, ..NONE }
             }
             6 => {
-                let narrow = operand_size == 2 && !long;
                 let value = if form & 15 == 1 {
-                    let value = c.next() as i8 as i32 as u32;
-                    if narrow { value & 0xffff } else { value }
-                } else if narrow {
+                    c.next() as i8 as i32 as u32
+                } else if operand_size == 2 && !long {
                     c.word() as i16 as i32 as u32
                 } else {
                     c.dword()
@@ -646,6 +644,7 @@ fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> D
     for one in &mut ops[..row.n as usize] {
         if one.kind == REL {
             let to = end + one.value as i32 as i64;
+            let to = if operand_size == 2 && !long { to & 0xffff } else { to };
             // Long mode's is not taken within 4 GiB.
             (one.value, one.upper) = (to as u32, if long { (to >> 32) as u32 } else { 0 });
         } else if one.rip() {

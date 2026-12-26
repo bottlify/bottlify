@@ -11,6 +11,8 @@
  * timeout read it, the port's i64; one conversion serves them all.
  */
 
+import { dueAfter } from '../../../system/guest-time.js';
+
 /** Milliseconds from FILETIME's epoch (1601) to the Unix epoch (1970). */
 export const FILETIME_EPOCH_MS = 11644473600000;
 
@@ -46,7 +48,7 @@ export function createTimed(timeNow){
         {
             return undefined;
         }
-        timed.deadline = timeNow() + wait;
+        timed.deadline = dueAfter(timeNow(), wait);
         return timed;
     };
 }

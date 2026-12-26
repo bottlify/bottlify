@@ -1901,7 +1901,10 @@ those is a stack's: a page pinned stays where it lies, and each stack is looked 
 (`holdStack`). One that lies elsewhere than at its place in the run, as where another space had the
 place first, or could not be pinned, has every store through esp tested for the process whenever a
 page is away (`stackAstray`); the plain store would go to whoever has the place. What is left is an
-access off esp past its own stack's ends, a fault of the program's (A285). *2026-12-25.*
+access off esp past its own stack's ends, a fault of the program's (A285). *2026-12-25.* A stack
+past the last place of the run has none, so every store through esp is tested from then on, whether
+a page is away or not. Stacks are pinned up to half of the RAM together: one past that is paged as
+any memory, its stores tested, where pinning more than all of it never ended. *2026-12-26.*
 
 **B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
 day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
@@ -3198,7 +3201,14 @@ for a period ([the page](https://learn.microsoft.com/en-us/windows/win32/api/tim
 Here both, GetTickCount64 and the shared page's count are whole milliseconds of the clock
 QueryPerformanceCounter reads: no program can count on a coarse one, and a game that times its
 frames by either runs smoother. Look again at a program that breaks on it, one that waits for equal
-answers in a row. *2026-12-22.*
+answers in a row. *2026-12-22.* A wait or a timer of n milliseconds is over n after the last whole one of
+the same clock (`dueAfter`): Windows adds a relative time to the system clock's, which moves in
+ticks, and looks for what is over [at a tick](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/timer-accuracy).
+The system time moves at the same ticks. By timeGetTime and GetSystemTimeAsFileTime a wait is
+never short; by QueryPerformanceCounter it may be, by less than a
+millisecond, as [Sleep's page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
+allows. Rounded up instead, each was n + 1: a limiter on Sleep(16) drew 59 frames a second, not 62.
+*2026-12-26.*
 
 **A314. Sleep(0) gives its turn to any thread ready, one of lower priority too, on every Windows.**
 [Its page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep) says so
@@ -3664,3 +3674,13 @@ a game's were not measured. A
 process translates again what the one before it did, and is no slower for it
 (`no-translation-store.md`). A trial, as the emitter is: to be weighed on a Mac
 and a phone before the store goes for good. A `store` that is named is kept as before. *2026-12-26.*
+
+**A364. SGDT, SIDT, SLDT, STR and SMSW answer a 64-bit program as Windows 7's kernel would, one
+answer for the whole run.** They are not privileged there, and what looks for a virtual machine asks
+them; until now they were no instruction in long mode. The bases (`0xfffff80000b95000` and `b95080`),
+the limits (`0x7f`, `0xfff`), the task selector `0x40` and CR0 `0x80050033` are plausible values
+(`SYSTEM_TABLES_64`, `cpuid.js`), not read from a Windows of ours: a program that holds them against
+one machine's finds another. 32-bit code has its own set as before, CR0 with TS clear now, as the FPU
+is the thread's. A register of 32 bits is written whole and memory a word, as a Xeon did on
+2026-12-26. With UMIP, which later Windows turns on, a processor refuses them; no version of ours
+does. Only the interpreters have them. *2026-12-26.*

@@ -18,7 +18,7 @@ import { emitRegion } from '../emit/region.js';
 import { beginModule } from './built-module.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
 import { emitBatchBy, relinkPages } from './emit-jobs.js';
-import { relinkJob } from './relink-forming.js';
+import { relinkJob } from './relink-job.js';
 import { frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, placedLayout,
     sharedLayout, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';
