@@ -649,7 +649,7 @@ export function processController(deps){
                     // otherwise awaits only when nothing is ready, and a thread
                     // parked on an answer already made waited until every other
                     // thread had nothing to do.
-                    if (step.ran?.awaitingHost)
+                    if (step.ran?.awaitingHost && bridge.answeredSoon(step.ran))
                     {
                         const { ran } = step;
                         const ticks = await answered(ran);

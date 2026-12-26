@@ -83,6 +83,7 @@ const LONG_WORD = 8;
  *           (`answerInPlace`): the slot's own work done by the host -- a
  *           device's setter's record written into its command ring -- or
  *           undefined, for a call the slot's code is to make itself.
+ * @property {boolean} [answeredElsewhere]  As `HostFunction`'s.
  * @property {string} [builtin]           IUnknown's three, which we implement here.
  * @property {boolean} [atTrap]  AddRef or Release is the host's at every call, not the guest
  *           routine that counts through the pointer it is given.
@@ -415,6 +416,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                     // An HRESULT is the whole answer; nothing here sets the
                     // thread's error, so the trace need not read it.
                     lastError: false,
+                    answeredElsewhere: method.answeredElsewhere,
                     /** @param {number[] & { rest?: number[] }} args */
                     handler: args=>{
                         // The first argument is the interface pointer the guest

@@ -1055,6 +1055,8 @@ export function createProcessFunctions(host){
      * @type {ReturnType<typeof openSeqlock> | null}
      */
     let clockLock = null;
+    /** The lock's first word, by its halves. @type {Uint16Array} */
+    let clockHalves = new Uint16Array(0);
     /** @param {import('../../../system/guest-time.js').ClockReading} [times] */
     const refreshClock = times=>{
         if (clockAt === 0)
@@ -1070,7 +1072,15 @@ export function createProcessFunctions(host){
         clockWords[2] = Math.floor(milliseconds) | 0;
         if (clockLock !== null)
         {
-            clockLock.write(clockWords);
+            // The counter's low word goes in halves, which none reads but between two looks at the
+            // generation: an atomic store of a whole one past 2^30 makes two objects in Chrome,
+            // of what it is handed and of what it answers. The ticks are read alone, so whole.
+            clockLock.begin();
+            Atomics.store(clockHalves, 0, clockWords[0] & 0xffff);
+            Atomics.store(clockHalves, 1, clockWords[0] >>> 16);
+            clockLock.store(1, clockWords[1]);
+            clockLock.store(2, clockWords[2]);
+            clockLock.end();
             return;
         }
         // RAM of the process's own, which no other executor reads: the words
@@ -1105,6 +1115,7 @@ export function createProcessFunctions(host){
             words.fill(0);
             clockLock = openSeqlock(createSeqlockMemory({ words: CLOCK.WORDS,
                 memory: /** @type {SharedArrayBuffer} */ (words.buffer), at: words.byteOffset }));
+            clockHalves = new Uint16Array(words.buffer, clockLock.layout.words, 2);
         }
         refreshClock();
         host.publishClock(refreshClock);

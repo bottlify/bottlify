@@ -901,3 +901,23 @@ test('a routine called back has the frame record of one that returned, and never
         // lists of other kinds. 512 before.
         assert.ok(bytes < 200, `${bytes} bytes a routine called back`);
     });
+
+test('a call another thread answers is not looked for, until it runs guest code', ()=>{
+    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
+    const { made } = callbacks([main]);
+    made.reserve();
+    const waits = (/** @type {any} */ entry)=>made.suspended(main,
+        { name: 'a call', restingStack: 0x2ff800, hostReturn: 0x401000, entry });
+    waits({ answeredElsewhere: true });
+    assert.equal(made.answeredSoon(main), false);
+    made.call({ thread: main, entry: 0x403000, args: [1], stackAtRest: 0x2ff100 });
+    // A file read by the routine it calls is looked for, and it itself once that returned.
+    waits({ answeredElsewhere: false });
+    assert.equal(made.answeredSoon(main), true);
+    made.finish(main, 0);
+    made.returned(main);
+    assert.equal(made.answeredSoon(main), true);
+    made.finish(main, 0);
+    waits(null);
+    assert.equal(made.answeredSoon(main), true);
+});
