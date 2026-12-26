@@ -985,7 +985,8 @@ function createSwapChain(requested, device, factory, services){
             currentBuffer = (currentBuffer + 1) % Math.max(1, desc.bufferCount);
             // Buffer zero is the one a program draws into whatever the swap
             // effect, so it is the one shown.
-            const held = device.frameQueued?.(device.present(buffer)) ?? null;
+            device.present(buffer);
+            const held = device.presentHeld?.() ?? null;
             rotate();
             return held ? held.then(()=>S_OK) : S_OK;
         },

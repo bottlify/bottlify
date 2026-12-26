@@ -1157,7 +1157,7 @@ export function createGraphicsModule(){
                     // Direct3D has, as nothing is drawn.
                     formatsTier1: gpuHas('texture-formats-tier1'),
                     rg11b10Renderable: gpuHas('rg11b10ufloat-renderable'),
-                    frameQueued,
+                    frames,
                     // What a program maps lives in its own memory, so a map
                     // hands out an address and an unmap reads what it wrote
                     // (the pages written, where the engine watches them).
