@@ -120,9 +120,9 @@ export function readableFrameOffset(memory, layout, address, size){
 /** Bytes in a guest page. */
 export const GUEST_PAGE = 4096;
 
-/** The marks of four pages in a word of the flags, and four armed and not written since. */
-const FOUR_MARKS = (PageFlag.WATCH | PageFlag.WRITTEN) * 0x01010101;
-const FOUR_ARMED = PageFlag.WATCH * 0x01010101;
+/** The marks of two pages in a half word of the flags, and two armed and not written since. */
+const TWO_MARKS = (PageFlag.WATCH | PageFlag.WRITTEN) * 0x0101;
+const TWO_ARMED = PageFlag.WATCH * 0x0101;
 
 const LOW_END = 2 ** 32;
 /**
@@ -179,7 +179,6 @@ export function createPageTable(memory, layout, shared = null){
     // executors publishing on one page at once lose neither's flag nor its
     // granules -- a lost HAS_CODE left a store into the code unseen for good.
     let flagView = new Uint8Array(0);
-    let flagWords = new Int32Array(0);
     let flagHalves = new Uint16Array(0);
     let rangePairs = new Uint16Array(0);
     let words = new DataView(new ArrayBuffer(0));
@@ -200,7 +199,6 @@ export function createPageTable(memory, layout, shared = null){
     const fresh = ()=>{
         const buffer = memory.buffer;
         flagView = new Uint8Array(buffer, pageFlagsAt(layout), spacePages);
-        flagWords = new Int32Array(buffer, pageFlagsAt(layout), Math.floor(spacePages / 4));
         flagHalves = new Uint16Array(buffer, pageFlagsAt(layout), Math.floor(spacePages / 2));
         rangePairs = new Uint16Array(buffer, codeRangesAt(layout), spacePages);
         words = new DataView(buffer);
@@ -289,14 +287,15 @@ export function createPageTable(memory, layout, shared = null){
             const table = flags();
             for (let at = page; at <= last; at++)
             {
-                // Four pages in one atomic load, which tears no byte. A store that marks one
+                // Two pages in one atomic load, which tears no byte; four would be an object in
+                // Chrome wherever the last is written or away (past 2^30). A store that marks one
                 // after it leaves the mark there, as this look writes to no armed page: the
                 // next look finds it. One the caller must see here was marked before what told
                 // the caller of it, and that order holds for a load of any width.
-                while ((at & 3) === 0 && at <= last
-                    && (Atomics.load(flagWords, at >>> 2) & FOUR_MARKS) === FOUR_ARMED)
+                while ((at & 1) === 0 && at <= last
+                    && (Atomics.load(flagHalves, at >>> 1) & TWO_MARKS) === TWO_ARMED)
                 {
-                    at += 4;
+                    at += 2;
                 }
                 if (at <= last && (Atomics.load(table, at) & (PageFlag.WATCH | PageFlag.WRITTEN))
                     !== PageFlag.WATCH)

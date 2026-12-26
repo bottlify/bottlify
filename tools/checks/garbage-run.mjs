@@ -32,8 +32,7 @@ import { INTERVAL } from './check-garbage.mjs';
 import { measureWindows, orders, sleepWindows } from './garbage-windows.mjs';
 
 const { name, what, longer } = orders(process.argv.slice(2));
-const { graphics, heard, settle, ...scene } = sceneOf(name,
-    new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href, RATE);
+const { graphics, heard, settle, ...scene } = sceneOf(name, RATE);
 const heaps = what === 'sleeps' ? null : await sampleHeaps({ interval: INTERVAL });
 // Cellar holds a node thread by a timer of this length while it sleeps, made and cleared at
 // every wait: one that stays keeps node's queue of timer lists as it is.

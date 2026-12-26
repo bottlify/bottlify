@@ -71,6 +71,30 @@ test('every watch takes the engine\'s marks into the clock\'s one scratch list',
     assert.equal(lists.size, 1);
 });
 
+test('looks that find now more pages, now fewer, answer in lists of theirs, made once', ()=>{
+    const engine = marks();
+    const watch = clockOver(engine).watch(0, 100 * 4096);
+    watch.take(0, 100 * 4096);
+    /** @type {Map<number, number[]>} */
+    const lists = new Map();
+    for (const count of [3, 40, 1, 64, 2, 40, 3, 64, 1])
+    {
+        const pages = Array.from({ length: count }, (_, at)=>at + 7);
+        pages.forEach(engine.tested);
+        const answer = watch.take(0, 100 * 4096);
+        assert.deepEqual(answer, pages);
+        assert.equal(answer, lists.get(count) ?? answer, `${count} pages in the list of before`);
+        lists.set(count, answer);
+    }
+    const wide = clockOver(engine).watch(0, 1500 * 4096);
+    wide.take(0, 1500 * 4096);
+    for (const count of [1300, 1024, 1025])
+    {
+        Array.from({ length: count }, (_, at)=>at).forEach(engine.tested);
+        assert.equal(wide.take(0, 1500 * 4096).length, count, 'past the lists kept too');
+    }
+});
+
 test('a watch takes the pages written since its last look at them, and only those', ()=>{
     const engine = marks();
     const clock = clockOver(engine);

@@ -122,39 +122,32 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         throw new Error(`shared code: executor ${index} at ${at}`);
     }
     const head = new Int32Array(memory.buffer, at, 16);
-    const stacks = new Int32Array(memory.buffer, at + STACKS_AT, STACK_WORDS);
+    // Every mark is read and written sixteen bits at a time: what an atomic operation answers of a
+    // whole word is an object in Chrome where it is past 2^30 (12 bytes), as bitmaps are; node's
+    // small integers have 32 bits, so no test there sees it.
+    const stacks = new Uint16Array(memory.buffer, at + STACKS_AT, STACK_WORDS * 2);
     const marks = new Int32Array(memory.buffer, at + FORMING_AT, FORMING_SLOTS * 4);
     /** A key's slot, its first word. @param {number} key */
     const markAt = key=>(Math.imul((key | 0) ^ Math.floor(key / 2 ** 32), 0x9e3779b1) >>> 21) * 4;
     const bit = 1 << index;
-    /** By executor that opened the record, its marks. @type {Int32Array[]} */
+    /** By executor that opened the record, its marks. @type {Uint16Array[]} */
     const written = [];
     /** @param {number} reader */
-    const marksOf = reader=>(written[reader] ??= new Int32Array(memory.buffer,
-        at + MARKS_AT + reader * OWN_BYTES, TOP + 1));
+    const marksOf = reader=>(written[reader] ??= new Uint16Array(memory.buffer,
+        at + MARKS_AT + reader * OWN_BYTES, (TOP + 1) * 2));
     const own = marksOf(index);
-    /**
-     * By executor, the pages written alone, sixteen a place: what `Atomics.or` answers of a whole
-     * word is, its high bits set, an object in Chrome (24 bytes; node's small integers have 32
-     * bits, so no test here sees it).
-     * @type {Uint16Array[]}
-     */
-    const halves = [];
-    /** @param {number} reader */
-    const halvesOf = reader=>(halves[reader] ??= new Uint16Array(memory.buffer,
-        at + MARKS_AT + reader * OWN_BYTES + WRITTEN * 4, WORDS * 2));
-    /** By executor, the pages it holds code on, a bit each. @type {Int32Array[]} */
+    /** By executor, the pages it holds code on, a bit each. @type {Uint16Array[]} */
     const holders = [];
     /** @param {number} reader */
-    const heldBy = reader=>(holders[reader] ??= new Int32Array(memory.buffer,
-        at + MARKS_AT + reader * OWN_BYTES + MARKS_BYTES, WORDS));
+    const heldBy = reader=>(holders[reader] ??= new Uint16Array(memory.buffer,
+        at + MARKS_AT + reader * OWN_BYTES + MARKS_BYTES, WORDS * 2));
     const held = heldBy(index);
     /** Whether another executor holds code on the page. @param {number} page */
     const heldElsewhere = page=>{
         for (let others = Atomics.load(head, READERS) & ~bit; others !== 0;
             others &= others - 1)
         {
-            if ((Atomics.load(heldBy(lowest(others)), page >>> 5) & 1 << (page & 31)) !== 0)
+            if ((Atomics.load(heldBy(lowest(others)), page >>> 4) & 1 << (page & 15)) !== 0)
             {
                 return true;
             }
@@ -247,13 +240,34 @@ export function createSharedCode(memory, at, index, codeBase = 0){
      * @param {number} other  the reader @param {number} half @param {number} bits
      */
     const markHalf = (other, half, bits)=>{
-        const before = Atomics.or(halvesOf(other), half, bits);
         const reader = marksOf(other);
+        const before = Atomics.or(reader, WRITTEN * 2 + half, bits);
         const word = half >>> 1;
-        raise(reader, WORDS + (word >>> 5), 1 << (word & 31));
-        raise(reader, GROUPS + (word >>> 10), 1 << (word >>> 5 & 31));
-        raise(reader, TOP, 1 << (word >>> 10));
+        raise(reader, WORDS, word);
+        raise(reader, GROUPS, word >>> 5);
+        raise(reader, TOP, word >>> 10);
         return before;
+    };
+    /** The pages marked in the thirty-two words of `place`, handed to `apply`: how many.
+     * @param {number} place @param {(page: number) => void} apply */
+    const takeWords = (place, apply)=>{
+        let read = 0;
+        for (let w = 0; w < 2; w++)
+        {
+            for (let words = taken(own, (WORDS + place) * 2 + w); words !== 0; words &= words - 1)
+            {
+                const half = (place * 32 + w * 16 + lowest(words)) * 2;
+                for (let h = half; h < half + 2; h++)
+                {
+                    for (let bits = taken(own, WRITTEN * 2 + h); bits !== 0; bits &= bits - 1)
+                    {
+                        apply(h * 16 + lowest(bits));
+                        read++;
+                    }
+                }
+            }
+        }
+        return read;
     };
     return {
         index,
@@ -265,7 +279,7 @@ export function createSharedCode(memory, at, index, codeBase = 0){
          * @param {number} page
          */
         hold(page){
-            Atomics.or(held, page >>> 5, 1 << (page & 31));
+            Atomics.or(held, page >>> 4, 1 << (page & 15));
             let tries = 0;
             while ((Atomics.load(head, LEAVING) & LEFT_PAGE) === page + 1 && tries < HOLD_TRIES)
             {
@@ -299,25 +313,25 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         noteStack(first, last){
             for (let page = first; page <= last; page++)
             {
-                Atomics.or(stacks, page >>> 5, 1 << (page & 31));
+                Atomics.or(stacks, page >>> 4, 1 << (page & 15));
             }
         },
         /** Where the bits of the stacks' pages lie, for a translator to read. */
         stacksAt: at + STACKS_AT,
         /** Whether the page holds a thread's stack. @param {number} page */
-        onStack: page=>(Atomics.load(stacks, page >>> 5) & 1 << (page & 31)) !== 0,
+        onStack: page=>(Atomics.load(stacks, page >>> 4) & 1 << (page & 15)) !== 0,
         /**
          * The first page from `page` to `last` that holds a thread's stack, or `last + 1`.
          * @param {number} page @param {number} last
          */
         stackFrom(page, last){
-            for (let word = page >>> 5; word <= last >>> 5; word++)
+            for (let half = page >>> 4; half <= last >>> 4; half++)
             {
-                const from = word === page >>> 5 ? page & 31 : 0;
-                const bits = Atomics.load(stacks, word) & -1 << from;
+                const from = half === page >>> 4 ? page & 15 : 0;
+                const bits = Atomics.load(stacks, half) & -1 << from;
                 if (bits !== 0)
                 {
-                    return Math.min(word * 32 + lowest(bits), last + 1);
+                    return Math.min(half * 16 + lowest(bits), last + 1);
                 }
             }
             return last + 1;
@@ -427,7 +441,7 @@ export function createSharedCode(memory, at, index, codeBase = 0){
          * @param {number} page
          */
         release(page){
-            Atomics.and(held, page >>> 5, ~(1 << (page & 31)));
+            Atomics.and(held, page >>> 4, ~(1 << (page & 15)) & 0xffff);
             return heldElsewhere(page);
         },
         /**
@@ -453,7 +467,7 @@ export function createSharedCode(memory, at, index, codeBase = 0){
             }
         },
         /** Whether pages were written since this executor last looked (`take`). */
-        waits: ()=>Atomics.load(own, TOP) !== 0,
+        waits: ()=>(Atomics.load(own, TOP * 2) | Atomics.load(own, TOP * 2 + 1)) !== 0,
         /**
          * The pages written since this executor last looked, each handed to `apply`, which drops
          * what was made of its bytes. Every level is taken before the one below it, and a page's
@@ -463,30 +477,26 @@ export function createSharedCode(memory, at, index, codeBase = 0){
          * @returns {number} how many
          */
         take(apply){
-            if (Atomics.load(own, TOP) === 0)
-            {
-                return 0;
-            }
             let read = 0;
-            for (let top = Atomics.exchange(own, TOP, 0); top !== 0; top &= top - 1)
+            for (let t = 0; t < 2; t++)
             {
-                const group = lowest(top);
-                for (let groups = Atomics.exchange(own, GROUPS + group, 0); groups !== 0;
-                    groups &= groups - 1)
+                for (let top = taken(own, TOP * 2 + t); top !== 0; top &= top - 1)
                 {
-                    const place = group * 32 + lowest(groups);
-                    for (let words = Atomics.exchange(own, WORDS + place, 0); words !== 0;
-                        words &= words - 1)
+                    const group = (GROUPS + t * 16 + lowest(top)) * 2;
+                    for (let g = 0; g < 2; g++)
                     {
-                        const word = place * 32 + lowest(words);
-                        for (let bits = Atomics.exchange(own, WRITTEN + word, 0); bits !== 0;
-                            bits &= bits - 1)
+                        for (let groups = taken(own, group + g); groups !== 0;
+                            groups &= groups - 1)
                         {
-                            apply(word * 32 + lowest(bits));
-                            read++;
+                            const place = (group + g - GROUPS * 2) * 16 + lowest(groups);
+                            read += takeWords(place, apply);
                         }
                     }
                 }
+            }
+            if (read === 0)
+            {
+                return 0;
             }
             counts.looks++;
             counts.pages += read;
@@ -495,10 +505,16 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     };
 }
 
-/** @param {Int32Array} marks @param {number} at @param {number} bits */
-function raise(marks, at, bits){
-    if ((Atomics.load(marks, at) & bits) !== bits)
+/** Sets the bit of `place` in a level of marks, where it is not set yet.
+ * @param {Uint16Array} marks @param {number} level  its first word @param {number} place */
+function raise(marks, level, place){
+    const at = level * 2 + (place >>> 4), bit = 1 << (place & 15);
+    if ((Atomics.load(marks, at) & bit) === 0)
     {
-        Atomics.or(marks, at, bits);
+        Atomics.or(marks, at, bit);
     }
 }
+
+/** The bits of a place of the marks, none left there. @param {Uint16Array} marks
+ * @param {number} at */
+const taken = (marks, at)=>(Atomics.load(marks, at) === 0 ? 0 : Atomics.exchange(marks, at, 0));

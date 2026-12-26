@@ -133,10 +133,9 @@ export const ENDLESS = {
 /**
  * A program as `startScene` takes it, but for what only its place can give.
  *
- * @param {string} name @param {string} translator  its worker's URL
- * @param {number} rate  the audio device's
+ * @param {string} name @param {number} rate  the audio device's
  */
-export function sceneOf(name, translator, rate){
+export function sceneOf(name, rate){
     const { program, step = { of: 'frames' }, settle = SETTLE_MS, cores, heard, windows,
         graphics } = ENDLESS[name];
     return { executable: program(), step, settle, graphics: graphics === true,
@@ -145,6 +144,6 @@ export function sceneOf(name, translator, rate){
             ...heard ? { audio: { drained: true, sampleRate: rate } } : {},
             // One not needed is closed after some 30 s, which the longest windows live to see. A
             // number, as an infinite one is null by the time it is on a page.
-            ...cores ? { cpu: { cores, executorNeed: { closeAfter: Number.MAX_SAFE_INTEGER } },
-                cork: { config: { workerUrl: translator } } } : {} } };
+            ...cores ? { cpu: { cores, executorNeed: { closeAfter: Number.MAX_SAFE_INTEGER } } }
+                : {} } };
 }
