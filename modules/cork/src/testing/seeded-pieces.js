@@ -174,7 +174,9 @@ export async function observe(seed, config, attach = undefined, options = {}){
                 await m.runtime.translatePending();
             }
         }
-        await translateUntil(m, ()=>pieces.every(({ at })=>m.runtime.entryOf(at) >= 0));
+        await translateUntil(m, ()=>pieces.every(({ at })=>m.runtime.entryOf(at) >= 0)
+            && (!(Number(config.relinkAfter) > 0) || (/** @type {any} */ (
+                m.runtime.diagnostics()).relinked ?? 0) > 0));
         const runs = pieces.map(({ at })=>{
             if (m.runtime.entryOf(at) < 0)
             {

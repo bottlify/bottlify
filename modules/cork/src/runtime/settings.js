@@ -341,7 +341,8 @@ export const SETTINGS = {
     firstCallBytes: { kind: 'test', value: FIRST_CALL_BYTES,
         doc: 'The wasm body from which on a new region waits for a translator to compile it,'
             + ' rather than its first call on the engine\'s thread; the rest of its batch'
-            + ' does not wait.' },
+            + ' does not wait. `Infinity`, as on JavaScriptCore: the engine compiles nothing at'
+            + ' a first call, and no function is compiled ahead.' },
     enteredMs: { kind: 'debug', value: 20_000,
         doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
             + ' known, so a relink has the functions of those that run compiled ahead, and'
@@ -583,8 +584,13 @@ export const DEFAULTS = valuesOf(SETTINGS);
  * in 600 s with relinks and without 122 and 121 MB of dead code against 83 and 84, 6929 and 6838
  * frames against 7639 and 9058, the tab no smaller, 61 and 101 modules held against 657 and 675.
  */
-/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number }>} */
-const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0 } };
+/* It interprets a function until it is hot: 800 of a translator's first called took 4.2 ms and 3.8
+ * the second time (WebKitGTK 2.52.6), where V8 compiled them in 193 (node 24).
+ */
+/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number,
+ *     firstCallBytes?: number }>} */
+const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
+    firstCallBytes: Infinity } };
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){
