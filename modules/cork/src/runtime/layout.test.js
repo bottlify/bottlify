@@ -10,8 +10,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ownLayout, pagesFor, pageFlagsAt, codeRangesAt,
     executorLayout, sharedLayout, stateBlockSize, spaceBits, mmuAt, mmuBytes, nullFrameOf,
-    PAGE, LOW_STATE, tablesSize, frameRuns } from './layout.js';
-import { FRAME_CHECK, FRAME_OUT } from '@bottlify/cellar';
+    PAGE, LOW_STATE, tablesSize, frameRuns, frameTableOf, framesHome, inRun } from './layout.js';
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED } from '@bottlify/cellar';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { random } from '../testing/sequences.js';
 
 const GiB = 2 ** 30;
 
@@ -147,4 +149,46 @@ test('frameRuns counts the runs of frames with one delta, the frames away and th
                 past: [7, 3], null: [table.length - 8, 1] }, home: undefined });
     // In one run a guest address has its home as far from the run's start as from zero.
     assert.equal(frameRuns(memory, { ...layout, runBase: layout.ramBase + 0x300000 }).home, 2);
+});
+
+test('the frames come home since the last look are told, for a look makes nothing', async()=>{
+    const RUN = { runBase: 0x90000000, runSize: 0x20000000 };
+    const layout = inRun(ownLayout({ ramSize: 16 << 20, ramBase: 0, stateAt: 16 << 20 }),
+        { at: RUN.runBase, bytes: RUN.runSize });
+    const memory = new WebAssembly.Memory({ initial: 1024, maximum: 1024, shared: true });
+    const table = frameTableOf(memory, layout);
+    const nullFrame = nullFrameOf(layout), frames = table.length, runFrames = RUN.runSize / 0x10000;
+    const next = random(7);
+    const below = (/** @type {number} */ n)=>Math.floor(next() * n);
+    /** Each way a frame may lie: whether it is off the run, null where that is not known now. */
+    const ways = /** @type {[(frame: number) => number, (frame: number) => boolean | null][]} */ ([
+        [()=>RUN.runBase, frame=>frame >= runFrames],
+        [frame=>nullFrame - frame * 0x10000 + FRAME_CHECK, ()=>false],
+        [()=>0xab000000, ()=>true],
+        [frame=>nullFrame - frame * 0x10000, ()=>true],
+        [()=>0x10000 + FRAME_OUT + FRAME_CHECK, ()=>null],
+        [()=>RUN.runBase + FRAME_CHECK + FRAME_CLOSED, frame=>frame >= runFrames],
+        [frame=>nullFrame - frame * 0x10000 + FRAME_CHECK + FRAME_TRIMMED, ()=>true],
+    ]);
+    const off = new Int32Array(Math.ceil(frames / 32));
+    const lies = new Uint8Array(frames);
+    for (let look = 0; look < 40; look++)
+    {
+        let home = 0;
+        for (let n = look === 0 ? frames : 3000; n > 0; n--)
+        {
+            const frame = look === 0 ? n - 1 : below(frames);
+            table[frame] = ways[below(ways.length)][0](frame) >>> 0;
+        }
+        for (let frame = 0; frame < frames; frame++)
+        {
+            const way = ways.find(([entry])=>entry(frame) >>> 0 === table[frame]);
+            const now = /** @type {NonNullable<typeof way>} */ (way)[1](frame);
+            home += now === false && lies[frame] === 1 ? 1 : 0;
+            lies[frame] = now === null ? lies[frame] : Number(now);
+        }
+        assert.equal(framesHome(memory, layout, off), home, `look ${look}`);
+    }
+    const made = await bytesPerCall(()=>framesHome(memory, layout, off), { calls: 20 });
+    assert.ok(made < 4096, `${made} bytes a look`);
 });
