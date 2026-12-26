@@ -82,6 +82,7 @@ async function bridge(record = 0){
                 const id = nextTrap++;
                 return { id, address: 0x00900000 + id * 16 };
             },
+            awaitedCalls: ()=>[{ id: nextTrap - 1, calls: 2, ms: 3, longestMs: 2 }],
             /** @param {any} fn */
             onTrap: fn=>{
                 onTrap = fn;
@@ -571,7 +572,10 @@ test('the diagnostics table carries the last 256 calls in detail, not the whole 
         machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
     }
     await settle();
-    const detailed = /** @type {any} */ (bridgeModule.diagnostics()).whole().recentDetailed;
+    const { recentDetailed: detailed, awaited } = /** @type {any} */ (
+        bridgeModule.diagnostics()).whole();
+    // What the other executors waited in, by the name this layer has for it.
+    assert.deepEqual(awaited, ['TEST.dll!Often 2 calls 3.0ms, the longest 2.00ms']);
     assert.equal(detailed.length, 256);
     assert.equal(detailed.at(-1).name, 'TEST.dll!Often');
     await bridgeModule.dispose();

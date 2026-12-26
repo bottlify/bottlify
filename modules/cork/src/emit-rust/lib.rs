@@ -303,6 +303,7 @@ pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32,
                 *why = block.exit.apart as u32;
             }
             out[14] = apart.address();
+            (out[31], out[32]) = (left.bases.address(), left.bases.len() as u32);
             region::keep(&region, out);
             unsafe { KEPT = Some((region, arena.mark())) };
             (Why::Emitted, 0)

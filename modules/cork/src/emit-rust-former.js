@@ -18,7 +18,7 @@ import { SUMMARY_PARTS } from './runtime/summary-words.js';
 import { mmuAt, pageFlagsAt } from './runtime/layout.js';
 
 /** The bits of `Asked`'s first word (`form.rs`). */
-const FIRST = 1, SWITCH_ONCE = 2, LIVE = 4;
+const FIRST = 1, SWITCH_ONCE = 2, LIVE = 4, LONG = 8;
 /** Of the count of pages told: they are all that code is formed on (`Live::of`). */
 const ONLY = 0x80000000;
 /** The stacks told as bits. */
@@ -35,15 +35,18 @@ const TIMES = 3;
 const ROOM = 5;
 /** What a region formed is besides its words (`form_region` of `lib.rs`). */
 const MOVED = 4, STOPS = 5, SUMMARY = 7, UNRUN = 9, HELD = 10, EMPTY = 11, REFUSED = 12,
-    APART = 14;
+    APART = 14, BASES = 31;
+/** The widths of the processes it forms for: those whose regions are emitted in Rust too, as one
+ * formed here and emitted by the JavaScript is formed twice. */
+const WIDTHS = [32];
 
-/** Whether the Rust forms as these options say, its helpers apart.
+/** Whether the Rust forms as these options say, their width and helpers apart.
  * @param {any} form  `formOptionsOf` */
 const formsAs = ({ maxBlocks = REGION_BLOCKS, leafCalls = true, leafBytes = LEAF_BYTES,
-    formDepth = FORM_DEPTH, coldReach = COLD_REACH, mode, ...rest })=>
+    formDepth = FORM_DEPTH, coldReach = COLD_REACH, ...rest })=>
     maxBlocks <= REGION_BLOCKS && leafCalls && leafBytes === LEAF_BYTES && formDepth === FORM_DEPTH
-        && coldReach === COLD_REACH && mode === undefined
-        && Object.keys(rest).every(name=>name === 'helpers');
+        && coldReach === COLD_REACH && Object.keys(rest).every(name=>name === 'helpers'
+            || name === 'mode');
 
 /** A list of pages in the emitter's room, as a `PageSet` is read. */
 class PagesThere {
@@ -76,8 +79,11 @@ const hex = word=>word.toString(16).padStart(8, '0');
  * @param {ReturnType<typeof import('./emit-rust.js').createRustEmitter>} rust
  * @param {{ regions: number, bytes: number, ms: number }} counted  what it formed
  * @param {(why: string) => void} note  told why a region was not formed here
+ * @param {readonly number[]} [widths]
  */
-export function createRustFormer({ exports, formed, words, bytes, room, again }, counted, note){
+export function createRustFormer({ exports, formed, words, bytes, room, again }, counted, note,
+    widths = WIDTHS)
+{
     const view = new Uint32Array(bytes.buffer);
     /** What every job of the batch is told after its own words: where its code is read, then the
      * tables of what others hold. @type {number[]} */
@@ -92,6 +98,7 @@ export function createRustFormer({ exports, formed, words, bytes, room, again },
         some = false;
         holds &&= times < TIMES;
     };
+    let long = false;
     let how = 0, marksAt = 0, marksMask = 0, blocks = REGION_BLOCKS;
     /** @type {number[]} */
     const asked = [];
@@ -106,6 +113,10 @@ export function createRustFormer({ exports, formed, words, bytes, room, again },
         bases: undefined,
         /** By opcode text, how often. @type {Map<string, number> | undefined} */
         refused: undefined };
+    const basesNow = ()=>Array.from({ length: formed[BASES + 1] }, (_, i)=>{
+        const at = (formed[BASES] >>> 2) + 2 * i;
+        return /** @type {[number, number]} */ ([view[at], view[at + 1]]);
+    });
     const refusedOf = ()=>{
         const refused = new Map();
         const from = formed[REFUSED] >>> 2;
@@ -120,26 +131,32 @@ export function createRustFormer({ exports, formed, words, bytes, room, again },
     /** The helpers told last, and whether it forms by them.
      * @type {boolean | readonly import('./helpers.js').RuntimeHelper[] | undefined} */
     let helpers;
+    /** @type {32 | 64} */
+    let helpersOf = 32;
     let known = false;
-    /** @param {NonNullable<typeof helpers>} list */
-    const looksFor = list=>{
-        if (list !== helpers)
+    /** @param {NonNullable<typeof helpers>} list @param {32 | 64} bits */
+    const looksFor = (list, bits)=>{
+        if (list !== helpers || bits !== helpersOf)
         {
             helpers = list;
-            known = tellHelpers(exports, view, list);
+            helpersOf = bits;
+            known = tellHelpers(exports, view, list, bits);
         }
         return known;
     };
 
-    /** Whether the code is as a process of 32 bits has it, and its options those it forms by.
+    /** Whether the code is as a process of its widths has it, and its options those it forms by.
+     * A memory of 64-bit addresses is none a module of 32-bit ones is given.
      * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form */
     const reaches = (ram, form)=>{
-        if (ram.codeBase !== 0 || (ram.entryBytes ?? 4) !== 4)
+        const bits = form.mode?.bits ?? 32;
+        if (!widths.includes(bits) || bits === 32 && ram.codeBase !== 0
+            || (ram.entryBytes ?? 4) !== 4)
         {
-            note('forming: not a process of 32 bits');
+            note(`forming: not for a process of ${bits} bits`);
             return false;
         }
-        if (!formsAs(form) || !looksFor(form.helpers ?? true))
+        if (!formsAs(form) || !looksFor(form.helpers ?? true, bits))
         {
             note('forming: options it does not form by');
             return false;
@@ -151,7 +168,10 @@ export function createRustFormer({ exports, formed, words, bytes, room, again },
     const begin = (ram, form)=>{
         blocks = form.maxBlocks ?? REGION_BLOCKS;
         around.length = 0;
-        around.push(ram.ramBase, mmuAt(ram), pageFlagsAt(ram), ram.buffer.byteLength / 65536);
+        long = form.mode?.bits === 64;
+        // The tables from where the code's 4 GiB begin.
+        around.push(ram.ramBase, mmuAt(ram) + ram.codeBase / 0x10000 * 4,
+            pageFlagsAt(ram) + ram.codeBase / 4096, ram.buffer.byteLength / 65536);
     };
 
     /** Puts what is told of a region in and has it formed: `Why`, or what it fell on.
@@ -215,6 +235,7 @@ export function createRustFormer({ exports, formed, words, bytes, room, again },
         {
             /** @type {number[]} */ (region.stops)[i] = view[(formed[STOPS] >>> 2) + i];
         }
+        region.bases = formed[BASES + 1] === 0 ? undefined : basesNow();
         region.refused = formed[REFUSED + 1] === 0 ? undefined : refusedOf();
         counted.regions++;
         counted.bytes += region.bytes;
@@ -226,10 +247,13 @@ export function createRustFormer({ exports, formed, words, bytes, room, again },
 
     /** A region's own words where it is formed as it was: with its stops and its calls' callees.
      * @param {number} asks @param {number[] | undefined} stops
-     * @param {[number, number[]][] | undefined} targets */
-    const askAsSaid = (asks, stops, targets)=>{
+     * @param {[number, number[]][] | undefined} targets
+     * @param {[number, number][] | undefined} bases  of long mode's switches */
+    const askAsSaid = (asks, stops, targets, bases)=>{
         asked.length = 0;
-        asked.push(asks, 0, blocks, REGION_BYTES, 0, 0, stops?.length ?? 0, ...stops ?? [], 0);
+        asked.push(asks | (long ? LONG : 0), 0, blocks, REGION_BYTES, 0, 0, stops?.length ?? 0,
+            ...stops ?? [], 0);
+        long && asked.push(bases?.length ?? 0, ...(bases ?? []).flat());
         targets?.forEach(([site, to])=>asked.push(site, to.length, ...to));
     };
 
@@ -254,7 +278,7 @@ export function createRustFormer({ exports, formed, words, bytes, room, again },
             stacks === null ? around.push(0) : 'at' in stacks ? around.push(AS_BITS, stacks.at)
                 : around.push(stacks.runs.length, ...stacks.runs);
             codeWords = around.length;
-            how = FIRST | LIVE | (switchOnce ? SWITCH_ONCE : 0);
+            how = FIRST | LIVE | (switchOnce ? SWITCH_ONCE : 0) | (long ? LONG : 0);
             marksAt = seen?.at ?? 0;
             marksMask = seen?.mask ?? 0;
             if (held !== null)
@@ -266,12 +290,19 @@ export function createRustFormer({ exports, formed, words, bytes, room, again },
             return true;
         },
         /** Forms a region for the first time. @param {number} entry @param {number} entryTop
-         * @param {number | undefined} seam */
-        first(entry, entryTop, seam){
+         * @param {number | undefined} seam
+         * @param {(number | null)[]} [registers]  of long mode: what they hold, null past 4 GiB */
+        first(entry, entryTop, seam, registers = []){
             asked.length = 0;
             asked.push(how, 0, blocks, REGION_BYTES, marksAt, marksMask);
             seam === undefined ? asked.push(0) : asked.push(1, seam);
             asked.push(0);
+            if (long)
+            {
+                const from = asked.push(0);
+                registers.forEach((value, reg)=>value !== null && asked.push(reg, value));
+                asked[from - 1] = (asked.length - from) / 2;
+            }
             return run(entry, entryTop);
         },
         /** Forms a region that runs again for what its calls were seen to go to (`formAgain`):
@@ -280,8 +311,8 @@ export function createRustFormer({ exports, formed, words, bytes, room, again },
          * @param {number} entry @param {number} entryTop
          * @param {import('./runtime/first-form.js').Again} again
          * @returns {{ taken: boolean, missed: [number, number[], string][] } | null} */
-        again(entry, entryTop, { targets, added, worth, stops }){
-            askAsSaid(how & LIVE, stops, targets);
+        again(entry, entryTop, { targets, added, worth, stops, bases }){
+            askAsSaid(LIVE, stops, targets, bases);
             if (!run(entry, entryTop))
             {
                 return null;
@@ -325,11 +356,11 @@ export function createRustFormer({ exports, formed, words, bytes, room, again },
         /** Forms a region again as its job says, on those pages alone.
          * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form
          * @param {import('./runtime/emit-jobs.js').RelinkJob} job @param {number[]} pages */
-        asSaid(ram, form, { entry, entryTop, stops, targets }, pages){
+        asSaid(ram, form, { entry, entryTop, stops, targets, bases }, pages){
             begin(ram, form);
             around.push((pages.length | ONLY) >>> 0, ...pages, 0);
             codeWords = around.length;
-            askAsSaid(LIVE, stops, targets);
+            askAsSaid(LIVE, stops, targets, bases);
             return run(entry, entryTop);
         },
         /** Holds the region formed last to be emitted when all of the batch are formed: where it

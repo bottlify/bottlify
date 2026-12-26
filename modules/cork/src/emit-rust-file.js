@@ -6,6 +6,8 @@
 
 /** emit-rust-file - the module of the emitter in Rust: where its file is, and who compiles it. */
 
+import { turning } from '@bottlify/cellar/advanced';
+
 /** The module's file, beside this one; a package's build gives it a name with its digest. */
 const FILE = /** @type {{ BOTTLIFY_EMIT_RUST?: string }} */ (import.meta).BOTTLIFY_EMIT_RUST
     ?? './emit-rust.wasm';
@@ -15,7 +17,8 @@ export async function compileFrom(url){
     if (url.protocol === 'file:')
     {
         const { readFile } = await import('node:fs/promises');
-        return WebAssembly.compile(await readFile(url));
+        const bytes = await readFile(url);
+        return turning(WebAssembly.compile(bytes));
     }
     const answer = await fetch(url);
     if (!answer.ok)
@@ -24,8 +27,12 @@ export async function compileFrom(url){
     }
     // Compiled as it comes, its bytes never in the heap; a server that names the file another
     // type is not taken for that.
-    return answer.headers.get('content-type') === 'application/wasm'
-        ? WebAssembly.compileStreaming(answer) : WebAssembly.compile(await answer.arrayBuffer());
+    if (answer.headers.get('content-type') === 'application/wasm')
+    {
+        return turning(WebAssembly.compileStreaming(answer));
+    }
+    const bytes = await answer.arrayBuffer();
+    return turning(WebAssembly.compile(bytes));
 }
 
 /** @type {Promise<WebAssembly.Module> | null} */

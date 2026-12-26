@@ -86,6 +86,12 @@ pub struct Table {
     pub before: u32,
 }
 
+impl Table {
+    pub fn bytes(&self) -> u32 {
+        self.count * if self.wide { 8 } else { 4 }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Region {
     pub entry: u32,
@@ -113,6 +119,11 @@ pub struct Region {
 }
 
 impl Region {
+    /// How long the slot of an import is.
+    pub fn slot_bytes(&self) -> u32 {
+        if self.long { 8 } else { 4 }
+    }
+
     pub fn targets(&self, block: &Block) -> &[u64] {
         &self.targets.t.items()[block.exit.first as usize..][..block.exit.count as usize]
     }

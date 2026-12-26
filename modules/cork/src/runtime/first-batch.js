@@ -389,8 +389,8 @@ export class Batch {
      * @param {number} index */
     byFormer(index){
         const { former, stops } = this;
-        const { entry, entryTop, seam } = /** @type {FirstJob} */ (this.job);
-        if (former === null || !former.first(entry, entryTop, seam))
+        const { entry, entryTop, seam, registers } = /** @type {FirstJob} */ (this.job);
+        if (former === null || !former.first(entry, entryTop, seam, registers))
         {
             return false;
         }
@@ -418,8 +418,7 @@ export class Batch {
     againByFormer(index, again){
         const { former } = this;
         const { entry, entryTop } = /** @type {FirstJob} */ (this.job);
-        const made = former === null || again.bases !== undefined ? null
-            : former.again(entry, entryTop, again);
+        const made = former?.again(entry, entryTop, again) ?? null;
         if (former === null || made === null)
         {
             return false;

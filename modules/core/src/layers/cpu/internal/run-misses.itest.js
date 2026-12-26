@@ -418,18 +418,20 @@ for (const lowCode of [false, true])
     });
 }
 
-test('a region gone to the frame table is flat again once its data is home, and is tried less'
-    + ' often each time it goes back; `tableAfter` 0 keeps every region flat', async()=>{
+test('a region gone to the frame table is tried flat again only where a frame came home since,'
+    + ' less often each time; `tableAfter` 0 keeps every region flat', async()=>{
     /** What a loop of accesses at `rbx` leaves counted, by laps. @param {object} cork
-     * @param {number[]} pointers  each lap's */
-    const laps = async(cork, pointers)=>{
+     * @param {number[]} pointers  each lap's
+     * @param {boolean} [freed]  a frame off the run, none of the loop's, is unmapped after each */
+    const laps = async(cork, pointers, freed = false)=>{
         const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
         const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
             memorySize: 2 ** 30, bits: 64, space: 2 ** 33, trapPort: PORT, entryVector: 0x7000,
             initialStack: START, stack: /** @type {any} */ (THREAD_STACK), closedBelow: FRAME,
             cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1,
                 worker: false, clock: 'virtual', tableWait: 100_000, ...cork } });
-        for (const at of [CODE, NEAR, ABOVE + NEAR, THREAD_STACK[0]])
+        const other = ABOVE + NEAR + 4 * FRAME;
+        for (const at of [CODE, NEAR, ABOVE + NEAR, THREAD_STACK[0], ...freed ? [other] : []])
         {
             assert.ok(h.back(at, at + FRAME));
         }
@@ -452,6 +454,12 @@ test('a region gone to the frame table is flat again once its data is home, and 
                 await h.cork().translatePending();
             }
             seen.push(table());
+            if (freed)
+            {
+                // Gone by the next look, off the run again by the one after.
+                seen.length % 2 === 1 ? h.unback(other, other + FRAME)
+                    : assert.ok(h.back(other, other + FRAME));
+            }
         }
         const { runMisses, flatAgain, tabled, sliceEnds } = h.corkFigures();
         const sum = h.readU32(NEAR) + h.readU32(ABOVE + NEAR);
@@ -460,12 +468,15 @@ test('a region gone to the frame table is flat again once its data is home, and 
         return { seen, runMisses, flatAgain, tabled, sliceEnds };
     };
     const away = ABOVE + NEAR;
-    const home = await laps({}, [away, NEAR, NEAR, NEAR]);
-    assert.deepEqual(home.seen, [true, false, false, false]);
+    const home = await laps({}, [away, NEAR, NEAR, NEAR], true);
+    assert.deepEqual([home.seen[0], home.seen[3]], [true, false]);
     assert.ok(home.sliceEnds.table > 0 && home.sliceEnds.flat > 0, JSON.stringify(home));
-    const never = await laps({}, Array(16).fill(away));
-    assert.ok(never.flatAgain > 1 && never.flatAgain < 5, JSON.stringify(never));
-    const stays = await laps({ tableWait: 0 }, [away, NEAR, NEAR]);
+    const moves = await laps({}, Array(16).fill(away), true);
+    assert.ok(moves.flatAgain > 1 && moves.flatAgain < 5, JSON.stringify(moves));
+    const none = await laps({}, Array(16).fill(away));
+    assert.deepEqual([none.flatAgain, none.tabled, none.runMisses], [0, 1, 8],
+        'made for the table once: what it missed lies where it did');
+    const stays = await laps({ tableWait: 0 }, [away, NEAR, NEAR], true);
     assert.deepEqual(stays.seen, [true, true, true]);
     const flat = await laps({ tableAfter: 0 }, [away, away]);
     assert.deepEqual([flat.seen, flat.tabled], [[false, false], 0]);

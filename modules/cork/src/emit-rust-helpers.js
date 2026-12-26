@@ -34,29 +34,32 @@ function putPrint(words, { hash, quick, length, spans = [[0, length]], masks = [
     words.push(spans.length, ...spans.flat(), masks.length, ...masks);
 }
 
-/** Whether what it does is by a word it was linked with. @param {RuntimeHelper} helper */
-const ofWord = ({ does })=>does === 'gscookie' || does === 'ftol2sse';
+/** Whether what it does is by a word it was linked with, long mode's told from where it lies.
+ * @param {RuntimeHelper} helper */
+const ofWord = ({ does })=>does === 'gscookie' || does === 'gscookie64' || does === 'ftol2sse';
 
 /**
  * Tells the Rust the functions it is to look for, in their order; answers whether it can make
  * calls of all of them. `false` for none: a call is a call.
  * @param {any} exports  the instance's @param {Uint32Array} view  its memory
  * @param {boolean | readonly RuntimeHelper[]} asked  as `formRegion` is given them
+ * @param {32 | 64} [bits]  the process's: those of the other width are none of its
  */
-export function tellHelpers(exports, view, asked){
+export function tellHelpers(exports, view, asked, bits = 32){
     const helpers = asked === true ? RUNTIME_HELPERS : asked || [];
     /** @type {number[]} */
     const words = [];
     let count = 0;
     for (const helper of helpers)
     {
-        if ((helper.bits ?? 32) !== 32)
+        if ((helper.bits ?? 32) !== bits)
         {
             continue;
         }
         const kind = KINDS.get(madeAs(helper));
         const { word = -1, via } = helper;
-        if (kind === undefined || via?.via !== undefined || word < 0 && ofWord(helper))
+        if (kind === undefined || via?.via !== undefined || word < 0 && ofWord(helper)
+            || (helper.wordRip === true) !== (helper.does === 'gscookie64'))
         {
             return false;
         }

@@ -16,12 +16,9 @@ import { once as onceOf } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
-import { Answer, BEFORE, createRustEmitter } from './emit-rust.js';
-import { formRegion } from './region.js';
-import { tellHelpers } from './emit-rust-helpers.js';
-import { opcodeText } from './emit-rust-opcodes.js';
-import { QUICK_BYTES, RUNTIME_HELPERS, fingerprint, kindOfRoutine, maskedFingerprint,
-    routineKinds } from './helpers.js';
+import { BEFORE, createRustEmitter } from './emit-rust.js';
+import { MODE_64, decode } from './decode/decoder.js';
+import { basesBy, formRegion } from './region.js';
 import { ANY_TOP, createEntries } from './runtime/entries.js';
 import { formFirst } from './runtime/first-form.js';
 import { heldTables } from './runtime/held-reader.js';
@@ -37,167 +34,28 @@ import { loadRustEmitter } from './emit-rust-file.js';
 import { rustEmitter } from './emit-rust-told.js';
 import { ROOM as ROOM_WHY, RUST_MOST } from './runtime/emitters.js';
 import { batchOptions, SETS } from './testing/emit-rust.fixture.js';
+import { APART, FLOW_AT, FUNCTIONS, LIVE, MARKS, PLAIN, ROOM, answered, compare, conditioned,
+    flowProgram, formHere, heldWords, keptOf, optionsOf, readerOf, reference, withHelpers,
+} from './testing/emit-rust-forming.fixture.js';
 import { WIDTHS } from './runtime/region-words.js';
 import { sourcesOf, summaryOf } from './runtime/summary.js';
 import { SUMMARY_PARTS } from './runtime/summary-words.js';
 import { builtWords } from './testing/built-words.fixture.js';
 import { random } from './testing/sequences.js';
 import { integerProgram } from './testing/integer-programs.js';
+import { CORPUS, FAR_SWITCH, HOISTED_SWITCHES, MASKED_SWITCHES, OVERWRITTEN_SWITCH, SWITCHES,
+    nested, pool, program, stacked } from './testing/long-machine.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
 const MODULE = await loadRustEmitter();
 
+/** @typedef {import('./testing/emit-rust-forming.fixture.js').Case} Case
+ * @typedef {import('./testing/emit-rust-forming.fixture.js').Under} Under */
+
 /** At least so many of the corpus's regions are taken: raised with each layer, never lowered. */
 const TAKEN = 1081;
 const SEEDS = 1000;
-const CODE_AT = 0x1234, EMITTER_AT = (2 << 20) + 0x4560;
-const MARKS = 1 << 12;
-/** What a translator's thread is given for all of the Rust: forming fits in it. */
-const ROOM = 1 << 20;
-/** The bit of `Asked`'s first word that says the code is read where it runs. */
-const LIVE = 4;
-const PLACES = { code: CODE_AT, marks: 1 << 20 };
-const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt', 'cut',
-    'trap', 'loop', 'fault', 'refused'];
-
 before(placeTestWorkspace);
-
-/** The slot a call of an import's stub goes through. @param {any} last */
-const stubOf = last=>(last?.thunk === undefined ? [] : [last.operands[0].disp]);
-
-/** The calls made as a runtime's routine: the address, which of the dictionary's kinds, its word,
- * and the slot and target of one an import led to. @param {readonly any[]} instructions */
-const routinesOf = instructions=>{
-    const made = instructions.filter(({ helper, thunk })=>helper !== undefined
-        && thunk === undefined);
-    return [...new Set(made.map(({ eip })=>eip))].map(eip=>{
-        const { crt, crtPrecise, crtWord = 0, crtSlot = 0, crtTarget = 0 } =
-            made.find(one=>one.eip === eip && one.op === 'crt') ?? {};
-        return [eip, KINDS_OF_ROUTINES.indexOf(crt === undefined ? '_ftol2'
-            : kindOfRoutine(crt, crtPrecise)), crtWord, crtSlot, crtTarget];
-    });
-};
-const KINDS_OF_ROUTINES = [...routineKinds(RUNTIME_HELPERS).keys()];
-/** @param {readonly any[]} instructions */
-const countedRoutines = instructions=>{
-    const calls = routinesOf(instructions);
-    return calls.length === 0 ? [] : [calls.length, ...calls.flat()];
-};
-
-/** A region as the words of `told.rs`, by the format's description and not by the writer's code.
- * @param {import('./region.js').Region} region */
-const wordsOf = region=>[region.entry, region.blocks.length, ...region.blocks.flatMap(
-    ({ start, end, exit, instructions })=>[start, end, KINDS.indexOf(exit.kind)
-        | (exit.predicted ? 0x100 : 0) | (exit.quiet ? 0x200 : 0)
-        | (stubOf(instructions.at(-1)).length > 0 ? 0x400 : 0)
-        | (routinesOf(instructions).length > 0 ? 0x800 : 0)
-        | exit.targets.reduce((bits, to, k)=>bits | (exit.cold?.includes(to) ? 1 << 16 + k : 0), 0),
-    exit.next, ...countedRoutines(instructions), ...stubOf(instructions.at(-1)),
-    exit.targets.length,
-    ...exit.targets, exit.table?.entries.length ?? 0, ...exit.table === undefined ? []
-        : [exit.table.index, exit.table.address, ...exit.table.entries]])];
-
-/** What a region is formed under, as a run tells it. @typedef {{ maxBlocks: number,
- *     maxBytes: number, stops: number[], shut: number[], marks?: Uint8Array,
- *     callTargets?: Map<number, number[]> }} Under  `marks`:
- *     a byte per four of code, wrapping, not zero where code was jumped to */
-/** @type {Under} */
-const PLAIN = { maxBlocks: 128, maxBytes: 8192, stops: [], shut: [] };
-/** @typedef {{ name: string, code: Uint8Array, at: number, entry: number, top?: number,
- *     under?: Under, beside?: number[],
- *     helpers?: readonly import('./helpers.js').RuntimeHelper[] }} Case
- *     `beside`: where regions that run begin; `helpers`: the runtime's functions, not the usual */
-
-/** @param {Case} asked */
-function reference({ code, at, entry, top = 0, helpers,
-    under: { shut, marks, ...under } = PLAIN })
-{
-    return keptOf(formRegion(address=>code[address - at] ?? 0xf4, entry, { ...under, helpers,
-        translatable: address=>!shut.includes(address >>> 12),
-        ...marks && { ran: address=>marks[address >>> 2 & marks.length - 1] > 0 } }), top);
-}
-
-/** All that is told and kept of a region. @param {import('./region.js').Region} region
- * @param {number} top */
-function keptOf(region, top){
-    const sources = /** @type {{ start: number, bytes: Uint8Array }[]} */ (region.sources);
-    const pages = (/** @type {any} */ set)=>Array.from({ length: set.size }, (_, k)=>set.at(k));
-    return { words: wordsOf(region), bytes: region.bytes, full: region.full === true,
-        moved: region.moved === true, stops: region.stops ?? [],
-        summary: [...summaryOf(region, top)], refused: [...region.refused],
-        hash: region.hash, pages: pages(region.pages), reads: pages(region.reads),
-        granted: pages(region.formable),
-        sources: sources.flatMap(one=>[one.start, one.bytes.length]),
-        sourceBytes: Buffer.concat(sources.map(one=>one.bytes)).toString('hex') };
-}
-
-/** @param {ReturnType<typeof createRustEmitter>} rust */
-function answered({ exports, formed: words, bytes }){
-    exports.tell_kept();
-    const list = (/** @type {number} */ at, by = 1)=>Array.from(new Uint32Array(bytes.buffer,
-        words[at], words[at + 1] * by));
-    const hex = (/** @type {number} */ at)=>words[at].toString(16).padStart(8, '0');
-    return { words: list(Answer.WASM), bytes: words[Answer.BYTES], full: words[Answer.FULL] !== 0,
-        moved: words[4] !== 0, stops: list(5), summary: list(7),
-        refused: [...list(12).reduce((all, opcode)=>all.set(opcodeText(opcode),
-            (all.get(opcodeText(opcode)) ?? 0) + 1), new Map())],
-        hash: hex(Answer.HASH) + hex(Answer.HASH + 1), pages: list(Answer.PAGES),
-        reads: list(Answer.READS), granted: list(Answer.GRANTED),
-        sources: list(Answer.SOURCES, 2),
-        sourceBytes: Buffer.from(bytes.subarray(words[Answer.SOURCE_BYTES],
-            words[Answer.SOURCE_BYTES] + words[Answer.SOURCE_BYTES_LENGTH])).toString('hex') };
-}
-
-/** The held tables as `Held` of `stops.rs` is told them, their mask apart.
- * @param {ReturnType<typeof createEntries>} entries
- * @param {ReturnType<typeof createRegionFacts>} facts @param {ArrayBufferLike} buffer */
-function heldWords(entries, facts, buffer){
-    const { keyMask, keys, rows, facts: pages } = heldTables(entries, facts, buffer);
-    return { mask: keyMask, words: [keys.length, rows.length, pages.length, ...keys, ...rows,
-        ...pages] };
-}
-
-/** Has the Rust form a case, its code and marks put where `places` say, and answers why not.
- * @param {ReturnType<typeof createRustEmitter>} rust @param {Case} asked
- * @param {{ code: number, marks: number }} places
- * @param {[number, number]} [how]  the first two words of `Asked`; under `LIVE` the words that
- *     tell where the code lies are at `places.code` already, as long as `asked.code` */
-function formHere(rust, asked, places, how = [0, 0]){
-    (how[0] & LIVE) === 0 && rust.bytes.set(asked.code, places.code);
-    const { maxBlocks, maxBytes, stops, shut, marks, callTargets } = asked.under ?? PLAIN;
-    marks && rust.bytes.set(marks, places.marks);
-    const words = [...how, maxBlocks, maxBytes, marks ? places.marks : 0,
-        marks ? marks.length - 1 : 0, stops.length, ...stops, shut.length, ...shut,
-        ...[...callTargets ?? []].flatMap(([site, seen])=>[site, seen.length, ...seen])];
-    const at = rust.exports.input(words.length, 0);
-    new Uint32Array(rust.bytes.buffer, at, words.length).set(words);
-    return rust.exports.form_region(places.code, asked.code.length, asked.at, asked.entry,
-        asked.top ?? 0, at, words.length);
-}
-
-/** @param {Iterable<Case>} regions */
-function compare(regions){
-    const pages = Math.ceil((EMITTER_AT + ROOM) / 65536);
-    const rust = createRustEmitter(new WebAssembly.Memory({ initial: pages, maximum: pages,
-        shared: true }), EMITTER_AT, MODULE, ROOM);
-    let taken = 0;
-    /** @type {Record<string, number>} */
-    const left = {};
-    for (const asked of regions)
-    {
-        assert.ok(asked.helpers === undefined || tellHelpers(rust.exports,
-            new Uint32Array(rust.bytes.buffer), asked.helpers), asked.name);
-        if (formHere(rust, asked, PLACES) !== 0)
-        {
-            const why = rust.refusal(rust.formed).replace(/ at .*/, '');
-            left[why] = (left[why] ?? 0) + 1;
-            continue;
-        }
-        assert.deepEqual(answered(rust), reference(asked), asked.name);
-        taken++;
-    }
-    return { taken, left };
-}
 
 test('the corpus: each region it forms is the JavaScript\'s', t=>{
     const { taken, left } = compare(corpus(32));
@@ -242,94 +100,10 @@ test('bytes at random, prefixes and the longer opcodes often: what is refused is
     assert.ok(names.size >= 1000 && names.has(''), `${names.size} opcodes`);
 });
 
-const FUNCTIONS = 48, APART = 0x180, FLOW_AT = 0x401000, SLOTS_AT = FUNCTIONS * APART;
-
-/** Functions some pages apart that call one another, branch near and to far code, and return:
- * what the corpus's small images have little of. @param {number} seed @returns {Case} */
-function flowProgram(seed){
-    const next = random(seed);
-    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
-    const code = new Uint8Array(SLOTS_AT + 4 * FUNCTIONS).fill(0xcc);
-    const u32 = (/** @type {number} */ value)=>[value, value >> 8, value >> 16, value >> 24];
-    for (let slot = 0; slot < FUNCTIONS; slot++)
-    {
-        code.set(u32(pick(8) === 0 ? 0 : FLOW_AT + pick(FUNCTIONS) * APART), SLOTS_AT + 4 * slot);
-    }
-    for (let f = 0; f < FUNCTIONS; f++)
-    {
-        let at = f * APART;
-        const from = at;
-        const put = (/** @type {number[]} */ ...bytes)=>{
-            code.set(bytes, at);
-            at += bytes.length;
-        };
-        const any = ()=>pick(FUNCTIONS) * APART;
-        if (f > 0 && pick(6) === 0)
-        {
-            // An import's stub.
-            put(0xff, 0x25, ...u32(FLOW_AT + SLOTS_AT + 4 * pick(FUNCTIONS)));
-            continue;
-        }
-        for (let left = 1 + pick(f === 0 ? 24 : 9); left > 0; left--)
-        {
-            put(0x40 + pick(4), 0x8b, 0x44, 0x24, 4 * pick(8));
-            const kind = pick(10);
-            const target = kind < 4 ? any() : from;
-            // A near jump may land in an instruction: on other code, or on none.
-            // jcc near ahead, jcc anywhere, call, call through a register, a jump back.
-            kind < 2 ? put(0x0f, 0x80 + pick(16), ...u32(target - at - 6))
-                : kind < 5 ? put(0xe8, ...u32(any() - at - 5))
-                    : kind < 6 ? pick(2) === 0 ? put(0xff, 0xd0)
-                        : put(0xff, 0x15, ...u32(FLOW_AT + SLOTS_AT + 4 * pick(FUNCTIONS)))
-                        : kind < 9 ? put(0x70 + pick(16), pick(6))
-                            : put(0x75, from - at - 2 & 0xff);
-        }
-        pick(5) === 0 ? put(0xe9, ...u32(any() - at - 5)) : put(0xc3);
-    }
-    return { name: `flow${seed}`, code, at: FLOW_AT, entry: FLOW_AT };
-}
-
-/** Regions under conditions of their own: stops at their instructions, blocks and callees, a page
- * no code is formed on, caps that cut them, and a stop where a cap cut.
- * @param {Iterable<Case>} regions @param {number} seed */
-function* conditioned(regions, seed){
-    const next = random(seed);
-    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
-    for (const one of regions)
-    {
-        const form = (/** @type {object} */ under)=>formRegion(
-            address=>one.code[address - one.at] ?? 0xf4, one.entry, under);
-        const plain = form({});
-        const starts = plain.blocks.flatMap(({ start, exit, instructions })=>[start,
-            ...exit.targets, ...instructions.map(({ eip })=>eip)]);
-        const caps = pick(3) === 0 ? { maxBlocks: 1 + pick(40), maxBytes: 1 + pick(150) }
-            : { maxBlocks: 128, maxBytes: 8192 };
-        const cuts = form(caps).blocks.filter(({ exit })=>exit.kind === 'cut').map(({ end })=>end);
-        const stops = Array.from({ length: pick(4) }, ()=>starts[pick(starts.length)]);
-        const page = starts[pick(starts.length)] >>> 12;
-        // Where its indirect calls and far branches were seen to go, or that they were looked at.
-        const sites = plain.blocks.flatMap(({ exit, instructions })=>{
-            const last = instructions.at(-1);
-            const far = exit.kind === 'jcc' || exit.kind === 'indirect' && last?.op === 'call';
-            return far && last !== undefined && pick(2) === 0 ? [{ last, exit }] : [];
-        });
-        const callTargets = new Map(pick(2) === 0 ? [] : sites.map(({ last, exit })=>[last.eip,
-            pick(4) === 0 ? [] : exit.kind === 'jcc' ? [exit.targets[0]]
-                : Array.from({ length: 1 + pick(4) }, ()=>starts[pick(starts.length)])]));
-        // Some of what the region reaches ran, from little of it to nearly all.
-        const share = next();
-        const marks = pick(2) === 0 ? undefined : new Uint8Array(MARKS);
-        marks && starts.forEach(start=>{
-            marks[start >>> 2 & MARKS - 1] = next() < share ? 1 : 0;
-        });
-        yield { ...one, top: pick(8), under: { stops: [...stops, ...cuts],
-            shut: pick(3) === 0 && page !== one.entry >>> 12 ? [page] : [], ...caps,
-            marks, callTargets } };
-    }
-}
-
-const flows = (/** @type {number} */ count)=>Array.from({ length: count },
-    (_, seed)=>flowProgram(seed + 1));
+const flows = (/** @type {number} */ count, /** @type {32 | 64} */ bits = 32)=>
+    Array.from({ length: count }, (_, seed)=>flowProgram(seed + 1, bits));
+/** @param {32 | 64} bits @returns {Iterable<Case>} */
+const images = bits=>Array.from(corpus(bits), one=>({ ...one, bits }));
 
 test('seeded flow over several pages: every region formed alike', ()=>{
     const { taken, left } = compare(flows(600));
@@ -379,6 +153,70 @@ test('callees seen at a call fill the room they have past the caps, and no more'
         code, at: FLOW_AT, entry: FLOW_AT, under: { ...PLAIN, maxBlocks, callTargets } })));
     assert.deepEqual([taken, left], [4, {}]);
 });
+
+/** Programs of long mode's switches, as compilers lay them out and with some bytes changed: tables
+ * by address and from a base, made in the block, once in the region or before it.
+ * @param {number} count @returns {Case[]} */
+function switches64(count){
+    const next = random(64);
+    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+    const at = CORPUS.codeAt;
+    const programs = [SWITCHES, HOISTED_SWITCHES, OVERWRITTEN_SWITCH, MASKED_SWITCHES, FAR_SWITCH]
+        .map(code=>Buffer.from(code, 'hex'));
+    return Array.from({ length: count }, (_, k)=>{
+        const code = Uint8Array.from(programs[k % programs.length]);
+        for (let left = k < programs.length ? 0 : pick(4); left > 0; left--)
+        {
+            code[pick(code.length)] = pick(2) === 0 ? pick(256) : pick(9);
+        }
+        // From any of its instructions: the base is then the program's register's.
+        /** @type {number[]} */
+        const starts = [];
+        for (let eip = at; eip < at + code.length;)
+        {
+            const one = decode(address=>code[address - at] ?? 0xf4, eip, MODE_64);
+            starts.push(eip);
+            eip += 'refused' in one ? 1 : one.length;
+        }
+        return { name: `switches${k}`, code, at, bits: 64, entry: pick(3) === 0 ? at
+            : starts[pick(starts.length)],
+        // The base `HOISTED_SWITCHES` has in r13, whichever register is asked for.
+        under: { ...PLAIN, bases: Array.from({ length: 16 }, (_empty, reg)=>[reg, at + 0xe4]) } };
+    });
+}
+
+test('long mode: images, seeded programs, flow, switches and bytes at random, each region alike',
+    t=>{
+        const met = { switches: 0, wide: 0, before: 0, bases: 0, far: 0, cut: 0, predicted: 0 };
+        const parts = pool(), next = random(6464);
+        const programs = Array.from({ length: 600 }, (_, k)=>[program(parts, k + 1, 60),
+            nested(parts, k + 1), stacked(parts, k + 1, 40)]).flat().map(({ text, code })=>
+            /** @type {Case} */ ({ name: text, code: Uint8Array.from(Buffer.from(code, 'hex')),
+                at: CORPUS.codeAt, entry: CORPUS.codeAt, bits: 64 }));
+        const bytes = Array.from({ length: 20_000 }, (_, k)=>/** @type {Case} */ ({
+            name: `bytes${k}`, code: Uint8Array.from({ length: 48 }, (__, n)=>(n === 0 && k % 2
+                ? 0x40 + next() * 16 : next() * 256)), at: 0x80000, entry: 0x80000, bits: 64 }));
+        const plain = [...images(64), ...programs, ...flows(600, 64), ...switches64(2000)];
+        const regions = [...plain, ...bytes, ...[1, 2, 3].flatMap(seed=>
+            [...conditioned(plain, seed)])];
+        const { left } = compare(regions);
+        assert.deepEqual(left, {});
+        for (const one of regions)
+        {
+            const region = formRegion(readerOf(one), one.entry, optionsOf(one));
+            const exits = region.blocks.map(({ exit })=>exit);
+            const tables = exits.flatMap(({ table })=>table ?? []);
+            met.switches += tables.length > 0 ? 1 : 0;
+            met.wide += tables.some(({ entrySize })=>entrySize === 8) ? 1 : 0;
+            met.before += tables.some(({ before: at })=>at !== undefined) ? 1 : 0;
+            met.bases += tables.length > 0 && region.bases !== undefined ? 1 : 0;
+            met.far += exits.some(({ targets })=>targets.some(to=>to < 0 || to >= 2 ** 32)) ? 1 : 0;
+            met.cut += exits.some(({ kind })=>kind === 'cut') ? 1 : 0;
+            met.predicted += exits.some(({ predicted })=>predicted) ? 1 : 0;
+        }
+        t.diagnostic(`${regions.length} regions, ${JSON.stringify(met)}`);
+        assert.ok(Object.values(met).every(count=>count >= 50), JSON.stringify(met));
+    });
 
 test('a summary: starts that do nothing, what goes through esp, the tops calls are made at', ()=>{
     const jumps = (/** @type {number} */ count, /** @type {number[]} */ ...end)=>
@@ -456,77 +294,40 @@ function switchLoop(maxBlocks, apart, stops){
         beside: [FLOW_AT + LOOP], under: { ...PLAIN, maxBlocks, stops } };
 }
 
-/** A program some of whose functions are a runtime's: each told by a print of one of the shapes the
- * dictionary has - whole, or its spans some bytes apart, some of them masked, its first bytes
- * looked at first, told apart by the code a displacement in it leads to, with a word it was linked
- * with - and one or two that are not there for each that is.
- * @param {Case} one @param {(n: number) => number} pick */
-function withHelpers(one, pick){
-    const kinds = [...routineKinds(RUNTIME_HELPERS).values()];
-    const read = (/** @type {number} */ address)=>one.code[address - one.at] ?? 0;
-    const print = (/** @type {number} */ from)=>{
-        const spans = [[0, 1 + pick(40)]];
-        pick(3) === 0 && spans.push([spans[0][1] + 1 + pick(4), 1 + pick(12)]);
-        const masks = pick(2) === 0 ? []
-            : Array.from({ length: 1 + pick(4) }, ()=>pick(spans[0][1]))
-                .sort((a, b)=>a - b).filter((at, i, all)=>at !== all[i - 1]);
-        const head = [[0, Math.min(QUICK_BYTES, spans[0][1])]];
-        return { spans, masks, hash: maskedFingerprint(read, from, spans, masks),
-            quick: maskedFingerprint(read, from, head, masks) };
-    };
-    const helpers = Array.from({ length: 1 + pick(9) }, (_, k)=>{
-        const from = one.at + APART * pick(FUNCTIONS);
-        const { name, does, lead, body, precise } = kinds[pick(kinds.length)];
-        const its = { name: does === undefined ? name : `own ${k}`, does, lead, body, precise,
-            // What these two do is by that word.
-            ...does === 'gscookie' || does === 'ftol2sse' || pick(3) === 0
-                ? { word: pick(30) } : {} };
-        const { spans, masks, hash, quick } = print(from);
-        const told = pick(2) === 0
-            ? { length: spans[0][1], hash: fingerprint(read, from, spans[0][1]) }
-            : { spans, masks, hash, quick, length: spans[spans.length - 1][0]
-                + spans[spans.length - 1][1] };
-        const at = pick(20), to = from + at + 4 + new DataView(Uint8Array.from([0, 1, 2, 3],
-            n=>read(from + at + n)).buffer).getInt32(0, true);
-        const offset = pick(3);
-        const via = pick(4) > 0 || !('quick' in told) ? {}
-            : { via: { ...print(to + offset), at, offset, name: 'to', length: 0 } };
-        return /** @type {any} */ ({ ...its, ...told, ...via,
-            ...pick(4) === 0 ? { hash: '0123456789abcdef' } : {} });
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`calls of a runtime's functions, by their prints: each alike, ${bits} bits`, t=>{
+        const next = random(515);
+        const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+        const met = { regions: 0, direct: 0, slot: 0, stub: 0, word: 0, body: 0, cut: 0 };
+        const cases = [...conditioned(flows(2500, bits), 31)].map(one=>withHelpers(one, pick));
+        const { left } = compare(cases);
+        assert.deepEqual(left, {});
+        for (const one of cases)
+        {
+            const { blocks } = formRegion(readerOf(one), one.entry, optionsOf(one));
+            const made = blocks.flatMap(({ instructions })=>instructions)
+                .filter(({ helper, thunk })=>helper !== undefined && thunk === undefined);
+            met.regions += made.length > 0 ? 1 : 0;
+            met.direct += made.some(({ op, crtSlot })=>op === 'crt' && crtSlot === undefined)
+                ? 1 : 0;
+            met.slot += made.some(({ crtSlot, stub })=>crtSlot !== undefined && !stub) ? 1 : 0;
+            met.stub += made.some(({ stub })=>stub !== undefined) ? 1 : 0;
+            met.word += made.some(({ crtWord })=>crtWord !== undefined) ? 1 : 0;
+            met.body += made.some(({ op })=>op !== 'crt') ? 1 : 0;
+            met.cut += made.length > 0 && blocks.some(({ exit })=>exit.kind === 'cut') ? 1 : 0;
+        }
+        t.diagnostic(JSON.stringify(met));
+        // Long mode's have no body: each is an operation of its own.
+        bits === 64 && (met.body += 15);
+        assert.ok(Object.values(met).every(count=>count >= 15), JSON.stringify(met));
     });
-    helpers.splice(pick(helpers.length), 0, ...pick(2) === 0 ? RUNTIME_HELPERS : []);
-    return { ...one, helpers };
 }
 
-test('calls of a runtime\'s functions, by their prints: each region alike', t=>{
-    const next = random(515);
-    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
-    const met = { regions: 0, direct: 0, slot: 0, stub: 0, word: 0, body: 0, cut: 0 };
-    const cases = [...conditioned(flows(2500), 31)].map(one=>withHelpers(one, pick));
-    const { left } = compare(cases);
-    assert.deepEqual(left, {});
-    for (const { code, at, entry, helpers, under } of cases)
-    {
-        const { shut, marks, ...given } = /** @type {Under} */ (under);
-        const { blocks } = formRegion(address=>code[address - at] ?? 0xf4, entry, { ...given,
-            helpers, translatable: address=>!shut.includes(address >>> 12),
-            ...marks && { ran: address=>marks[address >>> 2 & marks.length - 1] > 0 } });
-        const made = blocks.flatMap(({ instructions })=>instructions)
-            .filter(({ helper, thunk })=>helper !== undefined && thunk === undefined);
-        met.regions += made.length > 0 ? 1 : 0;
-        met.direct += made.some(({ op, crtSlot })=>op === 'crt' && crtSlot === undefined) ? 1 : 0;
-        met.slot += made.some(({ crtSlot, stub })=>crtSlot !== undefined && !stub) ? 1 : 0;
-        met.stub += made.some(({ stub })=>stub !== undefined) ? 1 : 0;
-        met.word += made.some(({ crtWord })=>crtWord !== undefined) ? 1 : 0;
-        met.body += made.some(({ op })=>op !== 'crt') ? 1 : 0;
-        met.cut += made.length > 0 && blocks.some(({ exit })=>exit.kind === 'cut') ? 1 : 0;
-    }
-    t.diagnostic(JSON.stringify(met));
-    assert.ok(Object.values(met).every(count=>count >= 15), JSON.stringify(met));
-});
-
-test('formed for the first time beside regions that run: the same stops, and the same region',
-    async t=>{
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test('formed for the first time beside regions that run: the same stops, and the same region, '
+        + `${bits} bits`, async t=>{
         const run = /** @type {any} */ (await createMemory({ memory: { hot: 64 << 20 } }));
         const entries = createEntries({ run });
         const facts = createRegionFacts(run);
@@ -539,20 +340,22 @@ test('formed for the first time beside regions that run: the same stops, and the
             apart=>Array.from({ length: 8 }, (_, k)=>switchLoop(most, apart,
                 k < 4 ? [] : [FLOW_AT + 32 + 8 * (k - 3)]))));
         const met = { held: 0, unmet: 0, both: 0 };
-        for (const one of [...loops, ...conditioned([...corpus(32), ...flows(400)], 21),
-            ...conditioned([...corpus(32), ...flows(400)], 22)])
+        const mode = bits === 64 ? { mode: MODE_64 } : {};
+        for (const one of [...bits === 32 ? loops : [...conditioned(switches64(600), 23)],
+            ...conditioned([...images(bits), ...flows(400, bits)], 21),
+            ...conditioned([...images(bits), ...flows(400, bits)], 22)])
         {
-            const { shut, marks, stops, ...under } = /** @type {Under} */ (one.under);
+            const { marks, stops } = /** @type {Under} */ (one.under);
             const top = one.top ?? 0;
-            const read = (/** @type {number} */ address)=>one.code[address - one.at] ?? 0xf4;
-            const translatable = (/** @type {number} */ address)=>!shut.includes(address >>> 12);
+            const read = readerOf(one);
+            const { ran: ranHere, baseOf, ...under } = optionsOf(one);
             // Others run: regions from starts of this one, at its top, another or whichever.
-            const starts = formRegion(read, one.entry).entries;
+            const starts = formRegion(read, one.entry, mode).entries;
             const beside = one.beside
                 ?? Array.from({ length: pick(4) }, ()=>starts[pick(starts.length)]);
             const others = beside.map((/** @type {number} */ begun)=>{
                 const region = formRegion(read, begun,
-                    { maxBlocks: 1 + pick(one.beside === undefined ? 40 : 2) });
+                    { ...mode, maxBlocks: 1 + pick(one.beside === undefined ? 40 : 2) });
                 const at = facts.put(summaryOf(region, top), builtWords({}), 0);
                 const its = [top, ANY_TOP, pick(8)][pick(3)];
                 const slots = region.entries.filter(start=>entries.entryOf(start, its) < 0)
@@ -564,19 +367,20 @@ test('formed for the first time beside regions that run: the same stops, and the
             new Uint32Array(run.memory.buffer, told, words.length + 1).set([mask, ...words]);
             const switchOnce = pick(2) === 0;
             const seam = stops[0];
-            const wanted = formFirst({ seen: marks === undefined ? null
-                : address=>marks[address >>> 2 & marks.length - 1] > 0,
-            running: { holderAt: entries.holderAt, holds: facts.holds, switchOnce },
-            form: ({ stops: given, ran })=>formRegion(read, one.entry, { ...under, translatable,
-                stops: given, ...ran && { ran } }) }, top, seam);
+            const wanted = formFirst({ seen: ranHere ?? null,
+                running: { holderAt: entries.holderAt, holds: facts.holds, switchOnce },
+                form: ({ stops: given, ran, bases }, first)=>formRegion(read, one.entry, { ...under,
+                    stops: given, ...ran && { ran }, ...bases !== undefined
+                        ? { baseOf: basesBy(bases) } : first && baseOf && { baseOf } }) },
+            top, seam);
             const { unrun, held } = wanted;
-            const why = formHere(rust, { ...one, under: { shut, marks, ...under,
-                stops: seam === undefined ? [] : [seam] } }, places,
+            const why = formHere(rust, { ...one, under: { .../** @type {Under} */ (one.under),
+                marks, stops: seam === undefined ? [] : [seam] } }, places,
             [1 | (switchOnce ? 2 : 0), told]);
             assert.equal(why, 0, one.name);
             assert.deepEqual([rust.formed[9], rust.formed[10]], [unrun.length, held.length],
                 one.name);
-            assert.deepEqual(answered(rust), keptOf(wanted.region, top), one.name);
+            assert.deepEqual(answered(rust), keptOf(wanted.region, top, bits), one.name);
             met.held += held.length > 0 ? 1 : 0;
             met.unmet += unrun.length > 0 ? 1 : 0;
             met.both += held.length > 0 && unrun.length > 0 ? 1 : 0;
@@ -588,6 +392,7 @@ test('formed for the first time beside regions that run: the same stops, and the
         t.diagnostic(JSON.stringify(met));
         assert.ok(Object.values(met).every(count=>count >= 50), JSON.stringify(met));
     });
+}
 
 test('read where it runs, through frames, closed pages, stubs and stacks: each region alike', t=>{
     const layout = ownLayout({ ramSize: 16 << 20, hashSlots: 1 << 12 });
@@ -744,23 +549,28 @@ function readsAll(got, wanted){
         ...got.summary.slice(mine.from + mine.length)]);
 }
 
-test('a translator\'s batch: what is told of its regions, its module and rows are the same',
-    async t=>{
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test('a translator\'s batch: what is told of its regions, its module and rows are the same, '
+        + `${bits} bits`, async t=>{
         const run = /** @type {any} */ (await createMemory({ memory: { hot: 64 << 20 } }));
         const entries = createEntries({ run });
         const facts = createRegionFacts(run);
-        const ram = { buffer: run.memory.buffer, tables: 0, mmu: run.place(1 << 18),
-            pageFlags: run.place(1 << 20),
+        const ram = { buffer: run.memory.buffer, tables: 0, mmu: run.place(1 << 19),
+            pageFlags: run.place(1 << 21),
             entryBytes: undefined, ramBase: run.place(5 << 20), codeBase: 0, pages: [] };
         const [seenAt, bitsAt, claimsAt] = [1 << 12, 1 << 17, 1 << 16].map(size=>run.place(size));
         const emitterIn = (/** @type {number} */ room)=>
-            rustEmitter(run.memory, run.place(room), MODULE, { room, guest: true });
+            rustEmitter(run.memory, run.place(room), MODULE, { room, guest: true,
+                widths: [bits] });
         const rust = emitterIn(RUST_MOST);
         const buffer = ram.buffer = run.memory.buffer;
         const bytes = new Uint8Array(buffer);
         let next = random(4242);
         const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
-        const { layout, features, options, job } = batchOptions(SETS[0]);
+        const long = bits === 64, mode = long ? { mode: MODE_64 } : {};
+        const { layout: usual, features, options, job } = batchOptions(SETS[0]);
+        const layout = long ? ownLayout({ ramSize: 16 << 20, ramBase: 0, bits }) : usual;
         const met = { made: 0, covered: 0, nothing: 0, brought: 0, unrun: 0, held: 0, stubs: 0,
             unformed: 0, again: 0, missed: 0, refused: 0, empty: 0 };
         /** By arm, the regions it formed once more to emit them. @type {Map<any, number>} */
@@ -776,16 +586,23 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
             {
                 // Each fifth a loop round a switch, the loop held by a region of a block or two.
                 const most = seed % 5 === 0 ? 1 + pick(20) : 128;
-                const { code, at, beside } = most < 128 ? switchLoop(most, 1 + pick(16), [])
-                    : /** @type {Case} */ (flowProgram(seed));
+                const { code, at, beside, under } = most < 128 && !long
+                    ? switchLoop(most, 1 + pick(16), [])
+                    : /** @type {Case} */ (flowProgram(seed, bits));
+                // Its code past the first 4 GiB, by the tables of there.
+                ram.codeBase = long && seed % 2 === 0 ? 2 ** 32 : 0;
+                const flagsAt = ram.pageFlags + ram.codeBase / 4096;
+                const registers = long ? Array.from({ length: 16 }, (_, reg)=>
+                    under?.bases?.find(([one])=>one === reg)?.[1] ?? null) : undefined;
                 // Each third finds a runtime's functions among its own.
-                const form = { maxBlocks: most, leafCalls: true, ...seed % 3 > 0 ? {}
-                    : { helpers: withHelpers({ name: '', code, at, entry: at }, pick).helpers } };
+                const form = { ...mode, maxBlocks: most, leafCalls: true, ...seed % 3 > 0 ? {}
+                    : { helpers: withHelpers({ name: '', code, at, entry: at, bits },
+                        pick).helpers } };
                 bytes.set(code, ram.ramBase + at);
                 const first = at >>> 12, count = (code.length >>> 12) + 1;
                 for (let page = first; page < first + count; page++)
                 {
-                    bytes[ram.pageFlags + page] = pick(12) === 0 ? PageFlag.VOLATILE : 0;
+                    bytes[flagsAt + page] = pick(12) === 0 ? PageFlag.VOLATILE : 0;
                 }
                 const start = ()=>(beside === undefined ? at + APART * pick(FUNCTIONS) : at);
                 for (let k = 0; k < 1 << 12; k++)
@@ -796,20 +613,21 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                 const slots = Array.from({ length: beside?.length ?? pick(6) }, (_, k)=>{
                     const region = formRegion(address=>code[address - at] ?? 0,
                         beside?.[k] ?? start(),
-                        { maxBlocks: beside === undefined ? 128 : 1 + pick(2) });
+                        { ...mode, maxBlocks: beside === undefined ? 128 : 1 + pick(2) });
                     const place = facts.put(summaryOf(region, 0), builtWords({}), 0);
                     const its = region.entries.filter(one=>entries.entryOf(one, ANY_TOP) < 0)
                         .map((one, i)=>entries.add(one, ()=>0, i, ANY_TOP));
                     its.forEach(slot=>entries.hold(slot, place));
                     return { its, place };
                 });
-                const jobs = Array.from({ length: 1 + pick(10) }, ()=>({ ...job,
+                const jobs = Array.from({ length: 1 + pick(10) }, ()=>({ ...job, registers,
                     entry: start() + (pick(8) === 0 ? pick(40) : 0),
                     entryTop: pick(3) === 0 ? pick(8) : 0, checked: pick(2) === 0,
                     ...pick(6) === 0 ? { seam: start() } : {} }));
                 // Some run, and are formed again for where their calls were seen to go.
                 const running = jobs.filter(()=>pick(4) === 0).map(one=>{
-                    const { blocks } = formRegion(address=>code[address - at] ?? 0, one.entry);
+                    const { blocks } = formRegion(address=>code[address - at] ?? 0, one.entry,
+                        mode);
                     const places = blocks.flatMap(({ start: from, exit })=>[from, ...exit.targets]);
                     const sites = blocks.flatMap(({ exit, instructions })=>
                         (exit.kind === 'indirect' || exit.kind === 'call' || exit.kind === 'jcc')
@@ -880,6 +698,22 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
                 });
             }
         };
+        if (long)
+        {
+            // None is emitted in Rust yet: the JavaScript emits what was formed here.
+            // One that holds none forms each again as its job says, and comes as far with it.
+            const bare = emitterIn(RUST_MOST);
+            bare.former.hold = ()=>0;
+            play([rust, bare], ()=>{});
+            assert.equal(again.get(rust), 0, 'each formed once');
+            assert.ok(Number(again.get(bare)) >= 1000, 'each formed again');
+            assert.deepEqual([...bare.told.why], [...rust.told.why], 'and the same');
+            const formed = [...rust.told.why].filter(([why])=>!/^(long mode|shape)/.test(why));
+            assert.deepEqual(formed, [], 'each formed here');
+            t.diagnostic(JSON.stringify(met));
+            assert.ok(Object.values(met).every(count=>count >= 20), JSON.stringify(met));
+            return;
+        }
         // The code is written once all are formed: those held are emitted as they were then, and
         // none is formed again.
         play([rust], (_, at, length)=>{
@@ -915,3 +749,4 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
         assert.ok(Object.values(met).every(count=>count >= 20), JSON.stringify(met));
         assert.deepEqual([...rust.told.why], [['shape', met.empty]], 'only those with no code');
     });
+}
