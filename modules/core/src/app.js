@@ -4031,8 +4031,8 @@ function firstMachine({ machine, memorySize = 0, executable }){
  */
 async function startApp(options, onFailure){
     const runMachine = firstMachine(options);
-    options = { ...options, cork: withEmitter(options.cork,
-        /** @type {any} */ (options.cpu)?.stretch === true) };
+    const stretch = /** @type {any} */ (options.cpu)?.stretch === true;
+    options = { ...options, cork: withEmitter(options.cork, stretch) };
     // The Windows the program was made for where the run names none, chosen once for
     // the whole run, so a process it starts runs on the same one.
     /** @type {{ windows: any, because: string, raised?: string }} */
@@ -4100,6 +4100,8 @@ async function startApp(options, onFailure){
     const turn = /** @type {() => Promise<void>} */ (turnBell.turn);
     const nap = napOn(turnBell);
     options = { ...options, run, turn, nap, ...options.onRunMemory?.(run, turn, nap) };
+    // A starter hands the translator's settings back as it had them, with its bell: named again.
+    options.cork = withEmitter(options.cork, stretch);
     // The run's graphics worker joins its memory as every worker of the run does, over a
     // link its frames come back on, which the devices are handed with it.
     if (!options.system && !options.device?.link

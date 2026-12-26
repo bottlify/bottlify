@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../app.js';
 import { threadsProgram } from '../../../../tools/fixtures/threads-program.mjs';
 import { SETTINGS } from '../../../cork/src/runtime/settings.js';
-import { withEmitter } from './cork-emitter.js';
+import { emitByRustHere, withEmitter } from './cork-emitter.js';
 
 /** What decides who emits, or whether anyone does; what takes an address or a routine; and what
  * no run is made with. */
@@ -77,4 +77,31 @@ test('a setting the Rust does not answer to is one that brings the emitter in Ja
             }
         }
         assert.ok(tried > 30, `${tried} settings tried`);
+    });
+
+test('the emitter chosen stays chosen where a starter hands the settings back with its own',
+    { timeout: 60_000 }, async()=>{
+        emitByRustHere();
+        let app;
+        try
+        {
+            app = await createApp({ executable: threadsProgram({ rounds: 0x7fffffff, threads: 2,
+                turns: 1 << 16 }), windows: 'winxp', imagePath: 'C:\\program.exe',
+            cpu: { cores: 1 }, onRunMemory: ()=>({ cork: { config: { hotThreshold: 2 } } }) });
+            app.run({ maxTurns: Infinity }).catch(()=>{});
+            const until = performance.now() + 20_000;
+            let taken = 0;
+            while (taken === 0)
+            {
+                assert.ok(performance.now() < until, 'the Rust emits in 20 s');
+                await new Promise(resolve=>setTimeout(resolve, 10));
+                taken = (await app.diagnostics()).find((/** @type {any} */ layer)=>
+                    layer.name === 'cpu').metrics.cork.emitters?.taken.regions ?? 0;
+            }
+        }
+        finally
+        {
+            emitByRustHere(false);
+            await app?.dispose();
+        }
     });
