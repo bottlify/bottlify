@@ -130,7 +130,7 @@ export function createTestMachine(given = {}){
     const bytes = ()=>new Uint8Array(memory.buffer);
     const found = { ...features(), ...given.features };
     // Where the range lies, where the regions carry it as their last parameter.
-    const rangeParam = widthOf(emitLayout, found).range === undefined ? undefined
+    const rangeParam = widthOf(emitLayout).range === undefined ? undefined
         : translatedFor.place ?? 0;
     // The function table and the entry hash a runtime keeps, so a program
     // run through `runProgram` transfers between its regions as the

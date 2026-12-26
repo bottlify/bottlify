@@ -51,11 +51,10 @@ const NONE = [];
  * the host's features and the settings that change the code it emits -- a
  * store taken with other ones must not answer.
  *
- * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
- *     armHost?: boolean }} features
+ * @param {{ tailCalls: boolean, defaultNaNNegative?: boolean, armHost?: boolean }} features
  * @param {string} variant  the emitting settings, as the runtime names them
  */
-const flagsOf = (features, variant)=>(features.simd ? 's' : '-') + (features.tailCalls ? 't' : '-')
+const flagsOf = (features, variant)=>(features.tailCalls ? 't' : '-')
     + (features.defaultNaNNegative ? 'n' : '-') + (features.armHost ? 'a' : '') + variant;
 
 /**

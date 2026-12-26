@@ -50,7 +50,7 @@ export function leftFor(context){
     {
         return 'layout';
     }
-    if (!context.features.simd || context.hash && context.callReturn !== true)
+    if (context.hash && context.callReturn !== true)
     {
         return 'host';
     }

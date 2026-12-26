@@ -123,8 +123,7 @@ export const NOT_COMPARED = {
     timings: 'how long it took',
     room: 'every batch is given room: its own case, `dirtyRoom`',
     progress: 'every batch is told of: compared as the order of its jobs',
-    simd: 'the first makes invalid modules on a host without it, where x87 and MMX meet'
-        + ' (fxch st(1); cvttps2pi mm1, xmm1)',
+    simd: 'an engine without it is refused: its own case, `refusedBatches`',
 };
 
 /** Room that holds others' bytes, as a run lends it: never read before it is written. */
@@ -181,6 +180,8 @@ export function refusedBatches(){
     const bare = { ...HOST, simd: false };
     return [
         { name: '64 bits with no SIMD', bits: 64, jobs, layout: wide.layout, features: bare,
+            options: USUAL, throws: true },
+        { name: '32 bits with no SIMD', bits: 32, jobs, layout: alone.layout, features: bare,
             options: USUAL, throws: true },
         { name: 'a layout with no place for the flags', bits: 32, jobs, features: HOST,
             layout: { ...alone.layout, flagRecord: undefined }, options: USUAL, throws: true },

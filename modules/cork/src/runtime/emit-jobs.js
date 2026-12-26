@@ -78,7 +78,7 @@ import { NoTables } from '../emit/workspace.js';
  * @param {Set<string>} leaveOut
  */
 function contextKey(layout, features, options, leaveOut){
-    return JSON.stringify([layout.id ?? layout, features.simd, features.tailCalls,
+    return JSON.stringify([layout.id ?? layout, features.tailCalls,
         features.defaultNaNNegative === true, features.armHost === true,
         options.hash === true, options.memory?.shared === true, options.memory?.maxPages,
         options.trapPort ?? null, options.countTransfers === true, options.blockProfile === true,

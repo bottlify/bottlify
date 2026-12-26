@@ -154,7 +154,7 @@ test('a place moved under the translated code is another layout, whose code is a
     const { id, ...fields } = layout;
     assert.equal(layoutId(fields), id);
     /** @param {string} of */
-    const keyOf = of=>cacheKeys({ version: 1, features: { simd: true, tailCalls: true },
+    const keyOf = of=>cacheKeys({ version: 1, features: { tailCalls: true },
         layoutId: of, bundleId: 'b' })(0x401000, 'r');
     let moved = 0;
     /** Every number of the places, moved alone. @param {any} of @param {string[]} path */

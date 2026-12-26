@@ -254,11 +254,6 @@ function emitForm(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands } = instruction;
     const dst = operands[0], src = operands[1], imm = operands[2];
-    if (!e.context.features.simd)
-    {
-        return false;
-    }
-
     const isMm = dst?.kind === 'mm' || src?.kind === 'mm';
 
     switch (op)

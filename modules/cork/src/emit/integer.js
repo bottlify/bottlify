@@ -4643,7 +4643,6 @@ function shortString(e, instruction){
     const esi = registerLocal(e, 6);
     const edi = registerLocal(e, 7);
     const movs = op === 'movs';
-    const simd = e.context.features.simd;
     // Each condition a branch to the bulk path of its own: one value of them
     // all was a flag made of every test, each time.
     e.open('bulk', EMPTY);
@@ -4678,13 +4677,13 @@ function shortString(e, instruction){
         b.localGet(registerLocal(e, 0));
         mask(e, size);
         b.op(I64.extendU).i64const(lanes).op(I64.mul).localSet(Local.t64);
-        if (simd && bytes >= 16)
+        if (bytes >= 16)
         {
             b.localGet(Local.t64).simd(SIMD.i64x2Splat).localSet(e.vecTempLocal(0));
         }
     }
     let at = 0;
-    const vectors = simd ? bytes - bytes % 16 : 0;
+    const vectors = bytes - bytes % 16;
     // Each run lies on its pointer's page, so in its frame: each pointer placed once.
     const to = placedPointer(e, edi, 'to');
     const from = movs ? placedPointer(e, esi, 'from') : -1;

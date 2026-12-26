@@ -1828,29 +1828,26 @@ export class RegionEmitter extends Reused {
         /** The v128 scratch locals the code names, as bits (`vecTempLocal`). */
         this.vecTemps = 0;
         this.entryTop = entryTop;
-        if (context.features.simd)
+        for (let k = 0; k < 3; k++)
         {
-            for (let k = 0; k < 3; k++)
-            {
-                this.localTypes.push(ValType.v128);
-            }
-            for (let k = 0; k < this.width.upper.length; k++)
-            {
-                this.localTypes.push(this.width.upper[k]);
-            }
-            const { xmm, mm } = this.use;
-            for (let k = 0; k < xmm.length; k++)
-            {
-                this.xmmLocals.set(xmm[k], this.localTypes.length + STATE_PARAMS);
-                this.localTypes.push(ValType.v128);
-            }
-            // Mixed code can reach any mantissa through the x87 stack.
-            const mixed = this.x87Plan?.hasMmx === true;
-            for (let k = 0; k < (mixed ? 8 : mm.length); k++)
-            {
-                this.mmLocals.set(mixed ? k : mm[k], this.localTypes.length + STATE_PARAMS);
-                this.localTypes.push(ValType.i64);
-            }
+            this.localTypes.push(ValType.v128);
+        }
+        for (let k = 0; k < this.width.upper.length; k++)
+        {
+            this.localTypes.push(this.width.upper[k]);
+        }
+        const { xmm, mm } = this.use;
+        for (let k = 0; k < xmm.length; k++)
+        {
+            this.xmmLocals.set(xmm[k], this.localTypes.length + STATE_PARAMS);
+            this.localTypes.push(ValType.v128);
+        }
+        // Mixed code can reach any mantissa through the x87 stack.
+        const mixed = this.x87Plan?.hasMmx === true;
+        for (let k = 0; k < (mixed ? 8 : mm.length); k++)
+        {
+            this.mmLocals.set(mixed ? k : mm[k], this.localTypes.length + STATE_PARAMS);
+            this.localTypes.push(ValType.i64);
         }
         /** The x87 emission state: the tracker's states per block and the locals. */
         this.x87 = prepareX87(this, entryTop, checked, this.x87Plan);
@@ -2420,7 +2417,7 @@ export class RegionEmitter extends Reused {
      * of a tab a byte of it, where one its interpreter takes costs 1.2.
      */
     dropVecTemps(){
-        for (let which = 0; this.context.features.simd && which < 3; which++)
+        for (let which = 0; which < 3; which++)
         {
             if ((this.vecTemps & 1 << which) === 0)
             {

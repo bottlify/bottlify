@@ -1566,6 +1566,7 @@
   "cork/src/wasm/calls.js",
   "cork/src/wasm/encoder.js",
   "cork/src/wasm/local-set.js",
+  "cork/src/wasm/need-simd.js",
   "cork/src/wasm/simd.js",
   "cork/src/wasm/types.js",
   "cork/src/whole.js"
@@ -1705,6 +1706,7 @@
   "cork/src/wasm/calls.js",
   "cork/src/wasm/encoder.js",
   "cork/src/wasm/features.js",
+  "cork/src/wasm/need-simd.js",
   "cork/src/wasm/shared-import.js",
   "cork/src/wasm/types.js",
   "cork/src/whole.js"
@@ -1765,6 +1767,7 @@
   "cork/src/runtime/translator-rust.worker.js",
   "cork/src/runtime/word-runs.js",
   "cork/src/wasm/calls.js",
+  "cork/src/wasm/need-simd.js",
   "cork/src/wasm/types.js",
   "cork/src/whole.js"
  ]

@@ -12,6 +12,7 @@
 import { flatLayout, mmuAt as mmuFrom, Tables, tablesSize } from '../runtime/layout.js';
 import { widthOf } from './width.js';
 import { shutTo } from '../runtime/pages.js';
+import { needSimd } from '../wasm/need-simd.js';
 
 /** @typedef {import('./region.js').ModuleContext} ModuleContext */
 
@@ -32,7 +33,7 @@ export function moduleUnder(given, features, memory,
         markBlocks = false, crossTailCalls = true, checkTransfers = false })
 {
     const layout = flat ? flatLayout(given) : given;
-    const width = widthOf(layout, features);
+    const width = widthOf(layout);
     // A region keeps the record between regions and takes the registers a
     // transfer carries as parameters: a layout with no place for the record
     // has none of the state a region leaves in the block.
@@ -40,11 +41,7 @@ export function moduleUnder(given, features, memory,
     {
         throw new Error('emit: a layout needs a flag record');
     }
-    // Long mode's emitter keeps the vector scratch before its upper registers.
-    if (width.bits === 64 && !features.simd)
-    {
-        throw new Error('emit: a 64-bit layout needs SIMD');
-    }
+    needSimd(features);
     // At least the guest's RAM, which every memory a module is given holds: the host's
     // compiler then knows a constant address inside it in bounds, and compares a word there
     // in place, where with one page it loaded the word as well (a switch's table entry, x64).

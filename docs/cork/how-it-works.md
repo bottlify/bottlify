@@ -159,7 +159,7 @@ Where the program's addresses go through a frame table to a RAM (Bottlify's defa
 its own range, and nothing of cork's lies in the program's space. A run puts that range wherever
 its memory has room, so a translation is made for the range at 0 (`placedLayout`): each address
 in it is an offset from where the range lies. A region function takes that place as its last
-parameter (`Width.range`, in place of carrying ebx, where the host has SIMD), so it stays in a
+parameter (`Width.range`, in place of carrying ebx), so it stays in a
 register across calls and transfers; what has no such parameter reads the module's first global
 (`RANGE_IMPORT`). The bytes, the key they are stored under and the compiled code
 are the same in every run and every process: a module is compiled from the store's bytes where
