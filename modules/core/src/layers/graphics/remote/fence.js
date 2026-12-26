@@ -109,10 +109,12 @@ export function createLocker({ lender, pages }){
             for (let at = 0; at < runs.length; at += 2)
             {
                 const run = runs.at(at + 1);
-                const slot = lendOne(runs.at(at), run, kind, ahead, length <= COPIED_MOST);
+                // The first begins where the range does: the number given, not one made of it.
+                const start = at === 0 ? address : runs.at(at);
+                const slot = lendOne(start, run, kind, ahead, length <= COPIED_MOST);
                 if (slot >= 0)
                 {
-                    into.push(runs.at(at));
+                    into.push(start);
                     into.push(run);
                     into.push(slot);
                     bytes += run;
