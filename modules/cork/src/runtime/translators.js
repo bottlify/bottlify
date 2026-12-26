@@ -16,6 +16,7 @@ import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
+import { AGAIN_MS } from './table-room.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
@@ -238,8 +239,8 @@ export function createTranslators(state){
     const runOfWorkspace = settings.run ?? workspaceRun();
     /**
      * A worker's translation workspace, a range of the run's memory this thread takes
-     * for it; none where the run has no room, which each of its batches then fails
-     * on, counted in `refused`.
+     * for it; none where the run has no room, counted in `refused`: it begins once there is
+     * (`attachTranslator`).
      * @param {boolean} own
      * @returns {number | null}
      */
@@ -554,18 +555,41 @@ export function createTranslators(state){
         }
         /** @type {Translator} */
         const translator = { adapter, own, ready: false, pending: null, leaving: false,
-            workspace: workerWorkspace(own), asked: new Map(),
+            workspace: null, asked: new Map(),
             stored: rt.storeHere()?.recordIndex };
         awaitingLend = false;
         translators.push(translator);
-        const workspace = translator.workspace === null || !runOfWorkspace ? null
-            : { memory: runOfWorkspace.memory, at: translator.workspace,
-                bytes: WORKER_WORKSPACE_BYTES };
-        const current = own && workspace && typeof SharedArrayBuffer === 'function'
-            && workspace.memory.buffer instanceof SharedArrayBuffer
-            ? new Int32Array(bufferReaching(workspace.memory,
-                workspace.at + workspace.bytes + 4), workspace.at + workspace.bytes, 1)
-            : undefined;
+        /** @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
+        let workspace = null;
+        /** @type {Int32Array | undefined} */
+        let current;
+        // Loading as far as anyone asks until the run has room for its tables: begun with none,
+        // each of its batches failed for as long as it was there.
+        const begin = ()=>{
+            if (workerClosed || !translators.includes(translator))
+            {
+                return;
+            }
+            translator.workspace = workerWorkspace(own);
+            if (translator.workspace === null && runOfWorkspace !== null)
+            {
+                counts.noTables++;
+                setTimeout(begin, AGAIN_MS);
+                return;
+            }
+            workspace = translator.workspace === null || !runOfWorkspace ? null
+                : { memory: runOfWorkspace.memory, at: translator.workspace,
+                    bytes: WORKER_WORKSPACE_BYTES };
+            current = own && workspace && typeof SharedArrayBuffer === 'function'
+                && workspace.memory.buffer instanceof SharedArrayBuffer
+                ? new Int32Array(bufferReaching(workspace.memory,
+                    workspace.at + workspace.bytes + 4), workspace.at + workspace.bytes, 1)
+                : undefined;
+            adapter.post({ ready: true, doorbell: settings.doorbell ?? null,
+                workspace, current, setup: { layout: emitLayout, features: found,
+                    form: formOptions, options: fixedOptions, inFlightMs: settings.inFlightMs },
+                stored: translator.stored ?? null }, []);
+        };
         adapter.onMessage(data=>{
             if (data?.record)
             {
@@ -632,10 +656,7 @@ export function createTranslators(state){
             refused[`worker: ${reason}`] = 1;
             dropTranslator(translator);
         });
-        adapter.post({ ready: true, doorbell: settings.doorbell ?? null,
-            workspace, current, setup: { layout: emitLayout, features: found, form: formOptions,
-                options: fixedOptions, inFlightMs: settings.inFlightMs },
-            stored: translator.stored ?? null }, []);
+        begin();
     };
 
     /** One of the runtime's own workers opened: at the start, and in place of one that

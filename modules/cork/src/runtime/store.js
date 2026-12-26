@@ -487,7 +487,15 @@ export function createStore(state){
      * @param {import('./cache.js').StoredRegion | null} [beside]  the record at `besideKey`
      * @returns {import('./cache.js').StoredRegion | null}
      */
-    const accepted = (one, cached, beside = null)=>{
+    const accepted = (one, cached, beside = null)=>rt.withTables(
+        ()=>acceptedNow(one, cached, beside), ()=>{
+            one.noTables = true;
+            return null;
+        });
+    /** @type {(one: any, cached: import('./cache.js').StoredRegion | null,
+     *     beside: import('./cache.js').StoredRegion | null)
+     *     => import('./cache.js').StoredRegion | null} */
+    const acceptedNow = (one, cached, beside)=>{
         const stood = one.region.summary === undefined ? null : one.region;
         for (let i = 0; i < REFUSALS.length; i++)
         {

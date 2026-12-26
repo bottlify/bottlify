@@ -217,6 +217,8 @@ export function createDiagnostics(state){
         // without sampling (`quiet`).
         predictDue: 0, predictNoShare: 0, predictReformsOut: 0, predictNotFormed: 0,
         predictNoRegion: 0, predictHeld: 0, predictQuiet: 0,
+        // Translations this thread did not make for want of a page for their tables.
+        noTables: 0,
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
@@ -901,6 +903,7 @@ export function createDiagnostics(state){
             entryBytes: entries.bytes(),
             // What the regions were formed of (`region-facts.js`), the same way.
             factBytes: rt.facts.bytes(),
+            noTables: counts.noTables,
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
