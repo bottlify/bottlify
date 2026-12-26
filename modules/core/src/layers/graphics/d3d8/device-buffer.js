@@ -22,24 +22,25 @@ const DYNAMIC = 0x200;
 const STORAGES = 3;
 
 /**
- * What a device's buffers have of it, one record for all of them.
+ * What a device's buffers have of it, one record for all of them: its `renderer` or null; its
+ * heap, `spare` answering 0 where that has no room for another storage; `counts` of the bytes a
+ * pool holds more, or less; `refers`, the program's first reference to a buffer or its last
+ * gone; `gone`, the last of all; the format a vertex buffer says it has; and whether one only
+ * bound is `reachable` by its pointer still.
  *
- * @typedef {Object} BufferHome
- * @property {any} renderer  null where there is none
- * @property {(bytes: number, cleared: boolean, kind: string) => number} allocate
- * @property {(address: number) => void} free
- * @property {(bytes: number, kind: string) => number} spare  another storage, 0 where there is no
- *     room for one
- * @property {(pool: number, bytes: number) => void} counts  bytes held in a pool, or less
- * @property {(buffer: DeviceBuffer, by: 1 | -1) => void} refers  the program's first reference to
- *     one is one on the device, and its last goes with it
- * @property {(buffer: DeviceBuffer) => void} [gone]  its last reference went, the device's too
- * @property {import('../../../system/port.js').Port | undefined} guest
- * @property {(() => void) | undefined} playedFirst
- * @property {((address: number, length: number, buffer: any) => void) | undefined} left  a
- *     storage a DISCARD left
- * @property {number} vertexFormat  what a vertex buffer says its format is
- * @property {boolean} reachable  whether one only bound is reached by its pointer still
+ * @typedef {BufferServices & BufferHeap & BufferCounts
+ *     & { vertexFormat: number, reachable: boolean }} BufferHome
+ */
+/**
+ * @typedef {{ renderer: any, guest: import('../../../system/port.js').Port | undefined,
+ *     playedFirst: (() => void) | undefined,
+ *     left: ((address: number, length: number, buffer: any) => void) | undefined }} BufferServices
+ *     `left`: told of a storage a DISCARD left
+ * @typedef {{ allocate: (bytes: number, cleared: boolean, kind: string) => number,
+ *     free: (address: number) => void, spare: (bytes: number, kind: string) => number }} BufferHeap
+ * @typedef {{ counts: (pool: number, bytes: number) => void,
+ *     refers: (buffer: DeviceBuffer, by: 1 | -1) => void,
+ *     gone?: (buffer: DeviceBuffer) => void }} BufferCounts
  */
 
 /**

@@ -222,6 +222,8 @@ export function createBindingCache(options){
 
     /** The group found last for each place, most often the next draw's too. @type {KeptGroup[]} */
     const lastAt = [];
+    /** The entries a group is of, where its caller's list is longer. @type {any[]} */
+    const firstOf = [];
 
     return {
         /**
@@ -256,18 +258,19 @@ export function createBindingCache(options){
             }
             const kind = fresh === '' ? 'combination' : fresh;
             stats.missedFor[kind] = (stats.missedFor[kind] ?? 0) + 1;
-            // The entries are the caller's, and may be written over for its
-            // next draw, a buffer binding's too: the group is made from a copy
-            // of them as they are.
-            const group = options.device.createBindGroup({
-                label,
-                layout,
-                entries: entries.slice(0, length).map(entry=>({
-                    binding: entry.binding,
-                    resource: entry.resource && typeof entry.resource === 'object'
-                        && entry.resource.buffer ? { ...entry.resource } : entry.resource,
-                })),
-            });
+            // The entries are the caller's to write over: a device reads them as the group is
+            // made and keeps none.
+            let own = entries;
+            if (entries.length !== length)
+            {
+                own = firstOf;
+                own.length = length;
+                for (let k = 0; k < length; k++)
+                {
+                    own[k] = entries[k];
+                }
+            }
+            const group = options.device.createBindGroup({ label, layout, entries: own });
             const made = { words: words.slice(0, count), group, next: undefined };
             if (first === undefined)
             {

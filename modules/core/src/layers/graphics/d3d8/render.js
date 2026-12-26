@@ -3595,7 +3595,7 @@ export function createRenderer(options){
      * @type {WeakMap<object, { page: number, offset: number, gpu: any,
      *     watch: { take: (address: number, length: number) => number[] },
      *     dirty: import('../webgpu/internal/changed.js').PageMarks,
-     *     stale: import('../webgpu/internal/changed.js').PageMarks,
+     *     stale: import('../webgpu/internal/changed.js').PageMarks | null,
      *     parts: import('../webgpu/internal/changed.js').SentParts | undefined, storages: any[] }>}
      */
     const writtenPages = new WeakMap();
@@ -3683,7 +3683,14 @@ export function createRenderer(options){
         if (before)
         {
             before.dirty.reset(false);
-            before.stale.reset(!watch.brought);
+            if (before.stale !== null)
+            {
+                before.stale.reset(!watch.brought);
+            }
+            else if (!watch.brought)
+            {
+                before.stale = pageMarksOf(base, buffer.length, true);
+            }
             before.parts?.clear();
             writtenPages.set(buffer, before);
             return before;
@@ -3694,7 +3701,8 @@ export function createRenderer(options){
             address: /** @type {number | null} */ (null),
             dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
-            stale: pageMarksOf(base, buffer.length, moved && !watch.brought),
+            // Made with the first move back onto it, where none is stale yet.
+            stale: moved && !watch.brought ? pageMarksOf(base, buffer.length, true) : null,
             /** @type {import('../webgpu/internal/changed.js').SentParts | undefined} */
             parts: undefined,
             /** What was made of each storage of the buffer, the newest last. @type {any[]} */
@@ -3914,6 +3922,8 @@ export function createRenderer(options){
      * @type {Map<any, { gpu: any }>}
      */
     const releasedBuffers = new Map();
+    /** What the streams and the indices bind, while `dropBuffers` looks. @type {any[]} */
+    const streamsBound = [];
     let nextTextureId = 0;
     /**
      * Textures that make their own levels and whose top level changed since
@@ -5679,7 +5689,7 @@ export function createRenderer(options){
      * @param {number} from @param {number} to  the bytes the draw reaches
      */
     const takeWritten = (source, gpu, tracked, from, to)=>{
-        if (tracked.stale.size > 0)
+        if (tracked.stale !== null && tracked.stale.size > 0)
         {
             tracked.stale.take(tracked.page + Math.floor((tracked.offset + from) / 4096),
                 tracked.page + Math.floor((tracked.offset + to - 1) / 4096), tracked.dirty);
@@ -6560,27 +6570,23 @@ export function createRenderer(options){
 
     /** @param {any} buffer a d3d8 vertex or index buffer */
     const bufferFor = buffer=>buffers.get(buffer) ?? madeBuffer(buffer);
-    /**
-     * Apart from the look a draw makes: the closure here would cost that look a context.
-     *
-     * @param {any} buffer
-     */
+    /** @param {number} size @param {boolean} index @param {boolean} gpuOnly */
+    const gpuBufferOf = (size, index, gpuOnly)=>backend.createDynamicBuffer({
+        size,
+        usage: (index ? BufferUsage.INDEX : BufferUsage.VERTEX) | BufferUsage.COPY_DST
+            | dumpCopySource,
+        label: index ? 'indices' : 'vertices',
+        gpuOnly,
+    });
+    /** @param {any} buffer */
     const madeBuffer = buffer=>{
         const index = buffer.format !== undefined;
         // Bytes that are guest memory's alone: what a draw's processor reads of them it is sent
         // (`drawn.js` reportProcessorReads), and a strip's restart values are noted as they go
         // up. A buffer with no watch says of a large unlock only by comparing what changed.
         const watched = Boolean(options.watchWrites) && typeof buffer.base === 'number';
-        /** @param {boolean} alone */
-        const gpuOf = alone=>backend.createDynamicBuffer({
-            size: buffer.length,
-            usage: (index ? BufferUsage.INDEX : BufferUsage.VERTEX) | BufferUsage.COPY_DST
-                | dumpCopySource,
-            label: index ? 'indices' : 'vertices',
-            ...(alone ? { gpuOnly: true } : {}),
-        });
         let system = watched && inGuestAlone(buffer);
-        let gpu = gpuOf(system);
+        let gpu = gpuBufferOf(buffer.length, index, system);
         if (!system && !index && watched && !gpu.roomed())
         {
             // Dynamic vertices the cache has no room to gather the writes of are sent from guest
@@ -6588,7 +6594,7 @@ export function createRenderer(options){
             // Not indices: the processor reads them of more draws than say so (`drawn.js`).
             backend.releaseDynamicBuffer?.(gpu);
             system = true;
-            gpu = gpuOf(true);
+            gpu = gpuBufferOf(buffer.length, index, true);
         }
         const made = {
             system,
@@ -13282,21 +13288,28 @@ export function createRenderer(options){
 
     /** The buffers the program let go of and binds no more. @param {RenderModel} model */
     function dropBuffers(model){
-        const bound = new Set([model.indices, model.stream?.buffer]);
+        streamsBound.length = 0;
+        streamsBound.push(model.indices, model.stream?.buffer);
         for (let index = 0; index < MAX_STREAMS && model.streamAt; index++)
         {
-            bound.add(model.streamAt(index)?.buffer);
+            streamsBound.push(model.streamAt(index)?.buffer);
         }
-        for (const [buffer, entry] of releasedBuffers)
-        {
-            if (!bound.has(buffer))
+        /** @type {any[]} */
+        const gone = [];
+        releasedBuffers.forEach((entry, buffer)=>{
+            if (!streamsBound.includes(buffer))
             {
                 releasedBuffers.delete(buffer);
                 buffers.delete(buffer);
                 madeBuffers.delete(entry);
-                const gpu = entry.gpu;
-                chain = chain.then(()=>backend.releaseDynamicBuffer?.(gpu)).catch(failure);
+                gone.push(entry.gpu);
             }
+        });
+        streamsBound.length = 0;
+        if (gone.length > 0)
+        {
+            chain = chain.then(()=>gone.forEach(gpu=>backend.releaseDynamicBuffer?.(gpu)))
+                .catch(failure);
         }
     }
 

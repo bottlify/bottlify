@@ -245,7 +245,7 @@ class Count {
      * one too few and freed while a thread still held it.
      *
      * @param {number} step  1 or -1
-     * @returns {{ was: number, now: number }}
+     * @returns {number}  what it was
      */
     #move(step){
         for (;;)
@@ -253,18 +253,18 @@ class Count {
             const was = this.value >>> 0;
             if (was === 0 && step < 0)
             {
-                return { was, now: 0 };
+                return 0;
             }
             const now = (was + step) >>> 0;
             const cell = this.#cell;
             if (cell?.exchange === undefined)
             {
                 this.#store(now);
-                return { was, now };
+                return was;
             }
             if ((cell.exchange(was, now) >>> 0) === was)
             {
-                return { was, now };
+                return was;
             }
         }
     }
@@ -296,21 +296,22 @@ class Count {
         // The first reference is whoever's step took the count from 0: the
         // guest's AddRef takes it too for a count with an owner, and moves
         // the owner's as this does, once for the one crossing.
-        const { was, now } = this.#move(1);
+        const was = this.#move(1);
         if (was === 0)
         {
             this.#options.onFirstRef?.();
             this.#options.owner?.addRef();
         }
-        return now;
+        return (was + 1) >>> 0;
     }
 
     release(){
-        const { was, now: left } = this.#move(-1);
+        const was = this.#move(-1);
         if (was === 0)
         {
             return 0;
         }
+        const left = was - 1;
         if (left === 0)
         {
             this.#options.onZero?.();
