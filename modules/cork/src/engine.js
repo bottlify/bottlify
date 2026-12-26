@@ -45,6 +45,7 @@ export { readUndoLog, resetUndoLog, spansOf } from './runtime/undo-log.js';
 export { mapFramesThrough, wrappedAddress } from './runtime/layout.js';
 export { slotOf } from './runtime/entries.js';
 export { translatorWorkerUrl };
+export { giveRustEmitter } from './emit-rust-file.js';
 /** How a translation's record is kept: compressed, laid and read back. */
 export * as recordFrames from './runtime/record-frame.js';
 

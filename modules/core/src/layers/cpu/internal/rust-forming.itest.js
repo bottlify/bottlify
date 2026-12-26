@@ -63,8 +63,17 @@ async function leaves(seed, cork, program = functionProgram(seed, 32, IMAGE, END
             turn < TURNS && seen.push(NAMES.map(name=>host.readReg32(name) >>> 0),
                 Buffer.from(host.readPhysical(IMAGE + DATA, 0x1000)).toString('hex'));
         }
+        // A worker with a batch out lies where that needs it to.
+        const roomsNow = ()=>host.corkDiagnostics?.()?.rustRooms ?? [];
+        for (let looks = 0; looks < 2000 && entries.length > 0
+            && roomsNow().some((/** @type {number} */ bytes)=>bytes > 1 << 20); looks++)
+        {
+            await host.cork().translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
         return { seen, emitters: host.corkDiagnostics?.()?.emitters,
-            left: entries.filter(at=>!entered(at)) };
+            left: entries.filter(at=>!entered(at)),
+            rooms: roomsNow() };
     }
     finally
     {
@@ -110,9 +119,11 @@ test('regions past the room their workers have are all taken in the end, on thre
     const losses = [];
     const model = await leaves(1, { translate: false, wasmInterpreter: false }, program);
     const loops = [0, 1, 2].map(k=>IMAGE + CODE + k * loop.length + 5);
-    const { seen, emitters, left } = await leaves(1, { worker: true, translators: 3,
+    const { seen, emitters, left, rooms } = await leaves(1, { worker: true, translators: 3,
         emitRust: 'alone', onLoss: (/** @type {string} */ loss)=>losses.push(loss) }, program, loops);
     assert.deepEqual(seen, model.seen);
     assert.deepEqual(losses, [], 'none left to the interpreter');
     assert.deepEqual(left, [], JSON.stringify(emitters));
+    // What one took of the program's memory for such a region it gave back.
+    assert.deepEqual(rooms.filter((/** @type {number} */ bytes)=>bytes !== 1 << 20), []);
 });

@@ -1043,7 +1043,7 @@ impl Former {
             self.table_entries.push(entry);
         }
         self.tables.push(Table { index: operand.index as u8, address: operand.value, first,
-            count });
+            count, wide: false, before: 0 });
         true
     }
 
@@ -1548,6 +1548,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
     let targets = with_room(arena, f.targets.items());
     let mut region = Region {
         entry,
+        long: false,
         blocks,
         ins: Vek::none(),
         called: arena.settle(f.called.t.part(0, f.called.n)),

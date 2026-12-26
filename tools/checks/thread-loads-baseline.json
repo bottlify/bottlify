@@ -1476,6 +1476,7 @@
   "cork/src/decode/flag-word.js",
   "cork/src/decode/mode.js",
   "cork/src/decode/table.js",
+  "cork/src/emit-rust-file.js",
   "cork/src/emit/bases.js",
   "cork/src/emit/calls.js",
   "cork/src/emit/copy-loop.js",
@@ -1584,6 +1585,7 @@
   "cork/src/decode/flag-word.js",
   "cork/src/decode/mode.js",
   "cork/src/decode/table.js",
+  "cork/src/emit-rust-file.js",
   "cork/src/emit/bases.js",
   "cork/src/emit/calls.js",
   "cork/src/emit/exit-vectors.js",
@@ -1706,12 +1708,13 @@
  "translator-rust": [
   "cork/src/cpuid.js",
   "cork/src/crt-dictionary.js",
+  "cork/src/emit-rust-file.js",
   "cork/src/emit-rust-former.js",
   "cork/src/emit-rust-helpers.js",
   "cork/src/emit-rust-module.js",
   "cork/src/emit-rust-opcodes.js",
   "cork/src/emit-rust-regions.js",
-  "cork/src/emit-rust.bytes.js",
+  "cork/src/emit-rust.built.js",
   "cork/src/emit-rust.js",
   "cork/src/emit/math-imports.js",
   "cork/src/emit/module-options.js",
@@ -1758,7 +1761,6 @@
   "cork/src/runtime/translator-rust.worker.js",
   "cork/src/runtime/word-runs.js",
   "cork/src/wasm/calls.js",
-  "cork/src/wasm/shared-import.js",
   "cork/src/wasm/types.js",
   "cork/src/whole.js"
  ]

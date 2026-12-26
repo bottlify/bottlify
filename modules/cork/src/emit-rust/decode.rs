@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-//! decode - one instruction from its bytes (`decode/decoder.js`, 32-bit code).
+//! decode - one instruction from its bytes (`decode/decoder.js`), of 32-bit code or long mode's.
 //!
 //! Any instruction is measured, since a leaf is looked through whatever it holds; only the
 //! operands of the slice's operations are read out.
@@ -47,9 +47,7 @@ const SEGMENT: u8 = 7;
 /// Of 16 bits of address, or of 64; and from the instruction's end, the displacement the address
 /// itself.
 const SHORT: u8 = 1 << 3;
-#[expect(dead_code, reason = "the decoding of long mode")]
 const LONG: u8 = 1 << 4;
-#[expect(dead_code, reason = "the decoding of long mode")]
 const RIP: u8 = 1 << 5;
 
 /// An operand: a register and whether its high byte, an address, a value or a target.
@@ -87,9 +85,18 @@ impl Operand {
         Operand { value, upper: (value as i32 >> 31) as u32, ..*self }
     }
 
-    /// By sixteen bits of address.
+    /// By sixteen bits of address, or by 64; and its value the address itself, taken from the end
+    /// of the instruction.
     pub fn short(&self) -> bool {
         self.way & SHORT != 0
+    }
+
+    pub fn long(&self) -> bool {
+        self.way & LONG != 0
+    }
+
+    pub fn rip(&self) -> bool {
+        self.way & RIP != 0
     }
 
     fn segment(&self) -> u8 {
@@ -144,6 +151,8 @@ pub struct Ins {
     pub stub: bool,
     /// It has an mm register, or is `emms`.
     pub mmx: bool,
+    /// Its REX prefix, 0 for none.
+    pub rex: u8,
     pub r: u16,
     pub w: u16,
     pub u: u16,
@@ -247,8 +256,33 @@ struct Cursor<'a, R: FnMut(u32) -> u8> {
     read: &'a mut R,
     from: u32,
     at: u32,
-    long: bool,
+    /// Past the longest an instruction may be.
+    over: bool,
     modrm: i32,
+    /// Its operand in memory, once read: a second form of it is the same.
+    held: Option<Operand>,
+    /// The bits of the address, and the REX prefix of long mode.
+    reach: Reach,
+    rex: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Reach {
+    Short,
+    Word,
+    /// Long mode's, with 32 bits of address by the prefix or all 64.
+    LongWord,
+    Long,
+}
+
+impl Reach {
+    fn way(self) -> u8 {
+        match self {
+            Reach::Short => SHORT,
+            Reach::Long => LONG,
+            _ => 0,
+        }
+    }
 }
 
 /// What is longer than fifteen bytes has no opcode to name.
@@ -256,12 +290,12 @@ pub const NAMELESS: u16 = 0xffff;
 
 impl<R: FnMut(u32) -> u8> Cursor<'_, R> {
     fn name(&self, text: u16) -> u16 {
-        if self.long { NAMELESS } else { text }
+        if self.over { NAMELESS } else { text }
     }
 
     fn next(&mut self) -> u32 {
         if self.at.wrapping_sub(self.from) >= 15 {
-            self.long = true;
+            self.over = true;
             return 0;
         }
         let byte = (self.read)(self.at);
@@ -284,90 +318,129 @@ impl<R: FnMut(u32) -> u8> Cursor<'_, R> {
         self.word() | self.word() << 16
     }
 
-    /// The address of a ModRM byte that names memory; a 16-bit one is only passed over.
-    fn memory(&mut self, wide: bool) -> Operand {
+    /// The address of a ModRM byte that names memory.
+    fn memory(&mut self) -> Operand {
+        if let Some(held) = self.held {
+            return held;
+        }
         let m = self.modrm();
         let (mode, rm) = (m >> 6, m & 7);
-        let mut out = Operand { kind: MEM, ..NONE };
-        if !wide {
+        let mut out = Operand { kind: MEM, way: self.reach.way(), ..NONE };
+        if self.reach == Reach::Short {
             const FROM: [(i8, i8); 8] = [(3, 6), (3, 7), (5, 6), (5, 7), (-1, 6), (-1, 7), (5, -1),
                 (3, -1)];
-            out.way = SHORT;
             if mode == 0 && rm == 6 {
                 out.value = self.word();
-                return out;
+            } else {
+                (out.base, out.index) = FROM[rm as usize];
+                if mode == 1 {
+                    out.value = self.next() as i8 as i32 as u32;
+                } else if mode == 2 {
+                    out.value = self.word() as i16 as i32 as u32;
+                }
+                out = out.at(out.value);
             }
-            (out.base, out.index) = FROM[rm as usize];
-            if mode == 1 {
-                out.value = self.next() as i8 as i32 as u32;
-            } else if mode == 2 {
-                out.value = self.word() as i16 as i32 as u32;
-            }
-            return out.at(out.value);
+            self.held = Some(out);
+            return out;
         }
+        let further = self.rex << 3 & 8;
         if rm == 4 {
             let sib = self.next();
             out.scale = 1 << (sib >> 6);
-            out.index = (sib >> 3 & 7) as i8;
+            out.index = (sib >> 3 & 7 | self.rex << 2 & 8) as i8;
             if out.index == 4 {
                 out.index = -1;
             }
-            out.base = (sib & 7) as i8;
-            if out.base == 5 && mode == 0 {
+            out.base = (sib & 7 | further) as i8;
+            if sib & 7 == 5 && mode == 0 {
                 out.base = -1;
                 out.value = self.dword();
             }
         } else if rm == 5 && mode == 0 {
             out.value = self.dword();
+            if matches!(self.reach, Reach::Long | Reach::LongWord) {
+                out.way |= RIP;
+            }
         } else {
-            out.base = rm as i8;
+            out.base = (rm | further) as i8;
         }
         if mode == 1 {
             out.value = self.next() as i8 as i32 as u32;
         } else if mode == 2 {
             out.value = self.dword();
         }
-        out.at(out.value)
+        out = out.at(out.value);
+        self.held = Some(out);
+        out
     }
 }
 
 /// A vector register or, by the form's fourth bit, one of MMX.
 fn vector(form: u8, reg: u32, size: u8) -> Operand {
-    Operand { kind: if form & 8 != 0 { MM } else { XMM }, size, reg: reg as i8, ..NONE }
+    if form & 8 != 0 {
+        // REX reaches the further XMM registers, never one of MMX.
+        Operand { kind: MM, size, reg: (reg & 7) as i8, ..NONE }
+    } else {
+        Operand { kind: XMM, size, reg: reg as i8, ..NONE }
+    }
 }
 
-fn register(index: u32, size: u8) -> Operand {
-    if size == 1 {
+/// A register, the high byte of one of the first four where it is a byte's number past them and
+/// there is no REX prefix.
+fn register(index: u32, size: u8, rex: u32) -> Operand {
+    if size == 1 && rex == 0 {
         Operand { kind: REG, size, reg: (index & 3) as i8, high: index >= 4, ..NONE }
     } else {
         Operand { kind: REG, size, reg: index as i8, ..NONE }
     }
 }
 
-/// The instruction at `eip`, its bytes asked of `read` in order.
+/// The instruction at `eip` of 32-bit code, its bytes asked of `read` in order.
 pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
-    let mut c = Cursor { read, from: eip, at: eip, long: false, modrm: -1 };
+    decode_by(read, eip, false)
+}
+
+/// The same of long mode's code, where `long`: `eip` is its place in its 4 GiB.
+pub fn decode_by<R: FnMut(u32) -> u8>(read: &mut R, eip: u32, long: bool) -> Decoded {
+    let mut c = Cursor { read, from: eip, at: eip, over: false, modrm: -1, held: None,
+        reach: Reach::Word, rex: 0 };
     let (mut lock, mut rep, mut repne, mut narrow, mut near) = (false, false, false, false, false);
     let mut segment = None;
     let mut opcode = c.next();
     loop {
+        // One counts right before the opcode alone.
+        let rex = if long && opcode & 0xf0 == 0x40 { opcode } else { 0 };
         match opcode {
+            _ if rex != 0 => {}
             0x66 => narrow = true,
             0x67 => near = true,
             0xf0 => lock = true,
             0xf2 => (repne, rep) = (true, false),
             0xf3 => (rep, repne) = (true, false),
+            // Those four are flat in long mode, which passes over their prefixes.
+            0x26 | 0x2e | 0x36 | 0x3e if long => {}
             0x26 | 0x2e | 0x36 | 0x3e => segment = Some((opcode >> 3 & 3) as u8),
             0x64 | 0x65 => segment = Some((opcode & 7) as u8),
             _ => break,
         }
-        if c.long {
+        c.rex = rex;
+        if c.over {
             return Decoded::Refused(NAMELESS);
         }
         opcode = c.next();
     }
-    let mut operand_size: u8 = if narrow { 2 } else { 4 };
-    let mut z = opcode & 7;
+    c.reach = match (long, near) {
+        (false, false) => Reach::Word,
+        (false, true) => Reach::Short,
+        (true, false) => Reach::Long,
+        (true, true) => Reach::LongWord,
+    };
+    if long && long::INVALID.contains(&(opcode as u16)) {
+        return Decoded::Refused(c.name(opcode as u16));
+    }
+    let further = c.rex << 3 & 8;
+    let mut operand_size: u8 = if c.rex & 8 != 0 { 8 } else if narrow { 2 } else { 4 };
+    let mut z = opcode & 7 | further;
     let mut text = opcode as u16;
     let mut entry;
     if (0xd8..=0xdf).contains(&opcode) {
@@ -379,12 +452,12 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             else { X87_REG[map * 64 + (m & 63) as usize] };
     } else if opcode == 0x0f {
         let second = c.next();
-        z = second & 7;
+        z = second & 7 | further;
         text = 256 | second as u16;
         let mut sized = false;
         if second == 0x38 || second == 0x3a {
             let third = c.next();
-            z = third & 7;
+            z = third & 7 | further;
             text = 256 | third as u16 | if second == 0x38 { 9 } else { 10 } << 9;
             entry = if second == 0x38 { THREE_38[third as usize] } else { THREE_3A[third as usize] };
             sized = second == 0x38 && (third == 0xf0 || third == 0xf1);
@@ -406,7 +479,11 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             }
         }
     } else {
-        entry = ONE[opcode as usize];
+        entry = match opcode {
+            0x63 if long => long::MOVSXD,
+            0x90 if further != 0 && !rep => long::XCHG_R8,
+            _ => ONE[opcode as usize],
+        };
     }
     if entry & 0xc000 == 0x4000 {
         let row = c.modrm() >> 3 & 7;
@@ -417,18 +494,29 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         let row = (c.modrm() >= 0xc0) as usize;
         entry = BY_MOD[(entry & 0x3fff) as usize][row];
     }
-    if entry < 2 || c.long {
+    if entry < 2 || c.over {
         return Decoded::Refused(c.name(text));
+    }
+    if long {
+        if long::BRANCHES.contains(&text) {
+            operand_size = 8;
+        } else if long::STACK.contains(&text) {
+            operand_size = if narrow { 2 } else { 8 };
+        } else if text == 0x5c7 && c.rex & 8 != 0 {
+            // 0f c7 /1 of sixteen bytes.
+            entry = long::CMPXCHG16B;
+        }
     }
     let row = &ENTRIES[entry as usize - 2];
     if row.modrm {
         c.modrm();
     }
-    let sized = |code: u8| [0, 1, 2, operand_size, 4, 8, 16, 0][(code & 7) as usize];
+    let sized = |code: u8| [0, 1, 2, operand_size, 4, 8, 16, operand_size.max(4)]
+        [(code & 7) as usize];
     let mut ops = [NONE; 3];
     let mut memory = false;
     let mut mmx = text == 0x177;
-    let reach = if near { SHORT } else { 0 };
+    let reach = c.reach.way();
     let mut main = 0;
     for k in 0..row.n as usize {
         let form = row.forms[k];
@@ -440,17 +528,18 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                     if class == 2 {
                         return Decoded::Refused(c.name(text));
                     }
-                    if class == 1 { register(m & 7, size) } else { vector(form, m & 7, size) }
+                    if class == 1 { register(m & 7 | further, size, c.rex) }
+                        else { vector(form, m & 7 | further, size) }
                 } else if class == 0xc {
                     // Its address is read all the same, as the JavaScript does.
-                    c.memory(!near);
+                    c.memory();
                     return Decoded::Refused(c.name(text));
                 } else {
-                    Operand { size, ..c.memory(!near) }
+                    Operand { size, ..c.memory() }
                 }
             }
-            3 => register(c.modrm() >> 3 & 7, size),
-            4 => register(z, size),
+            3 => register(c.modrm() >> 3 & 7 | c.rex << 1 & 8, size, c.rex),
+            4 => register(z, size, c.rex),
             5 => {
                 let (size, value) = match form & 15 {
                     1 => (1, c.next()),
@@ -461,40 +550,46 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                     3 => (2, c.word()),
                     _ => (operand_size, if operand_size == 2 { c.word() } else { c.dword() }),
                 };
-                Operand { kind: IMM, size, value, ..NONE }
+                // A quadword by its sign, but for the one that has all its bytes.
+                let upper = if size < 8 { 0 } else if form & 15 == 6 { c.dword() }
+                    else { (value as i32 >> 31) as u32 };
+                Operand { kind: IMM, size, value, upper, ..NONE }
             }
             6 => {
+                let narrow = operand_size == 2 && !long;
                 let value = if form & 15 == 1 {
                     let value = c.next() as i8 as i32 as u32;
-                    if operand_size == 2 { value & 0xffff } else { value }
-                } else if operand_size == 2 {
+                    if narrow { value & 0xffff } else { value }
+                } else if narrow {
                     c.word() as i16 as i32 as u32
                 } else {
                     c.dword()
                 };
-                Operand { kind: REL, size: 4, value, ..NONE }
+                Operand { kind: REL, size: if long { 8 } else { 4 }, value, ..NONE }
             }
             7 => {
-                let value = if near { c.word() } else { c.dword() };
-                Operand { kind: MEM, size, value, way: reach, ..NONE }
+                let value = if reach == SHORT { c.word() } else { c.dword() };
+                let upper = if reach == LONG { c.dword() } else { 0 };
+                Operand { kind: MEM, size, value, upper, way: reach, ..NONE }
             }
             8 => match form & 7 {
-                0 => register(0, 1),
-                1 => register(1, 1),
-                2 => register(0, 2),
-                3 => register(2, 2),
-                4 => register(0, operand_size),
-                n => register(n as u32 - 5, 4),
+                0 => register(0, 1, 0),
+                1 => register(1, 1, 0),
+                2 => register(0, 2, 0),
+                3 => register(2, 2, 0),
+                4 => register(0, operand_size, 0),
+                n => register(n as u32 - 5, 4, 0),
             },
             9 if form == 0x90 => Operand { kind: IMM, size: 1, value: 1, ..NONE },
             9 => {
-                Operand { size: FIXED_SIZES[(form & 15) as usize - 1], ..c.memory(!near) }
+                Operand { size: FIXED_SIZES[(form & 15) as usize - 1], ..c.memory() }
             }
             0xa if form & !1 == 0xa8 => {
                 let reg = if form & 1 != 0 { c.modrm() as i8 & 7 } else { 0 };
                 Operand { kind: X87, size: 10, reg, ..NONE }
             }
-            0xa => vector(form, if form == 0xa0 { 0 } else { c.modrm() >> 3 & 7 }, size),
+            0xa if form == 0xa0 => vector(form, 0, 16),
+            0xa => vector(form, c.modrm() >> 3 & 7 | c.rex << 1 & 8, size),
             0xd => {
                 if c.modrm() >> 3 & 7 > 5 {
                     return Decoded::Refused(c.name(text));
@@ -525,15 +620,23 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         }
         ops[k] = one;
     }
-    if c.long {
+    if c.over {
         return Decoded::Refused(NAMELESS);
     }
     let length = c.at.wrapping_sub(eip);
-    if row.n > 0 && ops[0].kind == REL {
-        ops[0].value = eip.wrapping_add(length).wrapping_add(ops[0].value);
+    let end = eip as i64 + length as i64;
+    for one in &mut ops[..row.n as usize] {
+        if one.kind == REL {
+            let to = end + one.value as i32 as i64;
+            // Long mode's is not taken within 4 GiB.
+            (one.value, one.upper) = (to as u32, if long { (to >> 32) as u32 } else { 0 });
+        } else if one.rip() {
+            let to = end + one.disp();
+            (one.value, one.upper) = (to as u32, if near { 0 } else { (to >> 32) as u32 });
+        }
     }
     let lockable = matches!(row.op, ADD | ADC | AND | DEC | INC | NEG | NOT | OR | SBB | SUB | XOR
-        | BTC | BTR | BTS | CMPXCHG | CMPXCHG8B | XADD | XCHG);
+        | BTC | BTR | BTS | CMPXCHG | CMPXCHG8B | CMPXCHG16B | XADD | XCHG);
     if lock && (!lockable || ops[0].kind != MEM) || lock && !memory
         || ops[0].kind == SEG && ops[0].value == 1 && row.op == MOV {
         return Decoded::Refused(c.name(text));
@@ -555,6 +658,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         lock,
         stub: false,
         mmx,
+        rex: c.rex as u8,
         r: row.r,
         w: row.w,
         u: row.u,

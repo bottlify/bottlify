@@ -856,7 +856,11 @@ async function openTranslationPool(options){
     }
     const host = globalThis.navigator?.hardwareConcurrency ?? 4;
     return createTranslatorPool({
-        open: ()=>openProcessWorker(url),
+        open: async()=>{
+            const worker = await openProcessWorker(url);
+            await engine.giveRustEmitter?.(worker, config.emitRust);
+            return worker;
+        },
         run: /** @type {import('@bottlify/cellar').MemoryHandle} */ (options.run),
         perProcess: cork.poolPerProcess ?? translatorsBeside(processorsFor({
             executors: options.cpu?.cores }), host),

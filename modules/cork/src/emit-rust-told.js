@@ -73,8 +73,9 @@ const readerOf = region=>(/** @type {number} */ address)=>{
  * Puts a region's words and bytes in the emitter's room: their place and counts, or why not.
  * @param {Region} region @param {any} exports  the emitter's
  * @param {Uint32Array} view @param {Uint8Array} bytes  the memory it lies in
+ * @param {boolean} [long]  its code is long mode's, whose addresses take two words
  */
-export function tellRegion(region, exports, view, bytes){
+export function tellRegion(region, exports, view, bytes, long = false){
     const { blocks } = region;
     if (blocks.length === 0)
     {
@@ -94,7 +95,8 @@ export function tellRegion(region, exports, view, bytes){
             return 'a routine';
         }
         count += calls.length === 0 ? 0 : 1 + 5 * calls.length;
-        count += 7 + exit.targets.length + (exit.table ? 2 + exit.table.entries.length : 0);
+        count += 7 + exit.targets.length + (exit.table ? 2 + exit.table.entries.length : 0)
+            + (long ? 1 + exit.targets.length + (exit.table ? 2 : 0) : 0);
         length += end - start;
     }
     const from = exports.input(count, length);
@@ -114,6 +116,7 @@ export function tellRegion(region, exports, view, bytes){
             | (exit.quiet ? 0x200 : 0) | (stub === undefined ? 0 : 0x400) | coldOf(exit)
             | (calls.length === 0 ? 0 : 0x800);
         view[word++] = exit.next;
+        long && (view[word++] = Math.floor(exit.next / 2 ** 32));
         if (calls.length > 0)
         {
             view[word++] = calls.length;
@@ -128,6 +131,7 @@ export function tellRegion(region, exports, view, bytes){
         for (let k = 0; k < exit.targets.length; k++)
         {
             view[word++] = exit.targets[k];
+            long && (view[word++] = Math.floor(exit.targets[k] / 2 ** 32));
         }
         const { table } = exit;
         view[word++] = table?.entries.length ?? 0;
@@ -135,6 +139,11 @@ export function tellRegion(region, exports, view, bytes){
         {
             view[word++] = table.index;
             view[word++] = table.address;
+            if (long)
+            {
+                view[word++] = table.entrySize ?? 4;
+                view[word++] = table.before === undefined ? 0 : table.before + 1;
+            }
             view.set(table.entries, word);
             word += table.entries.length;
         }
@@ -195,7 +204,7 @@ export function takeFunctions({ m, regionType, hash }, { words, bytes }, view, t
 const HERE = Object.freeze({ tell: tellRegion, take: takeFunctions });
 
 /** `rustEmitterBy` of regions formed here too.
- * @param {WebAssembly.Memory} memory @param {number} place
- * @param {Parameters<typeof rustEmitterBy>[3]} [options] */
-export const rustEmitter = (memory, place, options)=>
-    rustEmitterBy(HERE, memory, place, options);
+ * @param {WebAssembly.Memory} memory @param {number} place @param {WebAssembly.Module} module
+ * @param {Parameters<typeof rustEmitterBy>[4]} [options] */
+export const rustEmitter = (memory, place, module, options)=>
+    rustEmitterBy(HERE, memory, place, module, options);

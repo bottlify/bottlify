@@ -33,6 +33,7 @@ import { createRegionFacts } from './runtime/region-facts.js';
 import { relinkBatch } from './runtime/emit-built.js';
 import { relinkPages } from './runtime/emit-jobs.js';
 import { formBatch } from './runtime/first-forming.js';
+import { loadRustEmitter } from './emit-rust-file.js';
 import { rustEmitter } from './emit-rust-told.js';
 import { ROOM as ROOM_WHY, RUST_MOST } from './runtime/emitters.js';
 import { batchOptions, SETS } from './testing/emit-rust.fixture.js';
@@ -44,6 +45,8 @@ import { builtWords } from './testing/built-words.fixture.js';
 import { random } from './testing/sequences.js';
 import { integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
+
+const MODULE = await loadRustEmitter();
 
 /** At least so many of the corpus's regions are taken: raised with each layer, never lowered. */
 const TAKEN = 1081;
@@ -177,7 +180,7 @@ function formHere(rust, asked, places, how = [0, 0]){
 function compare(regions){
     const pages = Math.ceil((EMITTER_AT + ROOM) / 65536);
     const rust = createRustEmitter(new WebAssembly.Memory({ initial: pages, maximum: pages,
-        shared: true }), EMITTER_AT, undefined, ROOM);
+        shared: true }), EMITTER_AT, MODULE, ROOM);
     let taken = 0;
     /** @type {Record<string, number>} */
     const left = {};
@@ -529,7 +532,7 @@ test('formed for the first time beside regions that run: the same stops, and the
         const entries = createEntries({ run });
         const facts = createRegionFacts(run);
         const places = { code: run.place(1 << 20), marks: run.place(MARKS) };
-        const rust = createRustEmitter(run.memory, run.place(ROOM), undefined, ROOM);
+        const rust = createRustEmitter(run.memory, run.place(ROOM), MODULE, ROOM);
         const told = run.place(1 << 16);
         const next = random(77);
         const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
@@ -592,7 +595,7 @@ test('read where it runs, through frames, closed pages, stubs and stacks: each r
     const at = pagesFor(layout, tablesSize(layout)) << 16;
     const pages = (at + ROOM >> 16) + 1;
     const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
-    const rust = createRustEmitter(memory, at, undefined, ROOM);
+    const rust = createRustEmitter(memory, at, MODULE, ROOM);
     const view = new DataView(memory.buffer);
     const told = at + ROOM, words = new Uint32Array(memory.buffer, told, 256);
     const bits = new Int32Array(memory.buffer, 0x100000 + layout.ramBase, 1 << 15);
@@ -665,7 +668,7 @@ test('code written as it is read: what is decoded, hashed and kept is one text',
     const at = pagesFor(layout, tablesSize(layout)) << 16;
     const pages = (at + ROOM >> 16) + 1;
     const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
-    const rust = createRustEmitter(memory, at, undefined, ROOM);
+    const rust = createRustEmitter(memory, at, MODULE, ROOM);
     const told = at + ROOM, FROM = 0x2000, LENGTH = 1200;
     new Uint32Array(memory.buffer, told, 6).set([layout.ramBase, mmuAt(layout),
         pageFlagsAt(layout), pages, 0, 0]);
@@ -752,7 +755,7 @@ test('a translator\'s batch: what is told of its regions, its module and rows ar
             entryBytes: undefined, ramBase: run.place(5 << 20), codeBase: 0, pages: [] };
         const [seenAt, bitsAt, claimsAt] = [1 << 12, 1 << 17, 1 << 16].map(size=>run.place(size));
         const emitterIn = (/** @type {number} */ room)=>
-            rustEmitter(run.memory, run.place(room), { room, guest: true });
+            rustEmitter(run.memory, run.place(room), MODULE, { room, guest: true });
         const rust = emitterIn(RUST_MOST);
         const buffer = ram.buffer = run.memory.buffer;
         const bytes = new Uint8Array(buffer);

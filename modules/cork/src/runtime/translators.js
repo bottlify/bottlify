@@ -16,9 +16,10 @@ import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
-import { ROOM, RUST_BYTES, RUST_MOST, addEmitters } from './emitters.js';
+import { RUST_BYTES, RUST_MOST, addEmitters } from './emitters.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
+import { giveRustEmitter } from '../emit-rust-file.js';
 import { startAt, startsOf } from './standing-region.js';
 
 /** @typedef {import('./state.js').Pending} Pending */
@@ -332,21 +333,20 @@ export function createTranslators(state){
         return most;
     };
     /**
-     * Has a worker's emitter lie in so many bytes at least from the batch it is sent now: its
-     * last one is back, so nothing is read where it lay.
+     * Has a worker's emitter lie in so many bytes from the next batch on, while it has none:
+     * nothing is read where it lay.
      * @param {Translator} translator @param {number} bytes
      */
-    const widenRust = (translator, bytes)=>{
+    const layRust = (translator, bytes)=>{
         const { rust } = translator;
-        const wider = rust === null || rust.bytes >= Math.min(bytes, RUST_MOST) ? null
-            : placeRust(bytes);
+        const wider = rust === null || rust.bytes === bytes ? null : placeRust(bytes);
         if (rust === null || wider === null)
         {
             return;
         }
         translator.rust = wider;
         translator.rustMoved = true;
-        counts.emitters.grown++;
+        counts.emitters.grown += bytes > rust.bytes ? 1 : 0;
         runOfWorkspace?.give(rust.at);
     };
     /** The images' scans take a translator only while no batch is out. */
@@ -398,7 +398,8 @@ export function createTranslators(state){
     const postBatch = (translator, pending, relink, transfer)=>{
         translator.pending = pending;
         const { id, store, first } = pending;
-        widenRust(translator, rustNeedOf(pending, relink));
+        const need = rustNeedOf(pending, relink);
+        need > (translator.rust?.bytes ?? 0) && layRust(translator, need);
         for (const { region } of pending.metas ?? [])
         {
             imageScans.formed(region.entry);
@@ -487,12 +488,8 @@ export function createTranslators(state){
             addEmitters(counts.emitters, data.emitters);
             data.batch.rustBytes = translator.rust?.bytes;
             data.batch.moduleShort = data.made?.short;
-            // Beside the JavaScript nothing is asked for again: what comes next has more.
-            if (settings.emitRust !== 'alone' && translator.rust !== null
-                && data.emitters.why.some(([why])=>why.endsWith(ROOM)))
-            {
-                widenRust(translator, 2 * translator.rust.bytes);
-            }
+            // The room of one region is the program's again: the next that needs it takes it anew.
+            layRust(translator, RUST_BYTES);
         }
         // Compiled again on this thread at publish, which counts its own refusal.
         if (data.compileError !== undefined)
@@ -702,6 +699,11 @@ export function createTranslators(state){
                     translator.words = batchWords(workspace);
                     translator.progress = data.progress ?? current;
                 }
+                if (data.noRust !== undefined)
+                {
+                    refused[`emitter in Rust: ${data.noRust}`] = 1;
+                    settings.onLoss?.(`the emitter in Rust did not load: ${data.noRust}`);
+                }
                 translator.ready = true;
                 counts.noTranslator = translatorWaits();
                 wantedSince = NaN;
@@ -772,9 +774,10 @@ export function createTranslators(state){
         {
             return;
         }
-        openTranslationWorker(workerUrl).then(adapter=>{
+        openTranslationWorker(workerUrl).then(async adapter=>{
             if (adapter !== null)
             {
+                await giveRustEmitter(adapter, settings.emitRust);
                 attachTranslator(adapter, true);
                 return;
             }

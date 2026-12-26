@@ -796,7 +796,9 @@ export function createDiagnostics(state){
             workerCompileMs: counts.workerCompileMs,
             workerPackMs: counts.workerPackMs,
             // Said as zeroes too: none taken yet is not the same as not asked for.
-            ...settings.emitRust === false ? {} : { emitters: counts.emitters },
+            ...settings.emitRust === false ? {} : { emitters: counts.emitters,
+                // By worker, the bytes of the program's memory its emitter lies in.
+                rustRooms: rt.translators.map(({ rust })=>rust?.bytes ?? 0) },
             noTranslator: rt.translatorWaits(),
             inFlightMs: counts.inFlightMs,
             behindMs: counts.behindMs,

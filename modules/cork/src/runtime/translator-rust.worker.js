@@ -36,7 +36,8 @@ await translate({
     firstForming: null,
     scanJobs: null,
     load: async()=>({
-        rustEmitter: (memory, place, options)=>rustEmitterBy(null, memory, place, options),
+        rustEmitter: (memory, place, module, options)=>rustEmitterBy(null, memory, place,
+            module, options),
     }),
     first(emitter, pieces){
         rust = emitter;
