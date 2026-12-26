@@ -23,6 +23,7 @@ import { RowWriter } from './batch-rows.js';
 import { ROOM } from './emitters.js';
 import { addFirstCall, noFirstCalls } from './first-calls.js';
 import { TRANSFER_CHECKS_VARIANT } from './cache.js';
+import { NoTables } from '../emit/workspace.js';
 
 /**
  * @typedef {Object} BuiltModule
@@ -269,6 +270,10 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
             }
         }
         catch (e){
+            if (e instanceof NoTables)
+            {
+                throw e;
+            }
             // Its loops' copies are put in before its own: left there they would be read back as
             // the functions of the region before it (`ModuleFunctions`).
             m.functions.length = before;
