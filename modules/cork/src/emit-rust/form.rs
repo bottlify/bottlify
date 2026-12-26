@@ -155,7 +155,8 @@ pub struct Left {
     /// The stops it has, those it was told and what it found never to have run, in order.
     pub stops: Vek<u32>,
     /// Formed with those stops from the start, it would have gone on elsewhere: it is to be formed
-    /// again, the caps having cut it where one is or some code taken after it was left.
+    /// again, the caps having cut it where one is, or some code taken after it was left where the
+    /// order tells: by the caps, or by a switch, whose table is found by the blocks before it.
     pub moved: bool,
     /// The import stubs its calls go through, an address and a length, each once in order.
     pub stubs: Vek<[u32; 2]>,
@@ -329,6 +330,8 @@ struct Former {
     judged: bool,
     open: bool,
     late: bool,
+    /// A switch's table was looked for, by the blocks formed before it.
+    sought: bool,
     capped: bool,
     /// Within a predicted callee, whose blocks and bytes are counted against room of their own.
     predicting: bool,
@@ -1012,6 +1015,7 @@ impl Former {
 
     /// The table an indirect jump goes by, where its index is bounded.
     fn switch_table(&mut self, index: usize) -> bool {
+        self.sought = true;
         if self.asked.long { self.switch_table_long(index) } else { self.switch_table_short(index) }
     }
 
@@ -1292,7 +1296,7 @@ impl Former {
                 }
             }
         }
-        let past = self.capped
+        let past = self.sought || self.capped
             || self.starts.n - 1 > self.asked.blocks.min(BLOCK_LIMIT) || bytes >= self.asked.bytes;
         let cut = |block: &Forming| self.exits[block.exit].kind == Kind::Cut
             && stops.items().binary_search(&block.end).is_ok();
@@ -1300,7 +1304,8 @@ impl Former {
         let refused = arena.settle(self.refused.t.part(0, self.refused.n));
         let mut bases = arena.settle(self.based.t.part(0, self.based.n));
         bases.items_mut().sort_unstable();
-        Left { stops, stubs, refused, bases, moved: self.late && past || full && self.blocks.items().iter().any(cut) }
+        let moved = self.late && past || full && self.blocks.items().iter().any(cut);
+        Left { stops, stubs, refused, bases, moved }
     }
 
     fn run(&mut self, entry: u32) -> (usize, bool) {
@@ -1590,6 +1595,7 @@ pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool
         judged: false,
         open: false,
         late: false,
+        sought: false,
         capped: false,
         predicting: false,
         predicted_blocks: 0,

@@ -8,9 +8,12 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { bytesPerCall } from '../../../tools/fixtures/allocation.mjs';
-import { keepingSign, signedAtan2 } from './host-math.js';
+import { ATAN2_BYTES, keepingSign, signedAtan2 } from './host-math.js';
 import { Body, EMPTY, ModuleBuilder } from './wasm/encoder.js';
 import { ValType } from './wasm/types.js';
+
+/** The wasm opcodes it is made of. */
+const F64_EQ = 0x61, F64_LT = 0x63, I32_AND = 0x71;
 
 test('fpatan keeps the sign of a zero over a host whose atan2 loses it, on every tier', ()=>{
     const { status, stdout, stderr } = spawnSync(process.execPath,
@@ -18,6 +21,24 @@ test('fpatan keeps the sign of a zero over a host whose atan2 loses it, on every
         { encoding: 'utf8' });
     assert.equal(status, 0, stderr);
     assert.equal(stdout, 'every tier\n');
+});
+
+test('the bytes of the atan2 that keeps the sign are the module that does', t=>{
+    const { f64 } = ValType;
+    const m = new ModuleBuilder();
+    const type = m.type({ params: [f64, f64], results: [f64] });
+    const atan2 = m.importFunction('Math', 'atan2', type);
+    const y = 0, x = 1, angle = 2;
+    const b = new Body();
+    b.localGet(y).localGet(x).call(atan2).localTee(angle);
+    // Of x above zero alone: past it the angle is near pi, and no zero.
+    b.f64const(0).op(F64_EQ).localGet(y).f64const(0).op(F64_LT).op(I32_AND);
+    b.if(EMPTY).f64const(-0).return().end();
+    b.localGet(angle);
+    m.function(type, [f64], b, { exportAs: 'atan2' });
+    const made = Buffer.from(m.toBytes()).toString('base64');
+    t.diagnostic(made);
+    assert.equal(ATAN2_BYTES, made);
 });
 
 test('an atan2 that keeps the sign is called from wasm with no object made of a number', async()=>{
