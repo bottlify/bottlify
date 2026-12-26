@@ -33,6 +33,8 @@ import { wholeAddress } from '../../../system/address.js';
  * has played every record before it (`fence`): what a call it could not lend waits on.
  */
 export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5, FENCE: 6 };
+/** What an error calls each of them. @type {Record<number, string>} */
+const OP_NAMES = Object.fromEntries(Object.entries(OP).map(([name, op])=>[op, name]));
 
 /** A string's number when it is sent for the first time, its text following. */
 const NEW_STRING = 0xffffffff;
@@ -904,7 +906,12 @@ export function createReader({ ref, service, owned = false, run, guest }){
     const need = length=>{
         if (length > end - at)
         {
-            throw new RangeError('remote: a record goes past the end of its batch');
+            const call = depth > 0 ? depths[depth - 1].call : null;
+            throw new RangeError('remote: a record goes past the end of its batch: '
+                + (call === null ? 'a value' : `record ${records} at byte ${began - base}, ${
+                    OP_NAMES[call.op] ?? `of kind ${call.op}`} ${String(call.m)} of object ${
+                    call.t}, after ${String(before)}`)
+                + `; ${length} bytes read at ${at - base} of ${end - base}`);
         }
     };
     /** `from` moved up to a multiple of eight from where the batch begins. @param {number} from */
@@ -1174,6 +1181,11 @@ export function createReader({ ref, service, owned = false, run, guest }){
      */
     const depths = [];
     let depth = 0;
+    /** For what is said of a record that does not end: where it began, how many the batch gave
+     * with it and the method before it. */
+    let began = 0;
+    let records = 0;
+    let before = /** @type {string | undefined} */ (undefined);
     /** Locate the lends in the current record. @param {ReadCall} call */
     const readLends = call=>{
         const count = emit32();
@@ -1194,6 +1206,9 @@ export function createReader({ ref, service, owned = false, run, guest }){
      * @param {ReadCall} call @returns {ReadCall}
      */
     const record = call=>{
+        began = at;
+        records++;
+        before = call.m;
         const op = bytes[at++];
         call.op = op;
         call.t = 0;
@@ -1330,6 +1345,7 @@ export function createReader({ ref, service, owned = false, run, guest }){
             try
             {
                 over(batch, start, size ?? batch.byteLength - start);
+                records = 0;
                 let more = at < end;
                 while (more)
                 {

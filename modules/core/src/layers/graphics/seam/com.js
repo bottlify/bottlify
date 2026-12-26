@@ -45,14 +45,28 @@ class CountedByTheApi {
 
     /**
      * @param {{ withdraw: (api: any) => void, cells: CountCells | null,
+     *     besides: WeakMap<object, CountedByTheApi[]>, unbound: CountedByTheApi[],
      *     settleOwed: () => unknown }} shared  `withdraw` removes every interface on a late
-     *     unbind; `settleOwed` makes the calls into the program a release left owing
-     *     (`createPublisher`'s `owe`)
+     *     unbind; `besides` the published ones that share a count, by it; `settleOwed` makes the
+     *     calls into the program a release left owing (`createPublisher`'s `owe`)
      * @param {import('../../bridge/com-seam.js').ComSeat} seat
      */
     constructor(shared, seat){
         this.#shared = shared;
         this.#seat = seat;
+        const { counter } = seat.api;
+        if (counter?.shared === true)
+        {
+            const beside = shared.besides.get(counter);
+            if (beside === undefined)
+            {
+                shared.besides.set(counter, [this]);
+            }
+            else
+            {
+                beside.push(this);
+            }
+        }
     }
 
     /**
@@ -61,6 +75,11 @@ class CountedByTheApi {
      * the object -- is made first.
      */
     #settle(){
+        const { unbound } = this.#shared;
+        while (unbound.length > 0)
+        {
+            /** @type {CountedByTheApi} */ (unbound.pop()).endUnbound();
+        }
         this.#seat.api.settleGuestRefs?.(this.#seat.pointers);
     }
 
@@ -72,6 +91,28 @@ class CountedByTheApi {
             descriptor.released?.(api, pointers);
         }
         this.#seat.forgetAll();
+    }
+
+    /**
+     * A texture and its levels have one count, and the last Release comes through whichever of
+     * them: the others published end with it, and nobody asks the bridge about those.
+     */
+    #finishBeside(){
+        const { counter } = this.#seat.api;
+        if (counter?.shared === true && counter.destroyed)
+        {
+            this.#shared.besides.get(counter)?.forEach(one=>one.endBeside());
+            this.#shared.besides.delete(counter);
+        }
+    }
+
+    /** Its count ended through another object, if it has not itself. */
+    endBeside(){
+        if (!this.#gone)
+        {
+            this.#finish();
+            this.#shared.withdraw(this.#seat.api);
+        }
     }
 
     /**
@@ -177,11 +218,18 @@ class CountedByTheApi {
         if (left === 0 && api.destroyed !== false)
         {
             this.#finish();
+            this.#finishBeside();
         }
         else if (left === 0 && api.bound > 0 && typeof api.unbound === 'function'
             && !api[AFTER_UNBIND])
         {
             this.#awaitUnbound();
+        }
+        else if (left === 0 && api.counter?.held > 0)
+        {
+            // Direct3D 8's and 9's: the device keeps one it binds past the program's last
+            // Release, and unbinding it is no call of the program's on it.
+            api.counter.whenUnbound = ()=>this.#afterUnbind();
         }
         return left;
     }
@@ -195,11 +243,16 @@ class CountedByTheApi {
     }
 
     #afterUnbind(){
+        this.#shared.unbound.push(this);
+    }
+
+    /** What an unbinding ended, once the call that unbound it is over (`createPublisher`). */
+    endUnbound(){
         const { api } = this.#seat;
         if (api.destroyed === true && !this.#gone)
         {
-            this.#finish();
-            this.#shared.withdraw(api);
+            this.endBeside();
+            this.#finishBeside();
             if (api.counter?.destroyed)
             {
                 this.#shared.cells?.giveBack(api.counter);
@@ -209,13 +262,14 @@ class CountedByTheApi {
 }
 
 /**
- * What an object counts its references with, which can keep the count in a
- * word of guest memory (`d3d9/resources.js`, `ReferenceCount`).
+ * What an object counts its references with (`d3d9/resources.js`, `ReferenceCount`).
  *
  * @typedef {Object} Counter
  * @property {(cell: import('../d3d9/resources.js').CountCell | null) => void} place
  * @property {number} placed
  * @property {boolean} [destroyed]
+ * @property {boolean} [shared]  whether several objects are counted by it (a texture's)
+ * @property {(() => void) | null} [whenUnbound]  told as an unbinding ends it, no Release
  */
 
 /**
@@ -361,6 +415,11 @@ export function createPublisher({ publishInterface, unpublishInterface, cells, c
     };
 
     const shared = { withdraw: (/** @type {any} */ api)=>publisher.unpublish(api),
+        // Ended by an unbinding, in the middle of a device's call: what their end sets off (a
+        // ring played, records for the graphics thread) waits for the next AddRef or Release,
+        // which is the program's own. No more than a device binds: each took a Release to get here.
+        unbound: /** @type {CountedByTheApi[]} */ ([]),
+        besides: new WeakMap(),
         cells: cells ?? null, settleOwed };
     const publisher = createComPublisher({
         publishInterface,

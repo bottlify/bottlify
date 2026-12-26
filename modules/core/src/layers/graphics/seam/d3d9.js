@@ -539,7 +539,7 @@ export function createDirect3D9Seam(
      */
     const retire = resource=>{
         privateData.released(resource);
-        shadowOf(owners.get(resource))?.sync('a resource let go of');
+        shadowOf(owners.get(resource))?.forget(resource);
     };
     /**
      * @param {(at: number) => Uint8Array} code
@@ -874,7 +874,7 @@ export function createDirect3D9Seam(
         ? { GetDesc: builtWide((/** @type {{ trap: number }} */ { trap })=>
             placeCode(at=>getSurfaceDescCode(at, trap, routineWidth))),
         ...levelGuests('surface') }
-        : {}), privateData.released)];
+        : {}), retire)];
 
     /**
      * The six every texture kind shares, over the resource eight.
@@ -1118,7 +1118,7 @@ export function createDirect3D9Seam(
             locked=>volume.LockBox(locked, readBox(box), flags)),
         /** @param {any} volume */
         UnlockBox: volume=>volume.UnlockBox(),
-    }, {}, privateData.released)];
+    }, {}, retire)];
 
     const volumeTextureMethods = {
         ...resourceMethods(D3DRTYPE.VOLUMETEXTURE),
@@ -1524,7 +1524,11 @@ export function createDirect3D9Seam(
         ? Object.fromEntries(['GetType', 'GetDataSize', 'Issue', 'GetData'].map(name=>[name,
             builtWide((/** @type {{ trap: number }} */ { trap })=>placeCode(at=>compiledAt(
                 IN_GUEST[/** @type {keyof typeof IN_GUEST} */ (`Query${name}`)].at(bits), at, trap)))]))
-        : {}))];
+        : {}), query=>{
+        // A count that comes for it later finds no block: that is another query's by then.
+        queryBlocks.delete(query);
+        retire(query);
+    })];
 
     /** @param {number} address */
     const writeDisplayMode = address=>{

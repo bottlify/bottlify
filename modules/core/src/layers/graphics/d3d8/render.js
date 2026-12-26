@@ -11630,17 +11630,14 @@ export function createRenderer(options){
             // program may release its own and go on drawing -- and goes at the
             // first present that finds it bound nowhere, after that frame's
             // replay.
-            const releaseTexture = texture.release;
-            if (typeof releaseTexture === 'function')
+            if (texture.counter)
             {
-                texture.release = ()=>{
-                    const left = releaseTexture.call(texture);
-                    if (left === 0 && roster.has(entry))
+                texture.counter.whenZero = ()=>{
+                    if (roster.delete(entry))
                     {
-                        roster.delete(entry);
+                        staleMips.delete(entry);
                         released.add(entry);
                     }
-                    return left;
                 };
             }
 
