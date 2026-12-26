@@ -1,9 +1,9 @@
 # 64 bits in the Rust emitter
 
-Status: a plan, 2026-12-26. Done: piece 0, and piece A: the decoder (`emit-rust-decode.itest.js`)
-and forming with its switches (`emit-rust-forming.itest.js`), each region the JavaScript's. The
-runtime does not ask for it yet, and no 64-bit region is emitted. Numbers marked (guess) were not
-measured.
+Status: a plan, 2026-12-26. Done: piece 0, and piece A: the decoder (`emit-rust-decode.itest.js`),
+forming with its switches and a translator's batches of it (`emit-rust-forming.itest.js`), each
+region the JavaScript's. No 64-bit region is emitted yet, so the runtime does not ask for one to be
+formed: `WIDTHS` of `emit-rust-former.js` opens it. Numbers marked (guess) were not measured.
 
 The product's translator is to be wasm alone at both widths, with the JavaScript kept as the tests'
 reference. The Rust refuses every 64-bit region today, by the name of the piece it lacks
