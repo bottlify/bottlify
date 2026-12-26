@@ -23,7 +23,7 @@ const NOT_ASKED = new Set(['emitRust', 'worker', 'workerUrl', 'translators', 'tr
     'translateFirst', 'watchWrites', 'helpersAlso', 'callReturn']);
 /** Those that are neither on nor off. @type {Record<string, any>} */
 const VALUES = { leaveOut: ['x87'], formDepth: 2, coldReach: 1, leafBytes: 64,
-    maxRegionBlocks: 256 };
+    maxRegionBlocks: 256, interpretRange: [0x401000, 0x402000] };
 
 test('a setting the Rust does not answer to is one that brings the emitter in JavaScript',
     { timeout: 170_000 }, async()=>{
@@ -42,7 +42,16 @@ test('a setting the Rust does not answer to is one that brings the emitter in Ja
             const byRust = withEmitter({ config }).config?.emitRust === 'alone';
             const app = await createApp({ executable: program.slice(), windows: 'winxp',
                 imagePath: 'C:\\program.exe', cpu: { cores: 1 },
-                cork: { config: { ...config, emitRust: 'alone' } } });
+                cork: { config: { ...config, emitRust: 'alone' } } }).catch(e=>{
+                // Told as the run is made, rather than a run with nothing translated.
+                assert.match(String(e), new RegExp(`${name}: .*emitRust: 'alone'`));
+                assert.equal(byRust, false, `${name} is refused`);
+                return null;
+            });
+            if (app === null)
+            {
+                continue;
+            }
             try
             {
                 app.run({ maxTurns: Infinity }).catch(()=>{});
@@ -51,8 +60,10 @@ test('a setting the Rust does not answer to is one that brings the emitter in Ja
                 const answered = told=>told?.emitters?.taken.regions > 0
                     || Object.keys(told?.emitters?.why ?? {}).length > 0
                     || Object.keys(told?.refused ?? {}).length > 0;
+                const until = performance.now() + 20_000;
                 while (!answered(cork))
                 {
+                    assert.ok(performance.now() < until, `${name}: nothing is said in 20 s`);
                     await new Promise(resolve=>setTimeout(resolve, 10));
                     cork = (await app.diagnostics()).find((/** @type {{ name: string }} */ layer)=>
                         layer.name === 'cpu').metrics.cork;

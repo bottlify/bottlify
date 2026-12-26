@@ -47,16 +47,20 @@ test('one named stands; with no worker, or an ask the Rust does not answer, it i
             {
                 assert.equal(emitterOf({ emitRust, worker: false }), emitRust);
             }
+            assert.equal(/** @type {any} */ (withEmitter({}, true)).config.emitRust, false, 'a stretch');
             assert.equal(emitterOf({ worker: false }), false);
             assert.equal(emitterOf({ feed: 'slice' }), false);
             assert.equal(emitterOf({ feed: 'slice', worker: true }), 'alone');
             for (const [name, value] of /** @type {[string, any][]} */ ([['translateFirst', true],
-                ['leafCalls', false], ['maxRegionBlocks', 256]]))
+                ['leafCalls', false], ['maxRegionBlocks', 256], ['blockProfile', true],
+                ['formsApart', false], ['leaveOut', ['x87']], ['interpretRange', [0, 1]],
+                ['watchWrites', [{ from: 0, to: 4 }]], ['wasmInterpreter', false],
+                ['traceStore', true]]))
             {
                 assert.equal(emitterOf({ [name]: value }), false, name);
             }
-            assert.equal(emitterOf({ blockProfile: true, maxRegionBlocks: 16, leafCalls: true,
-                formDepth: undefined }), 'alone');
+            assert.equal(emitterOf({ blockProfile: false, leaveOut: [], interpretRange: null,
+                maxRegionBlocks: 16, leafCalls: true, formDepth: undefined }), 'alone');
         });
     });
 

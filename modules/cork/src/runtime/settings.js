@@ -597,6 +597,30 @@ export const DEFAULTS = valuesOf(SETTINGS);
 const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
     firstCallBytes: Infinity } };
 
+/** What only the emitter in JavaScript does, or the thread that runs the program with it: by
+ * setting, the values that ask for it.
+ * @type {Record<string, (value: any) => boolean>} */
+const BY_JAVASCRIPT = { callReturn: value=>value === false, formsApart: value=>value === false,
+    blockProfile: value=>value === true, leaveOut: value=>value?.length > 0,
+    interpretRange: value=>Boolean(value), traceStore: value=>value === true };
+
+/** A run by the Rust alone is refused what it has nobody for: with no region formed all of it was
+ * interpreted, and nothing said so. @param {Record<string, any>} settings */
+export function refuseWithoutJavaScript(settings){
+    if (settings.emitRust !== 'alone')
+    {
+        return;
+    }
+    for (const name in BY_JAVASCRIPT)
+    {
+        if (BY_JAVASCRIPT[name](settings[name]))
+        {
+            throw new Error(`cork: ${name}: ${settings[name]} is the JavaScript emitter's, which`
+                + ' emitRust: \'alone\' runs without');
+        }
+    }
+}
+
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){
     // The native stack this thread has, measured when the run names no depth: a

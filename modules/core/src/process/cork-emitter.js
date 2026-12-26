@@ -14,14 +14,18 @@
 export const RUST_ONLY = /** @type {{ env?: { BOTTLIFY_RUST_ONLY?: boolean } }} */ (import.meta)
     .env?.BOTTLIFY_RUST_ONLY === true;
 
-/** By setting, the values the Rust does not answer to: emitting on the thread that runs the code,
- * calls that do not come back by a stack of their own, and forming by other measures than its own.
+/** By setting, the values the Rust does not answer to: forming or emitting on the thread that runs
+ * the code, forming by other measures than its own, and the interpreter in JavaScript, which comes
+ * with the emitter in it.
  * `cork-emitter.itest.js` holds each setting of cork's against it.
  * @type {Readonly<Record<string, (value: any) => boolean>>} */
 export const JAVASCRIPT_ONLY = Object.freeze({
     translateFirst: value=>value === true, leafCalls: value=>value === false,
     formDepth: ()=>true, coldReach: ()=>true, leafBytes: ()=>true,
-    maxRegionBlocks: value=>value > 128 });
+    maxRegionBlocks: value=>value > 128, formsApart: value=>value === false,
+    blockProfile: value=>value === true, leaveOut: value=>value.length > 0,
+    interpretRange: value=>value !== null, watchWrites: value=>value.length > 0,
+    wasmInterpreter: value=>value === false, traceStore: value=>value === true });
 
 /** Whether a run translates on workers: as it says, else where there are a page's, and always in a
  * package. The sources in Node have none unasked: a test is over before one has loaded, and would
@@ -48,15 +52,17 @@ const needsJavaScript = config=>Object.entries(JAVASCRIPT_ONLY).some(([name, nee
  * The run's translator with its emitter named.
  *
  * @template {{ config?: Record<string, any> }} T
- * @param {T | undefined} cork @returns {T}
+ * @param {T | undefined} cork
+ * @param {boolean} [stretch]  a stretch is recorded, by stores the interpreter in JavaScript shows
+ * @returns {T}
  */
-export function withEmitter(cork){
+export function withEmitter(cork, stretch = false){
     const config = cork?.config ?? {};
     if (config.emitRust !== undefined)
     {
         return /** @type {T} */ (cork);
     }
-    const answers = !needsJavaScript(config);
+    const answers = !stretch && !needsJavaScript(config);
     if (answers && inNode !== null && config.worker === undefined)
     {
         return /** @type {any} */ ({ ...cork, config: { ...config, ...inNode } });

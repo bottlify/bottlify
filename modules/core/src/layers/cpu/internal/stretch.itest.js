@@ -292,8 +292,11 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         await assert.rejects(played(elsewhere, {}),
             /arrivals at the place, [1-9]\d* in its state, .* the loop's memory other/);
         const other = openStretch(new Uint8Array(bytes));
+        // Which turn it was cut in, and so what edi had, is the clock's.
+        const had = other.header.cutAt[0].state[EDI];
         other.header.cutAt[0].state[EDI] ^= 0x40;
-        await assert.rejects(played(other, {}), /, 0 in its state, .* from the count, regs\+28 4 for 44(, |$)/);
+        await assert.rejects(played(other, {}), new RegExp(', 0 in its state, .* from the count, '
+            + `regs\\+28 ${had.toString(16)} for ${(had ^ 0x40).toString(16)}(, |$)`));
     });
 }
 

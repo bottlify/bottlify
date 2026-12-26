@@ -278,7 +278,7 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     format: 'esm',
     platform: 'browser',
     target: ['es2022'],
-    external: ['node:worker_threads', 'node:zlib', 'node:fs/promises'],
+    external: ['node:worker_threads', 'node:zlib', 'node:fs', 'node:fs/promises'],
     minify: !readable,
     sourcemap: false,
     inject: [HOST_GLOBALS],
