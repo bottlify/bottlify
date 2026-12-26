@@ -168,6 +168,16 @@ const placeBy = (table, address, delta)=>(table.BYTES_PER_ELEMENT === 8 ? addres
     : (address + delta) % 2 ** 32);
 
 /**
+ * A frame's delta. A 4-byte entry is read as any word of an array: one aligned word is never torn,
+ * and who reads it here is ordered by the lend - begun and ended by atomics, or pinned at the place
+ * the entry says. In Chrome `Atomics.load` makes an object of a word past 2^30, several a draw.
+ *
+ * @param {Int32Array | BigInt64Array} table @param {number} frame
+ */
+const deltaAt = (table, frame)=>(table.BYTES_PER_ELEMENT === 8 ? frameDelta(table, frame)
+    : (/** @type {Int32Array} */ (table)[frame] >>> 16) * FRAME_BYTES);
+
+/**
  * `placeOf` by the frame table itself.
  *
  * @param {Int32Array | BigInt64Array} table @param {number} base @param {number} address
@@ -180,15 +190,40 @@ function placeIn(table, base, address, length){
     {
         return -1;
     }
-    const delta = frameDelta(table, first);
+    if (table.BYTES_PER_ELEMENT === 8)
+    {
+        const delta = frameDelta(table, first);
+        for (let frame = first; frame <= last; frame++)
+        {
+            if (!lies(frameBits(table, frame)) || frameDelta(table, frame) !== delta)
+            {
+                return -1;
+            }
+        }
+        return address + delta - base;
+    }
+    const high = highOf(/** @type {Int32Array} */ (table), first, last);
+    return high < 0 ? -1 : (address + high * FRAME_BYTES) % 2 ** 32 - base;
+}
+
+/**
+ * The upper half of the delta the frames from `first` to `last` have in a table of 4-byte entries,
+ * where all lie by one, or -1. A half, as a small number is no object from call to call; each
+ * entry's bits and its delta are of one read of it (`deltaAt`).
+ *
+ * @param {Int32Array} table @param {number} first @param {number} last
+ */
+function highOf(table, first, last){
+    const high = table[first] >>> 16;
     for (let frame = first; frame <= last; frame++)
     {
-        if (!lies(frameBits(table, frame)) || frameDelta(table, frame) !== delta)
+        const entry = table[frame];
+        if (!lies(entry) || entry >>> 16 !== high)
         {
             return -1;
         }
     }
-    return placeBy(table, address, delta) - base;
+    return high;
 }
 
 /**
@@ -415,10 +450,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 // Past the space, where nothing was lent.
                 return;
             }
-            const delta = frameDelta(table, frame);
+            const delta = deltaAt(table, frame);
             let next = Math.min(end, (frame + 1) * FRAME_BYTES);
             while (next < end && frameOf(next) < table.length
-                && frameDelta(table, frameOf(next)) === delta)
+                && deltaAt(table, frameOf(next)) === delta)
             {
                 next = Math.min(end, next + FRAME_BYTES);
             }
@@ -690,7 +725,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             const last = frameOf(end - 1);
             for (let frame = frameOf(address) + 1; frame <= last; frame++)
             {
-                if (frameDelta(table, frame) !== frameDelta(table, frame - 1))
+                if (deltaAt(table, frame) !== deltaAt(table, frame - 1))
                 {
                     pieces.push(from);
                     pieces.push(frame * FRAME_BYTES - from);
