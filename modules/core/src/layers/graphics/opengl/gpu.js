@@ -61,6 +61,7 @@ import { ASTC_BLOCKS, BLOCK_BYTES } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { UniformSlot, resourceId } from '../webgpu/internal/bindings.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
+import { MetSet, createSetsMet } from './sets-met.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { Numbers, Part } from '../internal/part.js';
 import { SIZED_FORMATS, TEX, gpuStorageOf, sizedFormatOf } from './formats.js';
@@ -5473,31 +5474,15 @@ export function createGpuRenderer(services){
         return texture;
     };
 
-    /**
-     * The textures of a draw as they are bound, found by what they are (`setsMet`), and filled
-     * again where a texture was edited since.
-     *
-     * @typedef {{ edits: number, copies: number, usedIn: number, set: any, kinds: string,
-     *     readsDepth: boolean, records: TextureRecord[] }} MetSet  `kinds`: the textures' where
-     *     no sampler filters one of them, or ''; `records`: what the device holds of them, marked
-     *     used in each frame
-     */
     /** What the last draw's textures were found for, and as what. */
     const setBy = { drawnBy: /** @type {DrawPipeline | null} */ (null),
         target: /** @type {DrawTarget | null} */ (null), recording: -1,
         edits: 0, copies: 0, turn: 0, stands: false, met: /** @type {MetSet | null} */ (null) };
-    /** @returns {MetSet} */
-    const blankSet = ()=>({ edits: -1, copies: -1, usedIn: -1, set: null, kinds: '',
-        readsDepth: false, records: [] });
-    /**
-     * The sets met lately, by the numbers of the pipeline, of the target and of the texture bound
-     * where each entry of the plan reads: a scene's draws go round a few hundred of them, and
-     * finding one's views and samplers again was a tenth of a draw.
-     */
-    const setsMet = createWordTable(blankSet);
+    const setsMet = createSetsMet();
+    /** What a set is met by: the numbers of its pipeline, its target and each of its textures. */
     const ofSet = new Numbers();
     /** The one filled where nothing is kept. */
-    const setAlone = blankSet();
+    const setAlone = new MetSet();
     /** Each view and sampler of the set being filled, in the plan's order. */
     const setEntries = /** @type {{ binding: number, resource: any }[]} */ ([]);
     const setCounts = { kept: 0, found: 0, textures: 0 };
@@ -5525,6 +5510,7 @@ export function createGpuRenderer(services){
             return by.met;
         }
         setCounts.found++;
+        setsMet.sweep(recording.id);
         // Sampler objects raise no mark.
         const keeps = services.keepDraws !== false && !scene.samplers;
         const met = keeps ? setMet(scene, executable, drawnBy, target) : setAlone;
@@ -5546,7 +5532,7 @@ export function createGpuRenderer(services){
         }
         else if (met.usedIn !== recording.id)
         {
-            for (let k = 0; k < met.records.length; k++)
+            for (let k = 0; k < met.textures; k++)
             {
                 met.records[k].usedIn = recording.id;
             }
@@ -5571,7 +5557,7 @@ export function createGpuRenderer(services){
             const texture = boundAt(scene, executable, plan, plan.textures[k]);
             ofSet.put(texture === null ? 0 : resourceId(texture));
         }
-        return setsMet(ofSet.words, ofSet.count);
+        return setsMet.find(ofSet.words, ofSet.count);
     };
 
     /**
@@ -5588,7 +5574,7 @@ export function createGpuRenderer(services){
             setEntries.push({ binding: 0, resource: null });
         }
         let kinds = '';
-        met.records.length = length;
+        met.textures = length;
         samplesDepth = false;
         for (let k = 0; k < length; k++)
         {
@@ -9787,7 +9773,7 @@ export function createGpuRenderer(services){
             ...stats,
             pipelinePart: { ...stats.pipelinePart, held: drawPipelines.held() },
             texturesPart: { ...sampledCounts },
-            setPart: { ...setCounts },
+            setPart: { ...setCounts, held: setsMet.held() },
             pipelineWaits: pipelineWaits.report(),
             // Texels and blocks moved into the run's cache while undrawn, and taken back.
             spills: texelStore.cached ? { ...levelSpill.figures(), store: texelStore.figures() }
