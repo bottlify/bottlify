@@ -40,7 +40,9 @@ const STACK = 2048;
 const LONGEST = 15;
 /** `read_instruction`'s words: the operation and the count, then so many an operand. */
 const [HEAD, WORDS, OPERANDS] = [2, 7, 3];
-const SAID = 4 * (HEAD + WORDS * OPERANDS);
+/** Where the instruction's bytes and its words lie among a reader's own. */
+const SAID_AT = INSTRUCTION_READER_BYTES - STACK - 4 * (HEAD + WORDS * OPERANDS) & ~15;
+const BYTES_AT = SAID_AT - 16;
 /** The operands' kinds by the numbers of `decode.rs`. */
 const KINDS = ['none', 'reg', 'mem', 'imm', 'rel', 'none', 'seg', 'x87', 'xmm', 'mm'];
 
@@ -82,11 +84,11 @@ export function createInstructionReader({ memory, at, bits = 32, address: build 
         throw new Error('cork: the instruction reader is not loaded (loadInstructionReader)');
     }
     const { STATICS, OPERATIONS } = held;
-    const bytesAt = at + INSTRUCTION_READER_BYTES - STACK - SAID - 16 & ~15;
-    const saidAt = bytesAt + 16;
-    if (at + STATICS > bytesAt)
+    const [bytesAt, saidAt] = [at + BYTES_AT, at + SAID_AT];
+    if (STATICS > BYTES_AT || at % 16 !== 0)
     {
-        throw new Error(`cork: ${STATICS} bytes of statics leave no room in ${bytesAt - at}`);
+        throw new Error(`cork: no instruction reader at ${at}: ${STATICS} bytes of statics for`
+            + ` ${BYTES_AT}`);
     }
     const place = (/** @type {number} */ value)=>(build === 'i64' ? BigInt(value) : value);
     /** @type {((from: any, eip: number, long: number, out: any) => number) | null} */

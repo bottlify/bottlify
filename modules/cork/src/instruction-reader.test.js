@@ -19,8 +19,8 @@ import { digestOf } from '../scripts/build-emit-rust.mjs';
 import { INSTRUCTION_READER_BYTES, createInstructionReader, loadInstructionReader }
     from './instruction-reader.js';
 
-/** Where the reader's bytes lie, and what lies on either side of them. */
-const [AT, GUARD] = [65536, 256];
+/** What lies on either side of the reader's bytes. */
+const GUARD = 256;
 
 /** xorshift32: the same bytes every run. @param {number} seed */
 function random(seed){
@@ -55,14 +55,16 @@ for (const address of /** @type {const} */ (['i32', 'i64']))
         test(`an instruction of ${bits} bits is read as the decoder in JavaScript reads it, its`
             + ` memory's addresses ${address}`, async()=>{
             await loadInstructionReader(address);
-            const pages = 4;
-            const memory = address === 'i64' ? memory64(pages * 65536, true)
-                : new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
-            const all = new Uint8Array(memory.buffer).fill(0xa5);
-            const reader = createInstructionReader({ memory, at: AT, bits, address });
+            // In a memory64 past 4 GiB, where a run's tables lie once its RAM is as large.
+            const at = address === 'i64' ? 2 ** 32 + 65536 : 65536;
+            const memory = address === 'i64' ? memory64(at + 65536, true)
+                : new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+            const around = new Uint8Array(memory.buffer, at - GUARD,
+                INSTRUCTION_READER_BYTES + 2 * GUARD).fill(0xa5);
+            const reader = createInstructionReader({ memory, at, bits, address });
             const next = random(0x1d5 + bits);
             const [bytes, from] = [new Uint8Array(15), bits === 64 ? 0x1_4000_1000 : 0x401000];
-            const read = (/** @type {number} */ at)=>bytes[at - from] ?? 0;
+            const read = (/** @type {number} */ of)=>bytes[of - from] ?? 0;
             let known = 0, lost = 0;
             const PREFIXES = [0x66, 0x67, 0xf2, 0xf3, 0xf0, 0x64, 0x48, 0x41, 0x4d];
             for (let opcode = 0; opcode < 0x400; opcode++)
@@ -94,11 +96,8 @@ for (const address of /** @type {const} */ (['i32', 'i64']))
             }
             assert.ok(known > (bits === 64 ? 20_000 : 30_000) && lost < 500,
                 `${known} known, ${lost} not compared`);
-            for (const at of [AT - GUARD, AT + INSTRUCTION_READER_BYTES])
-            {
-                assert.ok(all.subarray(at, at + GUARD).every(byte=>byte === 0xa5),
-                    'a byte outside its own');
-            }
+            assert.ok([...around.subarray(0, GUARD), ...around.subarray(-GUARD)]
+                .every(byte=>byte === 0xa5), 'a byte outside its own');
         });
     }
 }
