@@ -849,6 +849,7 @@ export function createDiagnostics(state){
             heldBack: counts.heldBack,
             // Regions' functions a translator compiled before the program came to them.
             compiledAhead: counts.compiledAhead,
+            aheadWorkers: rt.aheadWorkers(),
             firstCalls: { ...counts.firstCalls, left: counts.leftToCall },
             waitedCompiled: counts.waitedCompiled,
             // Stored modules a translator read, cut and compiled (`makeStored`).

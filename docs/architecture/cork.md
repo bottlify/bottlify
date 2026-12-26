@@ -114,14 +114,17 @@ for the access keeps testing one window for several (`closedReached`).
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading. A worker compiles
-  the functions a program entered lately before such a module is let in
+  most `relinkCold` per module, so a loop need not keep code used once during loading. A worker
+  compiles the functions a program entered lately before such a module is let in
   ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
   compile each at its first call, between two frames of a program already running the code.
   The others stay so: half of what a game holds is not entered again. A new region with a
   function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
-  published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
-  and the next do not wait. The report counts what is left to first calls (`firstCalls`). Of a module
+  published once a worker has compiled it, apart (`publishCompiled`); the rest of its batch
+  and the next do not wait. That worker is none of the translators and ends after 64 modules,
+  another in its place, or after a second with none
+  ([`ahead-compiler.js`](../../modules/cork/src/runtime/ahead-compiler.js)): a thread holds each
+  module it was handed, its machine code too, until it collects, and a translator hardly does. The report counts what is left to first calls (`firstCalls`). Of a module
   the engine refuses, the regions at fault are found by halves, said as a loss and left to the
   interpreter until their page is written, and the others published
   ([`refused-module.js`](../../modules/cork/src/runtime/refused-module.js)). A stored

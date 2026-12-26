@@ -1521,6 +1521,7 @@
   "cork/src/region-switch64.js",
   "cork/src/region.js",
   "cork/src/runtime/address-set.js",
+  "cork/src/runtime/answer-bell.js",
   "cork/src/runtime/batch-record.js",
   "cork/src/runtime/batch-rooms.js",
   "cork/src/runtime/batch-rows.js",
@@ -1620,6 +1621,7 @@
   "cork/src/region-switch64.js",
   "cork/src/region.js",
   "cork/src/runtime/address-set.js",
+  "cork/src/runtime/ahead-compiler.js",
   "cork/src/runtime/batch-record.js",
   "cork/src/runtime/batch-rooms.js",
   "cork/src/runtime/batch-rows.js",
@@ -1733,6 +1735,7 @@
   "cork/src/region-hash.js",
   "cork/src/region-limits.js",
   "cork/src/runtime/address-set.js",
+  "cork/src/runtime/answer-bell.js",
   "cork/src/runtime/batch-record.js",
   "cork/src/runtime/batch-rooms.js",
   "cork/src/runtime/batch-rows.js",
@@ -1772,5 +1775,15 @@
   "cork/src/wasm/need-simd.js",
   "cork/src/wasm/types.js",
   "cork/src/whole.js"
+ ],
+ "ahead": [
+  "cork/src/emit/math-imports.js",
+  "cork/src/emit/width.js",
+  "cork/src/host-math.js",
+  "cork/src/runtime/ahead.worker.js",
+  "cork/src/runtime/answer-bell.js",
+  "cork/src/runtime/compiled-ahead.js",
+  "cork/src/runtime/last-words.js",
+  "cork/src/wasm/types.js"
  ]
 }

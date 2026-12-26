@@ -204,6 +204,8 @@ export function engineContractProblem(engineModule, url){
  * The engine's own configuration, the `cork` object of the cpu layer's.
  *
  * @typedef {Object} EngineConfig
+ * @property {() => Promise<TranslatorPort | null>} [openAhead]  Test-only: opens the worker that
+ *     compiles functions ahead of their first call. Default: `ahead.worker.js`, beside the runtime.
  * @property {boolean} [translateFirst]  Test-only: code is translated before one instruction of
  *     it is interpreted, on the calling thread and with no store, and what the translator refuses
  *     is counted by why. Default false.
