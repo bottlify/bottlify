@@ -506,3 +506,25 @@ test('a region entered on a stack\'s page is in a batch what it is alone, and fo
     assert.deepEqual(batch([OFF, ON]), alone, 'the one off the stacks first');
     assert.deepEqual(batch([ON, OFF]), new Map([...alone].reverse()), 'the one on them first');
 });
+
+test('a region whose every start another of its batch has is left to that one, whichever was asked'
+    + ' for first', ()=>{
+    // Units of `test al, 1; jz past; inc eax`, each two blocks, then `ret`.
+    const UNIT = [0xa8, 1, 0x74, 1, 0x40], UNITS = 8, INSIDE = 0x2000 + 2 * UNIT.length;
+    const layout = ownLayout({ ramSize: 1 << 20 });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+    new Uint8Array(memory.buffer).set([...Array.from({ length: UNITS }, ()=>UNIT).flat(), 0xc3],
+        layout.ramBase + 0x2000);
+    /** @param {number[]} starts @param {number} maxBlocks */
+    const formedOf = (starts, maxBlocks)=>{
+        const { firsts, jobs } = formBatch({ jobs: starts.map(entry=>({ entry, entryTop: 0 })),
+            ram: relinkPages(memory.buffer, layout, []), form: { maxBlocks },
+            around: { buffer: memory.buffer, held: null, seen: null, stacks: null, stubs: [],
+                claimed: null, most: 64, fresh: {} } });
+        return [firsts.map(one=>('none' in one ? one.none : '')), jobs.map(({ entry })=>entry)];
+    };
+    assert.deepEqual(formedOf([INSIDE, 0x2000], 128), [['covered', ''], [0x2000]]);
+    assert.deepEqual(formedOf([0x2000, INSIDE], 128), [['', 'covered'], [0x2000]]);
+    // Cut short of its end, the larger has not all of it.
+    assert.deepEqual(formedOf([INSIDE, 0x2000], 5), [['', ''], [INSIDE, 0x2000]]);
+});

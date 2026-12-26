@@ -129,19 +129,25 @@ export function formBatchBy(forming, request, progress = undefined){
  * those of stubs: a thread forms one batch at a time, and each takes the last one's room.
  */
 const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet(),
-    STUBS = new KeySet();
+    STUBS = new KeySet(), STARTS = new KeySet();
+/** @param {number} key */
+const START = key=>{
+    STARTS.add(key);
+};
 /** @type {[string, number][]} */
 const NO_REFUSED = [];
 
 /** What is told of a region made and the job it is emitted by, in one: a batch's are the next
  * one's too, as a translator writes the first out and emits by the second before it.
+ * `others`: its starts one made before it has, null where it may give way to none.
  * @typedef {Extract<First, { hash: string }> & import('./emit-jobs.js').RelinkJob
- *     & { formable: number[] }} Made */
+ *     & { formable: number[], others: number[] | null }} Made */
 /** @returns {Made} */
 const newRecord = ()=>({ entry: 0, entryTop: 0, hash: '', x87: false, summary: NO_SUMMARY,
     refused: NO_REFUSED, copies: false, checked: false, formable: [], frameFallback: undefined,
     ownWindows: undefined, precision: undefined, floats: undefined, stops: undefined,
-    bases: undefined, missed: undefined, targets: undefined });
+    bases: undefined, missed: undefined, targets: undefined,
+    others: null });
 const NO_SUMMARY = new Uint32Array(0);
 /** @type {Made[]} */
 const RECORDS = [];
@@ -185,7 +191,7 @@ export class Batch {
     /** What came of each. @type {First[]} */
     firsts = [];
     /** The jobs a batch emits those formed by, and which of `firsts` each is.
-     * @type {import('./emit-jobs.js').RelinkJob[]} */
+     * @type {Made[]} */
     made = [];
     /** @type {number[]} */
     from = [];
@@ -205,6 +211,11 @@ export class Batch {
     /** Asked before the JavaScript, null where it does not form as this batch asks.
      * @type {NonNullable<Helped['former']> | null} */
     former = null;
+    /** Of the region being formed, the starts one made before has: they stay that one's.
+     * @type {number[]} */
+    others = [];
+    /** Of those made, the places of the regions another has whole. @type {number[]} */
+    absorbed = [];
     /** @type {import('./first-forming.js').FirstForming | null} */
     forming = null;
 
@@ -237,6 +248,7 @@ export class Batch {
         this.stops = noStops();
         COVERED.clear();
         ASKED.clear();
+        this.absorbed.length = 0;
         PAGES.clear();
         STUBS.clear();
         for (const page of around.stubs)
@@ -361,6 +373,8 @@ export class Batch {
         {
             one.formable[i] = formable.at(i);
         }
+        // One formed again takes the place of itself alone.
+        one.others = job.again === undefined ? [...this.others] : null;
         this.firsts.push(one);
         this.from.push(index);
         this.made.push(one);
@@ -370,12 +384,51 @@ export class Batch {
      * @param {number} entryTop @param {import('./summary.js').RegionSummary} summary */
     covers(entryTop, summary){
         eachCall(summary, entryTop, this.addCallee);
-        eachStart(summary, hasX87(summary) ? entryTop : ANY_TOP, this.cover);
+        const top = hasX87(summary) ? entryTop : ANY_TOP;
+        STARTS.clear();
+        eachStart(summary, top, START);
+        this.absorb(top);
+        this.others.length = 0;
+        eachStart(summary, top, this.cover);
+    }
+
+    /**
+     * Marks the regions made before whose every start of their own the one being formed has
+     * (`STARTS`): published, they would give way to it (`heldWhole`, publish.js), and their
+     * functions, as large as its own, stay in the module. A function is asked for by a loop's
+     * head in it before its start where that is the hotter. @param {number} top
+     */
+    absorb(top){
+        const { made, absorbed } = this;
+        for (let at = 0; at < made.length; at++)
+        {
+            const one = made[at];
+            const { others } = one;
+            if (others === null || !STARTS.has(keyOf(one.entry, top)))
+            {
+                continue;
+            }
+            let own = 0;
+            eachKey(one, key=>{
+                own += Number(!STARTS.has(key) && !others.includes(key));
+            });
+            own === 0 && !absorbed.includes(at) && absorbed.push(at);
+        }
+    }
+
+    /** Leaves out a region made: another answers for its address. @param {number} at */
+    leaveOut(at){
+        const { made, from, firsts, held } = this;
+        const { entry, entryTop } = made[at];
+        firsts[from[at]] = { entry, entryTop, none: 'covered' };
+        made.splice(at, 1);
+        held.length > 0 && held.splice(2 * at, 2);
+        from.splice(at, 1);
     }
 
     /** @param {number} key */
     cover = key=>{
-        COVERED.add(key);
+        COVERED.add(key) || this.others.push(key);
         this.claims?.claim(key, this.ticket);
     };
 
@@ -483,6 +536,7 @@ export class Batch {
             }
             forming.first(index);
         }
+        this.absorbed.sort((a, b)=>b - a).forEach(at=>this.leaveOut(at));
         const before = this.request?.around.claimed?.before ?? [];
         if (claims !== null && before.length > 0)
         {
@@ -496,7 +550,7 @@ export class Batch {
     /** Leaves out the regions whose address a batch before this one has: that one answers for it.
      * @param {Claims} claims @param {number[]} before  the tickets of those batches */
     giveWay(claims, before){
-        const { all, made, from, firsts, ticket, held } = this;
+        const { all, made, from, firsts, ticket } = this;
         claims.await(before);
         for (let i = made.length - 1; i >= 0; i--)
         {
@@ -509,10 +563,7 @@ export class Batch {
                 continue;
             }
             eachKey(first, key=>claims.release(key, ticket));
-            firsts[from[i]] = { entry, entryTop, none: 'covered' };
-            made.splice(i, 1);
-            held.length > 0 && held.splice(2 * i, 2);
-            from.splice(i, 1);
+            this.leaveOut(i);
         }
     }
 }
