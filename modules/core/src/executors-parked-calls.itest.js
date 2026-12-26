@@ -164,7 +164,7 @@ for (const cores of [1, 2, 4])
  * Runs the program to its end: every round counted, no thread back with registers
  * not its own, no call parked with another's.
  *
- * @param {any} app @param {((name: string, whole?: boolean) => any) | null} [launchedTables]
+ * @param {any} app @param {((name: string) => any) | null} [launchedTables]
  */
 async function runsWell(app, launchedTables = null){
     try
