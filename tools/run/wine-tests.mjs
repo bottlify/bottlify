@@ -772,7 +772,7 @@ async function runChild(exePath, test, settings){
  * The translator's worker as the run is given it: the engine's own choice by its settings, asked
  * for by nobody, or under Safari's name the same choice behind it.
  * @param {{ corkConfig: any, engine?: 'jsc' | 'v8' }} settings
- * @returns {Promise<{ workerUrl?: string }>}
+ * @returns {Promise<{ emitRust?: unknown, workerUrl?: string }>}
  */
 export async function translatorOf({ corkConfig, engine }){
     if (!engine)

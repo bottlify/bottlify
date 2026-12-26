@@ -202,8 +202,7 @@ class StandingRegion {
  * then, as a region with no record is.
  *
  * @param {number} entry @param {string} hash @param {RegionSummary} summary
- * @param {StandsOver} from
- * @param {StandingRegion} [into]  one nothing names any more, written over
+ * @param {StandsOver} from @param {StandingRegion} [into]  one nothing names, written over
  * @returns {SummedRegion | null}
  */
 export function regionOfSummary(entry, hash, summary, from, into = undefined){

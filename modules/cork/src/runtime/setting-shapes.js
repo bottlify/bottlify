@@ -16,7 +16,9 @@
 
 /** @type {Shape} */
 const SHAPE = {
+    openAhead: 'function',
     translateFirst: 'boolean',
+    emitRust: '"alone"|"counted"|"layers"|boolean',
     hotThreshold: 'number',
     moduleBytes: 'number',
     cutStored: 'boolean',
@@ -51,7 +53,7 @@ const SHAPE = {
     leaveOut: 'array',
     trapPort: 'number',
     feed: '"frame"|"slice"',
-    worker: 'boolean',
+    worker: '"here"|boolean',
     workerUrl: 'string',
     doorbell: ['object', {
         posted: ['object', {
@@ -76,10 +78,10 @@ const SHAPE = {
     store: 'null|object',
     bundleId: 'string',
     translate: 'boolean',
+    alignedVectors: 'boolean',
     crossTailCalls: 'boolean',
     callDepth: 'number',
     wasmInterpreter: 'boolean',
-    wasmInterpreterAfter: 'number',
     volatileAfter: 'number',
     volatileWindowMs: 'number',
     volatileHoldMs: 'number',
@@ -103,9 +105,6 @@ const SHAPE = {
     dispatch: 'boolean',
     leafCalls: 'boolean',
     translateOnce: 'boolean',
-    functionStarts: 'boolean',
-    functionStops: 'boolean',
-    functionStopBytes: 'number',
     switchOnce: 'boolean',
     formsApart: 'boolean',
     helpers: 'boolean',

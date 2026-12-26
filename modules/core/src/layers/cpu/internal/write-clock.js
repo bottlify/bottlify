@@ -98,8 +98,7 @@ const SNAPSHOTS = 64;
  *     written since they were armed, never armed, or never marked by a store; epochs: each
  *     other executor's count of its runs of guest code, by its index, read at once (it may
  *     be one list filled again)
- * @param {ClockRoom} run
- * @param {number} [lastTick]
+ * @param {ClockRoom} run @param {number} [lastTick]
  */
 export function createWriteClock({ take, epochs }, run, lastTick = LAST_TICK){
     let tick = 0;
