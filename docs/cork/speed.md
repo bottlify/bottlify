@@ -1,5 +1,9 @@
 # How fast cork is
 
+The figures are of translated code, and were taken with the emitter in JavaScript; the one in Rust
+gives the same code byte for byte. What it changed is how soon the code is there, which these
+workloads do not show.
+
 Speed is measured with [`bench/`](../../modules/cork/bench/README.md): a Windows program in C++ with eight
 workloads shaped like what games do, built 32-bit (x87 and SSE2) and x64. The same `.exe` also runs
 directly on the processor through a small Linux loader (`bench/bin/peload`, `peload64` for the x64
