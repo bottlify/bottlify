@@ -713,6 +713,20 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         assert: ()=>{},
         writeBytes: ownWrite,
         writeFrom: ownWrite,
+        /**
+         * During a call as any write of the device's own: nothing goes there, so nothing is read
+         * for it. The program may have given back the memory it was copied from.
+         *
+         * @param {number} to @param {number} from @param {number} length
+         */
+        copyBytes(to, from, length){
+            if (playing)
+            {
+                stamps.mark(wholeAddress(to), length);
+                return;
+            }
+            ownWrite(to, copyOf(wholeAddress(from), length));
+        },
         /** @param {number} address @param {number} value */
         writeU8: (address, value)=>writeScalar(address, value, 1),
         /** @param {number} address @param {number} value */
