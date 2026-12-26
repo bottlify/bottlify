@@ -57,7 +57,7 @@ typedef __UINTPTR_TYPE__ up;
 enum
 {
     W_BUDGET = 1, W_UNSUPPORTED = 2, W_HALT = 3, W_FAULT = 4, W_TRAP = 5, W_CODE_WRITE = 6,
-    W_HOT = 7, W_ENTRY = 8,
+    W_HOT = 7, W_ENTRY = 8, W_STEP = 9,
 };
 
 #define CF 0x1u
@@ -76,9 +76,9 @@ enum
 /* A page with a block closed in a translated loop (PageFlag.CLOSED): see enter. */
 #define CLOSED 8u
 #define NO_EXECUTE 16u
-/* A page watched for writes (PageFlag.WATCH): a store there is left to the
- * JavaScript tier, which marks the page written; the next is a store as any. */
+/* A page watched for writes (PageFlag.WATCH): a store marks it WRITTEN first. */
 #define WATCH 4u
+#define WRITTEN 64u
 
 /*
  * Guest memory. Every access goes through these, and an instruction's bytes
@@ -230,7 +230,7 @@ static inline void guestFill(ga to, u32 byte, u32 bytes)
 }
 /* The bytes of the instruction at `a`, fifteen at most, where a decoder reads them:
  * in place within a frame, copied where they run past its end. */
-static u8 fetchedBytes[16];
+static u8 fetchedBytes[32];
 static inline const u8 *fetched(ga a)
 {
     fetchedFrom = a;
@@ -307,6 +307,12 @@ static u32 *enteredAt;
  * code charges its own, and what this run charged. */
 static u32 *workAt;
 static u32 worked;
+
+/* The host steps an instruction at a time, TF set: a repeated string instruction does one round,
+ * an instruction each. And whether the last was a load of SS, after which no trap is taken. */
+static u32 stepping;
+static u32 shadowed;
+__attribute__((export_name("shadowed"))) u32 getShadowed(void) { return shadowed; }
 
 static u32 retired;
 static u32 exitValue;
@@ -594,6 +600,154 @@ static inline u32 touches(ga a, u32 size, u32 flags)
     u32 f = flagsAt(a);
     if ((a & 0xfff) > 0x1000 - size) f |= flagsAt(a + size - 1);
     return f & flags;
+}
+
+/* The access a #GP is for, where it is a page's: its lowest byte that cannot be reached and
+ * whether it would write, for the host to raise as the page fault it is. None for a #GP of
+ * another cause. */
+static u64 faultAt;
+static u32 faultKind;
+enum { FAULT_OTHER = 0, FAULT_READS, FAULT_WRITES };
+__attribute__((export_name("faultKind"))) u32 getFaultKind(void) { return faultKind; }
+__attribute__((export_name("faultLow"))) u32 getFaultLow(void) { return (u32)faultAt; }
+__attribute__((export_name("faultHigh"))) u32 getFaultHigh(void) { return (u32)(faultAt >> 32); }
+static __attribute__((noinline)) void cannotReach(u64 a, u64 size, u32 writes)
+{
+    u64 end = a + size;
+    faultKind = writes ? FAULT_WRITES : FAULT_READS;
+    for (; a < end; a = (a | 0xfff) + 1)
+    {
+#ifdef LONG
+        if (a >= WINDOW) break;
+#endif
+        if (flagsAt(GA(a)) & INACCESSIBLE) break;
+    }
+    faultAt = a;
+}
+/* A watched page a store reaches is written from now on, marked before the store as translated
+ * code marks it (`markWritten` in runtime/pages.js): 0 where the debug write trace holds the page
+ * in both states, whose stores are the host's. */
+static __attribute__((noinline)) u32 markWritten(ga a, u32 size)
+{
+    for (ga page = a >> 12; page <= (a + size - 1) >> 12; page++)
+    {
+        u8 *at = pageFlags + page, now = __atomic_load_n(at, __ATOMIC_SEQ_CST);
+        while ((now & (WATCH | WRITTEN)) == WATCH && !__atomic_compare_exchange_n(at, &now,
+            (u8)((now & ~WATCH) | WRITTEN), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) { }
+        if ((now & (WATCH | WRITTEN)) == (WATCH | WRITTEN)) return 0;
+    }
+    return 1;
+}
+
+/*
+ * The length of the instruction whose first `room` bytes lie at `p`, zeros past them: more than
+ * `room` where it does not end within. For an instruction beside a page that runs nothing, which
+ * alone asks: the interpreters know a length only once an instruction ran.
+ */
+static __attribute__((noinline)) u32 lengthOf(const u8 *p, u32 room)
+{
+    u32 len = 0, op, wide = 4, narrow = 0, quad = 0, modrm = 0, imm = 0;
+    for (; len < room; len++)
+    {
+        op = p[len];
+        if (op == 0x66) wide = 2;
+        else if (op == 0x67) narrow = 1;
+#ifdef LONG
+        else if ((op & 0xf0) == 0x40) { quad = op & 8; continue; }
+#endif
+        else if (op != 0x26 && op != 0x2e && op != 0x36 && op != 0x3e && op != 0x64 && op != 0x65
+            && op != 0xf0 && op != 0xf2 && op != 0xf3) break;
+        quad = 0;
+    }
+    if (len >= room) return room + 1;
+    op = p[len++];
+#ifdef LONG
+    u32 near = 4;
+#else
+    u32 near = wide;
+#endif
+    if (quad) wide = 4;
+    if (op == 0x0f)
+    {
+        op = p[len++];
+        if (op == 0x38 || op == 0x3a) { len++; modrm = 1; imm = op == 0x3a; }
+        else if ((op & 0xf0) == 0x80) imm = near;
+        else
+        {
+            modrm = !(op == 0x05 || op == 0x06 || (op >= 0x08 && op <= 0x0b) || op == 0x0e
+                || (op & 0xf8) == 0x30 || op == 0x77 || (op & 0xf6) == 0xa0 || op == 0xa2
+                || op == 0xaa || op == 0xb9 || (op & 0xf8) == 0xc8);
+            imm = (op >= 0x70 && op <= 0x73) || op == 0xa4 || op == 0xac || op == 0xba || op == 0xc2
+                || (op >= 0xc4 && op <= 0xc6);
+        }
+    }
+    else if (op < 0x40)
+    {
+        modrm = (op & 4) == 0;
+        imm = (op & 7) == 4 ? 1 : (op & 7) == 5 ? wide : 0;
+    }
+    else if (op >= 0x80 && op <= 0x8f) { modrm = 1; imm = op == 0x81 ? wide : op <= 0x83; }
+    else if ((op & 0xf0) == 0x70 || (op & 0xf8) == 0xb0 || op == 0x6a || op == 0xa8 || op == 0xcd
+        || op == 0xd4 || op == 0xd5 || (op & 0xf8) == 0xe0 || op == 0xeb) imm = 1;
+    else if (op == 0x68 || op == 0xa9) imm = wide;
+    else if (op == 0x69 || op == 0x6b) { modrm = 1; imm = op == 0x69 ? wide : 1; }
+    else if (op == 0x62 || op == 0x63 || (op & 0xfc) == 0xd0 || (op & 0xf8) == 0xd8
+        || op >= 0xfe) modrm = 1;
+#ifdef LONG
+    else if ((op & 0xfc) == 0xa0) imm = narrow ? 4 : 8;
+#else
+    else if ((op & 0xfc) == 0xa0) imm = narrow ? 2 : 4;
+#endif
+    else if ((op & 0xf8) == 0xb8) imm = quad ? 8 : wide;
+    else if (op == 0xc0 || op == 0xc1 || op == 0xc6 || op == 0xc7) { modrm = 1; imm = op == 0xc7 ? wide : 1; }
+    else if (op == 0xc2 || op == 0xca) imm = 2;
+    else if (op == 0xc8) imm = 3;
+    else if (op == 0xe8 || op == 0xe9) imm = near;
+    else if (op == 0x9a || op == 0xea) imm = wide + 2;
+    else if (op == 0xf6 || op == 0xf7)
+    {
+        modrm = 1;
+        if (len < room && (p[len] & 0x30) == 0) imm = op == 0xf6 ? 1 : wide;
+    }
+    if (modrm)
+    {
+        if (len >= room) return room + 1;
+        u32 byte = p[len++], mod = byte >> 6, rm = byte & 7;
+#ifndef LONG
+        if (narrow)
+        {
+            if (mod == 2 || (mod == 0 && rm == 6)) len += 2;
+            else if (mod == 1) len += 1;
+            return len + imm;
+        }
+#endif
+        if (mod != 3)
+        {
+            if (rm == 4) rm = len < room ? p[len] & 7 : 0, len++;
+            else if (rm != 5) rm = 0;
+            if (mod == 1) len += 1;
+            else if (mod == 2 || (mod == 0 && rm == 5)) len += 4;
+        }
+    }
+    return len + imm;
+}
+/* The bytes of the instruction at `a`, whose next page runs nothing, copied, zeros past the page;
+ * null where it goes on there, the page then what it cannot reach. */
+static __attribute__((noinline)) const u8 *fetchedBeside(ga a)
+{
+    u32 room = 0x1000 - ((u32)a & 0xfff);
+    fetchedFrom = a;
+    for (u32 i = 0; i < 32; i++) fetchedBytes[i] = i < room ? (u8)guest8(a + i) : 0;
+    if (lengthOf(fetchedBytes, room) <= room) return fetchedBytes;
+    cannotReach((u64)a + room, 1, 0);
+    faultAt = (u64)a + room;
+    return 0;
+}
+
+/* An instruction's bytes again, which were found to run. */
+static inline const u8 *refetched(ga a)
+{
+    return ACROSS(a, 16) && (flagsAt(a + 15) & INACCESSIBLE) ? fetchedBeside(a) : fetched(a);
 }
 
 /* Whether the byte lies in a page's translated code, as the emitter's codeHit asks. */
@@ -1209,17 +1363,20 @@ static inline double loadF64(ga at, u32 *status)
 /* The whole address of the helper's memory operand, whose low half `ea` is: an
  * access that reaches 2^32 lies outside the window. */
 static u64 eaWide;
-#define X_WINDOW(size) do { if (eaWide > WINDOW - (size)) { code = X_FAULT; goto done; } } while (0)
+#define X_WINDOW(size, writes) do { if (eaWide > WINDOW - (size)) \
+        { cannotReach(eaWide, (size), writes); code = X_FAULT; goto done; } } while (0)
 #else
-#define X_WINDOW(size) do { } while (0)
+#define X_WINDOW(size, writes) do { } while (0)
 #endif
-#define X_READ(a, size) do { X_WINDOW(size); \
-        if (touches((a), (size), INACCESSIBLE)) { code = X_FAULT; goto done; } } while (0)
-#define X_WRITE(a, size) do { ga _a = (a); X_WINDOW(size); \
+#define X_READ(a, size) do { X_WINDOW(size, 0); \
+        if (touches((a), (size), INACCESSIBLE)) \
+        { cannotReach((a), (size), 0); code = X_FAULT; goto done; } } while (0)
+#define X_WRITE(a, size) do { ga _a = (a); X_WINDOW(size, 1); \
         if (touches(_a, (size), INACCESSIBLE | HAS_CODE | WATCH)) \
         { \
-            if (touches(_a, (size), INACCESSIBLE)) { code = X_FAULT; goto done; } \
-            if (touches(_a, (size), WATCH)) { code = X_LEAVE; goto done; } \
+            if (touches(_a, (size), INACCESSIBLE)) \
+            { cannotReach(_a, (size), 1); code = X_FAULT; goto done; } \
+            if (touches(_a, (size), WATCH) && !markWritten(_a, (size))) { code = X_LEAVE; goto done; } \
             if (codeHit(_a) || codeHit(_a + (size) - 1)) { xWrite = _a; xWriteSize = (size); } \
         } } while (0)
 
@@ -1582,11 +1739,11 @@ static u32 x87(const u8 *p)
         case 060: case 061: case 062: case 063: case 064: case 065: case 066: case 067:
         {
             double c0;
-            t1 = GUARD(1, 0);
             if (e == 0) { X_READ(ea, 4); c0 = loadF32(ea, &status); }
             else if (e == 4) { X_READ(ea, 8); c0 = loadF64(ea, &status); }
             else if (e == 2) { X_READ(ea, 4); c0 = (double)(i32)guest32(ea); }
             else { X_READ(ea, 2); c0 = (double)(i16)guest16(ea); }
+            t1 = GUARD(1, 0);
             if (g == 2 || g == 3)
             {
                 status = compareBits(status, ST(0), c0, 1, t1);
@@ -3799,9 +3956,17 @@ static __attribute__((noinline)) u32 oddString(u32 kind, u32 size, u32 rep, u32 
     {
         word from = (regs[6] & mask) + seg, to = regs[7] & mask;
         if (rep && (regs[1] & mask) == 0) return ODD_DONE;
-        if (loads && (ODD_OUT(from, size) || touches(GA(from), size, INACCESSIBLE))) return ODD_FAULT;
-        if (kind != 0xac && (ODD_OUT(to, size) || touches(GA(to), size, INACCESSIBLE))) return ODD_FAULT;
-        if (stores && touches(GA(to), size, WATCH)) return ODD_LEFT;
+        if (loads && (ODD_OUT(from, size) || touches(GA(from), size, INACCESSIBLE)))
+        {
+            cannotReach(from, size, 0);
+            return ODD_FAULT;
+        }
+        if (kind != 0xac && (ODD_OUT(to, size) || touches(GA(to), size, INACCESSIBLE)))
+        {
+            cannotReach(to, size, stores);
+            return ODD_FAULT;
+        }
+        if (stores && touches(GA(to), size, WATCH) && !markWritten(GA(to), size)) return ODD_LEFT;
         if (stores && (codeHit(GA(to)) || codeHit(GA(to) + size - 1)))
         {
             xWrite = GA(to);
@@ -3821,7 +3986,7 @@ static __attribute__((noinline)) u32 oddString(u32 kind, u32 size, u32 rep, u32 
         if (loads) ODD_PUT(6, (regs[6] & mask) + step);
         if (kind != 0xac) ODD_PUT(7, to + step);
         if (rep) ODD_PUT(1, (regs[1] & mask) - 1);
-        if (last) return ODD_DONE;
+        if (last || (stepping && (regs[1] & mask) == 0)) return ODD_DONE;
         if (xWrite != NOWHERE) return ODD_WRITE;
         if (++oddWorked >= left) return ODD_SPENT;
     }
@@ -3963,13 +4128,21 @@ static u32 runInteger(u32 budget)
         /* As runInteger's, and code whose fifteen bytes could reach 2^32 is the
          * host's to fetch. */
         ga at = GA(rip);
-        if (rip > WINDOW - 16 || (flagsAt(at) & (INACCESSIBLE | NO_EXECUTE))
-            || ((at & 0xfff) > 0xff0 && (flagsAt(at + 15) & (INACCESSIBLE | NO_EXECUTE))))
+        const u8 *p;
+        /* Past the window there is no page to name. */
+        if (rip >= WINDOW) FAULT(14);
+        if (flagsAt(at) & (INACCESSIBLE | NO_EXECUTE))
         {
-            code = W_UNSUPPORTED;
-            break;
+            cannotReach(rip, 1, 0);
+            faultAt = rip;
+            FAULT(13);
         }
-        const u8 *p = fetched(at);
+        if ((at & 0xfff) > 0xff0 && (rip > WINDOW - 16 || (flagsAt(at + 15) & (INACCESSIBLE | NO_EXECUTE))))
+        {
+            p = fetchedBeside(at);
+            if (p == 0) FAULT(13);
+        }
+        else p = fetched(at);
         u32 operand16 = 0, addr32 = 0, rex = 0, hasSeg = 0, rep = 0, lock = 0, len = 0, op;
         u64 seg = 0;
         /* REX counts only right before the opcode: a prefix after it voids it.
@@ -4036,16 +4209,19 @@ static u32 runInteger(u32 budget)
                 ea += seg; \
             } \
         } while (0)
-#define READ_CHECK(a, size) do { u64 _a = (a); \
-            if (_a > WINDOW - (size) || touches(GA(_a), (size), INACCESSIBLE)) FAULT(13); } while (0)
+        /* A page's test, `writes` for one read to be written back: the store's fault. */
+#define PAGE_CHECK(a, size, writes) do { u64 _a = (a); \
+            if (_a > WINDOW - (size) || touches(GA(_a), (size), INACCESSIBLE)) \
+            { cannotReach(_a, (size), (writes)); FAULT(13); } } while (0)
+#define READ_CHECK(a, size) PAGE_CHECK(a, size, 0)
         ga codeWrite = NOWHERE;
         u32 codeWriteSize = 0;
 #define WRITE_CHECK(a, size) do { u64 _w = (a); ga _a = GA(_w); \
-            if (_w > WINDOW - (size)) FAULT(13); \
+            if (_w > WINDOW - (size)) { cannotReach(_w, (size), 1); FAULT(13); } \
             if (touches(_a, (size), INACCESSIBLE | HAS_CODE | WATCH)) \
             { \
-                if (touches(_a, (size), INACCESSIBLE)) FAULT(13); \
-                if (touches(_a, (size), WATCH)) LEAVE(W_UNSUPPORTED); \
+                if (touches(_a, (size), INACCESSIBLE)) { cannotReach(_a, (size), 1); FAULT(13); } \
+                if (touches(_a, (size), WATCH) && !markWritten(_a, (size))) LEAVE(W_UNSUPPORTED); \
                 if (codeHit(_a) || codeHit(_a + (size) - 1)) { codeWrite = _a; codeWriteSize = (size); } \
             } } while (0)
 #define RM_READ(size, out) do { \
@@ -4058,6 +4234,7 @@ static u32 runInteger(u32 budget)
          * of the program's state changes between the two, as the instruction may run again. */
         u64 held = 0;
 #define RMW_READ(size, out) do { \
+            if (!isReg) PAGE_CHECK(ea, size, 1); \
             RM_READ(size, out); held = out; } while (0)
 #define RMW_WRITE(size, v) do { \
             if (!swaps || isReg) RM_WRITE(size, v); \
@@ -4080,6 +4257,8 @@ static u32 runInteger(u32 budget)
 #define POP_AT(out, width) do { u64 _at = regs[4]; \
             READ_CHECK(_at, width); out = load(GA(_at), width); regs[4] = _at + (width); } while (0)
 
+/* TF is set from the next instruction on: the host looks at it before that one. */
+#define STEPPED(next) do { rip = (next); n++; code = W_STEP; goto done; } while (0)
 /* A software interrupt: a trap, rip past the instruction, which ran. */
 #define TRAP_TO(vector) do { exitValue = (vector); rip += len; n++; code = W_FAULT; goto done; } while (0)
 
@@ -4107,7 +4286,8 @@ static u32 runInteger(u32 budget)
                 aop = ext;
                 if (op == 0x81) IMM(size, b);
                 else { b = (u64)(i64)(i8)p[len]; len += 1; }
-                RMW_READ(size, a);
+                if (aop == 7) RM_READ(size, a);
+                else RMW_READ(size, a);
                 form = 0;
             }
             else
@@ -4123,7 +4303,8 @@ static u32 runInteger(u32 budget)
                 else
                 {
                     MODRM(0);
-                    if (form < 2) { RMW_READ(size, a); b = regOf(greg, size, rex); }
+                    if (form < 2 && aop != 7) { RMW_READ(size, a); b = regOf(greg, size, rex); }
+                    else if (form < 2) { RM_READ(size, a); b = regOf(greg, size, rex); }
                     else { a = regOf(greg, size, rex); RM_READ(size, b); }
                 }
             }
@@ -4298,30 +4479,14 @@ static u32 runInteger(u32 budget)
              * store that faults leaves rsp where it was. */
             u64 v, before = regs[4];
             if ((p[len] & 0x38) != 0) LEAVE(W_UNSUPPORTED);
-            POP_AT(v, stack);
+            regs[4] = before + stack;
             MODRM(0);
-            if (isReg)
-            {
-                setRegOf((u32)ea, stack, rex, v);
-                break;
-            }
-            ga a = GA(ea);
-            if (ea > WINDOW - stack || touches(a, stack, INACCESSIBLE))
-            {
-                regs[4] = before;
-                FAULT(13);
-            }
-            if (touches(a, stack, WATCH))
-            {
-                regs[4] = before;
-                LEAVE(W_UNSUPPORTED);
-            }
-            if (touches(a, stack, HAS_CODE) && (codeHit(a) || codeHit(a + stack - 1)))
-            {
-                codeWrite = a;
-                codeWriteSize = stack;
-            }
-            store(a, stack, v);
+            regs[4] = before;
+            READ_CHECK(before, stack);
+            v = load(GA(before), stack);
+            if (!isReg) { WRITE_CHECK(ea, stack); store(GA(ea), stack, v); }
+            regs[4] = before + stack;
+            if (isReg) setRegOf((u32)ea, stack, rex, v);
             break;
         }
         case 0x90:
@@ -4359,11 +4524,10 @@ static u32 runInteger(u32 budget)
                 & (operand16 ? 0xffff : 0xffffffff);
             READ_CHECK(regs[4], stack);
             v = load(GA(regs[4]), stack);
-            /* One that sets TF, and what runs while it is set, is the JavaScript interpreter's. */
-            if (v & TF) LEAVE(W_UNSUPPORTED);
             regs[4] += stack;
             FOLD();
             fl = (fl & ~w) | ((u32)v & w) | 2;
+            if (fl & TF) STEPPED(rip + len);
             break;
         }
         case 0x9e:
@@ -4403,7 +4567,7 @@ static u32 runInteger(u32 budget)
         {
             /* As runInteger's: rsi, rdi and rcx whole. */
             u32 size = (op & 1) ? opsize : 1, s = SIZE_INDEX(size), kind = op & 0xfe;
-            if (hasSeg || addr32)
+            if (hasSeg || addr32 || stepping)
             {
                 FOLD();
                 oddFlags = fl;
@@ -4413,7 +4577,7 @@ static u32 runInteger(u32 budget)
                 budget -= oddWorked;
                 if (odd == ODD_FAULT) FAULT(13);
                 if (odd == ODD_LEFT) LEAVE(W_UNSUPPORTED);
-                if (odd == ODD_SPENT) LEAVE(W_BUDGET);
+                if (odd == ODD_SPENT) { n += stepping; LEAVE(W_BUDGET); }
                 codeWrite = xWrite;
                 codeWriteSize = xWriteSize;
                 if (odd == ODD_DONE) break;
@@ -4529,6 +4693,7 @@ static u32 runInteger(u32 budget)
             if (op < 0xc2) { count = p[len]; len += 1; }
             else if (op < 0xd2) count = 1;
             else count = (u32)regs[1] & 0xff;
+            if (!isReg) PAGE_CHECK(ea, size, 1);
             RM_READ(size, a);
             count &= size == 8 ? 63 : 31;
             if (count == 0)
@@ -4649,6 +4814,7 @@ static u32 runInteger(u32 budget)
             if (ext > 5 || ext == 1) LEAVE(W_UNSUPPORTED);
             RM_READ(2, v);
             (void)v;
+            if ((modrm >> 3 & 7) == 2) shadowed = 1;
             break;
         }
         case 0xc8:
@@ -4677,8 +4843,6 @@ static u32 runInteger(u32 budget)
         case 0xcd:
         {
             u32 vector = p[len];
-            /* A #GP is looked for again by the host at the instruction (`takeTieredFault`). */
-            if (vector == 13) LEAVE(W_UNSUPPORTED);
             len += 1;
             TRAP_TO(vector);
         }
@@ -4689,14 +4853,14 @@ static u32 runInteger(u32 budget)
             u64 at = regs[4];
             u32 w = opsize == 2 ? USER_FLAGS & 0xffff : USER_FLAGS;
             READ_CHECK(at, 4 * opsize);
-            if ((load(GA(at) + opsize, opsize) & 0xffff) != CODE_SELECTOR) LEAVE(W_UNSUPPORTED);
+            if ((load(GA(at) + opsize, opsize) & 0xffff) != CODE_SELECTOR) FAULT(13);
             u32 v = (u32)load(GA(at) + 2 * opsize, opsize);
-            if (v & TF) LEAVE(W_UNSUPPORTED);
             target = load(GA(at), opsize);
             jumped = 1;
             FOLD();
             fl = (fl & ~w) | (v & w) | 2;
             regs[4] = load(GA(at) + 3 * opsize, opsize);
+            if (fl & TF) STEPPED(target);
             break;
         }
         case 0xd7:
@@ -4796,7 +4960,8 @@ static u32 runInteger(u32 budget)
                 RECORD(L_LOGIC, s, a & b, a, b, 0);
                 break;
             }
-            RMW_READ(size, a);
+            if (ext > 3) RM_READ(size, a);
+            else RMW_READ(size, a);
             switch (ext)
             {
             case 2:
@@ -5109,7 +5274,8 @@ static u32 runInteger(u32 budget)
                     }
                     else offset &= bits - 1;
                 }
-                RMW_READ(opsize, a);
+                if (kind == 0) RM_READ(opsize, a);
+                else RMW_READ(opsize, a);
                 u32 bit = (u32)(a >> offset) & 1;
                 if (kind == 1) RMW_WRITE(opsize, a | (1ull << offset));
                 else if (kind == 2) RMW_WRITE(opsize, a & ~(1ull << offset));
@@ -5146,6 +5312,7 @@ static u32 runInteger(u32 budget)
                 if ((op2 & 1) == 0) { count = p[len]; len += 1; }
                 else count = (u32)regs[1] & 0xff;
                 count &= opsize == 8 ? 63 : 31;
+                if (!isReg) PAGE_CHECK(ea, opsize, 1);
                 RM_READ(opsize, a);
                 b = regOf(greg, opsize, rex);
                 if (count == 0)
@@ -5219,7 +5386,6 @@ static u32 runInteger(u32 budget)
                 if (ext == 6) FAULT(6);
                 if (isReg || ext != 1) LEAVE(W_UNSUPPORTED);
                 if (half == 8 && (ea & 15) != 0) FAULT(13);
-                READ_CHECK(ea, half * 2);
                 WRITE_CHECK(ea, half * 2);
                 FOLD();
                 if (swaps && half == 4)
@@ -5362,6 +5528,7 @@ done:
 #undef FAULT
 #undef MODRM
 #undef READ_CHECK
+#undef PAGE_CHECK
 #undef WRITE_CHECK
 #undef RM_READ
 #undef RM_WRITE
@@ -5374,6 +5541,7 @@ done:
 #undef PUSH_AT
 #undef POP_AT
 #undef TRAP_TO
+#undef STEPPED
 #else
 /* The integer interpreter: its loop calls a float helper with nothing of its
  * flags, and leaves at what needs them folded. */
@@ -5413,14 +5581,19 @@ static u32 runInteger(u32 budget)
         /* A fetch within one page that runs, or across into one that does; anything
          * else -- a page no-access, or one that only reads, as the null range does --
          * is the host's to fault. */
-        if ((flagsAt(eip) & (INACCESSIBLE | NO_EXECUTE))
-            || ((eip & 0xfff) > 0xff0
-                && (flagsAt(eip + 15) & (INACCESSIBLE | NO_EXECUTE))))
+        const u8 *p;
+        if (flagsAt(eip) & (INACCESSIBLE | NO_EXECUTE))
         {
-            code = W_UNSUPPORTED;
-            break;
+            cannotReach(eip, 1, 0);
+            faultAt = eip;
+            FAULT(13);
         }
-        const u8 *p = fetched(eip);
+        if ((eip & 0xfff) > 0xff0 && (flagsAt(eip + 15) & (INACCESSIBLE | NO_EXECUTE)))
+        {
+            p = fetchedBeside(eip);
+            if (p == 0) FAULT(13);
+        }
+        else p = fetched(eip);
         u32 opsize = 4, seg = 0, addr16 = 0, rep = 0, lock = 0, len = 0, op;
         for (;;)
         {
@@ -5464,15 +5637,18 @@ static u32 runInteger(u32 budget)
                 ea += seg; \
             } \
         } while (0)
-#define READ_CHECK(a, size) do { if (touches((a), (size), INACCESSIBLE)) FAULT(13); } while (0)
+        /* A page's test, `writes` for one read to be written back: the store's fault. */
+#define PAGE_CHECK(a, size, writes) do { if (touches((a), (size), INACCESSIBLE)) \
+            { cannotReach((a), (size), (writes)); FAULT(13); } } while (0)
+#define READ_CHECK(a, size) PAGE_CHECK(a, size, 0)
         /* A store's page test: a fault before it, a note of translated code for after it. */
         ga codeWrite = NOWHERE;
         u32 codeWriteSize = 0;
 #define WRITE_CHECK(a, size) do { u32 _a = (a); \
             if (touches(_a, (size), INACCESSIBLE | HAS_CODE | WATCH)) \
             { \
-                if (touches(_a, (size), INACCESSIBLE)) FAULT(13); \
-                if (touches(_a, (size), WATCH)) LEAVE(W_UNSUPPORTED); \
+                if (touches(_a, (size), INACCESSIBLE)) { cannotReach(_a, (size), 1); FAULT(13); } \
+                if (touches(_a, (size), WATCH) && !markWritten(_a, (size))) LEAVE(W_UNSUPPORTED); \
                 if (codeHit(_a) || codeHit(_a + (size) - 1)) { codeWrite = _a; codeWriteSize = (size); } \
             } } while (0)
 #define RM_READ(size, out) do { \
@@ -5484,6 +5660,7 @@ static u32 runInteger(u32 budget)
         /* As long mode's: read to be written back, nothing changed between. */
         u32 held = 0;
 #define RMW_READ(size, out) do { \
+            if (!isReg) PAGE_CHECK(ea, size, 1); \
             RM_READ(size, out); held = out; } while (0)
 #define RMW_WRITE(size, v) do { \
             if (!swaps || isReg) RM_WRITE(size, v); \
@@ -5499,6 +5676,8 @@ static u32 runInteger(u32 budget)
             WRITE_CHECK(_at, 4); setGuest32(_at, _v); regs[4] = _at; } while (0)
 #define POP_AT(out, width) do { u32 _at = regs[4]; \
             READ_CHECK(_at, width); out = load(_at, width); regs[4] = _at + (width); } while (0)
+/* TF is set from the next instruction on: the host looks at it before that one. */
+#define STEPPED(next) do { eip = (next); n++; code = W_STEP; goto done; } while (0)
 /* A software interrupt: a trap, eip past the instruction, which ran. */
 #define TRAP_TO(vector) do { exitValue = (vector); eip += len; n++; code = W_FAULT; goto done; } while (0)
 
@@ -5530,7 +5709,8 @@ static u32 runInteger(u32 budget)
                 size = (op & 1) ? opsize : 1;
                 if (op == 0x81) IMM(opsize, b);
                 else { b = (u32)(i32)(i8)p[len]; len += 1; }
-                RMW_READ(size, a);
+                if (aop == 7) RM_READ(size, a);
+                else RMW_READ(size, a);
                 form = 0;
             }
             else
@@ -5548,7 +5728,8 @@ static u32 runInteger(u32 budget)
                 {
                     MODRM();
                     if (lock && isReg) LEAVE(W_UNSUPPORTED);
-                    if (form < 2) { RMW_READ(size, a); b = regOf(greg, size); }
+                    if (form < 2 && aop != 7) { RMW_READ(size, a); b = regOf(greg, size); }
+                    else if (form < 2) { RM_READ(size, a); b = regOf(greg, size); }
                     else { a = regOf(greg, size); RM_READ(size, b); }
                 }
             }
@@ -5608,6 +5789,7 @@ static u32 runInteger(u32 budget)
             u32 v;
             POP_AT(v, opsize);
             (void)v;
+            if (op == 0x17) shadowed = 1;
             break;
         }
         case 0x27: case 0x2f:
@@ -5704,6 +5886,7 @@ static u32 runInteger(u32 budget)
             if (greg > 5 || greg == 1) LEAVE(W_UNSUPPORTED);
             RM_READ(2, v);
             (void)v;
+            if ((modrm >> 3 & 7) == 2) shadowed = 1;
             break;
         }
         case 0xc8:
@@ -5732,8 +5915,6 @@ static u32 runInteger(u32 budget)
         case 0xcd:
         {
             u32 vector = p[len];
-            /* A #GP is looked for again by the host at the instruction (`takeTieredFault`). */
-            if (vector == 13) LEAVE(W_UNSUPPORTED);
             len += 1;
             TRAP_TO(vector);
         }
@@ -5746,14 +5927,14 @@ static u32 runInteger(u32 budget)
             /* iret to the same privilege: the flat code selector, and no other */
             u32 at = regs[4], w = opsize == 2 ? USER_FLAGS & 0xffff : USER_FLAGS;
             READ_CHECK(at, 3 * opsize);
-            if ((load(at + opsize, opsize) & 0xffff) != CODE_SELECTOR) LEAVE(W_UNSUPPORTED);
+            if ((load(at + opsize, opsize) & 0xffff) != CODE_SELECTOR) FAULT(13);
             u32 v = load(at + 2 * opsize, opsize);
-            if (v & TF) LEAVE(W_UNSUPPORTED);
             target = load(at, opsize);
             jumped = 1;
             FOLD();
             fl = (fl & ~w) | (v & w) | 2;
             regs[4] = at + 3 * opsize;
+            if (fl & TF) STEPPED(target);
             break;
         }
         case 0xe4: case 0xe5: case 0xec: case 0xed:
@@ -5768,6 +5949,9 @@ static u32 runInteger(u32 budget)
         {
             /* pushad: all eight stores tested before any, so a fault leaves the registers. */
             u32 esp = regs[4], at = esp - 8 * opsize;
+            /* The first store that faults is the highest. */
+            if (touches(at, 8 * opsize, INACCESSIBLE))
+                for (u32 i = 1; i <= 8; i++) WRITE_CHECK(esp - opsize * i, opsize);
             WRITE_CHECK(at, 8 * opsize);
             for (u32 i = 0; i < 8; i++) store(esp - opsize * (i + 1), opsize, i == 4 ? esp : regs[i]);
             regs[4] = at;
@@ -5941,10 +6125,10 @@ static u32 runInteger(u32 budget)
             u32 at = regs[4], w = opsize == 2 ? USER_FLAGS & 0xffff : USER_FLAGS;
             READ_CHECK(at, opsize);
             u32 v = load(at, opsize);
-            if (v & TF) LEAVE(W_UNSUPPORTED);
             regs[4] = at + opsize;
             FOLD();
             fl = (fl & ~w) | (v & w) | 2;
+            if (fl & TF) STEPPED(eip + len);
             break;
         }
         case 0x9e:
@@ -5985,7 +6169,7 @@ static u32 runInteger(u32 budget)
             /* The string instructions, one instruction whatever the count, as ir.js runs
              * them; a fault partway leaves what the iterations before it did. */
             u32 size = (op & 1) ? opsize : 1, s = SIZE_INDEX(size), kind = op & 0xfe;
-            if (seg != 0 || addr16)
+            if (seg != 0 || addr16 || stepping)
             {
                 FOLD();
                 oddFlags = fl;
@@ -5995,7 +6179,7 @@ static u32 runInteger(u32 budget)
                 budget -= oddWorked;
                 if (odd == ODD_FAULT) FAULT(13);
                 if (odd == ODD_LEFT) LEAVE(W_UNSUPPORTED);
-                if (odd == ODD_SPENT) LEAVE(W_BUDGET);
+                if (odd == ODD_SPENT) { n += stepping; LEAVE(W_BUDGET); }
                 codeWrite = xWrite;
                 codeWriteSize = xWriteSize;
                 if (odd == ODD_DONE) break;
@@ -6110,6 +6294,7 @@ static u32 runInteger(u32 budget)
             if (op < 0xc2) { count = p[len]; len += 1; }
             else if (op < 0xd2) count = 1;
             else count = regs[1] & 0xff;
+            if (!isReg) PAGE_CHECK(ea, size, 1);
             RM_READ(size, a);
             count &= 31;
             if (count == 0) break;
@@ -6292,7 +6477,8 @@ static u32 runInteger(u32 budget)
                 RECORD(L_LOGIC, s, a & b, a, b, 0);
                 break;
             }
-            RMW_READ(size, a);
+            if (greg > 3) RM_READ(size, a);
+            else RMW_READ(size, a);
             switch (greg)
             {
             case 2:
@@ -6604,7 +6790,8 @@ static u32 runInteger(u32 budget)
                     }
                     else offset &= bits - 1;
                 }
-                RMW_READ(opsize, a);
+                if (kind == 0) RM_READ(opsize, a);
+                else RMW_READ(opsize, a);
                 u32 bit = (a >> offset) & 1;
                 if (kind == 1) RMW_WRITE(opsize, a | (1u << offset));
                 else if (kind == 2) RMW_WRITE(opsize, a & ~(1u << offset));
@@ -6637,9 +6824,10 @@ static u32 runInteger(u32 budget)
                 if ((op2 & 1) == 0) { count = p[len]; len += 1; }
                 else count = regs[1] & 0xff;
                 count &= 31;
+                if (count == 0) break;
+                if (!isReg) PAGE_CHECK(ea, opsize, 1);
                 RM_READ(opsize, a);
                 b = regOf(greg, opsize);
-                if (count == 0) break;
                 if (op2 < 0xac)
                 {
                     r = count < bits ? ((a << count) | (b >> (bits - count))) & m : (b << (count - bits)) & m;
@@ -6696,7 +6884,7 @@ static u32 runInteger(u32 budget)
                 }
                 if (greg == 6 && !isReg) FAULT(6);
                 if (isReg || greg != 1) LEAVE(W_UNSUPPORTED);
-                READ_CHECK(ea, 8);
+                PAGE_CHECK(ea, 8, 1);
                 u64 old = (u64)regs[2] << 32 | regs[0], v = (u64)regs[1] << 32 | regs[3], was;
                 FOLD();
                 if (swaps)
@@ -6836,13 +7024,13 @@ static u32 foldedStep(void)
 #ifdef LONG
     u64 rip = *ripField;
     xFlagsExact = 1;
-    u32 x = x87(fetched(GA(rip)));
+    u32 x = x87(refetched(GA(rip)));
     xFlagsExact = 0;
     if (x == X_DONE) *ripField = rip + xLen;
 #else
     u32 eip = *eipField;
     xFlagsExact = 1;
-    u32 x = x87(fetched(eip));
+    u32 x = x87(refetched(eip));
     xFlagsExact = 0;
     if (x == X_DONE) *eipField = eip + xLen;
 #endif
@@ -6853,6 +7041,8 @@ __attribute__((export_name("run")))
 u32 run(u32 budget)
 {
     xNeedsFlags = 0;
+    faultKind = FAULT_OTHER;
+    shadowed = 0;
 #ifdef SPACE
     exitHigh = 0;
 #endif
@@ -6881,6 +7071,16 @@ u32 run(u32 budget)
     retired = n;
     *workAt += worked;
     exactOut();
+    return code;
+}
+
+/* One instruction, or one round of a repeated string's. */
+__attribute__((export_name("step")))
+u32 step(void)
+{
+    stepping = 1;
+    u32 code = run(1);
+    stepping = 0;
     return code;
 }
 

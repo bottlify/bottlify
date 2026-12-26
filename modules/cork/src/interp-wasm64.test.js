@@ -178,7 +178,7 @@ function runTier(m, budget){
         retired += tier.retired();
         const rip = Number(view.getBigUint64(layout.eip, true));
         if (code === WasmExit.BUDGET || code === WasmExit.HOT || code === WasmExit.ENTRY
-            || code === WasmExit.CODE_WRITE)
+            || code === WasmExit.CODE_WRITE || code === WasmExit.STEP)
         {
             continue;
         }
@@ -194,17 +194,19 @@ function runTier(m, budget){
         }
         if (code === WasmExit.FAULT)
         {
-            // interp64 counts the instruction that faults.
-            retired++;
+            // A program ends by a jump to a page that is shut.
+            if (rip === EXIT)
+            {
+                assert.deepEqual(tier.fault(), { address: EXIT, write: false });
+                end = 'exit';
+                break;
+            }
+            // interp64 counts the instruction that faults, but not one it could not fetch.
+            retired += tier.exitValue() === 14 || tier.fault()?.address === rip ? 0 : 1;
             end = `${tier.exitValue()}@${rip - CODE}`;
             break;
         }
         assert.equal(code, WasmExit.UNSUPPORTED, `run ended ${code}`);
-        if (rip === EXIT)
-        {
-            end = 'exit';
-            break;
-        }
         state.syncIn();
         state.halted = false;
         state.retired = 0;
@@ -1037,6 +1039,7 @@ test('an access reaching 4 GiB faults before its effect, RIP at the instruction'
     const m = directed([0x50, 0x48, 0x8b, 0x08, 0xf4], { 0: (1n << 32n) + BigInt(DATA) });
     assert.equal(m.tier.run(100), WasmExit.FAULT);
     assert.equal(m.tier.exitValue(), 13);
+    assert.deepEqual(m.tier.fault(), { address: 2 ** 32 + DATA, write: false });
     assert.equal(m.tier.retired(), 1);
     assert.equal(m.rip(), CODE + 1);
     assert.equal(m.reg(1), 0n);
@@ -1044,9 +1047,11 @@ test('an access reaching 4 GiB faults before its effect, RIP at the instruction'
     // A quadword at 2^32 - 4 crosses the window's end.
     const crossing = directed([0x48, 0x8b, 0x08, 0xf4], { 0: 0xfffffffcn });
     assert.equal(crossing.tier.run(100), WasmExit.FAULT);
-    // Code past the window is the host's to fetch.
+    assert.deepEqual(crossing.tier.fault(), { address: 0xfffffffc, write: false });
+    // Code past the window: a page fault with no page to name.
     const jump = directed([0xff, 0xe0], { 0: (1n << 32n) + BigInt(CODE) });
-    assert.equal(jump.tier.run(100), WasmExit.UNSUPPORTED);
+    assert.equal(jump.tier.run(100), WasmExit.FAULT);
+    assert.deepEqual([jump.tier.exitValue(), jump.tier.fault()], [14, null]);
     assert.equal(jump.rip(), 2 ** 32 + CODE);
     assert.equal(jump.tier.retired(), 1);
     // A quotient past a quadword: #DE at the div.

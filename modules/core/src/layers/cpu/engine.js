@@ -520,6 +520,11 @@ export function engineContractProblem(engineModule, url){
  *     `precise`: reads that may see what only `precise` keeps
  * @property {() => number} exitValue
  * @property {() => number} exitSize
+ * @property {() => { address: number, write: boolean } | null} fault  the access a #GP the last
+ *     run ended with is for: its lowest byte that cannot be reached. null of another cause
+ * @property {() => number} step        one instruction, or a repeated string's one round, as a
+ *     processor steps with TF set: a `WasmExit`
+ * @property {() => boolean} shadowed   whether the last one loaded SS, after which no trap comes
  * @property {() => (budget: number) => number} entry  the tier's own `enter`, a wasm function
  *     translated code calls at an untranslated exit with no region (`Runtime.interpretWith`):
  *     it counts the target as a jump's, runs from the state block's eip and answers the

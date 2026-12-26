@@ -48,7 +48,9 @@ export const WasmExit = Object.freeze({
     UNSUPPORTED: 2,
     /** A `hlt` retired; eip is past it. */
     HALT: 3,
-    /** A fault before the instruction's effect: `exitValue` is the vector, eip the instruction. */
+    /** A fault before the instruction's effect: `exitValue` is the vector, eip the instruction,
+     * and `fault` the access it is for where that is a page's; or a software interrupt, eip past
+     * it. */
     FAULT: 4,
     /** An `out` to the trap port retired: `exitValue` is the value written. */
     TRAP: 5,
@@ -59,7 +61,12 @@ export const WasmExit = Object.freeze({
     HOT: 7,
     /** A jump's target has an entry in the hash: eip is the target. */
     ENTRY: 8,
+    /** A `popf` or an `iret` that leaves TF set retired: the host steps from the next on. */
+    STEP: 9,
 });
+
+/** `faultKind`'s of an access that would write: FAULT_WRITES in `interp-wasm.c`. */
+const FAULT_WRITES = 2;
 
 /** Hot-count slots: a byte for every four bytes of four megabytes of code, wrapping there. A
  * game's level uses some 40 to 130 thousand (Doom 3's demo, System Shock's), 2 % of the one's
@@ -250,6 +257,12 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
     let exitValue = ()=>0;
     let exitHigh = ()=>0;
     let exitSize = ()=>0;
+    let faultKind = ()=>0;
+    let faultLow = ()=>0;
+    let faultHigh = ()=>0;
+    let shadowed = ()=>0;
+    /** @type {(() => number) | null} */
+    let step = null;
     /** @type {((budget: number) => number) | null} */
     let enter = null;
     const shared = typeof SharedArrayBuffer === 'function'
@@ -317,7 +330,8 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         exports.configureExact(place(layout.x87Exact ?? 0));
         exports.configureAtomic(atomic ? 1 : 0);
         exports.configureShared(place(layout.tsc), place(Math.max(layout.lockWord ?? 0, 0)));
-        ({ retired, relaxedReads, exitValue, exitSize, enter } = exports);
+        ({ retired, relaxedReads, exitValue, exitSize, enter, step, faultKind, faultLow, faultHigh,
+            shadowed } = exports);
         run = /** @type {(budget: number) => number} */ (exports.run);
         return run;
     };
@@ -332,6 +346,16 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
             eflagsOf(view, layout);
             return (run ?? instantiate())(budget);
         },
+        // One instruction, a repeated string's one round, as a processor steps with TF set.
+        step(){
+            eflagsOf(view, layout);
+            run ?? instantiate();
+            return /** @type {() => number} */ (step)();
+        },
+        // Whether the last instruction loaded SS, after which the next runs before any trap.
+        shadowed: ()=>shadowed() !== 0,
+        fault: ()=>(faultKind() === 0 ? null : { write: faultKind() === FAULT_WRITES,
+            address: (faultLow() >>> 0) + (faultHigh() >>> 0) * 2 ** 32 }),
         retired: ()=>retired(),
         relaxedReads: ()=>relaxedReads(),
         // A store's address in a space is a quadword, its high half beside the value.
