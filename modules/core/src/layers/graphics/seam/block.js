@@ -320,11 +320,13 @@ export const GL_DOUBT = Object.freeze({
 export const GL_REPEATS = Object.freeze({
     /**
      * What a parameter kept is kept under, raised by the host where one was written by another
-     * road than a routine's: those kept before are unknown. 0 keeps none: while a list is open,
-     * whose calls are recorded each and may write nothing, and from a bind of a program in doubt
-     * until its thread's next entry into the host, as the block may name one not bound.
+     * road than a routine's: those kept before are unknown. `NONE` keeps none: while a list is
+     * open, whose calls are recorded each and may write nothing, and from a bind of a program in
+     * doubt until its thread's next entry into the host, as the block may name one not bound.
      */
     STAMP: 80,
+    /** A stamp no place is ever under: one of nothing kept is 0. */
+    NONE: -1,
     /** How many calls made no record. */
     LEFT: 84,
 });
