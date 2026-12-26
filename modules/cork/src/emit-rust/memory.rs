@@ -341,7 +341,7 @@ impl Emitter<'_> {
 
     /// An operand's displacement, from the block its code lies in where it is `rip`'s; past 2^53,
     /// where the access faults, as the JavaScript's numbers round it.
-    fn whole_disp(&self, operand: &Operand) -> i64 {
+    pub fn whole_disp(&self, operand: &Operand) -> i64 {
         let block = if operand.rip() { (self.cfg.code_block as i64) << 32 } else { 0 };
         (operand.disp() + block) as f64 as i64
     }

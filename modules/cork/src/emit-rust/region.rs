@@ -24,7 +24,7 @@ use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed,
     Selected, Sources, Values, WindowPlan, looks_at_budget, moves_stack,
     reaches_host};
 use crate::shape::{guest_of, Block, Kind, Region, SITE};
-use crate::simd::SimdState;
+use crate::simd::{Aligned, SimdState};
 use crate::strings::{repeats_compare, StringLocals};
 use crate::tables::*;
 use crate::width::LONG_SCRATCH;
@@ -519,6 +519,7 @@ pub struct Emitter<'a> {
     pub streams: LoopPlan,
     pub x87: X87State,
     pub simd: SimdState,
+    pub aligned: Aligned,
     pub strings: StringLocals,
     pub mmx: Mmx,
     /// A call out of the region is a wasm call it goes on after: under the entry hash, and with
@@ -1044,6 +1045,7 @@ impl<'a> Emitter<'a> {
         Emitter {
             module: Module::new(arena),
             why: (Why::Emitted, 0),
+            aligned: Aligned::new(cfg.width.regs),
             cfg,
             loose: false,
             region,
@@ -3860,6 +3862,9 @@ impl<'a> Emitter<'a> {
         }
         self.stack_run = None;
         self.forget_lows();
+        if self.is_long() {
+            self.aligned = Aligned::new(self.cfg.width.regs);
+        }
         self.start_bytes(index);
         if self.stack_proofs[index] && !self.stack_rebased {
             self.load_stack_delta();

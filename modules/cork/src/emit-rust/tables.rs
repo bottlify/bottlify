@@ -503,15 +503,17 @@ pub mod does {
     pub const ALLSHL: u8 = 20;
     pub const AULLSHR: u8 = 21;
     pub const CHKSTK: u8 = 22;
-    pub const ALLSHR: u8 = 23;
-    pub const FLOOR: u8 = 24;
-    pub const CEIL: u8 = 25;
-    pub const MEMCMP: u8 = 26;
-    pub const STRCMP: u8 = 27;
-    pub const MEMCHR: u8 = 28;
-    pub const STRCHR: u8 = 29;
-    pub const FTOL2SSE: u8 = 30;
-    pub const GSCOOKIE: u8 = 31;
+    pub const CHKSTK64: u8 = 23;
+    pub const ALLSHR: u8 = 24;
+    pub const FLOOR: u8 = 25;
+    pub const CEIL: u8 = 26;
+    pub const MEMCMP: u8 = 27;
+    pub const STRCMP: u8 = 28;
+    pub const MEMCHR: u8 = 29;
+    pub const STRCHR: u8 = 30;
+    pub const FTOL2SSE: u8 = 31;
+    pub const GSCOOKIE: u8 = 32;
+    pub const GSCOOKIE64: u8 = 33;
     /// Those below it are the host's own functions, by their number.
     pub const LIBM: usize = 10;
     /// Nothing but its body.
@@ -525,7 +527,7 @@ pub struct Kind {
     pub lead: &'static [u8], pub body: &'static [u8],
     pub writes: u8, pub pops: u8,
 }
-pub static ROUTINES: [Kind; 35] = [
+pub static ROUTINES: [Kind; 37] = [
     Kind { name: b"", does: does::NONE, precise: false, lead: &[], body: &[221, 76, 36, 248, 139, 68, 36, 248, 139, 84, 36, 252], writes: 0, pops: 0 },
     Kind { name: b"memmove", does: does::MEMMOVE, precise: false, lead: &[], body: &[], writes: 1, pops: 0 },
     Kind { name: b"memset", does: does::MEMSET, precise: false, lead: &[], body: &[], writes: 1, pops: 0 },
@@ -540,6 +542,7 @@ pub static ROUTINES: [Kind; 35] = [
     Kind { name: b"allshl", does: does::ALLSHL, precise: false, lead: &[], body: &[], writes: 7, pops: 0 },
     Kind { name: b"aullshr", does: does::AULLSHR, precise: false, lead: &[], body: &[], writes: 7, pops: 0 },
     Kind { name: b"chkstk", does: does::CHKSTK, precise: false, lead: &[], body: &[], writes: 17, pops: 0 },
+    Kind { name: b"chkstk64", does: does::CHKSTK64, precise: false, lead: &[], body: &[], writes: 0, pops: 0 },
     Kind { name: b"allshr", does: does::ALLSHR, precise: false, lead: &[], body: &[], writes: 7, pops: 0 },
     Kind { name: b"floor", does: does::FLOOR, precise: false, lead: &[], body: &[242, 15, 16, 4, 36, 102, 15, 58, 11, 192, 1, 242, 15, 17, 68, 36, 248, 221, 68, 36, 248], writes: 0, pops: 0 },
     Kind { name: b"ceil", does: does::CEIL, precise: false, lead: &[], body: &[242, 15, 16, 4, 36, 102, 15, 58, 11, 192, 2, 242, 15, 17, 68, 36, 248, 221, 68, 36, 248], writes: 0, pops: 0 },
@@ -549,6 +552,7 @@ pub static ROUTINES: [Kind; 35] = [
     Kind { name: b"strchr", does: does::STRCHR, precise: false, lead: &[], body: &[], writes: 1, pops: 0 },
     Kind { name: b"ftol2sse", does: does::FTOL2SSE, precise: false, lead: &[], body: &[221, 92, 36, 248, 242, 15, 44, 68, 36, 248], writes: 0, pops: 0 },
     Kind { name: b"gscookie", does: does::GSCOOKIE, precise: false, lead: &[], body: &[], writes: 0, pops: 0 },
+    Kind { name: b"gscookie64", does: does::GSCOOKIE64, precise: false, lead: &[], body: &[], writes: 2, pops: 0 },
     Kind { name: b"cisin", does: does::CISIN, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
     Kind { name: b"cicos", does: does::CICOS, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
     Kind { name: b"citan", does: does::CITAN, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },

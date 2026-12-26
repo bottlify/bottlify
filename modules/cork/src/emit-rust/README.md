@@ -34,6 +34,7 @@ and the JavaScript emits it.
 | `compares.rs` | SSE4.2's string compares |
 | `simd.rs`, `packed.rs` | SSE: the vectors and the low lanes held apart, the floats and the conversions; the packed integers and the shuffles |
 | `locked.rs` | those no other executor may come between, as the host's atomics |
+| `locked_long.rs` | the same of long mode, every value a quadword, and `cmpxchg16b` |
 | `crt.rs` | a call to a runtime routine the dictionary knows, as the operation it is |
 
 ## Adding a layer

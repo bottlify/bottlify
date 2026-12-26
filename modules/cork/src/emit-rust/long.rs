@@ -14,23 +14,19 @@ use crate::memory::{Held, PLAIN, THROUGH};
 use crate::region::{exit, local, name, Emitter};
 use crate::tables::*;
 use crate::width::LONG_WIDE;
-use crate::x87_stack::is_x87;
 use crate::Why;
 
 /// The product's middle part, its high quadword and its low one.
 const MIDDLE: u32 = LONG_WIDE;
 const HIGH: u32 = LONG_WIDE + 1;
 const LOW: u32 = LONG_WIDE + 2;
-const HALF: i64 = 0xffff_ffff;
+pub const HALF: i64 = 0xffff_ffff;
 
 impl Emitter<'_> {
     /// The piece an instruction of long mode waits for, if any.
     pub fn long_lacks(&self, one: &Ins) -> Option<Why> {
         if !self.is_long() {
             return None;
-        }
-        if is_x87(one) || one.mmx || one.op == CRT || SIMD.contains(&one.op) || MMX.contains(&one.op) {
-            return Some(Why::LongVectors);
         }
         match one.op {
             CALL | RET => Some(Why::LongFunction),
@@ -321,7 +317,7 @@ impl Emitter<'_> {
     }
 
     /// The operand that holds the bit a register names, anywhere from the address, signed.
-    fn bit_whole(&mut self, dst: &Operand, which: &Operand, size: u8) {
+    pub fn bit_whole(&mut self, dst: &Operand, which: &Operand, size: u8, store: bool) {
         use local::{COUNT, T2};
         let bits = size as i32 * 8;
         self.read_op(which);
@@ -338,7 +334,7 @@ impl Emitter<'_> {
         self.b.get(LONG_WIDE).i64(bits.trailing_zeros() as i32).op(op::SHR_S_64)
             .i64(size.trailing_zeros() as i32).op(op::SHL_64).op(op::ADD_64);
         self.keep_whole();
-        self.check_held(size, false, Held::Window);
+        self.check_held(size, store, Held::Window);
     }
 
     /// `bt` and the three that write the bit, at any size of long mode's.
@@ -347,7 +343,7 @@ impl Emitter<'_> {
         let bits = size as i32 * 8;
         let (ops, value) = (ops_of(size), held(size));
         if dst.kind == MEM && which.kind != IMM {
-            self.bit_whole(dst, which, size);
+            self.bit_whole(dst, which, size, false);
         } else {
             self.prepare(dst, PLAIN);
             self.read_op(which);

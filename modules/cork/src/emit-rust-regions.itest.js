@@ -325,7 +325,7 @@ test('every runtime routine a call is made as, called and through an import: the
     const rel = (/** @type {number} */ to, /** @type {number} */ at)=>dword(to - at - 5);
     // A word the runtime set: on a page, across two, and past the memory.
     const words = [0x404010, 0x404ffe, 0x7ffffff0];
-    for (const [kind, helper] of routineKinds(RUNTIME_HELPERS))
+    for (const [kind, helper] of routineKinds(RUNTIME_HELPERS.filter(({ bits })=>bits !== 64)))
     {
         for (const word of helper.word === undefined ? [0] : words)
         {

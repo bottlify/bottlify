@@ -16,8 +16,7 @@ import { bufferReaching } from '@bottlify/cellar';
 
 /** Why a region is not its own, by the answer's first word (`Why` of `emit-rust/lib.rs`). */
 export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room',
-    'ways out', ...['functions', 'x87 and vectors'].map(what=>
-        `long mode: ${what}`)]);
+    'ways out', 'long mode: functions']);
 
 /** The answer's words, past why and what. */
 export const Answer = Object.freeze({
