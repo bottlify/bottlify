@@ -8,6 +8,7 @@
 //! flags recorded, the result written.
 
 use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, LOAD_I64, STORE, STORE_16, STORE_8, STORE_I64};
+use crate::counts::mechanism;
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, NONE, OF, REG, REL, SEG};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
 use crate::shape::Block;
@@ -316,6 +317,7 @@ impl Emitter<'_> {
             let (at, next) = self.returns.row(row);
             self.b.get(local::EIP).i32(at as u32 as i32).op(op::EQ);
             self.open_if(name::ANY, EMPTY);
+            self.count(mechanism::RET_FORMED);
             self.jump_to(at);
             self.close();
             row = next;
@@ -376,6 +378,7 @@ impl Emitter<'_> {
             }
             let way = self.way_at(dst.value as u64);
             if self.layout.edges.get(way) >= 0 {
+                self.count(mechanism::CALL_FORMED);
                 if self.stale_check {
                     self.stale_check = false;
                     self.emit_stale_exit(dst.value as u64);
@@ -392,6 +395,8 @@ impl Emitter<'_> {
             return;
         }
         if dst.kind == REL {
+            self.count(mechanism::CALL_LEFT);
+            self.count_apart();
             self.exit_at(dst.value as u64, exit::UNTRANSLATED, 0);
         } else {
             self.go_to_predicted();
@@ -399,6 +404,8 @@ impl Emitter<'_> {
                 self.leave_far_call();
             }
             self.sample(one.eip, None);
+            self.count(mechanism::CALL_LEFT);
+            self.count_apart();
             self.b.get(local::COUNT).set(local::EIP);
             self.exit_dynamic(exit::UNTRANSLATED);
         }

@@ -9,6 +9,7 @@
 
 use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_8U, LOAD_I64, STORE,
     STORE_I64, V128};
+use crate::counts::mechanism;
 use crate::decode::{Ins, Operand, MEM, DF};
 use crate::integer::ops_of;
 use crate::plan::{reads_only, LoopPlan, READS_ONLY};
@@ -181,11 +182,6 @@ impl Emitter<'_> {
         if self.cfg.ram_base != 0 {
             self.b.i32(self.cfg.ram_base as i32).op(op::ADD);
         }
-    }
-
-    /// Pushes no place, for a helper that takes one and is given none.
-    pub fn no_place(&mut self) {
-        if self.cfg.memory64 { self.b.i64(0) } else { self.b.i32(0) };
     }
 
     /// The address on the stack as its frame's place in the table.
@@ -1177,6 +1173,7 @@ impl Emitter<'_> {
         self.b.get(local::ADDR).i32(20).op(op::SHL).i32((0x1000 - width) << 20).op(op::GT_U)
             .op(op::OR);
         self.open_guard(name::ANY);
+        self.count(mechanism::WINDOW_HIT);
         self.b.get(local::ADDR);
         self.widen_address();
         self.b.i32(width - 1 | if self.cfg.by_table { BY_TABLE } else { 0 });

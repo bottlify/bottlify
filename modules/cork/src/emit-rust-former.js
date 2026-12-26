@@ -10,7 +10,7 @@
  * to be emitted. One it does not form is the JavaScript's (`region.js`), which forms the same.
  */
 
-import { Answer, WHY } from './emit-rust.js';
+import { Answer, WHY, WHY_APART } from './emit-rust.js';
 import { tellHelpers } from './emit-rust-helpers.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES } from './region-limits.js';
 import { opcodeText } from './emit-rust-opcodes.js';
@@ -68,8 +68,6 @@ class PagesThere {
     }
 }
 
-/** Why a call's callees are not in its region, by the Rust's number of it (`Apart`). */
-const WHY_APART = ['full', 'blocks', 'bytes', 'shape', 'nested', 'unpredicted', 'translated'];
 
 /** @param {number} word */
 const hex = word=>word.toString(16).padStart(8, '0');

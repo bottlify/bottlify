@@ -138,8 +138,8 @@ const dirtyRoom = (/** @type {number} */ length)=>
  * @param {32 | 64} bits
  * @param {{ regions?: number, sequences?: number, size?: number,
  *     programs?: Iterable<{ name: string, code: Uint8Array, at: number, entry: number,
- *         callTargets?: Map<number, number[]> }>
- * }} [of]  programs: these in the corpus' place, their indirect calls going to `callTargets`
+ *         formed?: object }>
+ * }} [of]  programs: these in the corpus' place, each formed as its `formed` says
  * @returns {Generator<Batch>}
  */
 export function* batchesOf(bits, { regions, sequences, size = 9,
@@ -161,12 +161,12 @@ export function* batchesOf(bits, { regions, sequences, size = 9,
             yield { name: `${bits} bits, ${named}, from ${some[0].name}`, bits,
                 layout: at.layout, features: host.features,
                 options: { ...USUAL, ...at.options, ...set },
-                jobs: ()=>some.map(({ code, at: base, entry, callTargets }, i)=>{
+                jobs: ()=>some.map(({ code, at: base, entry, formed }, i)=>{
                     const kind = JOB_KINDS[(kinds + i) % JOB_KINDS.length];
                     return kind === null ? null : { ...kind, region: formRegion(address=>{
                         const offset = address - base;
                         return offset >= 0 && offset < code.length ? code[offset] : 0xf4;
-                    }, entry, callTargets === undefined ? form : { ...form, callTargets }) };
+                    }, entry, formed === undefined ? form : { ...form, ...formed }) };
                 }) };
         }
     }
