@@ -2022,6 +2022,11 @@ export function createRecording(options){
         {
             depth--;
         }
+        if (result === 0)
+        {
+            // A query let go of: nobody asks for a count of it.
+            occlusionQueries.delete(number);
+        }
         return sendCount(target, number, result);
     };
 
@@ -3332,6 +3337,24 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
     /** Where the last look stopped (`SWEEP_SLICE`); a set's iterator follows its changes. */
     let sweeping = uncounted.values();
     /**
+     * The numbers of a texture and of the levels of it the program was given, by the texture.
+     *
+     * @type {WeakMap<object, number[]>}
+     */
+    const besides = new WeakMap();
+    /** @param {number} number */
+    const holdWeakly = number=>{
+        const object = objects[number];
+        if (object && !(object instanceof WeakRef))
+        {
+            uncounted.delete(number);
+            counters.delete(number);
+            sentCounts.delete(number);
+            objects[number] = new WeakRef(object);
+            collected.register(object, number);
+        }
+    };
+    /**
      * After a call that may move its count, or a batch: held weakly once destroyed.
      *
      * @param {number} number @param {any} object
@@ -3343,9 +3366,14 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
         }
         if (object.destroyed === true)
         {
-            uncounted.delete(number);
-            objects[number] = new WeakRef(object);
-            collected.register(object, number);
+            holdWeakly(number);
+            // A texture and its levels have one count: no call comes on the others any more.
+            const beside = besides.get(object.container ?? object);
+            if (beside !== undefined)
+            {
+                beside.forEach(holdWeakly);
+                besides.delete(object.container ?? object);
+            }
         }
         else
         {
@@ -3361,8 +3389,8 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             }
         }
     };
-    /** @type {WeakSet<object>} */
-    const known = new WeakSet([root]);
+    /** The objects numbered here, with their numbers. @type {WeakMap<object, number>} */
+    const known = new WeakMap([[root, 0]]);
     /** The device takes its addresses and service replies during this call.
      * @type {import('./wire.js').ReadCall | undefined} */
     let active;
@@ -3457,7 +3485,21 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
     const bind = object=>{
         if (!known.has(object))
         {
-            known.add(object);
+            known.set(object, objects.length);
+            const { container } = /** @type {any} */ (object);
+            const whole = container ? known.get(container) : undefined;
+            if (whole !== undefined)
+            {
+                const beside = besides.get(container);
+                if (beside === undefined)
+                {
+                    besides.set(container, [whole, objects.length]);
+                }
+                else
+                {
+                    beside.push(objects.length);
+                }
+            }
             if (counting.counts(object))
             {
                 counters.add(objects.length);
