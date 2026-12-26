@@ -128,8 +128,16 @@ export function createTranslators(state){
      * opened here and the host's pool has yet to lend the first: what is asked
      * for meanwhile is emitted here as while a worker loads.
      */
-    const translatorLoading = ()=>translators.some(one=>!one.ready)
-        || (awaitingLend && translators.length === 0);
+    const translatorLoading = ()=>{
+        for (let k = 0; k < translators.length; k++)
+        {
+            if (!translators[k].ready)
+            {
+                return true;
+            }
+        }
+        return awaitingLend && translators.length === 0;
+    };
     /** The batches a translator answered whose modules the engine compiles: out until they are
      * published, their translators free. @type {Set<Pending>} */
     const compiling = new Set();
@@ -266,8 +274,10 @@ export function createTranslators(state){
     };
     /** Notes what is asked for again, but what a batch out covers: noted, it is passed over. */
     const noteAgain = ()=>{
-        for (const one of again.splice(0))
+        // One noted may ask for more, which come after.
+        for (let left = again.length; left > 0; left--)
         {
+            const one = /** @type {typeof again[number]} */ (again.shift());
             const { region: { entry }, entryTop } = one;
             if (coveredOut(entry, entryTop))
             {
@@ -490,11 +500,12 @@ export function createTranslators(state){
             counts.inFlightMs += performance.now() - pending.at;
         }
         let { metas = [] } = pending;
-        let { batch } = data;
+        const { batch } = data;
         if (pending.first !== undefined && data.formed !== undefined)
         {
-            ({ metas, batch } = rt.formedApart(metas, pending.first.fresh,
-                pending.store, batch, data.formed));
+            metas = rt.formedApart(metas, pending.first.fresh, pending.store, batch, data.formed);
+            rt.askDone(pending.first);
+            pending.first = undefined;
             covers = covers.concat(cover(coverKeys(metas, 'formed')));
         }
         const answer = { metas, batch, covers, large: data.large };
@@ -516,9 +527,13 @@ export function createTranslators(state){
         (pending.relink ?? pending.metas ?? [0]).length, made);
     /** An answer's bytes compiled, and what is asked ahead of them, those left out passed over.
      * @param {Pending} pending @param {Uint8Array} bytes */
-    const moduleOf = (pending, bytes)=>
-        turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
-            .then(module=>compiledAhead(module, pending.ahead ?? []));
+    const moduleOf = (pending, bytes)=>{
+        const { ahead } = pending;
+        const compiled = turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (
+            bytes)));
+        return ahead === undefined || ahead.length === 0 ? compiled
+            : compiled.then(module=>compiledAhead(module, ahead));
+    };
     /** What is left of an answer whose module was refused, in one of its own.
      * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} rest */
     const publishRest = async(pending, rest)=>publishAnswer(pending,
@@ -528,47 +543,65 @@ export function createTranslators(state){
      * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} answer
      * @param {{ needed: number, own: number } | undefined} made
      */
-    const compileAnswer = (pending, answer, made)=>{
-        const { metas, batch, covers } = answer;
+    const compileAnswer = async(pending, answer, made)=>{
+        const { batch, covers } = answer;
         compiling.add(pending);
         const compiledAt = clock();
-        // Its bytes copied by the time the call returns, from the run's memory where they lie.
-        moduleOf(pending, batch.module)
-            .then(module=>{
-                counts.compileMs += clock() - compiledAt;
-                publishAnswer(pending, module, answer);
-            }, (/** @type {unknown} */ e)=>{
-                refused.batch = (refused.batch ?? 0) + 1;
-                refused[`batch: ${String(e).slice(0, 120)}`] = 1;
-                const part = workerClosed ? null
-                    : rt.withoutRefused(batch, e, pending.relink ?? metas);
-                if (part === null)
-                {
-                    metas.forEach(askAgain);
-                    uncoverKeys(covers);
-                    return;
-                }
-                return publishRest(pending, { ...answer, batch: part });
-            })
-            .catch(e=>{
-                // Said as a forming that failed is, its code left interpreted: what is covered
-                // still, by no batch that waits to be published, is let go.
-                settings.onLoss?.(`publishing hot code failed, it runs interpreted: ${
-                    /** @type {any} */ (e)?.stack ?? e}`);
-                if (!pending.relink && !rt.toPublish.some(one=>one.covers === covers))
-                {
-                    uncoverKeys(covers);
-                }
-            })
-            .finally(()=>{
-                compiling.delete(pending);
-                giveRoom(pending, made);
-                if (candidates.covered === 0 && !batchesOut())
-                {
-                    rt.unclaimAll();
-                }
-                rt.sendNext();
-            });
+        try
+        {
+            let module;
+            try
+            {
+                // Its bytes copied by the time the call returns, from the run's memory where
+                // they lie.
+                module = await moduleOf(pending, batch.module);
+            }
+            catch (e){
+                await answerRefused(pending, answer, e);
+                return;
+            }
+            counts.compileMs += clock() - compiledAt;
+            publishAnswer(pending, module, answer);
+        }
+        catch (e){
+            // Said as a forming that failed is, its code left interpreted: what is covered
+            // still, by no batch that waits to be published, is let go.
+            settings.onLoss?.(`publishing hot code failed, it runs interpreted: ${
+                /** @type {any} */ (e)?.stack ?? e}`);
+            if (!pending.relink && !isPublishing(covers))
+            {
+                uncoverKeys(covers);
+            }
+        }
+        finally
+        {
+            compiling.delete(pending);
+            giveRoom(pending, made);
+            if (candidates.covered === 0 && !batchesOut())
+            {
+                rt.unclaimAll();
+            }
+            rt.sendNext();
+        }
+    };
+    /** Whether a batch that covers these keys waits to be published. @param {number[]} covers */
+    const isPublishing = covers=>rt.toPublish.some(one=>one.covers === covers);
+    /** The engine refused an answer's module: what of it is sound is published.
+     * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} answer
+     * @param {unknown} e */
+    const answerRefused = (pending, answer, e)=>{
+        const { metas, batch, covers } = answer;
+        refused.batch = (refused.batch ?? 0) + 1;
+        refused[`batch: ${String(e).slice(0, 120)}`] = 1;
+        const part = workerClosed ? null
+            : rt.withoutRefused(batch, e, pending.relink ?? metas);
+        if (part === null)
+        {
+            metas.forEach(askAgain);
+            uncoverKeys(covers);
+            return undefined;
+        }
+        return publishRest(pending, { ...answer, batch: part });
     };
     /**
      * A translator's answer published, its module compiled: a credit's worth a call where the

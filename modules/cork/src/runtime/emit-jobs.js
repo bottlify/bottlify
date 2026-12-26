@@ -287,6 +287,7 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
  * the region itself before the relink is applied (`relinkOne`).
  *
  * @typedef {ReturnType<typeof relinkPages>} RelinkPages
+ * @typedef {import('../../../core/src/layers/cpu/engine.js').StateLayout} Layout
  */
 
 /**
@@ -296,9 +297,24 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {number[]} pages
  */
-export function relinkPages(buffer, layout, pages){
-    const { tables, mmu, pageFlags, entryBytes, ramBase, codeBase = 0 } = layout;
-    return { buffer, tables, mmu, pageFlags, entryBytes, ramBase, codeBase, pages };
+export const relinkPages = (buffer, layout, pages)=>placesInto({ buffer, tables: layout.tables,
+    mmu: layout.mmu, pageFlags: layout.pageFlags, entryBytes: layout.entryBytes,
+    ramBase: layout.ramBase, codeBase: 0, pages }, buffer, layout);
+
+/** The places as they are now, in one made before.
+ * @param {{ buffer: ArrayBufferLike, tables: Layout['tables'], mmu: Layout['mmu'],
+ *     pageFlags: Layout['pageFlags'], entryBytes: Layout['entryBytes'],
+ *     ramBase: Layout['ramBase'], codeBase: number, pages: number[] }} into
+ * @param {ArrayBufferLike} buffer @param {Layout} layout */
+export function placesInto(into, buffer, layout){
+    into.buffer = buffer;
+    into.tables = layout.tables;
+    into.mmu = layout.mmu;
+    into.pageFlags = layout.pageFlags;
+    into.entryBytes = layout.entryBytes;
+    into.ramBase = layout.ramBase;
+    into.codeBase = layout.codeBase ?? 0;
+    return into;
 }
 
 /**

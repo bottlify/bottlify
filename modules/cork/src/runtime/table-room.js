@@ -66,7 +66,7 @@ export function createTableRoom(state, onNoTables){
                 enqueue(eip, top, HOTTEST);
             }
         }
-        rt.runtimeApi?.translatePending().catch(()=>{});
+        rt.translateSoon();
     };
     /** Whether a refusal is long enough ago to try for tables again. */
     const mayHaveTables = ()=>refusedAt === 0 || performance.now() - refusedAt >= SHUT_MS;

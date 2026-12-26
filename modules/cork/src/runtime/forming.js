@@ -157,7 +157,7 @@ export function createForming(state){
         if (toPublish[0]?.ready === true || hasCompile() || forming !== null
             || owed > 0 && candidates.queued > 0 && (storedMayGo() || batchMayGo()))
         {
-            runtimeApi?.translatePending().catch(()=>{});
+            rt.translateSoon();
         }
     };
     /**
@@ -196,7 +196,7 @@ export function createForming(state){
             }
         }
         leftElsewhere.clear();
-        runtimeApi?.translatePending().catch(()=>{});
+        rt.translateSoon();
     };
     const armResume = ()=>{
         if (!resumeWanted || resumeArmed)
