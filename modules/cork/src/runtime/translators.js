@@ -17,6 +17,7 @@ import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { anyOk } from './batch-rows.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { takesOver } from './publish.js';
 import { AGAINS } from './queue.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
@@ -119,6 +120,39 @@ export function createTranslators(state){
         for (let k = 0; k < translators.length; k++)
         {
             if (translators[k].pending !== null)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** Whether a step that takes over running regions (`Pending.alone`) is with a translator,
+     * being compiled, or waits to be published. */
+    const takingOver = ()=>{
+        for (let k = 0; k < translators.length; k++)
+        {
+            if (translators[k].pending?.alone === true)
+            {
+                return true;
+            }
+        }
+        for (const { alone } of compiling)
+        {
+            if (alone)
+            {
+                return true;
+            }
+        }
+        for (let k = 0; k < rt.toPublish.length; k++)
+        {
+            if (rt.toPublish[k].alone)
+            {
+                return true;
+            }
+        }
+        for (const one of rt.uncompiled)
+        {
+            if (takesOver(one))
             {
                 return true;
             }
@@ -764,6 +798,7 @@ export function createTranslators(state){
         wantTranslator,
         translatorDemand,
         batchesOut,
+        takingOver,
         coveredOut,
         coverKeys,
         cover,
