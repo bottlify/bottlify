@@ -2255,11 +2255,7 @@ export function createGlContext(options = {}){
         glColor4fv(v){
             if ((!compiling && !core) || enter('glColor4f', v[0], v[1], v[2], v[3]))
             {
-                const colour = numbersOf(GL.CURRENT_COLOR, 4);
-                for (let k = 0; k < 4; k++)
-                {
-                    colour[k] = v[k];
-                }
+                states.taken(record(GL.CURRENT_COLOR), 4, v);
             }
         },
         /** @param {ArrayLike<number>} v */
@@ -2273,10 +2269,7 @@ export function createGlContext(options = {}){
         glNormal3fv(v){
             if ((!compiling && !core) || enter('glNormal3f', v[0], v[1], v[2]))
             {
-                const normal = numbersOf(GL.CURRENT_NORMAL, 3);
-                normal[0] = v[0];
-                normal[1] = v[1];
-                normal[2] = v[2];
+                states.taken(record(GL.CURRENT_NORMAL), 3, v);
             }
         },
 
@@ -2828,21 +2821,30 @@ export function createGlContext(options = {}){
     /** Raised by each write of the others, and what it was when they were copied. */
     const currentMoved = new Mark();
     let keptMoved = -1;
-    /** @param {number} query */
-    const currentRecord = query=>states.counted(record(query), currentMoved);
-    const currents = { color: currentRecord(GL.CURRENT_COLOR),
-        secondary: currentRecord(GL.CURRENT_SECONDARY_COLOR),
-        normal: currentRecord(GL.CURRENT_NORMAL),
-        fogCoord: currentRecord(GL.CURRENT_FOG_COORDINATE) };
+    /**
+     * In a typed list from the start: read from lists of two kinds, a float is a number made.
+     *
+     * @param {number} query @param {number} length
+     */
+    const currentRecord = (query, length)=>{
+        const counted = states.counted(record(query), currentMoved);
+        states.typedOf(counted, length);
+        return counted;
+    };
+    const currents = { color: currentRecord(GL.CURRENT_COLOR, 4),
+        secondary: currentRecord(GL.CURRENT_SECONDARY_COLOR, 4),
+        normal: currentRecord(GL.CURRENT_NORMAL, 3),
+        fogCoord: currentRecord(GL.CURRENT_FOG_COORDINATE, 1) };
 
     /** @param {Float64Array} own @param {ArrayLike<number>} values @returns {number} 1 where they differed */
     const copyChanged = (own, values)=>{
         let changed = 0;
         for (let k = 0; k < values.length; k++)
         {
-            if (own[k] !== values[k])
+            const value = values[k];
+            if (own[k] !== value)
             {
-                own[k] = values[k];
+                own[k] = value;
                 changed = 1;
             }
         }
