@@ -12,4 +12,5 @@
 import { engineBy } from './engine.js';
 
 export * from './engine.js';
+export { settingProblems } from './runtime/setting-shapes.js';
 export const createEngine = engineBy(null);

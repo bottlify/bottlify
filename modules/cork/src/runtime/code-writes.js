@@ -535,15 +535,21 @@ export function createCodeWrites(state){
         {
             return;
         }
-        // Not by `inBlock`: an offset past 2^30, as each of a 64-bit program is, given to
-        // another function is an object made in V8, a page's number is not.
-        const offset = layout.space === undefined ? address >>> 0 : address - codeBase;
-        const start = Math.max(0, offset);
-        const end = layout.space === undefined ? offset + size : Math.min(2 ** 32, offset + size);
-        if (start < end)
+        // Not by `inBlock`: an offset past 2^30 given to another function is an object made in
+        // V8, a page's number is not.
+        let first = address >>> 12, at = address & 4095, length = size;
+        if (layout.space !== undefined)
         {
-            codeShared.mark(Math.floor(start / 4096), Math.floor((end - 1) / 4096));
-            granules?.store(start, end - start);
+            const offset = address - codeBase;
+            const start = Math.max(0, offset);
+            length = Math.min(2 ** 32, offset + size) - start;
+            first = Math.floor(start / 4096);
+            at = start % 4096;
+        }
+        if (length > 0)
+        {
+            codeShared.mark(first, first + Math.floor((at + length - 1) / 4096));
+            granules?.store(first, at, length);
         }
     };
     /**
@@ -627,6 +633,12 @@ export function createCodeWrites(state){
         if ((codePages.get(page) & PageFlag.INACCESSIBLE) !== 0)
         {
             invalidatePage(page);
+            return;
+        }
+        if (!watched(page))
+        {
+            // As `storedInto` passes it over, its address no object made for that.
+            counts.codeStores++;
             return;
         }
         storedInto(page * 4096, 4096);

@@ -22,6 +22,8 @@ const SET_UPS = [
     ['a thread joining the run\'s memory (Cellar\'s attach)',
         message=>'@bottlify/cellar attach' in message],
     ['node\'s own first message to a worker', message=>'cwdCounter' in message],
+    ['esbuild\'s own, for a build waited for (`buildSync`)',
+        message=>typeof message.command === 'string' && message.sharedBuffer?.byteLength === 8],
     ['a translator\'s workspace', message=>message.ready === true],
     ['the memory of a thread with one task: the unpacker, the ahead compiler',
         message=>message.memory instanceof WebAssembly.Memory],
