@@ -454,3 +454,27 @@ test('a batch whose module lies nowhere else is given a stretch, free pages or n
     await turn();
     assert.equal(rooms.lent(), 0);
 });
+
+test('a batch\'s stretch is of the pages free now, shorter where none is so long, never asked'
+    + ' of the program', async()=>{
+    const run = await watchedRun({ none: true });
+    /** The longest stretch free. */
+    let longest = 0;
+    /** @type {(boolean | undefined)[]} */
+    const waits = [];
+    const place = (/** @type {number} */ bytes, /** @type {{ wait?: boolean } | undefined} */ options)=>{
+        waits.push(options?.wait);
+        return bytes > longest ? -1 : run.place(bytes);
+    };
+    const rooms = createBatchRooms({ ...run, place }, reason=>assert.fail(reason));
+    assert.equal(rooms.forBatch(8, true), null, 'it waits');
+    assert.equal(rooms.more(2 * PAGE_BYTES), null);
+    longest = PAGE_BYTES;
+    assert.equal(rooms.more(2 * PAGE_BYTES), null, 'one more is whole or none');
+    const ranges = rooms.forBatch(8, true);
+    assert.deepEqual(ranges?.map(({ length })=>length), [PAGE_BYTES]);
+    assert.ok(waits.length > 4 && waits.every(wait=>wait === false));
+    rooms.back(ranges);
+    await turn();
+    assert.equal(rooms.lent(), 0);
+});

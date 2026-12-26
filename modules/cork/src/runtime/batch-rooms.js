@@ -255,8 +255,9 @@ export function createBatchRooms(run, refused, clock = ()=>0){
         placed === true ? /** @type {WorkspaceRun} */ (run).give(at)
             : giveSpare(/** @type {WorkspaceRun} */ (run), at, end - at);
     };
-    /** A stretch the run makes room for, as its own places are, where none free is so long: half as
-     * much until there is one, or none where `whole`.
+    /** A stretch of the pages free now, the program's share of them too: half as much until there
+     * is one, or none where `whole`. Never one the run would put the program's frames out for:
+     * code is made again, so its batch waits.
      * @param {number} bytes @param {boolean} [whole] @returns {Uint8Array | null} */
     const place = (bytes, whole = false)=>{
         for (let size = Math.ceil(bytes / PAGE_BYTES) * PAGE_BYTES; sharesPages(run)
@@ -264,18 +265,23 @@ export function createBatchRooms(run, refused, clock = ()=>0){
         {
             try
             {
-                const at = run.place(size, { name: 'emit' });
+                const at = run.place(size, { name: 'emit', wait: false });
+                if (at < 0)
+                {
+                    if (whole || size === PAGE_BYTES)
+                    {
+                        return null;
+                    }
+                    continue;
+                }
                 lent.set(at, { end: at + size, reads: [], placed: true });
                 counts.ranges++;
                 counts.bytes += size;
                 return new Uint8Array(bufferReaching(run.memory, at + size), at, size);
             }
             catch (e){
-                if (/** @type {any} */ (e)?.name !== 'RoomRefused' || whole || size === PAGE_BYTES)
-                {
-                    refused(String(e));
-                    return null;
-                }
+                refused(String(e));
+                return null;
             }
         }
         return null;
@@ -315,7 +321,7 @@ export function createBatchRooms(run, refused, clock = ()=>0){
         /** Ranges for a worker's batch: twice what the last ones needed a job, as one
          * region can make ten times another's bytes. Null where nothing is free.
          * @param {number} jobs @param {boolean} [whole]  its module lies nowhere else: half of
-         *     that at least is to be in one range, free or not */
+         *     that at least is to be in one range, the program's share taken too */
         forBatch(jobs, whole = false){
             const wanted = Math.min(LENT_MOST, Math.max(least,
                 Math.ceil(2 * jobs * made / making)));
