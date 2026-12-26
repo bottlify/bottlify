@@ -1029,8 +1029,7 @@ export function createPublish(state, onPublished){
                 ? turning(WebAssembly.compile(
                     /** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
                 : bytes.start())
-                .then(module=>(bytes instanceof Uint8Array || bytes.ahead !== true
-                    ? rt.compiledAhead(module, ahead) : module))
+                .then(module=>rt.compiledAhead(module, ahead))
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);

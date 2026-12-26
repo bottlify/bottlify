@@ -582,27 +582,46 @@ export function createTranslators(state){
         && typeof store.nameOf === 'function' && typeof store.warm === 'function'
         && readerOf(store) !== undefined;
     /**
-     * A stored batch's regions cut out, or all of it, as a module with the functions named
-     * compiled, made on a translator (`StoredWanted`); null where none is free or the record is
-     * not in memory.
+     * A stored batch's regions cut out, or all of it, as a module made on a translator
+     * (`StoredWanted`) and compiled by the engine; null where none is free or the record is not
+     * in memory.
      *
      * @param {any} store @param {StoredWanted} from
-     * @returns {Promise<StoredMade | null>}
+     * @returns {Promise<Omit<StoredMade, 'module'> & { module: WebAssembly.Module } | null>}
      */
-    const makeStored = (store, from)=>new Promise(resolve=>{
+    const makeStored = async(store, from)=>{
         const translator = readerOf(store);
         // One with a batch would make it after that batch: made here, it is there before.
         if (translator === undefined || translator.pending !== null)
         {
-            resolve(null);
-            return;
+            return null;
         }
+        const room = batchRooms.forBatch(from.names.length);
+        const answer = await askedOf(translator, { from, room });
+        if (answer === null)
+        {
+            // The translator gone, which may be writing there still: its room stays taken.
+            return null;
+        }
+        const { made } = answer;
+        const module = made === undefined ? null : turning(WebAssembly.compile(
+            /** @type {Uint8Array<ArrayBuffer>} */ (made.module)));
+        // Its bytes copied by the time the call returned.
+        batchRooms.back(room);
+        if (made === undefined || module === null)
+        {
+            return null;
+        }
+        counts.madeApart++;
+        return { ...made, module: await module };
+    };
+    /** What a translator answers an ask that is no batch, null where it goes meanwhile.
+     * @param {Translator} translator @param {{ from: StoredWanted, room: Uint8Array[] | null }} ask
+     * @returns {Promise<{ made?: StoredMade } | null>} */
+    const askedOf = (translator, ask)=>new Promise(resolve=>{
         const id = ++rt.workerRequest;
-        translator.asked.set(id, answer=>{
-            counts.madeApart += answer?.made ? 1 : 0;
-            resolve(answer?.made ?? null);
-        });
-        translator.adapter.post({ compile: id, from }, []);
+        translator.asked.set(id, resolve);
+        translator.adapter.post({ compile: id, ...ask }, []);
     });
 
     /**

@@ -122,8 +122,8 @@ for the access keeps testing one window for several (`closedReached`).
   function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
   published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
   and the next do not wait. The report counts what is left to first calls (`firstCalls`). A stored
-  batch is read, inflated, cut to the regions wanted and compiled by a worker the same way
-  (`makeStored`), which reads the store itself; the engine's thread does so only where none can.
+  batch is read, inflated and cut to the regions wanted by a worker (`makeStored`), which reads
+  the store itself, and compiled as any other; the engine's thread cuts it only where none can.
   Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
   `enteredMs` ([`entered.js`](../../modules/cork/src/runtime/entered.js)).
   Visits include host entries, sampled transfers between modules and returns after eviction.
