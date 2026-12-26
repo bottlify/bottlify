@@ -1154,7 +1154,6 @@
  ],
  "modules/core/src/layers/graphics/webgpu/backend.js": [
   "(anonymous)",
-  "an empty default of (anonymous)",
   "an empty default of beginFrame"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/changed.js": [
