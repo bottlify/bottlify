@@ -1864,6 +1864,17 @@
    ]
   },
   {
+   "path": "tools/lib/shared-messages.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Which message carries shared memory past a thread's set-up, for which JavaScriptCore collects the heap of the thread that hears it: thrown where it is sent, in every thread of the tests (test-preload.mjs)",
+   "command": "",
+   "tests": [
+    "tools/lib/shared-messages.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/test-preload.mjs",
    "category": "lib",
    "kind": "library",

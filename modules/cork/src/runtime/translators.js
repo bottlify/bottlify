@@ -422,7 +422,7 @@ export function createTranslators(state){
             Atomics.store(translator.progress, 0, 0);
         }
         translator.adapter.post(translator.words === undefined
-            ? { id, relink, layout: emitLayout, features: found, room, keeps,
+            ? { id, relink, layout: emitLayout, features: found, room: namedRanges(room), keeps,
                 ahead: pending.ahead,
                 options: { ...fixedOptions, ...optionsNow() }, ...rt.storeVersionFor(store) }
             : writeRequest(translator.words, { id, relink, options: optionsNow(),
