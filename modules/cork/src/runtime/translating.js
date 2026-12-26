@@ -10,8 +10,9 @@
  * its entry's: `translator.worker.js`, `translator-rust.worker.js`.
  */
 
-import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
+import { bufferReaching, createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
+import { LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { RUST_GIVEN, loadRustEmitter, takeRustEmitter } from '../emit-rust-file.js';
@@ -107,9 +108,9 @@ function connection(emitting, send, loan = null){
     /** The trial emitter its runtime gave a place (`emitRust`), asked at its batches alone.
      * @type {ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null} */
     let rust = null;
-    /** Has it lie elsewhere, for a region found no room (`layRust`).
-     * @type {((place: { at: number, bytes: number }) => void) | null} */
-    let lay = null;
+    /** Asks the runtime for a range more, in the middle of a batch.
+     * @type {ReturnType<typeof rangesFrom> | null} */
+    let ranges = null;
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
@@ -174,11 +175,14 @@ function connection(emitting, send, loan = null){
             const { memory } = workspace;
             emitting.load().then(async({ rustEmitter })=>{
                 const module = await loadRustEmitter();
-                lay = place=>{
-                    rust = rustEmitter(memory, place.at, module, { ...asked,
-                        room: place.bytes });
-                };
-                lay(asked);
+                const own = asked.bytes - LENT_WORDS_BYTES;
+                ranges = rangesFrom(new Int32Array(bufferReaching(memory, asked.at + asked.bytes),
+                    asked.at + own, 2), ask=>{
+                    send({ id: current, ...ask }, []);
+                    ring();
+                });
+                rust = rustEmitter(memory, asked.at, module, { ...asked, room: own,
+                    lend: ranges.lent });
             }).then(()=>loaded(), e=>loaded(String(e).slice(0, 200)));
             return;
         }
@@ -211,7 +215,12 @@ function connection(emitting, send, loan = null){
         next = job ? started + interval : 0;
         Object.assign(options, data.options);
         options.progress = began;
-        room = piecesOf(data.room, data.keeps);
+        room = piecesOf(data.room, data.keeps, bytes=>{
+            const at = workspace === null ? 0 : ranges?.lent(bytes) ?? 0;
+            return at === 0 ? null : new Uint8Array(bufferReaching(
+                /** @type {{ memory: WebAssembly.Memory }} */ (workspace).memory, at + bytes), at,
+            bytes);
+        });
         options.room = take;
         try
         {
@@ -220,7 +229,6 @@ function connection(emitting, send, loan = null){
                 throw new Error('cork: no workspace for this translator');
             }
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
-            data.rust !== undefined && lay?.(data.rust);
             emitting.first(rust, room);
             const asked = readRequest(words, data.record, setup.form);
             const forms = rust?.forms ? rust : null;
@@ -241,6 +249,8 @@ function connection(emitting, send, loan = null){
             // One with jobs of its own reads them anew.
             const batch = relinkBatchBy(emitting, request, layout, features, options,
                 stored, asked.jobs.length === 0 ? formed?.over : undefined, forms);
+            // Before the answer, with which what was lent goes back.
+            rust?.rust.narrow();
             // Its bytes alone go back: a module made here is this thread's too, whole with its
             // machine code, until this thread collects, which it seldom does in a scene that
             // stands.
@@ -283,6 +293,7 @@ function connection(emitting, send, loan = null){
                 loan.add(WORKED, Math.round((performance.now() - started) * 10));
                 loan.store(BEGAN, 0);
             }
+            rust?.rust.narrow();
             const message = e instanceof Error ? e.message : String(e);
             send({ id, batch: null, message: message.slice(0, 160) }, []);
         }
