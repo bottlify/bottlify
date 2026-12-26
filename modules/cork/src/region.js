@@ -20,7 +20,7 @@
 
 import { LEAF_BLOCKS, LEAF_BYTES, REGION_BLOCKS, REGION_BYTES, COLD_REACH, FORM_DEPTH }
     from './region-limits.js';
-import { startLanes, mixBytes, mixWord, mixLanes, laneText } from './region-hash.js';
+import { startLanes, mixBytes, mixWord, mixLanes, lanesText } from './region-hash.js';
 import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32Table,
     workspaceTranslation }
     from './emit/workspace.js';
@@ -3928,7 +3928,7 @@ function hashBlocks(read, blocks, tables, helpers){
         mixLanes(0x48);
         mixBytes(read, address, address + length);
     }
-    return laneText(2) + laneText(0);
+    return lanesText();
 }
 
 /**
@@ -4000,7 +4000,7 @@ export function hashOfPlan(read, { spans, named, tables, helpers }){
             mixLanes(read(byte));
         }
     }
-    return laneText(2) + laneText(0);
+    return lanesText();
 }
 
 /**

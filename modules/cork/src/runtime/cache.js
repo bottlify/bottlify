@@ -25,7 +25,7 @@
  * instruction count, the shape.
  */
 
-import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
+import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, hexOf, positionStep } from '../hash.js';
 import { BASES, CLOSED, CUT, ENTRY_TOP, EXPORT, FALLBACK, FLAGS, FROM, HASH, HEADER, INSTRUCTIONS,
     KEY, LABELS, LINKED, OPTIONS, PRIVATE, SHAPED, STOPS, TARGETS, VERSION, WORDS, WordPage,
     exportNameOf, lengthOf, numbersOf, pairsOf, placeOf } from './record-words.js';
@@ -288,8 +288,7 @@ function putHash(at, hash){
 }
 
 /** @param {Uint32Array} words @param {number} at */
-const hashAt = (words, at)=>words[at].toString(16).padStart(8, '0')
-    + words[at + 1].toString(16).padStart(8, '0');
+const hashAt = (words, at)=>hexOf(words[at], words[at + 1]);
 
 /** Whether the 16 digits `hashAt` answers are `hash`'s, told with no text made.
  * @param {Uint32Array} words @param {number} at @param {string} hash */

@@ -1,7 +1,7 @@
 {
  "32": {
   "regions": 207,
-  "made": 20367,
+  "made": 16853,
   "by": {
    "decode/decoder.js decodeAt": 658,
    "decode/decoder.js imm": 19,
@@ -53,7 +53,7 @@
    "emit/x87.js instructionFacts": 621,
    "emit/x87.js keepsCompare": 64,
    "emit/x87.js planStack": 48,
-   "region-hash.js laneText": 3312,
+   "hash.js hexOf": 414,
    "region.js copied": 41,
    "region.js copy": 264,
    "region.js inlineReturns": 237,
@@ -77,10 +77,8 @@
    "runtime/emit-jobs.js relinkPages": 44,
    "runtime/emit-jobs.js say": 44,
    "runtime/first-batch.js addCallee": 188,
-   "runtime/first-batch.js begin": 352,
-   "runtime/first-batch.js end": 220,
+   "runtime/first-batch.js begin": 44,
    "runtime/first-batch.js form": 276,
-   "runtime/first-batch.js noStops": 88,
    "runtime/first-forming.js begin": 44,
    "runtime/first-forming.js end": 44,
    "runtime/first-forming.js over": 44,
@@ -108,7 +106,7 @@
    "wasm/encoder.js toBytes": 176,
    "wasm/encoder.js useImports": 88
   },
-  "room": 24147,
+  "room": 19503,
   "rooms": {
    "emit/memory.js planLoop": 1904,
    "emit/region.js shapedBlocks": 312,
@@ -118,9 +116,6 @@
    "region.js run": 784,
    "region.js tableOf": 1450,
    "runtime/emit-jobs.js emit": 2077,
-   "runtime/first-batch.js addCallee": 648,
-   "runtime/first-batch.js form": 43,
-   "runtime/first-batch.js keep": 3953,
    "wasm/encoder.js appendUnsigned": 4197,
    "wasm/encoder.js declarations": 43,
    "wasm/encoder.js defined": 1041,
@@ -133,7 +128,7 @@
  },
  "64": {
   "regions": 199,
-  "made": 17175,
+  "made": 13885,
   "by": {
    "decode/decoder.js decodeAt": 351,
    "decode/decoder.js imm": 7,
@@ -181,7 +176,7 @@
    "emit/workspace.js doublesAt": 102,
    "emit/workspace.js wordsAt": 788,
    "emit/x87.js instructionFacts": 597,
-   "region-hash.js laneText": 3184,
+   "hash.js hexOf": 398,
    "region-switch64.js boundOf": 160,
    "region-switch64.js dword": 76,
    "region-switch64.js maskedCount": 32,
@@ -210,10 +205,8 @@
    "runtime/emit-jobs.js relinkPages": 36,
    "runtime/emit-jobs.js say": 36,
    "runtime/first-batch.js addCallee": 188,
-   "runtime/first-batch.js begin": 288,
-   "runtime/first-batch.js end": 180,
+   "runtime/first-batch.js begin": 36,
    "runtime/first-batch.js form": 228,
-   "runtime/first-batch.js noStops": 72,
    "runtime/first-forming.js begin": 36,
    "runtime/first-forming.js end": 36,
    "runtime/first-forming.js over": 36,
@@ -241,7 +234,7 @@
    "wasm/encoder.js toBytes": 144,
    "wasm/encoder.js useImports": 72
   },
-  "room": 30207,
+  "room": 26107,
   "rooms": {
    "emit/memory.js planLoop": 2193,
    "emit/memory.js rangesOf": 187,
@@ -252,8 +245,6 @@
    "region.js returnsOf": 703,
    "region.js run": 605,
    "runtime/emit-jobs.js emit": 1917,
-   "runtime/first-batch.js addCallee": 648,
-   "runtime/first-batch.js keep": 3452,
    "wasm/encoder.js appendUnsigned": 12464,
    "wasm/encoder.js defined": 905,
    "wasm/encoder.js exportFunction": 293,

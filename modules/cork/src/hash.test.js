@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, fnv1aString, positionStep } from './hash.js';
+import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, fnv1aString,
+    hexOf, positionStep } from './hash.js';
 import { moduleDigest } from './runtime/cache.js';
 import { PLACES, layoutId } from './runtime/layout.js';
 import { fingerprint, maskedFingerprint } from './helpers.js';
@@ -238,5 +239,14 @@ test('a region hashes as its plan does, walked without one', ()=>{
             entrySize: next(2) === 0 ? 8 : undefined }));
         const region = /** @type {any} */ ({ blocks, tables });
         assert.equal(hashRegion(read, region), hashOfPlan(read, hashPlan(region)));
+    }
+});
+
+test('two words are sixteen digits, their zeros and signs too', ()=>{
+    for (const [high, low] of [[0, 0], [0xffffffff, 1], [0x80000000, 0x0a0b0c0d], [-1, -2],
+        [0x1234567, 0x89abcdef]])
+    {
+        assert.equal(hexOf(high, low), [high, low].map(word=>
+            (word >>> 0).toString(16).padStart(8, '0')).join(''));
     }
 });

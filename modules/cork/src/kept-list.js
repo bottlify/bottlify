@@ -23,8 +23,16 @@ export class KeptList {
 
     /** What it held is let go of. */
     clear(){
-        this.items.fill(/** @type {any} */ (undefined), 0, this.length);
-        this.length = 0;
+        this.cut(0);
+    }
+
+    /** All past the first `length` is let go of. @param {number} length */
+    cut(length){
+        for (let i = length; i < this.length; i++)
+        {
+            this.items[i] = /** @type {any} */ (undefined);
+        }
+        this.length = length;
     }
 }
 
@@ -37,5 +45,27 @@ export function emptyPlaces(list){
     for (let i = 0; i < list.length; i++)
     {
         list[i] = undefined;
+    }
+}
+
+/**
+ * Lists of a length known before they are filled, one kept for each length asked for: a list
+ * made longer and shorter by its `length` would give its room up and take it again.
+ * @template T
+ */
+export class ListsByLength {
+    /** @type {(T[] | undefined)[]} */
+    lists = [];
+
+    /** What a list holds, in one of its length: the asker's until one is asked for again.
+     * @param {KeptList<T>} from @returns {T[]} */
+    of(from){
+        const { length, items } = from;
+        const list = this.lists[length] ??= new Array(length);
+        for (let i = 0; i < length; i++)
+        {
+            list[i] = items[i];
+        }
+        return list;
     }
 }
