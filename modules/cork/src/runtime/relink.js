@@ -23,6 +23,7 @@ import { relinkPages } from './emit-jobs.js';
 import { relinkJob } from './relink-job.js';
 import { readableFrameOffset } from './pages.js';
 import { CallProfile } from './state-places.js';
+import { holds } from './translators.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Placed} Placed */
@@ -205,6 +206,9 @@ export function createRelink(state){
     /** Whether a region published goes to a module relinked here: one another runtime relinked is
      * known by its key and stored nowhere. @param {{ store: any, key?: string } | undefined} to */
     const ownRelink = to=>to !== undefined && (to.store !== null || to.key === undefined);
+    const isRelink = (/** @type {{ relink?: unknown }} */ one)=>one.relink !== undefined;
+    const isStoredRelink = (/** @type {{ relink?: { store: any } }} */ one)=>
+        (one.relink?.store ?? null) !== null;
     /** Whether a region of a relink is with a translator, or back and not published: asked at
      * every batch published. */
     const relinkOut = ()=>{
@@ -226,21 +230,8 @@ export function createRelink(state){
                 }
             }
         }
-        for (const { relink } of rt.compiling)
-        {
-            if (relink !== undefined)
-            {
-                return true;
-            }
-        }
-        for (const one of rt.uncompiled)
-        {
-            if ((one.relink?.store ?? null) !== null)
-            {
-                return true;
-            }
-        }
-        return false;
+        return rt.compiling.size > 0 && holds(rt.compiling, isRelink)
+            || rt.uncompiled.size > 0 && holds(rt.uncompiled, isStoredRelink);
     };
     /** Whether the relink this runtime has is all published. */
     const relinkDone = ()=>relinkQueue === null && adopting === null && !relinkOut();

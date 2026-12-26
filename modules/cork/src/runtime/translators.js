@@ -58,6 +58,22 @@ const openAheadWorker = async()=>openTranslationWorker(
 /** How often in a row a region that did not come of its batch is asked for again. */
 const AGAIN_MOST = 4;
 
+/** Whether one of a set is so. A walk makes an iterator: what is asked at every turn asks the
+ * set's size first, 0 at most of them.
+ * @template T @param {Set<T>} set @param {(one: T) => boolean} is */
+export const holds = (set, is)=>{
+    for (const one of set)
+    {
+        if (is(one))
+        {
+            return true;
+        }
+    }
+    return false;
+};
+/** @param {{ alone?: boolean }} one */
+const isAlone = one=>one.alone === true;
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -140,13 +156,6 @@ export function createTranslators(state){
                 return true;
             }
         }
-        for (const { alone } of compiling)
-        {
-            if (alone)
-            {
-                return true;
-            }
-        }
         for (let k = 0; k < rt.toPublish.length; k++)
         {
             if (rt.toPublish[k].alone)
@@ -154,14 +163,8 @@ export function createTranslators(state){
                 return true;
             }
         }
-        for (const one of rt.uncompiled)
-        {
-            if (takesOver(one))
-            {
-                return true;
-            }
-        }
-        return false;
+        return compiling.size > 0 && holds(compiling, isAlone)
+            || rt.uncompiled.size > 0 && holds(rt.uncompiled, takesOver);
     };
     /** Whether work that can wait has a translator to wait for: one here, or a pool's, which
      * takes an idle one back and lends it again. */
