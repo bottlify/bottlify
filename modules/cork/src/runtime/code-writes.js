@@ -176,6 +176,7 @@ export function createCodeWrites(state){
             counts.invalidations += cost;
         }
         counts.queueDrops += candidates.forget(page);
+        rt.hotWaits.leftOn(page, 'written');
         generation.set(page, (generation.get(page) ?? 0) + 1);
         // Only a write that cost a region counts towards volatility: the
         // loader placing an image writes a page many times before anything

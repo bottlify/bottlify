@@ -242,6 +242,7 @@ export function createTranslators(state){
         // Code written all the while is left to the host's counts.
         if (met.countOf(one.region.entry, one.entryTop, AGAINS) >= AGAIN_MOST)
         {
+            rt.hotWaits.left(one.region.entry, 'asked for again in vain');
             return false;
         }
         met.add(one.region.entry, one.entryTop, AGAINS);

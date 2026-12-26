@@ -336,8 +336,8 @@ export function createDiagnostics(state){
      * @type {Record<string, { times: number, longestMs: number }>} */
     const heldBy = {};
     /** Where an address asked for and not translated stands (`hotWaits`): the first that fits.
-     * @param {number} address */
-    const standingOf = address=>{
+     * @param {number} address @param {string} left  why it waits no more (`hotWaits.left`) */
+    const standingOf = (address, left)=>{
         const tops = Array.from({ length: 8 }, (_, top)=>top);
         const heat = Math.max(...tops.map(top=>rt.candidates.heatOf(address, top)));
         const barren = rt.barrenAt(address);
@@ -348,7 +348,7 @@ export function createDiagnostics(state){
                         : tops.some(top=>rt.entries.entryOf(address, top) >= 0)
                             ? 'has an entry of another\'s'
                             : rt.entries.isBlocked(address) ? 'a region\'s block with no entry'
-                                : 'turned away, not asked for since';
+                                : `not asked for since it was ${left || 'let go'}`;
     };
     /** @param {string} what @param {number} since @param {number} [floorMs] */
     const noteStall = (what, since, floorMs = 5)=>{

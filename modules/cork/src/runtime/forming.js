@@ -677,6 +677,7 @@ export function createForming(state){
                 if (!stays)
                 {
                     candidates.land(eip, entryTop);
+                    rt.hotWaits.left(eip, 'another region\'s');
                     owner >= 0 && rt.notSent(candidate);
                 }
                 continue;
