@@ -66,7 +66,9 @@ import { TRANSPORT_LOST, asNetwork } from './transport.js';
  * @property {(offset: number, out: Uint8Array) => void} readInto
  * @property {(offset: number) => number} streamLength
  * @typedef {Uint8Array | SendSource} Payload
- *
+ */
+
+/**
  * @typedef {Object} Operation  What `onceReady` runs until it can answer.
  * @property {any[]} watched
  * @property {() => any} attempt
