@@ -23,9 +23,11 @@ import { CODE, FRAME, configOf } from './waits-outside.fixture.js';
 
 const MIB = 2 ** 20;
 const RAM = 256 * MIB;
-/** How far the program grows: the rest is twice what the cache holds and the engine's tables. */
-const GROWN = 200 * MIB;
 const STEP = 16 * FRAME;
+/** The program grows while this many pages are free: with none, one of its own goes to the disk. */
+const LEFT = 2 * STEP / FRAME;
+/** And so far at the least: the rest is what the cache holds and the engine's tables. */
+const GROWN_LEAST = 192 * MIB;
 /** The bodies held at each step, and at once at the most: some 21 MiB, as a level's buffers. */
 const EACH_STEP = 60;
 const HELD_MOST = 2000;
@@ -40,24 +42,30 @@ function lengths(){
     return ()=>(next() < 0.7 ? 60 + Math.floor(next() * 1988) : 2048 + Math.floor(next() * 63488));
 }
 
-for (const bits of /** @type {const} */ ([32, 64]))
+for (const [bits, executors] of /** @type {const} */ (
+    [[32, 1], [64, 1], [32, 2], [64, 2]]))
 {
-    test(`${bits} bits: a program grown beside held bodies to near the end of its bottle has every`
-        + ' page at its home and keeps its flat code', async t=>{
+    test(`${bits} bits, ${executors} executor(s): a program grown beside held bodies to near the`
+        + ' end of its bottle has every page at its home and keeps its flat code', async t=>{
         const run = await createMemory({ memory: { hot: RAM, window: 2 ** 31 }, threads: 8 });
         const home = await openRunCache({ memory: run.arena, pages: run.pages,
             store: fakeOpfs().root, sweepMs: Infinity });
-        const config = { ...configOf(bits), memorySize: RAM };
+        const config = { ...configOf(bits), memorySize: RAM, executors };
         await loadHostEngine({ ...config, engine, run });
-        const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
-            pageFile: home.pageFile });
+        const opened = { ...config, engine, memoryBudget: testAccount(), run,
+            pageFile: home.pageFile };
+        const first = createCorkHost(opened);
+        /** Every executor of the program, all on this thread: they take turns at its pages. */
+        const hosts = [first, ...executors === 1 ? [] : [createCorkHost({ ...opened, executor: 1,
+            ...first.makeRoomFor(1) })]];
         t.after(()=>{
-            host.dispose?.();
+            hosts.reverse().forEach(host=>host.dispose?.());
             home.close();
             run.close();
         });
-        /** The program reads its word at `address`. @param {number} address */
-        const reads = address=>{
+        /** The program reads its word at `address` on `host`.
+         * @param {typeof first} host @param {number} address */
+        const reads = (host, address)=>{
             host.writeU32Data(address, 1);
             host.writeReg32('eax', 0);
             host.writeReg32('ebx', address);
@@ -70,21 +78,26 @@ for (const bits of /** @type {const} */ ([32, 64]))
             }
             assert.equal(host.readReg32('eax'), TURNS, `what lies at ${address}`);
         };
-        assert.ok(host.back(0, STEP));
-        host.writePhysical(CODE, Uint8Array.from(READS));
+        assert.ok(first.back(0, STEP));
+        first.writePhysical(CODE, Uint8Array.from(READS));
         // Once interpreted: the runtime has seen the run is whole, and makes its code for that.
-        reads(8 * FRAME);
-        host.cork().noteHot(CODE, 0);
-        await host.cork().translatePending();
-        assert.ok(host.cork().entryOf(CODE, 0) >= 0, 'its loop is translated');
+        for (const host of hosts)
+        {
+            reads(host, 8 * FRAME);
+            host.cork().noteHot(CODE, 0);
+            await host.cork().translatePending();
+            assert.ok(host.cork().entryOf(CODE, 0) >= 0, 'its loop is translated');
+        }
 
         const { space } = ownedSpace(home.reader, home.own('stores'));
         const length = lengths();
         /** @type {{ release: () => void }[]} */
         const held = [];
         let made = 0;
-        for (let end = 2 * STEP; end <= GROWN; end += STEP)
+        let end = STEP;
+        while (run.pages.free() >= LEFT)
         {
+            end += STEP;
             for (let k = 0; k < EACH_STEP; k++)
             {
                 const one = space.hold(`${made++}`, length());
@@ -95,12 +108,21 @@ for (const bits of /** @type {const} */ ([32, 64]))
             {
                 one.release();
             }
-            assert.ok(host.back(end - STEP, end), `no page at ${end / MIB} MiB`);
-            reads(end - FRAME);
+            for (let at = end - STEP, turn = 0; at < end; at += FRAME, turn++)
+            {
+                assert.ok(hosts[turn % executors].back(at, at + FRAME),
+                    `no page at ${at / MIB} MiB`);
+            }
+            // The last page and the one before it: with two, each reads what the other mapped.
+            hosts.forEach((host, index)=>reads(host, end - (index + 1) * FRAME));
         }
-        const { runHomes, runLeft, readSwitchesBy, formChanges } = host.corkDiagnostics();
-        assert.deepEqual({ away: runHomes.strays, wentHome: runHomes.wentHome, runLeft,
-            holed: readSwitchesBy.holed.switched, formChanges },
-        { away: 0, wentHome: 0, runLeft: null, holed: 0, formChanges: 0 });
+        assert.ok(end >= GROWN_LEAST, `it grew to ${end / MIB} MiB`);
+        for (const host of hosts)
+        {
+            const { runHomes, runLeft, readSwitchesBy, formChanges } = host.corkDiagnostics();
+            assert.deepEqual({ away: runHomes.strays, wentHome: runHomes.wentHome, runLeft,
+                holed: readSwitchesBy.holed.switched, formChanges },
+            { away: 0, wentHome: 0, runLeft: null, holed: 0, formChanges: 0 });
+        }
     });
 }
