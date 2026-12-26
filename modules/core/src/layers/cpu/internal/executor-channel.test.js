@@ -69,14 +69,19 @@ test('a thread that serves the bell in a wait of its own leaves the words beside
     for (const said of [true, false])
     {
         bell.goOn(said);
-        let seen = null;
+        /** @type {number[]} */
+        const seen = [];
         const look = serveWhileWaiting(()=>{
-            seen ??= bell.words.load(Bell.GO_ON);
+            seen.push(bell.words.load(Bell.GO_ON));
             return false;
         });
-        other.wait(other.seen(), 5);
+        // Served as it waits, once the machine comes to it: no time of the clock's says when.
+        for (let waited = 0; seen.length === 0 && waited < 400; waited++)
+        {
+            other.wait(other.seen(), 5);
+        }
         look();
-        assert.equal(seen, said ? 1 : 0, 'as an executor reads it meanwhile');
+        assert.equal(seen[0], said ? 1 : 0, 'as an executor reads it meanwhile');
         assert.equal(bell.words.load(Bell.GO_ON), said ? 1 : 0, 'and after');
     }
     assert.equal(bell.words.load(Bell.RUNNING), 0);
