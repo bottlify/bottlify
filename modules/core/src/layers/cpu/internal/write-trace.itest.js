@@ -55,7 +55,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             test(`${bits}-bit ${writer} ${op} into a watched word across pages`, async()=>{
                 const host = createCorkHost({ ...BASE, engine, bits, memoryBudget: testAccount(),
                     cork: { watchWrites: WATCH, sliceMs: Infinity,
-                        wasmInterpreter: writer === 'wasm', wasmInterpreterAfter: 0,
+                        wasmInterpreter: writer === 'wasm',
                         hashSlots: 1 << 16 } });
                 // A store at either edge can dirty a watched page without writing the word.
                 const code = [
@@ -201,7 +201,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         /** @param {boolean} watching */
         const run = async watching=>{
             const host = createCorkHost({ ...BASE, engine, bits, memoryBudget: testAccount(),
-                cork: { atomic: true, hashSlots: 1 << 16, wasmInterpreterAfter: 0,
+                cork: { atomic: true, hashSlots: 1 << 16,
                     ...(watching ? { watchWrites: WATCH } : {}) } });
             load(host, code);
             const context = host.captureContext();

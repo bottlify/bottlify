@@ -14,6 +14,7 @@ import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest
 import { buildCompilerVersion } from './build-compiler-version.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
 import { buildFamily } from './families.mjs';
+import { carried } from './package-code.mjs';
 import { handlersOfBundle } from './handler-arguments.mjs';
 import { importsAhead } from './import-ahead.mjs';
 import { cellarStanding, refuseWrongCellar } from '../../../tools/lib/cellar-commit.mjs';
@@ -223,6 +224,8 @@ const ENGINE_BUILD = {
 // checksums, a worker the source has no more among it.
 await rm(DIST, { recursive: true, force: true });
 await mkdir(join(DIST, 'cork'), { recursive: true });
+/** The bytes written of each module, in all the families. @type {Map<string, number>} */
+const written = new Map();
 /**
  * Builds families into a folder.
  *
@@ -235,7 +238,7 @@ const writeFamilies = async(dir, from, options, families)=>{
     {
         for (const [file, text] of await buildFamily({ name, options, layers: Object.fromEntries(
             Object.entries(layers).map(([layer, entries])=>
-                [layer, entries.map(at=>join(from, at))])) }))
+                [layer, entries.map(at=>join(from, at))])) }, written))
         {
             await writeFile(join(dir, file), text);
         }
@@ -285,6 +288,15 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     'cork-translator-rust': { worker: ['runtime/translator-rust.worker.js'] },
     ...withJavaScript ? { 'cork-engine': { page: ['index.js'] },
         'cork-translator': { worker: ['runtime/translator.worker.js'] } } : {} });
+if (!withJavaScript)
+{
+    const { problems, owes } = carried(written);
+    owes.forEach(one=>console.warn(`owed: ${one}`));
+    if (problems.length > 0)
+    {
+        throw new Error(`build: ${problems.join('; ')}`);
+    }
+}
 // The worklet, built below, is a script of its own on the browser's audio thread.
 if (!readable)
 {

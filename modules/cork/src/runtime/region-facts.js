@@ -180,5 +180,7 @@ export function createRegionFacts(run){
         bytes: runs.bytes,
         /** The pages of words the facts lie in (`held-reader.js`). */
         wordPages: pages,
+        /** Whether they all lie in the run now (`home` of `paged-words.js`). */
+        wordsHome: runs.home,
     };
 }

@@ -29,7 +29,7 @@ export { translatesLong } from './long-ops.js';
 import { SELECTORS, TF, USER_FLAGS } from '../decode/table.js';
 import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from '../decode/flag-bits.js';
 import { guestOf } from '../region.js';
-import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
+import { cpuidLeaves, topologyOf } from '../cpuid.js';
 import { EMPTY } from '../wasm/encoder.js';
 import { ValType } from '../wasm/types.js';
 import { localSet } from '../wasm/local-set.js';
@@ -664,19 +664,6 @@ export function emitInstruction(e, instruction, flagsLive){
             }
             return true;
         }
-        case 'sgdt':
-        case 'sidt':
-        {
-            // Six bytes: the limit, then the base.
-            const table = instruction.op === 'sgdt' ? SYSTEM_TABLES.gdt : SYSTEM_TABLES.idt;
-            prepare(e, dst);
-            noteStore(e, 6);
-            b.localGet(Local.addr).i32const(table.limit)
-                .store('i32_16', ram(e));
-            b.localGet(Local.addr).i32const(table.base | 0)
-                .store('i32', ram(e, 2));
-            return true;
-        }
         case 'rdtsc':
             // The time-stamp counter, read through the host's import (the
             // host's clock): the low word to eax, the high word to edx. The host is
@@ -1194,16 +1181,6 @@ function emitValueCase(e, instruction, flagsLive){
     const dst = operands[0], src = operands[1];
     switch (op)
     {
-        case 'sldt':
-        case 'str':
-        case 'smsw':
-        {
-            const value = instruction.op === 'sldt' ? SYSTEM_TABLES.ldt
-                : instruction.op === 'str' ? SYSTEM_TABLES.tr : SYSTEM_TABLES.cr0 & 0xffff;
-            prepare(e, dst, THROUGH);
-            writeOp(e, dst, value);
-            return true;
-        }
         case 'movzx':
         {
             prepare(e, src, THROUGH);

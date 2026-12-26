@@ -16,9 +16,10 @@ import { Answer, BEFORE, createRustEmitter, wordAt } from '../emit-rust.js';
 import { loadRustEmitter } from '../emit-rust-file.js';
 import { tellHelpers } from '../emit-rust-helpers.js';
 import { opcodeText } from '../emit-rust-opcodes.js';
-import { QUICK_BYTES, RUNTIME_HELPERS, fingerprint, kindOfRoutine, maskedFingerprint,
-    routineKinds } from '../helpers.js';
-import { basesBy, formRegion } from '../region.js';
+import { RUNTIME_HELPERS, kindOfRoutine, routineKinds } from '../helpers.js';
+import { QUICK_BYTES, fingerprint, maskedFingerprint } from '../fingerprint.js';
+import { formRegion } from '../region.js';
+import { basesBy } from '../region-told.js';
 import { heldTables } from '../runtime/held-reader.js';
 import { summaryOf } from '../runtime/summary.js';
 import { random } from './sequences.js';

@@ -42,6 +42,7 @@ import { guestFields } from '../../../system/port.js';
 import { stepsThroughPromises } from '../../../system/steps.js';
 import { EXCEPTION_NONCONTINUABLE, STATUS, eflagsOf } from './seh.js';
 import { createRoutineFaults } from './routine-faults.js';
+import { privilegedAt } from './machine-status.js';
 import { createStackGuard } from './stack-guard.js';
 import { UNW_FLAG, copyContext, ownXmm, stackOf } from './unwind.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
@@ -367,6 +368,7 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  *     The process's vectored handlers, first in line first (`createSeh`'s).
  * @property {(address: number, length: number) => boolean} writable  Whether the process may
  *     write each page there: what a dispatch lays lies there.
+ * @property {(address: number) => boolean} isMapped
  * @property {(rsp: number) => void} [stackOverflowed]  The running thread's stack overflowed
  *     at `rsp`: an exception has no stack left to be dispatched on (the kernel's).
  * @property {() => number} [teb]  The running thread's block, which says where its stack is.
@@ -1537,11 +1539,15 @@ export function createSeh64(host){
             {
                 return { handled: true, continuation: resumeOwned(back) };
             }
-            const code = touch === 'overflow' ? STATUS.STACK_OVERFLOW
-                : touch === 'guard' ? STATUS.GUARD_PAGE_VIOLATION
-                    : fault.inPage !== undefined ? STATUS.IN_PAGE_ERROR
-                        : VECTOR_TO_STATUS[/** @type {keyof typeof VECTOR_TO_STATUS} */
-                            (fault.vector)];
+            const at = wholeAddress(faultContext.rip);
+            const privileged = (fault.vector === 6 || fault.vector === 13) && host.isMapped(at)
+                && privilegedAt(guest.snapshot, at, true);
+            const code = privileged ? STATUS.PRIVILEGED_INSTRUCTION
+                : touch === 'overflow' ? STATUS.STACK_OVERFLOW
+                    : touch === 'guard' ? STATUS.GUARD_PAGE_VIOLATION
+                        : fault.inPage !== undefined ? STATUS.IN_PAGE_ERROR
+                            : VECTOR_TO_STATUS[/** @type {keyof typeof VECTOR_TO_STATUS} */
+                                (fault.vector)];
             if (code === undefined)
             {
                 return { handled: false };

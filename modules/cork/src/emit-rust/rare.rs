@@ -7,25 +7,12 @@
 //! rare - the integer instructions a compiler writes seldom or never: a rotate through the carry, decimal digits, the processor's own tables and
 //! name, and those that go to the host or do nothing here.
 
-use crate::body::{op, EMPTY, LOAD_8U, STORE, STORE_16};
-use crate::decode::{Ins, Operand, AF, ARITH_FLAGS, CF, IMM, MEM, NONE, OF, ZF};
+use crate::body::{op, EMPTY, LOAD_8U};
+use crate::decode::{Ins, Operand, AF, ARITH_FLAGS, CF, MEM, OF, ZF};
 use crate::flags;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
 use crate::region::{exit, local, name, Emitter, Refused};
 use crate::tables::*;
-
-/// What a store of a word the processor keeps answers.
-fn system_word(op: u16) -> u32 {
-    match op {
-        SLDT => system::LDT,
-        STR => system::TR,
-        _ => system::CR0 & 0xffff,
-    }
-}
-
-fn immediate(value: u32) -> Operand {
-    Operand { kind: IMM, value, ..NONE }
-}
 
 impl Emitter<'_> {
     pub fn rare(&mut self, one: &Ins, live: bool) {
@@ -63,20 +50,6 @@ impl Emitter<'_> {
             }
             XLAT => self.translate_byte(dst),
             CPUID => self.name_processor(),
-            SGDT | SIDT => {
-                let [limit, base] = if one.op == SGDT { system::GDT } else { system::IDT };
-                let ram = self.cfg.ram_base;
-                self.prepare(dst, PLAIN);
-                self.note_store(6);
-                self.b.get(local::ADDR).i32(limit as i32);
-                self.store_guest(STORE_16, ram);
-                self.b.get(local::ADDR).i32(base as i32);
-                self.store_guest(STORE, ram + 2);
-            }
-            SLDT | STR | SMSW => {
-                self.prepare(dst, THROUGH);
-                self.write_op(dst, &immediate(system_word(one.op)), false);
-            }
             RCL | RCR => self.rotate_carry(one, live),
             POPCNT => {
                 self.prepare(src, THROUGH);

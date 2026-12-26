@@ -23,7 +23,7 @@
 import { CS, SELECTORS, SS, USER_FLAGS } from './decode/table.js';
 import { AF, CF, DF, OF, PF, SF, ZF } from './decode/flag-bits.js';
 import { flagsDefined } from './decode/flag-word.js';
-import { SYSTEM_TABLES, cpuidLeaf, topologyOf } from './cpuid.js';
+import { SYSTEM_TABLES, cpuidLeaf, systemWord, topologyOf } from './cpuid.js';
 import { evaluateX87, fxrstor, fxsave, isX87Op } from './ir-x87.js';
 import { LOCKABLE } from './decode/decoder.js';
 import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
@@ -794,12 +794,12 @@ export function evaluate(instruction, state){
             const target = operands[0].kind === 'rel'
                 ? /** @type {number} */ (operands[0].target)
                 : read(state, op, operands[0]);
-            push(state, next, 4);
+            push(state, next, instruction.prefixes.operand ? 2 : 4);
             state.eip = target;
             return;
         }
         case 'ret':
-            state.eip = pop(state, 4);
+            state.eip = pop(state, instruction.prefixes.operand ? 2 : 4);
             if (operands.length === 1)
             {
                 state.reg[4] = (state.reg[4] + /** @type {number} */ (operands[0].value)) >>> 0;
@@ -1137,16 +1137,16 @@ export function evaluate(instruction, state){
         case 'smsw':
         {
             const [dst] = instruction.operands;
-            const value = op === 'sldt' ? SYSTEM_TABLES.ldt : op === 'str' ? SYSTEM_TABLES.tr
-                : SYSTEM_TABLES.cr0 & 0xffff;
+            const value = systemWord(SYSTEM_TABLES, op);
             if (dst.kind === 'mem')
             {
-                state.memory.write(operandAddress(state, dst), 2, value);
+                state.memory.write(operandAddress(state, dst), 2, value & 0xffff);
             }
             else
             {
                 const reg = /** @type {number} */ (dst.reg);
-                state.reg[reg] = (state.reg[reg] & 0xffff0000 | value) >>> 0;
+                state.reg[reg] = (instruction.prefixes.operand
+                    ? state.reg[reg] & 0xffff0000 | value & 0xffff : value) >>> 0;
             }
             return;
         }

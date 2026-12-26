@@ -798,14 +798,9 @@ pub mod simd {
 /// The selectors the segment registers hold.
 pub const SELECTORS: [u32; 6] = [16, 8, 16, 16, 24, 16];
 
-/// What the processor answers of itself (`cpuid.js`): its tables, limit and base; and by
-/// leaf and subleaf, all ones where it has none, eax, ebx, ecx and edx.
+/// What the processor answers of itself (`cpuid.js`), by leaf and subleaf, all ones where
+/// it has none: eax, ebx, ecx and edx.
 pub mod system {
-    pub const IDT: [u32; 2] = [2047, 2147742720];
-    pub const GDT: [u32; 2] = [1023, 2147741696];
-    pub const LDT: u32 = 0;
-    pub const TR: u32 = 40;
-    pub const CR0: u32 = 2147549243;
     pub static LEAVES: [[u32; 6]; 16] = [
         [0, 4294967295, 22, 1970169159, 1818588270, 1231384169],
         [1, 4294967295, 67237, 67584, 9970177, 126396793],

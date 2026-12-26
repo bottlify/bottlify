@@ -203,7 +203,7 @@ const toldBy = ({ exits, regions, moduleBytes, prediction })=>{
 const RUN_TOP_WORD = 4092;
 
 /** Cork's settings for a count: the guest's clock, all of it on one thread. */
-const COUNTED = { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 };
+const COUNTED = { clock: 'virtual', worker: false };
 
 /**
  * Where a process's state block has what `causesOf` asks, by offsets from its start.

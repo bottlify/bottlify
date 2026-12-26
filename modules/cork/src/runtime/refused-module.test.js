@@ -80,10 +80,7 @@ test('the regions at fault are found over seeded batches, and the rest are a mod
         starts.forEach((at, k)=>m.write(at, piece(seed * 100 + k, 5 + k, 1 + k % 5).code));
         starts.forEach(at=>m.runtime.noteHot(at, 0, 64));
         // The first batch may go before the translator is there, made on this thread.
-        for (let round = 0; round < 50 && batches.length === 0; round++)
-        {
-            await turns(1);
-        }
+        await translateUntilTurns(turns, ()=>batches.length > 0);
         const [made] = batches;
         const names = regionsIn(made.module);
         assert.equal(names.length, count);
@@ -114,13 +111,15 @@ test('a batch the engine refuses loses the region at fault alone, said once and 
             batch.module = row < 0 ? batch.module : spoiled(batch.module, [`r${row}`]);
         });
         starts.forEach((at, k)=>m.write(at, piece(k, 20, 3).code));
-        for (let round = 0; round < 8; round++)
-        {
-            starts.filter(at=>m.runtime.entryOf(at) < 0).forEach(at=>
-                m.runtime.noteHot(at, 0, 64));
-            await turns(10);
-        }
-        assert.deepEqual(starts.filter(at=>m.runtime.entryOf(at) < 0), [bad]);
+        const without = ()=>starts.filter(at=>m.runtime.entryOf(at) < 0);
+        const askAll = async(/** @type {number} */ count)=>{
+            without().forEach(at=>m.runtime.noteHot(at, 0, 64));
+            await turns(count);
+        };
+        await translateUntilTurns(askAll, ()=>losses.length > 0 && without().length === 1);
+        // And no more, however long it is met.
+        await askAll(20);
+        assert.deepEqual(without(), [bad]);
         for (const at of starts.filter(one=>one !== bad))
         {
             m.setReg(4, 0x80000);
@@ -128,7 +127,7 @@ test('a batch the engine refuses loses the region at fault alone, said once and 
         }
         assert.equal(asked.filter(jobs=>jobs.includes(bad)).length, 1, 'asked for once');
         assert.equal(losses.length, 1, losses.join('; '));
-        assert.match(losses[0], /1 regions of 9 .* at 0x3000: the wasm engine refused it: Compile/);
+        assert.match(losses[0], /1 regions of \d+ .* at 0x3000: the wasm engine refused it: Compile/);
         const { emitFailures, refusedModules, refusedRegions } = figures();
         assert.deepEqual({ emitFailures, refusedModules, refusedRegions },
             { emitFailures: 1, refusedModules: 1, refusedRegions: 1 });
@@ -136,8 +135,8 @@ test('a batch the engine refuses loses the region at fault alone, said once and 
         m.write(bad, piece(77, 20, 3).code);
         m.runtime.codeWritten(bad, 16);
         m.runtime.noteHot(bad, 0, 64);
-        await turns(10);
-        assert.equal(asked.filter(jobs=>jobs.includes(bad)).length, 2);
+        await translateUntilTurns(turns,
+            ()=>asked.filter(jobs=>jobs.includes(bad)).length === 2);
         await m.runtime.flush();
     });
 

@@ -1448,7 +1448,7 @@ test('an executor\'s translation the tab has no room for is taken past it, and t
 test('a warm interpreter crosses on attach and refusal falls back to local compilation',
     async t=>{
         const config = { ...CONFIG, executors: 2,
-            cork: { ...CONFIG.cork, wasmInterpreterAfter: 0 } };
+            cork: { ...CONFIG.cork } };
         const host = createCorkHost({ ...config, engine });
         begin(host, [0xb8, ...u32(0x52), 0xf4], random(1));
         host.runSlice(8);
@@ -1756,8 +1756,7 @@ test('closing two executors while one holds the frames lock', { timeout: 30_000 
                 async terminate(){
                     await worker.terminate();
                     await peer.close();
-                },
-            }) };
+                } }) };
         } });
     try
     {

@@ -3678,7 +3678,17 @@ a game's were not measured. A process translates again what the one before it di
 slower for it (`no-translation-store.md`). To be weighed on a phone before the store goes for good.
 A `store` that is named is kept as before. *2026-12-26.*
 
-**A364. A page's run is translated by the Rust alone, and a package has no other emitter.** Decided
+**A364. SGDT, SIDT, SLDT, STR and SMSW answer a 64-bit program as Windows 7's kernel would, one
+answer for the whole run.** They are not privileged there, and what looks for a virtual machine asks
+them; until now they were no instruction in long mode. The bases (`0xfffff80000b95000` and `b95080`),
+the limits (`0x7f`, `0xfff`), the task selector `0x40` and CR0 `0x80050033` are plausible values
+(`SYSTEM_TABLES_64`, `cpuid.js`), not read from a Windows of ours: a program that holds them against
+one machine's finds another. 32-bit code has its own set as before, CR0 with TS clear now, as the FPU
+is the thread's. A register of 32 bits is written whole and memory a word, as a Xeon did on
+2026-12-26. With UMIP, which later Windows turns on, a processor refuses them; no version of ours
+does. Only the interpreters have them. *2026-12-26.*
+
+**A366. A page's run is translated by the Rust alone, and a package has no other emitter.** Decided
 once, at `createApp`'s entry (`process/cork-emitter.js`), as the pool, the engine's file, the store
 and the run's processes all go by it: `emitRust: 'alone'` where the run has translation workers. The
 emitter in JavaScript is the reference the Rust is held to, and is built in on request

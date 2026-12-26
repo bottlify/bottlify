@@ -239,7 +239,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`cold code run between two hot turns moves esp onto code: ${bits} bits`, async()=>{
         const interpreted = await coldMove(bits, { translate: false });
-        const translated = await coldMove(bits, { wasmInterpreterAfter: 0, hotThreshold: 128 });
+        const translated = await coldMove(bits, { hotThreshold: 128 });
         assert.notDeepEqual(interpreted.seen[1], interpreted.seen[0], 'the routine is changed');
         assert.deepEqual(translated.seen, interpreted.seen);
         assert.ok(translated.stackLeft === 1 && translated.handed > 0, 'by way of the host');

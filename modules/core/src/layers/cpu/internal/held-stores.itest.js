@@ -85,7 +85,7 @@ for (const [place, bits, window, data] of PLACES)
                     entryVector: 0x7000, initialStack: 0x300000, executors: 2,
                     cork: { hashSlots: 1 << 16, sliceMs: Infinity,
                         ...tier === 'JavaScript' ? { wasmInterpreter: false }
-                            : { wasmInterpreterAfter: 0 } } };
+                            : {} } };
                 const kept = new SharedArrayBuffer(0x10000);
                 /** @type {any} */
                 const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,

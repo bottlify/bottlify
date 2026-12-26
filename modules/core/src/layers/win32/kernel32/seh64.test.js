@@ -64,6 +64,24 @@ test('a 64-bit RtlCaptureStackBackTrace walks the frames up, skipping and captur
         assert.equal(await capture.handler([0, 8, 0, 0]), 0, 'no array to fill');
     });
 
+for (const [what, code, status] of /** @type {[string, number[], string][]} */ ([
+    ['cli', [0xfa], 'c0000096'], ['mov cr0, rax', [0x0f, 0x22, 0xc0], 'c0000096'],
+    ['ud2', [0x0f, 0x0b], 'c000001d']]))
+{
+    test(`a fault on ${what} is 0x${status} to a 64-bit program`, async()=>{
+        /** @type {string[]} */
+        const said = [];
+        const guest = guestOver(new Uint8Array(0x10000), 8);
+        const { seh } = machine([0], { guest, isMapped: ()=>true, writable: ()=>true,
+            trace: (/** @type {string} */ text)=>said.push(text) });
+        code.forEach((byte, i)=>guest.set8(0x4000 + i, byte));
+        const gpr = Array.from({ length: 16 }, (_, i)=>(i === 4 ? 0x8000n : 0n));
+        await seh.onFault({ vector: 6, eip: 0x4000, errorCode: null }, { rip: 0x4000, gpr,
+            eflags: 0x202, xmm: new Uint8Array(256), mxcsr: 0x1f80 });
+        assert.ok(said.some(line=>line.includes(`exception 0x${status}`)), said.join(' / '));
+    });
+}
+
 test('a walk stops at an address no image holds', async()=>{
     const { seh } = machine([0x401000, 0x12345678, 0x403000]);
     assert.equal(await seh.table.RtlCaptureStackBackTrace.handler([0, 8, 0x9000, 0]), 2);
