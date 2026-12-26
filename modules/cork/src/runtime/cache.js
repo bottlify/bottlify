@@ -35,7 +35,7 @@ import { wholeSummary } from './summary.js';
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 311;
+export const CACHE_VERSION = 315;
 
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';
@@ -291,6 +291,38 @@ function putHash(at, hash){
 const hashAt = (words, at)=>words[at].toString(16).padStart(8, '0')
     + words[at + 1].toString(16).padStart(8, '0');
 
+/** Whether the 16 digits `hashAt` answers are `hash`'s, told with no text made.
+ * @param {Uint32Array} words @param {number} at @param {string} hash */
+function isHash(words, at, hash){
+    let alike = hash.length === 16;
+    for (let i = 0; alike && i < 16; i++)
+    {
+        const digit = words[at + (i >>> 3)] >>> 28 - 4 * (i & 7) & 15;
+        alike = hash.charCodeAt(i) === digit + (digit < 10 ? 0x30 : 0x57);
+    }
+    return alike;
+}
+
+/** @param {number} flags  a record's @param {typeof SHAPE_FLAGS[number]} name */
+const flagged = (flags, name)=>(flags & SHAPE_FLAG << SHAPE_FLAGS.indexOf(name)) !== 0;
+
+/** Whether two of a shape's values are alike, lists by what is in them.
+ * @param {unknown} a @param {unknown} b @returns {boolean} */
+export function same(a, b){
+    if (a === b || !Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+    {
+        return a === b;
+    }
+    for (let i = 0; i < a.length; i++)
+    {
+        if (!same(a[i], b[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 /** @param {RegionShape} shape */
 function putShape(shape){
     for (let i = 0; i < SHAPE_FLAGS.length; i++)
@@ -394,6 +426,50 @@ export class StoredRegion {
         return this.words[KEY] === 0 ? undefined : keyOfWords(this.words);
     }
 
+    /** Whether its functions lie in the module of that key: what `moduleKey` says, unmade.
+     * @param {string} key */
+    isIn(key){
+        return this.words[KEY] !== 0
+            && isKey(key, this.words, placeOf(this.words, 0, KEY), this.words[KEY] - 1);
+    }
+
+    /** The number its function's export has in that module (`exportNameOf`), 0 with none. */
+    get exported(){
+        return Math.max(0, this.words[EXPORT] - 1);
+    }
+
+    /** Whether what it was formed from and as is a relink's job: its flags, its bytes, and the
+     * lists where either has one. @param {import('./emit-built.js').RelinkJob} job */
+    isOf(job){
+        const { words } = this;
+        const flags = words[FLAGS];
+        if ((flags & SHAPED) === 0 || words[ENTRY_TOP] !== job.entryTop
+            || words[FALLBACK] !== (job.frameFallback ?? 0) || !isHash(words, HASH, job.hash)
+            || flagged(flags, 'wide') !== (job.precision === 'wide')
+            || flagged(flags, 'narrow') !== (job.precision === 'narrow')
+            || flagged(flags, 'floats') !== (job.floats === true)
+            || flagged(flags, 'checked') !== (job.checked === true)
+            || flagged(flags, 'copies') !== (job.copies === true)
+            || flagged(flags, 'ownWindows') !== (job.ownWindows === true))
+        {
+            return false;
+        }
+        const listed = words[STOPS] | words[BASES] | words[TARGETS];
+        if (listed === 0)
+        {
+            return job.targets === undefined && job.stops === undefined
+                && job.bases === undefined;
+        }
+        const shape = /** @type {RegionShape} */ (this.shape);
+        return same(shape.targets, job.targets) && same(shape.stops, job.stops)
+            && same(shape.bases, job.bases);
+    }
+
+    /** Whether it was emitted under these: what `options` says, unmade. @param {string} options */
+    isUnder(options){
+        return isHash(this.words, OPTIONS, options);
+    }
+
     get options(){
         return this.words[OPTIONS] === 0 && this.words[OPTIONS + 1] === 0 ? undefined
             : hashAt(this.words, OPTIONS);
@@ -437,12 +513,12 @@ function keyOfWords(words){
 /** Whether a key is the one whose characters lie in the words, four in each.
  * @param {string} key @param {Uint32Array} words @param {number} from @param {number} length */
 function isKey(key, words, from, length){
-    let same = key.length === length;
-    for (let i = 0; same && i < length; i++)
+    let alike = key.length === length;
+    for (let i = 0; alike && i < length; i++)
     {
-        same = key.charCodeAt(i) === (words[from + (i >> 2)] >>> 8 * (i & 3) & 0xff);
+        alike = key.charCodeAt(i) === (words[from + (i >> 2)] >>> 8 * (i & 3) & 0xff);
     }
-    return same;
+    return alike;
 }
 
 /** @param {Uint32Array} words @returns {RegionShape} */

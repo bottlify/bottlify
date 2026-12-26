@@ -28,8 +28,7 @@ import { ownSpan } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { turning } from '@bottlify/cellar/advanced';
 import { Cut, cutWorth } from './cut-module.js';
-import { same } from './stored-functions.js';
-import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
+import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion, same,
     unpackRegion } from './cache.js';
 import { pieceKeys } from './record-frame.js';
 import { regionOfSummary, summaryOf } from './summary.js';
@@ -162,6 +161,11 @@ export function createStore(state){
      *     byHash?: boolean, replaces?: { byHash?: boolean } }} one */
     const storeKey = one=>regionKey(one)
         + ((one.byHash ?? one.replaces?.byHash) === true ? `/${one.region.hash}` : '');
+    /** `storeKey` of a running region (`storedOf`), asked for each a relink takes: with nothing
+     * made of it. @param {import('./state.js').RegionRecord} record */
+    const keyOfRunning = ({ entry, entryTop, anyTop, loose, wrapped, flat, byMap, byHash, hash })=>
+        keyFor(entry, entryTop, anyTop === true, loose, wrapped, flat, byMap)
+            + (byHash === true ? `/${hash}` : '');
     /**
      * The key to ask for a formed region's own version (`storeKey`) where the record under
      * its key is of other bytes, or null.
@@ -483,7 +487,15 @@ export function createStore(state){
      * @param {import('./cache.js').StoredRegion | null} [beside]  the record at `besideKey`
      * @returns {import('./cache.js').StoredRegion | null}
      */
-    const accepted = (one, cached, beside = null)=>{
+    const accepted = (one, cached, beside = null)=>rt.withTables(
+        ()=>acceptedNow(one, cached, beside), ()=>{
+            one.noTables = true;
+            return null;
+        });
+    /** @type {(one: any, cached: import('./cache.js').StoredRegion | null,
+     *     beside: import('./cache.js').StoredRegion | null)
+     *     => import('./cache.js').StoredRegion | null} */
+    const acceptedNow = (one, cached, beside)=>{
         const stood = one.region.summary === undefined ? null : one.region;
         for (let i = 0; i < REFUSALS.length; i++)
         {
@@ -1065,7 +1077,7 @@ export function createStore(state){
         const ask = ()=>rt.makeStored(store, { name: store.nameOf(key), names: [...names],
             spent: spentOn(key) });
         /** @type {import('./state.js').Compiling} */
-        const making = { length: 0, ahead: true, start: async()=>{
+        const making = { length: 0, start: async()=>{
             let made = await ask();
             if (made === null && await store.warm(key))
             {
@@ -1082,7 +1094,6 @@ export function createStore(state){
                 cut.key = here instanceof Cut ? undefined : key;
                 const bytes = here instanceof Cut ? here.bytes : here;
                 making.length = bytes.length;
-                making.ahead = false;
                 return turning(WebAssembly.compile(
                     /** @type {Uint8Array<ArrayBuffer>} */ (bytes)));
             }
@@ -1682,6 +1693,7 @@ export function createStore(state){
         besideKey,
         shapeOf,
         storedOf,
+        keyOfRunning,
         summaryKept,
         summaryStored,
         cutBatches,

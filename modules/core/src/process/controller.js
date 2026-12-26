@@ -35,6 +35,8 @@ export const runLate = timeoutMs=>Object.assign(
  * that is not a promise makes one to await, at every turn.
  */
 const SETTLED = Promise.resolve();
+/** The promises between a parked caller's answer and its thread, at most: 2 to 4 were met. */
+const ANSWER_TICKS = 4;
 
 /** How many of the hottest sampled addresses a report carries the code around. */
 const HOT_CODE_SAMPLES = 64;
@@ -386,6 +388,7 @@ export function processController(deps){
                         try
                         {
                             await turnYield;
+                            clock.hostAnswered();
                             pacing.resumed?.();
                         }
                         finally
@@ -442,6 +445,13 @@ export function processController(deps){
                         noteLook();
                         idlers.look();
                         await SETTLED;
+                        // One that did not park again has its answer, a few promises from its
+                        // thread: slept on, each MsgWaitForMultipleObjects cost a second sleep.
+                        for (let tick = 0; tick < ANSWER_TICKS && idlers.parked < queued
+                            && !kernel.threadReady(); tick++)
+                        {
+                            await SETTLED;
+                        }
                         journal.end('idlers');
                     }
 
@@ -530,6 +540,7 @@ export function processController(deps){
                         until.deadlineMs = nextDeadlineMs();
                         rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake,
                             wait.timer));
+                        clock.hostAnswered();
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
                         // is parked on `hlt` and still counts as runnable, so the
@@ -598,15 +609,7 @@ export function processController(deps){
                         // time is the guest actually executing -- which is the
                         // number every question about speed starts from.
                         journal.begin('guest', journal.PhaseKind.GUEST);
-                        const compiledBefore = import.meta.BOTTLIFY_DIAGNOSTICS !== false
-                            ? cpu.compiledModules() : 0;
                         step = kernel.runOnce();
-                        // Compiling happens inside the slice, on the way to a
-                        // hot page, and is the guest's time only by position.
-                        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-                        {
-                            journal.compiled(cpu.compiledModules() - compiledBefore);
-                        }
                         // Where the guest stood when its slice ran out. Sampled
                         // here because this is the only boundary the host owns: a
                         // program that decides something inside its own code makes
@@ -677,6 +680,10 @@ export function processController(deps){
                     // Its mirrors in the guest's memory hear of it as the next turn begins.
                     creditClock(undefined, !step.ran, false);
 
+                    if (step.ran || step.elsewhere)
+                    {
+                        clock.guestRan();
+                    }
                     if (step.ran)
                     {
                         worked++;
@@ -716,12 +723,15 @@ export function processController(deps){
                             journal.begin('idle-deadline', journal.PhaseKind.HOST);
                             wakes.length = 0;
                             until.sleep = true;
-                            until.deadlineMs = nextDeadlineMs();
+                            // A jump of the clock's that waits for the host's answers waits for
+                            // one turn of the event loop, no longer.
+                            until.deadlineMs = clock.heldBack() ? 0 : nextDeadlineMs();
                             // A window timer nobody reads the messages for is no deadline:
                             // only a look, later, sees that somebody does.
                             until.timer = until.deadlineMs === null;
                             rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs,
                                 ROUND.WOKEN));
+                            clock.hostAnswered();
                             journal.end('idle-deadline');
                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                             {

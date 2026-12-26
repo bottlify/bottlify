@@ -58,6 +58,7 @@ import { displayModes, refreshOf } from '../../win32/user32/display.js';
 import { createSystemFunctions } from '../../win32/user32/system.js';
 import { guestOver } from '../../win32/common/guest.fixture.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
+import { reusingHeap } from './heap.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 import { videoCard } from '../../win32/devices.js';
 
@@ -146,7 +147,7 @@ function machine(){
             registered.set(id, { name, fn });
             return id;
         },
-        heap: { allocate },
+        heap: reusingHeap(allocate),
     });
 
     /**
@@ -165,6 +166,8 @@ function machine(){
         services: withPointers({ run: stagingRun, readMemory: readBytes, writeMemory: writeBytes }),
         /** @param {any} object @param {string} id */
         publishInterface: (object, id)=>vtables.publish(object, id),
+        /** @param {any} object @param {string} id */
+        unpublishInterface: (object, id)=>vtables.unpublish(object, id),
 
         /** @param {number} pointer @param {number} index @param {number[]} args */
         call(pointer, index, args = []){
@@ -214,6 +217,20 @@ function machine(){
             return entry.fn.handler([pointer, ...args]) >>> 0;
         },
         allocate,
+        /**
+         * The host's path of a method, whether its slot holds guest code or the trap.
+         *
+         * @param {number} pointer @param {string} name @param {number[]} [args]
+         */
+        host(pointer, name, args = []){
+            const first = registered.get(trapOf(memory.readU32(memory.readU32(pointer))));
+            const wanted = first.name.replace(/::.*/, `::${name}`);
+            const entry = [...registered.values()].find(one=>one.name === wanted);
+            assert.ok(entry, wanted);
+            return entry.fn.handler([pointer, ...args]) >>> 0;
+        },
+        /** How far its heap has been given out. */
+        used: ()=>next,
     };
 }
 
@@ -236,6 +253,7 @@ function seamed(options = {}){
     /** @type {(number | boolean | string | undefined)[][]} */
     const resolutions = [];
     const publisher = createPublisher({ publishInterface: box.publishInterface,
+        unpublishInterface: box.unpublishInterface,
         cells: options.shadow
             ? createCountCells({ allocate: box.allocate, memory: box.memory }) : undefined });
     // One measurable window, so a size asked for as zero has a client area to
@@ -3177,4 +3195,82 @@ test('a query placed beyond the current RAM view cannot update the same low word
     assert.equal(words[QUERY.STATE / 4], stamp | COUNT_STATE.WRITTEN);
     assert.equal(storeCount(words, 0, 5, 123), true);
     assert.equal(words[QUERY.COUNT / 4], 123);
+});
+
+/**
+ * What a program makes, fills and lets go of, over and over: a buffer still bound as it goes and
+ * one that is not, a texture whose level outlives it, one of each other kind.
+ *
+ * @param {ReturnType<typeof seamed>} h @param {number} device @param {number} turn
+ */
+const madeAndGone = (h, device, turn)=>{
+    const out = 0x9000;
+    /** @param {number} pointer @param {string} name @param {number[]} [args] */
+    const call = (pointer, name, args)=>assert.equal(h.box.host(pointer, name, args), D3D_OK, name);
+    /** @param {string} name @param {number[]} args */
+    const made = (name, args)=>{
+        call(device, name, [...args, out, 0]);
+        return h.box.memory.readU32(out);
+    };
+    const gone = (/** @type {number} */ pointer)=>assert.equal(h.box.host(pointer, 'Release'), 0);
+    const vertices = made('CreateVertexBuffer', [256, turn % 2 ? 0x208 : 8, 0,
+        turn % 2 ? D3DPOOL.DEFAULT : D3DPOOL.MANAGED]);
+    const indices = made('CreateIndexBuffer', [64, 8, 101, D3DPOOL.MANAGED]);
+    for (const buffer of [vertices, indices])
+    {
+        call(buffer, 'Lock', [0, 0, 0x9100, 0]);
+        call(buffer, 'Unlock');
+    }
+    call(device, 'SetStreamSource', [0, vertices, 0, 16]);
+    turn % 3 || call(device, 'SetIndices', [indices]);
+    gone(vertices);
+    gone(indices);
+    const texture = made('CreateTexture', [8, 8, 3, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED]);
+    const cube = made('CreateCubeTexture', [8, 2, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED]);
+    const volume = made('CreateVolumeTexture', [4, 4, 4, 2, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED]);
+    for (let time = 0; time < 3; time++)
+    {
+        call(texture, 'LockRect', [0, 0x9100, 0, 0]);
+        call(texture, 'UnlockRect', [0]);
+        call(volume, 'LockBox', [0, 0x9100, 0, 0]);
+        call(volume, 'UnlockBox', [0]);
+    }
+    call(texture, 'GetSurfaceLevel', [1, out]);
+    const level = h.box.memory.readU32(out);
+    call(device, 'SetTexture', [turn % 2, texture]);
+    // The texture's count is its level's too: the one or the other is the last.
+    h.box.host(texture, 'Release');
+    gone(level);
+    gone(cube);
+    gone(volume);
+    const surface = made('CreateOffscreenPlainSurface', [8, 8, D3DFMT.A8R8G8B8, D3DPOOL.SYSTEMMEM]);
+    for (let time = 0; time < 3; time++)
+    {
+        call(surface, 'LockRect', [0x9100, 0, 0]);
+        call(surface, 'UnlockRect');
+    }
+    gone(surface);
+    const query = made('CreateQuery', [D3DQUERYTYPE.OCCLUSION]);
+    call(query, 'Issue', [2]);
+    call(query, 'Issue', [1]);
+    gone(query);
+};
+
+test('ten thousand resources made, filled and let go of leave as much as a hundred', ()=>{
+    const h = seamed({ shadow: true });
+    const { device } = h.createDevice(h.create());
+    const left = ()=>({ used: h.box.used(), published: h.publisher.count(),
+        buffers: h.seam.shadow()?.buffers, unsettled: h.seam.shadow()?.unsettled,
+        levels: h.seam.shadow()?.levels });
+    for (let turn = 0; turn < 12; turn++)
+    {
+        madeAndGone(h, device, turn);
+    }
+    const few = left();
+    // Eight a turn. The interfaces' own words are the bridge's, given back by it.
+    for (let turn = 12; turn < 1250; turn++)
+    {
+        madeAndGone(h, device, turn);
+    }
+    assert.deepEqual(left(), few);
 });

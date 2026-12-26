@@ -19,7 +19,8 @@ import { createSocketRegistry } from './sockets.js';
 import { createLoopbackAdapter } from './loopback.js';
 import {
     AF_INET, INADDR_ANY, INADDR_LOOPBACK, SD_RECEIVE, SD_SEND, SOCK_DGRAM, SOCK_STREAM,
-    SO_ERROR, SO_RCVBUF, SO_SNDBUF, WSAECONNREFUSED, WSAENOBUFS, WSAENOTCONN, WSAEWOULDBLOCK,
+    SO_ERROR, SO_RCVBUF, SO_SNDBUF, WSAECONNREFUSED, WSAENOBUFS, WSAENOTCONN,
+    WSAENOTSOCK, WSAEWOULDBLOCK,
 } from './constants.js';
 import { DEFAULT_SOCKET_BUFFER } from './sockets.js';
 import { liesIn } from '../../../system/buffer-now.js';
@@ -131,17 +132,19 @@ test('shutdown for sending finishes the peer without closing this end', ()=>{
     assert.equal(text(registry.receive(client, 64).bytes), 'still here');
 });
 
-test('a read parked on an empty stream is woken by a close', async()=>{
+test('a read waiting on an empty stream ends as the other end closes', ()=>{
     const { registry, make, server } = listening();
     const client = make(SOCK_STREAM);
     registry.connect(client, { host: INADDR_LOOPBACK, port: PORT });
     const accepted = registry.get(registry.accept(server).value);
 
-    const waiting = registry.readableSoon(accepted);
+    /** @type {any[]} */
+    const outcomes = [];
+    registry.onceReady([accepted], ()=>registry.receive(accepted, 64),
+        (/** @type {any} */ outcome)=>outcomes.push(outcome.value), assert.ifError);
+    assert.deepEqual(outcomes, []);
     registry.close(client);
-    await waiting;
-
-    assert.equal(registry.receive(accepted, 64).value, 0);
+    assert.deepEqual(outcomes, [0], 'in the close itself, not a promise later');
 });
 
 test('connecting where nothing listens is refused, and the reason is kept', ()=>{
@@ -361,11 +364,13 @@ test('a connection holds what its two buffers hold, and a send past that would b
     assert.equal(registry.writable(client), false);
     assert.deepEqual(registry.poll([], [client], []).write, []);
 
-    const room = registry.writableSoon(client);
+    /** @type {any[]} */
+    const outcomes = [];
+    registry.onceReady([client], ()=>registry.send(client, bytes('klmnop')),
+        (/** @type {any} */ outcome)=>outcomes.push(outcome.value), assert.ifError);
+    assert.deepEqual(outcomes, []);
     assert.equal(text(registry.receive(accepted, 3).bytes), 'abc');
-    await room;
-    assert.equal(registry.writable(client), true, 'a read makes room, and the sender hears of it');
-    assert.deepEqual(registry.send(client, bytes('klmnop')), { value: 3 });
+    assert.deepEqual(outcomes, [3], 'a read makes room, and the send waiting for it goes');
     assert.equal(text(registry.receive(accepted, 64).bytes), 'defghijklm');
     assert.equal(registry.available(accepted), 0);
 });
@@ -525,4 +530,46 @@ test('accepting into a supplied socket preserves the live transport and early pa
     registry.close(target);
     assert.equal(disconnected, 1);
     registry.dispose();
+});
+
+test('operations waiting on one socket end in the order they were asked', ()=>{
+    const { registry, make, server } = listening();
+    const client = make(SOCK_STREAM);
+    registry.connect(client, { host: INADDR_LOOPBACK, port: PORT });
+    const accepted = registry.get(registry.accept(server).value);
+    /** @type {string[]} */
+    const taken = [];
+    for (const name of ['first', 'second', 'third'])
+    {
+        registry.onceReady([accepted], ()=>registry.receive(accepted, 1),
+            (/** @type {any} */ outcome)=>taken.push(
+                `${name} ${outcome.error ?? text(outcome.bytes)}`),
+            assert.ifError);
+    }
+    registry.send(client, bytes('ab'));
+    assert.deepEqual(taken, ['first a', 'second b']);
+    registry.close(accepted);
+    assert.deepEqual(taken.slice(2), [`third ${WSAENOTSOCK}`], 'its own socket closed ends it');
+    assert.deepEqual(accepted.operations, []);
+});
+
+test('an operation that throws is refused to who asked, not to who sent', ()=>{
+    const { registry, make, server } = listening();
+    const client = make(SOCK_STREAM);
+    registry.connect(client, { host: INADDR_LOOPBACK, port: PORT });
+    const accepted = registry.get(registry.accept(server).value);
+    const broken = new Error('no such memory');
+    let tries = 0;
+    /** @type {unknown[]} */
+    const refused = [];
+    registry.onceReady([accepted], ()=>{
+        if (tries++ > 0)
+        {
+            throw broken;
+        }
+        return { error: WSAEWOULDBLOCK };
+    }, ()=>assert.fail('it did not end'), (/** @type {unknown} */ error)=>refused.push(error));
+    assert.deepEqual(registry.send(client, bytes('a')), { value: 1 });
+    assert.deepEqual(refused, [broken]);
+    assert.deepEqual(accepted.operations, []);
 });

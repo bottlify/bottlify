@@ -567,6 +567,71 @@ test('a slice that runs out inside an unbroken routine runs on to its end, on th
     assert.equal(asked.length, 5, 'whose slice ended outside any routine');
 });
 
+/**
+ * Turns of a thread of priority 1 beside ready ones below it, `still` what the look at it says:
+ * who ran, by turns, and how often it was looked at.
+ *
+ * @param {{ still: () => boolean, turns: number, at?: number, equals?: number }} how  `at`: where
+ *     its slices end; `equals` more like it
+ */
+function besideStill({ still, turns, at = 0x100, equals = 0 }){
+    let looks = 0;
+    /** @type {any} */
+    const cpu = { ...oneExecutorCpu, captureContext: ()=>({ saved: true }), restoreContext(){},
+        newContext: (/** @type {any} */ { entry, stackTop })=>({ eip: entry, esp: stackTop }),
+        eip: ()=>at, runSlice: (/** @type {number} */ max)=>max,
+        standsStill: ()=>{
+            looks++;
+            return sched.current().priority === 1 && still();
+        }, stillRan: ()=>3 };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        starvation: Infinity });
+    sched.atomicCode(0x5000, 0x40);
+    for (let i = 0; i <= equals + 1; i++)
+    {
+        const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000 + i * 0x1000,
+            name: i <= equals ? `above${i}` : 'below' });
+        thread.priority = i <= equals ? 1 : 0;
+    }
+    /** @type {string[]} */
+    const ran = [];
+    for (let turn = 0; turn < turns; turn++)
+    {
+        sched.runOnce();
+        ran.push(sched.current().name);
+    }
+    return { ran, looks };
+}
+
+test('a thread that only waits for another\'s write gives every other turn to one below it', ()=>{
+    const { ran } = besideStill({ still: ()=>true, turns: 8 });
+    assert.deepEqual(ran, ['above0', 'below', 'above0', 'below', 'above0', 'below', 'above0',
+        'below']);
+});
+
+test('two of them both stand aside for the one below', ()=>{
+    const { ran } = besideStill({ still: ()=>true, turns: 30, equals: 1 });
+    assert.ok(ran.filter(name=>name === 'below').length >= 9, ran.join());
+});
+
+test('one that computes gives none, and is looked at ever more seldom', ()=>{
+    const { ran, looks } = besideStill({ still: ()=>false, turns: 400 });
+    assert.ok(ran.every(name=>name === 'above0'));
+    assert.ok(looks <= 30, `${looks} looks in 400 turns`);
+});
+
+test('one inside an unbroken routine, whose lock the others may want, is not looked at', ()=>{
+    const { ran, looks } = besideStill({ still: ()=>true, turns: 20, at: 0x5010 });
+    assert.ok(ran.every(name=>name === 'above0'));
+    assert.equal(looks, 0);
+});
+
+test('one whose word was written has its priority again at once', ()=>{
+    let left = 3;
+    const { ran } = besideStill({ still: ()=>left-- > 0, turns: 40 });
+    assert.deepEqual(ran.slice(-30), new Array(30).fill('above0'));
+});
+
 test('a thread that waits inside an unbroken routine is told from one between two calls', ()=>{
     // One that met a page of the program's not there stops inside, past the steps it is run on.
     let at = 0x5010;
@@ -3808,3 +3873,39 @@ test('a turn inside one long copy is no idle one, and the next is reckoned by wh
     assert.ok((asked.at(-1) ?? 0) > 2000, `asked ${asked.join()}`);
     assert.equal(sched.diagnostics().overruns, 0);
 });
+
+test('a thread asleep here wakes as its time comes, though the other executor was answered since'
+    + ' the clock was last moved, and runs in that same turn', ()=>{
+    const { cpu, waits } = twoExecutors();
+    /** Host time, and the guest's clock as last brought up to it. */
+    let host = 100;
+    let guest = host;
+    const sched = scheduled({ switcher: createSwitcher({ cpu }), quantum: 5000,
+        now: ()=>guest, wall: ()=>host, refreshClock: ()=>{
+            guest = host;
+        }, cpu: { ...cpu, executorBell: ()=>({ ...cpu.executorBell(),
+            wait: (/** @type {number} */ seen, /** @type {number} */ ms)=>{
+                waits.push(ms);
+                host += ms;
+            } }) } });
+    const sleeper = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'sleeper' });
+    const busy = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'busy' });
+    busy.affinityMask = 0b10;
+    sched.block(sleeper, 'a timer', { deadline: 103 });
+    // Each look at the other executor answers a call of 0.75 ms.
+    cpu.executors()[0].step = ()=>{
+        host += 0.75;
+        return null;
+    };
+    let turns = 0;
+    let ran = null;
+    while (ran !== sleeper && turns++ < 10)
+    {
+        ({ ran } = sched.runOnce());
+    }
+    assert.equal(ran, sleeper);
+    assert.ok(waits.length > 0, 'it was waited for');
+    assert.equal(turns, 1, 'the turn whose wait its time ended runs it');
+    assert.ok(host <= 103 + 0.75, `${host - 103} ms late: no more than the last call answered`);
+});
+

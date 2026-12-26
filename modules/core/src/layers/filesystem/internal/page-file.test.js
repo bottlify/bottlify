@@ -601,7 +601,50 @@ test('a cold piece refused room to come back is asked for again once a piece bei
         assert.equal(store.read('second.bin', 9, 1)[0], 8);
     });
 
-test('a put the cache has no room for is said once; every write lands whole or is a full disk, '
+test('a put refused while its writer\'s bytes are lent waits for room once they are back; refused'
+    + ' then too it is said, and not waited for again at every write', async()=>{
+    const { space } = await pieceSpace(cacheSpace, { budget: 64 * PIECE_SIZE, disk: false });
+    let room = true;
+    let waited = 0;
+    const put = space.put.bind(space);
+    // Room there is only for who may wait for it.
+    space.put = (key, bytes, how)=>{
+        waited += how?.urgent ? 1 : 0;
+        return how?.urgent === true && room && put(key, bytes);
+    };
+    /** @type {string[]} */
+    const said = [];
+    const pageFile = createPageFile(space, { workingBytes: PIECE_SIZE,
+        onFailure: error=>said.push(error.message) });
+    const store = createPageFileStore(pageFile);
+    // Half a piece at a time: what is written whole is never held.
+    const half = new Uint8Array(PIECE_SIZE / 2).fill(7);
+    const write = (/** @type {number} */ index)=>store.write('save', index * half.length, half);
+    for (let index = 0; index < 20; index++)
+    {
+        write(index);
+        store.putOwed?.();
+        assert.ok(pageFile.workingBytes() <= 2 * PIECE_SIZE, `${pageFile.workingBytes()} held`);
+    }
+    // By a writer that does not say so, at the end of its call.
+    write(20);
+    write(22);
+    await null;
+    assert.ok(pageFile.workingBytes() <= 2 * PIECE_SIZE);
+    assert.deepEqual(said, []);
+    room = false;
+    waited = 0;
+    for (let index = 24; index < 64; index++)
+    {
+        write(index);
+        store.putOwed?.();
+    }
+    assert.equal(waited, 1, 'one wait, not one a write');
+    assert.equal(said.length, 1);
+    assert.match(said[0], /no room for what the program wrote/);
+});
+
+test('in a cache and a disk with room for a few, every write lands whole or is a full disk, '
     + 'and what landed reads back or is said lost', async()=>{
     // Room for a few pieces (each a segment of its own) and a disk of one.
     const { space } = await pieceSpace(cacheSpace,
@@ -627,9 +670,6 @@ test('a put the cache has no room for is said once; every write lands whole or i
     }
     assert.ok(landed.length >= 3, `${landed.length} landed`);
     assert.ok(landed.length < 10, 'the cache could not take them all');
-    assert.match(pageFile.diagnostics().refused ?? '', /no room/);
-    assert.equal(said.filter(error=>/no room for what/.test(error.message)).length, 1,
-        'the refused put said once');
     // A piece the full disk took cannot come back while the cache's memory
     // is all only copies the disk will not take: a read refused, said once,
     // never other bytes.

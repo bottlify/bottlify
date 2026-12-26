@@ -511,8 +511,11 @@ test('a late unbind returns the guest count cell and every published interface',
     pipe.methods.IASetInputLayout(object);
     assert.equal(call(IID_TWO, 'Release', two), 0);
     pipe.clear();
+    assert.equal(seam.count(), 2, 'not in the middle of the call that unbound it');
+    assert.equal(call(IID_ONE, 'Release', seam.publish(make(), DESCRIPTORS, IID_ONE)), 0);
     assert.equal(seam.count(), 0);
     assert.equal(call(IID_ONE, 'AddRef', one), 0);
     assert.equal(call(IID_TWO, 'AddRef', two), 0);
-    assert.equal(seam.countCell(make()), cell, 'the last unbind returned the count word');
+    assert.ok([make(), make()].map(next=>seam.countCell(next)).includes(cell),
+        'the last unbind returned the count word');
 });

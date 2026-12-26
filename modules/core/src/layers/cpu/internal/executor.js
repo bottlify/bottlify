@@ -19,9 +19,10 @@
  * stacks need no carrying.
  */
 
-import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, framesPrefix, lookFor,
+import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, WORK_WORDS, Word, framesPrefix, lookFor,
     signalStopped, stampUs } from './executor-channel.js';
-import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
+import { createDoorbell, frameName, openDoorbell, openWords, serveWhileWaiting }
+    from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
@@ -98,8 +99,8 @@ export function createBell(run){
     // executors count (`Bell.RUNNING`).
     const placed = placeWords(run, BELL_WORDS);
     const words = openWords(placed);
-    const memory = { buffer: /** @type {SharedArrayBuffer} */ (words.view.buffer),
-        index: placed.at / 4 + Bell.RUNG };
+    const memory = createDoorbell({ memory: /** @type {SharedArrayBuffer} */ (words.view.buffer),
+        at: placed.at + Bell.RUNG * 4 });
     const doorbell = openDoorbell(memory);
     const look = lookFor(words, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
     return {
@@ -411,6 +412,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     let ending = false;
     /** What the slices taken so far retired, together. */
     const taken = { retired: 0 };
+    /** Each of `WORK_WORDS` as last read, and what they came to, past a word's 2^32. */
+    const told = WORK_WORDS.map(()=>({ word: 0, all: 0 }));
     /** The scheduler reads a slice before it starts another. @type {RemoteSlice} */
     const slice = { instructions: 0, halted: false, stopped: false, fault: null };
     /** What `step` runs its answers in, while it pumps the link. @type {(reply: () => void) => void} */
@@ -552,6 +555,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         const attach = interpreter=>run.attach(worker.raw, {
             extra: { engineUrl, memory, state: statePlaced, bell: bell.placed, unbroken,
                 interpreter,
+                paged: (account.pageFile ?? null) !== null,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 records: sharedRecords(store, joined),
                 // Where its pages lie, and in a space its process's own range.
@@ -807,6 +811,19 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         },
         /** What it has retired since it opened: the slices taken, and the one out so far. */
         retired: ()=>taken.retired + executor.retiredSoFar(),
+        /**
+         * What its interpreters or its translator did since it opened, at most a slice and
+         * `FEED_MS` old. Zero in a build without diagnostics.
+         *
+         * @param {number} kind  one of `WORK_WORDS`
+         */
+        work(kind){
+            const one = told[WORK_WORDS.indexOf(kind)];
+            const word = state.load(kind) >>> 0;
+            one.all += (word - one.word) >>> 0;
+            one.word = word;
+            return one.all;
+        },
         /**
          * Its translator's diagnostics, asked on its link and answered between its runs of
          * guest code. A slice out has its side pumped by `step`; between slices nothing

@@ -1423,9 +1423,9 @@ From `core d61680c6d, Node 26.15.0 on a shared 8 GB arm64 Mac, 2026-12-21`. One 
 
 From `node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, node 24.22.3, 2026-12-24: the shape of the output, not a figure to cite`. Every buffer, texture and constant drawn from the program's memory asks this. A line a case: the median over the last two thirds of the rounds, the lowest and highest round, and the pages the last look answered, which must be the same in both trees. The watch is the engine's write clock over the real cork host's marks; the process's other executor is in a run of guest code at every look, each time another, so a page found written is answered once more at the next look. The last line includes marking its pages written. Compare two checkouts in turn with --tree, three times each: the times are a machine's, the pages answered are not.
 
-### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, and does the played frame ask the GPU what a device of its own asks?
+### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, does the played frame ask the GPU what a device of its own asks, and how far is a draw by shader from the least it can cost?
 
-[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]`
+[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still] [--floor]`
 
 ```
 remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3
@@ -1451,7 +1451,7 @@ From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of e
 
 Objects from the first frame keep their ids. Later ids count from that boundary across
 all frames, so a copy encoder needed only for a partial first upload cannot shift every
-later id.
+later id. --stream takes a frame of draws by shader alone: shader, states (six states more, a second texture, twenty registers of constants), still (three draws of four as the one before). With --floor it prints for one of them the least the same GPU calls cost, one pass over flat arrays that asks again only what a command changed (tools/lib/plain-draws.mjs), and the worker's time a draw with its replay: on 79ed1d448, 2,400 draws, 300 frames, node 24.24.0, 4-core VM, two runs, 216 and 5,100-5,180 ns (shader), 476 and 6,886-7,101 (states), 146 and 3,828-3,982 (still). The floor does only what these frames need - no fixed function, no buffer written between draws, no query - so it is a floor and no promise; it fails where one of its calls is not the engine's.
 
 ### What do a translator's first thousand regions take, and the same once its own JavaScript is warm, in V8 and in Safari's engine?
 
@@ -1758,6 +1758,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`gates/gs-gate.mjs`](gates/gs-gate.mjs) - Do geometry shaders and stream output write what Direct3D writes? (CI) (`npm run cdp:gs`)
 - [`gates/vertex-pull-gate.mjs`](gates/vertex-pull-gate.mjs) - Do vertex streams a stage pulls itself match WebGPU's own fetch, and is a normalised number the nearest float? (CI) (`npm run cdp:pull`)
 - [`gates/arb-frames-gate.mjs`](gates/arb-frames-gate.mjs) - Does an OpenGL program that loads an ARB vertex program show its frames in a browser through the launcher's path (engine worker, process worker, graphics worker, page), the run not stopped? (CI) (`npm run cdp:arb`)
+- [`gates/large-bottle-gate.mjs`](gates/large-bottle-gate.mjs) - Does a bottle past 4 GiB, whose memory is a memory64, run in a real browser at both widths? (`npm run cdp:bottle`)
 - [`gates/last-words-gate.mjs`](gates/last-words-gate.mjs) - Does each worker of the build that dies say why, with its stack, to the thread that made it? (`node tools/gates/last-words-gate.mjs [--browser chrome | webkit]`)
 - [`gates/player-gate.mjs`](gates/player-gate.mjs) - Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI) (`npm run cdp:player`)
 - [`gates/sound-gate.mjs`](gates/sound-gate.mjs) - Does the player page play a program's sound after a press as a person's: does the audio thread take its blocks, and is what goes to the loudspeaker no silence? (CI) (`npm run cdp:sound`)
@@ -1808,7 +1809,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-lock-release.mjs`](checks/check-lock-release.mjs) - A locked word is not released by a plain store (`npm run check:boundaries`)
 - [`checks/check-frame-writes.mjs`](checks/check-frame-writes.mjs) - Every write of the frame table is told to the runtime (flat addressing holds) (`npm run check:boundaries`)
 - [`checks/check-overlapped-layout.mjs`](checks/check-overlapped-layout.mjs) - OVERLAPPED's offsets are written in one file (`npm run check:boundaries`)
-- [`checks/check-struct-tables.mjs`](checks/check-struct-tables.mjs) - no structure's offsets are written down by hand past the baseline (`node tools/checks/check-struct-tables.mjs [--write] [--list]`)
+- [`checks/check-struct-tables.mjs`](checks/check-struct-tables.mjs) - no structure's offsets, a pointer's field above all, are written down by hand past the baseline (`node tools/checks/check-struct-tables.mjs [--write] [--list]`)
 - [`checks/check-text-pairs.mjs`](checks/check-text-pairs.mjs) - no A function and its W twin are written apart past the baseline (`node tools/checks/check-text-pairs.mjs [--write] [--list [library]]`)
 - [`checks/check-control-structs.mjs`](checks/check-control-structs.mjs) - no common control reads a structure in guest memory by a number past the baseline (`node tools/checks/check-control-structs.mjs [--list]`)
 - [`checks/check-source-characters.mjs`](checks/check-source-characters.mjs) - Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread? (`node tools/checks/check-source-characters.mjs`)
@@ -1825,6 +1826,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-wall-bounds.mjs`](checks/check-wall-bounds.mjs) - No test bounds a wall-clock time (`npm run check:boundaries`)
 - [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)
 - [`checks/check-buffer-identity.mjs`](checks/check-buffer-identity.mjs) - Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several (`npm run check:boundaries`)
+- [`checks/check-doorbell-places.mjs`](checks/check-doorbell-places.mjs) - No word of ours lies in a doorbell's place, whose words are all Cellar's: one there was written over by a later Cellar, and an executor ran past its slice (`npm run check:boundaries`)
 - [`checks/check-kept-rooms.mjs`](checks/check-kept-rooms.mjs) - Who keeps a view of a room of the run's cache is told when the memory grew and the view is made anew, or holds an old buffer an engine counts whole (`npm run check:boundaries`)
 - [`checks/check-buffer-words.mjs`](checks/check-buffer-words.mjs) - No buffer's length is cut to 32 bits, where a memory of 4 GiB has none (`npm run check:boundaries`)
 - [`checks/check-wide-arguments.mjs`](checks/check-wide-arguments.mjs) - A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole (`npm run check:boundaries`)
@@ -1886,6 +1888,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/machine-speed.mjs`](lib/machine-speed.mjs) - How fast the machine itself was while a run went on, a line in the reports of `game.mjs` and `webkit.mjs`: the same work each ten seconds beside it, loud where it did not cost the same, and the time stolen by other machines of the host.
 - [`lib/garbage-scene.mjs`](lib/garbage-scene.mjs) - An endless program of the garbage gate at work, the same in node and in a page's worker: the fake GPU, a mark of how far it is, and garbage made on purpose for the window to find.
 - [`lib/thread-time.mjs`](lib/thread-time.mjs) - What a thread did with its time by its CPU profile: worked, waited in a spin, slept in a wait, by who asked for it, or was idle. In every profile's report; a wait under a name it does not know fails its test.
+- [`lib/draw-repeats.mjs`](lib/draw-repeats.mjs) - How much of a frame's drawing says again what the draw before it said, or the frame before: what joining draws or a recorded bundle could save, counted at the browser's own calls on any build (`/draws?seconds=10` of `game.mjs --control PORT`)
 - [`lib/threads-stand.mjs`](lib/threads-stand.mjs) - Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands S`, off unless asked for: a look stops them)
 - [`lib/run-opening.mjs`](lib/run-opening.mjs) - When did a program finish loading and begin to play, by general signs, and how many frames a second came after? In the reports of `game.mjs` and `webkit.mjs`, whose averages leave the load out
 - [`lib/webkit-threads.mjs`](lib/webkit-threads.mjs) - Where each worker of a WebKit page stands when no frame comes: its wait in the kernel and its stack by gdb, nothing put into the page (`webkit.mjs --stands S`)
@@ -1916,6 +1919,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, and by the frame in a window of play, for game.mjs --copies, --copies-from and --allocations
 - [`lib/indices-past.mjs`](lib/indices-past.mjs) - How many draws by index of a capture reach past their vertices, and how many good ones Safari drops after them (`graphics-replay.mjs --indices`)
 - [`lib/gpu-trace.mjs`](lib/gpu-trace.mjs) - What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)
+- [`lib/plain-draws.mjs`](lib/plain-draws.mjs) - The least a Direct3D 9 draw by shader costs in JavaScript, its GPU calls held to the engine's own (`d3d9-ring-draws.mjs --floor`)
 - [`lib/draw-differences.mjs`](lib/draw-differences.mjs) - In what does each draw of a capture differ from the draw before it: pipeline, buffers, textures, uniforms, what the pass sets (`graphics-replay.mjs --differences`)
 - [`lib/submit-bytes.mjs`](lib/submit-bytes.mjs) - How many bytes of uploads does each submit of a capture carry, and so what does a load hold at once (`graphics-replay.mjs --submits`)
 - [`lib/tab-account.mjs`](lib/tab-account.mjs) - Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last
@@ -1957,6 +1961,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/d3d8-frames-program.mjs`](fixtures/d3d8-frames-program.mjs) - A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present (`node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)
 - [`fixtures/gl-frames-program.mjs`](fixtures/gl-frames-program.mjs) - An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers (`node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]`)
 - [`fixtures/gl-arb-program.mjs`](fixtures/gl-arb-program.mjs) - An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end (`node tools/fixtures/gl-arb-program.mjs OUT.exe`)
+- [`fixtures/heap-blocks-program.mjs`](fixtures/heap-blocks-program.mjs) - A program that gives a block of its heap back and takes one of another size, round and round, both calls the host's
 - [`fixtures/heap-program.mjs`](fixtures/heap-program.mjs) - A program that lives in its heap: VirtualAlloc of a size, each stretch gone through many times, in order or scattered, its exit code the sum
 - [`fixtures/file-programs.mjs`](fixtures/file-programs.mjs) - Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it
 - [`fixtures/scan-program.mjs`](fixtures/scan-program.mjs) - A program that measures a text over and over: bytes through al and cl, a table look-up and a pointer in a short loop of several blocks, as a game's own code has them (`node tools/fixtures/scan-program.mjs OUT.exe [ROUNDS] [LENGTH]`)

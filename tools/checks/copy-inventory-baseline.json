@@ -92,6 +92,9 @@
   "src/layers/cpu/internal/fpu-image.js": {
    "block into block (.set)": 2
   },
+  "src/layers/cpu/internal/still-loop.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/cpu/internal/store-link.js": {
    "block into block (.set)": 1
   },
@@ -337,8 +340,12 @@
   "src/layers/graphics/opengl/context-programs.js": {
    "block copied (.slice)": 2
   },
+  "src/layers/graphics/opengl/context-samplers.js": {
+   "block into a JS array ([...])": 1
+  },
   "src/layers/graphics/opengl/context-textures.js": {
    "block copied (.slice)": 4,
+   "block into a JS array ([...])": 2,
    "block into block (.set)": 7,
    "guest -> host (readMemory)": 1,
    "guest read use": 1
@@ -361,7 +368,7 @@
    "block into a JS array ([...])": 1
   },
   "src/layers/graphics/opengl/gpu.js": {
-   "block into block (.set)": 8,
+   "block into block (.set)": 25,
    "guest -> host (readMemory)": 5,
    "guest read use": 5
   },
@@ -514,6 +521,9 @@
    "block into a JS array ([...])": 1,
    "guest -> host (readMemory)": 1,
    "guest read use": 1
+  },
+  "src/layers/graphics/webgpu/internal/binding-sets.js": {
+   "block copied (.slice)": 1
   },
   "src/layers/graphics/webgpu/internal/bindings.js": {
    "block copied (.slice)": 1,
@@ -1491,9 +1501,9 @@
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/msvcrt/mbstate.js": {
-   "block into a JS array (Array.from)": 1,
-   "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 3
+   "block into a JS array (Array.from)": 2,
+   "guest -> host, string": 3,
+   "host -> guest (writeMemory)": 5
   },
   "src/layers/win32/msvcrt/mbstring.js": {
    "block copied (.slice)": 1,
@@ -2122,7 +2132,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/wsock32/functions.js": {
-   "block into block (.set)": 5,
+   "block into block (.set)": 3,
    "guest -> host, string": 9,
    "guest -> unverified destination": 2,
    "host -> guest (writeMemory)": 14

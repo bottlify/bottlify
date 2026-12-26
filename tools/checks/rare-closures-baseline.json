@@ -848,14 +848,12 @@
   "bindPlanOf",
   "blit",
   "copyImage",
-  "freedAfter",
   "instanceSlot",
   "planOfKinds",
   "readBuffer",
   "readLevel",
   "readPixels",
   "readSurface",
-  "replay",
   "snapshotTexture",
   "surfacesFor",
   "uploadWaiting"
@@ -1800,7 +1798,6 @@
  "modules/core/src/layers/win32/msvcrt/stdio.js": [
   "(anonymous)",
   "(anonymous)",
-  "(anonymous)",
   "an empty default of scanStream",
   "nextByte",
   "nextUnit",
@@ -1813,9 +1810,6 @@
  ],
  "modules/core/src/layers/win32/msvcrt/time.js": [
   "handler"
- ],
- "modules/core/src/layers/win32/msvcrt/ucrt-math.js": [
-  "a list to set variables from"
  ],
  "modules/core/src/layers/win32/msvcrt/ucrtbase.js": [
   "handler",
@@ -2401,14 +2395,10 @@
   "storedModule",
   "summaryKept"
  ],
- "modules/cork/src/runtime/stored-functions.js": [
-  "same"
- ],
  "modules/cork/src/runtime/transfer-checks.js": [
   "pagesOf"
  ],
  "modules/cork/src/runtime/translators.js": [
-  "(anonymous)",
   "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"

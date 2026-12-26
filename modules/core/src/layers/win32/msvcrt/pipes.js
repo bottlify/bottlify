@@ -83,11 +83,12 @@ export function withPipes(files){
             return taken.length;
         },
 
-        /** @param {any} node @param {number} offset @param {Uint8Array} bytes */
-        write(node, offset, bytes){
+        /** @param {any} node @param {number} offset @param {Uint8Array} bytes
+         * @param {boolean} [lent]  as the volume's */
+        write(node, offset, bytes, lent){
             if (!(node instanceof Pipe))
             {
-                return files.write(node, offset, bytes);
+                return files.write(node, offset, bytes, lent);
             }
             const grown = new Uint8Array(node.bytes.length + bytes.length);
             grown.set(node.bytes);

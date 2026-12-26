@@ -425,6 +425,30 @@ export class TextureMap extends Map
 }
 
 /**
+ * The names a texture unit has bound, by target: a change of one raises the context's mark.
+ *
+ * @extends {Map<number, number>}
+ */
+export class BoundNames extends Map
+{
+    /** @param {readonly number[]} targets @param {import('../internal/mark.js').Mark} mark */
+    constructor(targets, mark){
+        super(targets.map(target=>[target, 0]));
+        this.mark = mark;
+    }
+
+    /** @param {number} target @param {number} name */
+    set(target, name){
+        // Unmarked while the map is being made.
+        if (this.mark !== undefined && this.get(target) !== name)
+        {
+            this.mark.raise();
+        }
+        return super.set(target, name);
+    }
+}
+
+/**
  * A texture's levels: a level that leaves them lets go of its bytes then
  * (`levelLeft`), whichever call made the change.
  *
@@ -477,7 +501,7 @@ export class TextureLevels extends TextureMap
  * @property {number} target
  * @property {Map<number, number>} parameters
  * @property {number} parametersVersion  changes when the sampler needs deriving again
- * @property {number[]} borderColour
+ * @property {Float64Array} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
  * @property {TextureImage[]} images  what its image targets name (`imageOf`), by face
  * @property {number} knownAt  the count of texture edits the five below were found at:
@@ -840,7 +864,7 @@ export function createTextureObject(name, target){
                 || target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY ? BUFFER_DEFAULTS
                 : TEXTURE_DEFAULTS),
         parametersVersion: 0,
-        borderColour: [0, 0, 0, 0],
+        borderColour: new Float64Array(4),
         levels: new TextureLevels(),
         images: [],
         dirty: new Map(),
@@ -1078,9 +1102,8 @@ function interiorDepth(target, image){
  * names that have been generated but do not name an object yet, which is the
  * state a texture name is in between glGenTextures and its first glBindTexture.
  */
-function createNamespace(){
-    /** @type {Map<number, any>} */
-    const objects = new Map();
+/** @param {Map<number, any>} [objects]  the objects by name */
+function createNamespace(objects = new Map()){
     /** @type {Set<number>} */
     const reserved = new Set();
 
@@ -1180,7 +1203,8 @@ function createNamespace(){
  */
 export function createShareGroup(){
     return {
-        textures: createNamespace(),
+        // Which texture a name is, is asked of again after any was made or removed.
+        textures: createNamespace(new TextureMap()),
         lists: createNamespace(),
         buffers: createNamespace(),
         programs: createNamespace(),
@@ -1272,7 +1296,7 @@ export function attachmentLayers(attachment){
  * whoever reads one reads the other the same way (`gpu.js` samplerFor).
  *
  * @typedef {{ name: number, parameters: Map<number, number>, parametersVersion: number,
- *     borderColour: number[] }} SamplerObject
+ *     borderColour: Float64Array }} SamplerObject
  */
 
 /**

@@ -69,7 +69,8 @@ import { createLocaleFunctions } from './locale.js';
 import { createLocaleObjects, UNIVERSAL_LOCALES } from './locale-objects.js';
 import { createProcessFunctions } from './process.js';
 import { MAX_WIDE, O_UNICODE } from './widetext.js';
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { carriedPages, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { CT_CTYPE1, stringTypes } from '../kernel32/string-types.js';
 import { blockLayouts } from '../kernel32/teb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { partsOf, signed } from '../../../system/signature.js';
@@ -288,6 +289,7 @@ const seededCode = (sig, made, long, handler)=>({
  * @property {(handle: number) => any} [child]
  * @property {(handle: number) => void} [closeHandle]
  * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
+ * @property {import('../common/run-tables.js').RunTables} [tables]  Code pages and classes.
  *           Where a call answers plausibly but not the way real Windows does
  *           -- a locale we do not carry data for is the case here. Absent,
  *           the difference goes unreported rather than the call refused.
@@ -884,8 +886,15 @@ export function createMsvcrtFunctions(host){
         ...host.currentThread ? { currentThread: host.currentThread } : {},
         ...host.divergence ? { divergence: host.divergence } : {},
     });
+    // A host with no tables of the machine's has the C locale alone.
+    const pageOf = host.tables ? carriedPages(host.tables) : ()=>null;
+    const typesOf = host.tables ? stringTypes(host.tables) : ()=>null;
+    const classesOf = (/** @type {string} */ text)=>typesOf(CT_CTYPE1, text) ?? new Uint16Array(1);
+    const restartable = createRestartableFunctions({ guest: host.guest, errno });
     const localeObjects = (/** @type {boolean} */ universal)=>createLocaleObjects({ guest, allocate,
-        free: address=>void host.free?.(address), errno, carried, page: multiBytePage,
+        free: address=>void host.free?.(address), errno, page: multiBytePage, pageOf, classesOf,
+        said: (api, detail)=>void host.divergence?.(api, detail),
+        plain: name=>/** @type {any} */ ({ ...wideStrings, ...restartable })[name].handler,
         classes: ()=>strings.__pctype_func.handler(),
         conventions: ()=>locales.localeconv.handler() }, universal);
 
@@ -1096,7 +1105,7 @@ export function createMsvcrtFunctions(host){
             },
         },
         ...wideStrings,
-        ...createRestartableFunctions({ guest: host.guest, errno }),
+        ...restartable,
 
         /** strnlen's. */
         __strncnt: signed('size_t __strncnt(const char *string, size_t count)', secure.strnlen),

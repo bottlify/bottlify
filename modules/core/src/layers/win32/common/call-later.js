@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { dueAfter } from '../../../system/guest-time.js';
+
 /**
  * Work of the system's own at a moment of the guest's clock, whatever the program's threads are
  * doing. Each call has a timer to itself while it waits: one shared by all let the next caller
@@ -23,7 +25,7 @@ export function createCallLater(kernel, name){
         {
             return false;
         }
-        const armed = kernel.armTimer(timer, kernel.timeNow() + delay, 0, ()=>{
+        const armed = kernel.armTimer(timer, dueAfter(kernel.timeNow(), delay), 0, ()=>{
             idle.push(timer);
             fire();
         }) === true;

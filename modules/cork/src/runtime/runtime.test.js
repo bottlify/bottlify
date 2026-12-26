@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import { FRAME_SEAM } from '@bottlify/cellar';
+import { placeWorkspaceIn, releaseWorkspace } from '../emit/workspace.js';
+import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 import assert from 'node:assert/strict';
 import { Tables, mmuAt, ownLayout, pagesFor, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';
@@ -661,6 +663,41 @@ test('a region that leaves a block inside its loop to the host on purpose is for
     assert.equal(d.copied, 0, 'no copies of the region for its own deliberate exit');
     assert.equal(d.queued, 0);
     assert.equal(d.exitsByTarget[0]?.address, CODE + 0xb, 'the exits still counted');
+});
+
+test('two blocks that each leave held at their start are counted by what ran between, not by what'
+    + ' they retired', async()=>{
+    const m = machine();
+    // mov [ebx], eax; mov [ebx+4], esi; hlt, twice, ebx past the RAM: each region leaves at once.
+    const SECOND = CODE + 0x100;
+    for (const at of [CODE, SECOND])
+    {
+        m.write(at, [0x89, 0x03, 0x89, 0x73, 0x04, 0xf4]);
+        m.runtime.noteHot(at);
+    }
+    assert.equal(await m.runtime.translatePending(), 2);
+    m.setReg(3, 0x800000);
+    const words = new DataView(m.memory.buffer);
+    /** @param {number} times @param {number} between  the interpreter's, after each leave */
+    const leave = (times, between)=>{
+        for (let i = 0; i < times && m.runtime.diagnostics().windowsOwn === 0; i++)
+        {
+            for (const at of [CODE, SECOND])
+            {
+                const entry = m.runtime.entryOf(at);
+                if (entry >= 0)
+                {
+                    const { kind, retired } = m.runtime.run(entry, 1000);
+                    assert.deepEqual([kind, retired], ['untranslated', 0]);
+                }
+                words.setUint32(m.layout.counter,
+                    words.getUint32(m.layout.counter, true) + between, true);
+            }
+        }
+        return m.runtime.diagnostics().windowsOwn;
+    };
+    assert.equal(leave(200, 0), 0, 'nothing ran: each left for the instruction it stands at');
+    assert.equal(leave(70, 3), 1);
 });
 
 test('a region that leaves held now and then keeps its windows, one that does so often loses them',
@@ -5803,52 +5840,75 @@ test('an empty feed shares its answer but still checks for hot starts', async()=
     assert.ok(m.runtime.entryOf(CODE) >= 0);
 });
 
-test('a hot window across separated frames runs up to the change of frame', async()=>{
-    const { memoryTranslationStore } = await import('./cache.js');
-    const m = machine({ store: memoryTranslationStore(), bundleId: 'frames', coldMs: 0 });
-    const translate = async()=>{
-        await m.runtime.translatePending();
-        await new Promise(resolve=>setTimeout(resolve, 0));
-    };
-    // fld [eax+4], fadd [eax+8], fstp [ebx], hlt. Neither float straddles the seam.
-    m.write(CODE, [0xd9, 0x40, 4, 0xd8, 0x40, 8, 0xd9, 0x1b, 0xf4]);
-    const view = new DataView(m.memory.buffer);
-    const table = new Uint32Array(m.memory.buffer, mmuAt(m.layout), 64);
-    table[1] = FRAME_SEAM;
-    table[2] = 0x10000;
-    m.runtime.framesWritten?.(1, 3);
-    view.setFloat32(m.layout.ramBase + 0x1fffc, 1.5, true);
-    view.setFloat32(m.layout.ramBase + 0x30000, 2.25, true);
-    m.setReg(0, 0x1fff8);
-    m.setReg(3, 0x40000);
-    m.setReg(4, 0x80000);
-    for (let i = 0; i < 128; i++)
-    {
-        if (m.runtime.entryOf(CODE) < 0)
+for (const roomless of [false, true])
+{
+    test('a hot window across separated frames runs up to the change of frame'
+        + (roomless ? ', looked for once there is room for the tables' : ''), async t=>{
+        const { memoryTranslationStore } = await import('./cache.js');
+        const m = machine({ store: memoryTranslationStore(), bundleId: 'frames', coldMs: 0 });
+        const translate = async()=>{
+            await m.runtime.translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 0));
+        };
+        // fld [eax+4], fadd [eax+8], fstp [ebx], hlt. Neither float straddles the seam.
+        m.write(CODE, [0xd9, 0x40, 4, 0xd8, 0x40, 8, 0xd9, 0x1b, 0xf4]);
+        const view = new DataView(m.memory.buffer);
+        const table = new Uint32Array(m.memory.buffer, mmuAt(m.layout), 64);
+        table[1] = FRAME_SEAM;
+        table[2] = 0x10000;
+        m.runtime.framesWritten?.(1, 3);
+        view.setFloat32(m.layout.ramBase + 0x1fffc, 1.5, true);
+        view.setFloat32(m.layout.ramBase + 0x30000, 2.25, true);
+        m.setReg(0, 0x1fff8);
+        m.setReg(3, 0x40000);
+        m.setReg(4, 0x80000);
+        const looked = roomless ? 128 : 64;
+        for (let i = 0; i < 2 * looked; i++)
         {
-            if (i === 0)
+            if (roomless && i === 1)
             {
-                m.runtime.noteHot(CODE);
+                t.after(async()=>{
+                    releaseWorkspace();
+                    await placeTestWorkspace();
+                });
+                releaseWorkspace();
+                placeWorkspaceIn(/** @type {any} */ ({ place: ()=>{
+                    throw Object.assign(new RangeError('no room'), { name: 'RoomRefused' });
+                } }));
             }
-            await translate();
+            else if (roomless && i === 65)
+            {
+                assert.ok(/** @type {any} */ (m.runtime.diagnostics()).noTables > 0, 'refused');
+                releaseWorkspace();
+                await placeTestWorkspace();
+                await new Promise(resolve=>setTimeout(resolve, 60));
+            }
+            if (m.runtime.entryOf(CODE) < 0)
+            {
+                if (i === 0)
+                {
+                    m.runtime.noteHot(CODE);
+                }
+                await translate();
+            }
+            const exit = m.runtime.run(m.runtime.entryOf(CODE), 100);
+            if (exit.retired > 0)
+            {
+                assert.equal(i, looked);
+                assert.equal(exit.retired, 1);
+                assert.equal(m.eip(), CODE + 3);
+                m.runtime.noteHot(CODE + 3, 7);
+                await translate();
+                assert.equal(m.runtime.run(m.runtime.entryOf(CODE + 3, 7), 100).kind, 'halt');
+                assert.equal(view.getFloat32(m.layout.ramBase + 0x40000, true), 3.75);
+                return;
+            }
+            assert.equal(exit.vector, 1);
+            assert.equal(m.eip(), CODE);
         }
-        const exit = m.runtime.run(m.runtime.entryOf(CODE), 100);
-        if (exit.retired > 0)
-        {
-            assert.equal(i, 64);
-            assert.equal(exit.retired, 1);
-            assert.equal(m.eip(), CODE + 3);
-            m.runtime.noteHot(CODE + 3, 7);
-            await translate();
-            assert.equal(m.runtime.run(m.runtime.entryOf(CODE + 3, 7), 100).kind, 'halt');
-            assert.equal(view.getFloat32(m.layout.ramBase + 0x40000, true), 3.75);
-            return;
-        }
-        assert.equal(exit.vector, 1);
-        assert.equal(m.eip(), CODE);
-    }
-    assert.fail('every entry still leaves held with nothing retired');
-});
+        assert.fail('every entry still leaves held with nothing retired');
+    });
+}
 
 for (const late of [false, true])
 {

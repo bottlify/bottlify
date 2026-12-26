@@ -55,7 +55,8 @@ import { NumberList } from '../internal/number-list.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
 import {
-    BUFFER, COMMAND, COMMAND_RING_BYTES, COMMAND_SLACK, D3DFMT_D24S8, D3DLOCK_DISCARD,
+    BUFFER, COMMAND, COMMAND_RING_BYTES, COMMAND_SLACK, COUNT_STATE, D3DFMT_D24S8,
+    D3DLOCK_DISCARD,
     D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, D3DUSAGE_DYNAMIC, D3DUSAGE_RENDERTARGET,
     DEVICE_RING_BYTES, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE, HELD_HOST, HELD_WAIT_MS,
     LEVEL, LOCK_IN_PLACE, PAGE, PAGES, QUERY, SHADOW, SURFACE, TEXTURE, VERTEX_BUFFER7, WORLD_SLOT,
@@ -304,6 +305,7 @@ export function wordsInPlace(memory, address, length){
  * @param {(records: ByteSource) => number} deps.take  makes the calls, says how many
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.bytes]  the ring's size, `COMMAND_RING_BYTES` unless given
+ * @param {number} [deps.slack]  more than its longest record, `COMMAND_SLACK` unless given
  * @param {() => Uint8Array | null} [deps.shared]  the RAM over shared memory, byte 0 at
  *     address 0 (the memory layer's `shared`): the block and the ring read where they
  *     lie, the records handed on as the RAM's own bytes
@@ -313,7 +315,7 @@ export function wordsInPlace(memory, address, length){
  */
 export function createCommandReader(deps){
     const { block, ring, guest, take, refuse,
-        bytes = COMMAND_RING_BYTES } = deps;
+        bytes = COMMAND_RING_BYTES, slack = COMMAND_SLACK } = deps;
     /**
      * Where the block and the ring lie in shared memory, each whole and held there, or both are
      * read through the memory: a window of the memory per word read was the largest share of the
@@ -483,7 +485,7 @@ export function createCommandReader(deps){
                 taken += takeSpan(whole * 4);
             }
             tail += whole * 4;
-            const over = tail === head && head > bytes - COMMAND_SLACK;
+            const over = tail === head && head > bytes - slack;
             if (over || tail - cleared >= CLEARED_AT_ONCE)
             {
                 guest.fill(ring + cleared, 0, tail - cleared);
@@ -869,10 +871,7 @@ export function createShadow(deps){
     /** The textures with a block. @type {WeakMap<object, { block: number }>} */
     const textureBlocks = new WeakMap();
     /**
-     * The levels the guest locks, by their blocks (`attachLevel`): one is
-     * forgotten when its block is settled after its texture has gone.
-     * ponytail: a level released while not on the ring keeps its entry and its block;
-     * free them from the texture's release if a program that streams textures shows it.
+     * The levels the guest locks, by their blocks (`attachLevel`), until their texture goes.
      *
      * @type {Map<number, ShadowLevel>}
      */
@@ -897,6 +896,17 @@ export function createShadow(deps){
     let containersNumbered = 0;
     /** Resource blocks are carved from pages of their own, for the same reason as the device's. */
     const pool = { at: 0, left: 0 };
+    /** Those of resources that went, by their size, for the next of it. @type {Map<number, number[]>} */
+    const spare = new Map();
+    /**
+     * What a texture, a surface or a query has here, for `forget`: each block of its own or of
+     * its levels, with the object it is kept by and its size.
+     *
+     * @type {WeakMap<object, { block: number, size: number, of: object }[]>}
+     */
+    const blocksOf = new WeakMap();
+    /** Resources let go of by a record of the ring being taken, forgotten once it is. @type {any[]} */
+    const leaving = [];
     /** The command ring's bytes in guest memory, 0 for none, and how far the host has read it. */
     let commands = 0;
     /** Whether the ring is being taken: a mirror written from inside does not take it again. */
@@ -929,6 +939,12 @@ export function createShadow(deps){
         {
             return 0;
         }
+        const again = spare.get(bytes)?.pop();
+        if (again !== undefined)
+        {
+            guest.fill(again, 0, bytes);
+            return again;
+        }
         if (pool.left < bytes)
         {
             pool.at = allocatePage(PAGE);
@@ -942,6 +958,59 @@ export function createShadow(deps){
         pool.at += bytes;
         pool.left -= bytes;
         return block;
+    };
+    /** @param {number} block @param {number} size */
+    const giveBlock = (block, size)=>{
+        const kept = spare.get(size);
+        if (kept === undefined)
+        {
+            spare.set(size, [block]);
+            return;
+        }
+        kept.push(block);
+    };
+    /** `block`, carved for `of`, is a resource's until that goes. @param {object} resource
+     * @param {number} block @param {number} size @param {object} [of] */
+    const keepFor = (resource, block, size, of = resource)=>{
+        const own = blocksOf.get(resource);
+        const one = { block, size, of };
+        if (own === undefined)
+        {
+            blocksOf.set(resource, [one]);
+            return;
+        }
+        own.push(one);
+    };
+    /**
+     * A resource whose last reference went, the ring played: nothing names it any more, neither
+     * the program nor a record, and its blocks are the next one's.
+     *
+     * @param {any} resource  a buffer, a texture, a surface of its own or a query
+     */
+    const forgetNow = resource=>{
+        const buffer = blockOf.get(resource);
+        if (buffer !== undefined)
+        {
+            blockOf.delete(resource);
+            blocks.delete(buffer);
+            lockedInGuest.delete(buffer);
+            renamedPending.delete(buffer);
+            if (!adopted.delete(buffer))
+            {
+                giveBlock(buffer, BUFFER.SIZE);
+            }
+            return;
+        }
+        for (const { block, size, of } of blocksOf.get(resource) ?? [])
+        {
+            levels.delete(block);
+            levelBlocks.delete(of);
+            surfaceBlocks.delete(of);
+            giveBlock(block, size);
+        }
+        blocksOf.delete(resource);
+        textureBlocks.delete(resource);
+        queryBlocks.delete(resource);
     };
     /** @param {string} api @param {string} detail */
     const refuse = (api, detail)=>{
@@ -1789,6 +1858,10 @@ export function createShadow(deps){
         }
         const why = asking;
         asking = UNNAMED;
+        if (ringTally.on && !taking)
+        {
+            ringTally.crossed(why);
+        }
         if (ringTally.on && commandReader !== null && !taking && commandReader.waiting() > 0)
         {
             ringTally.played(why, syncNow, commandReader.taken);
@@ -1796,6 +1869,12 @@ export function createShadow(deps){
         else
         {
             syncNow();
+        }
+        if (!taking)
+        {
+            // Forgetting one lets go of none.
+            leaving.forEach(forgetNow);
+            leaving.length = 0;
         }
         if (closed && !taking)
         {
@@ -1809,6 +1888,7 @@ export function createShadow(deps){
         adopted.forEach(block=>guest.set32(block + BUFFER.DEVICE, 0));
         adopted.clear();
         blocks.clear();
+        spare.clear();
         address = 0;
         commands = 0;
         commandReader?.close();
@@ -2182,17 +2262,31 @@ export function createShadow(deps){
             return true;
         },
 
-        /** An adopted buffer is gone, the ring played, and its block goes back. @param {ShadowBuffer} buffer */
-        forgetBuffer(buffer){
-            const block = blockOf.get(buffer);
-            if (block === undefined)
+        /**
+         * A resource let go of for good, by the program and by the device: a record that names it
+         * is made first, while its pointer still resolves, and then its blocks go back. One the
+         * device unbinds while the ring is taken goes once that is over.
+         *
+         * @param {any} resource
+         */
+        forget(resource){
+            if (closed)
             {
                 return;
             }
-            blockOf.delete(buffer);
-            for (const known of [blocks, lockedInGuest, adopted])
+            // A texture's last reference may be its level's.
+            const whole = resource.container ?? resource;
+            if (address === 0)
             {
-                known.delete(block);
+                // No block of the device's, so no ring: a query's may be all there is.
+                forgetNow(whole);
+                return;
+            }
+            leaving.push(whole);
+            if (!taking)
+            {
+                asking = 'a resource let go of';
+                holding(syncAll);
             }
         },
 
@@ -2228,6 +2322,7 @@ export function createShadow(deps){
             // No extent, no dirty region in the guest: an empty one refuses them all.
             guest.set32s(block + TEXTURE.DEVICE, [owner, ...extent]);
             textureBlocks.set(texture, { block });
+            keepFor(texture, block, TEXTURE.SIZE);
             return block;
         },
 
@@ -2265,6 +2360,7 @@ export function createShadow(deps){
                 guest.set32(block + SURFACE.CONTAINER, number);
             }
             surfaceBlocks.set(surface, block);
+            keepFor(container ?? surface, block, SURFACE.SIZE, surface);
             return block;
         },
 
@@ -2289,13 +2385,19 @@ export function createShadow(deps){
             {
                 return existing;
             }
+            // One given back goes on numbering its measurements: a count the played side writes
+            // late for the query before lands on none of this one's (`QUERY.STATE`).
+            const last = spare.get(QUERY.SIZE)?.at(-1);
+            const measured = last === undefined ? 0
+                : guest.u32(last + QUERY.STATE) & ~COUNT_STATE.MASK;
             const block = carve(QUERY.SIZE);
             if (block === 0)
             {
                 return 0;
             }
-            guest.set32s(block, [0, query.type, 0, 0, 0]);
+            guest.set32s(block, [0, query.type, measured, 0, 0]);
             queryBlocks.set(query, block);
+            keepFor(query, block, QUERY.SIZE);
             return block;
         },
 
@@ -2342,6 +2444,7 @@ export function createShadow(deps){
                 guest.set32(block + LEVEL.SAMPLED, info.sampled ? 1 : 0);
                 levels.set(block, entry);
                 levelBlocks.set(level, block);
+                keepFor(info.family, block, LEVEL.SIZE, level);
                 const surface = surfaceBlocks.get(level);
                 if (surface !== undefined)
                 {
@@ -2519,6 +2622,8 @@ export function createShadow(deps){
             lockCalls,
             unlockCalls,
             buffers: blocks.size,
+            unsettled: lockedInGuest.size,
+            levels: levels.size,
             refused,
             // The host's takes of the device's lock that waited for a routine,
             // how long in all, and how many it broke at HELD_WAIT_MS.

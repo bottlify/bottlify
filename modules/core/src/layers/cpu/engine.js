@@ -155,8 +155,12 @@ export function engineContractProblem(engineModule, url){
  * @property {() => WriteWatch} [writeWatch]  Shared by the process's executors.
  * @property {CheckStackStores} [onStackChecks]  Notify the image once, before the
  *     low block retires its own unchecked stack translations.
+ * @property {(live: number, slots: number) => void} [onHashFull]  Told once, as the first entry
+ *     finds no room in the hash (`hashSlots`).
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
+ * @property {(why: string) => void} [onNoTables]  Told once that the run had no page for the tables
+ *     of a translation made on this thread: such code is interpreted until there is one.
  * @property {(look: () => boolean) => boolean} [settled]  Runs a look at the frame table with no
  *     frame of the space moving meanwhile, and answers what it found.
  * @property {(words: Uint32Array, from: number, to: number) => void} [onPublished]  Told the
@@ -616,6 +620,8 @@ export function engineContractProblem(engineModule, url){
  *     Optional.
  * @property {(key: string) => boolean | Promise<boolean>} [warm]  Ask the keeper to
  *     bring a cold record into the same cache where every executor reads it.
+ * @property {(key: string) => boolean} [hot]  Whether a record lies in that cache's memory now,
+ *     counted as used: one that does is not asked for by `warm`. Nothing is made for the answer.
  * @property {import('@bottlify/cellar').SharedIndex} [recordIndex] The cache owning the prefix.
  * @property {(key: string) => string} [nameOf]  Where a record lies in that cache, framed: with
  *     `recordIndex` a translation worker reads batches' modules there for a relink. Optional: a
@@ -958,6 +964,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(at: number) => void} [runMissed]  The host's interpreter made the access a region
  *     left before at `at`, which the space's run does not have: a region that keeps missing reads
  *     the frame table from then on, no other.
+ * @property {() => boolean} [pastRun]  Whether the program ever had memory past what the run
+ *     reaches, whichever executor mapped it.
  * @property {() => boolean} [stacksLoose]  Whether accesses through esp go untested.
  * @property {(said: string) => void} [stackOff]  esp points into memory that is not its
  *     thread's stack: accesses through it are tested from now on, as any other.

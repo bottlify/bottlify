@@ -246,8 +246,7 @@ test('a hit that takes the place of a region a relink has out stays, and the chu
         const before = given.map(i=>functionAt(loopOf(i)));
         const batch = relinkBatch(chunk.relink, chunk.layout, chunk.features, chunk.options);
         assert.ok(resultsOf(batch).every(one=>one.ok));
-        translator.answer({ id: chunk.id, batch, compiled: new WebAssembly.Module(
-            /** @type {Uint8Array<ArrayBuffer>} */ (batch.module)) });
+        translator.answer({ id: chunk.id, batch });
         await goOn(m, 30);
         assert.equal(figures().relinked, out.length - given.length, 'the others moved');
         assert.deepEqual(given.map(i=>functionAt(loopOf(i))), before, 'and these did not');

@@ -22,11 +22,11 @@ import { createLoopbackAdapter } from './loopback.js';
 import {
     AF_INET, FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_READ, FD_WRITE, FIONBIO, FIONREAD,
     INVALID_SOCKET, SOCKET_ERROR, SOCK_DGRAM, SOCK_STREAM,
-    SOL_SOCKET, SO_RCVBUF, SO_SNDBUF, SO_TYPE, WSADATA, WSAEINVAL, WSAEMSGSIZE, WSAENOTSOCK,
+    SOL_SOCKET, SO_RCVBUF, SO_SNDBUF, SO_TYPE, WSAEINVAL, WSAEMSGSIZE, WSAENOTSOCK,
     WSAEWOULDBLOCK,
     WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSA_IO_PENDING, WS2_32_ORDINALS, WSOCK32_ORDINALS,
 } from './constants.js';
-import { SOCKADDR_IN_SIZE, writeSockaddr } from './sockaddr.js';
+import { SOCKADDR_IN_SIZE, readSockaddr, writeSockaddr } from './sockaddr.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -169,24 +169,30 @@ test('nothing works until WSAStartup, and then it does', ()=>{
     assert.notEqual(fx.call('socket', [AF_INET, SOCK_STREAM, 0]), INVALID_SOCKET);
 });
 
-test('WSAStartup fills in the version it agreed to', ()=>{
-    const fx = fixture();
-    assert.equal(fx.call('WSAStartup', [0x0101, OUT & ~3]), 0);
+/** Where winsock2.h puts WSADATA's fields at each width: the texts, the two limits, the vendor. */
+const WSADATA_AT = /** @type {const} */ ([[4, 4, 261, 390, 392], [8, 16, 273, 4, 6]]);
 
-    const view = new DataView(fx.bytes.buffer);
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.wVersion, true), 0x0101,
-        'the version negotiated is the one asked for');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.wHighVersion, true), 0x0202,
-        'the high version is what we could do');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxSockets, true), 32767,
-        'a 1.x caller is told the socket limit Windows reports');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxUdpDg, true), 65467);
+for (const [pointerSize, description, status, sockets, datagram] of WSADATA_AT)
+{
+    test(`WSAStartup fills in the version it agreed to, ${pointerSize * 8} bits`, ()=>{
+        const fx = fixture({ pointerSize });
+        const { guest } = fx.host;
+        const data = OUT & ~3;
+        assert.equal(fx.call('WSAStartup', [0x0101, data]), 0);
+        assert.equal(guest.u16(data), 0x0101, 'the version negotiated is the one asked for');
+        assert.equal(guest.u16(data + 2), 0x0202, 'the high version is what we could do');
+        assert.equal(guest.cstr(data + description, 64), 'Bottlify Sockets');
+        assert.equal(guest.cstr(data + status, 64), 'Running');
+        assert.equal(guest.u16(data + sockets), 32767,
+            'a 1.x caller is told the socket limit Windows reports');
+        assert.equal(guest.u16(data + datagram), 65467);
 
-    assert.equal(fx.call('WSAStartup', [0x0202, OUT & ~3]), 0);
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxSockets, true), 0,
-        'Winsock 2 leaves the limits it says to ignore at zero');
-    assert.equal(view.getUint16((OUT & ~3) + WSADATA.iMaxUdpDg, true), 0);
-});
+        assert.equal(fx.call('WSAStartup', [0x0202, data]), 0);
+        assert.equal(guest.u16(data + sockets), 0,
+            'Winsock 2 leaves the limits it says to ignore at zero');
+        assert.equal(guest.u16(data + datagram), 0);
+    });
+}
 
 test('the last error belongs to the thread that caused it', ()=>{
     // A worker thread that fails a call must not have its reason overwritten by
@@ -722,6 +728,36 @@ test('the controls a socket is set up with: UDP resets, keep-alive, its base and
         assert.equal(fx.dword(ANSWER) & 0xffff, AF_INET);
     });
 
+test('a 64-bit program\'s address list and WSAMSG are read where ws2def.h has their fields',
+    async()=>{
+        const fx = fixture({ pointerSize: 8 });
+        const { guest } = fx.host;
+        const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        const [list, returned, message] = [0x700, 0x760, 0x780];
+        guest.set32(list + 12, 0xffffffff);
+        assert.equal(fx.call('WSAIoctl', [receiver, 0x48000016, 0, 0, list, 64, returned, 0, 0]),
+            0);
+        assert.equal(guest.u32(returned), 40);
+        assert.deepEqual([guest.u32(list), guest.ptr(list + 8), guest.u32(list + 16)],
+            [1, list + 24, SOCKADDR_IN_SIZE], 'iAddressCount, lpSockaddr, iSockaddrLength');
+        assert.equal(guest.u16(list + 24), AF_INET);
+
+        writeSockaddr(guest, NAME, { host: 0, port: PORT });
+        assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
+        const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        fx.put(BUFFER, 'hello');
+        guest.set32(WSABUF, 5);
+        guest.setPtr(WSABUF + 8, BUFFER);
+        fx.bytes.fill(0, message, message + 56);
+        guest.setPtr(message, NAME);
+        guest.set32(message + 8, SOCKADDR_IN_SIZE);
+        guest.setPtr(message + 16, WSABUF);
+        guest.set32(message + 24, 1);
+        assert.equal(fx.call('WSASendMsg', [sender, message, 0, OUT, 0, 0]), 0);
+        assert.equal(await fx.call('recvfrom', [receiver, OUT2, 32, 0, 0, 0]), 5);
+        assert.equal(fx.read(OUT2, 5), 'hello');
+    });
+
 test('SIO_GET_EXTENSION_FUNCTION_POINTER answers mswsock\'s export for each GUID mswsock.h names',
     async()=>{
         /** @type {string[]} */
@@ -1219,12 +1255,13 @@ test('an overlapped send completes at once, its event signalled as Windows does'
 });
 
 /** A fixture whose completed operations are recorded as the port would be told them. */
-function withPort(){
+function withPort(/** @type {Record<string, any>} */ extra = {}){
     /** @type {[number, number, number, number, boolean][]} */
     const packets = [];
     const fx = fixture({
         completed: (/** @type {[number, number, number, number, boolean]} */ ...packet)=>
             packets.push(packet),
+        ...extra,
     });
     return { fx, packets };
 }
@@ -1547,6 +1584,31 @@ test('getaddrinfo answers a list of ADDRINFOA in guest memory, and freeaddrinfo 
         assert.deepEqual(freed, [node], 'a node it did not make, or made and took back, is left');
     });
 
+test('a 64-bit program reads getaddrinfo\'s node where ws2def.h has its fields', ()=>{
+    const fx = fixture({ pointerSize: 8 });
+    const { guest } = fx.host;
+    /** @type {number[]} */
+    const freed = [];
+    /** @type {any} */ (fx.host.heap).free = (/** @type {number} */ address)=>freed.push(address);
+    cstring(fx, TEXT, 'localhost');
+    fx.bytes.fill(0, HINTS, HINTS + 48);
+    guest.set32(HINTS, 2); // AI_CANONNAME
+    guest.set32(HINTS + 8, SOCK_STREAM);
+    assert.equal(fx.call('getaddrinfo', [TEXT, 0, HINTS, RESULT]), 0);
+    const node = guest.ptr(RESULT);
+    assert.deepEqual([0, 4, 8, 12].map(at=>guest.i32(node + at)), [0, AF_INET, SOCK_STREAM, 0]);
+    assert.equal(guest.ptr(node + 16), SOCKADDR_IN_SIZE, 'ai_addrlen, a size_t');
+    assert.equal(guest.cstr(guest.ptr(node + 24), 64), 'localhost', 'ai_canonname');
+    assert.equal(guest.u16(guest.ptr(node + 32)), AF_INET, 'ai_addr');
+    assert.equal(guest.ptr(node + 40), 0, 'ai_next');
+    fx.call('freeaddrinfo', [node]);
+    assert.deepEqual(freed, [node]);
+
+    guest.setPtr(HINTS + 40, 0x1000);
+    assert.equal(fx.call('getaddrinfo', [TEXT, 0, HINTS, RESULT]), WSANO_RECOVERY,
+        'hints that chain on are refused');
+});
+
 test('getaddrinfo with no node is the loopback, or any address with AI_PASSIVE', ()=>{
     const fx = fixture();
     cstring(fx, TEXT2, '6112');
@@ -1857,13 +1919,96 @@ test('the catalogue holds MSAFD\'s TCP and UDP, its path unexpanded; no name spa
         assert.equal(fx.call('WSASetServiceW', [0x1000, 0, 0]), SOCKET_ERROR);
     });
 
-test('a socket is not duplicated into another process', ()=>{
-    const fx = fixture();
-    const socket = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    assert.equal(fx.call('WSADuplicateSocketW', [socket, 1234, OUT]), SOCKET_ERROR);
-    assert.equal(fx.call('WSAGetLastError', []), WSAEINVAL);
-    assert.equal(fx.call('WSADuplicateSocketW', [999, 1234, OUT]), SOCKET_ERROR);
-    assert.equal(fx.call('WSAGetLastError', []), WSAENOTSOCK);
+for (const spelling of ['A', 'W'])
+{
+    test(`WSADuplicateSocket${spelling} gives a socket another number, and it ends with the last`,
+        async()=>{
+            const OWN = 0x1000;
+            const { fx, packets } = withPort({ processId: OWN });
+            const duplicate = `WSADuplicateSocket${spelling}`;
+            const refused = (/** @type {number[]} */ args)=>[fx.call(duplicate, args),
+                fx.call('WSAGetLastError', [])];
+            const source = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+            // The socket is judged first, then the process, then the description.
+            assert.deepEqual(refused([0, 0, 0]), [SOCKET_ERROR, WSAENOTSOCK]);
+            assert.deepEqual(refused([source, 0, 0]), [SOCKET_ERROR, WSAEINVAL]);
+            assert.deepEqual(refused([source, 0xffffffff, OUT2]), [SOCKET_ERROR, WSAEINVAL]);
+            assert.deepEqual(refused([0, OWN, OUT2]), [SOCKET_ERROR, WSAENOTSOCK]);
+            assert.deepEqual(refused([source, OWN, 0]), [SOCKET_ERROR, 10014]);
+            assert.equal(fx.call(duplicate, [source, OWN, OUT2]), 0);
+            assert.deepEqual([76, 88, 92].map(at=>fx.dword(OUT2 + at)), [AF_INET, SOCK_DGRAM, 17],
+                'iAddressFamily, iSocketType, iProtocol');
+            assert.equal(fx.call('recvfrom', [source, BUFFER, 8, 0, 0, 0]), SOCKET_ERROR);
+            assert.equal(fx.call('WSAGetLastError', []), WSAEINVAL, 'not bound: nothing can come');
+            // The description may be older than the bind.
+            writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
+            assert.equal(fx.call('bind', [source, NAME, SOCKADDR_IN_SIZE]), 0);
+            const copy = fx.call(`WSASocket${spelling}`, [0, 0, 0, OUT2, 0, 0]);
+            assert.notEqual(copy, INVALID_SOCKET);
+            assert.notEqual(copy, source);
+            assert.equal(fx.call('sendto', [source, TEXT, fx.put(TEXT, 'ping'), 0, NAME, 16]), 4);
+            assert.equal(await fx.call('recv', [copy, BUFFER, 8, 0]), 4);
+            assert.equal(fx.read(BUFFER, 4), 'ping');
+
+            // Work begun by one number outlives it, and is aborted with the last.
+            fx.setDword(WSABUF, 8);
+            fx.setDword(WSABUF + 4, BUFFER);
+            assert.equal(fx.call('WSARecv', [copy, WSABUF, 1, 0, TIMEVAL, overlapped(fx), 0]),
+                SOCKET_ERROR);
+            const [first, last] = spelling === 'A' ? [copy, source] : [source, copy];
+            assert.equal(fx.call('closesocket', [first]), 0);
+            assert.equal(fx.call('closesocket', [first]), SOCKET_ERROR, 'that number is gone');
+            assert.equal(fx.dword(OVERLAPPED), STATUS_PENDING);
+            assert.deepEqual(packets, []);
+            assert.equal(fx.call('closesocket', [last]), 0);
+            assert.equal(fx.dword(OVERLAPPED), 0xc0000120, 'STATUS_CANCELLED');
+            assert.equal(packets.length, 1);
+        });
+}
+
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`getsockopt answers an option that is a structure, ${pointerSize * 8} bits`, ()=>{
+        const { fx, guest, connection } = polling(pointerSize);
+        const [value, length] = [0x700, 0xa00];
+        const ask = (/** @type {number} */ socket, /** @type {number} */ option, room = 0x300)=>{
+            guest.set32(length, room);
+            return [fx.call('getsockopt', [socket, 0xffff, option, value, length]),
+                guest.u32(length)];
+        };
+        const { client } = connection();
+        assert.deepEqual(ask(client, 0x2004), [0, 372], 'SO_PROTOCOL_INFOA');
+        assert.deepEqual([76, 88, 92].map(at=>guest.u32(value + at)), [AF_INET, SOCK_STREAM, 6]);
+        assert.deepEqual(ask(client, 0x2005), [0, 628], 'SO_PROTOCOL_INFOW');
+        assert.deepEqual(ask(client, 0x2005, 627), [SOCKET_ERROR, 628], 'too little room');
+
+        // CSADDR_INFO: two SOCKET_ADDRESSes, the type and the protocol.
+        const [remote, type] = pointerSize === 8 ? [16, 32] : [8, 16];
+        assert.equal(ask(client, 0x1009)[0], 0, 'SO_BSP_STATE');
+        const [near, far] = [0, remote].map(at=>guest.ptr(value + at));
+        assert.deepEqual([0, remote].map(at=>guest.u32(value + at + pointerSize)), [16, 16]);
+        assert.equal(guest.u16(near), AF_INET);
+        assert.equal(readSockaddr(guest, far)?.port, PORT);
+        assert.deepEqual([guest.u32(value + type), guest.u32(value + type + 4)], [SOCK_STREAM, 6]);
+        const fresh = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        assert.equal(ask(fresh, 0x1009)[0], 0);
+        assert.deepEqual([0, remote].flatMap(at=>[guest.ptr(value + at),
+            guest.u32(value + at + pointerSize)]), [0, 0, 0, 0], 'no name yet, none told');
+    });
+}
+
+test('select answers with the number it was asked by, whichever of a socket\'s', ()=>{
+    const OWN = 0x1000;
+    const fx = fixture({ processId: OWN });
+    const source = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+    const other = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+    fx.call('WSADuplicateSocketA', [source, OWN, OUT2]);
+    const copy = fx.call('WSASocketA', [0, 0, 0, OUT2, 0, 0]);
+    [3, copy, other, source].forEach((value, at)=>fx.setDword(FDSET + at * 4, value));
+    fx.setDword(TIMEVAL, 0);
+    fx.setDword(TIMEVAL + 4, 0);
+    assert.equal(fx.call('select', [0, 0, FDSET, 0, TIMEVAL]), 3);
+    assert.deepEqual([0, 1, 2, 3].map(at=>fx.dword(FDSET + at * 4)), [3, copy, other, source]);
 });
 
 test('WSAAccept accepts as accept does, and says a condition function goes uncalled', ()=>{
@@ -2322,25 +2467,154 @@ test('disposing Winsock drains waiters without signalling events or posting pack
     assert.equal(fx.dword(receive), STATUS_PENDING);
 });
 
-test('disposal between a receive and its completion suppresses the sender address', async()=>{
-    const { fx, packets } = withPort();
-    const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
-    const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
-    writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
-    assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
-    fx.setDword(WSABUF, 8);
-    fx.setDword(WSABUF + 4, BUFFER);
-    fx.setDword(OUT2, SOCKADDR_IN_SIZE);
-    assert.equal(fx.call('WSARecvFrom',
-        [receiver, WSABUF, 1, OUT, TIMEVAL, NAME2, OUT2, overlapped(fx), 0]), SOCKET_ERROR);
-    assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
-    assert.equal(fx.call('sendto', [sender, TEXT, fx.put(TEXT, 'ping'), 0, NAME, 16]), 4);
-    await Promise.resolve();
-    assert.equal(fx.read(BUFFER, 4), 'ping');
-    assert.equal(fx.dword(OVERLAPPED), STATUS_PENDING);
-    fx.registry.dispose();
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(fx.bytes[NAME2], 0);
-    assert.deepEqual(fx.signalled, []);
-    assert.deepEqual(packets, []);
+test('a receive ends in the send that brings its bytes, one that waits at disposal says nothing',
+    async()=>{
+        const { fx, packets } = withPort();
+        const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
+        assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
+        const receive = ()=>{
+            fx.setDword(WSABUF, 8);
+            fx.setDword(WSABUF + 4, BUFFER);
+            fx.setDword(OUT2, SOCKADDR_IN_SIZE);
+            assert.equal(fx.call('WSARecvFrom',
+                [receiver, WSABUF, 1, OUT, TIMEVAL, NAME2, OUT2, overlapped(fx), 0]),
+            SOCKET_ERROR);
+            assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
+        };
+        receive();
+        assert.equal(fx.call('sendto', [sender, TEXT, fx.put(TEXT, 'ping'), 0, NAME, 16]), 4);
+        assert.equal(fx.read(BUFFER, 4), 'ping');
+        assert.equal(fx.dword(OVERLAPPED), 0, 'done as the send answers, no promise later');
+        assert.deepEqual([fx.signalled.length, packets.length], [1, 1]);
+
+        fx.setDword(NAME2, 0);
+        receive();
+        fx.registry.dispose();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(fx.dword(NAME2), 0);
+        assert.equal(fx.dword(OVERLAPPED), STATUS_PENDING);
+        assert.deepEqual([fx.signalled.length, packets.length], [1, 1]);
+    });
+
+const [POLL_ERR, POLL_HUP, POLL_NVAL, POLL_OUT, POLL_RDNORM, POLL_RDBAND] =
+    [0x1, 0x2, 0x4, 0x10, 0x100, 0x200];
+const POLL_IN = POLL_RDNORM | POLL_RDBAND;
+const POLL_ALL = POLL_IN | POLL_OUT;
+const UNKNOWN_SOCKET = 0xabacab;
+
+/** WSAPoll over sockets and what is asked of each: its answer, its error and every revents. */
+const polling = (/** @type {4 | 8} */ pointerSize, more = {})=>{
+    const fx = fixture({ pointerSize, ...more });
+    const { guest } = fx.host;
+    const [array, size] = [0x700, pointerSize === 8 ? 16 : 8];
+    /** @param {[number, number][]} asked */
+    const lay = asked=>asked.forEach(([socket, events], index)=>{
+        const at = array + index * size;
+        guest.fill(at, 0xff, size);
+        guest.set32(at, socket);
+        if (pointerSize === 8)
+        {
+            guest.set32(at + 4, socket < 0 ? -1 : 0);
+        }
+        guest.set16(at + pointerSize, events);
+    });
+    /** @param {[number, number][]} asked @param {number} [timeout] */
+    const poll = (asked, timeout = 0)=>{
+        lay(asked);
+        fx.call('WSASetLastError', [0]);
+        const told = (/** @type {number} */ answer)=>[answer | 0, fx.call('WSAGetLastError'),
+            ...asked.map((_, index)=>guest.u16(array + index * size + pointerSize + 2))];
+        const answer = fx.call('WSAPoll', [array, asked.length, timeout]);
+        return answer instanceof Promise ? answer.then(told) : told(answer);
+    };
+    const connection = ()=>{
+        const listener = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+        writeSockaddr(guest, NAME, { host: 0x7f000001, port: PORT });
+        fx.call('bind', [listener, NAME, SOCKADDR_IN_SIZE]);
+        fx.call('listen', [listener, 2]);
+        const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+        fx.call('connect', [client, NAME, SOCKADDR_IN_SIZE]);
+        const waiting = poll([[listener, POLL_ALL]]);
+        const band = poll([[listener, POLL_RDBAND | POLL_OUT]]);
+        return { listener, client, waiting, band,
+            server: fx.call('accept', [listener, 0, 0]) };
+    };
+    return { fx, guest, poll, connection };
+};
+
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`WSAPoll judges what it is handed as Windows does, ${pointerSize * 8} bits`, ()=>{
+        const { fx, poll, connection } = polling(pointerSize);
+        const { client } = connection();
+        for (const timeout of [0, 1])
+        {
+            assert.equal(fx.call('WSAPoll', [0, 0, timeout]), SOCKET_ERROR);
+            assert.equal(fx.call('WSAGetLastError'), WSAEINVAL);
+        }
+        assert.equal(fx.call('WSAPoll', [0, 1, 0]), SOCKET_ERROR);
+        assert.equal(fx.call('WSAGetLastError'), 10014, 'WSAEFAULT');
+        for (const flag of [0x1, 0x2, 0x4, 0x8, 0x20, 0x40, 0x80, 0x400, 0x800, 0x8000])
+        {
+            assert.deepEqual(poll([[client, flag]]), [-1, WSAEINVAL, 0], `flag ${flag}`);
+        }
+        // A socket with nothing to tell beside one that is none.
+        assert.deepEqual(poll([[client, POLL_IN], [-1, POLL_ERR]]), [0, 0, 0, POLL_NVAL],
+            'nothing asked of -1 is judged, nor is it counted');
+        assert.deepEqual(poll([[client, POLL_IN], [UNKNOWN_SOCKET, POLL_IN]]),
+            [0, 0, 0, POLL_NVAL]);
+        assert.deepEqual(poll([[client, POLL_IN], [UNKNOWN_SOCKET, POLL_ERR]]),
+            [-1, WSAEINVAL, 0, 0]);
+        assert.deepEqual(poll([[-1, POLL_ERR], [UNKNOWN_SOCKET, POLL_ERR]]),
+            [-1, WSAENOTSOCK, POLL_NVAL, POLL_NVAL]);
+    });
+
+    test(`WSAPoll tells what a socket is ready for, ${pointerSize * 8} bits`, async()=>{
+        const { fx, poll, connection } = polling(pointerSize);
+        const { listener, client, server, waiting, band } = connection();
+        assert.deepEqual(waiting, [1, 0, POLL_RDNORM], 'a connection waits');
+        assert.deepEqual(band, [0, 0, 0], 'and is nothing urgent');
+        assert.deepEqual(poll([[listener, POLL_ALL]]), [0, 0, 0], 'nobody waits');
+        assert.deepEqual(poll([[server, POLL_ALL]]), [1, 0, POLL_OUT]);
+        const later = poll([[server, POLL_IN], [listener, POLL_IN]], 5000);
+        assert.ok(later instanceof Promise);
+        fx.put(TEXT, 'ab');
+        assert.equal(fx.call('send', [client, TEXT, 2, 0]), 2);
+        assert.deepEqual(await later, [1, 0, POLL_RDNORM, 0], 'the send ends the wait');
+        assert.deepEqual(poll([[server, POLL_ALL]]), [1, 0, POLL_OUT | POLL_RDNORM]);
+
+        fx.call('shutdown', [client, 1]);
+        assert.deepEqual(poll([[server, 0]]), [1, 0, POLL_HUP], 'an end is told unasked');
+        assert.deepEqual(poll([[server, POLL_ALL]]), [1, 0, POLL_OUT | POLL_RDNORM | POLL_HUP],
+            'with bytes unread');
+        assert.equal(await fx.call('recv', [server, OUT2, 8, 0]), 2);
+        assert.deepEqual(poll([[server, POLL_ALL]]), [1, 0, POLL_OUT | POLL_HUP],
+            'and nothing to read once they are');
+        assert.deepEqual(poll([[client, POLL_ALL]]), [1, 0, POLL_OUT], 'the one that shut down');
+    });
+}
+
+test('WSAPoll waits its time and no longer, and a socket closed meanwhile is told and counted',
+    async()=>{
+        const { fx, poll, connection } = polling(4);
+        const { server } = connection();
+        assert.deepEqual(await poll([[server, POLL_IN], [-1, 0]], 5), [0, 0, 0, POLL_NVAL]);
+        assert.deepEqual(fx.registry.get(server).operations, []);
+        const closed = poll([[server, POLL_IN]], -1);
+        fx.call('closesocket', [server]);
+        assert.deepEqual(await closed, [1, 0, POLL_NVAL]);
+    });
+
+test('a connect that failed is told by WSAPoll from Windows 10 2004 on, before it never', ()=>{
+    for (const [tellsFailedConnect, told] of /** @type {[boolean, number[]][]} */ (
+        [[false, [0, 0, 0]], [true, [1, 0, POLL_ERR | POLL_HUP | POLL_OUT]]]))
+    {
+        const { fx, guest, poll } = polling(4, { tellsFailedConnect });
+        const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+        writeSockaddr(guest, NAME, { host: 0x7f000001, port: PORT });
+        assert.equal(fx.call('connect', [client, NAME, SOCKADDR_IN_SIZE]), SOCKET_ERROR);
+        assert.deepEqual(poll([[client, POLL_OUT]]), told);
+    }
 });

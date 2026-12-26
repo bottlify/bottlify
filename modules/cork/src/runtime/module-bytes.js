@@ -24,11 +24,22 @@ export class Bytes {
         this.at = at;
     }
 
+    /** The same reader over other bytes. @param {Uint8Array} bytes @param {number} at */
+    over(bytes, at){
+        this.bytes = bytes;
+        this.at = at;
+        return this;
+    }
+
     number(){
         let value = 0;
         for (let scale = 1; ; scale *= 128)
         {
             const byte = this.bytes[this.at++];
+            if (byte === undefined)
+            {
+                throw new RangeError('cork: a module that ends early');
+            }
             value += (byte & 127) * scale;
             if (byte < 128)
             {

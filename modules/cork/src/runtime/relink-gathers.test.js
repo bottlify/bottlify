@@ -11,7 +11,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { machine, piece } from '../testing/seeded-pieces.js';
+import { createMemory } from '@bottlify/cellar';
+import { machine, piece, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
 import { memoryTranslationStore } from './cache.js';
 
 const COUNT = 240;
@@ -119,3 +120,68 @@ test('new code that never stops coming puts a relink off no longer than its wait
         await m.runtime.flush();
     }
 });
+
+test('a relink among new code lets go of none the program had no time to come to', async()=>{
+    // Begun by its wait, never quiet: each region is entered some turns after it is there.
+    const { m, comeTo, step, figures } = program({ relinkQuiet: 1e6, relinkWait: 2e4 });
+    const LATE = 24;
+    let gone = 0;
+    for (let i = 0; i < 2 * COUNT; i++)
+    {
+        for (let turns = 0; turns < 20 && m.runtime.entryOf(at(i)) < 0; turns++)
+        {
+            m.runtime.noteHot(at(i), 0, 64);
+            await step(1);
+        }
+        if (i >= LATE)
+        {
+            gone += Number(m.runtime.entryOf(at(i - LATE)) < 0);
+            await comeTo(i - LATE);
+        }
+        for (let again = 0; again < Math.min(i - LATE, 20); again++)
+        {
+            await comeTo(again);
+        }
+        await step(1);
+    }
+    assert.ok(figures().relinks >= 2, `${figures().relinks} relinks`);
+    assert.equal(gone, 0, 'made, let go of and to be asked for again');
+    assert.equal(figures().unrunCameBack, 0);
+    await m.runtime.flush();
+});
+
+for (const translators of [1, 2])
+{
+    test(`a relink that is due begins while new code is out, with ${translators} to make it`,
+        { timeout: 120000 }, async()=>{
+            // Asked for at once: something waits whenever a translator is free, as one is while
+            // the engine compiles the batch it answered.
+            const count = 600;
+            const m = machine({ worker: true, translators, batchRegions: 8, maxBatchRegions: 8,
+                relinkAfter: 100, relinkQuiet: 0, relinkUnrun: true, relinkPauseMs: 0,
+                run: await createMemory({ memory: { hot: 2 ** 26 }, threads: 4 }) },
+            { shared: true, now: ()=>performance.now() });
+            try
+            {
+                const starts = Array.from({ length: count }, (_, i)=>0x100000 + i * 0x200);
+                starts.forEach(start=>m.write(start, piece(start, 40, 3).code));
+                await untilTranslatorsLoaded(m, translators);
+                starts.forEach(start=>m.runtime.noteHot(start, 0, 2));
+                const figures = ()=>/** @type {any} */ (m.runtime.diagnostics());
+                const missing = ()=>starts.filter(start=>m.runtime.entryOf(start) < 0).length;
+                let most = 0;
+                while (missing() > 0)
+                {
+                    await m.runtime.translatePending();
+                    await new Promise(resolve=>setTimeout(resolve, 1));
+                    most = Math.max(most, figures().heldModules);
+                }
+                assert.ok(figures().relinks > 1, `${figures().relinks} relinks`);
+                assert.ok(most < count / 8 / 2, `${most} modules held at once`);
+            }
+            finally
+            {
+                await m.runtime.flush();
+            }
+        });
+}

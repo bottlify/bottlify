@@ -47,6 +47,7 @@ import { tellOpen } from '../../../system/link-tell.js';
  *     slice ends inside
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
  * @property {boolean} [store]  the process answers for the run's translation store
+ * @property {boolean} [paged]  the process has a page file, which its frames go out to as well
  * @property {string} [records]  its record prefix when held in the same cache
  * @property {import('../../cache/module.js').Joined | null} [cache]  the run's cache as
  *     the process joined this executor to it, where it reads the records put there
@@ -106,6 +107,27 @@ const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, fault
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
     takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
 
+/** How many calls the account names, those waited on the longest in all. */
+const AWAITED_KEPT = 60;
+/**
+ * What it waited for the process in, by the number of the call (the trap's value): the bridge has
+ * the names. Counted in a build with diagnostics alone.
+ * @type {Map<number, { id: number, calls: number, ms: number, longestMs: number }>}
+ */
+const awaited = new Map();
+/** @param {number} id @param {number} ms */
+const noteCall = (id, ms)=>{
+    const one = awaited.get(id);
+    if (one === undefined)
+    {
+        awaited.set(id, { id, calls: 1, ms, longestMs: ms });
+        return;
+    }
+    one.calls++;
+    one.ms += ms;
+    one.longestMs = Math.max(one.longestMs, ms);
+};
+
 /** The bucket of `ANSWER_BOUNDS_US` a wait is counted in. @param {number} us */
 const underUs = us=>{
     let bucket = 0;
@@ -151,7 +173,8 @@ const report = whole=>(running === null ? null : {
     interpreterReused,
     leftInstructions: running.leftInstructions(),
     spent: { ...spent, wallMs: performance.now() - spent.startedAt,
-        waits: waits?.figures() ?? null },
+        waits: waits?.figures() ?? null,
+        awaited: [...awaited.values()].sort((a, b)=>b.ms - a.ms).slice(0, AWAITED_KEPT) },
     storeRecords: { ...storeRelay?.counts } });
 
 /**
@@ -218,7 +241,7 @@ function framesAcross(link){
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken, store,
-    cache, records, interpreter }, here)
+    paged, cache, records, interpreter }, here)
 {
     const link = side.open(here.parent);
     opened = link;
@@ -236,8 +259,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         onMemoryRefused: (/** @type {any} */ refusal)=>{
             across('refused', [refusal]);
         },
-        // Its frames go out and come back through the process's page file.
-        pageFile: {
+        // Its frames go out and come back through the process's page file, where it has one: one
+        // named where there is none had every wait for room try to put frames out to it.
+        pageFile: paged !== true ? null : {
             evict: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>
                 across('evict', [name, view.byteOffset, view.length]) === true,
             restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>
@@ -319,6 +343,18 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         return retired;
     };
+    /** Says what its interpreters and its translator did so far (`WORK_WORDS`). */
+    const tellWork = ()=>{
+        if (import.meta.BOTTLIFY_DIAGNOSTICS === false)
+        {
+            return;
+        }
+        const counters = host.cork().counters();
+        words.store(Word.INTERPRETED, host.interpretedSteps() | 0);
+        words.store(Word.MODULES, counters.modules | 0);
+        words.store(Word.TRANSLATED, counters.translateMs * 1000 | 0);
+        words.store(Word.EXITS, counters.exits.untranslated + counters.exits.budget | 0);
+    };
     /**
      * A run that ended inside a routine no slice ends inside runs on to its
      * end, as on the process's own executor: the thread goes back to the
@@ -355,8 +391,13 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         link.sendWords();
         host.outsideFrames(waitForAnswer);
         words.add(Word.EPOCH, 1);
-        noteWaited(performance.now() - asked);
+        const ms = performance.now() - asked;
+        noteWaited(ms);
         spent.traps++;
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+        {
+            noteCall(value, ms);
+        }
         const flags = link.answer[0];
         if ((flags & Said.HALTED) !== 0)
         {
@@ -388,8 +429,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     });
     // Its host stands, its state block laid out: the process may put a thread on it.
     link.tell('executor', 'built', []);
-    // Keep clock readings across awaits without boxing them on every slice.
-    const time = { idleFrom: 0, chained: 0, fedAt: 0, sliceEnd: 0, yieldedAt: performance.now() };
+    // Keep clock readings across waits without boxing them on every slice.
+    const time = { idleFrom: 0, chained: 0, fedAt: 0, sliceEnd: 0, yieldFrom: 0,
+        yieldedAt: performance.now() };
     spent.startedAt = time.yieldedAt;
     /** The slice the process put on it, null while none. @type {Int32Array | null} */
     let run = null;
@@ -398,41 +440,77 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         run = link.takeWords();
         return run !== null || link.closed();
     };
-    for (;;)
-    {
-        time.idleFrom = performance.now();
-        run = link.takeWords();
-        for (let tries = 0; run === null && !link.closed(); tries++)
+    /** What the loop goes on with after a wait. @type {'look' | 'take' | 'chain'} */
+    let stage = 'look';
+    /** Its looks for the slice to come, that slice's budget and what its chain retired. */
+    let tries = 0;
+    let retired = 0;
+    let budget = 0;
+    /** @returns {boolean} whether a slice came or the link ended: else `goOn` is called later */
+    const found = ()=>{
+        if (tries === 0)
         {
-            if (tries === 0)
+            time.idleFrom = performance.now();
+        }
+        run ??= link.takeWords();
+        while (run === null && !link.closed())
+        {
+            if (tries++ === 0)
             {
                 // The process mostly asks again soon after a slice's end, and a
                 // wake through the event loop costs more: a short wait in place first.
                 link.idle(IDLE_MS, ready);
             }
-            // `idleAsync`: the event loop goes on meanwhile, and the
-            // translations the runtime asked for come back through it.
-            else if (await link.idleAsync(Infinity, ready) !== 'handled')
+            else
             {
-                spent.asyncWaits++;
-                time.yieldedAt = performance.now();
+                // On the event loop, which goes on meanwhile: the translations the
+                // runtime asked for come back through it.
+                const end = link.idleThen(ready, awoken, failed);
+                if (end === null)
+                {
+                    return false;
+                }
+                end !== 'handled' && waited();
             }
             run ??= link.takeWords();
         }
-        if (performance.now() - time.yieldedAt >= YIELD_MS)
+        tries = 0;
+        return true;
+    };
+    const waited = ()=>{
+        spent.asyncWaits++;
+        time.yieldedAt = performance.now();
+    };
+    const awoken = ()=>{
+        waited();
+        goOn();
+    };
+    /** After a turn of the event loop, `from` when it began: how long it was. */
+    const turned = (/** @type {number} */ from)=>{
+        link.pump();
+        time.yieldedAt = performance.now();
+        return time.yieldedAt - from;
+    };
+    const turnedBetween = ()=>{
+        spent.yieldMs += turned(time.yieldFrom);
+        goOn();
+    };
+    const turnedInChain = ()=>{
+        spent.inChainYieldMs += turned(time.sliceEnd);
+        feed();
+        goOn();
+    };
+    const feed = ()=>{
+        if (time.sliceEnd - time.fedAt >= FEED_MS)
         {
-            // Even a steady stream of requests must let translations arrive.
-            const yieldFrom = performance.now();
-            await link.bell.turn();
-            link.pump();
-            time.yieldedAt = performance.now();
-            spent.yieldMs += time.yieldedAt - yieldFrom;
+            time.fedAt = time.sliceEnd;
+            host.formPending();
+            tellWork();
         }
-        if (run === null)
-        {
-            return;
-        }
-        const budget = run[0];
+    };
+    const begin = (/** @type {Int32Array} */ slice)=>{
+        budget = slice[0];
+        run = null;
         time.chained = performance.now();
         const after = sinceUs(words.view, Word.GIVEN);
         spent.takenAfter[underUs(after)]++;
@@ -442,10 +520,13 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // A core of the host's taken from here to the slice's end, waits for the
         // process's answers included (`lookFor`).
         bellWords.add(Bell.RUNNING, 1);
-        let retired = 0;
+        retired = 0;
         // Keep the thread while no other one waits. Yield between slices so
         // translations can land without a round trip through the process.
         time.fedAt = time.chained;
+    };
+    /** @returns {boolean} whether the chain ended: else `goOn` is called later */
+    const chain = ()=>{
         for (;;)
         {
             retired += runSlice(budget);
@@ -461,21 +542,17 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
                 spent.ends[end]++;
                 retired += end === 'released' || end === 'turned' || end === 'chained'
                     ? runOut() : 0;
-                break;
+                return true;
             }
             if (time.sliceEnd - time.yieldedAt >= YIELD_MS)
             {
-                await link.bell.turn();
-                link.pump();
-                time.yieldedAt = performance.now();
-                spent.inChainYieldMs += time.yieldedAt - time.sliceEnd;
+                link.bell.turnThen(turnedInChain);
+                return false;
             }
-            if (time.sliceEnd - time.fedAt >= FEED_MS)
-            {
-                time.fedAt = time.sliceEnd;
-                host.formPending();
-            }
+            feed();
         }
+    };
+    const finish = ()=>{
         spent.slicesMs += performance.now() - time.chained;
         const fault = host.fault();
         if (fault !== null)
@@ -485,6 +562,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             host.clearFault();
         }
         bellWords.add(Bell.RUNNING, -1);
+        tellWork();
         link.reply[0] = retired;
         link.reply[1] = (host.halted() ? Said.HALTED : 0) | (fault !== null ? Said.FAULTED : 0);
         // Answer before forming code so the process can schedule the next thread.
@@ -495,7 +573,64 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         host.formPending();
         spent.feedMs += performance.now() - feedFrom;
         words.store(Word.EMITTED, Math.round(host.cork().translatedHere?.() ?? 0));
-    }
+    };
+    /** The loop until it waits: whether the link ended, no slice to come. */
+    const step = ()=>{
+        for (;;)
+        {
+            if (stage === 'look')
+            {
+                if (!found())
+                {
+                    return false;
+                }
+                stage = 'take';
+                const now = performance.now();
+                if (now - time.yieldedAt >= YIELD_MS)
+                {
+                    // Even a steady stream of requests must let translations arrive.
+                    time.yieldFrom = now;
+                    link.bell.turnThen(turnedBetween);
+                    return false;
+                }
+            }
+            if (stage === 'take')
+            {
+                if (run === null)
+                {
+                    return true;
+                }
+                begin(run);
+                stage = 'chain';
+            }
+            if (!chain())
+            {
+                return false;
+            }
+            finish();
+            stage = 'look';
+        }
+    };
+    /** @type {(value?: unknown) => void} */
+    let ended = ()=>{};
+    /** @type {(error: unknown) => void} */
+    let failed = ()=>{};
+    // One function goes on after every wait: an `await` makes promises and a context at each,
+    // thousands of times a second.
+    const goOn = ()=>{
+        try
+        {
+            step() && ended();
+        }
+        catch (e){
+            failed(e);
+        }
+    };
+    await new Promise((resolve, reject)=>{
+        ended = resolve;
+        failed = reject;
+        goOn();
+    });
 }
 
 /** @param {(handler: (data: any) => void) => void} listen */

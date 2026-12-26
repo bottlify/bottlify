@@ -9,6 +9,7 @@ import { createDeviceAnswers } from './internal/device-answers.js';
 import { textureBytes } from './ledger.js';
 import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
 import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './internal/bindings.js';
+import { BlocksBound, createBindingSets } from './internal/binding-sets.js';
 import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
 import { createGpuTimer } from './internal/gputime.js';
 import { createShaderCache } from './internal/shaders.js';
@@ -278,90 +279,44 @@ export function createBackend(options){
     // same group serves the same draw in every frame. A group per draw per
     // frame was a descriptor churn the device did not always keep up with.
     const cache = createBindingCache({ device, frames: everyone });
+    const sets = createBindingSets({ frames: everyone });
     /**
-     * Each group index's last group and what it was asked with, flat: the
-     * layout, then each entry's binding, the object it binds (a buffer
-     * binding's buffer) and a buffer binding's offset and size. A draw that
-     * binds what the draw before bound at an index -- the uniform ring's
-     * groups nearly always, a material's textures for its every draw -- is
-     * answered by comparing objects, with no key worked out for the cache.
-     * What the cache keys a group by, and so the same group.
+     * A set's group for this layout and these blocks (`Pass.bindSet`), in the order the draws
+     * that list their entries have them.
      *
-     * @type {{ group: any, asked: any[], count: number }[]}
+     * @param {number} index @param {any} layout
+     * @param {import('./internal/binding-sets.js').BindingSet} set
+     * @param {any} first @param {number} firstAt @param {any} second @param {number} secondAt
      */
-    const lastGroups = [];
-    /**
-     * The group bound last at `index` when it was asked for with the same
-     * layout and entries, or null.
-     *
-     * @param {number} index @param {any} layout @param {any[]} entries
-     */
-    const sameGroup = (index, layout, entries)=>{
-        const last = lastGroups[index];
-        if (last === undefined)
-        {
-            return null;
-        }
-        const asked = last.asked;
-        if (last.count !== 1 + entries.length * 4 || asked[0] !== layout)
-        {
-            return null;
-        }
-        for (let i = 0, at = 1; i < entries.length; i++, at += 4)
-        {
-            const entry = entries[i];
-            const resource = entry.resource;
-            if (asked[at] !== entry.binding)
-            {
-                return null;
-            }
-            if (resource !== null && typeof resource === 'object' && resource.buffer)
-            {
-                if (asked[at + 1] !== resource.buffer
-                    || asked[at + 2] !== (resource.offset === undefined ? 0 : resource.offset)
-                    || asked[at + 3] !== (resource.size === undefined ? -1 : resource.size))
-                {
-                    return null;
-                }
-            }
-            else if (asked[at + 1] !== resource || asked[at + 2] !== null)
-            {
-                return null;
-            }
-        }
-        return last.group;
+    const findSet = (index, layout, set, first, firstAt, second, secondAt)=>{
+        const entries = [];
+        first && entries.push({ binding: firstAt, resource: first });
+        set.entries.forEach(entry=>entries.push(entry));
+        second && entries.push({ binding: secondAt, resource: second });
+        const before = cache.created();
+        set.keep(layout, first, second, cache.get(layout, entries, undefined, index));
+        profiler.countBindGroup(cache.created() > before);
     };
     /**
-     * Keeps what a group was asked with, for the next binding at `index`.
+     * Blocks as the entries of their group, each given its slot in the uniform ring: one list
+     * of each length, written over, as the group is found from them at once.
      *
-     * @param {number} index @param {any} layout @param {any[]} entries @param {any} group
+     * @type {{ binding: number, resource: any }[][]}
      */
-    const keepGroup = (index, layout, entries, group)=>{
-        const last = lastGroups[index] ??= { group: null, asked: [], count: 0 };
-        const asked = last.asked;
-        // Counted, not cut: a list cut and grown again is made again.
-        last.count = 1 + entries.length * 4;
-        asked[0] = layout;
-        for (let i = 0, at = 1; i < entries.length; i++, at += 4)
+    const blockEntryLists = [];
+    /** @param {readonly any[]} blocks */
+    const blockEntries = blocks=>{
+        const entries = blockEntryLists[blocks.length] ??= blocks.map((_, binding)=>({ binding,
+            resource: { buffer: null, offset: 0, size: 0, dynamicOffset: 0 } }));
+        for (let binding = 0; binding < blocks.length; binding++)
         {
-            const resource = entries[i].resource;
-            asked[at] = entries[i].binding;
-            if (resource !== null && typeof resource === 'object' && resource.buffer)
-            {
-                asked[at + 1] = resource.buffer;
-                asked[at + 2] = resource.offset === undefined ? 0 : resource.offset;
-                asked[at + 3] = resource.size === undefined ? -1 : resource.size;
-            }
-            else
-            {
-                asked[at + 1] = resource;
-                asked[at + 2] = null;
-                asked[at + 3] = null;
-            }
+            profiler.countUniformBlock();
+            uniforms.allocate(blocks[binding], entries[binding].resource);
         }
-        last.group = group;
-        return group;
+        return entries;
     };
+    const ONE_OFFSET = [0];
+    const TWO_OFFSETS = [0, 0];
     /**
      * The dynamic offsets of the group being bound, handed on at once: an
      * array of each count, written over (`dynamicOffsetsOf`).
@@ -479,9 +434,15 @@ export function createBackend(options){
     /** Each dynamic buffer's owner, whose frames its backings are numbered by.
      * @type {Map<any, any>} */
     const dynamicBuffers = new Map();
-    /** Buffers and textures let go of, each destroyed once its owner's cut `at` is submitted.
-     * @type {{ gpu: any, at: number, owner: any }[]} */
+    /** Buffers and textures let go of, the first `dyingCount`, each destroyed once its owner's
+     * cut `at` is submitted. @type {{ gpu: any, at: number, owner?: any }[]} */
     const dying = [];
+    let dyingCount = 0;
+    /** @param {{ gpu: any, at: number, owner?: any }} one @param {any} owner */
+    const dies = (one, owner)=>{
+        one.owner = owner;
+        dying[dyingCount++] = one;
+    };
     /** The copies of the renames made before the frame open now (`sendUploads`): they go with its
      * submit, or before it where a buffer is written or destroyed first. @type {any} */
     let carriedFirst = null;
@@ -512,15 +473,17 @@ export function createBackend(options){
     };
     /** Destroys what is let go of and no frame still to come reads. */
     const sweep = ()=>{
-        for (let i = dying.length - 1; i >= 0; i--)
+        for (let i = dyingCount - 1; i >= 0; i--)
         {
-            if (dying[i].at < dying[i].owner.frames.submits)
+            const { gpu, at, owner } = dying[i];
+            if (at < owner.frames.submits)
             {
-                forgetCarries(dying[i].gpu);
-                uploads.wrote(dying[i].gpu);
-                onScreen?.overwriting(dying[i].gpu);
-                dying[i].gpu.destroy();
-                dying.splice(i, 1);
+                dying[i] = dying[--dyingCount];
+                dying[dyingCount] = /** @type {any} */ (null);
+                forgetCarries(gpu);
+                uploads.wrote(gpu);
+                onScreen?.overwriting(gpu);
+                gpu.destroy();
             }
         }
     };
@@ -885,6 +848,8 @@ export function createBackend(options){
             this.groupsBound = [];
             /** @type {number[][]} */
             this.groupOffsets = [];
+            /** @type {BlocksBound[]} */
+            this.blocksBound = [];
             /** What it was begun in, for `beginAgain`. @type {any} */
             this.encoder = null;
             /** The draws by index since it was begun, or begun again. */
@@ -1160,17 +1125,70 @@ export function createBackend(options){
          */
         setBindings(index, layout, entries, label){
             const before = cache.created();
-            const group = sameGroup(index, layout, entries)
-                ?? keepGroup(index, layout, entries, cache.get(layout, entries, label));
+            const group = cache.get(layout, entries, label, index);
             profiler.countBindGroup(cache.created() > before);
-            // setBindGroup copies the offsets it is handed.
-            const offsets = dynamicOffsetsOf(entries, bindOffsets);
+            this.putGroup(index, group, dynamicOffsetsOf(entries, bindOffsets));
+            return group;
+        }
+
+        /**
+         * A group of uniform blocks alone, at the bindings from 0 on. The blocks bound there
+         * last cost a look at each: a block's bits are not written again within its frame.
+         *
+         * @param {number} index @param {any} layout
+         * @param {readonly import('./internal/kept-block.js').UniformBlock[]} blocks
+         */
+        bindBlocks(index, layout, blocks){
+            const held = this.blocksBound[index] ??= new BlocksBound();
+            if (held.holds(layout, blocks, this.groupsBound[index]))
+            {
+                return;
+            }
+            held.keep(layout, blocks, this.setBindings(index, layout, blockEntries(blocks)));
+        }
+
+        /**
+         * A kept set of textures and up to two uniform blocks as one group, no texture compared.
+         *
+         * @param {number} index @param {any} layout
+         * @param {import('./internal/binding-sets.js').BindingSet} set
+         * @param {import('./internal/bindings.js').UniformSlot | null} [first]
+         * @param {number} [firstAt]
+         * @param {import('./internal/bindings.js').UniformSlot | null} [second]
+         * @param {number} [secondAt]
+         */
+        bindSet(index, layout, set, first = null, firstAt = 0, second = null, secondAt = 0){
+            if (!set.holds(layout, first, second))
+            {
+                findSet(index, layout, set, first, firstAt, second, secondAt);
+            }
+            let offsets;
+            if (second !== null)
+            {
+                offsets = TWO_OFFSETS;
+                offsets[0] = /** @type {any} */ (first).dynamicOffset;
+                offsets[1] = second.dynamicOffset;
+            }
+            else if (first !== null)
+            {
+                offsets = ONE_OFFSET;
+                offsets[0] = first.dynamicOffset;
+            }
+            this.putGroup(index, set.group, offsets);
+        }
+
+        /**
+         * @param {number} index @param {any} group
+         * @param {number[] | undefined} offsets  copied: setBindGroup keeps none of it
+         */
+        putGroup(index, group, offsets){
             const held = this.groupOffsets[index] ?? NO_OFFSETS;
             if (this.groupsBound[index] === group && sameOffsets(held, offsets))
             {
-                return group;
+                return;
             }
             this.groupsBound[index] = group;
+            this.blocksBound[index]?.forget();
             if (offsets)
             {
                 // The backend's own list of the slot and count, written over: draws that
@@ -1189,7 +1207,6 @@ export function createBackend(options){
                 this.groupOffsets[index] = NO_OFFSETS;
                 this.raw.setBindGroup(index, group);
             }
-            return group;
         }
 
         /**
@@ -1434,14 +1451,15 @@ export function createBackend(options){
     };
 
     /**
-     * A buffer's backings, the buffer no longer counted; none where it was let go of before.
+     * A buffer's backings to `take`, the buffer no longer counted; none where it was let go of
+     * before.
      *
-     * @param {any} buffer @returns {{ gpu: any, at: number }[]}
+     * @param {any} buffer @param {(backing: { gpu: any, at: number }) => void} take
      */
-    const letGoOf = buffer=>{
+    const letGoOf = (buffer, take)=>{
         if (!dynamicBuffers.delete(buffer))
         {
-            return [];
+            return;
         }
         if (buffer.touched)
         {
@@ -1451,7 +1469,16 @@ export function createBackend(options){
             touchedBuffers[--touchedCount] = null;
         }
         profiler.count('buffersReleased');
-        return buffer.release();
+        buffer.release(take);
+    };
+    /** Whose backings die now (`releaseDynamicBuffer`). @type {any} */
+    let dyingOwner;
+    /** @param {{ gpu: any, at: number }} backing */
+    const backingDies = backing=>dies(backing, dyingOwner);
+    /** @param {{ gpu: any }} backing */
+    const backingGone = ({ gpu })=>{
+        forgetCarries(gpu);
+        gpu.destroy();
     };
 
     // The open frame's own: there is one at a time, and an object with its twenty calls made
@@ -2207,10 +2234,9 @@ export function createBackend(options){
          */
         releaseDynamicBuffer(buffer){
             const owner = dynamicBuffers.get(buffer);
-            for (const { gpu, at } of letGoOf(buffer))
-            {
-                dying.push({ gpu, at, owner });
-            }
+            dyingOwner = owner;
+            letGoOf(buffer, backingDies);
+            dyingOwner = undefined;
             if (owner !== undefined)
             {
                 owner.frames.aside += buffer.size;
@@ -2219,10 +2245,7 @@ export function createBackend(options){
 
         /** The same, now: for an owner that knows no frame to come reads it. @param {any} buffer */
         destroyDynamicBuffer(buffer){
-            letGoOf(buffer).forEach(({ gpu })=>{
-                forgetCarries(gpu);
-                gpu.destroy();
-            });
+            letGoOf(buffer, backingGone);
         },
         /**
          * A surface its owner is done with - a texture the program deleted: its
@@ -2232,7 +2255,7 @@ export function createBackend(options){
          * @param {any} surface @param {any} owner  the scope that let go of it
          */
         releaseSurface(surface, owner){
-            dying.push({ gpu: surface.texture, at: owner.frames.presents, owner });
+            dies({ gpu: surface.texture, at: owner.frames.presents }, owner);
             owner.frames.aside += surface.width ? textureBytes({ format: surface.format,
                 size: [surface.width, surface.height, surface.layers],
                 mipLevelCount: surface.mipLevelCount }) : 0;
@@ -2249,8 +2272,9 @@ export function createBackend(options){
         ownerEnded(owner){
             owner.frames.abandon();
             uploads.flush();
-            for (const entry of dying)
+            for (let i = 0; i < dyingCount; i++)
             {
+                const entry = dying[i];
                 if (owner === entry.owner
                     || Object.prototype.isPrototypeOf.call(owner, entry.owner))
                 {
@@ -2481,6 +2505,15 @@ export function createBackend(options){
             return kinds;
         },
 
+        /**
+         * The set of `count` textures and samplers a draw binds together, for its command to
+         * carry and `Pass.bindSet` to bind: the same one for the same list.
+         *
+         * @param {{ binding: number, resource: any }[]} entries  the caller's to write over
+         * @param {number} [count]
+         */
+        bindingSet: (entries, count)=>sets.of(entries, count),
+
         /** The bind groups made, found again, held and let go of (`createBindingCache`). */
         bindGroups: ()=>cache.stats(),
 
@@ -2525,8 +2558,8 @@ export function createBackend(options){
             uniforms.release();
             // What its owners did not give back; no frame comes to give back the rest.
             whole.giveBack();
-            dying.forEach(({ gpu })=>gpu.destroy());
-            dying.length = 0;
+            dying.forEach(one=>one?.gpu.destroy());
+            dying.length = dyingCount = 0;
             touchedBuffers.fill(null, 0, touchedCount);
             touchedCount = 0;
             // Staged between frames but never encoded: their buffers are not on

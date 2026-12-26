@@ -33,7 +33,7 @@ import { SYSTEM_ERRORS } from './errors.js';
 import { cdecl, VARIADIC_SLOTS } from './cdecl.js';
 import { STANDARD_SCAN } from './scan.js';
 import { PRINT_STYLE } from './format.js';
-import { S_PERMISSIONS } from './io.js';
+import { S_PERMISSIONS, UNIVERSAL_STATS } from './io.js';
 import { UNIVERSAL_LOCALES } from './locale-objects.js';
 import { fileLayout } from './stdio.js';
 import { STANDARD_TIME_FORMATS } from './time.js';
@@ -360,6 +360,7 @@ export function createUcrtbaseFunctions(crt, host){
         },
 
         .../** @type {any} */ (crt)[UNIVERSAL_LOCALES]?.(),
+        .../** @type {any} */ (crt)[UNIVERSAL_STATS] ?? {},
 
         // conio.h's printers, and its readers, which find no key to read.
         ...Object.fromEntries(['', '_s', '_p'].flatMap(strict=>[['vcprintf', 'char'],

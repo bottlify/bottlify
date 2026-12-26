@@ -64,6 +64,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
+import { describeDraws, drawsOf } from '../lib/draw-repeats.mjs';
 import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
@@ -156,7 +157,8 @@ const REPO_ROOT = resolve(TOOL_ROOT, '..', '..');
  * @param {{ shot: () => Promise<string | null>, frames: (count: number) => Promise<string>,
  *     evaluate: (expression: string) => Promise<any>,
  *     snapshots: () => Promise<{ url: string, path: string }[] | string>,
- *     memory: () => Promise<{ path: string, lines: string[] }> }} page
+ *     memory: () => Promise<{ path: string, lines: string[] }>,
+ *     draws: (seconds: number) => Promise<string[]> }} page
  */
 function serveControl(port, page){
     /** @param {any} event */
@@ -192,6 +194,7 @@ function serveControl(port, page){
         stop: ()=>page.evaluate('window.__bottlify__.stop()'),
         snapshot: ()=>page.snapshots(),
         memory: ()=>page.memory(),
+        draws: query=>page.draws(Number(query.get('seconds') ?? 10)),
     };
     const server = createServer((request, response)=>{
         const url = new URL(request.url ?? '/', 'http://localhost');
@@ -210,7 +213,7 @@ function serveControl(port, page){
     });
     server.listen(port, '127.0.0.1');
     console.log(`  control: http://127.0.0.1:${port}/ (shot frames click move key eval stop`
-        + ' snapshot memory)');
+        + ' snapshot memory draws)');
     return server;
 }
 const PACKAGE_DIR = join(REPO_ROOT, 'modules', 'core');
@@ -1064,6 +1067,11 @@ function describeCork(cork, say){
             + ` ${Object.entries(by).sort((a, b)=>b[1] - a[1]).map(([why, n])=>
                 `${n} ${why}`).join(', ')}`);
     }
+    if (cork.refusedModules)
+    {
+        say(`    the browser refused ${cork.refusedModules} modules of ours for ${
+            cork.refusedRegions} regions, left as they were`);
+    }
     if (cork.firstCalls)
     {
         const { functions, bytes, largest, left } = cork.firstCalls;
@@ -1368,8 +1376,8 @@ function describeCork(cork, say){
         // The translation worker's own: all it was held for, by part.
         const ms = (/** @type {number | undefined} */ value)=>value?.toFixed(1) ?? 'not measured';
         say(`    worker busy ms: ${ms(cork.workerBusyMs)} (emit ${ms(cork.workerEmitMs)}`
-            + ` encode ${ms(cork.workerEncodeMs)} compile ${ms(cork.workerCompileMs)}`
-            + ` pack ${ms(cork.workerPackMs)}) for ${cork.regions ?? 'not measured'} regions`);
+            + ` encode ${ms(cork.workerEncodeMs)} pack ${ms(cork.workerPackMs)}), its modules`
+            + ` compiled in ${ms(cork.compileMs)}, for ${cork.regions ?? 'not measured'} regions`);
     }
     const refused = Object.entries(cork.refused ?? {});
     if (refused.length > 0)
@@ -1768,6 +1776,12 @@ function describe(result, context, calls, symbols){
     if (graphics)
     {
         say(`  graphics: created=[${graphics.created.join(' ')}]`);
+        const drawsLeft = Object.entries(graphics.openglDrawsLeft ?? {});
+        if (drawsLeft.length > 0)
+        {
+            say(`    OpenGL draws the ring left to the host: ${drawsLeft.map(
+                ([why, left])=>`${why}: ${left.calls} (${left.elements})`).join('; ')}`);
+        }
         if (graphics.openglMs)
         {
             say(`    OpenGL host time, estimated: playing the ring ${graphics.openglMs.ring} ms,`
@@ -2207,6 +2221,16 @@ function describe(result, context, calls, symbols){
     {
         say('  host functions since the start, by host time (name, calls, ms):');
         for (const line of result.bridge.byFunction)
+        {
+            say(`    ${line}`);
+        }
+        say('');
+    }
+
+    if ((result.bridge?.awaited ?? []).length > 0)
+    {
+        say('  calls another executor waited on, asking to answer, the longest in all first:');
+        for (const line of result.bridge.awaited)
         {
             say(`    ${line}`);
         }
@@ -3340,6 +3364,8 @@ export async function game(options){
                         returnByValue: true, awaitPromise: true }, sessionId);
                     return answer?.result?.value ?? answer?.exceptionDetails?.text ?? null;
                 },
+                draws: async(/** @type {number} */ seconds)=>
+                    describeDraws(await drawsOf(browser.browserWs, pageUrl, seconds)),
                 memory: async()=>{
                     const path = memoryTrace();
                     return { path, lines: memoryLines(await dumpMemory(cdp, path, page)) };

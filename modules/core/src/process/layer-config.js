@@ -47,7 +47,8 @@ export async function layerConfig(deps){
         engineCode, events, exitsAtFrameStart, fetchBundleBlocks, findModule, foreground, framed,
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
-        mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
+        mainStack, memorySize, modules,
+        modulesAtFrameStart, mouseHeld, options, processBits, ramLimit,
         programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
         showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
@@ -83,7 +84,10 @@ export async function layerConfig(deps){
                 cpu().instructionCount() - retiredAtFrameStart.value);
             journal().note('interpreted',
                 cpu().interpretedSteps() - interpretedAtFrameStart.value);
-            // Translating on this thread, inside the guest's slices: only where
+            // Counted over the frame and not over this thread's turns: another executor
+            // makes its modules between them too.
+            journal().compiled(cpu().compiledModules() - modulesAtFrameStart.value);
+            // Translating on the executors' threads, inside the guest's slices: only where
             // it is measured (the translator's `timings`).
             const translated = cpu().translateMs();
             if (translated !== null)
@@ -112,6 +116,7 @@ export async function layerConfig(deps){
         {
             retiredAtFrameStart.value = cpu().instructionCount();
             interpretedAtFrameStart.value = cpu().interpretedSteps();
+            modulesAtFrameStart.value = cpu().compiledModules();
             translateAtFrameStart.value = cpu().translateMs() ?? 0;
             exitsAtFrameStart.value = cpu().translatedExits();
             writtenAtFrameStart.value = cpu().hostWrittenBytes();
@@ -1252,7 +1257,13 @@ export async function layerConfig(deps){
                     locals: threadLocals(),
                 }));
             },
-            idle: ()=>idlers.park(),
+            idle: (/** @type {any} */ thread, /** @type {number | undefined} */ deadline)=>{
+                if (thread && deadline !== undefined)
+                {
+                    core().api('kernel').parkUntil(thread, deadline);
+                }
+                return idlers.park();
+            },
             fetchBlocks: fetchBundleBlocks,
             /** @param {number} hwnd */
             created: hwnd=>{

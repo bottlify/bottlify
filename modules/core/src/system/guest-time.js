@@ -24,6 +24,19 @@ export const SYSTEM_MS = 1;
 export const MACHINE_MS = 2;
 
 /**
+ * When an interval a program asks for from `now` is over: so long after the last whole
+ * millisecond of its clock, and at one, as Windows adds a relative time to a clock that moves in
+ * ticks and looks for what is over at a tick. By that clock never sooner than asked, and no later
+ * than asked where nothing holds it up: counted from between two, a loop that sleeps lost one
+ * each time, and a thread woken a little late read the millisecond after or not by chance.
+ * Nothing asked for is over now.
+ *
+ * @param {number} now @param {number} milliseconds
+ */
+export const dueAfter = (now, milliseconds)=>(milliseconds > 0
+    ? Math.ceil(Math.floor(now) + milliseconds) : now);
+
+/**
  * Moves a count of milliseconds in shared memory forward, never back: threads on several
  * executors and the process each bring it up to the time they know.
  *

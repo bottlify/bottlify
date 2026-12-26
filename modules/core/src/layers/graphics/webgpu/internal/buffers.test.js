@@ -682,7 +682,7 @@ test('a buffer\'s copy on the processor lies in the run cache, held from its fir
     dynamic.unlock(lock);
     dynamic.flush();
     assert.deepEqual([...gpu.of('writeBuffer').at(-1).bytes.subarray(0, 4)], [7, 7, 7, 7]);
-    dynamic.release();
+    dynamic.release(()=>{});
     assert.equal(dynamic.held.shadow, 0, 'let go with the buffer');
 });
 
@@ -830,8 +830,8 @@ test('a buffer\'s one lease, filled again by each lock, gives that lock\'s range
 
 test('bytes taken in from memory leave the buffer as bytes rewritten do: over random writes, reads'
     + ' of draws, submits and frames', ()=>{
-    let taken = 0;
-    let compared = 0;
+    let renamed = 0;
+    let same = 0;
     for (let seed = 1; seed <= 40; seed++)
     {
         let state = seed;
@@ -839,35 +839,50 @@ test('bytes taken in from memory leave the buffer as bytes rewritten do: over ra
             state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
             return (state >>> 8) % below;
         };
-        const memory = new Uint8Array(1024);
-        const guest = portOver(memory);
-        /** A buffer that takes in where it can, and one rewritten alone. */
+        const memory = new Uint8Array(24 << 10);
+        // Every other in pieces of 64 bytes, each told by its place in the whole.
+        const guest = portOver(memory, seed % 2 ? {} : {
+            /** @type {import('../../../../system/port.js').FoldRuns} */
+            foldRuns(address, length, take, told){
+                for (let done = 0; done < length;)
+                {
+                    const piece = Math.min(length - done, 64 - (address + done) % 64);
+                    told = take(told, done, memory, address + done, piece);
+                    done += piece;
+                }
+                return told;
+            } });
+        /** A buffer that takes in, and one rewritten. */
         const sides = [true, false].map(takes=>{
             const gpu = createFakeDevice();
             const frames = { presents: 0, submits: 0, aside: 0 };
             const copied = { frame: 0, sameOver: 0, sameOverBytes: 0 };
             return { takes, gpu, frames, copied, dynamic: createDynamicBuffer({
-                room: testScratch('dynamic'), device: gpu.device, queue: gpu.queue, size: 512,
+                room: testScratch('dynamic'), device: gpu.device, queue: gpu.queue, size: 10240,
                 usage: 0x2c, label: 'vertices', frames, copied }) };
         });
         for (let step = 0; step < 60; step++)
         {
             const what = next(8);
-            const offset = next(120) * 4;
-            const length = Math.min(512 - offset, 4 + next(30) * 4);
-            const address = next(120) * 4;
-            memory.fill(next(3), address, address + length);
+            const offset = next(2400) * 4;
+            const length = Math.min(10240 - offset, 4 + next(what % 2 ? 30 : 2200) * 4);
+            const address = next(2400) * 4;
+            // Bytes that differ from place to place: one taken for another is seen.
+            for (let at = next(4) ? address + length : address + next(length);
+                at < address + length; at++)
+            {
+                memory[at] = at * 7 + (step >> 4);
+            }
             for (const { takes, gpu, frames, dynamic } of sides)
             {
                 if (what < 4)
                 {
-                    const by = takes && dynamic.takeIn(offset, length, guest, address);
-                    if (!by)
+                    if (takes)
                     {
-                        dynamic.rewrite(offset, memory.slice(address, address + length));
+                        dynamic.takeIn(offset, length, guest, address);
+                        continue;
                     }
-                    taken += by ? 1 : 0;
-                    compared += takes && !by ? 1 : 0;
+                    dynamic.rewrite(offset, memory.slice(address, address + length));
                 }
                 else if (what < 6)
                 {
@@ -886,11 +901,14 @@ test('bytes taken in from memory leave the buffer as bytes rewritten do: over ra
                 assert.deepEqual(gpu.errors, []);
             }
             const [one, other] = sides.map(({ gpu, dynamic, copied })=>({
-                bytes: [...dynamic.bytes(0, 512)], renames: dynamic.renames, copied: { ...copied },
+                bytes: [...dynamic.bytes(0, 10240)], renames: dynamic.renames,
+                copied: { ...copied },
                 sent: gpu.of('writeBuffer').map((/** @type {any} */ call)=>[
                     call.bufferOffset, [...call.bytes]]) }));
             assert.deepEqual(one, other, `seed ${seed}, step ${step}`);
+            renamed = Math.max(renamed, one.renames);
+            same = Math.max(same, one.copied.sameOver);
         }
     }
-    assert.ok(taken > 100 && compared > 100, `${taken} taken in, ${compared} compared`);
+    assert.ok(renamed > 3 && same > 3, `${renamed} renames, ${same} found the same`);
 });

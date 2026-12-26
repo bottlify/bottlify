@@ -51,6 +51,7 @@ import { createModules } from './modules.js';
 import { createTranslators } from './translators.js';
 import { createStore } from './store.js';
 import { createPublish } from './publish.js';
+import { createTableRoom } from './table-room.js';
 import { createRelink } from './relink.js';
 import { createFirstAsked } from './first-asked.js';
 import { createByFunction } from './by-function.js';
@@ -133,6 +134,7 @@ export function createCorkRuntime(env){
     const { candidates, enqueue, barrenHas, met, exitTargets, exitWays, bornAt,
         overdue
     } = join(rt, createQueue(rt));
+    join(rt, createTableRoom(rt, env.onNoTables));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
     join(rt, { madeLog: settings.madeLog
@@ -198,6 +200,9 @@ export function createCorkRuntime(env){
     /** The same of the run that left held at `heldAt`. */
     let heldBy = 0;
     let heldStores = 0;
+    /** The count of instructions as it left: another by the next run, and what it left for is
+     * past. */
+    let heldCount = 0;
     /** @type {Record<number, keyof typeof untranslatedBy>} */
     const VECTOR_NAMES = { 0: 'bare', [HELD]: 'held', [PRECISION]: 'precision', [SHAPE]: 'shape',
         [RANGE]: 'range', [MADE]: 'made', [RARE]: 'rare', [STACK_FRAME_MISS]: 'stackFrame',
@@ -425,9 +430,10 @@ export function createCorkRuntime(env){
                         ? 'table' : 'flat']++;
                 }
             }
-            if (leftHeld >= 0 && retired === 0 && kind === 'untranslated')
+            if (leftHeld >= 0 && before === heldCount && retired === 0 && kind === 'untranslated')
             {
-                // Nothing run yet: the host's own interpreter takes the instruction.
+                // Nothing run since: the host's own interpreter takes the instruction. By the
+                // count, as two blocks of a loop that each leave at their start retire nothing.
                 heldAt = leftHeld;
             }
             else if (leftHeld >= 0 && kind !== 'fault' && kind !== 'stale'
@@ -484,6 +490,7 @@ export function createCorkRuntime(env){
                     heldAt = view().getUint32(layout.eip, true);
                     heldBy = missedBy;
                     heldStores = counts.codeStores;
+                    heldCount = after;
                 }
                 // A rare case is no candidate either: the block it left has its entry.
                 this.missAt(view().getUint32(layout.eip, true), view().getUint8(layout.x87Top),
@@ -632,6 +639,8 @@ export function createCorkRuntime(env){
             missedBy = 0;
         },
         runTop,
+        /** Whether the program ever had memory past the run's reach, on any executor. */
+        pastRun: ()=>rt.pastRun,
         /** Whether translated reads test their pages now. */
         readsChecked: ()=>rt.readsChecked,
         /**

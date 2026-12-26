@@ -96,6 +96,8 @@ test('a wide string that ends where its region does is read no further than its 
     assert.equal(table.wcscmp.handler([string, other]), 1);
     assert.equal(table.wcsncmp.handler([string, other, 1]), 1);
     assert.equal(table._wcsicmp.handler([string, other]), -1);
+    assert.equal(table._wcsicmp.handler([memory.putWide('i'), memory.putWide('A')]), 8,
+        'the difference, as Wine\'s msvcrt:locale has it');
     table.wcscpy.handler([destination, string]);
     table.wcscat.handler([destination, string]);
     assert.equal(memory.wide(destination), 'abcAbcabcAbc');

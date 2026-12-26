@@ -1433,6 +1433,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         /** `write` again after a full disk, room made first. @param {any} node
          * @param {number} offset @param {Uint8Array} bytes @returns {number} */
         writeWithRoom(node, offset, bytes){
+            // Holds none of the program's memory: `write` sends no bytes that lie in it here.
             return outside(()=>{
                 for (let tries = 0; tries < ROOM_TRIES
                     && node.tree?.roomAhead?.(runs, bytes.length) === true; tries++)
@@ -1473,7 +1474,14 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *
          * @param {any} node
          */
+        // Holds none: its callers write by address, and lend the bytes anew after it.
         makeRoom: node=>outside(()=>node.tree?.makeRoom?.(runs) === true),
+
+        /** After a piece of a write to `node`, the program's bytes let go of. @param {any} node */
+        putOwed: node=>{
+            // Holds none: called between the pieces a writer lends, which it knows by address.
+            node.tree?.owes?.() === true && outside(node.tree.putOwed);
+        },
 
         /** A write to `node` refused for good as a full disk, said. @param {any} node */
         sayFull: node=>node.tree?.sayFull?.(),

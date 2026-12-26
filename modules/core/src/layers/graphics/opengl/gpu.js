@@ -650,6 +650,8 @@ class CommandList {
     }
 }
 
+/** What a program that is no GLSL one samples by samplers. @type {readonly any[]} */
+const NO_SAMPLERS = Object.freeze([]);
 /** The context of a recording kept for the next. */
 const NO_CONTEXT = Object.freeze({});
 
@@ -3702,40 +3704,20 @@ export function createGpuRenderer(services){
      * @param {{ width: number, height: number, flipped?: boolean }} target
      */
     const rectangles = (scene, target)=>{
-        // The last answer while nothing it is made from moved: the draws of a
-        // frame keep their rectangles and never change them, so they share it.
-        const v = scene.viewport;
-        const box = scene.scissor;
-        const range = scene.depthRange;
-        const was = rectanglesFrom;
-        if (lastRectangles !== null && was[0] === v[0] && was[1] === v[1] && was[2] === v[2]
-            && was[3] === v[3] && was[4] === box.x0 && was[5] === box.y0 && was[6] === box.x1
-            && was[7] === box.y1 && was[8] === range[0] && was[9] === range[1]
-            && was[10] === target.width && was[11] === target.height
-            && was[12] === (target.flipped ? 1 : 0))
+        // The last answer while the scene's boxes stand, whose number is another for a target of
+        // another size too; the draws of a frame share it and never change it.
+        const from = rectanglesFrom;
+        if (services.keepDraws !== false && scene.boxes !== undefined
+            && from.scene === scene && from.boxes === scene.boxes)
         {
-            return lastRectangles;
+            return RECTANGLES;
         }
-        was[0] = v[0];
-        was[1] = v[1];
-        was[2] = v[2];
-        was[3] = v[3];
-        was[4] = box.x0;
-        was[5] = box.y0;
-        was[6] = box.x1;
-        was[7] = box.y1;
-        was[8] = range[0];
-        was[9] = range[1];
-        was[10] = target.width;
-        was[11] = target.height;
-        was[12] = target.flipped ? 1 : 0;
-        lastRectangles = rectanglesOf(scene, target);
-        return lastRectangles;
+        from.scene = scene;
+        from.boxes = scene.boxes;
+        return rectanglesOf(scene, target);
     };
-    /** What `rectangles` last answered, and the numbers it answered from. */
-    const rectanglesFrom = new Float64Array(13);
-    /** @type {ReturnType<typeof rectanglesOf> | null} */
-    let lastRectangles = null;
+    /** What `rectangles` last answered for. */
+    const rectanglesFrom = { scene: /** @type {any} */ (null), boxes: /** @type {any} */ (0) };
 
     /**
      * @param {import('./pipeline.js').Scene} scene
@@ -3859,8 +3841,7 @@ export function createGpuRenderer(services){
                 ? targetsOf(scene, target, colourMask) : undefined,
             glsl: glsl ? { id: glsl.id, program: glsl.linked,
                 subroutines: scene.subroutines ?? null } : null,
-            samplerSwizzles: glsl ? samplerSwizzlesOf(scene, glsl)
-                : fragment ? unitSwizzlesOf(scene, fragment.ir) : '',
+            samplerSwizzles: texturesSampled(scene).swizzles,
             twoSide: glsl || vertex ? scene.twoSide : false,
             units: scene.units.slice(0, UNITS).map(unitStateOf),
             colourSum: scene.colourSum,
@@ -3927,60 +3908,123 @@ export function createGpuRenderer(services){
     /** The layout of the draw being laid out, the last one while its arrays lie the same. */
     const layoutOf = createLayoutPlanner(stats.layouts);
 
-    /** The sampler `samplerSwizzlesOf` asks about. */
-    const SWIZZLED = { sampler: 0, cube: false };
+    /**
+     * The textures the last draw's program samples and their swizzles, found again only where the
+     * program, a unit it reads, what a unit has bound or a texture is another.
+     */
+    const sampledBy = { scene: /** @type {any} */ (null), program: /** @type {any} */ (null),
+        bound: 0, edits: 0, stands: false,
+        /** Complete, null for one the draw cannot sample: a GLSL sampler's by its number, an
+         * assembly program's by its unit. @type {(import('./objects.js').TextureObject | null)[]} */
+        textures: [],
+        /** The unit each GLSL sampler reads. @type {number[]} */
+        units: [],
+        swizzles: '', number: 0 };
+    const sampledCounts = { kept: 0, found: 0 };
+
+    /** @param {ArrayLike<number>} ints @param {readonly any[]} asked  a program's samplers */
+    const readsSameUnits = (ints, asked)=>{
+        const { units } = sampledBy;
+        let same = true;
+        for (let k = 0; same && k < asked.length; k++)
+        {
+            same = ints[asked[k].leaf.offset + asked[k].element] === units[k];
+        }
+        return same;
+    };
 
     /**
-     * The swizzles (3.3) of the textures a GLSL program's samplers read, for
-     * the draw's key: `index:code` apart by commas, empty when every one
-     * reads its components as they are.
+     * One texture of `sampledBy` put in its place, and the list of swizzles gone on with.
      *
-     * @param {import('./pipeline.js').Scene} scene @param {any} executable
-     * @returns {string}
+     * @param {string} list @param {number} index
+     * @param {import('./objects.js').TextureObject | null} texture
      */
-    const samplerSwizzlesOf = (scene, executable)=>{
-        let list = '';
-        const count = executable.linked.samplers?.length ?? 0;
-        for (let index = 0; index < count; index++)
+    const takeSampled = (list, index, texture)=>{
+        const held = sampledBy.textures;
+        while (held.length <= index)
         {
-            SWIZZLED.sampler = index;
-            const code = knownOf(textureForSampler(scene, executable, SWIZZLED)).swizzle;
-            if (code)
+            held.push(null);
+        }
+        held[index] = texture;
+        const code = texture ? knownOf(texture).swizzle : '';
+        return code ? `${list}${list ? ',' : ''}${index}:${code}` : list;
+    };
+
+    /**
+     * `texturesSampled` where something is another.
+     *
+     * @param {import('./pipeline.js').Scene} scene @param {any} program
+     * @param {readonly any[]} asked  its samplers
+     */
+    const findTextures = (scene, program, asked)=>{
+        const { fragment, glsl } = scene.programs;
+        sampledCounts.found++;
+        sampledBy.scene = scene;
+        sampledBy.program = program;
+        sampledBy.bound = scene.texturesBound ?? 0;
+        sampledBy.textures.fill(null);
+        sampledBy.stands = services.keepDraws !== false;
+        let list = '';
+        if (glsl)
+        {
+            for (let k = 0; k < asked.length; k++)
             {
-                list += `${list ? ',' : ''}${index}:${code}`;
+                sampledBy.units[k] = glsl.ints[asked[k].leaf.offset + asked[k].element];
+                list = takeSampled(list, k, boundToSampler(scene, glsl, k));
+                // A buffer's texels are read out of it at each draw (`bufferTextureAt`).
+                sampledBy.stands &&= boundTargetOf(asked[k]) !== 'buffer';
             }
         }
-        return list;
+        else if (fragment)
+        {
+            const samples = samplesOf(fragment.ir);
+            for (let k = 0; k < samples.length; k++)
+            {
+                list = takeSampled(list, samples[k].unit, boundToUnit(scene, samples[k]));
+            }
+        }
+        // Last: a texture asked for the first time may count as an edit.
+        sampledBy.edits = textureEdits;
+        sampledBy.swizzles = list;
+        sampledBy.number = textNumber(list);
+        return sampledBy;
+    };
+
+    /**
+     * `sampledBy` for a draw's program, a GLSL one or an assembly fragment program: its textures'
+     * swizzles (3.3) for the draw's key, `index:code` apart by commas, empty when every one
+     * reads its components as they are.
+     *
+     * @param {import('./pipeline.js').Scene} scene @returns {typeof sampledBy}
+     */
+    const texturesSampled = scene=>{
+        const { fragment, glsl } = scene.programs;
+        const program = glsl ?? fragment?.ir ?? null;
+        const asked = glsl?.linked.samplers ?? NO_SAMPLERS;
+        if (sampledBy.stands && program === sampledBy.program
+            && scene === sampledBy.scene && scene.texturesBound === sampledBy.bound
+            && textureEdits === sampledBy.edits
+            && (!glsl || readsSameUnits(glsl.ints, asked)))
+        {
+            sampledCounts.kept++;
+            return sampledBy;
+        }
+        return findTextures(scene, program, asked);
     };
 
     /** What each ARB fragment program samples. @type {WeakMap<object, readonly any[]>} */
     const programSamples = new WeakMap();
-    /**
-     * The same of the textures an ARB fragment program samples, by their units.
-     *
-     * @param {import('./pipeline.js').Scene} scene
-     * @param {import('./arb-program.js').ParsedProgram} ir
-     */
-    const unitSwizzlesOf = (scene, ir)=>{
+    /** @param {import('./arb-program.js').ParsedProgram} ir */
+    const samplesOf = ir=>{
         let samples = programSamples.get(ir);
         if (samples === undefined)
         {
             const known = needsOf(ir);
             samples = 'needs' in known ? known.needs.textures.map(({ unit, target })=>({ unit,
-                binding: samplerBinding(unit), cube: target === 'CUBE',
-                rectangle: target === 'RECT' })) : [];
+                cube: target === 'CUBE', rectangle: target === 'RECT' })) : [];
             programSamples.set(ir, samples);
         }
-        let list = '';
-        for (let k = 0; k < samples.length; k++)
-        {
-            const code = knownOf(textureForBinding(scene, samples[k], true)).swizzle;
-            if (code)
-            {
-                list += `${list ? ',' : ''}${samples[k].unit}:${code}`;
-            }
-        }
-        return list;
+        return samples;
     };
 
     /** Whether the device clips by the distances a vertex stage writes. */
@@ -4102,6 +4146,23 @@ export function createGpuRenderer(services){
         return true;
     };
 
+    /** `sameNumbers` of lists of doubles alone: a loop that takes several kinds makes a number of
+     * each it reads. @param {Float64Array} a @param {Float64Array} b */
+    const sameDoubles = (a, b)=>{
+        if (a.length !== b.length)
+        {
+            return false;
+        }
+        for (let i = 0; i < a.length; i++)
+        {
+            if (a[i] !== b[i])
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
     /**
      * Whether a scene's active units read into the fixed block what the cache's did: the same
      * units in the same order, each with the same environment colour where `colours` says they
@@ -4120,7 +4181,7 @@ export function createGpuRenderer(services){
         {
             const unit = units[i];
             if (unit.index !== kept.unitIndices[i] || unit.generation !== null
-                || (colours && !sameNumbers(unit.env.colour, kept.unitColours[i])))
+                || (colours && !sameDoubles(unit.env.colour, kept.unitColours[i])))
             {
                 return false;
             }
@@ -4143,35 +4204,30 @@ export function createGpuRenderer(services){
         for (let i = 0; i < units.length; i++)
         {
             kept.unitIndices[i] = units[i].index;
-            keepNumbers(kept.unitColours, i, units[i].env.colour);
+            (kept.unitColours[i] ??= new Float64Array(4)).set(units[i].env.colour);
             kept.unitsGenerate ||= units[i].generation !== null;
         }
     };
 
     /**
-     * @typedef {{ color: ArrayLike<number>, secondary: ArrayLike<number>,
-     *     normal: ArrayLike<number>, texCoords: ArrayLike<ArrayLike<number>>, fogCoord: number,
-     *     version?: number }} CurrentNumbers
-     */
-    /**
      * Whether the current attributes read as the cache's parts did: the context's record
      * (`currentAttributes`) at the version they were taken at, or the same values.
-     * @param {CurrentNumbers} a  the cache's own @param {CurrentNumbers} b
+     * @param {import('./pipeline.js').SceneCurrent} a  the cache's own @param {import('./pipeline.js').SceneCurrent} b
      */
     const sameCurrent = (a, b)=>{
         if (b.version !== undefined && a.version === b.version)
         {
             return true;
         }
-        if (!sameNumbers(a.color, b.color) || !sameNumbers(a.secondary, b.secondary)
-            || !sameNumbers(a.normal, b.normal) || a.fogCoord !== b.fogCoord
+        if (!sameDoubles(a.color, b.color) || !sameDoubles(a.secondary, b.secondary)
+            || !sameDoubles(a.normal, b.normal) || !sameDoubles(a.fogCoord, b.fogCoord)
             || a.texCoords.length !== b.texCoords.length)
         {
             return false;
         }
         for (let i = 0; i < a.texCoords.length; i++)
         {
-            if (!sameNumbers(a.texCoords[i], b.texCoords[i]))
+            if (!sameDoubles(a.texCoords[i], b.texCoords[i]))
             {
                 return false;
             }
@@ -4201,22 +4257,13 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * @param {import('./pipeline.js').Scene['fog']} a
-     * @param {import('./pipeline.js').Scene['fog']} b
+     * The values alone: the mode and the coordinate's source are the shader's.
+     *
+     * @param {{ fogParams: Float64Array, fogColour: Float64Array }} kept
+     * @param {import('./pipeline.js').SceneFog} fog
      */
-    const sameFog = (a, b)=>{
-        if (a === b)
-        {
-            return true;
-        }
-        if (a === null || b === null)
-        {
-            return false;
-        }
-        return a.mode === b.mode && a.density === b.density && a.start === b.start
-            && a.end === b.end && a.fromCoordinate === b.fromCoordinate
-            && sameNumbers(a.colour, b.colour);
-    };
+    const sameFog = (kept, fog)=>sameDoubles(kept.fogParams, fog.params)
+        && sameDoubles(kept.fogColour, fog.colour);
 
     /**
      * GL lets the near value be the greater, and maps depth backwards; a
@@ -4237,19 +4284,16 @@ export function createGpuRenderer(services){
      *           unitIndices: number[], unitColours: any[], unitCount: number,
      *           unitsGenerate: boolean,
      *           current: { color: Float64Array, secondary: Float64Array, normal: Float64Array,
-     *               texCoords: Float64Array[], fogCoord: number, version: number | undefined },
-     *           fog: import('./pipeline.js').Scene['fog'],
-     *           fogValues: NonNullable<import('./pipeline.js').Scene['fog']>,
-     *           alphaReference: number,
+     *               texCoords: Float64Array[], fogCoord: Float64Array,
+     *               version: number | undefined },
+     *           fogParams: Float64Array, fogColour: Float64Array,
+     *           alphaReference: Float64Array,
      *           depthDirection: number, ySign: number, height: number,
      *           upperLeft: boolean, zeroToOne: boolean,
      *           block: UniformSlot, lit: boolean,
      *           clipPlanes: (readonly number[])[], clipCount: number }>}
      */
     const fixedUniformsCache = new WeakMap();
-
-    /** What a block holds of the alpha test. @param {import('./pipeline.js').Scene} scene */
-    const alphaReferenceOf = scene=>(scene.alphaTest ? scene.alphaTest.reference : 0);
 
     /**
      * Reloading the same matrices or changing only program parameters leaves
@@ -4272,13 +4316,14 @@ export function createGpuRenderer(services){
         const sameMatrices = cached?.matrices === scene.matrices
             && cached.matrixVersion === scene.matrices.version;
         if (cached && cached.floats >= floats
-            && ((fields & READS.product) === 0 || sameMatrices || sameNumbers(cached.mvp, mvp))
+            && ((fields & READS.product) === 0 || sameMatrices || sameDoubles(cached.mvp, mvp))
             && ((fields & READS.matrices) === 0 || sameMatrices)
             && ((fields & READS.units) === 0
                 || sameUnits(cached, scene.units, (fields & READS.colours) !== 0))
             && ((fields & READS.current) === 0 || sameCurrent(cached.current, scene.current))
-            && ((fields & READS.fog) === 0 || sameFog(cached.fog, scene.fogState))
-            && ((fields & READS.alpha) === 0 || cached.alphaReference === alphaReferenceOf(scene))
+            && ((fields & READS.fog) === 0 || sameFog(cached, scene.fogState))
+            && ((fields & READS.alpha) === 0 || sameDoubles(cached.alphaReference,
+                scene.alphaReference))
             && ((fields & READS.clipPlanes) === 0 || sameClipPlanes(cached, scene.clipPlanes))
             && ((fields & READS.lighting) === 0 || (!scene.lighting && !cached.lit))
             && cached.depthDirection === depthDirectionOf(scene) && cached.ySign === ySign
@@ -4334,33 +4379,22 @@ export function createGpuRenderer(services){
         block.set(current.secondary, o + UNIFORM.secondary);
         if (floats > UNIFORM.normal)
         {
-            const normalAt = o + UNIFORM.normal;
-            block[normalAt] = current.normal[0];
-            block[normalAt + 1] = current.normal[1];
-            block[normalAt + 2] = current.normal[2];
+            block.set(current.normal, o + UNIFORM.normal);
         }
         const texCoords = current.texCoords;
         const texCoordCount = floats > UNIFORM.texCoord
             ? Math.min(texCoords.length, VARYING_TEXCOORDS) : 0;
         for (let unit = 0; unit < texCoordCount; unit++)
         {
-            const coords = texCoords[unit];
-            const tcAt = o + UNIFORM.texCoord + unit * 4;
-            block[tcAt] = coords[0];
-            block[tcAt + 1] = coords[1] ?? 0;
-            block[tcAt + 2] = coords[2] ?? 0;
-            block[tcAt + 3] = coords[3] ?? 1;
+            block.set(texCoords[unit], o + UNIFORM.texCoord + unit * 4);
         }
         // With fog off too: a fragment program's fog option and a vertex program's fog
         // coordinate read them all the same.
         const fog = scene.fogState;
         block.set(fog.colour, o + UNIFORM.fogColor);
-        const fogAt = o + UNIFORM.fogParams;
-        block[fogAt] = fog.density;
-        block[fogAt + 1] = fog.start;
-        block[fogAt + 2] = fog.end;
-        block[fogAt + 3] = current.fogCoord;
-        block[o + UNIFORM.misc] = alphaReferenceOf(scene);
+        block.set(fog.params, o + UNIFORM.fogParams);
+        block.set(current.fogCoord, o + UNIFORM.fogParams + 3);
+        block.set(scene.alphaReference, o + UNIFORM.misc);
         const depthDirection = depthDirectionOf(scene);
         block[o + UNIFORM.misc + 2] = ySign;
         block[o + UNIFORM.misc + 3] = target.height;
@@ -4389,9 +4423,10 @@ export function createGpuRenderer(services){
             mvp: new Float64Array(16), floats,
             unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
             current: { color: new Float64Array(4), secondary: new Float64Array(4),
-                normal: new Float64Array(3), texCoords: [], fogCoord: 0, version: -1 },
-            fog: null, fogValues: { mode: 0, density: 0, start: 0, end: 0, colour: [],
-                fromCoordinate: false }, alphaReference: 0, depthDirection, block: slot,
+                normal: new Float64Array(3), texCoords: [], fogCoord: new Float64Array(1),
+                version: -1 },
+            fogParams: new Float64Array(3), fogColour: new Float64Array(4),
+            alphaReference: new Float64Array(1), depthDirection, block: slot,
             lit: false, clipPlanes: [], clipCount: 0, ySign, height: 0, upperLeft, zeroToOne };
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
@@ -4412,13 +4447,11 @@ export function createGpuRenderer(services){
         {
             (parts.texCoords[unit] ??= new Float64Array(4)).set(texCoords[unit]);
         }
-        parts.fogCoord = current.fogCoord;
+        parts.fogCoord.set(current.fogCoord);
         parts.version = current.version;
-        kept.fog = kept.fogValues;
-        const { colour } = kept.fogValues;
-        Object.assign(kept.fogValues, scene.fogState).colour = colour;
-        keepNumbers(kept.fogValues, 'colour', scene.fogState.colour);
-        kept.alphaReference = alphaReferenceOf(scene);
+        kept.fogParams.set(fog.params);
+        kept.fogColour.set(fog.colour);
+        kept.alphaReference.set(scene.alphaReference);
         kept.depthDirection = depthDirection;
         kept.block = slot;
         kept.lit = scene.lighting !== null;
@@ -5061,8 +5094,7 @@ export function createGpuRenderer(services){
         ofDraw.put(fragment ? fragment.version : 0);
         ofDraw.put(glsl ? glsl.id : 0);
         ofDraw.put(textNumber(scene.subroutines?.key ?? ''));
-        ofDraw.put(textNumber(glsl ? samplerSwizzlesOf(scene, glsl)
-            : fragment ? unitSwizzlesOf(scene, fragment.ir) : ''));
+        ofDraw.put(glsl || fragment ? texturesSampled(scene).number : 0);
         ofDraw.put(textNumber(topology === 'triangle-list' ? scene.polygonStipple?.key ?? '' : ''));
         ofDraw.put((scene.colourSum ? 1 : 0) | (scene.perBuffer ? 2 : 0)
             | (scene.lighting ? 4 : 0));
@@ -5368,9 +5400,12 @@ export function createGpuRenderer(services){
      * @param {boolean} writesDepth @param {BindPlan['textures'][number]} entry
      */
     const sampledTexture = (scene, executable, plan, target, writesDepth, entry)=>{
+        // Found as the draw's pipeline was (`pipelineOf`).
         let texture = entry.sampler !== undefined && executable
-            ? textureForSampler(scene, executable, entry)
-            : textureForBinding(scene, entry, plan.fragmentBlock);
+            ? sampledBy.textures[entry.sampler] ?? incompleteOf(entry)
+            : (plan.fragmentBlock ? sampledBy.textures[entry.unit]
+                : scene.units[samplerIndex(entry.binding)]?.texture)
+                ?? incompleteTexture(entry.cube);
         // Sampled while it is drawn into: GL leaves it undefined, and
         // WebGPU refuses the pass. The depth of a draw that writes no depth
         // is only read, which WebGPU allows as a read-only aspect of the
@@ -5841,30 +5876,18 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The texture one binding samples: under a fragment program, what the
-     * unit has bound for the target the instruction named, complete or not,
-     * because a program's sample of a unit with nothing there reads the
-     * incomplete texture's value; on the fixed path, the unit the scene
-     * enabled at that position.
+     * The complete texture a unit has bound for the target a fragment program's instruction names,
+     * enabled or not. An incomplete one samples (0, 0, 0, 1) in a fragment program, as in a GLSL
+     * one (ARB_fragment_program issue 23).
      *
      * @param {import('./pipeline.js').Scene} scene
-     * @param {{ binding: number, cube: boolean, rectangle?: boolean, unit: number }} entry
-     * @param {boolean} programFragment
-     * @returns {import('./objects.js').TextureObject}
+     * @param {{ unit: number, cube: boolean, rectangle: boolean }} sample
+     * @returns {import('./objects.js').TextureObject | null}
      */
-    const textureForBinding = (scene, entry, programFragment)=>{
-        if (programFragment)
-        {
-            const bound = scene.boundTextures[entry.unit];
-            const texture = entry.cube ? bound?.cube : entry.rectangle ? bound?.rectangle
-                : bound?.twoD;
-            // An incomplete texture samples (0, 0, 0, 1) in a fragment
-            // program, as in a GLSL one (ARB_fragment_program issue 23).
-            return texture && isTextureComplete(texture) ? texture
-                : incompleteTexture(entry.cube);
-        }
-        const position = samplerIndex(entry.binding);
-        return scene.units[position]?.texture ?? incompleteTexture(entry.cube);
+    const boundToUnit = (scene, sample)=>{
+        const held = scene.boundTextures[sample.unit];
+        const texture = sample.cube ? held?.cube : sample.rectangle ? held?.rectangle : held?.twoD;
+        return texture && isTextureComplete(texture) ? texture : null;
     };
 
     /**
@@ -5905,23 +5928,19 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The texture a GLSL program's sampler reads: what its uniform's unit
-     * has bound for the sampler's target, the incomplete texture's value
-     * when nothing complete is.
+     * The complete texture a GLSL program's sampler reads: what its uniform's unit has bound for
+     * the sampler's target.
      *
-     * @param {import('./pipeline.js').Scene} scene
-     * @param {any} executable
-     * @param {{ cube: boolean, sampler?: number, layout?: { viewDimension: string,
-     *     sampleType: string, multisampled: boolean } }} entry
-     * @returns {import('./objects.js').TextureObject}
+     * @param {import('./pipeline.js').Scene} scene @param {any} executable @param {number} index
+     * @returns {import('./objects.js').TextureObject | null}
      */
-    const textureForSampler = (scene, executable, entry)=>{
-        const sampler = executable.linked.samplers[/** @type {number} */ (entry.sampler)];
+    const boundToSampler = (scene, executable, index)=>{
+        const sampler = executable.linked.samplers[index];
         const unit = executable.ints[sampler.leaf.offset + sampler.element];
-        const bound = /** @type {Record<string, any> | undefined} */ (scene.boundTextures[unit]);
+        const held = /** @type {Record<string, any> | undefined} */ (scene.boundTextures[unit]);
         const target = boundTargetOf(sampler);
-        const texture = target ? bound?.[target] : null;
-        return texture && isTextureComplete(texture) ? texture : incompleteOf(entry);
+        const texture = target ? held?.[target] : null;
+        return texture && isTextureComplete(texture) ? texture : null;
     };
 
     /**
@@ -6217,7 +6236,7 @@ export function createGpuRenderer(services){
                 : builtin === 'gl_SecondaryColor' ? current.secondary
                     : builtin === 'gl_Normal' ? current.normal : builtin === 'gl_FogCoord' ? null
                         : current.texCoords[builtin.charCodeAt('gl_MultiTexCoord'.length) - 48];
-        gathering[at] = value ? value[0] : builtin === 'gl_FogCoord' ? current.fogCoord : 0;
+        gathering[at] = value ? value[0] : builtin === 'gl_FogCoord' ? current.fogCoord[0] : 0;
         gathering[at + 1] = value ? value[1] : 0;
         gathering[at + 2] = value ? value[2] : 0;
         gathering[at + 3] = builtin === 'gl_Normal' ? 0 : value ? value[3] : 1;
@@ -6246,16 +6265,15 @@ export function createGpuRenderer(services){
         {
             return 0;
         }
-        /** @type {number[]} */
-        const counts = [];
+        let fewest = Infinity;
         for (const attachment of bound.fbo.attachments.values())
         {
             if (attachment.kind === 'texture' && attachment.layered)
             {
-                counts.push(attachmentLayers(attachment));
+                fewest = Math.min(fewest, attachmentLayers(attachment));
             }
         }
-        return counts.length > 0 ? Math.max(1, Math.min(...counts)) : 0;
+        return fewest === Infinity ? 0 : Math.max(1, fewest);
     };
 
     /**
@@ -7742,7 +7760,7 @@ export function createGpuRenderer(services){
 
     /**
      * What a read of the framebuffer reads: the read framebuffer's read
-     * buffer, or the window's back buffer.
+     * buffer, or the window's back buffer. One record, filled again by the next.
      *
      * @param {DrawableSurfaces} surfaces @param {any} readFbo @param {Recording} recording
      * @returns {{ view: any, width: number, height: number, flipped: boolean } | null}
@@ -7750,8 +7768,7 @@ export function createGpuRenderer(services){
     const sourceOf = (surfaces, readFbo, recording)=>{
         if (!readFbo)
         {
-            return { view: surfaces.colour, width: surfaces.width, height: surfaces.height,
-                flipped: false };
+            return sourceIs(surfaces.colour, surfaces.width, surfaces.height, false);
         }
         const attachment = readFbo.attachments.get(readFbo.readBuffer);
         const image = attachment ? attachmentImage(attachment) : null;
@@ -7759,8 +7776,17 @@ export function createGpuRenderer(services){
         {
             return null;
         }
-        return { view: attachmentView(attachment, recording, false), width: image.width,
-            height: image.height, flipped: true };
+        return sourceIs(attachmentView(attachment, recording, false), image.width, image.height,
+            true);
+    };
+    const sourceNow = { view: /** @type {any} */ (null), width: 0, height: 0, flipped: false };
+    /** @param {any} view @param {number} width @param {number} height @param {boolean} flipped */
+    const sourceIs = (view, width, height, flipped)=>{
+        sourceNow.view = view;
+        sourceNow.width = width;
+        sourceNow.height = height;
+        sourceNow.flipped = flipped;
+        return sourceNow;
     };
 
     /**
@@ -8278,7 +8304,7 @@ export function createGpuRenderer(services){
         const count = countAwaited(recording);
         if (count)
         {
-            return count.then(()=>replay(recording, colour, shown, read));
+            return replayAfter(count, recording, colour, shown, read);
         }
         const show = shown ? showPipeline() : null;
         const listed = recording.pipelines;
@@ -8290,12 +8316,22 @@ export function createGpuRenderer(services){
         {
             if (!outcomes.has(listed.items[k]))
             {
-                return waitForPipelines(listed, k)
-                    .then(()=>submit(recording, colour, shown, show, read));
+                return submitAfter(waitForPipelines(listed, k), recording, colour, shown, show,
+                    read);
             }
         }
         return submit(recording, colour, shown, show, read);
     };
+
+    // Apart, as their closures would make a scope for every frame replayed.
+    /** @param {Promise<any>} count @param {Recording} recording @param {any} colour
+     * @param {any} shown @param {any} read */
+    const replayAfter = (count, recording, colour, shown, read)=>
+        count.then(()=>replay(recording, colour, shown, read));
+    /** @param {Promise<any>} made @param {Recording} recording @param {any} colour
+     * @param {any} shown @param {any} show @param {any} read */
+    const submitAfter = (made, recording, colour, shown, show, read)=>
+        made.then(()=>submit(recording, colour, shown, show, read));
 
     /**
      * @param {Recording} recording @param {any} colour @param {any} shown
@@ -8698,11 +8734,14 @@ export function createGpuRenderer(services){
             freeRecording(recording);
             return undefined;
         }
-        return copied().then(shot=>{
-            freeRecording(recording);
-            return shot;
-        });
+        return freedWith(copied(), recording);
     };
+    /** Apart, as its closure would make a scope for every frame with nothing copied out.
+     * @param {Promise<any>} shot @param {Recording} recording */
+    const freedWith = (shot, recording)=>shot.then(read=>{
+        freeRecording(recording);
+        return read;
+    });
 
     /**
      * Finish draws that need their submitted results before they can be released.
@@ -8982,13 +9021,13 @@ export function createGpuRenderer(services){
         glslUniforms: (plan, executable, scene, mvp)=>glslUniforms(scene.arena, plan,
             executable, scene, mvp).floats(),
         uniform: backend.uniformAddress,
-        textureForSampler: (scene, executable, entry)=>textureForSampler(scene, executable,
-            entry),
+        textureForSampler: (scene, executable, entry)=>boundToSampler(scene, executable,
+            entry.sampler) ?? incompleteOf(entry),
         textureFor: (texture, recording)=>textureFor(texture, recording),
         samplerFor: (texture, filtered, compared)=>samplerFor(texture, filtered, compared),
         uniformBlocksFor: (scene, executable, blocks, recording)=>uniformBlocksFor(scene,
             executable, blocks, recording),
-        samplerSwizzlesOf: (scene, executable)=>samplerSwizzlesOf(scene, executable),
+        samplerSwizzlesOf: scene=>texturesSampled(scene).swizzles,
         bufferFor: buffer=>bufferFor(buffer),
         dispatchAll: (recording, work)=>dispatchAll(recording, /** @type {any} */ (work)),
         diverge: (detail, severity)=>(severity === 'loss' ? lose(detail) : diverge(detail)),
@@ -9322,6 +9361,7 @@ export function createGpuRenderer(services){
                 height: source.height, format: source.view.format,
                 mipLevel: attachment?.kind === 'texture' ? attachment.level : 0,
                 layer: attachment?.kind === 'texture' ? attachment.face : 0 };
+            const { flipped } = source;
             const swapped = read.format === COLOUR_FORMAT;
             if (!swapped && read.format !== TEXTURE_FORMAT)
             {
@@ -9342,7 +9382,7 @@ export function createGpuRenderer(services){
                     {
                         continue;
                     }
-                    const line = source.flipped ? y : taken.height - 1 - y;
+                    const line = flipped ? y : taken.height - 1 - y;
                     for (let column = 0; column < width; column++)
                     {
                         const x = rect.x + column;
@@ -9590,6 +9630,7 @@ export function createGpuRenderer(services){
         diagnostics: ()=>({
             ...stats,
             pipelinePart: { ...stats.pipelinePart, held: drawPipelines.held() },
+            texturesPart: { ...sampledCounts },
             pipelineWaits: pipelineWaits.report(),
             // Texels and blocks moved into the run's cache while undrawn, and taken back.
             spills: texelStore.cached ? { ...levelSpill.figures(), store: texelStore.figures() }

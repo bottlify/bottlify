@@ -161,3 +161,21 @@ test('a rep movs or stos of a count its block set leaves what the interpreter le
     assert.ok(faults > 5, `${faults} programs end at a fault`);
     assert.ok(translated > 150, `${translated} programs ran translated code`);
 });
+
+test('a string compare answers in ecx: a rep movs after it takes that, not a count set', async()=>{
+    // pcmpistri xmm0, xmm0, 0x0c and pcmpestri of three elements: found at once, ecx 0.
+    const compares = [[0x66, 0x0f, 0x3a, 0x63, 0xc0, 0x0c],
+        [0xb8, ...le(3), 0xba, ...le(3), 0x66, 0x0f, 0x3a, 0x61, 0xc0, 0x0c]];
+    for (const compare of compares)
+    {
+        // mov ebx, 200; L: mov ecx, 8; the compare; mov esi; mov edi; rep movsb; dec ebx; jnz L
+        const turn = [0xb9, ...le(8), ...compare, 0xbe, ...le(DATA), 0xbf, ...le(DATA + 0x100),
+            0xf3, 0xa4, 0x4b];
+        const code = [0xbb, ...le(200), ...turn, 0x75, -(turn.length + 2) & 0xff, 0xf4];
+        const [interpreted, ran] = [await runProgram(code, 1, { translate: false }),
+            await runProgram(code, 1, {})];
+        assert.equal(interpreted.registers.edi, DATA + 0x100, 'nothing copied');
+        assert.deepEqual({ ...ran, translated: 0 }, interpreted);
+        assert.ok(ran.translated > 0);
+    }
+});

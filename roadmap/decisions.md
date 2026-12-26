@@ -1893,7 +1893,10 @@ those is a stack's: a page pinned stays where it lies, and each stack is looked 
 (`holdStack`). One that lies elsewhere than at its place in the run, as where another space had the
 place first, or could not be pinned, has every store through esp tested for the process whenever a
 page is away (`stackAstray`); the plain store would go to whoever has the place. What is left is an
-access off esp past its own stack's ends, a fault of the program's (A285). *2026-12-25.*
+access off esp past its own stack's ends, a fault of the program's (A285). *2026-12-25.* A stack
+past the last place of the run has none, so every store through esp is tested from then on, whether
+a page is away or not. Stacks are pinned up to half of the RAM together: one past that is paged as
+any memory, its stores tested, where pinning more than all of it never ended. *2026-12-26.*
 
 **B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
 day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
@@ -3190,7 +3193,18 @@ for a period ([the page](https://learn.microsoft.com/en-us/windows/win32/api/tim
 Here both, GetTickCount64 and the shared page's count are whole milliseconds of the clock
 QueryPerformanceCounter reads: no program can count on a coarse one, and a game that times its
 frames by either runs smoother. Look again at a program that breaks on it, one that waits for equal
-answers in a row. *2026-12-22.*
+answers in a row. *2026-12-22.* A wait or a timer of n milliseconds is over n after the last whole one of
+the same clock (`dueAfter`): Windows adds a relative time to the system clock's, which moves in
+ticks, and looks for what is over [at a tick](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/timer-accuracy).
+The system time moves at the same ticks. By timeGetTime and GetSystemTimeAsFileTime a wait is
+never short; by QueryPerformanceCounter it may be, by less than a
+millisecond, as [Sleep's page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
+allows. Rounded up instead, each was n + 1: a limiter on Sleep(16) drew 59 frames a second, not 62.
+Where the clock is behind the
+host's after a stall it catches up in the program's waits, but by more than a millisecond only
+once the event loop has had a turn since the program ran: an answer already on its way ends a wait
+before its time-out does. One that takes the host longer than that turn may still come after it.
+*2026-12-26.*
 
 **A314. Sleep(0) gives its turn to any thread ready, one of lower priority too, on every Windows.**
 [Its page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep) says so
@@ -3478,8 +3492,9 @@ for a long time next to nothing ran on it, nor the threads that live there: a hu
 second keeps it, a millisecond does not. It went at first when all were seldom busy at once, and a
 game's main thread that filled one lost it every half minute, a second of slow frames each time,
 while the process's own played the graphics between turns. A thread an affinity mask binds gets its
-own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins without a call into the host cannot be told from one that computes: it
-may have one opened for nothing, and the report names it. The share and the count of windows
+own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins on a word without a call into the host is told from one that
+computes where A365 proves it, and none is opened for it; one whose loop calls, writes or reads the
+time is not, may have one opened for nothing, and the report names it. The share and the count of windows
 (`NEED_RULE`) are chosen and not measured yet. *2026-12-24.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
@@ -3645,11 +3660,34 @@ peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and
 gives up: beside a child the first program shares its thread with what the child asks of the run's
 system, as with 1. A process is not moved once it runs. *2026-12-25.*
 
-**A364. An ended thread's context is refused whole.** GetThreadContext and SetThreadContext of a
+**A365. A thread proved to do nothing but wait for another's write gives its turn, as by Sleep(0).**
+A loop of three instructions round a word, in a thread above the one that is to write it, ran its
+turns out while the writer stood ready, and that one ran only as one passed over for four seconds.
+On Windows' second processor both run at once. So at the end of a turn run out beside a ready
+thread, up to 64 instructions more are run one by one: back at the same one with the same registers
+and flags, nothing written, no clock read, no call, no x87 or vector work, the loop can end by
+another's write alone, and the thread stands aside for any that is ready until one of them had a
+turn (A314). It is a proof and no share of time: one that computes is never taken for it, at any
+priority, and is looked at once in 16 turns. A `cmpxchg` that found another value, an `xchg` or a
+`lock bts` that wrote back what was there changed nothing; a plain store counts as a write though it
+be of the same value. Left as they were: a loop that calls, as a call writes the stack, or reads the
+time in KUSER_SHARED_DATA; a thread inside a routine of ours that runs unbroken; one that spins on
+another executor than the process's own. *2026-12-26.*
+
+**A369. A `_locale_t` of a named locale is its page's, and the functions that take one mostly the
+C locale's.** `_create_locale` describes a locale named by language, country and page as its
+runtime does: the page, the longest character, each byte's class and case, the names. A program
+compiled against the headers reads those in place. Of the functions given one, `_wcstombs_l`,
+`_mbstowcs_l` and their `_s` forms convert by its page; the others answer as in the C locale - a
+decimal point, English dates, order by number - and that is said as the object is made. `setlocale`
+still takes "C" alone: it would turn every printf of the process. The names are the platform's
+English ones, which part from Windows' in a few countries (Turkey, Korea). *2026-12-26.*
+
+**A367. An ended thread's context is refused whole.** GetThreadContext and SetThreadContext of a
 thread that has ended answer ERROR_GEN_FAILURE for its debug registers alone too, as for the
 rest. Chosen by likeness: no test of Wine's says what Windows does there. *2026-12-25.*
 
-**A363. A rich edit's formats are kept and answered, and not drawn.** What a program sets of
+**A368. A rich edit's formats are kept and answered, and not drawn.** What a program sets of
 characters and paragraphs (EM_SETCHARFORMAT, EM_SETPARAFORMAT, EM_SETFONTSIZE) follows the text and is
 answered back as Windows answers it, and the links of EM_AUTOURLDETECT are found; the control still
 draws all its text in its one font, from the left. What an RTF stream says of formats is read past.

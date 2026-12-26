@@ -435,7 +435,19 @@ export function virtualPacing({ macrotask, clock }){
         yield: pending=>(coming.length > 0 && coming[0].due <= clock.now() ? landed()
             : paced.yield(pending)),
         resumed: paced.resumed,
-        async wait({ deadlineMs }){
+        async wait({ deadlineMs, wakes }){
+            // A call let look as the turn ended may have its answer already, on its way
+            // through promises: it ends this wait before it began, as it does a sleep.
+            let woken = false;
+            const wake = ()=>{
+                woken = true;
+            };
+            wakes.forEach(one=>one.then(wake, wake));
+            await macrotask();
+            if (woken)
+            {
+                return;
+            }
             const at = clock.now();
             const fetch = coming.length > 0 ? Math.max(0, coming[0].due - at) : Infinity;
             clock.leap(Math.min(deadlineMs ?? IDLE_LOOK_MS, IDLE_LOOK_MS, fetch));
@@ -474,9 +486,18 @@ export { jumpBytes, relocatablePrefix };
  * the heap's span. */
 const STACKS_FLOOR = 0x04000000;
 
+/** The room for the stacks of the other threads; one it has no room for comes from the heap's
+ * span (`lendStacks`). */
+const STACK_POOL_BYTES = 0x01000000;
+
 /** Where the heap's arena begins under such an image: as low as may be, as a program's memory
  * is found by a constant only in the first of its addresses (`flatBytesOf`). */
-const HEAP_FLOOR = 0x08000000;
+const HEAP_FLOOR = STACKS_FLOOR + STACK_POOL_BYTES;
+
+/** The most stack the first thread gets, and another that asks for none: each is held in RAM
+ * whole. One asked for by its size is given that. */
+const MAIN_STACK_MOST = 0x01000000;
+const THREAD_STACK_MOST = 0x00400000;
 
 /**
  * Where a large-address-aware 32-bit process's space ends on a 64-bit Windows:
@@ -508,17 +529,20 @@ const INCREASED_USER_VA_TOP = 0xbfff0000;
  *
  * @param {number} imageEnd  One past the last byte of the program's image.
  * @param {number} [imageBase]  Where it starts.
+ * @param {number} [stackReserve]  Its SizeOfStackReserve: a first stack that lies in the pool
+ *     moves the heap up, so the other threads have the same room.
  * @returns {{ moduleBase: number, stackPoolBase: number, heapBase: number }}
  */
-export function spaceAbove(imageEnd, imageBase = 0){
+export function spaceAbove(imageEnd, imageBase = 0, stackReserve = 0){
     const granule = 0x00100000;
     const lowest = 0x02000000;
-    const shift = imageBase >= HEAP_FLOOR ? 0
+    const heap = HEAP_FLOOR + Math.ceil(mainStackIn(stackReserve) / granule) * granule;
+    const shift = imageBase >= heap ? 0
         : Math.max(0, Math.ceil(imageEnd / granule) * granule - lowest);
     return {
         moduleBase: lowest + shift,
         stackPoolBase: STACKS_FLOOR + shift,
-        heapBase: HEAP_FLOOR + shift,
+        heapBase: heap + shift,
     };
 }
 
@@ -542,10 +566,22 @@ export function stackReserveOf(reserve){
 }
 
 /**
+ * What the first thread's stack takes of the pool: nothing where it fits under the default
+ * initial stack pointer.
+ *
+ * @param {number} reserve  The image's SizeOfStackReserve.
+ */
+function mainStackIn(reserve){
+    const asked = Math.max(reserve >>> 0, 0x10000);
+    return asked <= DEFAULT_INITIAL_STACK - (DEFAULT_THUNK_BASE + DEFAULT_THUNK_CAPACITY) ? 0
+        : Math.min(Math.ceil(asked / 0x10000) * 0x10000, MAIN_STACK_MOST);
+}
+
+/**
  * Where the first thread's stack goes. Under the default initial stack pointer
  * when what the image was linked to reserve fits between the stub table and
  * it; otherwise at the bottom of the stack pool, the size the image asked for
- * (on a 64 KiB granule, capped at a quarter of the pool), with the pool for
+ * (on a 64 KiB granule, at most `MAIN_STACK_MOST`), with the pool for
  * the other threads starting above it. Clamping to the low span instead hands
  * a program linked for eight megabytes less than two, and the first deep call
  * walks off the stack's bottom -- through the stub table and below it -- with
@@ -558,12 +594,11 @@ export function stackReserveOf(reserve){
  *   `initialStack` undefined keeps the processor's default.
  */
 export function placeMainStack(reserve, poolBase, poolSize){
-    const asked = Math.max(reserve >>> 0, 0x10000);
-    if (asked <= DEFAULT_INITIAL_STACK - (DEFAULT_THUNK_BASE + DEFAULT_THUNK_CAPACITY))
+    const size = mainStackIn(reserve);
+    if (size === 0)
     {
         return { initialStack: undefined, poolBase, poolSize };
     }
-    const size = Math.min(Math.ceil(asked / 0x10000) * 0x10000, Math.floor(poolSize / 4));
     return { initialStack: poolBase + size, poolBase: poolBase + size, poolSize: poolSize - size };
 }
 
@@ -1586,7 +1621,8 @@ async function buildApp(options){
     /** The machine every image mapped into the process must be (`parsePe`). */
     const processBits = long ? 64 : 32;
     const { moduleBase: MODULE_BASE, stackPoolBase: STACK_POOL_START, heapBase: HEAP_BASE }
-        = spaceAbove(mainImage.imageBase + mainImage.sizeOfImage, mainImage.imageBase);
+        = spaceAbove(mainImage.imageBase + mainImage.sizeOfImage, mainImage.imageBase,
+            mainImage.stackReserve);
     // `options.memorySize` is the program's RAM: a limit on what it is given in all, not
     // its address space. The address space is Windows's: 2 GiB, and for a program
     // linked /LARGEADDRESSAWARE 4 GiB under WOW64 or 3 GiB on a 32-bit Windows
@@ -1613,16 +1649,14 @@ async function buildApp(options){
     // libraries are mapped into and below the heap, because a stack of the size
     // a program was linked for is a megabyte or more and the megabyte under the
     // image will not hold several of them.
-    const STACK_POOL_WHOLE = HEAP_FLOOR - STACKS_FLOOR;
-    const mainStack = placeMainStack(mainImage.stackReserve, STACK_POOL_START, STACK_POOL_WHOLE);
+    const mainStack = placeMainStack(mainImage.stackReserve, STACK_POOL_START,
+        HEAP_BASE - STACK_POOL_START);
     const STACK_POOL_BASE = mainStack.poolBase;
     const STACK_POOL_SIZE = mainStack.poolSize;
     // What each of them gets: what the image was linked to expect, floored so a
     // program that asks for almost nothing still has room to make a call, and
-    // capped so that a program asking for an enormous stack cannot leave the
-    // pool with room for only one thread.
-    const threadStackSize = Math.min(stackReserveOf(mainImage.stackReserve),
-        Math.floor(STACK_POOL_WHOLE / 16));
+    // capped, as every thread's is held in RAM whole.
+    const threadStackSize = Math.min(stackReserveOf(mainImage.stackReserve), THREAD_STACK_MOST);
     // A program linked /LARGEADDRESSAWARE is given addresses past 2 GiB: up to
     // 4 GiB on a 64-bit Windows, up to 3 GiB on a 32-bit one, taken as started
     // with /3GB (`roadmap/decisions.md` A287). Any other stays below, where it may
@@ -1919,6 +1953,7 @@ async function buildApp(options){
     // Where the counters stood when the frame being measured began.
     const retiredAtFrameStart = { value: 0 };
     const interpretedAtFrameStart = { value: 0 };
+    const modulesAtFrameStart = { value: 0 };
     const translateAtFrameStart = { value: 0 };
     const exitsAtFrameStart = { value: 0 };
     const writtenAtFrameStart = { value: 0 };
@@ -2239,6 +2274,11 @@ async function buildApp(options){
 
     /** Makes a fetch, or on the virtual clock has it take its time (`virtualPacing`). */
     let fetchedBy = (/** @type {() => Promise<any>} */ make)=>make();
+    // The blocks' room is made of the program's own pages where they fill the bottle, and none
+    // of them goes while the thread that asks stands in its section: asked for outside it. The
+    // caller waits for a promise, so it holds nothing of the program's memory over this.
+    /** @type {<T>(work: () => T) => T} */
+    let outsideFrames = work=>work();
     // What the volume's reader calls for blocks a read found absent, kept so a
     // reader outside win32 -- DirectMusic's loader -- can wait for them too.
     const fetchBundleBlocks = (/** @type {any[]} */ needed)=>{
@@ -2284,7 +2324,8 @@ async function buildApp(options){
             // A page shows that a stall is the bundle arriving, not the game.
             events.emit('bundle-fetching', { fetching: true });
         }
-        return fetchedBy(()=>/** @type {any} */ (blocks).fetch(needed)).finally(()=>{
+        return fetchedBy(()=>outsideFrames(()=>
+            /** @type {any} */ (blocks).fetch(needed))).finally(()=>{
             // What the bundle's ranges have spanned, as they stand once the wait is over.
             bundleFigures?.set(0, 1, blocks?.ranges().bytes ?? 0);
             fetching--;
@@ -2310,7 +2351,8 @@ async function buildApp(options){
         callerImage, dataFiles, deviceCursor, display, dllNotifications,
         engineCode, events, exitsAtFrameStart, fetchBundleBlocks, findModule, foreground, framed,
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
-        interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
+        interpretedAtFrameStart, modulesAtFrameStart,
+        journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
         programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
         showCursor,
@@ -2372,6 +2414,7 @@ async function buildApp(options){
      * @type {Map<number, import('./layers/cpu/engine.js').TranslatorPort>} */
     const lentTranslators = new Map();
     const memory = core.api('memory');
+    outsideFrames = memory.outsideFrames;
     const kernel = core.api('kernel');
     const loader = core.api('loader');
     const win32 = core.api('win32');
@@ -3755,17 +3798,20 @@ function refuseNoSpace(options){
 /** What a 32-bit program addresses of its own: the user half of its 4 GiB. */
 const GUEST_SPACE = 2 ** 31;
 
-/** The RAM below the homes of a flat process's memory, a quarter of a smaller bottle's: Cellar
- * keeps it for what never moves, as the translator's tables. */
-const HOMES_AT = 128 << 20;
+/** The smallest bottle whose RAM has places enough for a program's memory (`flatBytesOf`): where
+ * they begin in it is Cellar's to say (`run.window`). */
+const FLAT_LEAST = 512 << 20;
+
+/** Where a program moved from the heap's span ends at most (`programImage`): a larger one moves
+ * everything above it, and gains nothing. */
+const MOVED_IMAGE_END = 0x08000000;
 
 /**
  * How many bytes of a 32-bit process's memory a bottle of `hot` bytes is asked to give each a
  * place of its own, so code finds it by a constant (`flatSpace`): all a program addresses, or
- * none. The places are the bottle's RAM, allocations begin at `HEAP_FLOOR`, and places for a part
- * of a program are worth nothing: a region whose accesses go both ways reads the table for all.
- * None either where the engine writes every page a memory grows by and counts each buffer of it
- * whole: places make a memory long (`roadmap/decisions.md` A340).
+ * none. The places are the bottle's RAM, too few below 512 MiB: a region whose accesses go both
+ * ways reads the table for all. None either where the engine writes every page a memory grows by
+ * and counts each buffer of it whole: places make a memory long (`roadmap/decisions.md` A340).
  *
  * @param {number} hot @param {boolean} [byLength]  the engine pays for a memory's length
  */
@@ -3774,10 +3820,8 @@ export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
     {
         return 0;
     }
-    const homes = Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
     // Past 4 GiB every address would be a memory64's.
-    return hot <= 2 ** 32 && (homes === GUEST_SPACE || homes - HEAP_FLOOR >= hot / 2)
-        ? GUEST_SPACE : 0;
+    return hot >= FLAT_LEAST && hot <= 2 ** 32 ? GUEST_SPACE : 0;
 }
 
 /** What the run's cache keeps of a bottle a program fills: Doom 3 has 1.5 MB of translations live
@@ -3848,7 +3892,7 @@ export async function runMemoryOf(options){
 function programImage(executable){
     const image = parsePe(executable, { wide: true });
     if (image.bits === 32 && image.relocatable && image.dynamicBase
-        && image.imageBase >= HEAP_FLOOR && 0x00400000 + image.sizeOfImage <= HEAP_FLOOR)
+        && image.imageBase >= HEAP_FLOOR && 0x00400000 + image.sizeOfImage <= MOVED_IMAGE_END)
     {
         return { ...image, imageBase: 0x00400000, moved: true };
     }

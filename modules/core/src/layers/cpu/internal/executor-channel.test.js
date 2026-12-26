@@ -12,7 +12,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openWords } from '@bottlify/cellar';
+import { createDoorbell, doorbellBytes, openDoorbell, openWords, serveWhileWaiting }
+    from '@bottlify/cellar';
 import { BUSY_BESIDE, Bell, SPARE_SPIN_MS, SPIN_MS, lookFor } from './executor-channel.js';
 import { createBell } from './executor.js';
 import { testRun } from '../testing.fixture.js';
@@ -57,5 +58,29 @@ test('the bell is Cellar words in the run\'s memory, each side\'s store seen by 
     const seen = bell.rung();
     bell.ring();
     assert.equal(worker.load(Bell.RUNG), (seen + 1) | 0);
+    testRun.give(bell.placed.at);
+});
+
+test('a thread that serves the bell in a wait of its own leaves the words beside it alone', ()=>{
+    const bell = createBell(testRun);
+    const unserve = serveWhileWaiting(()=>false, { bell: bell.memory });
+    const at = testRun.place(doorbellBytes());
+    const other = openDoorbell(createDoorbell({ memory: testRun.memory, at }));
+    for (const said of [true, false])
+    {
+        bell.goOn(said);
+        let seen = null;
+        const look = serveWhileWaiting(()=>{
+            seen ??= bell.words.load(Bell.GO_ON);
+            return false;
+        });
+        other.wait(other.seen(), 5);
+        look();
+        assert.equal(seen, said ? 1 : 0, 'as an executor reads it meanwhile');
+        assert.equal(bell.words.load(Bell.GO_ON), said ? 1 : 0, 'and after');
+    }
+    assert.equal(bell.words.load(Bell.RUNNING), 0);
+    unserve();
+    testRun.give(at);
     testRun.give(bell.placed.at);
 });

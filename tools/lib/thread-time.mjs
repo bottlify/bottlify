@@ -12,7 +12,7 @@
  */
 
 /** Functions that sleep in `Atomics.wait`, by their file. */
-export const SLEEPS = new Set(['sleepFor bell.js', 'sleepOnce bell.js', 'pause bell.js',
+export const SLEEPS = new Set(['sleepIn bell.js', 'sleepOnce bell.js', 'pause bell.js',
     'await claims.js']);
 /** Functions that look at a word in a loop before they sleep, or instead. */
 export const SPINS = new Set(['waitFor bell.js']);

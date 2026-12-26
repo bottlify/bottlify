@@ -67,7 +67,7 @@ import {
     planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
     registersChanged,
     stackWindow,
-    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
+    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedOpen,
 } from './memory.js';
 import { RegisterValues } from './register-values.js';
 import { KeptList, emptyPlaces } from '../kept-list.js';
@@ -1831,7 +1831,7 @@ const TAIL_WORDS = 5;
 const FIX_AT = 0, FIX_KIND = 1, FIX_HOW = 2, FIX_POINT = 3, FIX_BLOCK = 4, FIX_SITE = 5;
 const FIX_WORDS = 6;
 const FIX_EXIT = 0, FIX_LOAD = 1, FIX_STORE = 2, FIX_OPEN = 3, FIX_KINDS = 4, FIX_RECORD = 5;
-const FIX_FRAMES = 6, FIX_FIXED = 7, FIX_STACK = 8, FIX_DELTA = 9, FIX_BASES = 10;
+const FIX_FRAMES = 6, FIX_FIXED = 7, FIX_STACK = 8, FIX_DELTA = 9, FIX_BASES = 10, FIX_MMX = 11;
 /** All the registers, or those the parameters do not carry; the x87's; the record's fields and
  * the flags word; past the kinds' own stores (`storeCarriedState`); a stack check's window
  * at the function's entry, at a proof, or back from a guest call. */
@@ -2413,8 +2413,10 @@ export class RegionEmitter extends Reused {
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
         this.hasFixedOperands = !(frameFallback & 2) && (this.frames !== null ? this.use.fixed
-            : this.layout.runBase !== undefined && this.use.fixedReads >= FIXED_READS
-                && readsWrapped(context));
+            : this.layout.runBase !== undefined && readsWrapped(context)
+                // Each case of a switch reads its own word of the table (`fixedOpen`).
+                && (this.use.fixedReads >= FIXED_READS
+                    || this.use.switches && this.width.bits === 32));
         this.stackLowOffset = 0;
         this.stackHighOffset = 0;
         this.stackProofs = u8Table(this.region.blocks.length);
@@ -3918,24 +3920,15 @@ export class RegionEmitter extends Reused {
 
     /**
      * What lives in the state block alone, a transfer's callee loading it from
-     * there: the vector registers written and the x87 block. At a guest call
-     * (`site`) the vector registers wait for the whole body, as
-     * `storeUncarriedState`'s do.
+     * there: the vector registers written and the x87 block. The registers wait
+     * for the whole body, as `storeUncarriedState`'s do: a way out in a loop has
+     * what the loop writes in code emitted after it.
      *
      * @param {CallSite} [site]
      */
     storeMemoryState(site){
         const { b, layout } = this;
         this.deferred.push(b.length, FIX_STORE, X87_REGS, site);
-        if (site === undefined && this.xmmWritten.size)
-        {
-            for (let k = 0; k < this.xmmWritten.size; k++)
-            {
-                const index = this.xmmWritten.registers[k];
-                atState(this.context, b).localGet(this.xmmLocal(index))
-                    .storeV128At(layout.xmm + index * 16);
-            }
-        }
         if (this.x87.active && this.x87.hasMmx)
         {
             // A region of both classes: the eight registers are one set with two
@@ -3949,17 +3942,9 @@ export class RegionEmitter extends Reused {
             this.storeMixedRegisters();
             return;
         }
-        if (this.mmWritten.size > 0)
+        if (this.mmLocals.size > 0)
         {
-            // What this run wrote, of the registers the region writes.
-            x87DropExact(this, false, true);
-            for (let k = 0; k < this.mmWritten.size; k++)
-            {
-                const index = this.mmWritten.registers[k];
-                // A register written on another path still holds its incoming bytes.
-                atState(this.context, b).localGet(this.mmLocal(index))
-                    .storeAt('i64', layout.x87 + index * 16);
-            }
+            this.deferred.push(b.length, FIX_MMX);
         }
         if (this.x87.active)
         {
@@ -3980,6 +3965,22 @@ export class RegionEmitter extends Reused {
             b.if(EMPTY);
             atState(this.context, b).i32const(0).storeAt('i32_8', layout.x87Empty);
             b.end();
+        }
+    }
+
+    /** The MMX registers the region writes, of a region with no x87 code. */
+    fillMmx(){
+        if (this.mmWritten.size === 0)
+        {
+            return;
+        }
+        x87DropExact(this, false, true);
+        for (let k = 0; k < this.mmWritten.size; k++)
+        {
+            const index = this.mmWritten.registers[k];
+            // A register written on another path still holds its incoming bytes.
+            atState(this.context, this.b).localGet(this.mmLocal(index))
+                .storeAt('i64', this.layout.x87 + index * 16);
         }
     }
 
@@ -4153,6 +4154,9 @@ export class RegionEmitter extends Reused {
                     break;
                 case FIX_BASES:
                     this.fillBases();
+                    break;
+                case FIX_MMX:
+                    this.fillMmx();
                     break;
                 case FIX_DELTA:
                     this.fillStackDelta();
@@ -4663,7 +4667,7 @@ export class RegionEmitter extends Reused {
             }
             x87StoreRegisters(this, written);
         }
-        if (site !== undefined && how & X87_REGS && this.xmmWritten.size > 0)
+        if (how & X87_REGS && this.xmmWritten.size > 0)
         {
             // `storeMemoryState`'s vector registers.
             for (let k = 0; k < this.xmmWritten.size; k++)
@@ -6916,7 +6920,6 @@ export class RegionEmitter extends Reused {
         this.blockIndex = index;
         this.startBytes(index);
         this.at = -1;
-        forgetAligned();
         // Until the next block starts, what is written is this block's: its
         // instructions and its ways out.
         this.b.written = this.blockWrites[index] ??= localSet();
@@ -7532,6 +7535,8 @@ export class RegionEmitter extends Reused {
      * @param {import('./memory.js').AccessSlots | null} plan
      */
     emitInstructions(block, index, plan){
+        // By copy of the block: one's tests are not run where another is entered.
+        forgetAligned();
         const windows = plan instanceof WindowPlan ? plan : null;
         windows?.begin(index);
         this.emitting = this.kept.emitting;
@@ -7850,8 +7855,8 @@ export class RegionEmitter extends Reused {
         if (table === undefined || next.instructions.length !== 1 || this.width.bits !== 32
             || this.x87.active || this.context.precise === true || !readsWrapped(this.context)
             || branch?.op !== 'ja' || compare?.op !== 'cmp'
-            || table.address + 4 * table.entries.length > fixedEnd(this)
-        || this.layout.space !== undefined)
+            || this.layout.space !== undefined
+            || !fixedOpen(this, table.address + 4 * table.entries.length))
         {
             return false;
         }

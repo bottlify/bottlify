@@ -355,6 +355,14 @@ const EMITTED = {
     302: '33c0b4116ae1d266',
     // A region's copies look at the x87 top before they go back into it.
     311: '4f9a2de6d64d4681',
+    // A way out in a loop stores the vector registers the loop writes after it.
+    312: '2daa6d8ea17b927b',
+    // A string compare's answer in ecx is a register written; a pushad moves the stack window.
+    313: '56f17f80f68cc7ee',
+    // Each copy of a loop's body tests its vectors' alignment; a predicted call meets a copy.
+    314: 'd9345f0919701747',
+    // An import's slot and a switch's table are looked at in flat code; none is in these images.
+    315: 'd9345f0919701747',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };
@@ -563,6 +571,29 @@ function digest(){
         ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
         code: [0x8b, 0x44, 0x24, 8, 0x8b, 0x4c, 0x24, 12, 0x0f, 0xa3, 0x81, 0x20, 5, 0, 0, 0xf4],
     }).wasm);
+    // A callee formed into a loop, whose ret may leave it, before the loop writes a vector
+    // register, xmm0 and mm0: call +n; paddd; dec ebx; jnz back; hlt; the callee: inc eax; ret.
+    for (const add of [[0x66, 0x0f, 0xfe, 0xc1], [0x0f, 0xfe, 0xc1]])
+    {
+        const loop = [0xe8, add.length + 4, 0, 0, 0, ...add, 0x4b];
+        hash.update('ret in a loop:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+            ramSize: 2 << 20, hash: true, callReturn: true, form: { formDepth: 2 },
+            code: [...loop, 0x75, 0xfe - loop.length, 0xf4, 0x40, 0xc3] }).wasm);
+    }
+    // A string compare that answers in ecx, between a count set there and the rep that takes it:
+    // mov ecx, 8; pcmpistri xmm0, xmm0, 0x0c; rep movsb; hlt.
+    hash.update('compared in ecx:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, code: [0xb9, 8, 0, 0, 0, 0x66, 0x0f, 0x3a, 0x63, 0xc0, 0x0c, 0xf3, 0xa4,
+            0xf4] }).wasm);
+    // In a loop written more than once, off a boundary or on one, at 64 bits:
+    // 1: movaps xmm1, [rax]; movaps [rax+32], xmm1; add rax, 16; dec ecx; jnz 1b; hlt.
+    hash.update('aligned in a loop:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, bits: 64, code: [0x0f, 0x28, 0x48, 0, 0x0f, 0x29, 0x48, 0x20,
+            0x48, 0x83, 0xc0, 0x10, 0xff, 0xc9, 0x75, 0xf0, 0xf4] }).wasm);
+    // A push past a pushad, across a frame's start where the block is entered just above one, its
+    // stack untested: pushad; push ecx; pop ebx; popad; hlt.
+    hash.update('past a pushad:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        looseStacks: true, ramSize: 2 << 20, code: [0x60, 0x51, 0x5b, 0x61, 0xf4] }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 

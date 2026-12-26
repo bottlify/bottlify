@@ -34,6 +34,7 @@ import { forwarded, wholeAddress } from '../common/pointers.js';
 import { createDeadlines } from '../../../system/deadlines.js';
 import { ENDED, JOB_TRAP_BYTES, RAN, RUN, jobLoopCode, waitLoopCode, writeJob }
     from '../common/job-loop.js';
+import { dueAfter } from '../../../system/guest-time.js';
 
 /** A pool this size runs more callbacks at once than a program has reason to ask for. */
 const MAX_THREADS = 32;
@@ -605,11 +606,11 @@ export function createThreadPool(host){
             fire(timer);
             if (period > 0)
             {
-                kernel.armTimer(timer.clock, now + period, period, ()=>fire(timer));
+                kernel.armTimer(timer.clock, dueAfter(now, period), period, ()=>fire(timer));
             }
             return;
         }
-        kernel.armTimer(timer.clock, now + due, period, ()=>fire(timer));
+        kernel.armTimer(timer.clock, dueAfter(now, due), period, ()=>fire(timer));
     };
 
     /**
@@ -797,7 +798,7 @@ export function createThreadPool(host){
     const startTimeout = wait=>{
         if (wait.timeout !== INFINITE && wait.home)
         {
-            wait.home.deadlines.move(wait.id, kernel.timeNow() + wait.timeout);
+            wait.home.deadlines.move(wait.id, dueAfter(kernel.timeNow(), wait.timeout));
         }
     };
 
