@@ -10,6 +10,7 @@
  */
 
 import { rustEmitterBy } from './emit-rust-regions.js';
+import { NONE_WRITTEN } from './wasm/encoder.js';
 import { RUNTIME_HELPERS, kindOfRoutine, routineKinds } from './helpers.js';
 
 /** @typedef {import('./region.js').Region} Region */
@@ -145,8 +146,56 @@ export function tellRegion(region, exports, view, bytes){
     return { from, count, length };
 }
 
+/** What a function's words are, from the answer's sixteenth. */
+const FUNCTIONS = 16, FUNCTION_WORDS = 8;
+
+/** Numbers of the memory as a list: `Array.from` makes an object of each on the way.
+ * @param {Uint8Array | Uint32Array} from @param {number} at @param {number} length */
+function listed(from, at, length){
+    const out = new Array(length);
+    for (let k = 0; k < length; k++)
+    {
+        out[k] = from[at + k];
+    }
+    return out;
+}
+
+/**
+ * Puts the functions of the region the Rust emitted last into a module built here: their indices,
+ * the region's own and its copies', -1 without `two`.
+ * @param {any} context @param {ReturnType<typeof import('./emit-rust.js').createRustEmitter>} rust
+ * @param {Uint32Array} view  its memory @param {boolean} two
+ */
+export function takeFunctions({ m, regionType, hash }, { words, bytes }, view, two){
+    const take = (/** @type {number} */ k, /** @type {number | undefined} */ at)=>{
+        const own = FUNCTIONS + FUNCTION_WORDS * k;
+        const body = m.draft(words[own + 3] + 1);
+        body.reserve(words[own + 3]);
+        body.buffer.set(bytes.subarray(words[own + 2], words[own + 2] + words[own + 3]));
+        body.size = words[own + 3] - 1;
+        for (let n = 0; n < words[own + 5]; n++)
+        {
+            body.hint(view[(words[own + 4] >>> 2) + n]);
+        }
+        const calls = words[own + 7] & 0x7fffffff;
+        for (let n = 0; n < calls; n++)
+        {
+            body.noteCall(view[(words[own + 6] >>> 2) + n]);
+        }
+        body.ranged = words[own + 7] >>> 31 !== 0;
+        const declared = listed(bytes, words[own], words[own + 1]);
+        return m.defined(regionType, declared, body, NONE_WRITTEN, at, undefined);
+    };
+    // Under the hash the region's own goes before its copies.
+    const held = two && hash === true ? m.reserveFunction(regionType) : undefined;
+    const copies = two ? take(0, undefined) : -1;
+    return [take(two ? 1 : 0, held), copies];
+}
+
+const HERE = Object.freeze({ tell: tellRegion, take: takeFunctions });
+
 /** `rustEmitterBy` of regions formed here too.
  * @param {WebAssembly.Memory} memory @param {number} place @param {WebAssembly.Module} module
  * @param {Parameters<typeof rustEmitterBy>[4]} [options] */
 export const rustEmitter = (memory, place, module, options)=>
-    rustEmitterBy(tellRegion, memory, place, module, options);
+    rustEmitterBy(HERE, memory, place, module, options);

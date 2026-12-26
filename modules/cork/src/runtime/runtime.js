@@ -27,7 +27,8 @@
  */
 
 import { CallStack } from '../emit/calls.js';
-import { Exit, FrameFallback, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/module.js';
+import { Exit, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/module.js';
+import { FrameFallback } from '../emit/module-options.js';
 import { RANGE, SHAPE } from '../emit/exit-vectors.js';
 import {
     FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS,

@@ -175,28 +175,40 @@ pub extern "C" fn module_grow(bytes: usize) {
     module().grow(bytes);
 }
 
+/// How many bytes the room is short of for the functions of the region emitted last (`module_add`);
+/// all ones where no room of the module's would do, as the emitter's own does not.
+#[no_mangle]
+pub extern "C" fn module_short_of() -> usize {
+    unsafe { module().short_of(&*addr_of!(ARENA), &*addr_of!(OUT)) }
+}
+
+/// The same for so many functions of another's making (`module_put`), by their bytes, their hints
+/// and calls together, and their hints.
+#[no_mangle]
+pub extern "C" fn module_short(functions: usize, bytes: usize, words: usize, hints: usize)
+    -> usize
+{
+    module().short(unsafe { &*addr_of!(ARENA) }, functions, bytes, words + 10 * functions, hints)
+}
+
 /// Takes the functions of the region emitted last (`emit_formed`, `emit_kept`), a job's of the
 /// region at `entry`: the first one's index, the lengths of its own code and its copies' in
-/// `module_made`; or 0 where the room is short, nothing taken.
+/// `module_made`. There is room for them (`module_short_of`).
 #[no_mangle]
 pub extern "C" fn module_add(job: u32, entry: u32) -> u32 {
     let (module, out) = (module(), unsafe { &*addr_of!(OUT) });
     let first = module.add(out);
-    if first != 0 {
-        module_region(job, entry, (out[14] == 2) as u32, module.shape.hashed as u32);
-    }
+    module_region(job, entry, (out[14] == 2) as u32, module.shape.hashed as u32);
     first
 }
 
 /// Room for a function of another's making: its bytes, declarations before the code, its hints
 /// and the places it calls at, counted from its first byte. Answers its index, and in
-/// `module_made` where the three go; or 0 where the room is short.
+/// `module_made` where the three go. There is room for it (`module_short`).
 #[no_mangle]
 pub extern "C" fn module_put(kind: u32, length: usize, hints: usize, calls: usize) -> u32 {
     let index = module().put(kind, length, hints, calls);
-    if index != 0 {
-        unsafe { MADE = module().places() };
-    }
+    unsafe { MADE = module().places() };
     index
 }
 

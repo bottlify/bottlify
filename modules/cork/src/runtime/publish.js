@@ -653,11 +653,11 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (message.endsWith(ROOM) && batch.rustBytes !== undefined
-                && rt.wantsRoom(metas[i].region.entry, metas[i].entryTop,
-                    batch.rustBytes))
+            else if (message.endsWith(ROOM) && (batch.moduleShort === true
+                || batch.rustBytes !== undefined && rt.wantsRoom(metas[i].region.entry,
+                    metas[i].entryTop, batch.rustBytes)) && askAgain(metas[i]))
             {
-                askAgain(metas[i]);
+                counts.emitters.again++;
             }
             else if (changed && !unwritten)
             {

@@ -70,11 +70,11 @@ function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()
             own = made.functionIndex;
             copies = made.copiesIndex;
         }
-        const lengths = m.region(index, job.region.entry, own, copies);
-        bodies.push({ name: `r${index}`, bytes: lengths.own });
+        m.region(index, job.region.entry, own, copies);
+        bodies.push({ name: `r${index}`, bytes: m.ownBytes });
         if (copies >= 0)
         {
-            bodies.push({ name: `r${index}-copies`, bytes: lengths.copies });
+            bodies.push({ name: `r${index}-copies`, bytes: m.copiesBytes });
         }
     });
     return { module: Buffer.from(m.end()), bodies };
@@ -117,6 +117,64 @@ test('every batch\'s module is the JavaScript\'s, byte for byte', t=>{
 
 test('in a room too small, grown as it is met', ()=>{
     assert.ok(gate(8192, 9).made > 50);
+});
+
+test('in a room that does not grow: what fits is a module, the rest is left for want of room', ()=>{
+    const emitting = rustEmitter(memory, AT, MODULE);
+    let whole = 0, part = 0, next = 0;
+    for (const { jobs, ...under } of [...batchesOf(32)].filter((_, k)=>k % 9 === 0))
+    {
+        // From too little for any region to enough for all.
+        const bytes = 20480 << next++ % 6;
+        const rows = { left: 0, taken: 0 };
+        const m = beginRustModule(emitting, { at: MODULE_AT, bytes }, under.layout, under.features,
+            under.options, 64);
+        if (typeof m === 'string')
+        {
+            continue;
+        }
+        const stored = new ModuleFunctions();
+        const batch = jobs();
+        stored.open(emitBatch(batch, under.layout, under.features, under.options).module);
+        batch.forEach((job, index)=>{
+            if (job === null)
+            {
+                return;
+            }
+            const had = m.nextFunction;
+            try
+            {
+                let own = index % 2 === 0 && m.context.hash ? stored.put(m, index) : -1;
+                let copies = own >= 0 && m.nextFunction - had === 2 ? own + 1 : -1;
+                if (own < 0)
+                {
+                    assert.equal(m.nextFunction, had, 'a function put in halfway');
+                    const made = emitting.emitter.ask(m.context, job.region, { ...job,
+                        copies: job.copies === true });
+                    if (made === null)
+                    {
+                        return;
+                    }
+                    own = made.functionIndex;
+                    copies = made.copiesIndex;
+                }
+                m.region(index, job.region.entry, own, copies);
+                rows.taken++;
+            }
+            catch (e){
+                assert.match(String(e), /room$/);
+                assert.equal(m.nextFunction, had);
+                rows.left++;
+            }
+        });
+        const module = m.end();
+        assert.ok(module.byteOffset >= MODULE_AT + 128
+            && module.byteOffset + module.length <= MODULE_AT + bytes, 'outside its room');
+        assert.ok(WebAssembly.validate(new Uint8Array(module)), `${rows.taken} of ${batch.length}`);
+        whole += Number(rows.left === 0);
+        part += Number(rows.left > 0 && rows.taken > 0);
+    }
+    assert.ok(whole > 20 && part > 10, `${whole} whole, ${part} in part`);
 });
 
 test('functions taken from a stored module among those emitted: the same', ()=>{

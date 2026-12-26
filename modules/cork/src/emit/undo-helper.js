@@ -6,7 +6,8 @@
 
 /** undo-helper - the function of a module that keeps an undo log. */
 
-import { ValType, Body } from '../wasm/encoder.js';
+import { Body } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import { Tables } from '../runtime/layout.js';
 import { I32 } from './flags.js';
 import { mmuAt } from './bases.js';

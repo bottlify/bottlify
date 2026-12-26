@@ -73,6 +73,10 @@ export function createRustEmitter(memory, at, module, room = PLACE_BYTES){
         bytes,
         /** The bytes of its tables. */
         room: room - BEFORE,
+        /** The memory's bytes, as far as `end` at least: it may have grown.
+         * @param {number} end */
+        bytesTo: end=>(end <= buffer.byteLength ? bytes
+            : new Uint8Array(bufferReaching(memory, end))),
         exports,
         module,
         /** Ready again after a call that did not come back. */

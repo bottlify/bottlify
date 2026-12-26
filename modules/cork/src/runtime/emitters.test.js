@@ -8,51 +8,58 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
-import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
+import { WORKER_WORKSPACE_BYTES } from '../emit/workspace.js';
 import { formRegion } from '../region.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { rowMessage, rowOk } from './batch-rows.js';
 import { RUST_BYTES, addEmitters, noEmitters } from './emitters.js';
-import { ownLayout } from './layout.js';
+import { relinkPages } from './emit-jobs.js';
+import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { translatorWorkerUrl } from './runtime.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 
 before(placeTestWorkspace);
 
+/** The bytes its module is made in. */
+const ROOM = 1 << 20;
 /** `inc eax; ret`, a loop and a string compare. */
 const CODE = [[0x40, 0xc3], [0x49, 0x75, 0xfd, 0xc3], [0x66, 0x0f, 0x3a, 0x63, 0xc0, 0, 0xc3]];
 
 test('a worker given the emitter in Rust answers the same module, and what each emitted',
     { timeout: 20000 }, async()=>{
-        const run = workspaceRun();
-        assert.ok(run);
+        // The program's memory, and past it the places the run gives a worker.
+        const layout = ownLayout({ ramSize: 4 << 20 });
+        const at = 65536 * pagesFor(layout, tablesSize(layout)), lent = at + WORKER_WORKSPACE_BYTES;
+        const size = Math.ceil((lent + ROOM + RUST_BYTES) / 65536);
+        const memory = new WebAssembly.Memory({ initial: size, maximum: size, shared: true });
         const page = new Uint8Array(4096).fill(0xf4);
         CODE.forEach((code, k)=>page.set(code, 64 * k));
+        new Uint8Array(memory.buffer).set(page, layout.ramBase + 0x1000);
+        const ram = relinkPages(memory.buffer, layout, [1]);
         const read = (/** @type {number} */ address)=>page[address & 0xfff];
         const form = { maxBlocks: 128 };
         const jobs = CODE.map((_, k)=>({ entry: 0x1000 + 64 * k, entryTop: 0,
             hash: formRegion(read, 0x1000 + 64 * k, form).hash }));
         /** @param {{ counts: boolean, layers: boolean, bytes?: number } | null} asked */
         const answerOf = async(asked, emitRust = '')=>{
-            const at = run.place(WORKER_WORKSPACE_BYTES);
             const rust = asked === null ? undefined
-                : { at: run.place(RUST_BYTES), bytes: RUST_BYTES, ...asked };
+                : { at: lent + ROOM, bytes: RUST_BYTES, guest: emitRust === 'alone', ...asked };
             if (rust !== undefined)
             {
                 // The room may hold what another left there.
-                new Uint8Array(run.memory.buffer, rust.at, RUST_BYTES).fill(0xa5);
+                new Uint8Array(memory.buffer, rust.at, RUST_BYTES).fill(0xa5);
             }
-            const workspace = { memory: run.memory, at, bytes: WORKER_WORKSPACE_BYTES };
+            const workspace = { memory, at, bytes: WORKER_WORKSPACE_BYTES };
             const worker = new Worker(new URL(/** @type {string} */ (translatorWorkerUrl(emitRust))));
             try
             {
                 worker.postMessage({ ready: true, workspace, rust, setup: { form, options: {},
-                    layout: ownLayout({ ramSize: 4 << 20 }),
-                    features: { simd: true, tailCalls: true } } });
+                    layout, features: { simd: true, tailCalls: true } } });
                 await once(worker, 'message');
                 const words = batchWords(workspace);
-                worker.postMessage({ id: 1, options: {}, record: writeRequest(words,
-                    { jobs, form, pages: [[1, page]] }) });
+                worker.postMessage({ id: 1, options: {}, keeps: true,
+                    room: [new Uint8Array(memory.buffer, lent, ROOM)],
+                    record: writeRequest(words, { jobs, form, ram }) });
                 let [reply] = await once(worker, 'message');
                 while (reply.alive !== undefined)
                 {
@@ -66,8 +73,6 @@ test('a worker given the emitter in Rust answers the same module, and what each 
             finally
             {
                 await worker.terminate();
-                run.give(at);
-                rust && run.give(rust.at);
             }
         };
         const plain = await answerOf(null);
@@ -81,13 +86,12 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         // With no emitter in JavaScript what the Rust does not emit is a failure, and why.
         const alone = await answerOf({ counts: false, layers: false }, 'alone');
         assert.ok(alone.module.equals(plain.module));
-        assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions], [3, 0]);
-        const cramped = await answerOf({ counts: false, layers: false, bytes: 232 << 10 }, 'alone');
-        cramped.failed.forEach(why=>assert.match(String(why),
-            /^the emitter in Rust has no code for it: room/));
-        const nowhere = await answerOf(null, 'alone');
-        assert.deepEqual(nowhere.failed,
-            CODE.map(()=>'the emitter in Rust is not here: no room for it, or not loaded'));
+        assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions,
+            alone.emitters.formed.regions], [3, 0, 3]);
+        await assert.rejects(answerOf({ counts: false, layers: false, bytes: 232 << 10 }, 'alone'),
+            /its batch's module has no room/);
+        await assert.rejects(answerOf(null, 'alone'),
+            /the run has no room for the emitter in Rust/);
         const sum = noEmitters();
         addEmitters(sum, counted.emitters);
         addEmitters(sum, asked.emitters);

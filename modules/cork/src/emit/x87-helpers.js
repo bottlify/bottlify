@@ -12,7 +12,8 @@
 import { helperMemory } from './bases.js';
 import { I32 } from './flags.js';
 import { NanRecord } from '../runtime/nan-record.js';
-import { Body, EMPTY, ValType } from '../wasm/encoder.js';
+import { Body, EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 /** f64 and conversion opcodes. */
 export const F64 = Object.freeze({
     eq: 0x61, ne: 0x62, lt: 0x63, gt: 0x64, le: 0x65, ge: 0x66,

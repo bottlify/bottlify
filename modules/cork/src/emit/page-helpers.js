@@ -16,7 +16,8 @@ import { codeRangesAt, helperMemory, intoRange, offsetPast, pageFlagsAt,
 import { I32, I64 } from './flags.js';
 import { Tables } from '../runtime/layout.js';
 import { PageFlag, shutTo } from '../runtime/pages.js';
-import { Body, EMPTY, ValType } from '../wasm/encoder.js';
+import { Body, EMPTY } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 /** An 8-byte entry's delta: the entry less its bits. */
 export const DELTA_MASK = BigInt(~FRAME_ENTRY_BITS);
 

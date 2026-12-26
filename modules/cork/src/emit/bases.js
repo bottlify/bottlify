@@ -27,7 +27,8 @@
  * tables, whose addresses translated code takes from here alone.
  */
 
-import { RANGE_IMPORT, ValType } from '../wasm/encoder.js';
+import { RANGE_IMPORT } from '../wasm/encoder.js';
+import { ValType } from '../wasm/types.js';
 import * as at from '../runtime/layout.js';
 
 /** i32.add. */
