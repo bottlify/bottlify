@@ -16,7 +16,7 @@ import { isX87Opcode } from '../decode/decoder.js';
 /** @typedef {import('../decode/decoder.js').Instruction} Instruction */
 
 /** The long-mode instructions this emitter translates so far, by mnemonic. */
-const LONG_OPS = new Set([
+export const LONG_OPS = new Set([
     'nop', 'mov', 'movzx', 'movsx', 'movsxd', 'lea', 'add', 'adc', 'sub', 'sbb', 'cmp', 'and',
     'or', 'xor', 'test', 'inc', 'dec', 'neg', 'not', 'push', 'pop', 'jmp', 'call', 'ret', 'hlt',
     'shl', 'sal', 'shr', 'sar', 'rol', 'ror', 'rcl', 'rcr', 'imul', 'mul', 'div', 'idiv',
@@ -34,17 +34,17 @@ const LONG_OPS = new Set([
  * whose tag word the emitter derives from a register's double where the
  * interpreter keeps the class of what was loaded.
  */
-const X87_LEFT = new Set(['fxsave', 'fxrstor', 'fbld', 'fbstp', 'fnstenv', 'fstenv', 'fldenv',
-    'fnsave', 'fsave', 'frstor']);
+export const X87_LEFT = new Set(['fxsave', 'fxrstor', 'fbld', 'fbstp', 'fnstenv', 'fstenv',
+    'fldenv', 'fnsave', 'fsave', 'frstor']);
 
 /** The string instructions, `rep` and DF either way. */
-const STRING_OPS = new Set(['movs', 'stos', 'lods', 'cmps', 'scas']);
+export const STRING_OPS = new Set(['movs', 'stos', 'lods', 'cmps', 'scas']);
 
 /**
  * What a `lock` prefix may stand on: its plain form on one executor, one
  * indivisible access under the atomic variant (`emitLockedLong`).
  */
-const LOCKABLE = new Set(['add', 'adc', 'and', 'btc', 'btr', 'bts', 'cmpxchg', 'cmpxchg8b',
+export const LOCKABLE = new Set(['add', 'adc', 'and', 'btc', 'btr', 'bts', 'cmpxchg', 'cmpxchg8b',
     'cmpxchg16b',
     'dec', 'inc', 'neg', 'not', 'or', 'sbb', 'sub', 'xor', 'xadd', 'xchg']);
 
@@ -52,10 +52,10 @@ const LOCKABLE = new Set(['add', 'adc', 'and', 'btc', 'btr', 'bts', 'cmpxchg', '
  * The SIMD operations the long-mode emitter leaves to the interpreter: those
  * that address memory through a register of their own (edi).
  */
-const LONG_SIMD_LEFT = new Set(['maskmovq', 'maskmovdqu']);
+export const LONG_SIMD_LEFT = new Set(['maskmovq', 'maskmovdqu']);
 
 /** The SIMD operations whose general operand may be a quadword register. */
-const LONG_SIMD_QUAD = new Set(['movd', 'cvtsi2ss', 'cvtsi2sd', 'cvttss2si', 'cvtss2si',
+export const LONG_SIMD_QUAD = new Set(['movd', 'cvtsi2ss', 'cvtsi2sd', 'cvttss2si', 'cvtss2si',
     'cvttsd2si', 'cvtsd2si', 'pextrd', 'pinsrd']);
 
 /**
