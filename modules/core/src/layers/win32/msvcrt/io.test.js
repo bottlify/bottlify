@@ -1341,18 +1341,22 @@ test('_write keeps a split surrogate pair and one CRLF through many bounded bloc
     const text = 'x'.repeat(4092) + '😀\ny\ud800' + 'a'.repeat(8300);
     memory.guest.writeWide(at, text);
     const before = memory.guest.foldBytes;
+    let lent = false;
     memory.guest.foldBytes = (address, length, take, seed)=>{
+        lent = true;
         for (let done = 0; done < length; done += 2729)
         {
             seed = before(address + done, Math.min(2729, length - done),
                 (sum, offset, part)=>take(sum, done + offset, part), seed);
         }
+        lent = false;
         return seed;
     };
     const write = files.write;
     const backing = new Set();
     files.write = (node, position, bytes)=>{
         assert.ok(bytes.length <= 4096);
+        assert.equal(lent, false, 'no room can be made while the program\'s bytes are lent');
         backing.add(bytes.buffer);
         return write(node, position, bytes);
     };
