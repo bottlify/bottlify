@@ -165,14 +165,14 @@ export class StateValues extends Mark {
     /**
      * A record's floats, the context's own list to read or write in: a call that works them
      * out writes them there itself, as a fraction handed on to another function is made on
-     * the heap. Not of a counted record, whose changes nobody would count.
+     * the heap. A counted record's are counted as changed.
      *
      * @param {StateRecord} entry @param {number} length @returns {Float64Array}
      */
     numbers(entry, length){
         if (entry.counted)
         {
-            throw new Error('a counted state\'s values are not lent: write them by floats()');
+            entry.counted.raise();
         }
         return this.typedOf(entry, length);
     }

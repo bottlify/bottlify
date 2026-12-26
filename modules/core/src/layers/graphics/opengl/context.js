@@ -45,6 +45,7 @@ import { createShareGroup } from './objects.js';
 import { giveBackGroup, giveBackList } from './deleted-objects.js';
 import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState, stateList }
     from './state.js';
+import { Mark } from '../internal/mark.js';
 import { StateValues } from './state-values.js';
 import {
     DEFAULT_VERSION, shadingLanguageVersion, versionState, versionString,
@@ -2809,6 +2810,15 @@ export function createGlContext(options = {}){
     const keptCurrent = { color: notYet(4), secondary: notYet(4), normal: notYet(3),
         texCoords: [], fogCoord: notYet(1), version: 0 };
     let keptTexCoordsVersion = -1;
+    /** Raised by each write of the others, and what it was when they were copied. */
+    const currentMoved = new Mark();
+    let keptMoved = -1;
+    /** @param {number} query */
+    const currentRecord = query=>states.counted(record(query), currentMoved);
+    const currents = { color: currentRecord(GL.CURRENT_COLOR),
+        secondary: currentRecord(GL.CURRENT_SECONDARY_COLOR),
+        normal: currentRecord(GL.CURRENT_NORMAL),
+        fogCoord: currentRecord(GL.CURRENT_FOG_COORDINATE) };
 
     /** @param {Float64Array} own @param {ArrayLike<number>} values @returns {number} 1 where they differed */
     const copyChanged = (own, values)=>{
@@ -2833,9 +2843,14 @@ export function createGlContext(options = {}){
     function currentAttributes(){
         const now = keptCurrent;
         const { texCoords, texCoordsVersion } = kernel.side;
-        let changed = copyChanged(now.color, numbersOf(GL.CURRENT_COLOR, 4))
-            | copyChanged(now.secondary, numbersOf(GL.CURRENT_SECONDARY_COLOR, 4))
-            | copyChanged(now.normal, numbersOf(GL.CURRENT_NORMAL, 3));
+        if (keptMoved === currentMoved.version && keptTexCoordsVersion === texCoordsVersion)
+        {
+            return now;
+        }
+        keptMoved = currentMoved.version;
+        let changed = copyChanged(now.color, currents.color.values)
+            | copyChanged(now.secondary, currents.secondary.values)
+            | copyChanged(now.normal, currents.normal.values);
         if (keptTexCoordsVersion !== texCoordsVersion)
         {
             keptTexCoordsVersion = texCoordsVersion;
@@ -2844,7 +2859,7 @@ export function createGlContext(options = {}){
                 changed |= copyChanged(now.texCoords[unit] ??= notYet(4), texCoords[unit]);
             }
         }
-        changed |= copyChanged(now.fogCoord, numbersOf(GL.CURRENT_FOG_COORDINATE, 1));
+        changed |= copyChanged(now.fogCoord, currents.fogCoord.values);
         if (changed !== 0)
         {
             now.version++;
