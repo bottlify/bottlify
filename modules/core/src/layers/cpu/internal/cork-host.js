@@ -543,6 +543,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     frames for a wait, before it waits, when any frame not pinned may go
  * @property {(detail: string) => void} [onStacksTested]  Told once why stores through esp are
  *     tested from then on (`looseStacks`), which costs translated code some speed
+ * @property {(detail: string) => void} [onHashFull]  Told once by each runtime whose entry hash
+ *     has no room for one more entry (`entrySlotsOf`)
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -3645,6 +3647,9 @@ export function createCorkHost(config){
         // Slower code from here on, by one word in the process's life: a slow title says why.
         onStackChecks: (/** @type {string} */ _why, /** @type {string} */ said)=>
             config.onStacksTested?.(`every store through esp is tested from now on: ${said}`),
+        onHashFull: (/** @type {number} */ live, /** @type {number} */ slots)=>
+            config.onHashFull?.(`the entry hash is full, ${live} of ${slots} slots: code translated`
+                + ' from now on is reached through the host, slowly'),
         memory,
         layout: spaceRun === null ? layout : engine.inRun(layout, spaceRun),
         ...(features === undefined ? {} : { features }),

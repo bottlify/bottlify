@@ -1261,6 +1261,7 @@ export function createCpuModule(){
                         pageFile: cache.pageFile, onLoss: loss,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStacksTested: (/** @type {string} */ detail)=>log.warn('cpu', detail),
+                        onHashFull: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         whileOutside: config?.whileOutside,
