@@ -68,8 +68,7 @@ import { compressedDigest, compressedDigests, imageDigests, imageTimes, keptImag
     pixelDigests } from './texel-digests.js';
 import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
-import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
-import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
+import { createCommandReader, placeCommandRing, pointThread } from '../seam/shadow.js';
 import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
     GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS, SHADOW
 } from '../seam/block.js';
@@ -1154,7 +1153,11 @@ export function createOpengl(services){
             }
         }
         const ring = context ? ringOf(context) : null;
-        guest.set32(teb + TEB_GL_CONTEXT, ring?.block ?? 0);
+        if (!pointThread(guest, teb, ring?.block ?? 0))
+        {
+            services.divergence?.('OpenGL', 'a context\'s block has no command ring for its'
+                + ' thread\'s routines: each of its calls enters the engine');
+        }
         if (context && ring)
         {
             tebsOf.set(context, teb);
@@ -2035,7 +2038,7 @@ export function createOpengl(services){
             const teb = tebsOf.get(context);
             if (teb !== undefined)
             {
-                guest.set32(teb + TEB_GL_CONTEXT, 0);
+                pointThread(guest, teb, 0);
                 tebsOf.delete(context);
                 noteShared();
             }
