@@ -2753,8 +2753,8 @@ test('a turn with nothing to run here leaves at once while a host call is still 
     assert.deepEqual(waits, [4], 'and took no wait of its own');
 });
 
-test('a thread ended by another executor\'s, as its own call begins here, makes no call, and what it'
-    + ' was given is its own until its slice ends', ()=>{
+test('a thread ended by another executor\'s, as its own call begins here, makes no call, and what'
+    + ' it was given is its own until its slice ends', ()=>{
     const { cpu } = twoExecutors();
     /** @type {any[]} */
     const retired = [];
