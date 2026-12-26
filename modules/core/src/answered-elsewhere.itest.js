@@ -55,6 +55,8 @@ for (const [api, program] of /** @type {const} */ ([
         test(`${api}: each frame's answer ends the sleep it is waited for in${
             yields ? ', or comes just before it' : ''}`, { timeout: 90_000 }, async t=>{
             Object.assign(looks, { of: 'the call', asked: 0, no: 0 });
+            const { thread, openWorker } = graphicsThread({ frames: 'none' });
+            t.after(()=>thread.terminate());
             const gpu = createFakeDevice({ workDone: true, quiet: true });
             const finishing = setInterval(()=>gpu.finish(), 1);
             t.after(()=>clearInterval(finishing));
@@ -82,7 +84,7 @@ for (const [api, program] of /** @type {const} */ ([
             const app = await createApp({ executable: program(), imagePath: 'C:\\step.exe',
                 exitNotice: false, pacing, cpu: { cores: 1 },
                 device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
-                    canvas: gpu.canvas, ...graphicsThread({ frames: 'none' }) } });
+                    canvas: gpu.canvas, openWorker } });
             t.after(()=>app.dispose());
             await app.run();
             assert.equal(seen.missed, 0, 'a sleep nothing ended');
