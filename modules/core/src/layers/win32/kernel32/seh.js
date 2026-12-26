@@ -41,7 +41,7 @@ import { guestFields } from '../../../system/port.js';
 import { DEBUG_SERVICE, createDebugStop, debugService } from './debug-stop.js';
 import { privilegedAt } from './machine-status.js';
 import { createRoutineFaults } from './routine-faults.js';
-import { callerFrameAt, registersAtEntry } from './routine-frames.js';
+import { callerFrameAt, codeOf, registersAtEntry } from './routine-frames.js';
 import { createStackGuard } from './stack-guard.js';
 import {
     CONTEXT_EXTENDED_REGISTERS, CONTEXT_FLOATING_POINT, floatGroupsOf, writeFloatGroups,
@@ -308,7 +308,7 @@ export function createSeh(host){
         enter: (registers, routine, { at })=>{
             const { instructionAt } = host;
             const frame = instructionAt ? callerFrameAt(
-                from=>instructionAt(address=>guest.u8(address), from), routine,
+                from=>instructionAt(address=>codeOf(guest, routine, address), from), routine,
                 registers.eip >>> 0, { word: 4 }) : null;
             if (frame === null)
             {

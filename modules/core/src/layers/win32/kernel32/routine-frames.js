@@ -315,6 +315,11 @@ function framesOf(instructionAt, from, to, word){
     return known;
 }
 
+/** A byte of the routine's code, zero past its end: an instruction is read fifteen bytes long.
+ * @param {{ u8: (address: number) => number }} guest @param {{ to: number }} routine
+ * @param {number} at */
+export const codeOf = (guest, { to }, at)=>(at < to ? guest.u8(at) : 0);
+
 /** @typedef {{ up: number, kept: { reg: number, held?: number, at?: number }[] }} CallerFrame */
 
 /**

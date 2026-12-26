@@ -51,6 +51,7 @@ mod roster;
 mod shape;
 mod simd;
 mod sites;
+mod state;
 mod stops;
 mod strings;
 mod summary;

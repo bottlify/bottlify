@@ -3029,6 +3029,12 @@ export function createCorkHost(config){
             playing: ()=>played,
             ...lowLayout === null ? {} : { lowHash: lowLayout.tables + Tables.HASH } })
         : null;
+    /** An instruction as the translator reads it; the reference's decoder where the reference
+     * runs. @type {(read: (at: number) => number, address: number) => any} */
+    const instructionAt = wasmTier === null
+        ? (read, address)=>engine.decode(read, address, { bits })
+        : engine.createInstructionReader({ memory, bits, address: layout.address,
+            at: wasmArea + engine.INSTRUCTION_READER_AT });
     // The wasm tier records offsets in its code block. With JavaScript alone
     // its statics are free and the ring can keep whole addresses.
     const starts = wasmTier?.starts ?? new Float64Array(stateBuffer, statics, 256).fill(0);
@@ -6482,6 +6488,7 @@ export function createCorkHost(config){
         /** The state block, for the block-based context capture and the tests. */
         block: ()=>block,
         blockLayout: ()=>inBlock,
+        instructionAt,
         /** The host-built fault record, or null. */
         fault: ()=>lastFault,
         /**
