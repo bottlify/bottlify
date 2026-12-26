@@ -35,7 +35,7 @@ import { measureWindows, orders } from './garbage-windows.mjs';
 const RATE = 48000;
 /** A worker by its script; a worklet is told of by its page's. @type {[RegExp, string][]} */
 const KINDS = [[/garbage-scene\.worker/, 'engine'], [/executor\.worker/, 'executor'],
-    [/graphics\.worker/, 'graphics'], [/translator\.worker/, 'translator']];
+    [/graphics\.worker/, 'graphics'], [/translator-rust\.worker/, 'translator']];
 const SAMPLING = { samplingInterval: INTERVAL, includeObjectsCollectedByMajorGC: true,
     includeObjectsCollectedByMinorGC: true };
 
@@ -81,7 +81,7 @@ if (what === 'sleeps')
     throw new Error('sleeps are counted in node alone');
 }
 const folder = mkdtempSync(join(tmpdir(), 'garbage-page-'));
-const { executable, settle, ...scene } = sceneOf(name, '', RATE);
+const { executable, settle, ...scene } = sceneOf(name, RATE);
 writeFileSync(join(folder, 'program.exe'), executable);
 writeFileSync(join(folder, 'index.html'), '<!doctype html><title>garbage</title>');
 const server = await serveStatic({ sandboxDir: folder, srcDir: join(REPO_ROOT, 'modules/core/src'),
@@ -128,8 +128,6 @@ try
         }
         return result.value;
     };
-    scene.options.cork &&= { config: { workerUrl:
-        `${site}/modules/cork/src/runtime/translator.worker.js` } };
     await ask(`(${start})(${JSON.stringify({ ...scene, program: `${site}/sandbox/program.exe` })})`,
         sessionId);
     const engine = [...threads].find(([, kind])=>kind === 'engine')?.[0] ?? '';

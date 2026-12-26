@@ -63,6 +63,10 @@
  * (`garbage-chrome-baseline.json`), by hand and before main: 10 minutes. It says
  * of each site it accuses whether node makes it too or it is Chrome's alone.
  *
+ * The translator is a player's too, the Rust's on workers of its own (`lib/garbage-scene.mjs`), and
+ * a program it has made nothing of by the first window is not measured. A settled step asks it for
+ * nothing: what translating itself makes is `bench/region-garbage.mjs`'s to say.
+ *
  * `--part 2/4`: a quarter of the scenarios, each run of its own: the four together are all of them,
  * once. A list being written is written after each scenario, so one cut short keeps what it did.
  *

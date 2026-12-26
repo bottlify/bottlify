@@ -24,6 +24,16 @@ const sleep = (/** @type {number} */ ms)=>new Promise(done=>setTimeout(done, ms)
 const NOT_OURS = /\/fake-device[^/]*\.js$|\/tools\/(checks|fixtures|lib)\/|\/node_modules\/esbuild\//;
 
 /** @typedef {import('../lib/garbage-scene.mjs').Mark} Mark */
+/** Where a program is as its first window opens: at work in code the translator made, or what is
+ * weighed is the interpreter. @param {Mark} mark */
+function translated(mark){
+    if (mark.ended === '' && mark.regions === 0)
+    {
+        throw new Error('not measured: the translator had made no region of the program');
+    }
+    return mark;
+}
+
 /** @typedef {{ kind: string, profile: any }} Sampled  a thread by what it does */
 
 /**
@@ -40,7 +50,7 @@ export async function measureWindows({ mark, known, begin, end, word }, { what, 
     {
         // Counted outside the window: a layer's figures ask the workers for theirs, which make
         // them. The step's rate over the longer time is the window's.
-        const from = await mark();
+        const from = translated(await mark());
         await sleep(50);
         await begin();
         const opened = performance.now();
@@ -104,7 +114,7 @@ export async function sleepWindows({ mark, counts }, { longer }){
     const windows = [];
     for (let window = 0; window < WINDOWS; window++)
     {
-        const [from, before] = [await mark(), counts()];
+        const [from, before] = [translated(await mark()), counts()];
         await sleep(WINDOW_MS * longer);
         const [after, to] = [counts(), await mark()];
         const steps = to.steps - from.steps;

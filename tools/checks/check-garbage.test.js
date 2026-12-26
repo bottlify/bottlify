@@ -10,7 +10,7 @@ import {
     agreed, anew, baseline, decide, doubted, grown, grownLines, inDebt, judge, medianOf, owed,
     partOf, refuseOutside, seesWhatItMade, settled, shrink, sleepLines, whose,
 } from './check-garbage.mjs';
-import { ofKnown } from './garbage-windows.mjs';
+import { measureWindows, ofKnown, sleepWindows } from './garbage-windows.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
 /** A thread's measure. @param {Record<string, number>} sites @param {number} [numbers] */
@@ -410,4 +410,16 @@ test('the parts of a gate are all its scenarios, each once', ()=>{
     {
         assert.throws(()=>partOf(all, none), /no part/);
     }
+});
+
+test('a program the translator has made nothing of is not measured, and says so', async()=>{
+    const mark = ()=>({ steps: 1, waits: 0, records: 0, regions: 0, at: 0, ended: '' });
+    const none = /not measured: the translator had made no region/;
+    let opened = 0;
+    await assert.rejects(measureWindows({ mark, known: ()=>{}, word: 8, end: async()=>[],
+        begin: async()=>{
+            opened++;
+        } }, { what: 'objects', longer: 1 }), none);
+    await assert.rejects(sleepWindows({ mark, counts: ()=>({}) }, { longer: 1 }), none);
+    assert.equal(opened, 0, 'before a window opens');
 });

@@ -46,8 +46,13 @@ export function makeKnown(count){
     }
 }
 
-/** @typedef {{ steps: number, waits: number, records: number, at: number, ended: string }} Mark
- *     `records`: those of the calls' ring to the graphics worker, 0 where there is none */
+/** The translator of a player's package: the Rust's, on workers of its own. A run in node that
+ * names none has the JavaScript's. */
+const CORK = { config: { emitRust: 'alone', worker: true } };
+
+/** @typedef {{ steps: number, waits: number, records: number, regions: number, at: number,
+ *     ended: string }} Mark  `records`: those of the calls' ring to the graphics worker, 0 where
+ *     there is none; `regions`: what the translator made of the program so far */
 
 /**
  * @param {{ executable: Uint8Array, step: Step, options?: any, openWorker?: any,
@@ -61,7 +66,7 @@ export async function startScene({ executable, step, options = {}, openWorker, l
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     /** The waits of the engine's loop: how many a step has is the machine's, not the code's. */
     let waits = 0;
-    const app = await createApp({ executable, imagePath: 'C:\\step.exe', ...options,
+    const app = await createApp({ executable, imagePath: 'C:\\step.exe', cork: CORK, ...options,
         onRunMemory: (run, turn)=>{
             const paced = enginePacing({ run, turn, threaded: true, hidden: ()=>false,
                 link: openEngineEnd(placePageLink(run).a, {}, undefined, run).link });
@@ -90,6 +95,7 @@ export async function startScene({ executable, step, options = {}, openWorker, l
             (/** @type {any} */ one)=>one.name === name)?.metrics;
         return { steps: count(metricsOf(layer)) / (step.each ?? 1), waits,
             records: metricsOf('graphics')?.worker?.sent.batches ?? 0,
+            regions: metricsOf('cpu').cork.emitters.taken.regions,
             at: performance.now(), ended };
     };
 }

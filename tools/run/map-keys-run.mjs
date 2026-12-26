@@ -21,8 +21,7 @@ import { sceneOf } from '../lib/endless-programs.mjs';
 import { startScene } from '../lib/garbage-scene.mjs';
 
 const { MAP_KEYS_FROM, MAP_KEYS_UNTIL, MAP_KEYS_KNOWN } = process.env;
-const { graphics, heard, ...scene } = sceneOf(process.argv[2],
-    new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href, RATE);
+const { graphics, heard, ...scene } = sceneOf(process.argv[2], RATE);
 const mark = await startScene({ ...scene,
     openWorker: graphics ? graphicsThread({ frames: 'none' }).openWorker : undefined,
     listen: heard ? output=>listen(output, { rate: RATE, burst: 8 }) : undefined });
