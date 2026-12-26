@@ -295,16 +295,16 @@ class Lease {
  * @property {import('../../../cache/scratch.js').Scratch} [room]  Where its
  *     copy on the processor lies, in the run's cache: held at the first lock,
  *     zero; `NoRoom` thrown there where the cache has none. Not needed by a
- *     buffer with a `source` or `gpuOnly`.
+ *     buffer with a `store` or `gpuOnly`.
  * @property {boolean} [gpuOnly]  A buffer with no shadow on the
  *     processor. The GPU writes it, or a full upload replaces its bytes.
- * @property {()=>Uint8Array} [source]  The caller's own whole copy of the
- *     contents (an OpenGL buffer object's store), read where it lies: no
- *     shadow is kept, a lock's `data` is a view on it, and what an unlock names
- *     goes to the queue at once - the caller may change its copy after, and
- *     the queue keeps the bytes as they were at the unlock.
- * @property {() => number} [sourceSize]  The store's length when its room can be
- *     larger. A rename sends only the store, padded through its last word.
+ * @property {{ data: Uint8Array, size: number }} [store]  The caller's own
+ *     whole copy of the contents (an OpenGL buffer object), its bytes read
+ *     where they lie at each use: no shadow is kept, a lock's `data` is a view
+ *     on them, and what an unlock names goes to the queue at once - the caller
+ *     may change its copy after, and the queue keeps the bytes as they were at
+ *     the unlock. `size`: how much of a larger room it is; a rename sends that
+ *     alone, padded through its last word.
  * @property {{ frame: number, sameOver: number, sameOverBytes: number }} [copied]
  *     what a backend counts over its buffers that keep a copy: the bytes written into the
  *     copies this frame, and the writes, with their bytes, over what a draw not submitted
@@ -401,6 +401,10 @@ class BufferState {
      * @type {Lease | null} */
     lease = null;
     exposed = false;
+    /** Whose copy lies in a room, while it has one: told where it lies now, by one function for
+     * every buffer the state serves. @type {DynamicBuffer | null} */
+    shadowOf = null;
+    renewed = (/** @type {ArrayBufferLike} */ buffer)=>this.shadowOf?.renew(buffer);
 
     /** As one just made, but for the room of its lists. */
     renew(){
@@ -409,7 +413,7 @@ class BufferState {
         this.lockedBytes = this.marked = this.locks = this.wholeLocks = 0;
         this.dirtyStart = this.dirtyEnd = this.readIn = -1;
         this.readCount = this.readAt = 0;
-        this.held = null;
+        this.held = this.shadowOf = null;
         this.lease?.fill(EMPTY, 0, 0, 0, false);
         this.exposed = false;
         return this;
@@ -447,7 +451,10 @@ const giveState = state=>{
  * thousands, and as an object of functions each held some thirty of its own.
  */
 class DynamicBuffer {
-    #options;
+    #usage;
+    #store;
+    #keep;
+    #gpuOnly;
     /** What its backend gives every buffer it makes. */
     #maker;
     #carry;
@@ -476,7 +483,10 @@ class DynamicBuffer {
      * @param {DynamicBufferOptions['frames']} [frames]
      */
     constructor(options, maker, room, frames){
-        this.#options = options;
+        this.#usage = options.usage;
+        this.#store = options.store;
+        this.#keep = options.keep;
+        this.#gpuOnly = options.gpuOnly === true;
         this.#maker = maker;
         this.#carry = options.keep === false ? undefined : maker.carry;
         this.#room = room;
@@ -493,8 +503,8 @@ class DynamicBuffer {
     }
 
     get #content(){
-        const { source } = this.#options;
-        return source ? source() : this.#shadowed();
+        const store = this.#store;
+        return store ? store.data : this.#shadowed();
     }
 
     #touch(){
@@ -503,7 +513,7 @@ class DynamicBuffer {
 
     /** @returns {Backing} */
     #allocate(){
-        const { usage } = this.#options;
+        const usage = this.#usage;
         return {
             gpu: this.#maker.device.createBuffer({
                 label: `${this.label}#${this.#state.generation++}`,
@@ -523,17 +533,15 @@ class DynamicBuffer {
                     + ' bytes');
             }
             this.#shadow = this.#room.bytes(this.#capacity, true);
-            this.#room.renewed = this.#renewal();
+            this.#state.shadowOf = this;
+            this.#room.renewed = this.#state.renewed;
         }
         return this.#shadow;
     }
 
-    /** What a room is to tell. Apart, or every look at the copy made what the closure closes over.
-     * @returns {(buffer: ArrayBufferLike) => void} */
-    #renewal(){
-        return buffer=>{
-            this.#shadow = onNow(this.#shadow, buffer);
-        };
+    /** Its copy lies on another buffer of the same memory. @param {ArrayBufferLike} buffer */
+    renew(buffer){
+        this.#shadow = onNow(this.#shadow, buffer);
     }
 
     /**
@@ -690,7 +698,7 @@ class DynamicBuffer {
         // Nothing has read the replacement yet.
         this.#state.readIn = -1;
         this.#state.readCount = 0;
-        if (this.#options.keep === false)
+        if (this.#keep === false)
         {
             return;
         }
@@ -762,11 +770,11 @@ class DynamicBuffer {
         const range = alignOutward(dirtyStart, dirtyEnd, this.#alignment, flushed);
         let bytes = Math.min(range.end, this.#capacity) - range.start;
         const data = this.#content;
-        // Past a source's last whole word: its partial word from the padded
+        // Past a store's last whole word: its partial word from the padded
         // tail, and nothing beyond it, which no draw of the caller's reads.
         // A shadow still holds the previous draw's bytes when the caller has resized its store.
-        const { source, sourceSize } = this.#options;
-        const length = source && sourceSize ? sourceSize() : data.length;
+        const store = this.#store;
+        const length = store?.size ?? data.length;
         const whole = Math.min(range.start + bytes, length - length % this.#alignment);
         if (whole > range.start)
         {
@@ -903,12 +911,12 @@ class DynamicBuffer {
      * @param {number} [flags]  a lock's: by NOOVERWRITE only draws that read these bytes do
      */
     replace(bytes, from = 0, length = bytes.length - from, at = 0, flags = LockFlags.NONE){
-        if (!this.#options.gpuOnly)
+        if (!this.#gpuOnly)
         {
             throw new Error('Only a GPU-only buffer is replaced');
         }
         const end = at + length;
-        if (at % this.#alignment !== 0 || (this.#options.keep === false ? at !== 0
+        if (at % this.#alignment !== 0 || (this.#keep === false ? at !== 0
             : end % this.#alignment !== 0 && end !== this.size))
         {
             throw new RangeError(`"${this.label}" is written from ${at} to ${end},`
@@ -991,7 +999,7 @@ class DynamicBuffer {
         {
             throw new Error(`Unlock of "${this.label}" without a matching lock`);
         }
-        const narrowed = !(/** @type {any} */ (lock).renamed && this.#options.keep === false);
+        const narrowed = !(/** @type {any} */ (lock).renamed && this.#keep === false);
         const start = lock.offset + (narrowed ? from : 0);
         const end = lock.offset + (narrowed ? to : lock.length);
         this.#state.lockedBytes += lock.length;
@@ -1001,7 +1009,7 @@ class DynamicBuffer {
         }
         this.#state.held = null;
         this.#touch();
-        if (this.#options.source)
+        if (this.#store)
         {
             this.flush();
         }
@@ -1015,9 +1023,9 @@ class DynamicBuffer {
      * @param {number} offset @param {Uint8Array} bytes
      */
     rewrite(offset, bytes){
-        if (this.#options.source)
+        if (this.#store)
         {
-            throw new Error(`"${this.label}" reads its bytes from its source`);
+            throw new Error(`"${this.label}" reads its bytes from its store`);
         }
         if (this.#state.readCount > 0 && this.#readUnsubmitted(offset, offset + bytes.length))
         {
@@ -1036,9 +1044,9 @@ class DynamicBuffer {
      * @param {number} address
      */
     takeIn(offset, length, memory, address){
-        if (this.#options.source)
+        if (this.#store)
         {
-            throw new Error(`"${this.label}" reads its bytes from its source`);
+            throw new Error(`"${this.label}" reads its bytes from its store`);
         }
         if (this.#state.readCount > 0 && this.#readUnsubmitted(offset, offset + length))
         {
@@ -1193,7 +1201,7 @@ class DynamicBuffer {
             label: this.label,
             size: this.size,
             // Its owner's bytes: a store may be smaller than the room made for it to grow in.
-            asked: this.#options.sourceSize?.() ?? this.size,
+            asked: this.#store?.size ?? this.size,
             renames: this.#state.renames,
             writes: this.#state.writes,
             written: this.#state.written,
@@ -1213,7 +1221,7 @@ class DynamicBuffer {
 }
 
 /**
- * @param {DynamicBufferOptions} options  kept, and not changed after
+ * @param {DynamicBufferOptions} options  read here, and the caller's to fill again
  * @param {BufferMaker} [maker]  its backend's, one for all of its buffers; `options` say it for one
  *     made alone
  * @param {import('../../../cache/scratch.js').Scratch} [room]

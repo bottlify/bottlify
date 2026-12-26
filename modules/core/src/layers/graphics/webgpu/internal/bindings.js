@@ -173,6 +173,24 @@ export function createBindingCache(options){
     let words = new Int32Array(64);
     const DESCRIPTOR = { label: /** @type {string | undefined} */ (undefined),
         layout: /** @type {any} */ (null), entries: /** @type {any} */ (null) };
+    /** The first of the entries, handed on at once. @type {any[]} */
+    const some = [];
+    /** @param {any[]} entries @param {number} length */
+    const firstOf = (entries, length)=>{
+        if (entries.length === length)
+        {
+            return entries;
+        }
+        if (some.length !== length)
+        {
+            some.length = length;
+        }
+        for (let index = 0; index < length; index++)
+        {
+            some[index] = entries[index];
+        }
+        return some;
+    };
     /** The kind of the first object met for the first time in the key being made. */
     let fresh = '';
 
@@ -189,10 +207,10 @@ export function createBindingCache(options){
 
     /**
      * The key's words for `layout` and `entries`, how many.
-     * @param {any} layout @param {any[]} entries @returns {number}
+     * @param {any} layout @param {any[]} entries @param {number} length @returns {number}
      */
-    const wordsOf = (layout, entries)=>{
-        const needed = 1 + entries.length * 4;
+    const wordsOf = (layout, entries, length)=>{
+        const needed = 1 + length * 4;
         if (needed > words.length)
         {
             words = new Int32Array(Math.max(needed, words.length * 2));
@@ -200,7 +218,7 @@ export function createBindingCache(options){
         let at = 0;
         fresh = '';
         words[at++] = idOf(layout, 'layout');
-        for (let i = 0; i < entries.length; i++)
+        for (let i = 0; i < length; i++)
         {
             const resource = entries[i].resource;
             words[at++] = entries[i].binding;
@@ -231,13 +249,14 @@ export function createBindingCache(options){
          * @param {any[]} entries
          * @param {string} [label]
          * @param {number} [place]  where it is bound: what was found there last is tried first
+         * @param {number} [length]  how many of the entries it is of, the first
          */
-        get(layout, entries, label, place = 0){
+        get(layout, entries, label, place = 0, length = entries.length){
             if (!layout || typeof layout !== 'object')
             {
                 throw new Error('A bind group needs an explicit layout object');
             }
-            const count = wordsOf(layout, entries);
+            const count = wordsOf(layout, entries, length);
             const last = lastAt[place];
             if (last !== undefined && sameWords(last.words, words, count))
             {
@@ -260,7 +279,7 @@ export function createBindingCache(options){
             // The browser reads them at the call, and keeps none.
             DESCRIPTOR.label = label;
             DESCRIPTOR.layout = layout;
-            DESCRIPTOR.entries = entries;
+            DESCRIPTOR.entries = firstOf(entries, length);
             const group = options.device.createBindGroup(DESCRIPTOR);
             DESCRIPTOR.layout = DESCRIPTOR.entries = null;
             const made = { words: words.slice(0, count), group, next: undefined };

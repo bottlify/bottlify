@@ -140,6 +140,8 @@ export function installIndexedCalls(context, kernel){
          * @param {number} cap @param {number[]} values
          */
         allBuffers(cap, values){
+            // Alike again, but glPopAttrib may put the first buffer's back alone.
+            alike = false;
             if (cap === GL.BLEND)
             {
                 blend.fill(values[0] !== 0);
@@ -172,37 +174,57 @@ export function installIndexedCalls(context, kernel){
         },
         /** @returns {PerBuffer} each buffer's own, in a record the next call fills again */
         perBuffer(){
-            settle();
-            // Loops, not closures: this runs on every draw, and most draw
-            // with every buffer alike.
-            const first = bits(masks[0]);
-            let functions = false;
-            let alike = true;
-            for (let i = 0; i < apart.length; i++)
-            {
-                functions ||= !!(apart[i].factors || apart[i].equations);
-            }
-            for (let i = 0; i < blend.length; i++)
-            {
-                alike &&= blend[i] === blend[0];
-            }
-            for (let i = 0; i < masks.length; i++)
-            {
-                alike &&= bits(masks[i]) === first;
-            }
-            if (alike && !functions)
+            if (alike && blendRecord.values[0] === alikeBlend
+                && bits(maskRecord.values) === alikeMask)
             {
                 return null;
             }
-            for (let i = 0; i < BUFFERS; i++)
-            {
-                differing.blend[i] = blend[i];
-                differing.masks[i] = bits(masks[i]);
-            }
-            differing.functions = functions ? fillFunctions() : null;
-            return differing;
+            return buffersApart();
         },
     });
+
+    const blendRecord = record(GL.BLEND);
+    const maskRecord = record(GL.COLOR_WRITEMASK);
+    /** Whether `buffersApart` found every buffer alike, with none set since; and the unindexed
+     * state then, which glPopAttrib puts back with no word to this side. */
+    let alike = false;
+    let alikeBlend = 0;
+    let alikeMask = 0;
+    /** @returns {PerBuffer} */
+    const buffersApart = ()=>{
+        settle();
+        // Loops, not closures: this runs on every draw, and most draw
+        // with every buffer alike.
+        const first = bits(masks[0]);
+        let functions = false;
+        let same = true;
+        for (let i = 0; i < apart.length; i++)
+        {
+            functions ||= !!(apart[i].factors || apart[i].equations);
+        }
+        for (let i = 0; i < blend.length; i++)
+        {
+            same &&= blend[i] === blend[0];
+        }
+        for (let i = 0; i < masks.length; i++)
+        {
+            same &&= bits(masks[i]) === first;
+        }
+        alike = same && !functions;
+        if (alike)
+        {
+            alikeBlend = blendRecord.values[0];
+            alikeMask = first;
+            return null;
+        }
+        for (let i = 0; i < BUFFERS; i++)
+        {
+            differing.blend[i] = blend[i];
+            differing.masks[i] = bits(masks[i]);
+        }
+        differing.functions = functions ? fillFunctions() : null;
+        return differing;
+    };
 
     /** @param {number} index @returns {boolean} whether it is a draw buffer's */
     const bufferIndex = index=>{
@@ -270,6 +292,7 @@ export function installIndexedCalls(context, kernel){
         {
             return;
         }
+        alike = false;
         blend[index] = on;
         if (index === 0)
         {
@@ -337,6 +360,7 @@ export function installIndexedCalls(context, kernel){
                 return;
             }
             const values = [red, green, blue, alpha].map(v=>(v ? 1 : 0));
+            alike = false;
             masks[index].splice(0, 4, ...values);
             if (index === 0)
             {
@@ -367,6 +391,7 @@ export function installIndexedCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
+            alike = false;
             const values = [srcRgb, dstRgb, srcAlpha, dstAlpha];
             if (buffer === 0)
             {
@@ -406,6 +431,7 @@ export function installIndexedCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
+            alike = false;
             if (buffer === 0)
             {
                 const now = equationsNow();

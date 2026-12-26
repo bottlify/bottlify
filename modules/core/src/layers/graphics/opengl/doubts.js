@@ -57,7 +57,7 @@ export function createDoubts({ guest, divergence }){
     const emptied = /** @type {Record<string, number>} */ ({});
     /** What glGetError was asked with nothing in doubt, and with the ring left as it was. */
     const errors = { asked: 0, sure: 0, unread: 0 };
-    /** The errors by what raised them: a host's call, or a run by its first call in doubt. */
+    /** The errors by the call that raised them, the program's as Windows would answer them. */
     const failed = /** @type {Record<string, number>} */ ({});
     /** @type {Map<string, { count: number, ms: number }>} */
     const asked = new Map();
@@ -79,8 +79,9 @@ export function createDoubts({ guest, divergence }){
          *
          * @param {Doubted} ring @param {number} error  the run's own, taken off the context
          * @param {boolean} made  whether the ring held a call
+         * @param {string} cause  the call that raised the error
          */
-        settle(ring, error, made){
+        settle(ring, error, made, cause){
             runs.played += made ? 1 : 0;
             const slot = ring.reader.raised();
             if (slot !== 0)
@@ -94,12 +95,11 @@ export function createDoubts({ guest, divergence }){
             {
                 return;
             }
-            this.failure(ring, error, slot === 0 ? 'a run in no doubt'
-                : `a run doubted at ${NAMES[slot] ?? slot}`);
+            this.failure(ring, error, cause);
             if (slot === 0)
             {
                 divergence?.('OpenGL', 'a run of the command ring whose routines had seen every'
-                    + ` call of it raised the error 0x${error.toString(16)}`);
+                    + ` call of it raised the error 0x${error.toString(16)}: ${cause}`);
             }
         },
 

@@ -131,7 +131,7 @@ async function guestMemory(lend, reuse = false){
     const raw = shared?.raw ?? portOver(ram, {}, 4, RAM_BASE);
     /** What the played side read in no memory of the program. @type {string[]} */
     const missed = [];
-    if (shared && !reuse)
+    if (shared)
     {
         const { borrower } = shared;
         const { placed } = borrower;

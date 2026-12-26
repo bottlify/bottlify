@@ -285,12 +285,6 @@ export function createBackend(options){
     // frame was a descriptor churn the device did not always keep up with.
     const cache = createBindingCache({ device, frames: everyone });
     const sets = createBindingSets({ frames: everyone });
-    /** The entries a set's group is found by, written over for each. */
-    const NO_ENTRY = Object.freeze({ binding: 0, resource: null });
-    const SET_FIRST = { binding: 0, resource: /** @type {any} */ (null) };
-    const SET_SECOND = { binding: 0, resource: /** @type {any} */ (null) };
-    /** @type {{ binding: number, resource: any }[]} */
-    const setEntries = [];
     /**
      * A set's group for this layout and these blocks (`Pass.bindSet`), in the order the draws
      * that list their entries have them.
@@ -300,35 +294,30 @@ export function createBackend(options){
      * @param {any} first @param {number} firstAt @param {any} second @param {number} secondAt
      */
     const findSet = (index, layout, set, first, firstAt, second, secondAt)=>{
-        const own = set.entries;
-        const count = own.length + (first ? 1 : 0) + (second ? 1 : 0);
-        if (setEntries.length !== count)
+        const { length } = set.resources;
+        while (setEntries.length < length + 2)
         {
-            setEntries.length = count;
+            setEntries.push({ binding: 0, resource: null });
         }
-        let at = 0;
-        if (first)
+        let count = 0;
+        if (first !== null)
         {
-            SET_FIRST.binding = firstAt;
-            SET_FIRST.resource = first;
-            setEntries[at++] = SET_FIRST;
+            setEntries[count].binding = firstAt;
+            setEntries[count++].resource = first;
         }
-        for (let k = 0; k < own.length; k++)
+        set.entriesInto(setEntries, count);
+        count += length;
+        if (second !== null)
         {
-            setEntries[at++] = own[k];
-        }
-        if (second)
-        {
-            SET_SECOND.binding = secondAt;
-            SET_SECOND.resource = second;
-            setEntries[at] = SET_SECOND;
+            setEntries[count].binding = secondAt;
+            setEntries[count++].resource = second;
         }
         const before = cache.created();
-        set.keep(layout, first, second, cache.get(layout, setEntries, undefined, index));
+        set.keep(layout, first, second, cache.get(layout, setEntries, undefined, index, count));
         profiler.countBindGroup(cache.created() > before);
-        setEntries.fill(NO_ENTRY);
-        SET_FIRST.resource = SET_SECOND.resource = null;
     };
+    /** What `findSet` finds a group by, as many as the longest had. @type {{ binding: number, resource: any }[]} */
+    const setEntries = [];
     /**
      * Blocks as the entries of their group, each given its slot in the uniform ring: one list
      * of each length, written over, as the group is found from them at once.
@@ -2274,7 +2263,7 @@ export function createBackend(options){
          */
         createDynamicBuffer(descriptor, owner){
             const buffer = createDynamicBuffer(descriptor, bufferMaker,
-                descriptor.gpuOnly || descriptor.source ? undefined
+                descriptor.gpuOnly || descriptor.store ? undefined
                     : options.scratches?.('webgpu/dynamic-buffer'), owner.frames);
             dynamicBuffers.set(buffer, owner);
             return buffer;

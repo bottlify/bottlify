@@ -1085,6 +1085,13 @@ export function processController(deps){
              */
             ringPlay: on=>core.api('graphics').ringPlay?.(on) ?? [],
             /**
+             * Which pieces of the program's memory lent to the graphics worker need not have been:
+             * as `ringPlay`, and never beside it, as it costs time of its own.
+             *
+             * @param {boolean} [on]
+             */
+            lendPlay: on=>core.api('graphics').lendPlay?.(on) ?? [],
+            /**
              * A stretch of the run recorded, to be run again with nothing of the engine
              * around it (the cpu layer's `stretch`; a run begun with `cpu.stretch`).
              *

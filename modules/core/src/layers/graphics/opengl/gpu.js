@@ -1907,6 +1907,7 @@ export function createGpuRenderer(services){
      */
     const replaceCopy = (texture, next)=>{
         const old = textures.get(texture);
+        // A guard: no road was found where a copy goes with no edit of its texture beside it.
         textureCopies.raise();
         if (next)
         {
@@ -3407,8 +3408,7 @@ export function createGpuRenderer(services){
                 label: `gl-buffer:${buffer.name}`,
                 // The store is the one copy: a lock's bytes go from it to
                 // the queue, with no shadow beside it.
-                source: ()=>buffer.data,
-                sourceSize: ()=>buffer.size,
+                store: buffer,
             }),
             size: buffer.size,
             reads: createBufferReads(isUnflushed),
@@ -8699,10 +8699,10 @@ export function createGpuRenderer(services){
                 else
                 {
                     let used = bindEntry(0, 0, own);
-                    const { entries } = command.set;
-                    for (let k = 0; k < entries.length; k++)
+                    const { resources, words } = command.set;
+                    for (let k = 0; k < resources.length; k++)
                     {
-                        groupEntries[used++] = entries[k];
+                        used = bindEntry(used, words[k * 2], resources[k]);
                     }
                     if (ofVertices)
                     {

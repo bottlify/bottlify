@@ -425,11 +425,27 @@ function machine(version, options){
             const already = held.get(how.keep);
             if (pointer !== 0)
             {
+                known.set(pointer, known.get(pointer) ?? `${how.keep} #${known.size}`);
                 held.set(how.keep, { pointer, kind: how.kind ?? 'surface',
                     refs: (already?.pointer === pointer ? already.refs : 0) + 1 });
             }
         }
         return `${hex(hr)}${written}`;
+    };
+
+    /** Every object the program was handed, by its place: a name both processes give alike. */
+    const known = /** @type {Map<number, string>} */ (new Map());
+    /**
+     * The texture bound at a stage, by its name, and how many references are left once the one
+     * GetTexture gave is given back: one bound lives on past the program's own.
+     *
+     * @param {number} stage
+     */
+    const bound = stage=>{
+        const answer = call('device', 'GetTexture', [stage, OUT]);
+        const pointer = answer === hex(D3D_OK) ? host.readU32(OUT) >>> 0 : 0;
+        return pointer === 0 ? `${answer} none` : `${answer} ${known.get(pointer) ?? 'unknown'}, ${
+            run(host.readU32(host.readU32(pointer) + 8) >>> 0, pointer, [])} left`;
     };
 
     /** Lets go of a reference to an object held. @param {string} object */
@@ -454,7 +470,7 @@ function machine(version, options){
 
     const lose = ()=>losing.forEach(told=>told());
 
-    return { call, release, put, lose, held, divergences, made, fellBack, version };
+    return { call, release, bound, put, lose, held, divergences, made, fellBack, version };
 }
 
 /** @typedef {ReturnType<typeof machine>} Machine */
@@ -726,7 +742,8 @@ const sweep = (version, states)=>{
     ];
     return {
         label: 'every getter',
-        run: m=>steps.map(step=>`${step.label} = ${step.run(m)}`),
+        run: m=>[...steps.map(step=>`${step.label} = ${step.run(m)}`),
+            ...Array.from({ length: 8 }, (unused, stage)=>`texture ${stage} = ${m.bound(stage)}`)],
     };
 };
 
@@ -875,7 +892,7 @@ function randomStep(version, states, rng, skip){
         }],
         ['GetSamplerState', version.nine ? 10 : 0, ()=>get.samplerState(sampler(), samplerType(),
             none())],
-        ['SetConstants', 10, ()=>{
+        ['SetConstants', 14, ()=>{
             const [name, registers, width] = rng.pick(constantsOf(version));
             const start = rng.chance(0.8) ? rng.int(8) : registers - rng.int(5);
             const count = rng.int(5);
@@ -924,7 +941,18 @@ function randomStep(version, states, rng, skip){
         ['GetLevelDesc', 5, ()=>get.levelDesc(rng.pick(TEXTURE_NAMES),
             rng.chance(0.85) ? rng.int(5) : rng.pick(EDGE_LEVELS), none())],
         ['CreateTexture', 1, ()=>createTexture(version, rng.pick(TEXTURE_NAMES))],
-        ['release texture', 1, ()=>{
+        ['SetTexture', 10, ()=>{
+            const at = rng.chance(0.95) ? rng.int(8) : rng.pick([8, 16, 257]);
+            const texture = rng.chance(0.2) ? 0 : `@${rng.pick(TEXTURE_NAMES)}`;
+            const how = through('SetTexture');
+            return { label: `SetTexture(${at}, ${texture})${how.host ? ' host' : ''}`,
+                run: m=>m.call('device', 'SetTexture', [at, texture], how) };
+        }],
+        ['GetTexture', 4, ()=>{
+            const at = rng.int(8);
+            return { label: `GetTexture(${at})`, run: m=>m.bound(at) };
+        }],
+        ['release texture', 2, ()=>{
             const texture = rng.pick(TEXTURE_NAMES);
             return { label: `${texture}.Release`, run: m=>m.release(texture) };
         }],
@@ -1198,7 +1226,7 @@ function gate(version, options, seeds, length, skip){
 const KNOWN = new Set();
 
 const SEEDS = Array.from({ length: 12 }, (unused, i)=>1 + i);
-const LENGTH = 400;
+const LENGTH = 480;
 
 /**
  * Asserts the gate found nothing, and that it reached what it is for: each
@@ -1238,7 +1266,8 @@ function passed(version, { wrong, split }){
         }
     }
     const setters = ['SetRenderState', 'SetTransform', 'SetTextureStageState', 'SetViewport',
-        ...(version.nine ? ['SetSamplerState'] : ['SetVertexShader', 'SetPixelShader'])];
+        'SetTexture', ...(version.nine ? ['SetSamplerState']
+            : ['SetVertexShader', 'SetPixelShader'])];
     setters.push(...constantsOf(version).map(([name])=>`Set${name}`));
     for (const name of setters)
     {

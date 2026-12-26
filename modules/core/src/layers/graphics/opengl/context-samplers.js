@@ -64,6 +64,13 @@ export function installSamplerCalls(context, kernel){
     const units = record(GL.MAX_COMBINED_TEXTURE_IMAGE_UNITS).values[0];
     /** @type {(SamplerObject | null)[]} each unit's */
     const bound = new Array(units).fill(null);
+    /** How many units have one: asked at every draw. */
+    let held = 0;
+    /** @param {number} unit @param {SamplerObject | null} sampler */
+    const bind = (unit, sampler)=>{
+        held += (sampler ? 1 : 0) - (bound[unit] ? 1 : 0);
+        bound[unit] = sampler;
+    };
 
     const queries = kernel.side.queries ??= new Map();
     queries.set(SAMPLER_BINDING, ()=>({ kind: 'int',
@@ -75,7 +82,7 @@ export function installSamplerCalls(context, kernel){
          *
          * @returns {(SamplerObject | null)[] | null}
          */
-        boundSamplers: ()=>(bound.some(Boolean) ? bound : null),
+        boundSamplers: ()=>(held === 0 ? null : bound),
     });
 
     /** @param {number} name @returns {SamplerObject | undefined} */
@@ -122,10 +129,10 @@ export function installSamplerCalls(context, kernel){
                 {
                     continue;
                 }
-                bound.forEach((held, unit)=>{
-                    if (held === sampler)
+                bound.forEach((one, unit)=>{
+                    if (one === sampler)
                     {
-                        bound[unit] = null;
+                        bind(unit, null);
                     }
                 });
                 samplers().delete(name);
@@ -158,7 +165,7 @@ export function installSamplerCalls(context, kernel){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
-            bound[unit] = sampler;
+            bind(unit, sampler);
         },
 
         /**
