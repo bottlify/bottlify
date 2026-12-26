@@ -6,6 +6,12 @@
     "count": 1,
     "reason": "a throwaway allocation that makes the collector run; holds no data, the owner decides whether it stays: task 8"
    }
+  },
+  "modules/cork/src/runtime/batch-pieces.js": {
+   "new ArrayBuffer(n)": {
+    "count": 1,
+    "reason": "a batch's wasm module copied out of the run's memory for an engine that compiles none in shared memory; the copy was there before as a new Uint8Array, which this check does not count"
+   }
   }
  }
 }

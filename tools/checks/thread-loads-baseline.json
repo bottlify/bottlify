@@ -1701,6 +1701,7 @@
   "cork/src/runtime/relink.js",
   "cork/src/runtime/row-list.js",
   "cork/src/runtime/runtime.js",
+  "cork/src/runtime/setting-shapes.js",
   "cork/src/runtime/settings.js",
   "cork/src/runtime/shared-code.js",
   "cork/src/runtime/shared-modules.js",
