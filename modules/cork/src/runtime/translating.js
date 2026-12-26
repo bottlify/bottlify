@@ -16,7 +16,7 @@ import { namedRanges, piecesOf, rangesNamed } from './batch-rooms.js';
 import { LENT_WORDS, LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
 import { batchOf, batchWords, isBatch, readRequest, transferOf, writeAnswer }
     from './batch-record.js';
-import { placeWorkerWorkspace } from '../emit/workspace.js';
+import { atWorkspaceEnd, placeWorkerWorkspace } from '../emit/workspace.js';
 import { RUST_GIVEN, loadRustEmitter, takeRustEmitter } from '../emit-rust-file.js';
 import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
@@ -95,6 +95,12 @@ const CALLS = noFirstCalls();
  * @type {Parameters<typeof formBatchBy>[1]} */
 const ASKED = { jobs: NONE, ram: /** @type {any} */ (null), around: /** @type {any} */ (null),
     form: {}, former: null };
+atWorkspaceEnd(()=>{
+    // They name the run's memory, which would live as long as the thread.
+    ASKED.ram = ASKED.around = /** @type {any} */ (null);
+    ASKED.former = null;
+    ASKED.form = {};
+});
 /** @type {NonNullable<import('./batch-record.js').Answer['formed']>} */
 const CAME = { rows: /** @type {any} */ (null), stops: { unrun: 0, held: 0 } };
 
