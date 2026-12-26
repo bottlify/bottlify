@@ -38,16 +38,20 @@ const tell = one=>{
 const asksJavaScript = cork=>Object.entries(JAVASCRIPT_ONLY).filter(([name, needs])=>
     cork[name] !== undefined && cork[name] !== null && needs(cork[name])).map(([name])=>name);
 
+/** What a runtime counts, without a look at each region and frame where it can say so: asked at
+ * every slice, that look was four fifths of a long test. @param {any} runtime */
+const figuresOf = runtime=>(runtime.figures ?? runtime.diagnostics)();
+
 /** Whether what was asked for is not in the run yet. @param {any} runtime */
 const isBusy = runtime=>{
-    const told = runtime.diagnostics();
+    const told = figuresOf(runtime);
     // Of two blocks of code the lower has a runtime of its own (`codeBase`).
     return [told, told.belowBlock ?? told].some(({ batchesOut, publishing })=>
         batchesOut + publishing > 0);
 };
 
 /** @param {any} runtime @returns {number} */
-const madeIn = runtime=>runtime.diagnostics().emitters?.taken.regions ?? 0;
+const madeIn = runtime=>figuresOf(runtime).emitters?.taken.regions ?? 0;
 
 /** How many regions came by it, as what makes them on the spot answers.
  * @param {any} runtime @param {number} before */
@@ -99,7 +103,7 @@ export function createCorkHost(config){
     /** Says once that code of the Rust's is in the run: looked for ever more seldom. */
     const look = ()=>{
         slices++;
-        if (!seen && (slices & slices - 1) === 0 && runtime.diagnostics().regions > 0)
+        if (!seen && (slices & slices - 1) === 0 && figuresOf(runtime).regions > 0)
         {
             seen = true;
             tell({ regions: 1 });
