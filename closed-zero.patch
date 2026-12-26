@@ -1,0 +1,52 @@
+diff --git a/src/frames-commit.test.js b/src/frames-commit.test.js
+index d16dc97c..3af2fc4e 100644
+--- a/src/frames-commit.test.js
++++ b/src/frames-commit.test.js
+@@ -16,7 +16,8 @@
+ import assert from 'node:assert/strict';
+ import { allocatedWhere, bytesPerCall } from './allocation.fixture.js';
+ import { asOnAPage, test } from './test.fixture.js';
+-import { FRAME_BYTES, isUnmapped } from './frame-table.js';
++import { FRAME_BYTES, FRAME_CHECK, FRAME_CLOSED, frameBits, isUnmapped,
++    markFrameClosed } from './frame-table.js';
+ import { NULL_FRAME, fileByte, fileSource, keeperFile, layoutOf, openSpace, spaceOf,
+     whole } from './frames.fixture.js';
+ import { throughBound } from './frames-stop.fixture.js';
+@@ -51,6 +52,24 @@ test('frames map up to the commit limit, on the disk as well as hot; one more ba
+     }
+ });
+ 
++test('a frame with a page its program closed has that said when its own page comes at last:'
++    + ' one deferred, one discarded', async()=>{
++    const s = await spaceOf(16, 4);
++    const closed = (/** @type {number} */ frame)=>frameBits(s.table, frame)
++        & (FRAME_CHECK | FRAME_CLOSED);
++    assert.equal(s.space.map(0, F, { deferred: true }), 'ok');
++    assert.equal(s.space.map(F, F), 'ok');
++    assert.equal(s.space.discard(F, F), 1);
++    for (const frame of [0, 1])
++    {
++        s.space.locked(()=>markFrameClosed(s.table, NULL_FRAME, frame, true));
++        assert.equal(s.space.fault(frame), 'ok');
++        assert.equal(closed(frame), FRAME_CHECK | FRAME_CLOSED, `frame ${frame}`);
++        s.space.locked(()=>markFrameClosed(s.table, NULL_FRAME, frame, false));
++        assert.equal(closed(frame), 0, 'and opened as any');
++    }
++});
++
+ test('an unmap gives the charge back; a discard and an offer keep it', async()=>{
+     const s = await spaceOf(16, 4, { limit: 3 });
+     assert.equal(s.space.map(0, 3 * F), 'ok');
+diff --git a/src/frames.js b/src/frames.js
+index 387f5970..269b5a3b 100644
+--- a/src/frames.js
++++ b/src/frames.js
+@@ -6293,7 +6293,7 @@ function framesOf({ memory, table, at, nullFrame, base = 0, pages, quiet,
+             own(page, placed);
+             pages.placed(page, 1, framed);
+             advanceGeneration(placed);
+-            mapTo(placed, page, 0);
++            mapTo(placed, page, frameBits(table, placed) & FRAME_CLOSED);
+             kindTo(placed, RESIDENT);
+             count1('mapped');
+             if (first === faultPage)
