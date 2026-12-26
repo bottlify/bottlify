@@ -62,7 +62,7 @@ export class SmallMap {
                 this.#spare = null;
                 return this;
             }
-            this.#list = this.#list.concat([key, value]);
+            this.#list = this.#list === NONE ? [key, value] : this.#list.concat([key, value]);
         }
         else
         {
@@ -145,7 +145,7 @@ export class SmallSet {
     add(value){
         if (!this.has(value))
         {
-            this.#list = this.#list.concat([value]);
+            this.#list = this.#list === NONE ? [value] : this.#list.concat([value]);
         }
         return this;
     }

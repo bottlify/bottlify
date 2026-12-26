@@ -342,7 +342,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
      * zero too. Asked again after every release, whoever's, and forgotten once
      * the answer is no.
      *
-     * @type {Map<any, Set<string>>}
+     * @type {Map<any, string[]>}
      */
     const heldAtZero = new Map();
     /**
@@ -603,9 +603,11 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         heap.free?.(block);
         interfaces--;
         const held = heldAtZero.get(object);
-        if (held?.delete(interfaceId) && held.size === 0)
+        if (held !== undefined)
         {
-            heldAtZero.delete(object);
+            const at = held.indexOf(interfaceId);
+            at < 0 || held.splice(at, 1);
+            held.length > 0 || heldAtZero.delete(object);
         }
         object.forgotten?.(block, interfaceId);
     }
@@ -626,37 +628,54 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
      * @param {any} object @param {string} interfaceId
      */
     function releasedToZero(object, interfaceId){
-        const ended = object.destroyed === true
-            ? [...published.get(object)?.keys() ?? []]
-            : [interfaceId];
-        for (const id of ended)
+        if (object.destroyed !== true)
         {
-            if (object.reachable?.(id))
-            {
-                const ids = heldAtZero.get(object) ?? new Set();
-                ids.add(id);
-                heldAtZero.set(object, ids);
-            }
-            else
-            {
-                forget(object, id);
-            }
+            zeroed(object, interfaceId);
+            return;
+        }
+        const all = published.get(object);
+        if (all?.has(interfaceId))
+        {
+            zeroed(object, interfaceId);
+        }
+        if (all !== undefined && all.size > 0)
+        {
+            othersZeroed(object, all);
         }
     }
 
-    function sweepHeld(){
-        for (const [object, ids] of heldAtZero)
+    /** Most often there are none: the closure is made where there are.
+     * @param {any} object @param {SmallMap<string, number>} others */
+    function othersZeroed(object, others){
+        others.forEach((_, id)=>zeroed(object, id));
+    }
+
+    /** @param {any} object @param {string} id */
+    function zeroed(object, id){
+        if (object.reachable?.(id))
         {
-            for (const id of ids)
+            const ids = heldAtZero.get(object);
+            if (ids === undefined)
             {
-                if (!object.reachable(id))
-                {
-                    forget(object, id);
-                }
+                heldAtZero.set(object, [id]);
             }
-            if (ids.size === 0)
+            else if (!ids.includes(id))
             {
-                heldAtZero.delete(object);
+                ids.push(id);
+            }
+            return;
+        }
+        forget(object, id);
+    }
+
+    /** Asked after every Release while any is held, so it makes nothing.
+     * @param {string[]} ids @param {any} object */
+    function sweepHeld(ids, object){
+        for (let at = ids.length - 1; at >= 0; at--)
+        {
+            if (!object.reachable(ids[at]))
+            {
+                forget(object, ids[at]);
             }
         }
     }
@@ -723,7 +742,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         }
         if (heldAtZero.size > 0)
         {
-            sweepHeld();
+            heldAtZero.forEach(sweepHeld);
         }
         // What the objects that went owe the program -- their own calls into
         // it -- is made before it hears the answer.

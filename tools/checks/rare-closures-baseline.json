@@ -1001,23 +1001,16 @@
   "CreateVertexShader",
   "Reset",
   "an empty default of Present",
-  "attach",
-  "attachTexture",
-  "handBack",
   "readArrayOf"
  ],
  "modules/core/src/layers/graphics/seam/d3d9.js": [
-  "CreateTexture",
-  "CreateVolumeTexture",
   "GetDC",
   "Reset",
   "an empty default of Present",
   "an empty default of askedOf",
   "an empty default of textureFamily",
   "an empty default of writeCaps",
-  "attachBuffer",
-  "fullScreenUnlikeAnyMode",
-  "publishOwned"
+  "fullScreenUnlikeAnyMode"
  ],
  "modules/core/src/layers/graphics/seam/d3dcompiler.js": [
   "handler",
@@ -1106,7 +1099,6 @@
   "an empty default of renderStateOf",
   "an empty default of samplerStateOf",
   "an empty default of stageStateOf",
-  "attachBuffer",
   "copiedBytes",
   "copy8",
   "filling",
