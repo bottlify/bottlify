@@ -117,7 +117,10 @@ for the access keeps testing one window for several (`closedReached`).
   most `relinkCold` per module, so a loop need not keep code used once during loading. The engine
   compiles a function as it is first called, on the thread that calls it: half of what a game
   holds is never entered. The report counts them, and the largest, the longest such pause
-  (`firstCalls`, [`first-calls.js`](../../modules/cork/src/runtime/first-calls.js)). A stored
+  (`firstCalls`, [`first-calls.js`](../../modules/cork/src/runtime/first-calls.js)). Of a module
+  the engine refuses, the regions at fault are found by halves, said as a loss and left to the
+  interpreter until their page is written, and the others published
+  ([`refused-module.js`](../../modules/cork/src/runtime/refused-module.js)). A stored
   batch is read, inflated and cut to the regions wanted by a worker (`makeStored`), which reads
   the store itself, and compiled as any other; the engine's thread cuts it only where none can.
   Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
