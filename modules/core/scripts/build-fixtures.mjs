@@ -85,7 +85,7 @@ const IMPORTS = {
             'ExitProcess@4', 'GetStdHandle@4', 'WriteFile@20', 'RaiseException@16',
             'OpenThread@12', 'SuspendThread@4', 'GetThreadContext@8', 'SetThreadContext@8',
             'ResumeThread@4', 'CreateThread@24', 'WaitForSingleObject@8', 'Sleep@4',
-            'TerminateThread@8',
+            'TerminateThread@8', 'CreateFileMappingA@24', 'MapViewOfFile@20',
             'QueueUserAPC@12',
             'SleepEx@8', 'WaitForSingleObjectEx@12', 'CreateEventA@16', 'SetEvent@4',
             'CreateWaitableTimerA@12', 'SetWaitableTimer@24', 'GetCurrentThreadId@0',
@@ -365,6 +365,9 @@ const PROGRAMS = [
     // A file read in big pieces by a program that fills its bottle.
     { name: 'full-read', source: 'full-read.c', cxx: false },
     { name: 'full-read64', source: 'full-read.c', cxx: false, x64: true },
+    // And one it writes, over pieces that went to the disk.
+    { name: 'full-write', source: 'full-write.c', cxx: false },
+    { name: 'full-write64', source: 'full-write.c', cxx: false, x64: true },
     { name: 'lastchance', source: 'lastchance.c', cxx: false },
     { name: 'lastchance64', source: 'lastchance.c', cxx: false, x64: true },
     { name: 'debugs', source: 'debugs.c', cxx: false },

@@ -117,7 +117,6 @@
   "an empty default of sourceRange",
   "checkFrames",
   "codeBlockRuntime",
-  "sectionOf",
   "shareFrames",
   "sourceRange",
   "takeFrames",
@@ -2273,6 +2272,9 @@
  ],
  "modules/core/src/system/text.js": [
   "an empty default of decoderFor"
+ ],
+ "modules/core/src/system/thread-sections.js": [
+  "sectionOf"
  ],
  "modules/core/src/system/undname.js": [
   "an empty default of signatureOfName",
