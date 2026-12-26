@@ -16,7 +16,9 @@
  * process whose workers sat idle for `restAfterMs` -- one waiting on a pipe, a
  * service between requests -- gives back its first too, and translates on its
  * own thread until it is lent one again: when it says it emitted there
- * (`PoolProcess.demand`). A process that cannot say keeps its first to its exit. A
+ * (`PoolProcess.demand`). A process that cannot say keeps its first to its exit, and so does
+ * one that emits nothing itself (`keepsFirst`) once it has had code translated: each return
+ * from a rest was a third of a second of a game's new code interpreted. A
  * worker works for one process at a time, over a port of its own: the pool
  * hands one end to the worker and the other to the process, whose runtime takes
  * it as a translator (`attachTranslator`) and gives it back when asked
@@ -79,16 +81,19 @@ const SERVING = 1, FORGET = 0, RETURNED = -1;
 
 /**
  * @param {{ open: () => Promise<PoolWorker>, perProcess: number, capacity?: number,
- *     windowMs?: number, restAfterMs?: number, now?: () => number, journalSize?: number,
- *     driver?: Partial<import('./driver.js').DriverSettings>, run: RunMemory }} options
+ *     windowMs?: number, restAfterMs?: number, keepsFirst?: boolean, now?: () => number,
+ *     journalSize?: number, driver?: Partial<import('./driver.js').DriverSettings>,
+ *     run: RunMemory }} options
  *     open: a new translation worker; run: where each worker's busy cell lies; perProcess:
  *     workers at most for one process (the host's concurrency); capacity: workers the run
  *     holds at most before one joins a process (perProcess when not given), a process's first
  *     lent past it; windowMs: how often the driver reads the workers; restAfterMs: how long
- *     a process's workers sit idle before it gives back its first
+ *     a process's workers sit idle before it gives back its first; keepsFirst: one that had
+ *     work for its first keeps it, as its thread has no emitter to go on by
  */
 export function createTranslatorPool({ open, perProcess, capacity, windowMs = 500,
-    restAfterMs = 5000, now = ()=>performance.now(), journalSize = 256, driver = {}, run })
+    restAfterMs = 5000, keepsFirst = false, now = ()=>performance.now(), journalSize = 256,
+    driver = {}, run })
 {
     /** @param {Loan} loan */
     const forget = loan=>{
@@ -172,8 +177,9 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
      *
      * @typedef {{ reach: PoolProcess, workers: PoolEntry[], joining: number,
      *     idleSince: number | null, wanting: boolean, demandSeen: number,
-     *     started: boolean, sample: import('./driver.js').ProcessSample }} Borrower
-     *     `sample`: what its workers did in the last window, written over at each
+     *     started: boolean, used: boolean, sample: import('./driver.js').ProcessSample }} Borrower
+     *     `used`: it had code translated, or asked for it; `sample`: what
+     *     its workers did in the last window, written over at each
      */
     /** @type {Map<number, Borrower>} */
     const processes = new Map();
@@ -430,6 +436,7 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
         {
             shares.length = workers.length;
         }
+        at.used ||= emitted > 0;
         sample.rate = emitted / span * 1000;
         // A worker still opening for it has not worked yet: the process is
         // sampled again once it is there. One with none is not the driver's.
@@ -470,6 +477,7 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             const value = demand();
             if (value > at.demandSeen)
             {
+                at.used = true;
                 at.wanting = true;
             }
             at.demandSeen = value;
@@ -478,6 +486,11 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
         if (at.joining > 0 || anyBusy(at.workers))
         {
             at.idleSince = null;
+            return;
+        }
+        if (keepsFirst && at.used)
+        {
+            // Those that joined it leave as the driver has it.
             return;
         }
         at.idleSince ??= ended;
@@ -574,7 +587,7 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
                 return;
             }
             processes.set(id, { reach, workers: [], joining: 0, idleSince: null, wanting: true,
-                demandSeen: 0, started: false, sample: { id, shares: [], rate: 0 } });
+                demandSeen: 0, started: false, used: false, sample: { id, shares: [], rate: 0 } });
             timer ??= setInterval(tick, windowMs);
             /** @type {any} */ (timer).unref?.();
             await lendFirst(id);

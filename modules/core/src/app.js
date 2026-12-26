@@ -862,6 +862,7 @@ async function openTranslationPool(options){
             return worker;
         },
         run: /** @type {import('@bottlify/cellar').MemoryHandle} */ (options.run),
+        keepsFirst: config.emitRust === 'alone',
         perProcess: cork.poolPerProcess ?? translatorsBeside(processorsFor({
             executors: options.cpu?.cores }), host),
         capacity: cork.poolCapacity ?? translatorsInRun(host),
