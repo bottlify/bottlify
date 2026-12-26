@@ -1,7 +1,7 @@
 {
  "32": {
   "regions": 207,
-  "made": 20663,
+  "made": 20442,
   "by": {
    "decode/decoder.js decodeAt": 658,
    "decode/decoder.js imm": 19,
@@ -66,12 +66,11 @@
    "runtime/batch-rows.js end": 132,
    "runtime/batch-rows.js list": 414,
    "runtime/batch-rows.js pairs": 621,
-   "runtime/compiled-ahead.js copiesOf": 7,
    "runtime/emit-built.js changed": 44,
    "runtime/emit-built.js contextKey": 132,
    "runtime/emit-built.js copied": 44,
-   "runtime/emit-built.js emit": 1300,
-   "runtime/emit-built.js emitJobs": 484,
+   "runtime/emit-built.js emit": 1086,
+   "runtime/emit-built.js emitJobs": 440,
    "runtime/emit-built.js formAt": 44,
    "runtime/emit-built.js relinkBatch": 264,
    "runtime/emit-built.js relinkPages": 44,
@@ -81,6 +80,7 @@
    "runtime/first-batch.js end": 264,
    "runtime/first-batch.js form": 320,
    "runtime/first-batch.js noStops": 176,
+   "runtime/first-calls.js noFirstCalls": 44,
    "runtime/live-bytes.js createLiveBytes": 132,
    "runtime/live-bytes.js observedBytes": 172,
    "runtime/live-bytes.js read": 44,
@@ -102,7 +102,7 @@
    "wasm/encoder.js toBytes": 176,
    "wasm/encoder.js useImports": 88
   },
-  "room": 23111,
+  "room": 22070,
   "rooms": {
    "emit/memory.js planLoop": 1904,
    "emit/region.js shapedBlocks": 312,
@@ -111,7 +111,6 @@
    "region.js returnsOf": 1539,
    "region.js run": 784,
    "region.js tableOf": 1450,
-   "runtime/emit-built.js emit": 1041,
    "runtime/first-batch.js addCallee": 648,
    "runtime/first-batch.js form": 43,
    "runtime/first-batch.js keep": 3953,
@@ -127,7 +126,7 @@
  },
  "64": {
   "regions": 199,
-  "made": 17477,
+  "made": 17266,
   "by": {
    "decode/decoder.js decodeAt": 351,
    "decode/decoder.js imm": 7,
@@ -193,12 +192,11 @@
    "runtime/batch-rows.js end": 108,
    "runtime/batch-rows.js list": 398,
    "runtime/batch-rows.js pairs": 597,
-   "runtime/compiled-ahead.js copiesOf": 6,
    "runtime/emit-built.js changed": 36,
    "runtime/emit-built.js contextKey": 108,
    "runtime/emit-built.js copied": 36,
-   "runtime/emit-built.js emit": 1242,
-   "runtime/emit-built.js emitJobs": 396,
+   "runtime/emit-built.js emit": 1037,
+   "runtime/emit-built.js emitJobs": 360,
    "runtime/emit-built.js formAt": 36,
    "runtime/emit-built.js relinkBatch": 216,
    "runtime/emit-built.js relinkPages": 36,
@@ -208,6 +206,7 @@
    "runtime/first-batch.js end": 216,
    "runtime/first-batch.js form": 264,
    "runtime/first-batch.js noStops": 144,
+   "runtime/first-calls.js noFirstCalls": 36,
    "runtime/live-bytes.js createLiveBytes": 108,
    "runtime/live-bytes.js observedBytes": 159,
    "runtime/live-bytes.js read": 36,
@@ -229,7 +228,7 @@
    "wasm/encoder.js toBytes": 144,
    "wasm/encoder.js useImports": 72
   },
-  "room": 29195,
+  "room": 28290,
   "rooms": {
    "emit/memory.js planLoop": 2193,
    "emit/memory.js rangesOf": 187,
@@ -239,7 +238,6 @@
    "region.js copy": 748,
    "region.js returnsOf": 703,
    "region.js run": 605,
-   "runtime/emit-built.js emit": 905,
    "runtime/first-batch.js addCallee": 648,
    "runtime/first-batch.js keep": 3452,
    "wasm/encoder.js appendUnsigned": 12464,
