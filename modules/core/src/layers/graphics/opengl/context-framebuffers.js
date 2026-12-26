@@ -574,22 +574,27 @@ export function installFramebufferCalls(context, kernel){
         },
         /** A texture deleted: what any bound framebuffer attached of it goes. @param {any} texture */
         textureDeleted(texture){
-            for (const fbo of [drawFbo, readFbo])
-            {
-                if (!fbo)
-                {
-                    continue;
-                }
-                for (const [point, attachment] of fbo.attachments)
-                {
-                    if (attachment.kind === 'texture' && attachment.texture === texture)
-                    {
-                        attach(fbo, point, null);
-                    }
-                }
-            }
+            drawFbo && detachFrom(drawFbo, texture);
+            readFbo && detachFrom(readFbo, texture);
         },
     });
+
+    /**
+     * Whether anything else refers to the texture is its caller's to ask, once.
+     *
+     * @param {FramebufferObject} fbo @param {any} texture
+     */
+    const detachFrom = (fbo, texture)=>{
+        for (const [point, attachment] of fbo.attachments)
+        {
+            if (attachment.kind === 'texture' && attachment.texture === texture)
+            {
+                fbo.attachments.delete(point);
+                fbo.version++;
+            }
+        }
+        publish();
+    };
 
     /**
      * @param {string} call @param {number} target @param {number} name

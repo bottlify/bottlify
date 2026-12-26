@@ -33,7 +33,10 @@
  */
 
 import { Mark } from '../internal/mark.js';
+import { ByNumber } from '../internal/by-number.js';
 import { BytesElsewhere, plainIn } from '../internal/spill.js';
+import { Spares } from '../internal/spares.js';
+import { sizedList } from '../internal/sized-list.js';
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
@@ -99,6 +102,7 @@ const MIPMAP_FILTERS = new Set([
  * @property {LevelHome} [home]  where the device has it, until a carry moves it or it leaves
  *           its texture
  * @property {(level: TextureLevel) => void} [releaseHome]  gives that up
+ * @property {LevelHome} [spareHome]  the `home` it had last, for the next to be filled out of
  * @property {TextureLevel} [source]  the level a texture view's level reads its bytes
  *           from (`texture-views.js`)
  */
@@ -123,6 +127,42 @@ export class Level
      *     plain value or a `BytesElsewhere`; absent, null
      */
     constructor(fields){
+        this.width = 0;
+        this.height = 0;
+        /** @type {number | undefined} */
+        this.depth = undefined;
+        this.internalFormat = 0;
+        this.border = 0;
+        this.baseFormat = 0;
+        /** @type {import('./formats.js').SizedFormat | null | undefined} */
+        this.sized = undefined;
+        /** @type {number | undefined} */
+        this.compressedFormat = undefined;
+        /** @type {number | undefined} */
+        this.compressedBytes = undefined;
+        /** @type {TextureLevel | undefined} */
+        this.source = undefined;
+        this.fourthColour = false;
+        this.asked = false;
+        /** @type {TextureLevel['home']} */
+        this.home = undefined;
+        /** @type {TextureLevel['releaseHome']} */
+        this.releaseHome = undefined;
+        /** @type {TextureLevel['blockWrites']} */
+        this.blockWrites = undefined;
+        /** @type {any} */
+        this.heldTexels = null;
+        /** @type {any} */
+        this.heldData = null;
+        /** @type {any} */
+        this.heldCompressed = null;
+        /** @type {LevelHome | undefined} */
+        this.spareHome = undefined;
+        this.fill(fields);
+    }
+
+    /** @param {ConstructorParameters<typeof Level>[0]} fields  of the constructor's */
+    fill(fields){
         this.width = fields.width;
         this.height = fields.height;
         this.depth = fields.depth;
@@ -135,18 +175,13 @@ export class Level
         this.source = fields.source;
         this.fourthColour = false;
         this.asked = fields.asked ?? false;
-        /** @type {TextureLevel['home']} */
         this.home = undefined;
-        /** @type {TextureLevel['releaseHome']} */
         this.releaseHome = undefined;
-        /** @type {TextureLevel['blockWrites']} */
         this.blockWrites = undefined;
-        /** @type {any} */
         this.heldTexels = fields.texels ?? null;
-        /** @type {any} */
         this.heldData = fields.data ?? null;
-        /** @type {any} */
         this.heldCompressed = fields.compressed ?? null;
+        return this;
     }
 
     /** @returns {any} */
@@ -208,6 +243,17 @@ export class Level
         }
     }
 }
+
+/** The levels that left their textures. */
+const levelSpares = new Spares(()=>new Level({ width: 0, height: 0, internalFormat: 0,
+    baseFormat: 0 }));
+
+/**
+ * A level of a texture's own, made of `fields`: one that left another filled again, or a new one.
+ *
+ * @param {ConstructorParameters<typeof Level>[0]} fields
+ */
+export const levelOf = fields=>levelSpares.take().fill(fields);
 
 /**
  * Each byte kind's slot.
@@ -329,13 +375,19 @@ function levelLeft(level, next){
             letGoOf(bytes);
         }
     }
-    for (const write of image.blockWrites ?? [])
+    if (image.blockWrites !== undefined)
     {
-        letGoOf(write.bytes);
+        for (const write of image.blockWrites)
+        {
+            letGoOf(write.bytes);
+        }
+        image.blockWrites = undefined;
     }
-    image.blockWrites = undefined;
     dropRgba(level);
 }
+
+/** @type {(level: TextureLevel, key: number, levels: any) => void} */
+const leaves = (level, _, levels)=>levels.left(level);
 
 /** @type {readonly LevelBytesKind[]} */
 const LEVEL_KINDS = ['texels', 'data', 'compressed'];
@@ -345,10 +397,9 @@ const LEVEL_KINDS = ['texels', 'data', 'compressed'];
  *
  * @param {TextureLevel | undefined} level @param {Uint8Array} bytes
  */
-const ownsBytes = (level, bytes)=>level !== undefined && LEVEL_KINDS.some(kind=>{
-    const own = ownBytes(level, kind);
-    return (kind === 'compressed' ? own?.bytes : own) === bytes;
-});
+const ownsBytes = (level, bytes)=>level !== undefined
+    && (ownBytes(level, 'texels') === bytes || ownBytes(level, 'data') === bytes
+        || ownBytes(level, 'compressed')?.bytes === bytes);
 
 /**
  * A rectangle of a level written since the GPU copy last read it, in the
@@ -373,20 +424,20 @@ const ownsBytes = (level, bytes)=>level !== undefined && LEVEL_KINDS.some(kind=>
 export let textureEdits = 0;
 
 /**
- * A texture's levels or parameters: a map whose every change is counted (`textureEdits`).
+ * A texture's levels, or the textures by name: every change is counted (`textureEdits`).
  *
- * @template K, V
- * @extends {Map<K, V>}
+ * @template V
+ * @extends {ByNumber<V>}
  */
-export class TextureMap extends Map
+export class TextureMap extends ByNumber
 {
-    /** @param {K} key @param {V} value */
+    /** @param {number} key @param {V} value */
     set(key, value){
         textureEdits++;
         return super.set(key, value);
     }
 
-    /** @param {K} key */
+    /** @param {number} key */
     delete(key){
         textureEdits++;
         return super.delete(key);
@@ -431,9 +482,9 @@ export const textureCopies = new Mark();
 /**
  * The levels whose texels wait to go to the device, each with its rectangles, null for the whole.
  *
- * @extends {Map<number, DirtyRect[] | null>}
+ * @extends {ByNumber<DirtyRect[] | null>}
  */
-class DirtyLevels extends Map
+class DirtyLevels extends ByNumber
 {
     /** @param {number} key @param {DirtyRect[] | null} rects */
     set(key, rects){
@@ -446,17 +497,32 @@ class DirtyLevels extends Map
  * A texture's levels: a level that leaves them lets go of its bytes then
  * (`levelLeft`), whichever call made the change.
  *
- * @extends {TextureMap<number, TextureLevel>}
+ * @extends {TextureMap<TextureLevel>}
  */
 export class TextureLevels extends TextureMap
 {
+    constructor(){
+        super();
+        /** Whether a view reads these levels, and keeps its own of them (`texture-views.js`). */
+        this.viewed = false;
+    }
+
+    /** A level that left. @param {TextureLevel} level @param {TextureLevel} [next] */
+    left(level, next){
+        levelLeft(level, next);
+        if (!this.viewed)
+        {
+            levelSpares.letGo(/** @type {Level} */ (level));
+        }
+    }
+
     /** @param {number} key @param {TextureLevel} level */
     set(key, level){
         const was = super.get(key);
         super.set(key, level);
         if (was !== undefined && was !== level)
         {
-            levelLeft(was, level);
+            this.left(was, level);
         }
         return this;
     }
@@ -467,18 +533,15 @@ export class TextureLevels extends TextureMap
         const deleted = super.delete(key);
         if (was !== undefined)
         {
-            levelLeft(was, undefined);
+            this.left(was);
         }
         return deleted;
     }
 
     clear(){
-        const was = [...super.values()];
+        this.forEach(leaves);
         super.clear();
-        for (const level of was)
-        {
-            levelLeft(level, undefined);
-        }
+        this.viewed = false;
     }
 }
 
@@ -486,17 +549,17 @@ export class TextureLevels extends TextureMap
  * An image of a texture as a target names it, a cube's by its face.
  *
  * @typedef {{ readonly texture: TextureObject, readonly face: number,
- *     readonly cube: boolean }} TextureImage
+ *     cube: boolean }} TextureImage
  */
 
 /**
  * @typedef {Object} TextureObject
  * @property {number} name
  * @property {number} target
- * @property {Map<number, number>} parameters
+ * @property {TextureParameters} parameters
  * @property {number} parametersVersion  changes when the sampler needs deriving again
  * @property {Float64Array} borderColour
- * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
+ * @property {TextureLevels} levels  keyed by `levelKey`
  * @property {TextureImage[]} images  what its image targets name (`imageOf`), by face
  * @property {number} knownAt  the count of texture edits the five below were found at:
  *           read through `knownOf`
@@ -511,9 +574,13 @@ export class TextureLevels extends TextureMap
  *     version: number }} [store]  a buffer texture's (3.1): the buffer object its texels
  *           are, in which format, over which range (null: to its end), and the
  *           buffer's version the level was last made from
+ * @property {number} immutableLevels  the levels glTexStorage gave it, zero where none did: no
+ *           image call may change their shape from then on (section 8.19)
+ * @property {string} label  glObjectLabel's (4.3)
+ * @property {any} copy  the device's copy of it (`gpu.js` `TextureRecord`), where it has one
  * @property {{ samples: number, fixed: boolean }} [multisample]  a multisample texture's
  *           (3.2): the samples asked and whether their locations are fixed
- * @property {Map<number, DirtyRect[] | null>} dirty   the level keys written
+ * @property {ByNumber<DirtyRect[] | null>} dirty   the level keys written
  *           since a copy kept elsewhere last read them, each with the
  *           rectangles written or `null` for the whole level
  * @property {{ root: TextureObject, minLevel: number, numLevels: number, minLayer: number,
@@ -538,6 +605,7 @@ export class TextureLevels extends TextureMap
  *           bytes are undefined, and zeros here
  * @property {boolean} device  bound where a shader or transform feedback writes
  * @property {boolean} [captured]  transform feedback has written it on the device
+ * @property {string} label  glObjectLabel's (4.3)
  * @property {boolean} immutable  its store was made by glBufferStorage (4.4)
  * @property {number} storageFlags  GL_BUFFER_STORAGE_FLAGS: what the store may be
  *           mapped for and whether glBufferSubData may write it
@@ -679,33 +747,85 @@ const RECTANGLE_DEFAULTS = new Map(RECTANGLE_PARAMETERS);
 const BUFFER_DEFAULTS = new Map(BUFFER_PARAMETERS);
 
 /**
- * A texture's parameters: those the program set, over its kind's defaults, which every
- * texture of the kind shares. Each texture held its own copy of all seventeen, a table of
- * 32 entries a texture (the Doom 3 demo makes about two thousand). Read by `get` and `has`;
- * walking it walks only those set.
+ * What a texture or a sampler object keeps its parameters in.
  *
- * @extends {TextureMap<number, number>}
+ * @typedef {{ get: (key: number) => number | undefined, has: (key: number) => boolean,
+ *     set: (key: number, value: number) => any }} SetParameters
  */
-export class TextureParameters extends TextureMap
+
+/**
+ * A texture's parameters: those the program set, over its kind's defaults, which every
+ * texture of the kind shares. A program sets a few of the seventeen, so they are two lists
+ * looked through, which stay when the texture is another's. Every change is counted
+ * (`textureEdits`).
+ */
+export class TextureParameters
 {
     /**
      * @param {ReadonlyMap<number, number>} defaults
-     * @param {Iterable<readonly [number, number]>} [set]  those set already
+     * @param {TextureParameters} [from]  whose, set already
      */
-    constructor(defaults, set){
-        super(/** @type {any} */ (set));
+    constructor(defaults, from){
         this.defaults = defaults;
+        /** @type {number[]} */
+        this.keys = [];
+        /** @type {number[]} */
+        this.own = [];
+        this.size = 0;
+        this.fill(defaults, from);
+    }
+
+    /** @param {ReadonlyMap<number, number>} defaults @param {TextureParameters} [from] */
+    fill(defaults, from){
+        this.defaults = defaults;
+        this.size = from?.size ?? 0;
+        for (let k = 0; k < this.size; k++)
+        {
+            this.keys[k] = /** @type {TextureParameters} */ (from).keys[k];
+            this.own[k] = /** @type {TextureParameters} */ (from).own[k];
+        }
+        textureEdits++;
+    }
+
+    /** @param {number} key @returns {number}  its place among those set, or -1 */
+    placeOf(key){
+        for (let k = 0; k < this.size; k++)
+        {
+            if (this.keys[k] === key)
+            {
+                return k;
+            }
+        }
+        return -1;
     }
 
     /** @param {number} key */
     get(key){
-        const own = super.get(key);
-        return own !== undefined ? own : this.defaults.get(key);
+        const place = this.placeOf(key);
+        return place >= 0 ? this.own[place] : this.defaults.get(key);
     }
 
     /** @param {number} key */
     has(key){
-        return super.has(key) || this.defaults.has(key);
+        return this.defaults.has(key) || this.placeOf(key) >= 0;
+    }
+
+    /** @param {number} key @param {number} value */
+    set(key, value){
+        textureEdits++;
+        const place = this.placeOf(key);
+        const at = place >= 0 ? place : this.size++;
+        this.keys[at] = key;
+        this.own[at] = value;
+        return this;
+    }
+
+    /** Those set. @returns {Generator<[number, number]>} */
+    *[Symbol.iterator](){
+        for (let k = 0; k < this.size; k++)
+        {
+            yield [this.keys[k], this.own[k]];
+        }
     }
 }
 
@@ -798,7 +918,7 @@ export function holdsFourthColour(texture){
  * `g`, `b`, `a`, `0` or `1`; empty for the identity, which every reader
  * skips.
  *
- * @param {Map<number, number>} parameters
+ * @param {SetParameters} parameters
  * @param {boolean} [opaque]  its alpha is one, whatever its texels say (`strayAlpha`)
  * @returns {string}
  */
@@ -815,7 +935,7 @@ export function swizzleCode(parameters, opaque = false){
     return r === 'r' && g === 'g' && b === 'b' && a === 'a' ? '' : r + g + b + a;
 }
 
-/** @param {Map<number, number>} parameters @param {number} k  the component */
+/** @param {SetParameters} parameters @param {number} k  the component */
 function swizzleLetter(parameters, k){
     return SWIZZLE_LETTERS.get(parameters.get(SWIZZLES[k]) ?? GL.RED) ?? 'r';
 }
@@ -844,33 +964,82 @@ export function swizzledTexel(value, code, scalar){
         : letter === '1' ? `${scalar}(1)` : `${value}.${letter}`)).join(', ')})`;
 }
 
+/** The defaults a texture of a target begins with. @param {number} target */
+const defaultsOf = target=>(target === GL.TEXTURE_RECTANGLE ? RECTANGLE_DEFAULTS
+    : target === GL.TEXTURE_BUFFER || target === GL.TEXTURE_2D_MULTISAMPLE
+        || target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY ? BUFFER_DEFAULTS : TEXTURE_DEFAULTS);
+
+/**
+ * A texture. One deleted is filled again for the next a program makes (`Spares`): its lists stay,
+ * and its version only rises, so what was kept by it and by that is never taken for the next's.
+ *
+ * @implements {TextureObject}
+ */
+class Texture
+{
+    constructor(){
+        this.name = 0;
+        this.target = 0;
+        this.parameters = new TextureParameters(TEXTURE_DEFAULTS);
+        this.parametersVersion = 0;
+        this.borderColour = new Float64Array(4);
+        /** @type {any} */
+        this.levels = new TextureLevels();
+        /** @type {TextureImage[]} */
+        this.images = [];
+        /** @type {any} */
+        this.copy = undefined;
+        /** @type {any} */
+        this.dirty = new DirtyLevels();
+        this.knownAt = -1;
+        this.complete = false;
+        this.baseLevel = 0;
+        /** @type {TextureObject['baseSized']} */
+        this.baseSized = null;
+        this.swizzle = '';
+        this.compares = false;
+        this.plain = false;
+        this.immutableLevels = 0;
+        this.label = '';
+        /** @type {TextureObject['store']} */
+        this.store = undefined;
+        /** @type {TextureObject['multisample']} */
+        this.multisample = undefined;
+        /** @type {TextureObject['view']} */
+        this.view = undefined;
+    }
+
+    /** @param {number} name @param {number} target */
+    fill(name, target){
+        this.name = name;
+        this.target = target;
+        this.parameters.fill(defaultsOf(target));
+        this.parametersVersion++;
+        this.borderColour.fill(0);
+        this.levels.clear();
+        this.dirty.clear();
+        this.copy = undefined;
+        for (const image of this.images)
+        {
+            // A face never named is a hole.
+            image && (image.cube = target === GL.TEXTURE_CUBE_MAP);
+        }
+        this.knownAt = -1;
+        this.plain = false;
+        this.immutableLevels = 0;
+        this.label = '';
+        this.store = undefined;
+        this.multisample = undefined;
+        return this;
+    }
+}
+
 /**
  * @param {number} name
  * @param {number} target
  * @returns {TextureObject}
  */
-export function createTextureObject(name, target){
-    return {
-        name,
-        target,
-        parameters: new TextureParameters(target === GL.TEXTURE_RECTANGLE ? RECTANGLE_DEFAULTS
-            : target === GL.TEXTURE_BUFFER || target === GL.TEXTURE_2D_MULTISAMPLE
-                || target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY ? BUFFER_DEFAULTS
-                : TEXTURE_DEFAULTS),
-        parametersVersion: 0,
-        borderColour: new Float64Array(4),
-        levels: new TextureLevels(),
-        images: [],
-        dirty: new DirtyLevels(),
-        knownAt: -1,
-        complete: false,
-        baseLevel: 0,
-        baseSized: null,
-        swizzle: '',
-        compares: false,
-        plain: false,
-    };
-}
+export const createTextureObject = (name, target)=>new Texture().fill(name, target);
 
 /**
  * The smallest rectangle covering both.
@@ -954,18 +1123,76 @@ function contains(outer, inner){
             && (inner.z ?? 0) + inner.depth <= (outer.z ?? 0) + outer.depth));
 }
 
+/** What a call that generates none answers. @type {number[]} */
+export const NO_NAMES = [];
+
 /** A buffer without a store owns no bytes. */
 export const EMPTY_STORE = new Uint8Array(0);
 
 /**
- * @param {number} name
- * @returns {BufferObject}
+ * A buffer object. One deleted is filled again for the next a program makes (`Spares`), and its
+ * version only rises.
+ *
+ * @implements {BufferObject}
  */
-export function createBufferObject(name){
-    return { name, size: 0, usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: EMPTY_STORE,
-        immutable: false, storageFlags: 0, mapped: 0, mapBlock: 0, accessFlags: 0, mapOffset: 0,
-        mapLength: 0, flushed: [], written: null,
-        version: 1, away: false, asked: false, blank: true, device: false };
+class Buffer
+{
+    constructor(){
+        this.version = 0;
+        /** @type {BufferObject['flushed']} */
+        this.flushed = [];
+        /** @type {BufferObject['writtenRange']} */
+        this.writtenRange = undefined;
+        this.name = 0;
+        this.size = 0;
+        this.usage = 0;
+        this.access = 0;
+        this.data = EMPTY_STORE;
+        /** @type {BufferObject['held']} */
+        this.held = null;
+        this.immutable = false;
+        this.storageFlags = 0;
+        this.mapped = 0;
+        this.mapBlock = 0;
+        this.accessFlags = 0;
+        this.mapOffset = 0;
+        this.mapLength = 0;
+        /** @type {BufferObject['written']} */
+        this.written = null;
+        this.away = false;
+        this.asked = false;
+        this.blank = true;
+        this.device = false;
+        this.captured = false;
+        this.label = '';
+    }
+
+    /** @param {number} name */
+    fill(name){
+        this.name = name;
+        this.size = 0;
+        this.usage = GL.STATIC_DRAW;
+        this.access = GL.READ_WRITE;
+        this.data = EMPTY_STORE;
+        this.held = null;
+        this.immutable = false;
+        this.storageFlags = 0;
+        this.mapped = 0;
+        this.mapBlock = 0;
+        this.accessFlags = 0;
+        this.mapOffset = 0;
+        this.mapLength = 0;
+        this.flushed.length = 0;
+        this.written = null;
+        this.version++;
+        this.away = false;
+        this.asked = false;
+        this.blank = true;
+        this.device = false;
+        this.captured = false;
+        this.label = '';
+        return this;
+    }
 }
 
 /**
@@ -978,7 +1205,7 @@ export function createBufferObject(name){
 export function knownOf(texture){
     // Kept where every change to what it reads is counted: its own maps, or a view's
     // levels, which are its root's.
-    if (texture.knownAt === textureEdits && texture.parameters instanceof TextureMap
+    if (texture.knownAt === textureEdits && texture.parameters instanceof TextureParameters
         && (texture.levels instanceof TextureMap || texture.view !== undefined))
     {
         return texture;
@@ -1096,10 +1323,16 @@ function interiorDepth(target, image){
  * names that have been generated but do not name an object yet, which is the
  * state a texture name is in between glGenTextures and its first glBindTexture.
  */
-/** @param {Map<number, any>} [objects]  the objects by name */
-function createNamespace(objects = new Map()){
-    /** @type {Set<number>} */
-    const reserved = new Set();
+/**
+ * @param {{ objects?: ByNumber<any>, spares?: Spares<any> }} [kept]  the objects by name; those
+ *     deleted, for the next to be filled out of
+ */
+function createNamespace({ objects = new ByNumber(), spares } = {}){
+    /** @type {ByNumber<boolean>} */
+    const reserved = new ByNumber();
+
+    /** @type {number[][]} */
+    const lists = [];
 
     /**
      * No name below this one is unused, so the look for one begins here: from 1, a
@@ -1120,15 +1353,17 @@ function createNamespace(objects = new Map()){
         objects,
         reserved,
 
-        /** @param {number} count @returns {number[]} */
+        /**
+         * @param {number} count
+         * @returns {number[]} good until the next call of that many: who keeps them copies them
+         */
         reserve(count){
-            /** @type {number[]} */
-            const names = [];
+            const names = sizedList(lists, count);
             for (let i = 0; i < count; i++)
             {
                 const name = lowestUnused();
-                reserved.add(name);
-                names.push(name);
+                reserved.set(name, true);
+                names[i] = name;
             }
             return names;
         },
@@ -1165,6 +1400,20 @@ function createNamespace(objects = new Map()){
             objects.set(name, object);
         },
 
+        /**
+         * An object of `name`, defined: one let go of filled again, or one made.
+         *
+         * @param {number} name @param {number} [target]
+         */
+        make(name, target){
+            const object = /** @type {Spares<any>} */ (spares).take().fill(name, target);
+            this.define(name, object);
+            return object;
+        },
+
+        /** One removed that nothing names, for `make`. @param {any} object */
+        letGo: object=>spares?.letGo(object),
+
         /** @param {number} name */
         remove(name){
             objects.delete(name);
@@ -1198,9 +1447,10 @@ function createNamespace(objects = new Map()){
 export function createShareGroup(){
     return {
         // Which texture a name is, is asked of again after any was made or removed.
-        textures: createNamespace(new TextureMap()),
+        textures: createNamespace({ objects: new TextureMap(),
+            spares: new Spares(()=>new Texture()) }),
         lists: createNamespace(),
-        buffers: createNamespace(),
+        buffers: createNamespace({ spares: new Spares(()=>new Buffer()) }),
         programs: createNamespace(),
         // OpenGL 2.0's shaders and programs, which share one namespace.
         glsl: createNamespace(),
@@ -1289,7 +1539,7 @@ export function attachmentLayers(attachment){
  * A sampler object (3.3): its parameters as a texture keeps its own, so
  * whoever reads one reads the other the same way (`gpu.js` samplerFor).
  *
- * @typedef {{ name: number, parameters: Map<number, number>, parametersVersion: number,
+ * @typedef {{ name: number, parameters: SetParameters, parametersVersion: number,
  *     borderColour: Float64Array }} SamplerObject
  */
 

@@ -739,9 +739,6 @@
   "glPushAttrib",
   "programActive"
  ],
- "modules/core/src/layers/graphics/opengl/deleted-objects.js": [
-  "collectDeleted"
- ],
  "modules/core/src/layers/graphics/opengl/exports-debug.js": [
   "glGetDebugMessageLog",
   "show"
@@ -861,9 +858,6 @@
  ],
  "modules/core/src/layers/graphics/opengl/matrix.js": [
   "a list to set variables from"
- ],
- "modules/core/src/layers/graphics/opengl/objects.js": [
-  "ownsBytes"
  ],
  "modules/core/src/layers/graphics/opengl/pipeline.js": [
   "flatten"
