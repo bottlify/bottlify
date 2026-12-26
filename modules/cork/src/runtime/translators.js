@@ -537,10 +537,8 @@ export function createTranslators(state){
         const compiled = turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (
             bytes)));
         return ahead === undefined || ahead.length === 0 ? compiled
-            : aheadOf(compiled, ahead);
+            : withAhead(compiled, ahead);
     };
-    /** @param {Promise<WebAssembly.Module>} compiled @param {string[]} ahead */
-    const aheadOf = async(compiled, ahead)=>compiledAhead(await compiled, ahead);
     /** What is left of an answer whose module was refused, in one of its own.
      * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} rest */
     const publishRest = async(pending, rest)=>publishAnswer(pending,
