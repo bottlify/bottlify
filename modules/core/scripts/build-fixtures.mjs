@@ -393,6 +393,7 @@ const PROGRAMS = [
     { name: 'window64', source: 'window64.c', cxx: false, x64: true },
     { name: 'hook64', source: 'hook64.c', cxx: false, x64: true },
     { name: 'd3d9_64', source: 'd3d9_64.c', cxx: false, x64: true },
+    { name: 'churn9', source: 'churn9.c', cxx: false },
     { name: 'd3d11_64', source: 'd3d11_64.c', cxx: false, x64: true },
     { name: 'gl64', source: 'gl64.c', cxx: false, x64: true },
     // DirectDraw at both widths, from one source.
