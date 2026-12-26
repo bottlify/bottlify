@@ -3543,6 +3543,12 @@ export function createScheduler(options){
         {
             answeredAt = rung;
             answerExecutors();
+            // Another executor's call was the end of the thread whose call this is.
+            if (inSlice && current === null && !answering)
+            {
+                cpu.stop();
+                return null;
+            }
         }
         return true;
     }, startWoken);
