@@ -16,9 +16,8 @@ use crate::x87::{f64s, i64s, status, Form, INFINITY, LOAD_F32, LOAD_F64, QUIET, 
 use crate::body::STORE_F64;
 use crate::x87_plan::c1_clear;
 
-/// A NaN hunt's record in the state page, and each event in it: its first instruction, how often
-/// it came, and where its place in the order of the first ones lies.
-const RECORD: u32 = 1024;
+/// An event of a NaN hunt's record in the state page (`State::nan_first`): where its first
+/// instruction lies and how often it came, and its place in the order of the first ones.
 #[derive(Clone, Copy)]
 pub struct Event {
     at: u32,
@@ -54,12 +53,12 @@ impl Emitter<'_> {
     fn record_word(&mut self, at: u32, push: impl FnOnce(&mut Self)) {
         self.push_state();
         push(self);
-        let offset = self.cfg.state + RECORD + at;
+        let offset = self.cfg.state + self.cfg.at().nan_first + at;
         self.b.at(STORE, offset);
     }
 
     fn count_up(&mut self, at: u32) {
-        let offset = self.cfg.state + RECORD + at;
+        let offset = self.cfg.state + self.cfg.at().nan_first + at;
         self.push_state();
         self.push_state().at(LOAD, offset).i32(1).op(op::ADD).at(STORE, offset);
     }
@@ -67,7 +66,7 @@ impl Emitter<'_> {
     /// Notes an event at the current instruction, with `first` what is kept of the first.
     fn note_event(&mut self, event: Event, first: impl FnOnce(&mut Self)) {
         let eip = self.current().eip as i32;
-        let base = self.cfg.state + RECORD;
+        let base = self.cfg.state + self.cfg.at().nan_first;
         self.count_up(event.at + 4);
         self.push_state().at(LOAD, base + event.at).op(op::EQZ).when(EMPTY);
         self.record_word(event.at, |e| { e.b.i32(eip); });

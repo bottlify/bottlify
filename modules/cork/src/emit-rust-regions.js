@@ -15,7 +15,7 @@ import { topologyOf } from './cpuid.js';
 import { Answer, WHY, createRustEmitter } from './emit-rust.js';
 import { createRustFormer } from './emit-rust-former.js';
 import { FrameFallback } from './emit/module-options.js';
-import { Tables, mmuAt, pageFlagsAt, usedAt } from './runtime/layout.js';
+import { Tables, mmuAt, pageFlagsAt, spaceBits, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
 import { ROOM } from './runtime/emitters.js';
 import { opcodeText } from './emit-rust-opcodes.js';
@@ -44,13 +44,10 @@ const leftOut = classes=>(classes.size === 0 ? 0 : (classes.has('x87') ? 1 << 26
 /** Why the Rust has no code for a context, or null. @param {any} context */
 export function leftFor(context){
     const { layout, given } = context;
-    if (context.width.bits !== 32 || layout.address === 'i64' || layout.space !== undefined)
-    {
-        return 'width';
-    }
-    if (layout.wrap !== undefined || layout.staleSpan !== undefined
-        || layout.stackSafe === undefined || layout.ramFloor !== undefined
-        || layout.regs + 32 !== layout.eip || layout.nanFirst !== layout.regs + 1024
+    const long = context.width.bits === 64;
+    if (layout.wrap !== undefined || layout.stackSafe === undefined || layout.ramFloor !== undefined
+        || layout.regs + (long ? 128 : 32) !== layout.eip
+        || layout.nanFirst !== layout.regs + 1024
         || given.runBase === undefined && context.flat === true)
     {
         return 'layout';
@@ -208,7 +205,8 @@ export function rustEmitterBy(here, memory, place, { room, module, counts = fals
             | (context.watchWrites === true ? 1 << 17 : 0) | (layout.shared === true ? 1 << 18 : 0)
             | (context.features.armHost === true ? 1 << 19 : 0)
             | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0)
-            | leftOut(context.leaveOut) | (context.precise === true ? 1 << 29 : 0);
+            | leftOut(context.leaveOut) | (context.precise === true ? 1 << 29 : 0)
+            | (context.width.bits === 64 ? 1 << 30 : 0) | (layout.address === 'i64' ? 1 << 31 : 0);
         view.set([common,
             layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
             layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
@@ -225,7 +223,9 @@ export function rustEmitterBy(here, memory, place, { room, module, counts = fals
             context.check?.caller ?? 0, math.libm, context.x87Invalid,
             topology.processors | topology.processor << 8,
             layout.apic !== undefined ? layout.apic - layout.regs
-                : context.stateBase !== undefined ? 0xffffffff : 0],
+                : context.stateBase !== undefined ? 0xffffffff : 0,
+            spaceBits(layout), (layout.codeBase ?? 0) / 2 ** 32,
+            Math.floor(layout.ramSize / 2 ** 32)],
         config);
     };
 

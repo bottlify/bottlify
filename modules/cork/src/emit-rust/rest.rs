@@ -12,7 +12,7 @@ use crate::decode::{Ins, Operand, CF, DF, IMM, MEM, NONE, OF, REG, TF, USER_FLAG
 use crate::flags;
 use crate::integer::load_of;
 use crate::memory::{PLAIN, THROUGH};
-use crate::region::{exit, local, name, Emitter, Refused, RARE, TSC};
+use crate::region::{exit, local, name, Emitter, Refused, RARE};
 use crate::tables::*;
 
 impl Emitter<'_> {
@@ -233,7 +233,7 @@ impl Emitter<'_> {
             }
             RDTSC => {
                 self.b.get(local::BUDGET).call(self.cfg.rdtsc);
-                let counter = self.cfg.state + TSC;
+                let counter = self.cfg.state + self.cfg.at().tsc;
                 self.push_state().at(LOAD_F64, counter);
                 // i64.trunc_sat_f64_u: the host's count is a whole double.
                 self.b.raw(&[0xfc, 0x07]).set(local::T64);

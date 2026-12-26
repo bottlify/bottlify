@@ -222,7 +222,7 @@ impl Emitter<'_> {
 
     /// The address an operand has whatever the registers hold, or -1.
     fn fixed_address(operand: &Operand) -> i64 {
-        if operand.base >= 0 || operand.index >= 0 || operand.segmented() || operand.short { -1 } else { operand.value as i64 }
+        if operand.base >= 0 || operand.index >= 0 || operand.segmented() || operand.short() { -1 } else { operand.value as i64 }
     }
 
     /// An operand's place by the stack pointer, where the plan answers for the access.
@@ -266,7 +266,7 @@ impl Emitter<'_> {
         let own = operand.disp();
         let near = if (0..NULL_RANGE).contains(&own) { 0 }
             else { own.div_euclid(SHARED_REACH) * SHARED_REACH };
-        let sum = Operand { value: near as u32, absolute: false, ..*operand };
+        let sum = operand.at(near as u32);
         self.emit_address(&sum);
         self.cfg.ram_base.wrapping_add((own - near) as u32)
     }
@@ -365,6 +365,9 @@ impl Emitter<'_> {
 
     /// Tests the access at the address local: its page's flags, its frame.
     pub fn check_access(&mut self, size: u8, store: bool) {
+        if self.cfg.width.bits == 64 {
+            return self.nope(Why::LongMemory, self.current().eip);
+        }
         let (stack, fixed) = (self.stack_next, self.fixed_next);
         self.stack_next = false;
         self.fixed_next = -1;
