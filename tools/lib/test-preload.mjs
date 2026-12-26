@@ -5,8 +5,9 @@
  */
 
 /**
- * Loaded into every test file by the runner (`node --import`, test-run.mjs), for two things of
- * node's own runner.
+ * Loaded into every test file by the runner (`node --import`, test-run.mjs), and into its
+ * threads: no message carries shared memory past a thread's set-up (`shared-messages.mjs`). And
+ * for two things of node's own runner.
  *
  * A turn of the event loop after each test: a file's report leaves its process at such a turn,
  * and tests that await nothing were not heard of until the last was over.
@@ -16,6 +17,9 @@
  */
 
 import { isMainThread } from 'node:worker_threads';
+import { watchSharedMessages } from './shared-messages.mjs';
+
+watchSharedMessages();
 
 // A worker a test makes is given the same `--import`: it runs no tests.
 if (isMainThread)
