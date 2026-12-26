@@ -25,6 +25,10 @@ import { glRun } from './run.fixture.js';
 export const HDC = 0x900d;
 /** Where the program's client arrays lie. */
 export const VERTICES = 0x8000;
+/** Where the threads' TEBs lie, for eight at a time. */
+const TEBS = 0x18000;
+/** The TEB of a thread by its number. @param {number} thread */
+export const tebOf = thread=>TEBS + (thread & 7) * 0x1000;
 
 /**
  * The cache's `hold`, with what is held now kept in `held` by name.
@@ -52,15 +56,22 @@ const heldIn = held=>{
  * One side: OPENGL32 over a memory of its own, `remote` with its calls played across rings.
  *
  * @param {boolean} remote
+ * @param {{ tebs?: boolean }} [how]  whether threads have TEBs, and contexts so command rings
  */
-export async function side(remote){
-    const shared = await sharedGuest({ ramBytes: 0x80000 });
+export async function side(remote, { tebs = false } = {}){
+    // The rings of contexts need more than the rest.
+    const ramBytes = tebs ? 0x400000 : 0x80000;
+    const shared = await sharedGuest({ ramBytes });
     const gpu = createFakeDevice({ quiet: true, occlusionSamples: ()=>7 });
     const backend = createBackend({ scratches: testScratch, device: gpu.device,
         queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {string[]} */
     const said = [];
     const calling = { thread: 0 };
+    /** Each device context is a window of its number, but those destroyed. */
+    const destroyed = new Set();
+    /** @type {((thread: { id: number, teb: number }) => void)[]} */
+    const enders = [];
     /** What the program's own side holds, and the side that draws. @type {Map<any, string>} */
     const held = new Map();
     const heldThere = new Map();
@@ -80,7 +91,7 @@ export async function side(remote){
                 const size = bytes + 63 & ~63;
                 const at = freed.get(size)?.pop() ?? (next += size) - size;
                 sizes.set(at, size);
-                assert.ok(next < 0x80000, 'the memory holds the maps');
+                assert.ok(next < ramBytes, 'the memory holds the maps');
                 return at;
             },
             free: at=>{
@@ -95,6 +106,12 @@ export async function side(remote){
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         divergence: (api, detail)=>said.push(detail),
         currentThread: ()=>calling.thread + 1,
+        ...tebs ? { currentTeb: ()=>tebOf(calling.thread + 1) } : {},
+        onThreadEnd: listener=>enders.push(listener),
+        describeDrawable: hdc=>(hdc >>> 0 === 0 || destroyed.has(hdc >>> 0) ? null
+            : { key: `window:${hdc >>> 0}`, window: hdc >>> 0, width: 16, height: 16,
+                memory: false }),
+        windowLives: window=>!destroyed.has(window),
         remote: !remote ? undefined : (factory, services)=>{
             const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
                 replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
@@ -117,7 +134,9 @@ export async function side(remote){
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
     return {
-        opengl, said, held, heldThere, shared, calling, gpu,
+        opengl, said, held, heldThere, shared, calling, gpu, destroyed,
+        /** The thread that calls as `calling.thread` ends. @param {number} thread */
+        threadEnds: thread=>enders.forEach(told=>told({ id: thread + 1, teb: tebOf(thread + 1) })),
         /** How many blocks of the program's memory are taken now. */
         taken: ()=>sizes.size - [...freed.values()].reduce((sum, { length })=>sum + length, 0),
         stores: ()=>[...held.values()].filter(name=>name === 'gl/buffer').length,

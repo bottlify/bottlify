@@ -29,7 +29,6 @@
  * recorded, so one draw's places are read before the next one writes them.
  */
 
-import { heard } from '../webgpu/internal/object-cache.js';
 import {
     COUNTER, COUNTER_BINDING, COUNTER_WGSL, GEOMETRY_INDEX_BINDING, GEOMETRY_SCAN_BINDING,
     GEOMETRY_SCAN_WGSL, STREAM_ARGS_WORDS, STREAM_OUT_BINDING, geometryIndexWgsl, streamOutWgsl,
@@ -176,8 +175,9 @@ const vertexPassEntries = slots=>[
 export function createGlGeometry(services){
     const { backend } = services;
     const BufferUsage = backend.BufferUsage;
-    /** @type {Map<string, Promise<{ gpu: any, layouts: any[] }>>} */
-    const pipelines = new Map();
+    /** @type {import('../webgpu/internal/object-cache.js').ObjectCache<string,
+     *     Promise<{ gpu: any, layouts: any[] }>>} */
+    const pipelines = backend.createCache('pipeline');
     /** @type {Record<string, any>} */
     const scratch = {};
     const counted = { draws: 0, invocations: 0, refused: 0, captured: 0, capturedDraws: 0 };
@@ -242,7 +242,7 @@ export function createGlGeometry(services){
                 });
                 return { gpu, layouts };
             })();
-            pipelines.set(key, heard(promise));
+            pipelines.set(key, promise);
         }
         return promise;
     };

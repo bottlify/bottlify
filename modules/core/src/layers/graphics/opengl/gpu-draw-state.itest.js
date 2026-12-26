@@ -1336,27 +1336,61 @@ test('a draw binds the textures as they are after one of them is bound, given te
     assert.ok(stats.setPart.kept > 0, 'a draw kept its set');
 });
 
-test('after one bind a draw finds that texture again and no other', async()=>{
-    const r = await rig();
-    const gl = r.context;
-    coloured(gl, [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]);
-    samplingTwo(gl);
-    gl.glActiveTextureARB(GL.TEXTURE0 + 1);
-    const draw = ()=>gl.glDrawArrays(GL.TRIANGLES, 0, 3);
-    gl.glBindTexture(GL.TEXTURE_2D, 12);
-    draw();
-    gl.glBindTexture(GL.TEXTURE_2D, 13);
-    draw();
-    draw();
-    // Every texture is on the device from here on.
-    const before = r.renderer.diagnostics().setPart;
-    gl.glBindTexture(GL.TEXTURE_2D, 12);
-    draw();
-    draw();
-    const { kept, found, textures } = r.renderer.diagnostics().setPart;
-    assert.deepEqual([kept - before.kept, found - before.found, textures - before.textures],
-        [1, 1, 1]);
-    gl.destroy();
+test('textures met before are bound as they were found, and found again once one was edited',
+    async()=>{
+        const r = await rig();
+        const gl = r.context;
+        coloured(gl, [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]);
+        samplingTwo(gl);
+        gl.glActiveTextureARB(GL.TEXTURE0 + 1);
+        /** What two draws, one with each texture, looked up. */
+        const lookedUp = ()=>{
+            const before = r.renderer.diagnostics().setPart.textures;
+            for (const name of [12, 13])
+            {
+                gl.glBindTexture(GL.TEXTURE_2D, name);
+                gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+            }
+            return r.renderer.diagnostics().setPart.textures - before;
+        };
+        lookedUp();
+        // Each uploaded by now, which counts as an edit of the other.
+        lookedUp();
+        assert.equal(lookedUp(), 0);
+        gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.CLAMP_TO_EDGE);
+        assert.equal(lookedUp(), 4, 'two draws of two textures');
+        assert.equal(lookedUp(), 0);
+        r.renderer.present(gl);
+        await r.renderer.settled();
+        // The texels the frame put on the device are let go of, an edit too.
+        lookedUp();
+        assert.equal(lookedUp(), 0, 'nor in the next frame');
+        gl.destroy();
+    });
+
+test('a unit\'s sampler object, set otherwise or taken away between draws of one texture, is what'
+    + ' each samples through', async()=>{
+    const { given } = await bothWays(async({ first, frame })=>{
+        coloured(first, [[1, 2, 3, 4], [5, 6, 7, 8]]);
+        samplingTwo(first);
+        first.glActiveTextureARB(GL.TEXTURE0);
+        first.glBindTexture(GL.TEXTURE_2D, 11);
+        const draw = ()=>first.glDrawArrays(GL.TRIANGLES, 0, 3);
+        const [sampler] = first.glGenSamplers(1);
+        draw();
+        for (const wrap of [GL.CLAMP_TO_EDGE, GL.REPEAT])
+        {
+            first.glBindSampler(0, sampler);
+            first.samplerParameter(sampler, GL.TEXTURE_WRAP_S, [wrap]);
+            draw();
+            first.glBindSampler(0, 0);
+            draw();
+        }
+        await frame(first);
+        assert.equal(first.glGetError(), 0);
+    });
+    const [alone, clamped, , , last] = given;
+    assert.ok(clamped !== alone && last === alone, 'the object\'s, then the texture\'s own');
 });
 
 test('texels given between two draws of a frame that keeps the textures of the last come between'
