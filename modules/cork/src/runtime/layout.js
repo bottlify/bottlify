@@ -83,6 +83,9 @@ const HASH = Math.ceil((OWN + 16) / 4096) * 4096;
  * that keeps its entries together, the bits of a slot within the block's, the factor, and the
  * slots looked at one beside another before a search leaves the block. */
 export const HASH_BLOCK = 13, HASH_WITHIN = 1023, HASH_FACTOR = 0x9e3779b1, HASH_NEAR = 16;
+/** By the same factor, how far a product goes down to its slot of the block profile (`blockSlot`)
+ * and to its entered byte (`usedSlot`). */
+export const BLOCK_SHIFT = 12, USED_SHIFT = 14;
 
 export const Tables = Object.freeze({
     PAGE_FLAGS: 0,
@@ -126,6 +129,17 @@ export const Tables = Object.freeze({
     TRANSFER_SLOT: 8,
     BLOCK_PROFILE_SIZE: (1 << 20) * 12 + 32 * 8 + (1 << 20) * 8,
 });
+
+/** A slot of the entry hash (`Tables.HASH_SLOT`): the address, the region's place in the function
+ * table, the block's label, the x87 top it is for and what an empty function answers. */
+export const EntrySlot = Object.freeze({ KEY: 0, INDEX: 4, LABEL: 8, TOP: 10, EMPTY: 11 });
+
+/** A slot of the block profile (`Tables.BLOCK_SLOT`): the block's start, its executions, and
+ * whether another block shared the slot. */
+export const BlockSlot = Object.freeze({ START: 0, COUNT: 4, SHARED: 8 });
+
+/** A slot of the transfers' targets (`Tables.TRANSFER_SLOT`): the address and how many times. */
+export const TransferSlot = Object.freeze({ TARGET: 0, COUNT: 4 });
 
 /**
  * What a profiling run (`blockProfile`) counts beside its blocks, by the word
@@ -260,7 +274,7 @@ export const CALL_HASH = 0x9e3779b1;
  *
  * @param {number} address
  */
-export const blockSlot = address=>Math.imul(address, 0x9e3779b1) >>> 12;
+export const blockSlot = address=>Math.imul(address, HASH_FACTOR) >>> BLOCK_SHIFT;
 
 /**
  * Where the first executor's state page lies when guest RAM starts at the
@@ -1011,7 +1025,7 @@ export const ENTERED_NOW = 1, ENTERED_EVER = 0x80;
  *
  * @param {number} eip
  */
-export const usedSlot = eip=>Math.imul(eip | 0, 0x9e3779b1) >>> 14;
+export const usedSlot = eip=>Math.imul(eip | 0, HASH_FACTOR) >>> USED_SHIFT;
 
 /**
  * Bytes an executor past the first keeps of a memory for its own, past the
@@ -1210,9 +1224,9 @@ export const basesOf = layout=>({ stateBase: layout.regs, tablesBase: layout.tab
  * is worked out by: the tables', the state page's, and each constant of this module that the
  * emitter takes (`layout.test.js` finds one left out).
  */
-export const PLACES = Object.freeze({ Tables, STATE_PLACES, Mechanism, CALL_HASH, CALL_STRIDE,
-    ENTERED_NOW, HASH_BLOCK, HASH_FACTOR, HASH_NEAR, HASH_WITHIN, NULL_RANGE, STACK_SLACK,
-    WIDEST });
+export const PLACES = Object.freeze({ Tables, EntrySlot, BlockSlot, TransferSlot,
+    STATE_PLACES, Mechanism, CALL_HASH, CALL_STRIDE, BLOCK_SHIFT, USED_SHIFT, ENTERED_NOW,
+    HASH_BLOCK, HASH_FACTOR, HASH_NEAR, HASH_WITHIN, NULL_RANGE, STACK_SLACK, WIDEST });
 
 /** Every number of a table of places by its name, hashed on. @param {object} places
  * @param {number} [hash] @returns {number} */

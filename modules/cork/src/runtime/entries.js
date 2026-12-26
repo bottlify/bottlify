@@ -12,7 +12,7 @@
  * added under `ANY_TOP` and found whatever the top asked.
  */
 
-import { Tables, HASH_BLOCK, HASH_FACTOR, HASH_NEAR, HASH_WITHIN } from './layout.js';
+import { EntrySlot, Tables, HASH_BLOCK, HASH_FACTOR, HASH_NEAR, HASH_WITHIN } from './layout.js';
 import { PAGE_MASK, PAGE_SHIFT, PAGE_WORDS, createPagedWords } from './paged-words.js';
 import { RowList } from './row-list.js';
 import { createAddressSet } from './address-set.js';
@@ -207,10 +207,10 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             if (key === EMPTY || key === REMOVED)
             {
                 v.setUint32(at, eip, true);
-                v.setUint32(at + 4, table, true);
-                v.setUint16(at + 8, label, true);
-                v.setUint8(at + 10, top);
-                v.setUint8(at + 11, empty);
+                v.setUint32(at + EntrySlot.INDEX, table, true);
+                v.setUint16(at + EntrySlot.LABEL, label, true);
+                v.setUint8(at + EntrySlot.TOP, top);
+                v.setUint8(at + EntrySlot.EMPTY, empty);
                 inHash++;
                 if (key === REMOVED)
                 {
@@ -373,7 +373,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         // the top and empty code as one halfword for `ANY_TOP`
         // (`addGuestCall`), which a call to address all ones must not
         // find in a removed slot.
-        view().setUint16(at + 10, REMOVED_TOP, true);
+        view().setUint16(at + EntrySlot.TOP, REMOVED_TOP, true);
         inHash--;
         removed++;
         if (removed > slotCount / 4)
@@ -589,7 +589,8 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             const slot = get(row, SLOT) | 0;
             if (slot >= 0 && mine())
             {
-                view().setUint32(hashBase + slot * Tables.HASH_SLOT + 4, table, true);
+                view().setUint32(hashBase + slot * Tables.HASH_SLOT
+                    + EntrySlot.INDEX, table, true);
             }
         },
         /** Removes one entry. @param {number} index */

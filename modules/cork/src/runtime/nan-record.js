@@ -14,7 +14,9 @@
  */
 export const NanRecord = Object.freeze({
     MADE: 0, MADE_A: 8, MADE_C: 16, ASKER: 24, FAULT: 28, RESULT: 36, LOAD: 44, STORE: 56,
-    ORDER: 68, FAULT_REGION: 92, SIZE: 108,
+    ORDER: 68, FAULT_REGION: 92, FAULT_ENTRY_TOP: 96, FAULT_EMPTY: 100, FAULT_TOP: 104, SIZE: 108,
+    /** Past an event's instruction: how often it came, and a load's or a store's address. */
+    COUNT: 4, ADDRESS: 8,
     /** By event, where its place in the order is kept. */
     orderOf: /** @type {Record<number, number>} */ ({ 0: 72, 28: 76, 36: 80, 44: 84, 56: 88 }),
 });

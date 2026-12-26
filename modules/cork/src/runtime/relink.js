@@ -22,6 +22,7 @@ import { storedIn } from './stored-functions.js';
 import { relinkPages } from './emit-jobs.js';
 import { relinkJob } from './relink-forming.js';
 import { readableFrameOffset } from './pages.js';
+import { CallProfile } from './state-places.js';
 import { formAgain } from './first-form.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -1139,7 +1140,7 @@ export function createRelink(state){
      */
     const sampleCalls = ()=>{
         const words = view();
-        if (words.getUint32(profileAt, true) === 0)
+        if (words.getUint32(profileAt + CallProfile.ASKED, true) === 0)
         {
             // The count runs on from the reading before: begun again here, the
             // hash kept the same calls of every stretch that began at the same
@@ -1151,19 +1152,19 @@ export function createRelink(state){
             // there are is not the count's to say.
             for (let i = 0; i < 16; i++)
             {
-                words.setUint32(profileAt + 8 + i * 8, 0, true);
+                words.setUint32(profileAt + CallProfile.SITE + i * 8, 0, true);
             }
-            words.setUint32(profileAt, 1, true);
+            words.setUint32(profileAt + CallProfile.ASKED, 1, true);
             return;
         }
-        words.setUint32(profileAt, 0, true);
+        words.setUint32(profileAt + CallProfile.ASKED, 0, true);
         if (++readings % CALL_WINDOW === 0)
         {
             callSamples.sweep();
         }
         for (let i = 0; i < 16; i++)
         {
-            const site = words.getUint32(profileAt + 8 + i * 8, true);
+            const site = words.getUint32(profileAt + CallProfile.SITE + i * 8, true);
             if (site === 0)
             {
                 continue;
@@ -1173,7 +1174,7 @@ export function createRelink(state){
             {
                 continue;
             }
-            callSamples.add(words, profileAt + 8 + i * 8);
+            callSamples.add(words, profileAt + CallProfile.SITE + i * 8);
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
             {
                 const log = logOf(site);

@@ -12,28 +12,22 @@ use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_8U
 use crate::counts::mechanism;
 use crate::decode::{Ins, Operand, MEM, DF};
 use crate::integer::ops_of;
+use crate::places::frame::{self, CHECK as FRAME_CHECK, SEAM as FRAME_SEAM};
+use crate::places::page::{HAS_CODE, WATCH, WRITTEN};
+use crate::places::reach::{NULL_RANGE, WIDEST};
+use crate::places::window::BY_TABLE;
 use crate::plan::{reads_only, LoopPlan, READS_ONLY};
 use crate::region::{exit, lazy, local, name, Emitter, MemPlan, Pushed};
 use crate::Why;
 
 /// The page flags: code there, a write watched for.
 /// The bits that say a frame's bytes are not where its entry points: put out, or trimmed.
-pub const AWAY: i32 = 8 | 16;
-pub const STORE_FLAGS: i32 = 2 | 4;
-const HAS_CODE: i32 = 2;
-const WATCH: i32 = 4;
-const WRITTEN: i32 = 64;
+pub const AWAY: i32 = frame::OUT | frame::TRIMMED;
+pub const STORE_FLAGS: i32 = HAS_CODE | WATCH;
 /// A frame entry's bits under its delta.
-pub const FRAME_ENTRY_BITS: i32 = 0xffff;
-const FRAME_CHECK: i32 = 1;
-const FRAME_SEAM: i32 = 2;
-const NOT_CLOSED: i32 = FRAME_CHECK | 4 | 8 | 16;
-const CLOSED: i32 = FRAME_CHECK | 4;
-/// The window's helper reads the frame table for a page off the run.
-const BY_TABLE: i32 = 4096;
-/// Below it no run begins, and an access this wide needs no more than the run's top.
-const NULL_RANGE: i64 = 0x10000;
-const WIDEST: i64 = 16;
+pub use frame::ENTRY_BITS as FRAME_ENTRY_BITS;
+const NOT_CLOSED: i32 = FRAME_CHECK | frame::CLOSED | AWAY;
+const CLOSED: i32 = FRAME_CHECK | frame::CLOSED;
 /// The bytes whose code is told together.
 const GRANULE: i32 = 32;
 /// An offset of a shared base is at most so far below the address it is of.

@@ -3994,12 +3994,12 @@ function clearC1(cx){
  * @param {X87Context} cx */
 function noteFault(cx){
     const { e, b } = cx;
-    const at = cx.nanAt + NanRecord.FAULT_REGION;
+    const at = cx.nanAt;
     noteFirst(cx, NanRecord.FAULT, ()=>{
-        atState(e.context, b).i32const(e.region.entry).storeAt('i32', at);
-        atState(e.context, b).i32const(e.entryTop).storeAt('i32', at + 4);
-        atState(e.context, b).localGet(Local.x87Empty).storeAt('i32', at + 8);
-        atState(e.context, b).localGet(Local.x87Top).storeAt('i32', at + 12);
+        atState(e.context, b).i32const(e.region.entry).storeAt('i32', at + NanRecord.FAULT_REGION);
+        atState(e.context, b).i32const(e.entryTop).storeAt('i32', at + NanRecord.FAULT_ENTRY_TOP);
+        atState(e.context, b).localGet(Local.x87Empty).storeAt('i32', at + NanRecord.FAULT_EMPTY);
+        atState(e.context, b).localGet(Local.x87Top).storeAt('i32', at + NanRecord.FAULT_TOP);
     });
 }
 
@@ -4586,7 +4586,7 @@ function noteLoaded(e, at){
     b.if(EMPTY);
     noteEvent(e, NanRecord.LOAD, ()=>{
         atState(e.context, b).localGet(Local.addr)
-            .storeAt('i32', at + NanRecord.LOAD + 8);
+            .storeAt('i32', at + NanRecord.LOAD + NanRecord.ADDRESS);
     });
     b.end();
     b.localGet(value);
@@ -4713,7 +4713,8 @@ function noteStored(e, at, pushValue){
     b.localTee(value).localGet(value).op(F64.ne);
     b.if(EMPTY);
     noteEvent(e, NanRecord.STORE, ()=>{
-        atState(e.context, b).localGet(Local.addr).storeAt('i32', at + NanRecord.STORE + 8);
+        atState(e.context, b).localGet(Local.addr)
+            .storeAt('i32', at + NanRecord.STORE + NanRecord.ADDRESS);
     });
     b.end();
     return ()=>b.localGet(value);
@@ -5026,9 +5027,9 @@ function signalling(e, a, c){
 function noteEvent(e, slot, first){
     const { b } = e;
     const at = /** @type {number} */ (e.layout.nanFirst);
-    atState(e.context, atState(e.context, b)).loadAt('i32', at + slot + 4)
+    atState(e.context, atState(e.context, b)).loadAt('i32', at + slot + NanRecord.COUNT)
         .i32const(1).op(I32.add)
-        .storeAt('i32', at + slot + 4);
+        .storeAt('i32', at + slot + NanRecord.COUNT);
     atState(e.context, b).loadAt('i32', at + slot).op(I32.eqz);
     b.if(EMPTY);
     atState(e.context, b).i32const(/** @type {import('../decode/decoder.js').Instruction} */ (e.current).eip)

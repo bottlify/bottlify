@@ -14,6 +14,7 @@ use crate::memory::PLAIN;
 use crate::region::{local, name, Emitter};
 use crate::x87::{f64s, i64s, status, Form, INFINITY, LOAD_F32, LOAD_F64, QUIET, STORE_F32};
 use crate::body::STORE_F64;
+use crate::places::nan_record::{self, ASKER, FAULT_REGION, ORDER};
 use crate::x87_plan::c1_clear;
 
 /// An event of a NaN hunt's record in the state page (`State::nan_first`): where its first
@@ -23,13 +24,10 @@ pub struct Event {
     at: u32,
     order: u32,
 }
-const FAULT: Event = Event { at: 28, order: 76 };
-const RESULT: Event = Event { at: 36, order: 80 };
-const LOADED: Event = Event { at: 44, order: 84 };
-const STORED: Event = Event { at: 56, order: 88 };
-const ASKER: u32 = 24;
-const ORDER: u32 = 68;
-const FAULT_REGION: u32 = 92;
+const FAULT: Event = Event { at: nan_record::FAULT, order: nan_record::FAULT_ORDER };
+const RESULT: Event = Event { at: nan_record::RESULT, order: nan_record::RESULT_ORDER };
+const LOADED: Event = Event { at: nan_record::LOAD, order: nan_record::LOAD_ORDER };
+const STORED: Event = Event { at: nan_record::STORE, order: nan_record::STORE_ORDER };
 
 const TRUNC_SAT_64: [u8; 2] = [0xfc, 0x06];
 const TRUNC_SAT_32: [u8; 2] = [0xfc, 0x02];
@@ -67,7 +65,7 @@ impl Emitter<'_> {
     fn note_event(&mut self, event: Event, first: impl FnOnce(&mut Self)) {
         let eip = self.current().eip as i32;
         let base = self.cfg.state + self.cfg.at().nan_first;
-        self.count_up(event.at + 4);
+        self.count_up(event.at + nan_record::COUNT);
         self.push_state().at(LOAD, base + event.at).op(op::EQZ).when(EMPTY);
         self.record_word(event.at, |e| { e.b.i32(eip); });
         self.count_up(ORDER);
@@ -81,7 +79,7 @@ impl Emitter<'_> {
     fn note_nan(&mut self, event: Event) -> u32 {
         let value = self.x87.scratch(2);
         self.b.tee(value).get(value).op(f64s::NE).when(EMPTY);
-        self.note_event(event, |e| e.record_word(event.at + 8, |e| { e.b.get(local::ADDR); }));
+        self.note_event(event, |e| e.record_word(event.at + nan_record::ADDRESS, |e| { e.b.get(local::ADDR); }));
         self.b.end().get(value);
         value
     }
@@ -91,9 +89,9 @@ impl Emitter<'_> {
         let (entry, top) = (self.region.entry as i32, self.cfg.entry_top as i32);
         self.note_event(FAULT, |e| {
             e.record_word(FAULT_REGION, |e| { e.b.i32(entry); });
-            e.record_word(FAULT_REGION + 4, |e| { e.b.i32(top); });
-            e.record_word(FAULT_REGION + 8, |e| { e.b.get(local::X87_EMPTY); });
-            e.record_word(FAULT_REGION + 12, |e| { e.b.get(local::X87_TOP); });
+            e.record_word(nan_record::FAULT_ENTRY_TOP, |e| { e.b.i32(top); });
+            e.record_word(nan_record::FAULT_EMPTY, |e| { e.b.get(local::X87_EMPTY); });
+            e.record_word(nan_record::FAULT_TOP, |e| { e.b.get(local::X87_TOP); });
         });
     }
 

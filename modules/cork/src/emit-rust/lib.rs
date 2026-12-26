@@ -43,6 +43,7 @@ mod memory;
 mod mmx;
 mod module;
 mod packed;
+mod places;
 mod plan;
 mod rare;
 mod region;
