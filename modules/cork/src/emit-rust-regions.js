@@ -143,13 +143,15 @@ class Made {
  * @param {WebAssembly.Memory} memory  a shared one @param {number} place  where it lies in it
  * @param {WebAssembly.Module} module  `loadRustEmitter`'s
  * @param {{ room?: number, lend?: (bytes: number) => number, counts?: boolean, layers?: boolean,
- *     guest?: boolean, widths?: readonly number[] }} [options]
+ *     guest?: boolean, widths?: readonly number[], timings?: boolean }} [options]
  *     lend: `createRustEmitter`'s; counts: takes nothing, the JavaScript's time counted so;
- *     layers: what a region left needs is counted; guest: it forms the code where it lies
+ *     layers: what a region left needs is counted; guest: it forms the code where it lies;
+ *     timings: what each region took is measured, else 0: a clock's number is garbage
  */
 export function rustEmitterBy(here, memory, place, module, { room, lend, counts = false,
-    layers = false, guest = false, widths } = {})
+    layers = false, guest = false, widths, timings = false } = {})
 {
+    const clock = timings ? ()=>performance.now() : ()=>0;
     const rust = createRustEmitter(memory, place, module, room, lend);
     const { exports, words } = rust;
     let { bytes } = rust;
@@ -322,12 +324,12 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
     const former = createRustFormer(rust, told.formed, why=>{
         note(told.why, why);
         emitter.why = why;
-    }, widths);
+    }, clock, widths);
 
     /** @param {any} context @param {Region | null} region @param {number} length  of its code
      * @param {EmitOptions} options @returns {Translation | null} */
     const counted = (context, region, length, options)=>{
-        const began = performance.now();
+        const began = clock();
         const made = counts ? 'counted' : emit(context, region, options);
         if (typeof made === 'string')
         {
@@ -337,7 +339,7 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
         }
         told.taken.regions++;
         told.taken.bytes += length;
-        told.taken.ms += performance.now() - began;
+        told.taken.ms += clock() - began;
         return /** @type {Translation} */ (/** @type {unknown} */ (made));
     };
 

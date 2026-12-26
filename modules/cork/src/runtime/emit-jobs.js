@@ -24,6 +24,7 @@ import { ROOM } from './emitters.js';
 import { TRANSFER_CHECKS_VARIANT } from './cache.js';
 import { NoTables } from '../emit/workspace.js';
 import { HeldUnder } from './held-under.js';
+import { KeptList } from '../kept-list.js';
 
 /**
  * @typedef {Object} BuiltModule
@@ -127,8 +128,10 @@ const keys = new HeldUnder((layout, features, options)=>
  *     alignedVectors?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
- *     progress?: (index: number) => void, room?: (length: number) => Uint8Array }}
+ *     progress?: (index: number) => void, room?: (length: number) => Uint8Array,
+ *     bodies?: import('./compiled-ahead.js').Bodies }}
  *     [options]
+ *     bodies: filled for the answer, where the asker is done with it before it asks again;
  *     room: gives the module its buffers (`batch-rooms.js`), its own without it;
  *     progress: told the index of each job as its emitting begins (and, of a relink's, its
  *     forming before that): a worker's sign of life to its runtime, and the job it is on;
@@ -195,7 +198,8 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
         rows.failed(index, 'changed');
     };
     /** @type {import('./compiled-ahead.js').Bodies} */
-    const bodies = [];
+    const bodies = options.bodies ?? new KeptList();
+    bodies.clear();
     /** What the emitter is told of each region: one for them all.
      * @type {NonNullable<Parameters<EmitRegion>[2]>} */
     const told = { entryTop: 0, checked: false, copies: false, precision: undefined,
@@ -210,7 +214,8 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
             return;
         }
         const { entryTop, checked, copies, precision, floats, ownWindows, frameFallback } = job;
-        const { entry, hash } = 'region' in job ? job.region : job;
+        const named = 'region' in job ? job.region : job;
+        const { entry } = named;
         const before = m.functions.length;
         try
         {
@@ -236,12 +241,12 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
                 const apart = replay?.emit?.(index, context, told) ?? null;
                 const region = apart !== null ? null
                     : 'region' in job ? job.region : replay?.form(index);
-                if (apart === 'changed' || apart === null && region?.hash !== hash)
+                if (apart === 'changed' || apart === null && region?.hash !== named.hash)
                 {
                     changed(index);
                     return;
                 }
-                say(index, `emitted: ${found}`);
+                how !== undefined && say(index, `emitted: ${found}`);
                 const translation = apart ?? emitRegion(context,
                     /** @type {import('../region.js').Region} */ (region), told);
                 functionIndex = translation.functionIndex;
@@ -253,7 +258,9 @@ function emitJobs({ emitRegion, beginModule }, count, jobAt, layout, features, o
             // time went to. Its region alone calls the copies: exported to be compiled ahead of
             // that where it is worth it (`compileFunctions`).
             built.region(index, entry, functionIndex, copiesIndex);
-            bodies.push(index, built.ownBytes, copiesIndex >= 0 ? built.copiesBytes : -1);
+            bodies.push(index);
+            bodies.push(built.ownBytes);
+            bodies.push(copiesIndex >= 0 ? built.copiesBytes : -1);
         }
         catch (e){
             if (e instanceof NoTables)

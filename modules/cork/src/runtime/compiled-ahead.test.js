@@ -99,17 +99,19 @@ for (const [name, bits, layoutOf, options] of LAYOUTS)
                 region: formRegion(address=>code[address - at] ?? 0xf4, entry,
                     { maxBlocks: 128, ...bits === 64 ? { mode: MODE_64 } : {} }),
                 entryTop: 0, checked: true, copies: true }));
-            const { module: made, bodies = [] } = emitBatch(jobs, layout, HOST, { hash: true,
+            const { module: made, bodies } = emitBatch(jobs, layout, HOST, { hash: true,
                 callReturn: true, memory: { shared: true, maxPages: 65536 },
                 firstCallBytes: LARGE, ...options });
             const module = new WebAssembly.Module(/** @type {any} */ (made));
             /** @type {Map<string, number>} */
             const sized = new Map();
+            assert.ok(bodies);
+            const { items } = bodies;
             for (let i = 0; i < bodies.length; i += 3)
             {
-                const own = exportNameOf(bodies[i]);
-                sized.set(own, bodies[i + 1]);
-                bodies[i + 2] >= 0 && sized.set(copiesOf(own), bodies[i + 2]);
+                const own = exportNameOf(items[i]);
+                sized.set(own, items[i + 1]);
+                items[i + 2] >= 0 && sized.set(copiesOf(own), items[i + 2]);
             }
             const [done] = [...sized.keys()].filter(one=>sized.has(copiesOf(one))
                 && /** @type {number} */ (sized.get(copiesOf(one))) >= LARGE);

@@ -26,6 +26,7 @@ import { formBatchBy } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
 import { FIRST_CALL_BYTES, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
+import { KeptList } from '../kept-list.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -108,9 +109,10 @@ function connection(emitting, send, loan = null){
     const began = index=>{
         if (job)
         {
+            // The runtime looks there itself (`translateStep`): no clock is read, nothing sent.
             Atomics.store(job, 0, index + 1);
         }
-        if (!progress && performance.now() >= next)
+        else if (performance.now() >= next)
         {
             send({ id: current, alive: index }, []);
             next = performance.now() + interval;
@@ -137,6 +139,8 @@ function connection(emitting, send, loan = null){
     let workspace = null;
     /** After an answer is posted. */
     let ring = ()=>{};
+    /** Of the batch under way. @type {import('./compiled-ahead.js').Bodies} */
+    const bodies = new KeptList();
     /** Forms, emits and packs a batch, and answers. @param {import('./batch-record.js').Sent} sent */
     const serveBatch = sent=>{
         // The whole of what the batch held this worker for, forming a relink and
@@ -152,6 +156,7 @@ function connection(emitting, send, loan = null){
         next = job ? started + interval : 0;
         options.progress = emits;
         options.room = take;
+        options.bodies = bodies;
         try
         {
             if (!workspace || words === null)
@@ -184,7 +189,7 @@ function connection(emitting, send, loan = null){
             // machine code, until this thread collects, which it seldom does in a scene that
             // stands. Those of its functions a first call would be felt of are said: the engine's
             // thread asks for each apart (`publishCompiled`), past those it asks for at once.
-            const { large, firstCalls } = firstCallsOf(batch.bodies ?? [], asked.ahead ?? [],
+            const { large, firstCalls } = firstCallsOf(bodies, asked.ahead ?? [],
                 options.firstCallBytes ?? FIRST_CALL_BYTES);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
@@ -276,7 +281,7 @@ function connection(emitting, send, loan = null){
                     ring();
                 });
                 rust = rustEmitter(memory, asked.at, module, { ...asked, room: own,
-                    lend: ranges.lent });
+                    lend: ranges.lent, timings: setup.options.timings === true });
             }).then(()=>loaded(), e=>loaded(String(e).slice(0, 200)));
             return;
         }

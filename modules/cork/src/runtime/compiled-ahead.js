@@ -34,7 +34,8 @@ export const FIRST_CALL_BYTES = 16384;
 export const copiesOf = name=>`${name}-copies`;
 
 /** The regions of a module just emitted, three numbers each: its export's (`exportNameOf`), its
- * body's bytes, and its copies' body's or -1 for none. @typedef {number[]} Bodies */
+ * body's bytes, and its copies' body's or -1 for none.
+ * @typedef {import('../kept-list.js').KeptList<number>} Bodies */
 /** Functions their first call compiles: how many, their bodies' bytes and the largest's.
  * @typedef {{ functions: number, bytes: number, largest: number }} FirstCalls */
 
@@ -51,9 +52,10 @@ export function firstCallsOf(bodies, done, bound){
     /** @type {string[]} */
     const large = [];
     const firstCalls = { functions: 0, bytes: 0, largest: 0 };
+    const { items } = bodies;
     for (let i = 0; i < bodies.length; i += 3)
     {
-        const name = exportNameOf(bodies[i]), own = bodies[i + 1], copies = bodies[i + 2];
+        const name = exportNameOf(items[i]), own = items[i + 1], copies = items[i + 2];
         if (done.length > 0 && done.includes(name))
         {
             continue;

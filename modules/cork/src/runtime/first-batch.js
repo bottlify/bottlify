@@ -15,6 +15,7 @@
  * the bytes there when the answer comes, and the rest chooses how much one region holds.
  */
 
+import { hexOf, hexWord } from '../hash.js';
 import { KeptList, ListsByLength } from '../kept-list.js';
 import { createClaims } from './claims.js';
 import { NO_FACTS } from './region-facts.js';
@@ -65,10 +66,11 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 /** By call, the callees a region formed again could not take, with why (`formAgain`).
  * @typedef {[number, number[], string][]} Missed */
 /**
- * What came of one: the region's summary, or why there is none, `covered` by another of the
- * batch, or of another not published yet, `nothing` to translate there, or `unformed` where
- * no callee it was to be formed again with could be.
- * @typedef {{ entry: number, entryTop: number, hash: string, x87: boolean, missed?: Missed,
+ * What came of one: the region's summary and its hash's two words, or why there is none,
+ * `covered` by another of the batch, or of another not published yet, `nothing` to translate
+ * there, or `unformed` where no callee it was to be formed again with could be.
+ * @typedef {{ entry: number, entryTop: number, high: number, low: number, x87: boolean,
+ *     missed?: Missed,
  *     summary: import('./summary.js').RegionSummary, stops?: number[],
  *     bases?: [number, number][], refused: [string, number][] }
  *     | { entry: number, entryTop: number, missed?: Missed,
@@ -139,11 +141,14 @@ const NO_REFUSED = [];
 
 /** What is told of a region made and the job it is emitted by, in one: a batch's are the next
  * one's too, as a translator writes the first out and emits by the second before it.
- * @typedef {Extract<First, { hash: string }> & import('./emit-jobs.js').RelinkJob
- *     & { formable: number[] }} Made */
+ * @typedef {Extract<First, { high: number }> & import('./emit-jobs.js').RelinkJob
+ *     & { formable: number[], room: { formable: ListsByLength<number>,
+ *         stops: ListsByLength<number> } }} Made */
 /** @returns {Made} */
-const newRecord = ()=>({ entry: 0, entryTop: 0, hash: '', x87: false, summary: NO_SUMMARY,
-    refused: NO_REFUSED, copies: false, checked: false, formable: [], frameFallback: undefined,
+const newRecord = ()=>({ entry: 0, entryTop: 0, high: 0, low: 0,
+    get hash(){ return hexOf(this.high, this.low); }, x87: false, summary: NO_SUMMARY,
+    refused: NO_REFUSED, copies: false, checked: false, formable: [],
+    room: { formable: new ListsByLength(), stops: new ListsByLength() }, frameFallback: undefined,
     ownWindows: undefined, precision: undefined, floats: undefined, stops: undefined,
     bases: undefined, missed: undefined, targets: undefined });
 const NO_SUMMARY = new Uint32Array(0);
@@ -151,6 +156,8 @@ const NO_SUMMARY = new Uint32Array(0);
 const LEFT_OUT = -1;
 /** @type {Made[]} */
 const RECORDS = [];
+/** The jobs of callees, by their place in the batch. @type {FirstJob[]} */
+const CALLEES = [];
 
 /** Pages in a row, a `PageSet` or as the Rust has them.
  * @typedef {{ size: number, at(i: number): number }} Pages */
@@ -327,21 +334,34 @@ export class Batch {
             && !this.askedOrHeld(callee) && this.open(callee) && this.brings(callee))
         {
             ASKED.add(keyOf(callee, top));
-            this.all.push({ ...fresh, entry: callee, entryTop: top });
+            const job = CALLEES[this.all.length] ??= { entry: 0, entryTop: 0 };
+            job.entry = callee;
+            job.entryTop = top;
+            job.checked = fresh.checked;
+            job.precision = fresh.precision;
+            job.floats = fresh.floats;
+            job.frameFallback = fresh.frameFallback;
+            job.ownWindows = fresh.ownWindows;
+            this.all.push(job);
         }
     };
+
+    /** That of the region made next. */
+    record(){
+        return RECORDS[this.made.length] ??= newRecord();
+    }
 
     /**
      * A region the batch makes: what is told of it, the job it is emitted by and its pages.
      * @param {number} index  its job's
      * @param {Pick<import('../region.js').Region, 'hash' | 'stops' | 'bases'>
-     *     & { refused?: Map<string, number> }} region
+     *     & { refused?: Map<string, number>, high?: number, low?: number }} region
      * @param {Pages} reads @param {Pages} formable
      * @param {import('./summary.js').RegionSummary} summary
      * @param {Missed} [missed]
      */
     keep(index, region, reads, formable, summary, missed = undefined){
-        const { hash, stops: given, bases, refused } = region;
+        const { stops: given, bases, refused } = region;
         const job = this.all.items[index];
         const { entry, entryTop } = job;
         const x87 = hasX87(summary);
@@ -351,10 +371,11 @@ export class Batch {
         }
         const at = this.made.length;
         this.held[2 * at] = this.held[2 * at + 1] = undefined;
-        const one = RECORDS[at] ??= newRecord();
+        const one = this.record();
         one.entry = entry;
         one.entryTop = entryTop;
-        one.hash = hash;
+        one.high = region.high ?? hexWord(region.hash, 0);
+        one.low = region.low ?? hexWord(region.hash, 8);
         one.x87 = x87;
         one.summary = summary;
         one.refused = refused === undefined || refused.size === 0 ? NO_REFUSED : [...refused];
@@ -364,11 +385,15 @@ export class Batch {
         one.ownWindows = job.ownWindows;
         one.precision = x87 ? job.precision : undefined;
         one.floats = x87 ? job.floats : undefined;
-        one.stops = given;
+        one.stops = given === undefined ? undefined : one.room.stops.sized(given.length);
+        for (let i = 0; i < (given?.length ?? 0); i++)
+        {
+            /** @type {number[]} */ (one.stops)[i] = /** @type {number[]} */ (given)[i];
+        }
         one.bases = bases;
         one.missed = missed;
         one.targets = job.again?.targets;
-        one.formable.length = formable.size;
+        one.formable = one.room.formable.sized(formable.size);
         for (let i = 0; i < formable.size; i++)
         {
             one.formable[i] = formable.at(i);
@@ -437,7 +462,7 @@ export class Batch {
             this.firsts.push({ entry, entryTop, none: 'nothing' });
             return true;
         }
-        const summary = former.summary();
+        const summary = former.summary(this.record().summary);
         this.covers(entryTop, summary);
         this.keepFormer(index, former, summary);
         return true;
@@ -459,7 +484,7 @@ export class Batch {
             return false;
         }
         const { taken, missed } = made;
-        taken ? this.keepFormer(index, former, former.summary(), missed)
+        taken ? this.keepFormer(index, former, former.summary(this.record().summary), missed)
             : this.firsts.push({ entry, entryTop, none: 'unformed', missed });
         return true;
     }

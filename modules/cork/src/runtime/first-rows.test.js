@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hexOf } from '../hash.js';
 import { random } from '../testing/seeded-pieces.js';
+import { BLOCKS } from './region-words.js';
+import { HEADER, wordsIn } from './summary-words.js';
 import { FirstReader, beginJobs, endJobs, putJob, readJobs, writeFirsts } from './first-rows.js';
 
 /** @typedef {import('./first-batch.js').FirstJob} FirstJob */
@@ -24,6 +26,15 @@ test('jobs and what came of them are read back as they were written, over seeded
     const maybe = one=>(pick(2) === 0 ? undefined : one());
     const pair = ()=>/** @type {[number, number]} */ ([address(), address()]);
     const site = ()=>/** @type {[number, number[]]} */ ([address(), some(address)]);
+    // With blocks and no other part, in an array longer than it is.
+    const drawSummary = ()=>{
+        const blocks = pick(24);
+        const words = Uint32Array.from({ length: HEADER + 2 * blocks + pick(9) },
+            ()=>pick(2 ** 32));
+        words.fill(0, 0, HEADER);
+        words[BLOCKS] = blocks;
+        return words;
+    };
     for (let round = 0; round < 300; round++)
     {
         /** @type {FirstJob[]} */
@@ -59,7 +70,9 @@ test('jobs and what came of them are read back as they were written, over seeded
             putJob(job.entry, job.entryTop, job.checked, job, job, job.seam);
         }
         const words = structuredClone(endJobs());
-        assert.deepEqual(readJobs(words, jobs.length), jobs, `round ${round}`);
+        const read = structuredClone(readJobs(words, jobs.length));
+        assert.deepEqual(read, jobs.map(job=>({ copies: undefined, again: undefined,
+            seam: undefined, registers: undefined, ...job })), `round ${round}`);
 
         /** @type {First[]} */
         const firsts = some(()=>{
@@ -68,10 +81,10 @@ test('jobs and what came of them are read back as they were written, over seeded
             const none = /** @type {const} */ (['covered', 'nothing', 'unformed'])[pick(8)];
             const at = { entry: address(), entryTop: pick(9), missed };
             return none !== undefined ? { ...at, none } : { ...at,
-                hash: hexOf(pick(2 ** 32), pick(9)),
+                high: pick(2 ** 32) | 0, low: pick(9),
                 x87: pick(2) === 0, stops: maybe(()=>some(address)), bases: maybe(()=>some(pair)),
                 refused: some(()=>/** @type {[string, number]} */ ([`op ${pick(3)}`, pick(9)])),
-                summary: Uint32Array.from(some(()=>pick(2 ** 32), 60)) };
+                summary: drawSummary() };
         }, 40);
         const rows = structuredClone(writeFirsts(firsts));
         const reader = new FirstReader(rows);
@@ -89,7 +102,8 @@ test('jobs and what came of them are read back as they were written, over seeded
             }
             const { hash, x87, stops, bases, summary } = reader;
             assert.deepEqual([hash, x87, stops, bases, summary],
-                [first.hash, first.x87, first.stops, first.bases, first.summary]);
+                [hexOf(first.high, first.low), first.x87, first.stops, first.bases,
+                    first.summary.slice(0, wordsIn(first.summary))]);
             /** @type {Record<string, number>} */
             const counted = { 'op 1': 5 };
             /** @type {Record<string, number>} */

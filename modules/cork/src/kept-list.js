@@ -57,11 +57,17 @@ export class ListsByLength {
     /** @type {(T[] | undefined)[]} */
     lists = [];
 
+    /** One to be filled, the asker's until one of its length is asked for again.
+     * @param {number} length @returns {T[]} */
+    sized(length){
+        return this.lists[length] ??= new Array(length);
+    }
+
     /** What a list holds, in one of its length: the asker's until one is asked for again.
      * @param {KeptList<T>} from @returns {T[]} */
     of(from){
         const { length, items } = from;
-        const list = this.lists[length] ??= new Array(length);
+        const list = this.sized(length);
         for (let i = 0; i < length; i++)
         {
             list[i] = items[i];

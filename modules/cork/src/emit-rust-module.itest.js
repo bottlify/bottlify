@@ -114,7 +114,8 @@ function gate(room, every, moves = false){
         }
         made++;
         assert.ok(got.module.equals(wanted.module), `${name}: ${apart(wanted.module, got.module)}`);
-        assert.deepEqual(got.bodies, wanted.bodies, name);
+        const { items = [], length } = wanted.bodies ?? {};
+        assert.deepEqual(got.bodies, items.slice(0, length), name);
     }
     return { made, left };
 }

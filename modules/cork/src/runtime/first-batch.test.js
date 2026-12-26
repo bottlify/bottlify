@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
+import { hexOf } from '../hash.js';
 import { moduleDigest } from './cache.js';
 import { PATIENCE_MS, createClaims, ticketOf } from './claims.js';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
@@ -431,7 +432,8 @@ test('a process of one executor, its stacks told as runs, forms what bits of the
                 formBatch({ jobs, ram: relinkPages(memory.buffer, layout, []), form: {},
                     around: { buffer: bits.buffer, held: null, seen: null, claimed: null,
                         stacks: told, stubs: [], most: 64, fresh: {} } })
-                    .firsts.map(first=>[first.entry, 'none' in first ? first.none : first.hash]);
+                    .firsts.map(first=>[first.entry, 'none' in first ? first.none
+                        : hexOf(first.high, first.low)]);
             const formed = formedBy({ runs: stacks.bounds });
             assert.deepEqual(formed, formedBy({ at: 0 }), `round ${round}`);
             less += Number(formed.length < formedBy(null).length);
@@ -471,7 +473,7 @@ test('a batch that failed half way leaves nothing of itself in the next', ()=>{
     }), /told to stop/);
     claimed.fill(0);
     const next = batch(2, [0x1000, 0x2000]);
-    assert.deepEqual([next.firsts, next.jobs, next.pages, next.stops],
+    assert.deepEqual(structuredClone([next.firsts, next.jobs, next.pages, next.stops]),
         [whole.firsts, whole.jobs, whole.pages, whole.stops]);
     assert.equal(next.over.formed?.alone.size, 0);
 });
