@@ -33,6 +33,7 @@ mod helpers;
 mod live;
 mod integer;
 mod locked;
+mod counts;
 mod far;
 mod locked_long;
 mod long;

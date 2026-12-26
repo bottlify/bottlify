@@ -9,6 +9,7 @@
  * takes such (`rustEmitter`).
  */
 
+import { WHY_APART } from './emit-rust.js';
 import { rustEmitterBy } from './emit-rust-regions.js';
 import { NONE_WRITTEN } from './wasm/encoder.js';
 import { RUNTIME_HELPERS, kindOfRoutine, routineKinds } from './helpers.js';
@@ -116,6 +117,7 @@ export function tellRegion(region, exports, view, bytes, long = false){
         view[word++] = end;
         view[word++] = /** @type {number} */ (KINDS.get(exit.kind)) | (exit.predicted ? 0x100 : 0)
             | (exit.quiet ? 0x200 : 0) | (stub === undefined ? 0 : 0x400) | coldOf(exit)
+            | (exit.apart === undefined ? 0 : WHY_APART.indexOf(exit.apart) << 24)
             | (calls.length === 0 ? 0 : 0x800);
         view[word++] = exit.next;
         long && (view[word++] = Math.floor(exit.next / 2 ** 32));
