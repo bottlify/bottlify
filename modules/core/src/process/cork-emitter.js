@@ -15,9 +15,9 @@
  * `cork-emitter.itest.js` holds each setting of cork's against it.
  * @type {Readonly<Record<string, (value: any) => boolean>>} */
 export const JAVASCRIPT_ONLY = Object.freeze({
-    translateFirst: value=>value === true, callReturn: value=>value === false,
-    leafCalls: value=>value === false, formDepth: ()=>true, coldReach: ()=>true,
-    leafBytes: ()=>true, maxRegionBlocks: value=>value > 128 });
+    translateFirst: value=>value === true, leafCalls: value=>value === false,
+    formDepth: ()=>true, coldReach: ()=>true, leafBytes: ()=>true,
+    maxRegionBlocks: value=>value > 128 });
 
 /** Whether a run translates on workers: as it says, else where there are a page's. Node has none
  * unasked: a test there is over before one has loaded, and would be interpreted whole.

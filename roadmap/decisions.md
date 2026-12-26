@@ -1791,6 +1791,11 @@ once for the operands off one pointer), 32-bit code nowhere: such a program goes
 the same test at 32 bits, whose cost is not measured. The test is made if it takes up to 1 % of the
 guest's time on recordings dense in SSE; if more, this entry says how much and stays. *2026-12-26.*
 
+**cork needs an engine with WebAssembly SIMD, at 32 bits as at 64.** An engine without it is refused
+as the runtime is made, by name, where 32-bit code used to go on with its vectors left to the
+interpreter and its x87 and MMX meeting in modules no engine took: a way no gate ran.
+Browsers had SIMD before they had WebGPU, which a run needs too. *2026-12-26.*
+
 **An SSE operation on a NaN gives the NaN the host's engine gives.** Both translators compute
 float lanes in wasm and do not put the processor's choice of NaN back by hand: on an x86 host the
 engine's instruction is the processor's, which keeps the destination's NaN quietened, else the
@@ -1900,7 +1905,10 @@ those is a stack's: a page pinned stays where it lies, and each stack is looked 
 (`holdStack`). One that lies elsewhere than at its place in the run, as where another space had the
 place first, or could not be pinned, has every store through esp tested for the process whenever a
 page is away (`stackAstray`); the plain store would go to whoever has the place. What is left is an
-access off esp past its own stack's ends, a fault of the program's (A285). *2026-12-25.*
+access off esp past its own stack's ends, a fault of the program's (A285). *2026-12-25.* A stack
+past the last place of the run has none, so every store through esp is tested from then on, whether
+a page is away or not. Stacks are pinned up to half of the RAM together: one past that is paged as
+any memory, its stores tested, where pinning more than all of it never ended. *2026-12-26.*
 
 **B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
 day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
@@ -3197,7 +3205,13 @@ for a period ([the page](https://learn.microsoft.com/en-us/windows/win32/api/tim
 Here both, GetTickCount64 and the shared page's count are whole milliseconds of the clock
 QueryPerformanceCounter reads: no program can count on a coarse one, and a game that times its
 frames by either runs smoother. Look again at a program that breaks on it, one that waits for equal
-answers in a row. *2026-12-22.*
+answers in a row. *2026-12-22.* A wait or a timer of n milliseconds is over n after the last whole one of
+the same clock (`dueAfter`): Windows adds a relative time to the system clock's, which moves in
+ticks, and looks for what is over [at a tick](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/timer-accuracy).
+By timeGetTime a wait is never short; by QueryPerformanceCounter it may be, by less than a
+millisecond, as [Sleep's page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
+allows. Rounded up instead, each was n + 1: a limiter on Sleep(16) drew 59 frames a second, not 62.
+*2026-12-26.*
 
 **A314. Sleep(0) gives its turn to any thread ready, one of lower priority too, on every Windows.**
 [Its page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep) says so

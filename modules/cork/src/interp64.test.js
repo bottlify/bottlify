@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { markSeams } from '@bottlify/cellar';
 import {
-    PAGE, STATE_BLOCK_SIZE_64, WRAP_SLACK, closeFramesPastRam, mmuAt, mmuBytes, ownLayout,
+    PAGE, STATE_BLOCK_SIZE_64, closeFramesPastRam, mmuAt, mmuBytes, ownLayout,
     pageFlagsAt, pagesFor, tablesSize,
 } from './runtime/layout.js';
 import { Fault } from './ir.js';
@@ -383,12 +383,11 @@ test('a memory that grew between two runs is read where it grew', ()=>{
     // interpreter reads next lies past where the memory ended at its last run.
     // Shared, as a process's is: the buffer of before stays whole and short.
     const MIB = 1 << 20;
-    const layout = ownLayout({ ramSize: 64 * MIB, ramBase: 0, bits: 64, tablesAt: 4 * MIB,
-        ramFloor: 8 * MIB });
+    const layout = ownLayout({ ramSize: 64 * MIB, ramBase: 0, bits: 64, space: 2 ** 33,
+        stateAt: 8 * MIB });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)),
-        maximum: (64 * MIB + WRAP_SLACK) / PAGE, shared: true });
+        maximum: 64 * MIB / PAGE, shared: true });
     const view = ()=>new DataView(memory.buffer);
-    view().setUint32(/** @type {number} */ (layout.wrap), 8 * MIB - 1, true);
     view().setUint32(layout.eflags, 0x202, true);
     view().setUint32(layout.mxcsr, 0x1f80, true);
     const state = blockState64({ memory, layout, ports: { trapPort: TRAP_PORT,
@@ -406,8 +405,7 @@ test('a memory that grew between two runs is read where it grew', ()=>{
     };
     view().setUint32(0x500000, 0x11111111, true);
     assert.equal(read(0x500000), 0x11111111);
-    memory.grow((64 * MIB + WRAP_SLACK - memory.buffer.byteLength) / PAGE);
-    view().setUint32(/** @type {number} */ (layout.wrap), 64 * MIB - 1, true);
+    memory.grow((64 * MIB - memory.buffer.byteLength) / PAGE);
     view().setUint32(0x2180000, 0x33333333, true);
     assert.equal(read(0x2180000), 0x33333333);
 });

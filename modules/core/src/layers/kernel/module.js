@@ -21,6 +21,7 @@ import { createClock, createHostClock } from './internal/time.js';
 import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
+import { dueAfter } from '../../system/guest-time.js';
 
 /** How often the need of executors is looked at where no turn does (`lookAtNeed`). */
 const NEED_LOOK_MS = 5000;
@@ -1007,6 +1008,13 @@ export function createKernelModule(){
                  * will, and nothing can run until a moment that is coming.
                  */
                 nextDeadline: ()=>live() ? state.scheduler.nextDeadline() : null,
+                /** When a call the host holds gives up. @param {any} thread @param {number} due */
+                parkUntil: (thread, due)=>{
+                    if (live())
+                    {
+                        state.scheduler.parkUntil(thread, due);
+                    }
+                },
 
                 /**
                  * Settled when a thread waiting for a frame of its memory to come back
@@ -1394,7 +1402,7 @@ export function createKernelModule(){
                     // From now: from the clock as last credited, a sleep ended early by
                     // what ran since, on the clock the program reads.
                     state.refreshClock?.();
-                    slept.deadline = state.clock.virtualTime() + milliseconds;
+                    slept.deadline = dueAfter(state.clock.virtualTime(), milliseconds);
                     state.scheduler.block(thread, sleepName(milliseconds), slept);
                 },
                 /**

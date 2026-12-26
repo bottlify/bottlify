@@ -565,9 +565,11 @@ export function createMemoryModule(){
                  * where the memory could not hold it.
                  *
                  * @param {number} from @param {number} to @param {string} [caller]
+                 * @param {number[]} [given]  filled with the spans of frames given now, zeroed
                  * @returns {boolean}
                  */
-                back: (from, to, caller)=>live() && machine.back(from, to, caller) === true,
+                back: (from, to, caller, given)=>live()
+                    && machine.back(from, to, caller, given) === true,
                 /**
                  * Backs [from, to), whole frames none backed yet, by a file where it lies
                  * in the run's cache (the cpu layer's `mapFile`): false where it cannot,
@@ -640,12 +642,6 @@ export function createMemoryModule(){
                 },
                 /** The RAM the guest's memory holds now. @returns {number} */
                 held: ()=>(live() ? /** @type {any} */ (cpu).ramHeld() : 0),
-                /**
-                 * Whether the guest's memory grows as the guest is given more, wrapping its
-                 * addresses into the RAM it holds: never - every process is a space of the
-                 * run's memory. Kept for the heap, which still asks (`win32/module.js`).
-                 */
-                growing: ()=>false,
                 /**
                  * Called with the RAM held each time the guest's memory grows.
                  *

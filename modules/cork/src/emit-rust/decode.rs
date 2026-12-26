@@ -47,7 +47,7 @@ const SEGMENT: u8 = 7;
 /// Of 16 bits of address, or of 64; and from the instruction's end, the displacement the address
 /// itself.
 const SHORT: u8 = 1 << 3;
-const LONG: u8 = 1 << 4;
+pub const LONG: u8 = 1 << 4;
 const RIP: u8 = 1 << 5;
 
 /// An operand: a register and whether its high byte, an address, a value or a target.

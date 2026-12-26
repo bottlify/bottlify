@@ -90,15 +90,15 @@ test('an executor past the first has room for its own tables and none for the pr
     const base = Math.ceil((own.tables + tablesSize(own)) / PAGE) * PAGE;
     const moved = executorLayout(own, base);
     const hash = (1 << 16) * Tables.HASH_SLOT;
-    const undo = 16 + Tables.UNDO_ENTRIES * Tables.UNDO_ENTRY;
-    assert.equal(executorBytes(own), PAGE + Math.ceil((undo + hash) / PAGE) * PAGE);
+    assert.equal(executorBytes(own),
+        PAGE + Math.ceil((Tables.HASH - Tables.OWN + hash) / PAGE) * PAGE);
     for (const [name, at] of Object.entries({ flags: pageFlagsAt(moved), used: usedAt(moved),
         granules: codeRangesAt(moved), frames: mmuAt(moved) }))
     {
         assert.ok(at >= own.tables && at < own.tables + Tables.OWN, `${name}: the first's`);
     }
-    for (const at of [Tables.STALE_LOW, Tables.STALE_END, Tables.UNDO_HEAD, Tables.UNDO_RING,
-        Tables.TRANSFERS, Tables.HASH])
+    for (const at of [Tables.STALE_LOW, Tables.STALE_END, Tables.TRANSFERS,
+        Tables.HASH])
     {
         assert.ok(moved.tables + at >= base + PAGE
             && moved.tables + at < base + executorBytes(own), `${at}: its own`);

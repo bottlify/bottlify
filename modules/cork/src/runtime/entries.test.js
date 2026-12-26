@@ -270,7 +270,7 @@ for (const [when, end] of /** @type {const} */ ([
 }
 
 test('a hash written over with no slot left free fails the insert rather than probe for ever', ()=>{
-    // The hash lies in the guest's own space under a growing memory: a store that
+    // The hash lay in the guest's own space once: a store that
     // reached it (a stack walking off its end) leaves keys the map never put
     // there, and an open-addressed probe over a hash with no empty slot found
     // none and went round for ever, holding the engine's thread.
@@ -454,6 +454,21 @@ test('entries that lie together in the code do in the hash: 8 KB of it in three 
     const homes = new Set(code.map(eip=>slotOf(eip, 12)));
     assert.ok(homes.size > 0.75 * code.length, `${homes.size} homes for ${code.length} entries`);
     assert.equal(slotOf(0xfffffff0, 22) < 1024, true, 'the smallest hash is one block of slots');
+});
+
+test('a hash past its share of live slots says so once, and what has no room is found by the'
+    + ' host', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    /** @type {number[][]} */
+    const said = [];
+    const entries = createEntries({ memory, hashBase: 0, shift: 22,
+        full: (live, slots)=>said.push([live, slots]) });
+    const added = Array.from({ length: 768 }, (_, i)=>entries.add(0x1000 + i * 8, fn, 0, 8, i));
+    assert.deepEqual(said, [], 'three quarters fit');
+    added.push(...[0x9000, 0x9010].map((eip, i)=>entries.add(eip, fn, 0, 8, 768 + i)));
+    assert.deepEqual(said, [[768, 1024]]);
+    assert.deepEqual([767, 768].map(i=>entries.at(added[i]).slot >= 0), [true, false]);
+    assert.equal(entries.entryOf(0x9000), added[768]);
 });
 
 test('a block of code with more entries than slots spills over others, and no search is long', ()=>{

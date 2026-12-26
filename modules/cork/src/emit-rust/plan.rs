@@ -766,6 +766,9 @@ pub struct Asked<'a> {
     pub heads: T<i32>,
     /// A read's pages are tested as a store's are.
     pub check_reads: bool,
+    /// A read costs no test, so it is grouped with others only where a store is: flat memory that
+    /// is the RAM itself, where it is wrapped.
+    pub free_reads: bool,
     /// No access is tested with another.
     pub alone: bool,
 }
@@ -807,6 +810,7 @@ struct Planner<'a> {
     /// Reads of the region are left to their frames' tests: only a store has its pages tested. A
     /// block planned alone tests them all.
     masked: bool,
+    free_reads: bool,
     /// Where the 4 GiB block of its code begins.
     code: i64,
     plan: WindowPlan,
@@ -1030,7 +1034,7 @@ impl Planner<'_> {
         // A frame's delta is held for a fixed address below 4 GiB alone.
         let fixed = b < 0 && j < 0 && (self.word() == 4 || (0..1 << 32).contains(&off))
             && off & 0xffff <= 0x10000 - w.size;
-        let wanted = if self.masked { w.store || !fresh && !fixed } else { !fresh };
+        let wanted = if self.masked { w.store || !fresh && !fixed && !self.free_reads } else { !fresh };
         if id == 0 && wanted {
             let group = self.groups[g];
             id = self.plan.add(self.arena, (group.form & 31) - 1, (group.form >> 5 & 31) - 1,
@@ -1414,6 +1418,7 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
         region: *region,
         descriptors: asked.sources.descriptors,
         masked: asked.edges.is_some() && !asked.check_reads,
+        free_reads: asked.free_reads,
         code: asked.code,
         plan,
         values: Values::new(asked.regs),

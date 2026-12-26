@@ -26,7 +26,6 @@
  * publishes code for bytes that changed while it was being compiled.
  */
 
-import { CallStack } from '../emit/calls.js';
 import { Exit, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/module.js';
 import { FrameFallback } from '../emit/module-options.js';
 import { RANGE, SHAPE } from '../emit/exit-vectors.js';
@@ -58,6 +57,7 @@ import { createTableRoom } from './table-room.js';
 import { createRelink } from './relink.js';
 import { createFirstAsked } from './first-asked.js';
 import { createForming } from './forming.js';
+import { CallStack } from './state-places.js';
 
 // The translation worker's file, which a host opens for a pool of its own.
 export { translatorWorkerUrl } from './translators.js';

@@ -33,11 +33,11 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
-import { CallStack } from './emit/calls.js';
 import { eflagsOf } from './emit/flags.js';
 import { atan2 } from './host-math.js';
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runtime/layout.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
+import { CallStack } from './runtime/state-places.js';
 
 /** How a run of the tier ended. `interp-wasm.c` has the same numbers. */
 export const WasmExit = Object.freeze({

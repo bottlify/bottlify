@@ -7,25 +7,24 @@
 /**
  * What lies in an executor's state page, each at its own offset: the state
  * block, the NaN record, the interrupt word, the call stack with its deepest
- * return address, the wrap word, and the wasm interpreter's statics past the
- * page. A growing memory's wrap word inside the call stack had the 124th
- * nested translated call overwrite the mask every untested read is wrapped
- * by, and the reads that followed read anywhere.
+ * return address, the word of a run's top, and the wasm interpreter's statics past the
+ * page. That word, of another use then, lay inside the call stack once: the 124th nested
+ * translated call wrote over it, and the reads that went by it read anywhere.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { wordsBytes } from '@bottlify/cellar';
-import { STATE_BLOCK_SIZE, WRAP_WORD, ownLayout } from './layout.js';
-import { CallStack } from '../emit/calls.js';
+import { RUN_TOP_WORD, STATE_BLOCK_SIZE, inRun, ownLayout } from './layout.js';
 import { NanRecord } from './nan-record.js';
 import { WASM_INTERPRETER_STATICS_AT } from '../interp-wasm.js';
+import { CallStack } from './state-places.js';
 
-test('the state page\'s occupants lie apart, the wrap word past the deepest call', ()=>{
-    const layout = ownLayout({ ramSize: 1 << 30, ramBase: 0, tablesAt: 1 << 26,
-        ramFloor: 1 << 27, processors: 2 });
+test('the state page\'s occupants lie apart, the word of a run\'s top past the deepest call', ()=>{
+    const layout = inRun(ownLayout({ ramSize: 1 << 30, ramBase: 0, stateAt: 1 << 26,
+        processors: 2 }), { at: 2 ** 31, bytes: 1 << 30 });
     const state = layout.regs;
-    assert.equal(/** @type {number} */ (layout.wrap) - state, WRAP_WORD);
+    assert.equal(/** @type {number} */ (layout.runTop) - state, RUN_TOP_WORD);
     /** @type {[string, number, number][]} */
     const occupants = [
         ['state block', 0, STATE_BLOCK_SIZE],
@@ -35,7 +34,7 @@ test('the state page\'s occupants lie apart, the wrap word past the deepest call
             wordsBytes({ count: 3 })],
         ['call stack', CallStack.DEPTH, CallStack.STACK + (CallStack.LIMIT + 1) * 4
             - CallStack.DEPTH],
-        ['wrap word', WRAP_WORD, 4],
+        ['run\'s top', RUN_TOP_WORD, 4],
     ];
     occupants.sort((a, b)=>a[1] - b[1]);
     for (let i = 1; i < occupants.length; i++)

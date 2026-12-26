@@ -66,8 +66,8 @@ the reference arm of a differential gate.
 | `exactNaN` | `false` | Every NaN a float operation makes carries x86's sign, not the host's. |
 | `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table; `true`, named, has the run on JavaScriptCore too. |
 | `checkReads` | unset | `true` tests every read's pages from the start, `false` never closes a page; unset, reads are wrapped into RAM until the program first faults on a closed page, and tested from then on. |
+| `alignedVectors` | `false` | `true` has 32-bit code fault, as a processor does, where the 16-byte operand of an SSE instruction other than an unaligned move lies off its boundary. |
 | `looseStacks` | `true` | `false` tests the pages of every store through `esp`. |
-| `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash. |
 | `leafCalls` | `true` | `false` forms no leaf callee into its caller. |
 | `translateOnce` | `true` | `false` forms a region whole wherever other regions hold its code, rather than stopping where they have an entry outside the loops left once it stops at code that never ran. |
 | `switchOnce` | `true` | `false` forms the loop round a switch again at each way into it, though little of it fits a region. |
@@ -84,7 +84,7 @@ the reference arm of a differential gate.
 | `floatSingles` | `true` | `false` rounds every single-precision x87 result from a double. |
 | `x87Shapes` | `true` | `false` checks every x87 register access rather than the stack's shape once at an entry. |
 | `blockProfile` | `false` | Execution counts per block, with `mechanisms` (how calls, returns and jumps went) and `forms` (each instruction form's executions and wasm bytes); a run with it keeps no translation store. |
-| `enteredMs` | 20000 | Milliseconds a window: in which of the last seven a held region was entered is known, by which a relink tells those that run, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
+| `enteredMs` | 20000 | Milliseconds a window: in which of the last seven a held region was entered is known, so a relink has the functions of those that run compiled ahead, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
 | `copyCauses` | `false` | `copies` in the diagnostics: the guest code live regions hold more than once, by what brought each copy. Every region is formed again for it, seconds of a game's run each time the diagnostics are asked. |
 | `heldDigests` | `false` | `heldDigests` in the diagnostics: every held module and region by a digest, with its wasm bytes, by which a run's report says what several executors hold. |
 | `regionRows` | `false` | `regionRows` in the diagnostics: every live region, what it holds and what forming it was told, so the regions of two executors can be compared. Megabytes for a game. |
@@ -106,8 +106,10 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
+| `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. `Infinity`, as on JavaScriptCore: the engine compiles nothing at a first call, and no function is compiled ahead. |
 | `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store: a short program judges the translator. Its reads are tested from the start, a game's from its first fault on: `checkReads: null` has that, and `false`, none ever tested, is no game's. What the translator refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
 | `emitRust` | `false` | The emitter in Rust asked first for each region a translation worker emits, the JavaScript taking what it leaves: the same modules (`emitters` in the diagnostics). Each worker takes 1 MiB of the run's memory for it, and up to 8 once a region needs them. `'counted'`: the JavaScript alone, counted as with it; `'layers'`: what the regions left need counted too, which makes garbage; `'alone'`: neither the workers nor the threads that run the program load an emitter in JavaScript (`index-rust.js`), which is what `@bottlify/core` asks for in a page's run of a 32-bit machine (decision A364); what waits for a translator is interpreted meanwhile, and what the Rust has no code for is a loss and the interpreter's, as is all of it where no translator can be opened. |
+| `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash: the reference the JavaScript emitter's calls are held to. Refused with `emitRust: 'alone'`, and by Bottlify, which never runs so. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `cutStored` | `true` | Regions are cut out of a stored batch while that is less than the batch; `false` takes each batch whole. |

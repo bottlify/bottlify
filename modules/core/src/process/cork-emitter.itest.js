@@ -17,9 +17,10 @@ import { threadsProgram } from '../../../../tools/fixtures/threads-program.mjs';
 import { SETTINGS } from '../../../cork/src/runtime/settings.js';
 import { withEmitter } from './cork-emitter.js';
 
-/** What decides who emits, or whether anyone does; and what takes an address or a routine. */
+/** What decides who emits, or whether anyone does; what takes an address or a routine; and what
+ * no run is made with. */
 const NOT_ASKED = new Set(['emitRust', 'worker', 'workerUrl', 'translators', 'translate',
-    'translateFirst', 'watchWrites', 'helpersAlso']);
+    'translateFirst', 'watchWrites', 'helpersAlso', 'callReturn']);
 /** Those that are neither on nor off. @type {Record<string, any>} */
 const VALUES = { leaveOut: ['x87'], formDepth: 2, coldReach: 1, leafBytes: 64,
     maxRegionBlocks: 256 };

@@ -1408,8 +1408,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             // A large free total next to a small largest span is
             // fragmentation, and it is the reason an allocation fails while
             // the heap looks half empty.
-            // The block highest in the arena and whose it is: a growing memory reaches
-            // it however little lies below, and its owner says why it is there.
+            // The block highest in the arena and whose it is: its owner says why it is there.
             const ownerOf = (/** @type {any} */ owner)=>(owner === null || owner === undefined
                 ? 'none' : typeof owner === 'number' ? `0x${(owner >>> 0).toString(16)}`
                     : typeof owner === 'string' ? owner
@@ -1506,8 +1505,9 @@ const viewPageProtection = (view, page)=>{
  *     run's limit on what it may be given; the arena's size where not given.
  * @property {number} [pageFile]  The page file's room: the commit limit is the RAM and it
  *     (the run's memory's `limit` past its `hot`); twice the RAM where not given.
- * @property {(from: number, to: number, caller?: string) => boolean} [back]
- *     Backs [from, to) or returns false.
+ * @property {(from: number, to: number, caller?: string, given?: number[]) => boolean} [back]
+ *     Backs [from, to) or returns false. `given`: filled with the spans of frames given by
+ *     this very call, which read zero.
  * @property {(from: number, to: number, caller?: string) => void} [unback]
  *     Gives back whole frames the guest no longer holds.
  * @property {(kind: 'discard' | 'offer' | 'reclaim' | 'pageIn', from: number, to: number)
@@ -1754,6 +1754,25 @@ export function createHeapFunctions(host){
         }
     };
 
+    /** The spans of frames a commit was given by its own `roomTo`, where each begins and ends,
+     * upwards: one list, filled anew for each. @type {number[]} */
+    const newFrames = [];
+    /**
+     * [from, to) zeroed but what lies in frames the same call was given (`newFrames`): those
+     * are zero as they come, and a write would have each page of them held.
+     *
+     * @param {number} from @param {number} to
+     */
+    const zeroOld = (from, to)=>{
+        let at = from;
+        for (let i = 0; i < newFrames.length && at < to; i += 2)
+        {
+            zero(at, Math.min(newFrames[i], to) - at);
+            at = Math.max(at, newFrames[i + 1]);
+        }
+        zero(at, to - at);
+    };
+
     /**
      * A block handed over as zeroes, at the price of what it actually costs.
      *
@@ -1792,7 +1811,7 @@ export function createHeapFunctions(host){
         }
         if (committing || !block)
         {
-            zero(address, span);
+            zeroOld(address, address + span);
             return;
         }
         const end = address + span;
@@ -2247,8 +2266,9 @@ export function createHeapFunctions(host){
      * refused before anything of it is made, as at Windows's commit limit.
      *
      * @param {number} from @param {number} to
+     * @param {number[]} [given]  filled with the spans of frames given for it now
      */
-    const roomTo = (from, to)=>host.back?.(from, to, 'virtual') !== false;
+    const roomTo = (from, to, given)=>host.back?.(from, to, 'virtual', given) !== false;
 
     /**
      * Gives back the frames of a reservation at [base, end) about [from, to) that
@@ -2377,7 +2397,7 @@ export function createHeapFunctions(host){
                 kept.push(range);
                 continue;
             }
-            zero(start, end - start);
+            zeroOld(start, end);
             if (range.from < start)
             {
                 kept.push({ from: range.from, to: start });
@@ -2820,7 +2840,8 @@ export function createHeapFunctions(host){
         {
             return false;
         }
-        if ((kind & MEM_COMMIT) !== 0 && !roomTo(start, start + span))
+        newFrames.length = 0;
+        if ((kind & MEM_COMMIT) !== 0 && !roomTo(start, start + span, newFrames))
         {
             allocator.free(start);
             return null;
@@ -3159,7 +3180,8 @@ export function createHeapFunctions(host){
             // succeeding without zeroing, and an allocator that
             // commits up to its high-water mark each time it grows
             // does exactly that.
-            if (!roomTo(page, page + needed))
+            newFrames.length = 0;
+            if (!roomTo(page, page + needed, newFrames))
             {
                 return noRoom(needed, page);
             }
@@ -3191,7 +3213,9 @@ export function createHeapFunctions(host){
         const pastFirst = span >= FAR_FIRST;
         const address = where && (where.lowest > 0 || where.highest < Infinity)
             ? reserveWithin(span, where) : reserve(pastFirst) || reserve(!pastFirst);
-        if (address !== 0 && (kind & MEM_COMMIT) !== 0 && !roomTo(address, address + rounded))
+        newFrames.length = 0;
+        if (address !== 0 && (kind & MEM_COMMIT) !== 0
+            && !roomTo(address, address + rounded, newFrames))
         {
             allocator.free(address);
             return noRoom(rounded, address);

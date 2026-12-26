@@ -21,19 +21,33 @@ let open = null;
 export async function loadTranslatorHere(wide = false){
     const [{ emittingByRust }, { connection }] = await Promise.all([
         import('./translating-rust.js'), import('./translating.js'), loadRustEmitter(wide)]);
-    open = ()=>{
-        /** @type {(data: any) => void} */
-        let hear = ()=>{};
-        const ask = connection({ ...emittingByRust(), here: true }, message=>{
-            // A batch waits for a range it lacks; else a runtime asks for its next as it is told.
-            message.lack === undefined ? queueMicrotask(()=>hear(message)) : hear(message);
-        });
-        return { post: ask, onMessage: on=>{
-            hear = on;
-        }, onLost(){}, terminate(){
-            hear = ()=>{};
-        } };
+    const emitter = { ...emittingByRust(), here: true };
+    open = ()=>connected(connection, emitter);
+}
+
+/**
+ * @param {typeof import('./translating.js').connection} connection
+ * @param {Parameters<typeof import('./translating.js').connection>[0]} emitter
+ * @returns {import('./translator.js').WorkerAdapter}
+ */
+function connected(connection, emitter){
+    /** @type {{ hear: (data: any) => void }} */
+    const runtime = { hear(){} };
+    /** @param {any} message */
+    const say = message=>{
+        // A batch waits for a range it lacks; else a runtime asks for its next as it is told.
+        message.lack === undefined ? tellSoon(runtime, message) : runtime.hear(message);
     };
+    return { post: connection(emitter, say), onMessage: on=>{
+        runtime.hear = on;
+    }, onLost(){}, terminate(){
+        runtime.hear = ()=>{};
+    } };
+}
+
+/** @param {{ hear: (data: any) => void }} runtime @param {any} message */
+function tellSoon(runtime, message){
+    queueMicrotask(()=>runtime.hear(message));
 }
 
 /** One such translator, as the connection to a worker is. */

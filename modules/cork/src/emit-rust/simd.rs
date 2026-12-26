@@ -388,14 +388,16 @@ impl Emitter<'_> {
         local::VECTORS + which
     }
 
-    /// `prepare`, and long mode's test of sixteen bytes that are to lie on their own boundary, which
-    /// 32-bit code goes without. Every operand of the vectors' code is readied by it.
+    /// `prepare`, and the test of sixteen bytes that are to lie on their own boundary, which 32-bit
+    /// code goes without unless asked. Every operand of the vectors' code is readied by it.
     pub fn prepare_v(&mut self, operand: &Operand, options: Options) {
-        let aligned = self.is_long() && operand.kind == MEM && operand.size == 16
+        let aligned = self.cfg.aligned && operand.kind == MEM && operand.size == 16
             && !matches!(self.current().op, MOVUPS | MOVUPD | MOVDQU | LDDQU | PCMPESTRI | PCMPESTRM
                 | PCMPISTRI | PCMPISTRM);
-        self.prepare(operand, options);
-        if !aligned || self.aligned_already(operand) {
+        let tested = aligned && !self.aligned_already(operand);
+        // The test asks for the address in its local, which `through` may leave unwritten.
+        self.prepare(operand, Options { through: options.through && !tested, ..options });
+        if !tested {
             return;
         }
         self.b.get(local::ADDR).i32(15).op(op::AND);
@@ -408,7 +410,7 @@ impl Emitter<'_> {
     /// of the same registers, moved since by a known amount, was tested in this block. If not, the
     /// test to come is remembered.
     fn aligned_already(&mut self, operand: &Operand) -> bool {
-        let fixed = self.whole_disp(operand);
+        let fixed = if self.is_long() { self.whole_disp(operand) } else { operand.value as i64 };
         if operand.base < 0 && operand.index < 0 && !operand.segmented()
             && (0..1 << 32).contains(&fixed) && fixed % 16 == 0 {
             return true;
