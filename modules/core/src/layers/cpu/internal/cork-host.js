@@ -236,6 +236,7 @@ export class NotInMemory extends Error {
     }
 }
 
+const nothing = ()=>{};
 /** @param {import('@bottlify/cellar').Frames} space */
 const settleSpace = space=>{
     space.settle();
@@ -2112,6 +2113,95 @@ export function createCorkHost(config){
     const mapLater = (opened, first, end, wanted)=>roomFor(wanted, mapRun, opened,
         first, end);
     /**
+     * The requests waiting for room, the last inside the wait of the one before it: the spans of
+     * frames each asked for, and of those the ones another was given meanwhile. What such a
+     * request has mapped so far is nobody's yet: to another that asks it is not backed.
+     *
+     * @type {{ spans: number[], taken: Set<number> }[]}
+     */
+    const requests = [];
+    /** Whether `frame` is among `spans`, first and end by turns. @param {number[]} spans
+     * @param {number} frame */
+    const spanned = (spans, frame)=>{
+        for (let i = 0; i < spans.length; i += 2)
+        {
+            if (frame >= spans[i] && frame < spans[i + 1])
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** Whether a request that waits is to have `frame`. @param {number} frame */
+    const isAwaited = frame=>requests.some(({ spans, taken })=>
+        spanned(spans, frame) && !taken.has(frame));
+    /** Whether `frame` is backed for whoever was given it. @param {number} frame */
+    const isGiven = frame=>isBacked(frame) && (requests.length === 0 || !isAwaited(frame));
+    /** Tells the requests that wait of the frames of [first, end), given to another now.
+     * @param {number} first @param {number} end */
+    const takeOfRequests = (first, end)=>{
+        for (const { spans, taken } of requests)
+        {
+            for (let frame = first; frame < end; frame++)
+            {
+                spanned(spans, frame) && taken.add(frame);
+            }
+        }
+    };
+    /** Unmaps the frames of `spans`: how many a pin kept. @param {number[]} spans */
+    const keptOf = spans=>{
+        let kept = 0;
+        const pinned = ()=>{
+            kept++;
+        };
+        for (let i = 0; i < spans.length; i += 2)
+        {
+            unmapBacked(spans[i], spans[i + 1], nothing, pinned);
+        }
+        return kept;
+    };
+    /**
+     * `map` of the `wanted` frames of `spans` that answered `said`, asked again as room is made
+     * where that was `later`: the frames another was given meanwhile are its, their charge given
+     * back, and none of a refused request stays mapped.
+     *
+     * @param {string} said @param {number} first @param {number} end @param {number} wanted
+     * @param {number[]} spans
+     * @returns {number[] | null}  the spans that are the request's, null where it is refused
+     */
+    const waitForRoom = (said, first, end, wanted, spans)=>{
+        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
+        const request = { spans, taken: /** @type {Set<number>} */ (new Set()) };
+        requests.push(request);
+        /** @type {ReturnType<typeof roomFor>} */
+        let answer;
+        try
+        {
+            answer = said === 'later' ? mapLater(opened, first, end, wanted) : 'failed';
+        }
+        finally
+        {
+            requests.pop();
+        }
+        const { taken } = request;
+        /** @type {number[]} */
+        const rest = [];
+        for (let i = 0; i < spans.length; i += 2)
+        {
+            let from = spans[i];
+            for (let frame = from; frame <= spans[i + 1]; frame++)
+            {
+                if (frame === spans[i + 1] || taken.has(frame))
+                {
+                    frame > from && rest.push(from, frame);
+                    from = frame + 1;
+                }
+            }
+        }
+        giveGuestRam((answer === 'ok' ? taken.size : wanted - keptOf(rest)) * 0x10000);
+        return answer === 'ok' ? rest : null;
+    };
+    /**
      * Backs the space's frames of [from, to) with zeroed pages where they have none, a
      * range one run of the RAM where it can be, so a region read across its frames'
      * edges (a thread's stack, decisions.md B13) lies in the RAM as in the opened. A
@@ -2134,7 +2224,7 @@ export function createCorkHost(config){
         let earlier;
         for (let frame = first; frame < end; frame++)
         {
-            if (isBacked(frame))
+            if (isGiven(frame))
             {
                 continue;
             }
@@ -2157,29 +2247,30 @@ export function createCorkHost(config){
         {
             return false;
         }
-        /** @type {ReturnType<typeof roomFor>} */
-        let answer = opened.map(first * 0x10000, (end - first) * 0x10000);
-        if (answer === 'later')
-        {
-            answer = mapLater(opened, first, end, wanted);
-        }
+        const answer = opened.map(first * 0x10000, (end - first) * 0x10000);
         if (answer !== 'ok')
         {
-            giveGuestRam(wanted * 0x10000);
-            return false;
+            // What was mapped before it stays, as Cellar answers `later` and `failed`.
+            earlier = waitForRoom(answer, first, end, wanted, [...earlier ?? [], low, high])
+                ?? undefined;
+            if (earlier === undefined)
+            {
+                return false;
+            }
+            low = high;
         }
         fitRam();
-        // A previously backed frame keeps its pages' access, including holds.
-        if (earlier)
-        {
-            for (let i = 0; i < earlier.length; i += 2)
-            {
-                openBacked(earlier[i], earlier[i + 1]);
-                fresh?.push(earlier[i] * 0x10000, earlier[i + 1] * 0x10000);
-            }
-        }
         counts(caller)[0] += wanted;
+        // A previously backed frame keeps its pages' access, including holds.
+        const spans = earlier ?? [];
+        for (let i = 0; i < spans.length; i += 2)
+        {
+            openBacked(spans[i], spans[i + 1]);
+            takeOfRequests(spans[i], spans[i + 1]);
+            fresh?.push(spans[i] * 0x10000, spans[i + 1] * 0x10000);
+        }
         openBacked(low, high);
+        takeOfRequests(low, high);
         fresh?.push(low * 0x10000, high * 0x10000);
         return true;
     };
@@ -2484,6 +2575,10 @@ export function createCorkHost(config){
         /** @param {number} frame */
         const done = frame=>{
             counts(caller)[1]++;
+            for (const { taken } of requests)
+            {
+                taken.delete(frame);
+            }
             letCodeGo(frame * 0x10000, 0x10000);
             // The next owner sets its pages' access itself: none is kept closed.
             closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
