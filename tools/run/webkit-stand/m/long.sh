@@ -1,0 +1,4 @@
+#!/bin/bash
+# NAME HASH ROUNDS SECONDS: the round walked over and over, its long frames told
+export S=${STAND:?the folder of the stand} REPO=${REPO:?the checkout} PATH=$PATH BOTTLIFY_BUNDLES=$STAND/bn; T=$S/z$2; O=$S/pasr/$1; [ -e $O ] && exit 1; mkdir -p $O; python3 -I $S/m/mend.py $T && python3 -I $S/sum/patch18.py $T $3 && python3 -I $S/sum/patch12.py $T || exit 1; cd $T
+python3 -I $S/pasr/stoodwatch.py $O/stood.jsonl & W=$!; CONC=1 SAIDS=$O/counts.json node tools/run/webkit.mjs doom3 --dist $T/modules/core/dist --seconds $4 --every 1 --memory 512 --executors 1 --json --args '+set win_outputDebugString 1 +set com_skipIntroVideos 1 +set r_fullscreen 0 +bind F8 getviewpos +bind F10 god +exec round.cfg +map game/demo_mc_underground' > $O/run.json 2> $O/run.err; kill $W; echo $1-done >> $S/out/r7.done
