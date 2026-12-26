@@ -137,6 +137,58 @@ export class IdList {
     }
 }
 
+/**
+ * A recording's commands: its room is kept from frame to frame, where an array emptied by its
+ * length gives it back and grows again by the frame.
+ */
+export class CommandList {
+    /** @type {any[]} */
+    #commands = [];
+    length = 0;
+
+    /** @param {any} command */
+    push(command){
+        this.#commands[this.length++] = command;
+    }
+
+    /** @param {number} index  below `length` */
+    at(index){
+        return this.#commands[index];
+    }
+
+    /** @param {any} command */
+    includes(command){
+        for (let index = 0; index < this.length; index++)
+        {
+            if (this.#commands[index] === command)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Leaves the first `length`, holding none of the rest. @param {number} length */
+    cut(length){
+        this.#commands.fill(null, length, this.length);
+        this.length = length;
+    }
+
+    /** Emptied for another frame; the room of one far larger than this, a load's, goes. */
+    clear(){
+        if (this.#commands.length > 64 && this.#commands.length > this.length * 4)
+        {
+            this.#commands.length = this.length * 2;
+        }
+        this.cut(0);
+    }
+
+    /** They as an array of its own. */
+    all(){
+        return this.#commands.slice(0, this.length);
+    }
+}
+
 /** The passes before a draw name no texture whose clear waits. @type {readonly number[]} */
 const NO_IDS = Object.freeze([]);
 
@@ -360,6 +412,32 @@ export class ClearRecord {
     }
 }
 
+/** A clear of a depth target, or of a half of it. */
+export class DepthClearRecord {
+    kind = 'clearDepth';
+    /** @type {any} */
+    target = null;
+    flags = 0;
+    // A fraction from the start, so that the field holds the number and not an object of it.
+    depth = 0.5;
+    stencil = 0;
+
+    /**
+     * @param {any} target @param {number} flags @param {number} depth @param {number} stencil
+     */
+    of(target, flags, depth, stencil){
+        this.target = target;
+        this.flags = flags;
+        this.depth = depth;
+        this.stencil = stencil;
+        return this;
+    }
+
+    clear(){
+        this.target = null;
+    }
+}
+
 /** The frames a record lies unused before it goes. */
 const IDLE_FRAMES = 16;
 
@@ -373,20 +451,28 @@ const IDLE_FRAMES = 16;
 class Spares {
     /** @type {T[]} */
     #free = [];
+    /** How many of the list there are: one popped and pushed gives its room back and grows. */
+    #count = 0;
     /** The fewest that lay here since the last went, and the frames since. */
     #idle = 0;
     #frames = 0;
 
     take(){
-        const record = this.#free.pop();
-        this.#idle = Math.min(this.#idle, this.#free.length);
+        if (this.#count === 0)
+        {
+            this.#idle = 0;
+            return undefined;
+        }
+        const record = this.#free[--this.#count];
+        /** @type {any[]} */ (this.#free)[this.#count] = null;
+        this.#idle = Math.min(this.#idle, this.#count);
         return record;
     }
 
     /** @param {T} record */
     give(record){
         record.clear();
-        this.#free.push(record);
+        this.#free[this.#count++] = record;
     }
 
     /** A frame is over. */
@@ -399,8 +485,9 @@ class Spares {
         if (this.#idle > 0)
         {
             this.#free.splice(0, this.#idle);
+            this.#count -= this.#idle;
         }
-        this.#idle = this.#free.length;
+        this.#idle = this.#count;
         this.#frames = 0;
     }
 }
@@ -410,6 +497,8 @@ export class DrawRecords {
     #draws = new Spares();
     /** @type {Spares<ClearRecord>} */
     #clears = new Spares();
+    /** @type {Spares<DepthClearRecord>} */
+    #depthClears = new Spares();
     /** @type {Spares<DispatchRecord>} */
     #dispatches = new Spares();
 
@@ -421,6 +510,10 @@ export class DrawRecords {
         return this.#clears.take() ?? new ClearRecord();
     }
 
+    takeDepthClear(){
+        return this.#depthClears.take() ?? new DepthClearRecord();
+    }
+
     takeDispatch(){
         return this.#dispatches.take() ?? new DispatchRecord();
     }
@@ -428,7 +521,7 @@ export class DrawRecords {
     /**
      * What was submitted and nobody reads any more: its draws and clears go to the next.
      *
-     * @param {readonly any[]} commands
+     * @param {CommandList | readonly any[]} commands
      * @param {boolean} [shown]  whether a frame ended with it
      */
     give(commands, shown = true){
@@ -436,7 +529,7 @@ export class DrawRecords {
         // record's lists as long as it needs them.
         for (let index = commands.length - 1; index >= 0; index--)
         {
-            const command = commands[index];
+            const command = commands.at(index);
             if (command instanceof DrawRecord)
             {
                 this.#draws.give(command);
@@ -444,6 +537,10 @@ export class DrawRecords {
             else if (command instanceof ClearRecord)
             {
                 this.#clears.give(command);
+            }
+            else if (command instanceof DepthClearRecord)
+            {
+                this.#depthClears.give(command);
             }
             else if (command instanceof DispatchRecord)
             {
@@ -454,6 +551,7 @@ export class DrawRecords {
         {
             this.#draws.settle();
             this.#clears.settle();
+            this.#depthClears.settle();
             this.#dispatches.settle();
         }
     }
@@ -560,6 +658,8 @@ export class PassRequest {
 export class WaitingClears {
     /** @type {any[]} */
     #clears = [];
+    /** Its own of a depth target: one waits past the frame it is of. @type {Spares<any>} */
+    #depths = new Spares();
     count = 0;
 
     /** @param {string} key */
@@ -591,11 +691,30 @@ export class WaitingClears {
         this.#clears[index < 0 ? this.count++ : index] = clear;
     }
 
-    /** @param {string} key */
+    /**
+     * A clear of a depth target waits. Two of one half each add up; a later one of a half
+     * replaces the earlier value of that half.
+     *
+     * @param {DepthClearRecord} clear  copied
+     */
+    setDepth({ target, flags, depth, stencil }){
+        const waiting = this.get(target.key) ?? (this.#depths.take() ?? new DepthClearRecord())
+            .of(target, 0, 1, 0);
+        this.set(waiting.of(target, waiting.flags | flags,
+            flags & D3D10_CLEAR.DEPTH ? depth : waiting.depth,
+            flags & D3D10_CLEAR.STENCIL ? stencil : waiting.stencil));
+    }
+
+    /** The clear taken off is read before the next waits. @param {string} key */
     delete(key){
         const index = this.#find(key);
         if (index >= 0)
         {
+            const clear = this.#clears[index];
+            if (clear instanceof DepthClearRecord)
+            {
+                this.#depths.give(clear);
+            }
             this.#clears.copyWithin(index, index + 1, this.count);
             this.#clears[--this.count] = null;
         }

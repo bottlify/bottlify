@@ -6,8 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ClearRecord, DrawRecord, DrawRecords, PassRequest, WaitingClears }
-    from './draw-records.js';
+import {
+    ClearRecord, CommandList, DepthClearRecord, DrawRecord, DrawRecords, PassRequest, WaitingClears,
+} from './draw-records.js';
 import { D3D10_CLEAR } from './constants.js';
 
 /** Every object of `gpu`'s reachable from a value by its open properties. @param {any} value */
@@ -201,3 +202,72 @@ test('clears wait by their target, the last on it in place of the one before, in
     waiting.set(clear('a', 5));
     assert.deepEqual(all(), [2, 3, 5]);
 });
+
+test('a recording\'s list is an array\'s in every answer, and holds nothing it gave up', ()=>{
+    const list = new CommandList();
+    /** @type {any[]} */
+    let plain = [];
+    let state = 7;
+    const random = (/** @type {number} */ below)=>{
+        state = state * 48271 % 0x7fffffff;
+        return state % below;
+    };
+    const old = { kind: 'old' };
+    list.push(old);
+    list.cut(0);
+    assert.equal(list.includes(old), false);
+    assert.equal(list.at(0), null, 'cut and let go of');
+    for (let step = 0; step < 3000; step++)
+    {
+        const kind = random(200);
+        if (kind === 0)
+        {
+            list.clear();
+            plain = [];
+        }
+        else if (kind < 20)
+        {
+            const left = random(plain.length + 1);
+            list.cut(left);
+            plain.length = left;
+        }
+        else
+        {
+            const command = { step };
+            list.push(command);
+            plain.push(command);
+        }
+        assert.equal(list.length, plain.length);
+        assert.deepEqual(list.all(), plain);
+        const some = plain[random(plain.length || 1)];
+        assert.equal(list.at(plain.indexOf(some)), some);
+        assert.equal(some === undefined || list.includes(some), true);
+    }
+});
+
+test('halves of a depth buffer cleared one after another wait as one clear, their own record',
+    ()=>{
+        const waiting = new WaitingClears();
+        const target = { key: '1:0' };
+        const { DEPTH, STENCIL } = D3D10_CLEAR;
+        const first = new DepthClearRecord().of(target, DEPTH, 0.25, 9);
+        waiting.setDepth(first);
+        assert.notEqual(waiting.get('1:0'), first, 'the frame\'s record goes to another frame');
+        first.clear();
+        const held = ()=>{
+            const { flags, depth, stencil } = waiting.get('1:0');
+            return [flags, depth, stencil];
+        };
+        assert.deepEqual(held(), [DEPTH, 0.25, 0]);
+        waiting.setDepth(new DepthClearRecord().of(target, STENCIL, 0.75, 3));
+        assert.deepEqual(held(), [DEPTH | STENCIL, 0.25, 3]);
+        waiting.setDepth(new DepthClearRecord().of(target, DEPTH, 0.5, 8));
+        assert.deepEqual([waiting.count, ...held()], [1, DEPTH | STENCIL, 0.5, 3]);
+        const taken = waiting.get('1:0');
+        waiting.delete('1:0');
+        assert.deepEqual([taken.flags, taken.depth, taken.stencil], [DEPTH | STENCIL, 0.5, 3],
+            'read after it is taken off, as a pass is opened with it');
+        waiting.setDepth(new DepthClearRecord().of({ key: '2:0' }, STENCIL, 0.1, 4));
+        assert.deepEqual([waiting.get('2:0').flags, waiting.get('2:0').depth], [STENCIL, 1],
+            'nothing of the one before it');
+    });

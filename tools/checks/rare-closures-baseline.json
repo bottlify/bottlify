@@ -434,7 +434,6 @@
  ],
  "modules/core/src/layers/graphics/d3d9/resources.js": [
   "GetDC",
-  "an empty default of volumeUpdate",
   "packColour",
   "volumeFor"
  ],

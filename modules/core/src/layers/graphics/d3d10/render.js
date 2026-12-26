@@ -75,7 +75,9 @@ import {
     MIPS_GENERATED, gpuRenderable, isDepthFormat, resolvable, textureStorage, viewFormatOf,
 } from './gpuformats.js';
 import { levelExtent } from './validity.js';
-import { BindingRun, DrawRecords, IdList, PassRequest, WaitingClears } from './draw-records.js';
+import {
+    BindingRun, CommandList, DrawRecords, IdList, PassRequest, WaitingClears,
+} from './draw-records.js';
 import { blendPart } from '../webgpu/internal/blend-part.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
@@ -113,6 +115,7 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  *     the process's others.
  * @property {(descriptor: object) => any} createSampler
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
+ * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]  counts what is presented
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *                                          without it they are decoded on the processor.
@@ -839,7 +842,7 @@ export function createRenderer(services){
             retire(backing);
         }
     };
-    /** @param {typeof leaving} list */
+    /** @param {readonly (typeof leaving[number])[]} list */
     const settleLeft = list=>{
         for (const one of list)
         {
@@ -925,8 +928,8 @@ export function createRenderer(services){
         }
     };
 
-    /** @type {any[]} commands recorded since the last present */
-    let recording = [];
+    /** The commands recorded since the last present. */
+    let recording = new CommandList();
     /**
      * Commands ever recorded, and how many of those have been handed to the
      * GPU: what a query ended after some of them waits on.
@@ -942,8 +945,8 @@ export function createRenderer(services){
     };
     /** @type {Promise<void>} */
     let chain = Promise.resolve();
-    /** The commands of the last frame replayed. @type {any[]} */
-    let lastFrame = [];
+    /** The commands of the last frame replayed. */
+    let lastFrame = new CommandList();
     /** Whether it was shown, or a part of a frame submitted before its end. */
     let lastShown = false;
     /** A command as a test reads it, without the promise a draw carries. @param {any} command */
@@ -1069,7 +1072,7 @@ export function createRenderer(services){
             return [` cb${slot}=${[...floats].map(value=>+value.toPrecision(4)).join(',')}`];
         }).join('');
     /** The shaders a dump has written out, so each is written once. */
-    let dumpShown = new WeakSet();
+    let dumpShown = /** @type {WeakSet<object>} */ (new WeakSet());
     /**
      * A shader's WGSL body the first time a dump names it, as lines before
      * the draw's, so a dump says what a pass computes as well as what it reads.
@@ -1107,8 +1110,12 @@ export function createRenderer(services){
         return [` vb${slot}=${[...floats].map(value=>+value.toPrecision(4)).join(',')}`];
     }).join('');
     const dumpStarts = ()=>{
-        dumpShown = new WeakSet();
-        dumpLines = liveDump !== null && liveDump.dumpFrames > 0 ? [] : null;
+        dumpLines = null;
+        if (liveDump !== null && liveDump.dumpFrames > 0)
+        {
+            dumpShown = new WeakSet();
+            dumpLines = [];
+        }
     };
 
     const counters = {
@@ -1653,14 +1660,6 @@ export function createRenderer(services){
         mipLevelCount: backing.made.mipLevelCount,
         label: `d3d10:${backing.layout.format}`,
     });
-
-    /**
-     * Where a view of a resource's bytes starts in them: held memory lies at
-     * an offset of the cache's segment, not at the start of a buffer.
-     *
-     * @param {any} backing @param {Uint8Array} view
-     */
-    const offsetIn = (backing, view)=>view.byteOffset - backing.bytes.byteOffset;
 
     /** The bytes held now by what holds them (`heldKind`), for the report. */
     const heldBy = createHeldByHolder();
@@ -2621,8 +2620,9 @@ export function createRenderer(services){
     const stillRead = (backing, address, length)=>backing.lent === true
         && services.guest?.reading?.(address, length) === true;
 
-    /** What `mapInGuest` answers, read before the next map. */
-    const IN_GUEST = { data: null, rowPitch: 0, depthPitch: 0, address: 0, bytes: 0 };
+    /** What a map answers, read before the next. */
+    const MAPPED = { data: /** @type {Uint8Array | null} */ (null), rowPitch: 0,
+        depthPitch: 0, address: /** @type {number | undefined} */ (0), bytes: 0 };
     /**
      * A map of a resource kept in the program's memory alone.
      *
@@ -2635,16 +2635,18 @@ export function createRenderer(services){
             return null;
         }
         const geometry = levelOf(resource, subresource);
-        IN_GUEST.rowPitch = geometry.rowPitch;
-        IN_GUEST.depthPitch = geometry.depthPitch;
-        IN_GUEST.address = backing.guest.base + startOf(resource, subresource);
-        IN_GUEST.bytes = lengthOf(resource, subresource);
+        MAPPED.data = null;
+        MAPPED.rowPitch = geometry.rowPitch;
+        MAPPED.depthPitch = geometry.depthPitch;
+        const address = backing.guest.base + startOf(resource, subresource);
+        MAPPED.address = address;
+        MAPPED.bytes = lengthOf(resource, subresource);
         // As on Windows, a map waits until a copy out of it was made.
-        if (stillRead(backing, IN_GUEST.address, IN_GUEST.bytes))
+        if (stillRead(backing, address, MAPPED.bytes))
         {
             services.guest?.playedFirst?.();
         }
-        return IN_GUEST;
+        return MAPPED;
     };
 
     /**
@@ -3824,6 +3826,18 @@ export function createRenderer(services){
      * @type {string[]}
      */
     const passTargets = [];
+    /** The frame being replayed and the pass open in it, one at a time. @type {any} */
+    let frame = null;
+    /** @type {any} */
+    let pass = null;
+    /** @type {any} */
+    let passDepth = null;
+    let passSlots = 0;
+    let passStencil = 0;
+    /** Whether its draws count samples. */
+    let countingPass = false;
+    /** The first turn of a frame that is over, and by it the others. @type {FrameTurn | null} */
+    let turnFree = null;
     /** The factor it blends by. A frame's own would be copied as the frame first wrote it. */
     const passBlend = [0, 0, 0, 0];
     /** The same as a pass takes it, written over: WebGPU reads it at the call. */
@@ -5750,10 +5764,10 @@ export function createRenderer(services){
         const key = out.map(one=>one.key).join('|');
         const last = lastStandIns;
         if (last && last.key === key && recording.length >= last.copies.length
-            && last.copies.every((one, index)=>recording[recording.length
-                - last.copies.length + index] === one))
+            && last.copies.every((one, index)=>recording.at(recording.length
+                - last.copies.length + index) === one))
         {
-            recording.length -= last.copies.length;
+            recording.cut(recording.length - last.copies.length);
             recordedCount -= last.copies.length;
         }
         else
@@ -6882,15 +6896,22 @@ export function createRenderer(services){
             {
                 return null;
             }
-            const held = subresourceBytes(resource, subresource);
             if (backing.guestReleased && !backing.guest)
             {
                 backing.guest = guestStorageOf(resource.desc, backing.size);
                 backing.hostNewer = backing.guest !== null;
             }
-            return { data: held.bytes, rowPitch: held.rowPitch, depthPitch: held.depthPitch,
-                ...(backing.guest ? { address: guestMapped(backing, offsetIn(backing, held.bytes)),
-                    bytes: held.bytes.length } : {}) };
+            const geometry = levelOf(resource, subresource);
+            MAPPED.rowPitch = geometry.rowPitch;
+            MAPPED.depthPitch = geometry.depthPitch;
+            // A buffer's bytes are asked for by their address where the program has them: a view
+            // of them is an object at each of a frame's maps.
+            MAPPED.data = backing.guest && !backing.texture && !backing.lent ? null
+                : subresourceBytes(resource, subresource).bytes;
+            MAPPED.address = backing.guest
+                ? guestMapped(backing, startOf(resource, subresource)) : undefined;
+            MAPPED.bytes = lengthOf(resource, subresource);
+            return MAPPED;
         },
 
         /**
@@ -7207,14 +7228,14 @@ export function createRenderer(services){
 
         /**
          * @param {any} view a render target view
-         * @param {number[]} color
+         * @param {ArrayLike<number>} color
          */
         clearRenderTargetView(view, color){
             if (!backend)
             {
                 return;
             }
-            dumpLines?.push(`clear ${dumpView(view)} colour=${[...color].join(',')}`);
+            dumpLines?.push(`clear ${dumpView(view)} colour=${Array.from(color).join(',')}`);
             // A clear writes every texel of every slice the view names.
             const count = view?.range?.count ?? 1;
             for (let layer = 0; layer < count; layer++)
@@ -7269,7 +7290,7 @@ export function createRenderer(services){
             }
             counters.clears++;
             wroteOnGpu(target.backing);
-            record({ kind: 'clearDepth', target, flags, depth, stencil });
+            record(drawRecords.takeDepthClear().of(target, flags, depth, stencil));
         },
 
         /**
@@ -7704,7 +7725,7 @@ export function createRenderer(services){
             const shown = CANVAS_FORMAT[own] ?? own;
             if (!backing.texture || (backing.sampleCount === 1 && shown === own))
             {
-                return submit(backing.surface);
+                return submit(backing.surface, services.frames?.recorded());
             }
             // A canvas takes no sRGB, ten-bit or multisampled frame: the back
             // buffer is resolved, copied or drawn into one it takes.
@@ -7727,7 +7748,7 @@ export function createRenderer(services){
             {
                 recordBlit(backing, presented, 0, 0, own, presented.written);
             }
-            return submit(presented.surface);
+            return submit(presented.surface, services.frames?.recorded());
         },
 
         /**
@@ -7998,7 +8019,7 @@ export function createRenderer(services){
                 tessellation: tessellation ? tessellation.diagnostics() : null,
                 geometry: geometryPasses ? geometryPasses.diagnostics() : null,
                 held: heldBy.line(),
-            }, 'lastFrame', { get: ()=>frameShown.map(withoutPromise) });
+            }, 'lastFrame', { get: ()=>frameShown.all().map(withoutPromise) });
         },
     };
 
@@ -8006,72 +8027,172 @@ export function createRenderer(services){
      * The recording so far, onto one backend frame in its turn.
      *
      * @param {any} surface  What the frame shows, or null for a flush.
+     * @param {number} [ticket]  what the run counts a presented one by
      * @returns {Promise<void>}
      */
-    function submit(surface){
-        const recorded = recording;
-        const upTo = recordedCount;
-        recording = [];
-        const uniforms = laidUniforms;
+    function submit(surface, ticket = 0){
+        const turn = turnFree ?? frameTurn();
+        turnFree = turn.next;
+        turn.next = null;
+        const spare = turn.recorded;
+        turn.recorded = recording;
+        recording = spare;
+        turn.surface = surface;
+        turn.ticket = ticket;
+        turn.upTo = recordedCount;
+        turn.uniforms = laidUniforms;
         laidUniforms = null;
         laidIn++;
-        const list = leaving;
-        leaving = [];
-        handedOver = recordedCount;
-        const counting = recordingCounters;
-        // A frame that counts nothing, as most, leaves the set to the next.
-        const counts = counting.size > 0;
-        if (counts)
+        turn.left = NO_VIEWS;
+        // A frame that lets nothing go, or counts nothing, as most, leaves the list to the next.
+        if (leaving.length > 0)
         {
+            turn.left = leaving;
+            leaving = [];
+        }
+        handedOver = recordedCount;
+        turn.counting = null;
+        if (recordingCounters.size > 0)
+        {
+            turn.counting = recordingCounters;
             recordingCounters = new Set();
         }
-        const cut = backend.markPresent();
+        turn.cut = backend.markPresent();
         replaying++;
-        chain = chain.then(async()=>{
-            const began = performance.now();
-            try
-            {
-                await replay(recorded, surface, cut);
-            }
-            finally
-            {
-                queued = upTo;
-                counters.replayMs += performance.now() - began;
-            }
-        }).catch(failure=>{
-            counters.failures.push(String(failure && failure.message || failure));
-            divergence?.('Direct3D 10', `lost a frame: ${failure && failure.message || failure}`,
-                'loss');
-            for (const counter of counts ? counting : NO_VIEWS)
-            {
-                counter.failed = true;
-            }
-        }).then(()=>{
-            try
-            {
-                for (const counter of counts ? counting : NO_VIEWS)
-                {
-                    counter.outstanding--;
-                    settle(counter);
-                }
-                // A read back that never arrived leaves the host bytes as they
-                // were, rather than a map waiting for ever.
-                for (let index = 0; index < recorded.length; index++)
-                {
-                    recorded[index].deliver?.(null);
-                }
-            }
-            catch (e){
-                lose(`a frame's end: ${/** @type {any} */ (e)?.message ?? e}`);
-            }
-            finally
-            {
-                replaying--;
-                uniforms?.release();
-                settleLeft(list);
-            }
-        });
+        chain = chain.then(turn.play);
         return chain;
+    }
+
+    /** A frame on its way to the GPU, used again for one after it is over. */
+    function frameTurn(){
+        const turn = {
+            recorded: new CommandList(),
+            /** @type {any} */
+            surface: null,
+            /** The commands ever recorded up to its end. */
+            upTo: 0,
+            ticket: 0,
+            /** The backend's cut it was queued as. */
+            cut: 0,
+            /** @type {any} */
+            uniforms: null,
+            /** What was let go of while it was recorded. @type {readonly any[]} */
+            left: NO_VIEWS,
+            /** @type {Set<OcclusionCounter> | null} */
+            counting: null,
+            /** @type {any} */
+            next: null,
+            began: 0,
+            /** Its replay, and what follows: never refused. */
+            play: ()=>played(turn),
+            done: ()=>frameOver(turn, null),
+            /** @param {any} failure */
+            failed: failure=>frameOver(turn, failure ?? 'no reason given'),
+        };
+        return turn;
+    }
+
+    /** @typedef {ReturnType<typeof frameTurn>} FrameTurn */
+
+    /**
+     * Replays a frame at once where nothing of it is waited for, as in most.
+     *
+     * @param {FrameTurn} turn @returns {Promise<void> | void}
+     */
+    function played(turn){
+        turn.began = performance.now();
+        /** @type {Promise<void> | null} */
+        let wait;
+        try
+        {
+            const waited = pipelinesOf(turn.recorded);
+            wait = waited ? replayAfter(waited, turn) : replay(turn);
+        }
+        catch (e){
+            turn.failed(e);
+            return undefined;
+        }
+        return wait ? wait.then(turn.done, turn.failed) : turn.done();
+    }
+
+    /** @param {Promise<void>} waited @param {FrameTurn} turn */
+    async function replayAfter(waited, turn){
+        await waited;
+        counters.pipelineWaitMs += performance.now() - turn.began;
+        await replay(turn);
+    }
+
+    /**
+     * What a frame held goes back, whether it was drawn or lost.
+     *
+     * @param {FrameTurn} turn @param {any} failure  null where there was none
+     */
+    function frameOver(turn, failure){
+        const { recorded, counting, uniforms, left } = turn;
+        queued = turn.upTo;
+        counters.replayMs += performance.now() - turn.began;
+        try
+        {
+            if (failure !== null)
+            {
+                const why = String(failure.message || failure);
+                counters.failures.push(why);
+                divergence?.('Direct3D 10', `lost a frame: ${why}`, 'loss');
+            }
+            if (counting)
+            {
+                countedOver(counting, failure !== null);
+            }
+            // A read back that never arrived leaves the host bytes as they
+            // were, rather than a map waiting for ever.
+            for (let index = 0; index < recorded.length; index++)
+            {
+                recorded.at(index).deliver?.(null);
+            }
+        }
+        catch (e){
+            lose(`a frame's end: ${/** @type {any} */ (e)?.message ?? e}`);
+        }
+        finally
+        {
+            replaying--;
+            uniforms?.release();
+            settleLeft(left);
+        }
+        if (turn.ticket !== 0)
+        {
+            const { frames } = services;
+            failure === null ? frames?.submitted(turn.ticket) : frames?.dropped(turn.ticket);
+        }
+        if (failure === null)
+        {
+            // The frame before it is nobody's any more: its draws go to the next.
+            const before = lastFrame;
+            drawRecords.give(before, lastShown);
+            before.clear();
+            lastFrame = recorded;
+            lastShown = !!turn.surface;
+            turn.recorded = before;
+        }
+        else
+        {
+            recorded.clear();
+        }
+        turn.surface = turn.uniforms = null;
+        turn.left = NO_VIEWS;
+        turn.counting = null;
+        turn.next = turnFree;
+        turnFree = turn;
+    }
+
+    /** Apart, as few frames count. @param {Set<OcclusionCounter>} counting @param {boolean} lost */
+    function countedOver(counting, lost){
+        for (const counter of counting)
+        {
+            counter.failed ||= lost;
+            counter.outstanding--;
+            settle(counter);
+        }
     }
 
     /** Waits for pipelines, each kept as it came out. @param {Promise<any>[]} asked */
@@ -8082,14 +8203,14 @@ export function createRenderer(services){
     /**
      * The wait for a recording's pipelines that are not settled, null where all are.
      *
-     * @param {readonly any[]} recorded
+     * @param {CommandList} recorded
      */
     function pipelinesOf(recorded){
         /** @type {Set<Promise<any>> | null} */
         let waited = null;
         for (let index = 0; index < recorded.length; index++)
         {
-            const { pipeline } = recorded[index];
+            const { pipeline } = recorded.at(index);
             if (pipeline && !settledPipelines.has(pipeline))
             {
                 (waited ??= new Set()).add(pipeline);
@@ -8097,151 +8218,147 @@ export function createRenderer(services){
         }
         return waited && settlePipelines([...waited]);
     }
-    /**
-     * @param {any[]} recorded
-     * @param {any} surface
-     * @param {number} cut   the backend's cut the recording was queued as
-     */
-    async function replay(recorded, surface, cut){
-        const began = performance.now();
-        const waited = pipelinesOf(recorded);
-        if (waited)
+    function closePass(){
+        pass = null;
+        passDepth = null;
+    }
+
+    /** Whether the pass open is over these targets. @param {any[]} targetList */
+    function passIsOver(targetList){
+        if (passSlots !== targetList.length)
         {
-            await waited;
+            return false;
         }
-        counters.pipelineWaitMs += performance.now() - began;
-        const frame = backend.beginFrame({ cut });
-        /** @type {{ read: (() => Promise<any>) | null, command: any }[]} */
-        const readers = [];
-        const counting = recorded.some(command=>command.occlusion);
-        /** @type {{ slot: number, counters: OcclusionCounter[], area: number }[]} */
-        const counted = [];
-        /** @type {(() => Promise<number[]>) | null} */
-        let readCounts = null;
-        /** @type {any} */
-        let pass = null;
-        let passSlots = 0;
-        /** @type {any} */
-        let passDepth = null;
-        let passStencil = 0;
-
-        const closePass = ()=>{
-            pass = null;
-            passDepth = null;
-        };
-
-        /** Whether the pass open is over these targets. @param {any[]} targetList */
-        const passIsOver = targetList=>{
-            if (passSlots !== targetList.length)
+        for (let slot = 0; slot < targetList.length; slot++)
+        {
+            if (passTargets[slot] !== (targetList[slot]?.key ?? ''))
             {
                 return false;
             }
-            for (let slot = 0; slot < targetList.length; slot++)
-            {
-                if (passTargets[slot] !== (targetList[slot]?.key ?? ''))
-                {
-                    return false;
-                }
-            }
-            return true;
-        };
+        }
+        return true;
+    }
 
-        /**
-         * A pass over these colour targets, by slot, and this depth target;
-         * the one open already when it is the same. A clear still waiting on
-         * any of them is made by the pass's load.
-         *
-         * @param {any[]} targetList
-         * @param {any} depth
-         */
-        const passFor = (targetList, depth)=>(pass && passDepth === depth && passIsOver(targetList)
-            ? pass : openPass(targetList, depth));
+    /**
+     * A pass over these colour targets, by slot, and this depth target;
+     * the one open already when it is the same. A clear still waiting on
+     * any of them is made by the pass's load.
+     *
+     * @param {any[]} targetList
+     * @param {any} depth
+     */
+    function passFor(targetList, depth){
+        return pass && passDepth === depth && passIsOver(targetList)
+            ? pass : openPass(targetList, depth);
+    }
 
-        /** @param {any[]} targetList @param {any} depth @returns {any} */
-        const openPass = (targetList, depth)=>{
-            // A clear still waiting for a depth buffer this pass attaches
-            // read-only is made first, by a pass of the depth buffer alone.
-            const waiting = depth?.readOnly ? pendingClears.get(depth.key) : undefined;
-            if (waiting?.target && !waiting.color && !waiting.target.readOnly)
-            {
-                closePass();
-                passFor([], waiting.target);
-                closePass();
-            }
-            PASS.begin(targetList.length, counting);
-            for (let slot = 0; slot < targetList.length; slot++)
-            {
-                const entry = targetList[slot];
-                const clear = entry ? pendingClears.get(entry.key) : undefined;
-                PASS.put(slot, entry ? entry.surface : null, clear?.color ?? null);
-                if (clear?.color)
-                {
-                    pendingClears.delete(entry.key);
-                }
-            }
-            const depthClear = depth ? pendingClears.get(depth.key) ?? null : null;
-            if (depth)
-            {
-                pendingClears.delete(depth.key);
-            }
-            // A read-only aspect is attached as one, which WebGPU gives no
-            // load or store: a clear still waiting for it cannot be made.
-            const readOnlyDepth = depth ? (depth.readOnly & D3D11_DSV_FLAG.READ_ONLY_DEPTH) !== 0
-                : false;
-            const readOnlyStencil = depth
-                ? (depth.readOnly & D3D11_DSV_FLAG.READ_ONLY_STENCIL) !== 0 : false;
-            if (depthClear && ((readOnlyDepth && (depthClear.flags & D3D10_CLEAR.DEPTH))
-                || (readOnlyStencil && (depthClear.flags & D3D10_CLEAR.STENCIL))))
-            {
-                lose('a clear of a depth buffer drawn through a read-only view is not made');
-            }
-            if (depth)
-            {
-                PASS.depth(depth.surface, depth.format.endsWith('stencil8'), readOnlyDepth,
-                    readOnlyStencil, depthClear);
-            }
-            pass = frame.beginPass(PASS);
-            PASS.clear();
-            passSlots = targetList.length;
-            for (let slot = 0; slot < targetList.length; slot++)
-            {
-                passTargets[slot] = targetList[slot]?.key ?? '';
-            }
-            passDepth = depth;
-            // What a new pass compares against, and blends by, until a draw
-            // says otherwise.
-            passStencil = 0;
-            passBlend.fill(0);
-            return pass;
-        };
-
-        /**
-         * A clear still waiting for a pass on a texture a copy is about to
-         * read or write happens first, in a pass of its own.
-         *
-         * @param {number} id  The backing's.
-         */
-        const settleClears = id=>{
-            for (let index = 0; index < pendingClears.count;)
-            {
-                const clear = pendingClears.at(index);
-                if (clear.target.key.startsWith(`${id}:`))
-                {
-                    // A depth clear is made by a pass over the depth alone.
-                    closePass();
-                    passFor(clear.color ? [clear.target] : [], clear.color ? null : clear.target);
-                }
-                // The pass took it off, and the next is where it was.
-                index += pendingClears.at(index) === clear ? 1 : 0;
-            }
+    /** @param {any[]} targetList @param {any} depth @returns {any} */
+    function openPass(targetList, depth){
+        // A clear still waiting for a depth buffer this pass attaches
+        // read-only is made first, by a pass of the depth buffer alone.
+        const waiting = depth?.readOnly ? pendingClears.get(depth.key) : undefined;
+        if (waiting?.target && !waiting.color && !waiting.target.readOnly)
+        {
             closePass();
-        };
+            passFor([], waiting.target);
+            closePass();
+        }
+        PASS.begin(targetList.length, countingPass);
+        for (let slot = 0; slot < targetList.length; slot++)
+        {
+            const entry = targetList[slot];
+            const clear = entry ? pendingClears.get(entry.key) : undefined;
+            PASS.put(slot, entry ? entry.surface : null, clear?.color ?? null);
+            if (clear?.color)
+            {
+                pendingClears.delete(entry.key);
+            }
+        }
+        const depthClear = depth ? pendingClears.get(depth.key) ?? null : null;
+        if (depth)
+        {
+            pendingClears.delete(depth.key);
+        }
+        // A read-only aspect is attached as one, which WebGPU gives no
+        // load or store: a clear still waiting for it cannot be made.
+        const readOnlyDepth = depth ? (depth.readOnly & D3D11_DSV_FLAG.READ_ONLY_DEPTH) !== 0
+            : false;
+        const readOnlyStencil = depth
+            ? (depth.readOnly & D3D11_DSV_FLAG.READ_ONLY_STENCIL) !== 0 : false;
+        if (depthClear && ((readOnlyDepth && (depthClear.flags & D3D10_CLEAR.DEPTH))
+            || (readOnlyStencil && (depthClear.flags & D3D10_CLEAR.STENCIL))))
+        {
+            lose('a clear of a depth buffer drawn through a read-only view is not made');
+        }
+        if (depth)
+        {
+            PASS.depth(depth.surface, depth.format.endsWith('stencil8'), readOnlyDepth,
+                readOnlyStencil, depthClear);
+        }
+        pass = frame.beginPass(PASS);
+        PASS.clear();
+        passSlots = targetList.length;
+        for (let slot = 0; slot < targetList.length; slot++)
+        {
+            passTargets[slot] = targetList[slot]?.key ?? '';
+        }
+        passDepth = depth;
+        // What a new pass compares against, and blends by, until a draw
+        // says otherwise.
+        passStencil = 0;
+        passBlend.fill(0);
+        return pass;
+    }
 
+    /**
+     * A clear still waiting for a pass on a texture a copy is about to
+     * read or write happens first, in a pass of its own.
+     *
+     * @param {number} id  The backing's.
+     */
+    function settleClears(id){
+        for (let index = 0; index < pendingClears.count;)
+        {
+            const clear = pendingClears.at(index);
+            if (clear.target.key.startsWith(`${id}:`))
+            {
+                // A depth clear is made by a pass over the depth alone.
+                closePass();
+                passFor(clear.color ? [clear.target] : [], clear.color ? null : clear.target);
+            }
+            // The pass took it off, and the next is where it was.
+            index += pendingClears.at(index) === clear ? 1 : 0;
+        }
+        closePass();
+    }
+
+    /**
+     * A recording onto one frame of the backend, whose pipelines are all settled.
+     *
+     * @param {FrameTurn} turn
+     * @returns {Promise<void> | null}  what the GPU has yet to answer, where something was asked
+     */
+    function replay({ recorded, surface, cut }){
+        frame = backend.beginFrame({ cut });
+        /** What waits for the frame's bytes. @type {{ read: any, command: any }[] | null} */
+        let readers = null;
+        countingPass = false;
+        for (let index = 0; index < recorded.length && !countingPass; index++)
+        {
+            countingPass = !!recorded.at(index).occlusion;
+        }
+        /** @type {{ slot: number, counters: OcclusionCounter[], area: number }[] | null} */
+        const counted = countingPass ? [] : null;
+        /** @type {(() => Promise<number[]>) | null} */
+        let readCounts = null;
+        pass = passDepth = null;
+        passSlots = 0;
+        passStencil = 0;
         try
         {
             for (let position = 0; position < recorded.length; position++)
             {
-                const command = recorded[position];
+                const command = recorded.at(position);
                 if (command.kind === 'clear')
                 {
                     closePass();
@@ -8258,18 +8375,18 @@ export function createRenderer(services){
                 if (command.kind === 'readback')
                 {
                     settleClears(command.sourceId);
-                    readers.push({ read: frame.snapshot(command.surface), command });
+                    (readers ??= []).push({ read: frame.snapshot(command.surface), command });
                     continue;
                 }
                 if (command.kind === 'behind')
                 {
-                    readers.push({ read: null, command });
+                    (readers ??= []).push({ read: null, command });
                     continue;
                 }
                 if (command.kind === 'readbackBuffer')
                 {
                     closePass();
-                    readers.push({ read: frame.copyOut(command.ranges), command });
+                    (readers ??= []).push({ read: frame.copyOut(command.ranges), command });
                     continue;
                 }
                 if (command.kind === 'reinterpret')
@@ -8391,19 +8508,7 @@ export function createRenderer(services){
                 if (command.kind === 'clearDepth')
                 {
                     closePass();
-                    const previous = pendingClears.get(command.target.key);
-                    // Two clears of one half each add up; a later clear of a
-                    // half replaces the earlier value of that half.
-                    pendingClears.set({
-                        target: command.target,
-                        flags: (previous ? previous.flags : 0) | command.flags,
-                        depth: (command.flags & D3D10_CLEAR.DEPTH)
-                            ? command.depth
-                            : previous ? previous.depth : 1,
-                        stencil: (command.flags & D3D10_CLEAR.STENCIL)
-                            ? command.stencil
-                            : previous ? previous.stencil : 0,
-                    });
+                    pendingClears.setDepth(command);
                     continue;
                 }
                 // A texture the draw reads that a clear still waits on is
@@ -8511,7 +8616,7 @@ export function createRenderer(services){
                 if (slot !== null)
                 {
                     current.endOcclusionQuery();
-                    counted.push({ slot, counters: command.occlusion,
+                    counted?.push({ slot, counters: command.occlusion,
                         area: reachableArea(command.viewport, command.scissor ?? null) });
                 }
                 else if (command.occlusion)
@@ -8540,7 +8645,7 @@ export function createRenderer(services){
             {
                 frame.present(surface);
             }
-            if (counting)
+            if (countingPass)
             {
                 readCounts = frame.occlusionResults();
             }
@@ -8550,14 +8655,28 @@ export function createRenderer(services){
             // One object owns the encoder and one call releases it; a throw
             // above must not leave the frame open for every present after.
             frame.end();
-            for (const command of recorded)
+            pass = passDepth = frame = null;
+            for (let index = 0; index < recorded.length; index++)
             {
-                if (command.release)
+                const { release } = recorded.at(index);
+                if (release)
                 {
-                    backend.releaseDynamicBuffer(command.release);
+                    backend.releaseDynamicBuffer(release);
                 }
             }
         }
+        return readers || readCounts
+            ? handOn(readers ?? NO_VIEWS, readCounts, counted ?? NO_VIEWS) : null;
+    }
+
+    /**
+     * What a frame asked the GPU for, handed on as it comes.
+     *
+     * @param {readonly { read: (() => Promise<any>) | null, command: any }[]} readers
+     * @param {(() => Promise<number[]>) | null} readCounts
+     * @param {readonly { slot: number, counters: OcclusionCounter[], area: number }[]} counted
+     */
+    async function handOn(readers, readCounts, counted){
         for (const reader of readers)
         {
             reader.command.deliver(reader.read ? await reader.read() : true);
@@ -8581,9 +8700,5 @@ export function createRenderer(services){
                 }
             }
         }
-        // The frame before it is nobody's any more: its draws go to the next.
-        drawRecords.give(lastFrame, lastShown);
-        lastFrame = recorded;
-        lastShown = !!surface;
     }
 }
