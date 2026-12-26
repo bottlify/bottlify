@@ -592,8 +592,10 @@ export function createRelink(state){
     const relinkBegins = store=>{
         if (store !== null && !settings.relinkUnrun)
         {
-            const unentered = [...regions].filter(({ linked, entry })=>!linked
-                && !rt.entered.ever(entry) && !rt.cameTo.has(entry));
+            // Not one the program had no time to come to: a relink may begin among new code.
+            const since = rt.corkRetired - settings.relinkQuiet;
+            const unentered = [...regions].filter(({ linked, entry, madeAt })=>!linked
+                && madeAt <= since && !rt.entered.ever(entry) && !rt.cameTo.has(entry));
             rt.letGoUnrun(unentered);
             counts.unrunLetGo += unentered.length;
         }
