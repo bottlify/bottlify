@@ -158,8 +158,9 @@ for (const [bits, seed] of /** @type {[32 | 64, number][]} */ ([[64, 1], [64, 2]
             Infinity, bits, 6 * 2 ** 30);
         assert.deepEqual(seen, model.seen);
         t.diagnostic(JSON.stringify(emitters));
-        assert.ok(emitters.taken.regions >= 10 && emitters.left.regions === 0,
-            'the Rust made them');
+        // Fewer are emitted: one another of its batch has whole is not.
+        assert.ok(emitters.formed.regions >= 10 && emitters.taken.regions > 0
+            && emitters.left.regions === 0, 'the Rust made them');
         assert.deepEqual(emitters.why, {});
     }));
 }
