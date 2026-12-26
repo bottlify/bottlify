@@ -693,6 +693,31 @@ export const OEM_PAGE = CP_OEM_437;
 export const ANSI_PAGE = CP_WINDOWS_1252;
 
 /**
+ * Every ANSI or OEM page this machine converts by, the two of its own among them, in one form:
+ * for a caller to whom a page is a number a program named.
+ *
+ * @param {import('../common/run-tables.js').RunTables} tables
+ * @returns {(id: number) => Pick<import('./codepages.js').CodePage,
+ *     'id' | 'maxCharSize' | 'isLead' | 'decode' | 'encode'> | null}
+ */
+export function carriedPages(tables){
+    const beyond = codePages(tables);
+    return id=>OWN_PAGES.get(id) ?? beyond(id);
+}
+
+/** The machine's two pages in that form. @param {number} id */
+const ownPage = id=>({ id, maxCharSize: 1, isLead: ()=>false,
+    decode: (/** @type {import('./byte-input.js').ByteInput} */ bytes)=>decodeSingleByte(bytes, id),
+    encode: (/** @type {string} */ text, /** @type {number} */ flags)=>{
+        const { bytes, firstDefault } = encodeSingleByte(text, id, DEFAULT_CHAR,
+            (flags & WC_NO_BEST_FIT_CHARS) === 0);
+        return { bytes, fit: (/** @type {number} */ room)=>room,
+            usedDefault: (/** @type {number} */ written)=>
+                firstDefault !== -1 && firstDefault < written };
+    } });
+const OWN_PAGES = new Map([ANSI_PAGE, OEM_PAGE].map(id=>[id, ownPage(id)]));
+
+/**
  * Text in the ANSI page, as WideCharToMultiByte(CP_ACP) writes it: what a
  * wide call's string becomes when it reaches something that reads ANSI.
  *

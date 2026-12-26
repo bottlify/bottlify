@@ -324,3 +324,41 @@ test('a forward copy checks the entire destination before the first write', ()=>
     assert.throws(()=>fns.strcpy_s.handler([9, 24, 8]), /read-only tail/);
     assert.equal(bytes[9], 0x58);
 });
+
+/** @param {{ bytes: Uint8Array }} memory @param {number} at */
+const u16 = (memory, at)=>new DataView(memory.bytes.buffer).getUint16(at, true);
+
+test('the wide _*tow_s write the same text in units, and refuse as the narrow ones do', ()=>{
+    const { memory, table } = build();
+    const buffer = memory.allocate(64);
+    const text = ()=>String.fromCharCode(...Array.from({ length: 12 }, (_, index)=>
+        u16(memory, buffer + index * 2))).split('\0')[0];
+    memory.bytes.fill(0xcc, buffer, buffer + 64);
+    assert.equal(table._itow_s.handler([-12345, buffer, 7, 10]), 0);
+    assert.equal(text(), '-12345');
+    assert.equal(u16(memory, buffer + 14), 0xcccc, 'nothing past the terminator');
+    assert.equal(table._ultow_s.handler([-1, buffer, 12, 16]), 0);
+    assert.equal(text(), 'ffffffff');
+    assert.equal(table._i64tow_s.handler([0, 1, buffer, 12, 10]), 0);
+    assert.equal(text(), '4294967296');
+    assert.equal(table._ui64tow_s.handler([-1, -1, buffer, 4, 16]), ERANGE, 'a size in units');
+    assert.equal(u16(memory, buffer), 0);
+    assert.equal(table._itow_s.handler([1, buffer, 8, 1]), EINVAL);
+    assert.equal(table._itow_s.handler([1, 0, 8, 10]), EINVAL);
+});
+
+test('wmemcpy_s and wmemmove_s count units, and only the copy clears what it refuses', ()=>{
+    const { memory, table } = build();
+    const [from, to] = [memory.allocate(16), memory.allocate(16)];
+    memory.bytes.fill(0x11, from, from + 16);
+    const fresh = ()=>memory.bytes.fill(0xcc, to, to + 16);
+    fresh();
+    assert.equal(table.wmemcpy_s.handler([to, 4, from, 3]), 0);
+    assert.deepEqual([u16(memory, to + 4), u16(memory, to + 6)], [0x1111, 0xcccc]);
+    assert.equal(table.wmemcpy_s.handler([to, 4, from, 5]), ERANGE);
+    assert.deepEqual([u16(memory, to + 6), u16(memory, to + 8)], [0, 0xcccc]);
+    fresh();
+    assert.equal(table.wmemmove_s.handler([to, 4, from, 5]), ERANGE);
+    assert.equal(u16(memory, to), 0xcccc, 'left as it was');
+    assert.equal(table.wmemmove_s.handler([to, 4, 0, 1]), EINVAL);
+});

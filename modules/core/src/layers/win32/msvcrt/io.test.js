@@ -7,7 +7,9 @@
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IOINFO_LAYOUTS, createDescriptors, createIoFunctions, ioinfoExport } from './io.js';
+import {
+    IOINFO_LAYOUTS, UNIVERSAL_STATS, createDescriptors, createIoFunctions, ioinfoExport,
+} from './io.js';
 import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { heapGuest } from '../common/guest.fixture.js';
@@ -382,6 +384,21 @@ test('_stati64 answers as _stat does, into the record with the 64-bit size', ()=
     assert.equal(fns._stati64.handler([memory.put('C:\\game\\none'), stat]), -1);
     assert.equal(fns._stati64.handler([0, stat]), -1);
     assert.deepEqual(errno, [ENOENT, ENOENT, EINVAL]);
+});
+
+test('the universal runtime\'s stats take a directory with the separator after it, no file', ()=>{
+    // Wine's ucrtbase:misc test__stat32.
+    const { memory, fns } = build({ 'C:\\game\\data.bin': bytesOf('12345') });
+    const stats = /** @type {any} */ (fns)[UNIVERSAL_STATS];
+    const stat = memory.allocate(STATI64.BYTES);
+    const of = (/** @type {string} */ path)=>[stats._stat32.handler([memory.put(path), stat]),
+        stats._wstat32.handler([memory.putWide(path), stat])];
+    assert.deepEqual(of('C:\\game\\'), [0, 0]);
+    assert.deepEqual(of('C:\\game/'), [0, 0]);
+    assert.deepEqual(of('C:\\'), [0, 0]);
+    assert.deepEqual(of('C:\\game\\data.bin\\'), [-1, -1]);
+    assert.deepEqual(of('C:\\none\\'), [-1, -1]);
+    assert.deepEqual(of('C:'), [-1, -1]);
 });
 
 test('the wide stats read their path wide and answer into the same records', ()=>{

@@ -3673,3 +3673,23 @@ priority, and is looked at once in 16 turns. A `cmpxchg` that found another valu
 be of the same value. Left as they were: a loop that calls, as a call writes the stack, or reads the
 time in KUSER_SHARED_DATA; a thread inside a routine of ours that runs unbroken; one that spins on
 another executor than the process's own. *2026-12-26.*
+
+**A369. A `_locale_t` of a named locale is its page's, and the functions that take one mostly the
+C locale's.** `_create_locale` describes a locale named by language, country and page as its
+runtime does: the page, the longest character, each byte's class and case, the names. A program
+compiled against the headers reads those in place. Of the functions given one, `_wcstombs_l`,
+`_mbstowcs_l` and their `_s` forms convert by its page; the others answer as in the C locale - a
+decimal point, English dates, order by number - and that is said as the object is made. `setlocale`
+still takes "C" alone: it would turn every printf of the process. The names are the platform's
+English ones, which part from Windows' in a few countries (Turkey, Korea). *2026-12-26.*
+
+**A367. An ended thread's context is refused whole.** GetThreadContext and SetThreadContext of a
+thread that has ended answer ERROR_GEN_FAILURE for its debug registers alone too, as for the
+rest. Chosen by likeness: no test of Wine's says what Windows does there. *2026-12-25.*
+
+**A368. A rich edit's formats are kept and answered, and not drawn.** What a program sets of
+characters and paragraphs (EM_SETCHARFORMAT, EM_SETPARAFORMAT, EM_SETFONTSIZE) follows the text and is
+answered back as Windows answers it, and the links of EM_AUTOURLDETECT are found; the control still
+draws all its text in its one font, from the left. What an RTF stream says of formats is read past.
+Each is said as a divergence. Drawing them takes lines of more than one height in the edit both
+controls share. *2026-12-25.*
