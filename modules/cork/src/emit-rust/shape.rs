@@ -80,11 +80,17 @@ pub struct Table {
     pub address: u32,
     pub first: u32,
     pub count: u32,
+    /// Its entries are quadwords; and where the index is read, one more, where the register is
+    /// written over before the jump, else 0.
+    pub wide: bool,
+    pub before: u32,
 }
 
 #[derive(Clone, Copy)]
 pub struct Region {
     pub entry: u32,
+    /// Its code is long mode's.
+    pub long: bool,
     pub blocks: T<Block>,
     pub ins: Vek<Ins>,
     pub targets: Vek<u64>,

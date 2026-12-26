@@ -237,7 +237,8 @@ export function rustEmitterBy(here, memory, place, module, { room, counts = fals
         configure(context, options);
         view[config] |= more;
         const at = region === null ? null
-            : here === null ? 'formed elsewhere' : here.tell(region, exports, view, bytes);
+            : here === null ? 'formed elsewhere' : here.tell(region, exports, view, bytes,
+                context.width.bits === 64);
         if (typeof at === 'string')
         {
             return at;
