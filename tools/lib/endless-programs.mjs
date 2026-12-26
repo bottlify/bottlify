@@ -86,6 +86,9 @@ export const ENDLESS = {
         graphics: true,
         settle: 9000,
     },
+    // A level walked through: a buffer and a texture made for each draw, those of before deleted.
+    'gl-makes': { program: ()=>glFramesProgram({ frames, draws: 16, makes: true }),
+        graphics: true },
     d3d8: { program: ()=>d3d8FramesProgram({ frames, draws }), graphics: true },
     d3d9: { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true }),
         graphics: true },
