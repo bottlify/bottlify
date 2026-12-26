@@ -145,3 +145,36 @@ test('a batch that lacks room for its tables has more in its middle, and none is
         assert.equal(emitters.why.room, undefined);
         assert.deepEqual(refused, {});
     });
+
+for (const name of ['textforms', 'textforms64'])
+{
+    for (const worker of /** @type {const} */ ([true, 'here']))
+    {
+        test(`${name} in a bottle of 6 GiB, whose memory is a memory64, is the Rust's (${worker})`,
+            { timeout: 120_000 }, async()=>{
+                const executable = await readFile(
+                    new URL(`../test/fixtures/${name}.exe`, import.meta.url));
+                // A program this short can end before a worker has answered: it is run anew then.
+                for (let taken = 0; taken === 0;)
+                {
+                    const app = await createApp({ executable: new Uint8Array(executable),
+                        windows: 'win7', imagePath: 'C:\\program.exe', memorySize: 6 * 2 ** 30,
+                        cpu: { cores: 1 },
+                        cork: { config: { emitRust: 'alone', hotThreshold: 2, worker } } });
+                    try
+                    {
+                        assert.equal(await app.run({ timeoutMs: 100_000 }), 0);
+                        const { cork } = (await app.diagnostics()).find(
+                            (/** @type {{ name: string }} */ layer)=>layer.name === 'cpu').metrics;
+                        assert.deepEqual([cork.refused, cork.emitters.why], [{}, {}]);
+                        taken = Math.min(cork.emitters.taken.regions, cork.regions);
+                    }
+                    finally
+                    {
+                        await app.dispose();
+                    }
+                    assert.ok(taken > 0 || worker === true, 'nothing by its own thread');
+                }
+            });
+    }
+}

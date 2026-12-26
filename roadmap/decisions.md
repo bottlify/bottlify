@@ -3676,10 +3676,9 @@ with a store and without; the engine's thread translates for 0.66 to 0.71 s with
 1.6, and the bottle holds 15 to 20 MB less of records. The price: a worker is busy for 8 s of that
 start rather than 3, and 1 to 7 MB more wasm is held. Executors make their own translations too:
 `vcthreads` on three took 1.73 and 1.86 s without a store, 1.92 and 1.95 with (Node, two runs each);
-a game's were not measured. A
-process translates again what the one before it did, and is no slower for it
-(`no-translation-store.md`). A trial, as the emitter is: to be weighed on a Mac
-and a phone before the store goes for good. A `store` that is named is kept as before. *2026-12-26.*
+a game's were not measured. A process translates again what the one before it did, and is no
+slower for it (`no-translation-store.md`). To be weighed on a phone before the store goes for good.
+A `store` that is named is kept as before. *2026-12-26.*
 
 **A364. SGDT, SIDT, SLDT, STR and SMSW answer a 64-bit program as Windows 7's kernel would, one
 answer for the whole run.** They are not privileged there, and what looks for a virtual machine asks
@@ -3690,3 +3689,13 @@ one machine's finds another. 32-bit code has its own set as before, CR0 with TS 
 is the thread's. A register of 32 bits is written whole and memory a word, as a Xeon did on
 2026-12-26. With UMIP, which later Windows turns on, a processor refuses them; no version of ours
 does. Only the interpreters have them. *2026-12-26.*
+
+**A366. A page's run of a 32-bit machine is translated by the Rust alone.** Decided once, at
+`createApp`'s entry (`process/cork-emitter.js`), as the pool, the engine's file, the store and the
+run's processes all go by it: `emitRust: 'alone'` where the run has translation workers. What stays
+with the emitter in JavaScript: a 64-bit machine, for now; a run with no such worker by its own
+words (`worker: false`, `feed: 'slice'`), a run in Node unless it asks for one, and a run that names
+one of the few settings the Rust does not answer to (`JAVASCRIPT_ONLY`; `cork-emitter.itest.js` tries
+every setting). Node is left so for its tests' sake: forced on there, 775 runs of 965 of 32-bit
+programs ended before a worker had loaded, and were green with nothing translated. cork by itself
+translates on the thread that calls it, and keeps its own default. *2026-12-26.*

@@ -314,8 +314,9 @@ test('a process in a worker of its own takes its translations from the run\'s st
         ],
     });
     const run = async()=>{
+        // The store is the JavaScript's: the Rust alone keeps none (A363).
         const app = await createApp({ executable: program, imagePath: 'C:\\App\\loop.exe',
-            concurrency: 2 });
+            concurrency: 2, cork: { config: { emitRust: false } } });
         try
         {
             const code = await app.run({ timeoutMs: 120_000 });
@@ -372,6 +373,7 @@ test('a process in a worker finds the modules an earlier one compiled kept alive
         },
     });
     const app = await createApp({ executable: twice, imagePath: 'C:\\App\\twice.exe',
+        cork: { config: { emitRust: false } },
         concurrency: 2, storage: { load: async()=>({ files: [
             { path: 'C:\\App\\loop.exe', bytes: loop }] }), save: ()=>{} } });
     /** @type {any} */

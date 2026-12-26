@@ -16,11 +16,15 @@
  * where it is not the one needed (tools/lib/cellar-commit.mjs).
  *
  *     node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking]
- *         [installer] [tools] [<folder or test file> ...] [--limit 180]
+ *         [installer] [tools] [<folder or test file> ...] [--limit 180] [--rust]
  *
  * With no stage named it runs all three, with no package all of them; each runs whatever
  * the one before it found. A test that says nothing for `--limit` seconds has its file's process
  * ended and is said as failed: waiting on a word nobody wakes, no timer inside it can.
+ *
+ * With `--rust` a program of core's tests that names no translator has the one in Rust, on the
+ * thread that runs it (`cork-emitter.js`): a page's run has that one, Node's the reference in
+ * JavaScript.
  *
  * A path runs the tests under it alone, unit and integration, and none there is a failure.
  * Not by `node --test` itself: that keeps every engine a file made until the file ends
@@ -42,6 +46,10 @@ const LIMIT_S = 180;
 /** The workspace a region emitted on the main thread needs. */
 const WORKSPACE = ['--import',
     new URL('../../modules/cork/src/testing/workspace.preload.js', import.meta.url).href];
+
+/** Has core's programs translated by the Rust. */
+const BY_RUST = ['--import',
+    new URL('../../modules/core/src/process/rust-here.preload.js', import.meta.url).href];
 
 /**
  * @typedef {{ cwd: string, nodeArgs?: string[], unit: string[], integration?: string[] }} Tests
@@ -70,7 +78,8 @@ const rooted = path=>path.replaceAll('\\', '/');
  * What the words of a command line ask for.
  *
  * @param {string[]} args
- * @returns {{ stages: string[], packages: string[], paths: string[], limitMs: number }}
+ * @returns {{ stages: string[], packages: string[], paths: string[], limitMs: number,
+ *     byRust: boolean }}
  *     `paths`: from the root, empty for all of a stage
  */
 export function asked(args){
@@ -80,7 +89,8 @@ export function asked(args){
     {
         throw new Error(`test-stages: --limit ${args[at + 1]} is no number of seconds`);
     }
-    const given = at < 0 ? args : args.toSpliced(at, 2);
+    const byRust = args.includes('--rust');
+    const given = (at < 0 ? args : args.toSpliced(at, 2)).filter(word=>word !== '--rust');
     /** @param {string} word */
     const isPath = word=>/[/\\]/.test(word) && existsSync(resolve(word));
     const paths = given.filter(isPath).map(word=>rooted(relative(ROOT, resolve(word))));
@@ -95,7 +105,8 @@ export function asked(args){
     const packages = Object.keys(PACKAGES).filter(name=>words.includes(name));
     const every = paths.length > 0 ? ['unit', 'integration'] : STAGES;
     return { stages: stages.length > 0 ? stages : every, paths,
-        packages: packages.length > 0 ? packages : Object.keys(PACKAGES), limitMs: limit * 1000 };
+        packages: packages.length > 0 ? packages : Object.keys(PACKAGES), byRust,
+        limitMs: limit * 1000 };
 }
 
 /**
@@ -122,7 +133,7 @@ export const summaryOf = (cellar, report)=>
     [...cellar.state === 'right' ? [] : [cellar.line], ...report].join('\n');
 
 function main(){
-    const { stages, packages, paths, limitMs } = asked(process.argv.slice(2));
+    const { stages, packages, paths, byRust, limitMs } = asked(process.argv.slice(2));
     const cellar = cellarStanding({ root: ROOT });
     console.error(cellar.line);
     mkdirSync(REPORTS, { recursive: true });
@@ -158,7 +169,8 @@ function main(){
                 }
                 continue;
             }
-            const { cwd, nodeArgs } = PACKAGES[name];
+            const { cwd, nodeArgs: own = [] } = PACKAGES[name];
+            const nodeArgs = byRust && name === 'core' ? [...own, ...BY_RUST] : own;
             const { pass, fail, skipped, failures } = runTests({ files, cwd: join(ROOT, cwd),
                 root: ROOT, statusFile, stage: `${stage} ${name}`, nodeArgs, limitMs });
             failed ||= failures.length > 0 || fail > 0;

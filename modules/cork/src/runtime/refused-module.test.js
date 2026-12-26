@@ -13,6 +13,9 @@ import { compileFunctions } from './compiled-ahead.js';
 import { relinkBatch } from './emit-built.js';
 import { EXPORTS, exportsAt, isRegion, sectionsOf } from './module-bytes.js';
 import { soundPart } from './refused-module.js';
+import { expectInvalid } from '../testing/valid-modules.js';
+
+expectInvalid();
 
 const later = (/** @type {number} */ ms)=>new Promise(resolve=>setTimeout(resolve, ms));
 /** @param {Uint8Array} wasm */

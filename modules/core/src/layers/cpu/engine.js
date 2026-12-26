@@ -209,10 +209,11 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [translateFirst]  Test-only: code is translated before one instruction of
  *     it is interpreted, on the calling thread and with no store, and what the translator refuses
  *     is counted by why. Default false.
- * @property {boolean | 'counted' | 'layers' | 'alone'} [emitRust]  Test-only: the trial emitter in
+ * @property {boolean | 'counted' | 'layers' | 'alone'} [emitRust]  Test-only: the emitter in
  *     Rust asked first on the translation workers (`modules/cork/src/emit-rust`), or the JavaScript
  *     counted as it is, or what is left counted by layer too, or the Rust with no JavaScript
- *     emitter loaded, on the workers and on the threads that run the program. Default false.
+ *     emitter loaded, on the workers and on the threads that run the program. Default false; a
+ *     page's run of a 32-bit machine is given 'alone' (`process/cork-emitter.js`).
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
  *     of a byte reaches it. Default 64.
@@ -302,9 +303,10 @@ export function engineContractProblem(engineModule, url){
  * @property {'frame' | 'slice'} [feed]  When the sampler's hot buckets become candidates:
  *     once a frame (the default, paced by presentation) or after every slice, for a run
  *     that has no frames -- a test in a process without a presenter.
- * @property {boolean} [worker]  Emit and encode off the engine thread, in a translation
+ * @property {boolean | 'here'} [worker]  Emit and encode off the engine thread, in a translation
  *     worker. Default: on wherever a `Worker` exists (a page); a process without one uses
- *     `worker_threads` only when `workerUrl` is named. `false` emits inline.
+ *     `worker_threads` only when `workerUrl` is named. `false` emits inline; 'here' has the
+ *     translator by the Rust on the engine thread, for tests in Node.
  * @property {string} [workerUrl]  The `translator.worker.js` URL. Default: the file beside
  *     the runtime. Named explicitly by a test process, or a bundler that moves it.
  * @property {{ posted: { buffer: SharedArrayBuffer, index: number },

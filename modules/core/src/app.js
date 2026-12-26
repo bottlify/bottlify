@@ -107,6 +107,7 @@ import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.j
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
+import { onWorkers, withEmitter } from './process/cork-emitter.js';
 import {
     corkArtifacts, engineVersion, inputRecipient, journalEvents,
     recordFramesOf,
@@ -850,8 +851,8 @@ async function openTranslationPool(options){
     {
         return null;
     }
-    const wanted = config.translators === undefined
-        && (config.worker ?? (config.feed !== 'slice' && typeof globalThis.Worker === 'function'));
+    const wanted = config.translators === undefined && config.worker !== 'here'
+        && onWorkers(config);
     if (!wanted)
     {
         return null;
@@ -4002,11 +4003,36 @@ function askAhead(options){
 }
 
 /**
+ * The machine every process of the run is on (`AppOptions.machine`): as the caller says, else as
+ * wide as the run's first program. A memory past 2 GiB is a 64-bit Windows's: only there does a
+ * 32-bit program get addresses past 2 GiB, under WOW64. An image that cannot be read here is left
+ * for its own build to refuse.
+ *
+ * @param {AppOptions} options @returns {'x86' | 'amd64'}
+ */
+function firstMachine({ machine, memorySize = 0, executable }){
+    if (machine !== undefined || memorySize > 2 ** 31)
+    {
+        return machine ?? 'amd64';
+    }
+    try
+    {
+        return executable && programImage(executable).bits === 64 ? 'amd64' : 'x86';
+    }
+    catch {
+        return 'x86';
+    }
+}
+
+/**
  * @param {AppOptions} options
  * @param {(close: () => any) => void} onFailure
  * @returns {Promise<any>}
  */
 async function startApp(options, onFailure){
+    const runMachine = firstMachine(options);
+    options = { ...options, cork: withEmitter(options.cork, runMachine,
+        /** @type {any} */ (options.cpu)?.stretch === true) };
     // The Windows the program was made for where the run names none, chosen once for
     // the whole run, so a process it starts runs on the same one.
     /** @type {{ windows: any, because: string, raised?: string }} */
@@ -4428,30 +4454,6 @@ async function startApp(options, onFailure){
     const translationPool = await openTranslationPool(options);
     /** What a machine's translator is told where the run lends it its translators. */
     const lentConfig = translationPool ? { worker: true, translators: 0 } : {};
-
-    /**
-     * The machine every process of the run is on (`AppOptions.machine`): as
-     * the caller says, else as wide as the run's first program. A memory past
-     * 2 GiB is a 64-bit Windows's: only there does a 32-bit program get addresses
-     * past 2 GiB, under WOW64. An image that cannot be read here is left for its
-     * own build to refuse.
-     *
-     * @type {'x86' | 'amd64'}
-     */
-    const runMachine = options.machine ?? (()=>{
-        if ((options.memorySize ?? 0) > 2 ** 31)
-        {
-            return 'amd64';
-        }
-        try
-        {
-            return options.executable && programImage(options.executable).bits === 64
-                ? 'amd64' : 'x86';
-        }
-        catch {
-            return 'x86';
-        }
-    })();
 
     // The network is the run's, one link for every process; each process's
     // sockets are a view of it, so what arrives reaches the process it is for.

@@ -42,10 +42,11 @@ export const SETTINGS = {
             + ' core for a process whose threads run on several executors over one memory.' },
     trapPort: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The I/O port whose `out` is the host\'s call.' },
-    worker: { kind: 'host', value: undefined,
+    worker: { kind: 'host', value: /** @type {boolean | 'here' | undefined} */ (undefined),
         shown: 'on where `Worker` exists, unless `feed` is `\'slice\'`',
         doc: 'Emit and compile in translation workers; `false` translates on the calling'
-            + ' thread.' },
+            + ' thread. `\'here\'`: the translator by the Rust a worker has, on this thread, for'
+            + ' tests in Node (`translator-here.js`).' },
     workerUrl: { kind: 'host', value: undefined, shown: 'beside the runtime',
         doc: 'Where `translator.worker.js` is, when a bundler moves it.' },
     openAhead: { kind: 'test',
@@ -392,14 +393,15 @@ export const SETTINGS = {
             + ' diagnostics by why. All a region reaches is in it, not only what ran.' },
     emitRust: { kind: 'test',
         value: /** @type {boolean | 'counted' | 'layers' | 'alone'} */ (false),
-        doc: 'The trial emitter in Rust asked first for each region a translation worker emits,'
+        doc: 'The emitter in Rust asked first for each region a translation worker emits,'
             + ' the JavaScript taking what it leaves: the same modules (`emitters` in the'
             + ' diagnostics). Each worker takes 1 MiB of the run\'s memory for it, and up to'
             + ' 8 once a region needs them. `\'counted\'`: the JavaScript alone, counted'
             + ' as with it;'
             + ' `\'layers\'`: what the regions left need counted too, which makes garbage;'
             + ' `\'alone\'`: neither the workers nor the threads that run the program load an'
-            + ' emitter in JavaScript (`index-rust.js`), 32-bit code alone; what waits for a'
+            + ' emitter in JavaScript (`index-rust.js`), which is what `@bottlify/core` asks for in'
+            + ' a page\'s run of a 32-bit machine (decision A366); what waits for a'
             + ' translator is interpreted meanwhile, and what the Rust has no code for is a loss'
             + ' and the interpreter\'s, as is all of it where no translator can be opened.' },
     // A call out of a region a wasm call, and the region going on after the
@@ -599,6 +601,30 @@ export const DEFAULTS = valuesOf(SETTINGS);
  *     firstCallBytes?: number }>} */
 const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
     firstCallBytes: Infinity } };
+
+/** What only the emitter in JavaScript does, or the thread that runs the program with it: by
+ * setting, the values that ask for it.
+ * @type {Record<string, (value: any) => boolean>} */
+const BY_JAVASCRIPT = { callReturn: value=>value === false, formsApart: value=>value === false,
+    blockProfile: value=>value === true, leaveOut: value=>value?.length > 0,
+    interpretRange: value=>Boolean(value), traceStore: value=>value === true };
+
+/** A run by the Rust alone is refused what it has nobody for: with no region formed all of it was
+ * interpreted, and nothing said so. @param {Record<string, any>} settings */
+export function refuseWithoutJavaScript(settings){
+    if (settings.emitRust !== 'alone')
+    {
+        return;
+    }
+    for (const name in BY_JAVASCRIPT)
+    {
+        if (BY_JAVASCRIPT[name](settings[name]))
+        {
+            throw new Error(`cork: ${name}: ${settings[name]} is the JavaScript emitter's, which`
+                + ' emitRust: \'alone\' runs without');
+        }
+    }
+}
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){
