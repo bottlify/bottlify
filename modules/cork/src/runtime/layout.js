@@ -17,9 +17,8 @@
  */
 
 import { FNV_OFFSET, fnv1aString } from '../hash.js';
-import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
-    deltaOf, frameAt, frameBits, frameDelta as entryDelta, isUnmapped, markSeams }
-    from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED, deltaOf,
+    frameAt, frameBits, frameDelta as entryDelta, isUnmapped, markSeams } from '@bottlify/cellar';
 
 /** Bytes the state block takes in cork's own layout. */
 export const STATE_BLOCK_SIZE = 512;
@@ -943,28 +942,29 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity, settled 
  * @param {WebAssembly.Memory} memory
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
  *     entryBytes?: number, runBase?: number, runSize?: number }} layout
- * @param {Int32Array} off  a bit a frame of the table, kept from look to look
+ * @param {Uint8Array} off  a bit a frame of the table, kept from look to look
  */
 export function framesHome(memory, layout, off){
-    // Signed words, as each fits an integer of the engine's own: read as they are kept, most
-    // entries were numbers of the heap, a megabyte a look.
-    const table = new Int32Array(memory.buffer, mmuAt(layout), mmuBytes(layout) / 4);
-    const nullFrame = nullFrameOf(layout) | 0;
-    const runBase = /** @type {number} */ (layout.runBase) | 0;
+    // By halves, the bits and the delta, as each is small: a whole entry is past the integers
+    // Chrome keeps outside its heap, and made a number of it for most frames. A frame written
+    // between the two is told by both at the next look; at worst a region is tried once more.
+    const halves = new Uint16Array(memory.buffer, mmuAt(layout), mmuBytes(layout) / 2);
+    const nullFrame = nullFrameOf(layout) / 0x10000;
+    const runBase = /** @type {number} */ (layout.runBase) / 0x10000;
     const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
     let home = 0;
-    for (let frame = 0; frame < table.length; frame++)
+    for (let frame = 0; frame < halves.length / 2; frame++)
     {
-        const entry = Atomics.load(table, frame);
-        if ((entry & FRAME_OUT) !== 0)
+        const bits = Atomics.load(halves, 2 * frame);
+        if ((bits & FRAME_OUT) !== 0)
         {
             continue;
         }
-        const delta = entry & ~FRAME_ENTRY_BITS;
-        // As Cellar's `isUnmapped`, of the one read.
-        const unmapped = (entry & (FRAME_CHECK | FRAME_TRIMMED)) === FRAME_CHECK
-            && delta === (nullFrame - (frame << 16) | 0);
-        const at = frame >>> 5, bit = 1 << (frame & 31);
+        const delta = Atomics.load(halves, 2 * frame + 1);
+        // As Cellar's `isUnmapped`.
+        const unmapped = (bits & (FRAME_CHECK | FRAME_TRIMMED)) === FRAME_CHECK
+            && delta === (nullFrame - frame & 0xffff);
+        const at = frame >>> 3, bit = 1 << (frame & 7);
         if (!unmapped && (frame >= runFrames || delta !== runBase))
         {
             off[at] |= bit;

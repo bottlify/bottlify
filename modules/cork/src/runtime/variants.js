@@ -614,11 +614,11 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      * @type {Map<number, { times: number, home: number, until: number }>} */
     const tabled = new Map();
     /** The frames off the run as last looked at (`framesHome`), and how many came home since the
-     * first region went to the table. @type {Int32Array | null} */
+     * first region went to the table. @type {Uint8Array | null} */
     let offRun = null;
     let cameHome = 0;
     const lookHome = ()=>{
-        offRun ??= new Int32Array(Math.ceil(frameTableOf(memory, layout).length / 32));
+        offRun ??= new Uint8Array(Math.ceil(frameTableOf(memory, layout).length / 8));
         cameHome += framesHome(memory, layout, offRun);
     };
     /** The running regions to be formed flat again, each in the place of the one that runs. */

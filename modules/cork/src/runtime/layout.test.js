@@ -170,7 +170,7 @@ test('the frames come home since the last look are told, for a look makes nothin
         [()=>RUN.runBase + FRAME_CHECK + FRAME_CLOSED, frame=>frame >= runFrames],
         [frame=>nullFrame - frame * 0x10000 + FRAME_CHECK + FRAME_TRIMMED, ()=>true],
     ]);
-    const off = new Int32Array(Math.ceil(frames / 32));
+    const off = new Uint8Array(Math.ceil(frames / 8));
     const lies = new Uint8Array(frames);
     for (let look = 0; look < 40; look++)
     {
