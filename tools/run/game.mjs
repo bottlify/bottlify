@@ -77,6 +77,7 @@ import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise
     workerSnapshots } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
+import { describeModules, watchModules } from '../lib/wasm-modules.mjs';
 import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
     from '../lib/memory-dump.mjs';
 import { takeTab } from '../lib/take-tab.mjs';
@@ -148,6 +149,7 @@ const REPO_ROOT = resolve(TOOL_ROOT, '..', '..');
  *   /move?x=&y=              the pointer moved there
  *   /key?code=Enter&hold=MS  a key press, by KeyboardEvent.code
  *   /eval?js=EXPR            an expression's value in the page (window.__bottlify__)
+ *   /modules                 the wasm modules each thread holds, now and collected (--modules);
  *   /memory                  every browser process's memory by allocator (memory-dump.mjs);
  *                            writes the trace, answers its path and the report's lines
  *   /snapshot                every worker's heap as a snapshot file, one at a time,
@@ -159,6 +161,7 @@ const REPO_ROOT = resolve(TOOL_ROOT, '..', '..');
  * @param {{ shot: () => Promise<string | null>, frames: (count: number) => Promise<string>,
  *     evaluate: (expression: string) => Promise<any>,
  *     snapshots: () => Promise<{ url: string, path: string }[] | string>,
+ *     modules: () => Promise<string[]>,
  *     memory: () => Promise<{ path: string, lines: string[] }>,
  *     draws: (seconds: number) => Promise<string[]> }} page
  */
@@ -196,6 +199,7 @@ function serveControl(port, page){
         stop: ()=>page.evaluate('window.__bottlify__.stop()'),
         snapshot: ()=>page.snapshots(),
         memory: ()=>page.memory(),
+        modules: ()=>page.modules(),
         draws: query=>page.draws(Number(query.get('seconds') ?? 10)),
     };
     const server = createServer((request, response)=>{
@@ -215,7 +219,7 @@ function serveControl(port, page){
     });
     server.listen(port, '127.0.0.1');
     console.log(`  control: http://127.0.0.1:${port}/ (shot frames click move key eval stop`
-        + ' snapshot memory draws)');
+        + ' snapshot memory modules draws)');
     return server;
 }
 const PACKAGE_DIR = join(REPO_ROOT, 'modules', 'core');
@@ -432,6 +436,9 @@ function parse(argv){
         copiesFrom: number('--copies-from', 0),
         // Each compared with what it writes over: how many changed nothing. Slower still.
         copiesSame: argv.includes('--copies-same'),
+        // At each of these seconds the wasm modules each thread holds, and once collected.
+        modules: argv.includes('--modules')
+            ? String(argv[argv.indexOf('--modules') + 1]).split(',').map(Number) : [],
         // Walk once while the workers live, or at the end if no time was given.
         heapWalk: argv.includes('--heap-walk') ? number('--heap-walk', 0) || 0 : null,
         // And every buffer the workers make, whatever its bytes are (`copy-probe.mjs`).
@@ -2534,6 +2541,16 @@ function describe(result, context, calls, symbols){
             say(`    ${row.count} x ${row.size} bytes  ${row.site}`);
         }
     }
+    for (const { at, looked } of result.wasmModules ?? [])
+    {
+        say('');
+        say(`  at ${at} s:`);
+        for (const line of typeof looked === 'string'
+            ? [`wasm modules by thread: not measured (${looked})`] : describeModules(looked))
+        {
+            say(`  ${line}`);
+        }
+    }
     if (result.copies)
     {
         say('');
@@ -2941,6 +2958,7 @@ export async function game(options){
         const copies = options.copies
             ? await watchCopies(cdp, sessionId, { allocations: options.allocations,
                 same: options.copiesSame }) : null;
+        const modules = options.modules.length > 0 ? await watchModules(cdp, sessionId) : null;
         /** When the copies are counted from, by the clock the presents are told in. */
         let copiesSince = 0;
         const copiesTimer = copies && options.copiesFrom > 0 ? setTimeout(async()=>{
@@ -3003,6 +3021,14 @@ export async function game(options){
             dumping = taken.then(()=>undefined);
             tabTaken = taken;
         }, options.tab * 1000) : null;
+        /** @type {Map<number, Promise<any>>} */
+        const modulesLooked = new Map();
+        const moduleTimers = options.modules.map(at=>setTimeout(()=>{
+            const looked = dumping.then(()=>modules?.look())
+                .catch(e=>String(e?.message ?? e));
+            dumping = looked.then(()=>undefined);
+            modulesLooked.set(at, looked);
+        }, at * 1000));
         const memoryTimers = options.memoryDumps.map(at=>setTimeout(()=>{
             const dumped = dumping.then(()=>dumpMemory(cdp, memoryTrace(), page))
                 .catch(e=>`not measured: ${e?.message ?? e}`);
@@ -3364,6 +3390,7 @@ export async function game(options){
                     const path = memoryTrace();
                     return { path, lines: memoryLines(await dumpMemory(cdp, path, page)) };
                 },
+                modules: async()=>describeModules(await modules?.look()),
                 snapshots: async()=>{
                     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
                     return workerSnapshots(profiler, index=>join(REPORTS_DIR,
@@ -3409,6 +3436,9 @@ export async function game(options){
             result = await readResult(cdp, sessionId, options.waitMs + RESULT_GRACE_MS,
                 ()=>crashed);
             result.answeredAfterMs = Date.now() - startedAt;
+            moduleTimers.forEach(clearTimeout);
+            result.wasmModules = await Promise.all(options.modules.map(async at=>({ at,
+                looked: await modulesLooked.get(at) ?? 'the run ended first' })));
             if (copies !== null)
             {
                 if (options.heapWalk !== null)

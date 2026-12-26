@@ -1816,6 +1816,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 
 ### `gates/`
 
+- [`gates/wasm-modules-gate.mjs`](gates/wasm-modules-gate.mjs) - Does the count of wasm modules each thread holds (game.mjs --modules) say what two workers are known to hold, as it stands and once collected? (`npm run cdp:modules`)
 - [`gates/all.mjs`](gates/all.mjs) - Do all gates in a real browser pass, one after another, each within its time? The one list of them (`npm run cdp:all [-- NAME...]`)
 - [`gates/probe.mjs`](gates/probe.mjs) - Does a browser, a page and a worker answer? (CI) (`npm run cdp:probe`)
 - [`gates/triangle.mjs`](gates/triangle.mjs) - Does a guest program's draw reach the screen, four pixels exact? (`node tools/gates/triangle.mjs [--glsl]`)
@@ -1986,6 +1987,8 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/server.mjs`](lib/server.mjs) - A static server for the pages, the sources and a bundle
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
+- [`lib/wasm-modules.mjs`](lib/wasm-modules.mjs) - How many wasm modules and instances, of how many bytes, does each thread of a page hold, as it stands and once collected? (`node tools/run/game.mjs <bundle> --worker --coi --modules S`)
+- [`lib/realm-probe.mjs`](lib/realm-probe.mjs) - How does a script get into every thread of a page before its own runs? (`import { probeRealms } from '../lib/realm-probe.mjs'`)
 - [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, and by the frame in a window of play, for game.mjs --copies, --copies-from and --allocations
 - [`lib/indices-past.mjs`](lib/indices-past.mjs) - How many draws by index of a capture reach past their vertices, and how many good ones Safari drops after them (`graphics-replay.mjs --indices`)
 - [`lib/gpu-trace.mjs`](lib/gpu-trace.mjs) - What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)

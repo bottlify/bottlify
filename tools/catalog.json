@@ -1240,6 +1240,15 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/gates/wasm-modules-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the count of wasm modules each thread holds (game.mjs --modules) say what two workers are known to hold, as it stands and once collected?",
+   "command": "npm run cdp:modules",
+   "tests": []
+  },
+  {
    "path": "tools/gates/all.mjs",
    "category": "gates",
    "kind": "gate",
@@ -3077,6 +3086,25 @@
    "tests": [
     "tools/lib/profile.test.js"
    ]
+  },
+  {
+   "path": "tools/lib/wasm-modules.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": true,
+   "question": "How many wasm modules and instances, of how many bytes, does each thread of a page hold, as it stands and once collected?",
+   "command": "node tools/run/game.mjs <bundle> --worker --coi --modules S",
+   "tests": [
+    "tools/lib/wasm-modules.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/realm-probe.mjs",
+   "category": "lib",
+   "kind": "library",
+   "question": "How does a script get into every thread of a page before its own runs?",
+   "command": "import { probeRealms } from '../lib/realm-probe.mjs'",
+   "tests": []
   },
   {
    "path": "tools/lib/copy-probe.mjs",
