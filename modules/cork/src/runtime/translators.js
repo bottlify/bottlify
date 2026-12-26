@@ -127,8 +127,21 @@ export function createTranslators(state){
         && (translators.length > 0 || settings.translators === 0);
     /** How often work that waits for a translator was passed over for want of one. */
     let wanted = 0;
+    let wantedSince = NaN;
     const wantTranslator = ()=>{
         wanted++;
+        if (Number.isNaN(wantedSince))
+        {
+            wantedSince = performance.now();
+        }
+    };
+    /** How long work has waited for a translator to be there: in all, and the longest of them,
+     * the one that waits now with them. */
+    const translatorWaits = ()=>{
+        const { ms, longestMs, times } = counts.noTranslator;
+        const now = Number.isNaN(wantedSince) ? 0 : performance.now() - wantedSince;
+        return { ms: ms + now, longestMs: Math.max(longestMs, now),
+            times: times + (now > 0 ? 1 : 0) };
     };
     /** What a host's pool lends by, as it rises: the milliseconds emitted here, and the times
      * work waited - it emits nothing, and the pool took the last one back as idle. */
@@ -309,11 +322,13 @@ export function createTranslators(state){
     };
     /** The room the largest of a batch needs. @param {Pending} pending
      * @param {{ jobs: { entry: number }[] }} relink */
-    const rustNeedOf = ({ metas = [] }, { jobs })=>{
+    const rustNeedOf = ({ metas }, { jobs })=>{
+        const formed = metas?.length ?? 0;
         let most = 0;
-        for (let i = 0; rustNeeds.size > 0 && i < metas.length + jobs.length; i++)
+        for (let i = 0; rustNeeds.size > 0 && i < formed + jobs.length; i++)
         {
-            const { entry } = i < metas.length ? metas[i].region : jobs[i - metas.length];
+            const { entry } = metas !== undefined && i < formed ? metas[i].region
+                : jobs[i - formed];
             most = Math.max(most, rustNeeds.get(entry) ?? 0);
         }
         return most;
@@ -691,6 +706,8 @@ export function createTranslators(state){
                     settings.onLoss?.(`the emitter in Rust did not load: ${data.noRust}`);
                 }
                 translator.ready = true;
+                counts.noTranslator = translatorWaits();
+                wantedSince = NaN;
                 // What waited for it goes now.
                 rt.sendNext();
                 return;
@@ -819,6 +836,7 @@ export function createTranslators(state){
         translatorReady,
         translatorLoading,
         translatorComes,
+        translatorWaits,
         wantTranslator,
         translatorDemand,
         batchesOut,
