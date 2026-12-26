@@ -289,7 +289,7 @@ flowchart TB
   read them back from the device (`readBlocks`, the caller waiting as for `glReadPixels`), and a
   `glCompressedTexSubImage2D` rectangle goes up as blocks of its own (`blockWrites`). On a
   device with ASTC and no BC the blocks go up as ASTC's, made a row at a time in the staging
-  buffer (`webgpu/internal/astc.js`, Direct3D 7 to 9's too), and are kept here: they would not
+  buffer (`webgpu/internal/astc.js`, Direct3D 7 to 11's too), and are kept here: they would not
   read back as the program's.
   A level asked for in an S3TC format and given whole as texels (`glTexImage2D`) is compressed on
   the way up, as a driver does it: a compute pass (`webgpu/internal/block-encoder.js`) reads the
@@ -378,6 +378,11 @@ flowchart TB
   reaches the graphics thread in parts while the program builds it - only where no routine
   holds the device's lock then: one may be stopped on a held page that the engine's thread
   would answer only after the wait gave up.
+  With a graphics worker the engine's own device makes no call of the ring that only sets a render,
+  stage or sampler state, a matrix or shader constants: it lays the values down in the ring's order
+  and makes one call a state when something there may read them, a getter that reaches the host, a
+  state block, a reset (`d3d8/owed-states.js`). The states a draw reads there, the fill and shade
+  modes and the scissor's switch, are set at once.
   With several executors the routine and the host may run on different cores, and a host that
   reorders stores (arm64) may show one core's stores to another out of order. So a routine
   lets the device's lock go with a locked instruction and publishes a record's length, its last

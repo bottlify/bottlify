@@ -3664,6 +3664,48 @@ test('a draw through a geometry shader past the room between the passes is drawn
     assert.match(code, /primitiveId = gsPrim \+ gsParams\.primitiveBase;/);
 });
 
+test('the pass that runs a vertex shader before a geometry shader binds the buffer it reads, at'
+    + ' every draw its own', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [1, 0, 0, 1]);
+    /** @type {{ shader?: any, resource?: any }} */
+    const out = {};
+    const moved = assemble({
+        kind: SHADER_KIND.VERTEX,
+        inputs: [{ name: 'POSITION', register: 0 }],
+        outputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 }],
+        instructions: [dclConstantBuffer(0, 1), dclInput(v(0)),
+            dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), mov(o(0), cb(0, 0)), ret()],
+    });
+    assert.equal(device.CreateVertexShader(moved, out), S_OK);
+    device.VSSetShader(out.shader);
+    assert.equal(device.CreateGeometryShader(triangleGeometryShader(), out), S_OK);
+    device.GSSetShader(out.shader);
+    const buffers = [32, 48].map(ByteWidth=>{
+        assert.equal(device.CreateBuffer({ ByteWidth, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags: D3D10_BIND.CONSTANT_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
+        null, out), S_OK);
+        return out.resource;
+    });
+    for (const buffer of buffers)
+    {
+        device.VSSetConstantBuffers(0, [buffer]);
+        device.Draw(3, 0);
+    }
+    await h.present();
+    assert.deepEqual(h.gpu.errors, []);
+    assert.deepEqual(h.divergences, []);
+    const runs = h.gpu.of('dispatchWorkgroups').filter((/** @type {any} */ call)=>
+        call.pipeline.descriptor.label.startsWith('d3d11:vs-geometry#'));
+    assert.equal(runs.length, 2);
+    const bound = h.gpu.of('createBindGroup').filter((/** @type {any} */ call)=>
+        /^d3d11:vs-geometry#.*:0$/.test(call.descriptor.layout.descriptor.label))
+        .map((/** @type {any} */ call)=>call.descriptor.entries[0].resource.buffer.descriptor.label);
+    assert.deepEqual(bound.map((/** @type {string} */ label)=>/buffer#(\d+)/.exec(label)?.[1]),
+        ['32', '48'], 'each draw\'s own buffer');
+});
+
 test('draws through a geometry shader write their uniforms in place, a backing a'
     + ' frame', async()=>{
     const h = harness();
