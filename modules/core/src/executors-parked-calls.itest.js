@@ -172,12 +172,12 @@ async function runsWell(app, launchedTables = null){
         const code = (await app.run({ timeoutMs: 60_000 })) >>> 0;
         assert.notEqual(code, MIXED, 'a thread came back with registers not its own');
         assert.equal(code, WELL, 'every round counted');
-        const tables = await app.diagnostics();
-        /** @type {any} */
-        const kernel = launchedTables?.('kernel', true) ?? (Array.isArray(tables) ? tables : [])
-            .find(table=>table.name === 'kernel')?.metrics;
-        assert.deepEqual(kernel?.mixedParks, [],
-            'no call parked with another thread\'s registers');
+        // The launched program's as it ended, its lists by their length: what was last asked for
+        // while it ran would not say of a call parked wrong after it.
+        const parked = launchedTables ? launchedTables('kernel')?.mixedParks
+            : (await app.diagnostics()).find((/** @type {any} */ table)=>
+                table.name === 'kernel')?.metrics.mixedParks.length;
+        assert.equal(parked, 0, 'calls parked with another thread\'s registers');
     }
     finally
     {
