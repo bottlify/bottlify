@@ -14,49 +14,55 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
+import { threadsProgram } from '../../../tools/fixtures/threads-program.mjs';
 
-/** Runs a program to its end; what its translators' emitters told, nothing where none had answered.
- * @param {string} name @param {number} checks  the lines it prints at least
- * @param {true | 'alone'} emitRust */
-async function toldOf(name, checks, emitRust){
-    const app = await createApp({ executable: new Uint8Array(await readFile(
-        new URL(`../test/fixtures/${name}.exe`, import.meta.url))), windows: 'winxp',
-    cpu: { cores: 1 }, cork: { config: { emitRust, hotThreshold: 2, worker: true } } });
-    try
-    {
-        /** @type {string[]} */
-        const output = [];
-        app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
-            output.push(text));
-        assert.equal(await app.run({ timeoutMs: 100_000 }), 0, output.join(''));
-        assert.ok(output.join('').split('\r\n').filter(Boolean).length >= checks);
-        const { metrics } = (await app.diagnostics()).find(
-            (/** @type {{ name: string }} */ layer)=>layer.name === 'cpu');
-        return metrics.cork.emitters;
-    }
-    finally
-    {
-        await app.dispose();
-    }
-}
+/** @param {Uint8Array} executable @param {true | 'alone'} emitRust */
+const appOf = (executable, emitRust)=>createApp({ executable, windows: 'winxp',
+    imagePath: 'C:\\program.exe', cpu: { cores: 1 },
+    cork: { config: { emitRust, hotThreshold: 2, worker: true } } });
 
-for (const [name, checks] of /** @type {const} */ ([['cxxeh', 1], ['textforms', 1],
-    ['vcthreads', 23]]))
+/** What the emitters of an app's translators have told, nothing where none has answered yet.
+ * @param {any} app */
+const toldBy = async app=>(await app.diagnostics()).find((/** @type {{ name: string }} */ layer)=>
+    layer.name === 'cpu').metrics.cork.emitters;
+
+/** @param {any} emitters */
+const leftForming = emitters=>Object.keys(emitters?.why ?? {})
+    .filter(why=>why.startsWith('forming'));
+
+for (const emitRust of /** @type {const} */ ([true, 'alone']))
 {
-    for (const emitRust of /** @type {const} */ ([true, 'alone']))
+    test(`the Rust forms what a program's translators are asked for (${emitRust})`,
+        { timeout: 120_000 }, async t=>{
+            // It runs till it is stopped, however long its translators take to load.
+            const app = await appOf(threadsProgram({ rounds: 0x7fffffff, threads: 3,
+                turns: 16 * 4096 }), emitRust);
+            t.after(()=>app.dispose());
+            app.run({ maxTurns: Infinity }).catch(()=>{});
+            let emitters;
+            while (!(emitters?.formed.regions > 0))
+            {
+                await new Promise(resolve=>setTimeout(resolve, 20));
+                emitters = await toldBy(app);
+                assert.deepEqual(leftForming(emitters), [], 'left to the JavaScript');
+            }
+            t.diagnostic(JSON.stringify(emitters));
+        });
+    for (const [name, checks] of /** @type {const} */ ([['cxxeh', 1], ['textforms', 1],
+        ['vcthreads', 23]]))
     {
-        test(`${name}: the Rust forms all its translators are asked for (${emitRust})`,
+        test(`${name}: does what it does with what the Rust forms (${emitRust})`,
             { timeout: 120_000 }, async t=>{
-                // The shorter of them may end before a translator has loaded.
-                let emitters;
-                for (let runs = 0; runs < 20 && emitters === undefined; runs++)
-                {
-                    emitters = await toldOf(name, checks, emitRust);
-                }
-                t.diagnostic(JSON.stringify(emitters));
-                assert.ok(emitters?.formed.regions > 0, 'none was formed by the Rust');
-                assert.deepEqual(Object.keys(emitters.why).filter(why=>why.startsWith('forming')),
-                    [], 'left to the JavaScript');
+                const app = await appOf(new Uint8Array(await readFile(
+                    new URL(`../test/fixtures/${name}.exe`, import.meta.url))), emitRust);
+                t.after(()=>app.dispose());
+                /** @type {string[]} */
+                const output = [];
+                app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
+                    output.push(text));
+                assert.equal(await app.run({ timeoutMs: 100_000 }), 0, output.join(''));
+                assert.ok(output.join('').split('\r\n').filter(Boolean).length >= checks);
+                assert.deepEqual(leftForming(await toldBy(app)), [], 'left to the JavaScript');
             });
     }
 }
