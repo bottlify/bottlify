@@ -413,6 +413,38 @@ test('a record is written where the process made room, though this thread sees t
         assert.deepEqual(store.getNow('module'), MODULE);
     });
 
+test('a record written over while its first writing is on its way is kept as written last',
+    async t=>{
+        const made = await testCache();
+        const store = createCacheTranslationStore({
+            reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+            under: prefix=>made.keeper.under(prefix),
+        }, 'over', recordFrames);
+        t.after(()=>store.close());
+        const { client } = linked(answerStoreAsks({ store, space: made.space(STORE_SPACE),
+            failed: detail=>assert.fail(detail) }));
+        client.join(made.join(), sharedRecords(store, made.join()));
+        /** Which version the store has once it is that or time is up: 0 for none.
+         * @param {number} wanted */
+        const kept = async wanted=>{
+            const version = ()=>1 + versions.findIndex(one=>
+                Buffer.from(store.getNow('region') ?? []).equals(one));
+            for (let turn = 0; turn < 200 && version() !== wanted; turn++)
+            {
+                await new Promise(resolve=>setTimeout(resolve, 1));
+            }
+            return version();
+        };
+        const versions = [1, 2, 3, 4].map(k=>MODULE.map(byte=>byte ^ k));
+        // A region made again in a better way, twice, before the process answered the first.
+        await Promise.all([0, 1, 2].map(k=>client.store.put('region', versions[k])));
+        assert.equal(await kept(3), 3);
+        assert.equal(store.stats().puts, 2, 'the one between went nowhere');
+        // Nothing waits: the next is written as the first was.
+        await client.store.put('region', versions[3]);
+        assert.equal(await kept(4), 4);
+    });
+
 test('two executors asking room for one record: one writes it, the other is told it is under way',
     async t=>{
         const made = await testCache();
