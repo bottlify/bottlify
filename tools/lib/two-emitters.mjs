@@ -78,7 +78,7 @@ export function layoutsOf(bits){
 }
 
 /** As a run has them, which each of `OPTION_SETS` changes something of. */
-const USUAL = { hash: true, callReturn: true, looseStacks: true, trapPort: 0xb077,
+export const USUAL = { hash: true, callReturn: true, looseStacks: true, trapPort: 0xb077,
     memory: { shared: true, maxPages: 65536 } };
 
 /** @type {Options[]} */
@@ -386,7 +386,17 @@ export function compareEmitters(one, other, batches, { most = 10, watch = new Wa
     for (const batch of batches)
     {
         const answered = answerOf(one, batch, watch);
-        const found = answersDiffer(answered, answerOf(other, batch));
+        const theirs = answerOf(other, batch);
+        const found = answersDiffer(answered, theirs);
+        // Alike and wrong is wrong: a module no engine takes loses every region of its batch.
+        for (const [whose, { built }] of /** @type {const} */ ([['first', answered],
+            ['other', theirs]]))
+        {
+            if (built !== null && !valid(built.module))
+            {
+                found.push(`the ${whose}'s module is not valid: ${faultOf(built.module)}`);
+            }
+        }
         counts.batches++;
         if ((answered.built === null) !== (batch.throws === true))
         {
@@ -419,6 +429,18 @@ export function compareEmitters(one, other, batches, { most = 10, watch = new Wa
 
 /** @param {Uint8Array} module  in shared memory, which an engine may not read one from */
 const valid = module=>WebAssembly.validate(Uint8Array.from(module));
+
+/** @param {Uint8Array} module */
+function faultOf(module){
+    try
+    {
+        new WebAssembly.Module(Uint8Array.from(module));
+        return 'nothing';
+    }
+    catch (e){
+        return /** @type {Error} */ (e).message;
+    }
+}
 
 /**
  * What an emitter answers where its room runs out: each row as with room enough, or a refusal;

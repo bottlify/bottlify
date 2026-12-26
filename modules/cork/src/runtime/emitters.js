@@ -11,7 +11,7 @@
 
 /** The bytes a worker's emitter lies in, and the most its tables are lent at once. They are the
  * program's memory, so more is lent only to a batch that lacks it, until its end
- * (`lent-ranges.js`): 200 KB are the emitter's own, its tables take up to 544 KB for a region of
+ * (`lent-ranges.js`): 230 KB are the emitter's own, its tables take up to 544 KB for a region of
  * the corpus and 8.4 MB for one of 16,200 instructions, about as many as fit a region. */
 export const RUST_BYTES = 1 << 20, RUST_MOST = 16 << 20;
 

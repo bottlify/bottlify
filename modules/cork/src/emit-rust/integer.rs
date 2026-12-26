@@ -106,9 +106,7 @@ impl Emitter<'_> {
                 self.refuse(Refused::NoLowering);
             }
             OUT => {
-                let edx = self.register(2);
-                self.b.get(edx);
-                self.narrow();
+                self.push_register(2);
                 self.b.i32(0xffff).op(op::AND).i32(self.cfg.trap_port as i32).op(op::NE);
                 self.open_if(name::ANY, EMPTY);
                 self.exit_before(exit::UNTRANSLATED, 0);
