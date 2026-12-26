@@ -25,18 +25,24 @@ const HOST_ANSWER_TICKS = 64;
 const SHORT_LOOK_TICKS = 4;
 
 /**
- * One run looks for one answer at a time. Remember the call across
- * microtasks since the answer itself can take its name off the stack.
- * The loop awaits each tick directly.
+ * Whether a slice that ended on a host call looks for its answer again after `ticks` microtasks.
+ * The call is remembered: its answer can take its name off the stack. A run that ends gives its
+ * threads' records back, and is asked nothing. The loop awaits a settled promise at each look and
+ * once after: in Chrome 22 bytes, a promise made for the look 145 (node 24: 200 and 96).
  *
  * @param {{ hostCallOf: (thread: any) => string, answeredOutside: (call: string) => boolean,
  *     noteAnswer: (call: string, fromOutside: boolean) => void }} bridge
+ * @param {() => boolean} ended  whether the run is over
  * @returns {(thread: { awaitingHost?: boolean }, ticks: number) => boolean}
  */
-export function lookingForAnswer(bridge){
+export function lookingForAnswer(bridge, ended){
     let call = '';
     let limit = 0;
     return (thread, ticks)=>{
+        if (ended())
+        {
+            return false;
+        }
         if (ticks === 0)
         {
             call = bridge.hostCallOf(thread);
@@ -48,43 +54,6 @@ export function lookingForAnswer(bridge){
         }
         bridge.noteAnswer(call, thread.awaitingHost === true);
         return false;
-    };
-}
-
-/**
- * A slice that ended on a host call waits here for its answer, as long as `lookingForAnswer`
- * says: how many microtasks it took. One promise is awaited, its ticks microtasks of one function:
- * an await is 199 bytes of garbage, such a tick 31 (node 24), and each round looks so. A run that
- * ends gives its threads' records back: the look is over with it, and asks the thread nothing.
- *
- * @param {Parameters<typeof lookingForAnswer>[0]} bridge
- * @param {() => boolean} ended  whether the run is over
- * @returns {(thread: { awaitingHost?: boolean }) => Promise<number>}
- */
-export function answerSoon(bridge, ended){
-    const looking = lookingForAnswer(bridge);
-    /** @type {{ awaitingHost?: boolean }} */
-    let thread;
-    /** @type {(ticks: number) => void} */
-    let settle;
-    let ticks = 0;
-    const look = ()=>{
-        if (!ended() && looking(thread, ticks))
-        {
-            ticks++;
-            queueMicrotask(look);
-            return;
-        }
-        settle(ticks);
-    };
-    const begin = (/** @type {typeof settle} */ resolve)=>{
-        settle = resolve;
-        look();
-    };
-    return ran=>{
-        thread = ran;
-        ticks = 0;
-        return new Promise(begin);
     };
 }
 

@@ -18,7 +18,7 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, idleWait,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
 } from './run-waits.js';
 import { HOST_MS, hostNow, readHost } from '../system/host-clock.js';
 import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
@@ -274,7 +274,7 @@ export function processController(deps){
             /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
              * @type {number} */
             let wake;
-            const answered = answerSoon(bridge, wasDisposed);
+            const looking = lookingForAnswer(bridge, wasDisposed);
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -652,7 +652,14 @@ export function processController(deps){
                     if (step.ran?.awaitingHost)
                     {
                         const { ran } = step;
-                        const ticks = await answered(ran);
+                        let ticks = 0;
+                        while (looking(ran, ticks))
+                        {
+                            ticks++;
+                            await SETTLED;
+                        }
+                        // What goes on by the answer has a microtask before the loop does.
+                        await SETTLED;
                         if (wasDisposed())
                         {
                             continue;

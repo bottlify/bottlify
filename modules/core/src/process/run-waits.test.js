@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMessageQueue } from '../layers/win32/user32/messages.js';
-import { answerSoon, runDeadlines } from './run-waits.js';
+import { answered } from './run-waits.fixture.js';
+import { lookingForAnswer, runDeadlines } from './run-waits.js';
 
 /** The machine's deadlines over the window half's own queue, at a time the test sets. */
 function machine(){
@@ -65,11 +66,90 @@ test('a look for an answer is over with the run, and asks nothing of a record gi
             asked++;
             return true;
         } };
-        const answered = answerSoon({ hostCallOf: ()=>'a call', answeredOutside: ()=>false,
+        const looking = lookingForAnswer({ hostCallOf: ()=>'a call', answeredOutside: ()=>false,
             noteAnswer: ()=>assert.fail('nothing was answered') }, ()=>ended);
-        const looking = answered(thread);
+        const look = answered(looking, thread);
         await Promise.resolve();
         assert.ok(asked > 0, 'it looks while the run goes on');
         ended = true;
-        await looking;
+        await look;
+    });
+
+const SETTLED = Promise.resolve();
+
+/** The look as one promise and microtasks of one function: the order the loop's own is held to.
+ * @param {ReturnType<typeof lookingForAnswer>} looking @param {{ awaitingHost?: boolean }} thread
+ * @returns {Promise<number>} */
+const byOnePromise = (looking, thread)=>new Promise(settle=>{
+    let ticks = 0;
+    const look = ()=>{
+        if (looking(thread, ticks))
+        {
+            ticks++;
+            queueMicrotask(look);
+            return;
+        }
+        settle(ticks);
+    };
+    look();
+});
+
+test('each look for an answer, and the loop after it, comes at the microtask it always did',
+    async()=>{
+        /** What happens at each microtask, the answer coming at `at`, the run ending at `end`.
+         * @param {typeof answered | null} how  null: in place, as the run loop does
+         * @param {number} at @param {number} end
+         * @param {boolean} outside */
+        const told = async(how, at, end, outside)=>{
+            /** @type {string[]} */
+            const said = [];
+            const thread = { awaitingHost: true };
+            let now = 0;
+            let over = false;
+            const looking = lookingForAnswer({ hostCallOf: ()=>'a call',
+                answeredOutside: ()=>outside,
+                noteAnswer: (_, late)=>said.push(`${now}: noted ${late}`) }, ()=>over);
+            const beside = (async()=>{
+                for (; now < 70; now++)
+                {
+                    thread.awaitingHost &&= now !== at;
+                    over ||= now === end;
+                    await Promise.resolve();
+                }
+            })();
+            const look = (/** @type {{ awaitingHost?: boolean }} */ one, /** @type {number} */ tick)=>{
+                said.push(`${now}: look ${tick}`);
+                return looking(one, tick);
+            };
+            let ticks = 0;
+            if (how !== null)
+            {
+                ticks = await how(look, thread);
+            }
+            else
+            {
+                while (look(thread, ticks))
+                {
+                    ticks++;
+                    await SETTLED;
+                }
+                await SETTLED;
+            }
+            said.push(`${now}: on after ${ticks}`);
+            await beside;
+            return said;
+        };
+        for (const outside of [false, true])
+        {
+            for (let at = 0; at <= 66; at++)
+            {
+                for (const end of [-1, at - 1, at, 3])
+                {
+                    const was = await told(byOnePromise, at, end, outside);
+                    assert.ok(was.length >= 2);
+                    assert.deepEqual(await told(null, at, end, outside), was);
+                    assert.deepEqual(await told(answered, at, end, outside), was);
+                }
+            }
+        }
     });
