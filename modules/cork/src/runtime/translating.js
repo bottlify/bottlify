@@ -22,7 +22,8 @@ import { framing } from './record-frame.js';
 import { relinkBatchBy } from './emit-jobs.js';
 import { formBatchBy } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
-import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
+import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf, weighModule }
+    from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 
 /**
@@ -146,6 +147,7 @@ function connection(emitting, send, loan = null){
     /** @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
+     *     bytes?: number,
      *     from?: StoredWanted,
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null, keeps?: boolean,
@@ -212,6 +214,7 @@ function connection(emitting, send, loan = null){
             // A stored module, compiled on the engine's side of the store's read.
             send({ compile: data.compile, ...workspace === null ? {}
                 : aheadHere(data.module, workspace.memory, layout, data.ahead ?? []) }, []);
+            weighModule(data.bytes ?? 0);
             ring();
             return;
         }

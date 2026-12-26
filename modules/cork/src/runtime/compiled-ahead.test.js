@@ -116,3 +116,48 @@ for (const [name, bits, layoutOf, options] of LAYOUTS)
             assert.ok(firstCalls.largest < LARGE);
         });
 }
+
+/** A translator's thread, which makes no garbage of its own: how many modules it was handed
+ * and let go it still has. */
+const COMPILER_THREAD = `
+    const { workerData, parentPort } = require('worker_threads');
+    const seen = [];
+    parentPort.on('message', async module=>{
+        const { compileFunctions, weighModule } = await import(workerData.from);
+        if (module === null)
+        {
+            parentPort.postMessage(seen.filter(one=>one.deref() !== undefined).length);
+            return;
+        }
+        compileFunctions(module, workerData.memory, workerData.layout, ['r0']);
+        weighModule(workerData.bytes);
+        seen.push(new WeakRef(module));
+        parentPort.postMessage(0);
+    });`;
+
+test('a thread that compiles ahead lets the modules go: as many as pass, few are held', async()=>{
+    const layout = placedLayout(plain());
+    const memory = new WebAssembly.Memory({ initial: 2048, maximum: 65536, shared: true });
+    const jobs = [...corpus(32, 24, 60)].slice(0, 12).map(({ code, at, entry })=>({
+        region: formRegion(address=>code[address - at] ?? 0xf4, entry, { maxBlocks: 128 }),
+        entryTop: 0, checked: true, copies: true }));
+    const { module: made } = emitBatch(jobs, layout, HOST, { hash: true, callReturn: true,
+        memory: { shared: true, maxPages: 65536 } });
+    const worker = new Worker(COMPILER_THREAD, { eval: true, workerData: { memory, layout,
+        bytes: made.length, from: new URL('./compiled-ahead.js', import.meta.url).href } });
+    const ask = (/** @type {unknown} */ asked)=>new Promise(resolve=>{
+        worker.once('message', resolve);
+        worker.postMessage(asked);
+    });
+    const MODULES = 600;
+    for (let k = 0; k < MODULES; k++)
+    {
+        // A module of its own each: the engine has one for the same bytes. A custom section.
+        const own = Uint8Array.from([...made, 0, 4, 1, 120, k & 0xff, k >> 8]);
+        await ask(new WebAssembly.Module(own));
+    }
+    const held = /** @type {number} */ (await ask(null));
+    await worker.terminate();
+    // Collected each 110 or so of 33 KB; with no weight told 249 to 320 were held.
+    assert.ok(held < 200, `${held} held of ${MODULES}`);
+});

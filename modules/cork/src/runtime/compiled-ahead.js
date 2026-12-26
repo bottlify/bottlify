@@ -142,6 +142,21 @@ export function compileFunctions(module, memory, layout, names){
     return compiled;
 }
 
+/** What a module handed over weighs to the thread's collector, for each byte of it, and at most. */
+const WEIGHT = 16, MOST_WEIGHT = 32 << 20;
+
+/**
+ * Has this thread's collector run as modules pass through it. A thread that makes no garbage
+ * collects none, and holds each module it was handed, with its machine code, long after the
+ * engine let it go; a module's own weight V8 does not count here. Room asked for and dropped is
+ * counted, and costs none: nothing touches it.
+ *
+ * @param {number} bytes  the module's
+ */
+export function weighModule(bytes){
+    return new ArrayBuffer(Math.min(bytes * WEIGHT, MOST_WEIGHT)).byteLength;
+}
+
 /** @param {(...params: any[]) => unknown} fn @param {any[]} params */
 function traps(fn, params){
     try

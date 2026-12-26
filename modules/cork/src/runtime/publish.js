@@ -752,7 +752,7 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(compiledFirst(waiting, compiled, large), covers);
+            publishLater(compiledFirst(waiting, compiled, large, batch.module.length), covers);
         }
         else
         {
@@ -959,7 +959,7 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(compiledFirst(waiting, compiled, large));
+            publishLater(compiledFirst(waiting, compiled, large, batch.module.length));
         }
     };
 
@@ -969,9 +969,9 @@ export function createPublish(state, onPublished){
      * the next batch: the functions go one by one, each to a translator free by then.
      *
      * @param {Waiting[]} waiting @param {WebAssembly.Module | null} compiled
-     * @param {string[]} large
+     * @param {string[]} large @param {number} bytes  the module's
      */
-    const compiledFirst = (waiting, compiled, large)=>{
+    const compiledFirst = (waiting, compiled, large, bytes)=>{
         const those = new Set(compiled === null ? [] : large);
         const held = waiting.filter(({ words, at })=>those.has(exportOf(words, at)));
         if (compiled === null || held.length === 0)
@@ -986,18 +986,18 @@ export function createPublish(state, onPublished){
             entry.keep = undefined;
         }
         counts.waitedCompiled += held.length;
-        publishCompiled(held, compiled).catch(()=>{});
+        publishCompiled(held, compiled, bytes).catch(()=>{});
         return waiting.filter(one=>!uncompiled.has(one));
     };
 
-    /** @param {Waiting[]} held @param {WebAssembly.Module} module */
-    const publishCompiled = async(held, module)=>{
+    /** @param {Waiting[]} held @param {WebAssembly.Module} module @param {number} bytes */
+    const publishCompiled = async(held, module, bytes)=>{
         // One made anew answers for its addresses meanwhile; a running one does already.
         const covers = held.map(({ one, relink })=>(relink === undefined
             ? cover(coverKeys([one])) : []));
         for (let i = 0; i < held.length; i++)
         {
-            await rt.compiledAhead(module, [exportOf(held[i].words, held[i].at)]);
+            await rt.compiledAhead(module, [exportOf(held[i].words, held[i].at)], bytes);
             uncompiled.delete(held[i]);
             publishLater([held[i]], covers[i]);
         }
@@ -1158,7 +1158,7 @@ export function createPublish(state, onPublished){
                 ? turning(WebAssembly.compile(
                     /** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
                 : bytes.start())
-                .then(module=>rt.compiledAhead(module, ahead))
+                .then(module=>rt.compiledAhead(module, ahead, bytes.length))
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);
