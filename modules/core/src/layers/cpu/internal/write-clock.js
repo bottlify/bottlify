@@ -91,7 +91,7 @@ const SNAPSHOTS = 64;
  */
 
 /**
- * @param {{ take: (address: number, length: number, out: number[]) => number,
+ * @param {{ take: (first: number, last: number, out: number[]) => number,
  *     epochs: () => ArrayLike<number | undefined> }} engine
  *     take: the engine's marks of a range's pages into `out` from its start, how many
  *     answered, each armed again (`takeWrites`): those written since they were armed, never
@@ -231,7 +231,7 @@ export function createWriteClock({ take, epochs }, run, lastTick = LAST_TICK){
     const look = (first, last)=>{
         tick === lastTick && startOver();
         tick++;
-        const count = take(first * PAGE, (last - first + 1) * PAGE, marks);
+        const count = take(first, last, marks);
         // After the arming: an executor running then may have tested a page
         // before it.
         // The counts read once a look: a page's are read at once, and running keeps a copy.

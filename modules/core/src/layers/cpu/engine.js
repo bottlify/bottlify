@@ -28,8 +28,9 @@
  *
  * 2: `takeWrites`' last argument is the first untested page of a range, not one page's answer;
  * the `rdtsc` import leaves its count in the state page and gives nothing back.
+ * 3: `takeWrites` is asked of pages, the first and the last, not of bytes.
  */
-export const ENGINE_CONTRACT = 2;
+export const ENGINE_CONTRACT = 3;
 
 /**
  * Why an engine module cannot run here, or null when it can.
@@ -1037,11 +1038,11 @@ export function engineContractProblem(engineModule, url){
  *     is shared by code blocks. A high rsp ends unchecked stack stores.
  * @property {(page: number, last: number) => number} untestedFrom  The first page of a range
  *     that `storesTested` answers false for, `last + 1` where none is.
- * @property {(address: number, length: number, written: number[],
+ * @property {(first: number, last: number, written: number[],
  *     untested?: (page: number, last: number) => number) => number} [takeWrites]  Fill
- *     written from its start with the absolute pages changed or never armed, and answer how
- *     many. Both code blocks share the marks, so a page needs store checks in both. The write clock
- *     accounts for other watches and stores in flight.
+ *     written from its start with the absolute pages from first to last changed or never armed,
+ *     and answer how many. Both code blocks share the marks, so a page needs store checks in
+ *     both. The write clock accounts for other watches and stores in flight.
  * @property {(address: number, length: number) => void} [markWritten]  Bytes another
  *     thread wrote into guest memory in place: the armed pages they reach are marked.
  * @property {(base: number, size: number) => void} noteStack  A thread's stack: a store

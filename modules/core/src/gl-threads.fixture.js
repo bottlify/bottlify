@@ -459,18 +459,18 @@ export const pair = (processor, mode)=>{
     // The engine's write watch over the one memory, as the process has one: a ring's
     // draw names its copied indices by address only where it finds them unwritten.
     const writes = createWriteClock({
-        /** @param {number} from @param {number} bytes @param {number[]} out */
-        take(from, bytes, out){
-            const count = host.takeWrites(from, bytes, out);
+        /** @param {number} first @param {number} last @param {number[]} out */
+        take(first, last, out){
+            const count = host.takeWrites(first, last, out);
             if (count !== null)
             {
                 return count;
             }
-            for (let at = 0; at < bytes / 4096; at++)
+            for (let page = first; page <= last; page++)
             {
-                out[at] = from / 4096 + at;
+                out[page - first] = page;
             }
-            return bytes / 4096;
+            return last - first + 1;
         },
         epochs: ()=>[],
     }, testRun);

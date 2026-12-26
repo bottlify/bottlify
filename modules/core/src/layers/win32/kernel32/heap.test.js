@@ -2988,9 +2988,9 @@ test('GetWriteWatch over the write clock: every page written since its last repo
             }
         });
         const clock = createWriteClock({
-            take: (from, bytes, written)=>{
+            take: (first, last, written)=>{
                 let count = 0;
-                for (let page = from >>> 12; page < Math.ceil((from + bytes) / PAGE_SIZE); page++)
+                for (let page = first; page <= last; page++)
                 {
                     if (!armed.has(page))
                     {
