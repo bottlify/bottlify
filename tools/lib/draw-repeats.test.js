@@ -82,6 +82,27 @@ test('a draw left out moves those after it from their place, and they are found 
     assert.deepEqual([again, inOrder, sameFrames], [3, 1, 0], 'the second 4 was not there');
 });
 
+test('a queue\'s writes are counted by their buffers\' labels, by methods of its own too', ()=>{
+    const scope = scopeOf();
+    /** @type {any[]} */
+    const passed = [];
+    const queue = { writeBuffer: (/** @type {any[]} */ ...args)=>passed.push(args) };
+    const { writeBuffer } = queue;
+    const told = countDraws(scope, [queue]);
+    queue.writeBuffer({ label: 'vb 17' }, 0, new Float32Array(8), 2, 4);
+    queue.writeBuffer({ label: 'vb 18' }, 0, new Uint8Array(8192));
+    queue.writeBuffer({}, 0, new ArrayBuffer(100), 40);
+    /** @type {any} */ (new scope.GPURenderPassEncoder()).draw(3);
+    /** @type {any} */ (new scope.GPUCommandEncoder()).finish();
+    const figures = told();
+    assert.deepEqual(figures.writes, { 'vb N': { writes: 2, bytes: 8208, small: 1 },
+        'no label': { writes: 1, bytes: 60, small: 1 } });
+    assert.equal(passed.length, 3);
+    assert.equal(queue.writeBuffer, writeBuffer, 'the wrap is off');
+    assert.match(describeDraws([{ thread: 'graphics', figures }]).join('\n'),
+        /writeBuffer a recording: 3\.0, 8\.1 KB, 2\.0 of them under 4 KB\n {4}vb N: 2\.0/);
+});
+
 test('what was not seen is not measured, and no zero', ()=>{
     assert.match(describeDraws([])[0], /^not measured/);
     const scope = scopeOf();

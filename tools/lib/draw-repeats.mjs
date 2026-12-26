@@ -27,15 +27,21 @@ import { CdpEndpoint } from './cdp.mjs';
  * @property {number} inOrder  those of `again` in the frame before's very place, from its start
  * @property {number} sameFrames  frames of which every draw was so
  * @property {number} groups  the bind groups each frame bound, told apart, added up
+ * @property {Record<string, { writes: number, bytes: number, small: number }>} [writes]  the
+ *     queue's writeBuffer calls by the buffer's label, its numbers aside; `small`, those under
+ *     4 KiB. Absent where no queue was given
  */
 
 /**
  * Runs in the thread that draws: wraps `scope`'s encoders and answers what takes the wraps off and
  * tells the figures.
  *
- * @param {any} scope @returns {() => DrawFigures}
+ * @param {any} scope
+ * @param {any[]} [queues]  the devices' queues, for the writes: the engine's own watch has put its
+ *     methods on them, past any wrap of the prototype
+ * @returns {() => DrawFigures}
  */
-export function countDraws(scope){
+export function countDraws(scope, queues = []){
     const pass = scope.GPURenderPassEncoder.prototype;
     const recording = scope.GPUCommandEncoder.prototype;
     /** @type {[any, string, Function][]} */
@@ -177,12 +183,52 @@ export function countDraws(scope){
         before = frame;
         frame = [];
     });
+    /** @type {NonNullable<DrawFigures['writes']>} */
+    const writes = {};
+    /** @param {any} on @param {any[]} args */
+    const wrote = (on, args)=>{
+        const [buffer, , data, from = 0, size] = args;
+        const unit = ArrayBuffer.isView(data) ? (/** @type {any} */ (data).BYTES_PER_ELEMENT ?? 1)
+            : 1;
+        const bytes = size === undefined ? data.byteLength - from * unit : size * unit;
+        const label = (buffer.label || 'no label').replace(/\d+/g, 'N');
+        const one = writes[label] ??= { writes: 0, bytes: 0, small: 0 };
+        one.writes++;
+        one.bytes += bytes;
+        one.small += Number(bytes < 4096);
+    };
+    queues.forEach(queue=>wrap(queue, 'writeBuffer', wrote));
+    if (queues.length > 0)
+    {
+        /** @type {DrawFigures} */ (figures).writes = writes;
+    }
     return ()=>{
         own.splice(0).reverse().forEach(([on, name, method])=>{
             on[name] = method;
         });
         return figures;
     };
+}
+
+/**
+ * Has a thread's queues put where the counter finds them: nothing but the engine's own code holds
+ * them, and the browser is asked for every object of their kind.
+ *
+ * @param {CdpEndpoint} cdp @param {string} session
+ */
+async function queuesOf(cdp, session){
+    try
+    {
+        const { result } = await cdp.send('Runtime.evaluate',
+            { expression: 'self.GPUQueue?.prototype' }, session);
+        const { objects } = await cdp.send('Runtime.queryObjects',
+            { prototypeObjectId: result.objectId }, session);
+        await cdp.send('Runtime.callFunctionOn', { objectId: objects.objectId,
+            functionDeclaration: 'function(){ self.__queues = [...this]; }' }, session);
+    }
+    catch {
+        // A thread with no queue counts no writes, and says none.
+    }
 }
 
 /**
@@ -225,8 +271,9 @@ export async function drawsOf(browserWs, pageUrl, seconds){
             Promise.race([cdp.send('Runtime.evaluate', { expression, returnByValue: true }, own)
                 .then((/** @type {any} */ { result })=>result?.value ?? null, ()=>null),
             sleep(3000, null)])));
+        await Promise.all(threads.map(([, own])=>Promise.race([queuesOf(cdp, own), sleep(3000)])));
         await each(`self.GPURenderPassEncoder && !self.__drawsCounted
-            && (self.__drawsCounted = (${countDraws})(self), true)`);
+            && (self.__drawsCounted = (${countDraws})(self, self.__queues), delete self.__queues)`);
         await sleep(seconds * 1000);
         const told = await each(`(()=>{
             const told = self.__drawsCounted?.();
@@ -240,6 +287,27 @@ export async function drawsOf(browserWs, pageUrl, seconds){
     {
         cdp.close();
     }
+}
+
+/** The most labels told, by their writes. */
+const LABELS = 12;
+
+/** @param {DrawFigures} figures @returns {string[]} */
+function describeWrites({ writes, frames }){
+    if (writes === undefined)
+    {
+        return ['  writeBuffer: not measured, no queue was found'];
+    }
+    const labels = Object.entries(writes).sort((a, b)=>b[1].writes - a[1].writes);
+    const line = (/** @type {string} */ name, /** @type {typeof labels} */ of)=>{
+        const sum = (/** @type {'writes' | 'bytes' | 'small'} */ what)=>
+            of.reduce((all, [, one])=>all + one[what], 0) / frames;
+        return `${name}: ${sum('writes').toFixed(1)}, ${(sum('bytes') / 1024).toFixed(1)} KB,`
+            + ` ${sum('small').toFixed(1)} of them under 4 KB`;
+    };
+    return [line('  writeBuffer a recording', labels),
+        ...labels.slice(0, LABELS).map(one=>line(`    ${one[0]}`, [one])),
+        ...labels.length > LABELS ? [line('    the rest', labels.slice(LABELS))] : []];
 }
 
 /** @param {{ thread: string, figures: DrawFigures }[]} threads @returns {string[]} */
@@ -265,6 +333,7 @@ export function describeDraws(threads){
         `  of the recording before: ${share(figures.again)} said again wherever,`
             + ` ${share(figures.inOrder)} in its very place from the start,`
             + ` ${share(figures.againWhole)} with every uniform's place too;`
-            + ` ${figures.sameFrames} recordings the same throughout`];
+            + ` ${figures.sameFrames} recordings the same throughout`,
+        ...describeWrites(figures)];
     });
 }
