@@ -83,6 +83,7 @@ import { createTexelStore } from '../internal/texel-store.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { storedToHalves } from '../d3d9/half.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
+import { Mark } from '../internal/mark.js';
 import { DirtyLevels } from './dirty-levels.js';
 import { BindingLists, FrameCommands, blankBindings } from './frame-commands.js';
 import { WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans }
@@ -1902,24 +1903,11 @@ const INVERSE = new Float64Array(9);
  * @property {number} [lightsVersion]   Raised whenever `lights` changes.
  * @property {number} [materialVersion]
  *     Raised whenever `material` changes, by a device that writes it over in place.
- * @property {number} [drawStateVersion]
- *     Raised by every state change a draw's preparation depends on, so that the
- *     preparation happens once per change rather than once per draw. The world
- *     transform is the one state it deliberately ignores -- it moves between
- *     most draws, and a counter it raised would never hold still -- so whoever
- *     reads this owes the world matrix a fresh read on every draw. A device
- *     that does not offer it is prepared for on every draw, as before.
- * @property {number} [stateVersionBesideTextures]
- *     Raised by every change `drawStateVersion` counts except a binding -- a
- *     texture, and for a device that says so a buffer at its stream's stride,
- *     the shaders and the declaration -- so the part of a preparation's key
- *     that bindings do not reach is built once per such change rather than
- *     once per draw. Whoever keys a preparation by a binding names it apart.
- * @property {number} [textureVersion]
- *     Raised by every texture bound that `stateVersionBesideTextures` does not count.
- * @property {number} [streamsVersion]
- *     Raised where a stream past the first may be read at another stride, or any at another
- *     frequency; `stateVersionBesideTextures` is raised then too. Absent, both are read afresh.
+ * @property {import('./draw-marks.js').DrawMarks} [marks]
+ *     Raised as the state a draw is prepared from changes, by its kinds, so that the preparation
+ *     happens once per change rather than once per draw. The world transform raises none: it
+ *     moves between most draws, and whoever keeps a preparation owes it a fresh read on every
+ *     one. A device that does not offer them is prepared for on every draw.
  * @property {Material} material
  * @property {boolean} [normalsByWorld]
  *     A device of Direct3D 1 to 6: its normals move by the world matrix itself
@@ -3554,8 +3542,8 @@ export function createRenderer(options){
     // The device's own view: what it still holds goes back when it goes (`dispose`).
     const backend = options.backend.scope?.() ?? options.backend;
     const keepStates = options.keepStates !== false;
-    /** @param {RenderModel} model */
-    const stateVersionOf = model=>(keepStates ? model.stateVersionBesideTextures : undefined);
+    /** The device's marks where what is made of its state is kept. @param {RenderModel} model */
+    const marksOf = model=>(keepStates ? model.marks : undefined);
     const verify = options.verifyDynamic === true
         ? createDynamicVerify(guest) : null;
     // The probe reads the program's memory after the draw did, as the run was lent it.
@@ -4193,6 +4181,12 @@ export function createRenderer(options){
         prepared: { built: 0, reused: 0 },
         /** Shader draws that sampled as the draw before: by its sampling, and what it bound. */
         sampled: { samplings: 0, lists: 0 },
+        /**
+         * Draws through shaders whose whole preparation stood but for the constants, those it was
+         * made for, and of these: where only a texture had been written, and where the pieces
+         * were the last draw's after all, a state set and set back.
+         */
+        whole: { kept: 0, made: 0, contents: 0, back: 0 },
         /**
          * Preparations let go of: no frame drew with them for a while, or there
          * were too many. Near `prepared.built`, a program draws with new states all
@@ -6998,7 +6992,7 @@ export function createRenderer(options){
             // A preparation found by the texture's number has the view of what went.
             record.serial = nextTextureId++;
             record.dirty = true;
-            contentVersion++;
+            contents.raise();
             record.dirtyLevels.addAll();
         }
     };
@@ -8021,18 +8015,6 @@ export function createRenderer(options){
      */
     const HYBRID_USAGES = new Set([0, 9, 10, 5, 3, 4]);
 
-    /** The types of the enabled lights in their order, as a number: what shapes the vertex stage
-     * the fixed function has before a pixel shader. @param {RenderModel} model */
-    const lightTypesOf = model=>{
-        const lights = enabledLights(model);
-        let types = 1;
-        for (let index = 0; index < lights.length; index++)
-        {
-            types = Math.imul(types, 5) + lights[index].Type | 0;
-        }
-        return types;
-    };
-
     /**
      * Everything a draw through shaders needs that is not its geometry, or
      * null when no pipeline can be built for it -- counted and reported, not
@@ -8056,19 +8038,93 @@ export function createRenderer(options){
         {
             return prepareMixed(model, stride, topology, program);
         }
-        // Everything but the constants and the texture views depends only on
-        // state the device versions, so it is worked out once per change of
-        // that state -- a program that sets its constants and binds a texture
-        // before every draw, which is how a shader-drawn frame goes, changes
-        // none of it. A 1.x pixel shader's reads also take the dimension of
-        // what is bound, which a binding changes without a version.
-        //
-        // When that state has changed, it may be one this frame has drawn with
-        // before -- a program flipping a render state between draws -- and the
-        // pieces are looked up by its values, as a fixed-function preparation
-        // is.
-        const version = stateVersionOf(model);
-        const stands = drawSampled.stands(model, program);
+        const marks = marksOf(model);
+        const made = marks && (marks.programmed + contents.version | 0);
+        const whole = programWhole;
+        // Most draws of a game change their constants and their place in the buffers alone.
+        if (made !== undefined && whole.made === made && whole.stride === stride
+            && whole.topology === topology && whole.srgb === srgbHonoured.value)
+        {
+            counters.whole.kept++;
+            counters.prepared.reused++;
+        }
+        else if (!prepareWhole(model, stride, topology, program, made))
+        {
+            return null;
+        }
+        const prepared = throughShaders;
+        const { vertex, pixel } = whole;
+        const arena = ensureFrame().arena;
+        // The fixed function's vertex stage reads the world, which no mark tells.
+        const placed = program.vertex ? marks?.placed : undefined;
+        if (!constantsStand(program.vertexConstants, vertex, keptVertex, arena, placed))
+        {
+            if (program.vertex)
+            {
+                const floats = formVertexConstants(model, program, vertex);
+                if (vertex.biasRegister !== undefined)
+                {
+                    levelBiases(model, floats, vertex.biasRegister, D3DVERTEXTEXTURESAMPLER0);
+                }
+            }
+            else
+            {
+                formHybridConstants(model, vertex);
+            }
+            layConstants(program.vertexConstants, vertex, keptVertex, arena, placed);
+            prepared.uniforms = keptVertex.blocks[0];
+        }
+        const states = marks?.states.version;
+        if (!constantsStand(program.pixelConstants, pixel, keptPixel, arena, states))
+        {
+            formPixelConstants(model, program, pixel);
+            layConstants(program.pixelConstants, pixel, keptPixel, arena, states);
+        }
+        return prepared;
+    };
+
+    /**
+     * What `prepareProgram` keeps from draw to draw while nothing it is of changes: the marks'
+     * sum it was made at, and what the constants are formed by. The rest of it is
+     * `throughShaders`, which another kind of draw fills for itself (`preparedThrough`).
+     */
+    const programWhole = { made: /** @type {number | undefined} */ (undefined), stride: 0,
+        topology: '', srgb: true, contents: 0,
+        vertex: /** @type {any} */ (null), pixel: /** @type {any} */ (null) };
+
+    /** The types of the enabled lights in their order, as a number: what shapes the vertex stage
+     * the fixed function has before a pixel shader. @param {RenderModel} model */
+    const lightTypesOf = model=>{
+        const lights = enabledLights(model);
+        let types = 1;
+        for (let index = 0; index < lights.length; index++)
+        {
+            types = Math.imul(types, 5) + lights[index].Type | 0;
+        }
+        return types;
+    };
+
+    /**
+     * A shader draw's preparation but for its constants, in `throughShaders`: false where it
+     * cannot be drawn. A state may be one this frame has drawn with before - a program flips a
+     * render state between draws - so the pieces are looked up by its values, as a
+     * fixed-function preparation is.
+     *
+     * @param {RenderModel} model @param {number} stride @param {string} topology
+     * @param {ProgramState} program @param {number | undefined} made  the marks' sum
+     */
+    const prepareWhole = (model, stride, topology, program, made)=>{
+        const marks = marksOf(model);
+        const whole = programWhole;
+        if (whole.made !== undefined && made !== undefined
+            && made - whole.made === contents.version - whole.contents)
+        {
+            // Nothing but a texture written: were they many, each texture would need its mark.
+            counters.whole.contents++;
+        }
+        whole.made = undefined;
+        const sampled = marks?.sampled;
+        const stands = drawSampled.stands(sampled);
         const sampling = stands && drawSampled.sampling || samplingOf(model, program);
         if (stands)
         {
@@ -8079,11 +8135,9 @@ export function createRenderer(options){
             drawSampled.keepSampling(sampling);
         }
         const last = programPieces;
+        const version = marks && (marks.programmed - marks.textures.version | 0);
         let pieces = version !== undefined && last.made !== null
             && last.version === version
-            && last.vertexShader === program.vertexShader
-            && last.pixelShader === program.pixelShader
-            && last.declarationId === program.declarationId
             && last.stride === stride && last.topology === topology
             && last.sampling === sampling.key
             ? last.made
@@ -8098,7 +8152,7 @@ export function createRenderer(options){
                 pieces = programPiecesOf(model, stride, topology, program, sampling);
                 if (pieces === null)
                 {
-                    return null;
+                    return false;
                 }
                 counters.prepared.built++;
                 reportWrap(model);
@@ -8107,21 +8161,20 @@ export function createRenderer(options){
             else
             {
                 counters.prepared.reused++;
+                // Set, and set back between two draws, perhaps.
+                counters.whole.back += version !== undefined && pieces === last.made ? 1 : 0;
             }
             last.version = version;
-            last.vertexShader = program.vertexShader;
-            last.pixelShader = program.pixelShader;
-            last.declarationId = program.declarationId;
             last.stride = stride;
             last.topology = topology;
             last.sampling = sampling.key;
-            last.made = version === undefined ? null : pieces;
+            last.made = pieces;
         }
         else
         {
             counters.prepared.reused++;
         }
-        const { pixel, vertex, samplerPlan } = pieces;
+        const { samplerPlan } = pieces;
         let samplerBindings = drawSampled.boundBy(samplerPlan, srgbHonoured.value, lodOf);
         if (samplerBindings !== null)
         {
@@ -8132,31 +8185,16 @@ export function createRenderer(options){
             samplerBindings = samplerBindingsOf(model, samplerPlan);
             drawSampled.keepList(samplerBindings, samplerPlan, srgbHonoured.value, lodOf);
         }
-        const arena = ensureFrame().arena;
-        // The fixed function's vertex stage reads the world, which no version tells.
-        const vertexState = program.vertex ? version : undefined;
-        if (!constantsStand(program.vertexConstants, vertex, keptVertex, arena, vertexState))
-        {
-            if (program.vertex)
-            {
-                const floats = formVertexConstants(model, program, vertex);
-                if (vertex.biasRegister !== undefined)
-                {
-                    levelBiases(model, floats, vertex.biasRegister, D3DVERTEXTEXTURESAMPLER0);
-                }
-            }
-            else
-            {
-                formHybridConstants(model, vertex);
-            }
-            layConstants(program.vertexConstants, vertex, keptVertex, arena, vertexState);
-        }
-        if (!constantsStand(program.pixelConstants, pixel, keptPixel, arena, version))
-        {
-            formPixelConstants(model, program, pixel);
-            layConstants(program.pixelConstants, pixel, keptPixel, arena, version);
-        }
-        return preparedThrough(pieces, keptVertex.blocks, keptPixel.blocks, samplerBindings);
+        preparedThrough(pieces, keptVertex.blocks, keptPixel.blocks, samplerBindings);
+        counters.whole.made++;
+        whole.made = made;
+        whole.stride = stride;
+        whole.topology = topology;
+        whole.srgb = srgbHonoured.value;
+        whole.contents = contents.version;
+        whole.vertex = pieces.vertex;
+        whole.pixel = pieces.pixel;
+        return true;
     };
 
     /**
@@ -8193,6 +8231,8 @@ export function createRenderer(options){
      */
     const preparedThrough = (pieces, vertex, pixel, bindings, sampled = NO_TEXTURES)=>{
         const prepared = throughShaders;
+        // What it held is no draw's to come.
+        programWhole.made = undefined;
         prepared.state = pieces.state;
         prepared.uniforms = vertex[0];
         prepared.stageBindings = bindings;
@@ -8296,14 +8336,13 @@ export function createRenderer(options){
 
     /**
      * The last shader draw's state-dependent pieces and the state they were
-     * made for; see `prepareProgram`.
+     * made for; see `prepareWhole`.
      *
-     * @type {{ version: number | undefined, vertexShader: any, pixelShader: any,
-     *          declarationId: number, stride: number, topology: string, sampling: string,
+     * @type {{ version: number | undefined, stride: number, topology: string, sampling: string,
      *          made: any }}
      */
-    const programPieces = { version: undefined, vertexShader: null, pixelShader: null,
-        declarationId: 0, stride: 0, topology: '', sampling: '', made: null };
+    const programPieces = { version: undefined, stride: 0, topology: '', sampling: '',
+        made: null };
 
     /**
      * The pieces of the states the last frames' shader draws were made with, by
@@ -8316,7 +8355,7 @@ export function createRenderer(options){
     /**
      * What a shader draw's pieces depend on, as a number: the device state
      * beside the textures as `stateNumberOf` names it (kept while
-     * `stateVersionBesideTextures` holds still), the two shaders, the
+     * the marks of what it names hold still), the two shaders, the
      * declaration, the stride and topology, a 1.x pixel shader's texture
      * dimensions and projections, the stages' textures as `textureShapeOf`
      * has them for the fixed pixel stage, and every stream's stride and
@@ -8327,7 +8366,8 @@ export function createRenderer(options){
      * @returns {number}
      */
     const programKeyOf = (model, stride, topology, program, samplingKey, shape = 0)=>{
-        const version = stateVersionOf(model);
+        const marks = marksOf(model);
+        const version = marks && (marks.states.version + marks.targets.version | 0);
         if (version === undefined || version !== programStateVersion)
         {
             programStateNumber = programStateNumberOf(model);
@@ -8343,7 +8383,7 @@ export function createRenderer(options){
         words[at++] = topologyIdOf(topology);
         words[at++] = samplingIdOf(samplingKey);
         words[at++] = shape;
-        const streams = keepStates ? model.streamsVersion : undefined;
+        const streams = marks?.streams.version;
         if (streams === undefined || streams !== streamsNumbered)
         {
             streamsNumber = streamsNumberOf(model);
@@ -8466,7 +8506,7 @@ export function createRenderer(options){
     const blankProgram = ()=>({ source: null, vertexBlocks: [], pixelBlocks: [],
         samplerBindings: [], held: null, bindingLists: [] });
     /** @type {PreparedDraw} */
-    const throughShaders = { version: undefined, contentVersion: 0, stride: 0, topology: '',
+    const throughShaders = { version: undefined, stride: 0, topology: '',
         state: /** @type {any} */ (null), uniforms: EMPTY_BLOCK, template: null,
         stageBindings: [], lighting: null, fogSetting: '', layout: null, textures: NO_TEXTURES,
         truncated: null, usedAt: 0, pipelineKey: null, recordedIn: 0, firstDraw: 0,
@@ -8792,7 +8832,7 @@ export function createRenderer(options){
         // buffers between draws, changes none of it. Which stages have a
         // texture, and of what dimension, shapes the cascade and is no
         // version's, so it is looked at on every draw.
-        const version = stateVersionOf(model);
+        const version = marksOf(model)?.stated;
         const shape = textureShapeOf(model);
         const last = mixedPieces;
         let pieces = version !== undefined && last.made !== null
@@ -10010,7 +10050,6 @@ export function createRenderer(options){
      *
      * @typedef {Object} PreparedDraw
      * @property {number | undefined} version   The device state this was prepared from.
-     * @property {number} contentVersion        The texture contents it was prepared from.
      * @property {number} stride
      * @property {string} topology
      * @property {import('../webgpu/internal/pipeline.js').PipelineState} state
@@ -10097,11 +10136,9 @@ export function createRenderer(options){
     };
     /** The cascade cut the prepared states were made under. */
     let preparedLimit = -1;
-    /**
-     * Raised whenever a texture's own bytes are marked for upload or its level of detail is
-     * set: the next draw then looks its preparation up again, and sends what is owed first.
-     */
-    let contentVersion = 0;
+    /** Raised as a texture is written, has its levels cut otherwise, or is given another place
+     * on the GPU: a preparation that stands owes none of them anything. */
+    const contents = new Mark();
 
     /**
      * The preparations of the states the last frames drew with, so that a program
@@ -10302,7 +10339,7 @@ export function createRenderer(options){
      * material between draws names the state without a string built for it.
      * A program that flips a render state between draws changes none of them;
      * so, for a device that replaces these objects, or counts what it writes into
-     * them (one that offers `stateVersionBesideTextures` and `lightsVersion`),
+     * them (one that offers `marks` and `lightsVersion`),
      * the number is kept while every one of them is the same object and the
      * enabled lights are of the same types.
      *
@@ -10319,8 +10356,7 @@ export function createRenderer(options){
      * @returns {number}
      */
     const slowStateOf = model=>{
-        const replaces = model.stateVersionBesideTextures !== undefined
-            && model.lightsVersion !== undefined;
+        const replaces = model.marks !== undefined && model.lightsVersion !== undefined;
         const lights = enabledLights(model);
         if (replaces && slowHeld && slowSourcesHeld(model) && sameLightTypes(lights))
         {
@@ -10527,7 +10563,7 @@ export function createRenderer(options){
      * A stable number for the device state a preparation is built from: equal
      * numbers are equal values.
      *
-     * The device raises `drawStateVersion` on every change, but a counter cannot
+     * The device raises a mark on every change, but a counter cannot
      * name a state that comes back: two draws alternating between the same two
      * states raise it twice per pair, so a one-entry cache keyed on it misses on
      * every draw. This is the state itself -- the values, not the fact that they
@@ -10647,7 +10683,7 @@ export function createRenderer(options){
     };
     /**
      * The whole key, as a number numbered like the state's: the state beside
-     * textures, kept while `stateVersionBesideTextures` holds still -- a
+     * textures, kept while their marks hold still (`stated`) - a
      * program that binds a new texture before most draws changes nothing else
      * between them -- then the draw's own shape and every stage's texture. Not
      * what the texture holds: the preparation has its view, which a rewrite
@@ -10661,9 +10697,8 @@ export function createRenderer(options){
      * @returns {number}
      */
     const preparationKeyOf = (model, processing, stride, topology)=>{
-        // The format and the declared layout are in the state's name, and a
-        // declaration is a binding the version may not move for.
-        const version = stateVersionOf(model);
+        // The format and the declared layout are in the state's name, and are the shaders' mark.
+        const version = marksOf(model)?.stated;
         const layout = processing.fixedFunctionLayout ?? null;
         if (version === undefined || version !== stateKeyVersion
             || processing.fvf !== stateKeyFvf || layout !== stateKeyLayout)
@@ -10876,6 +10911,12 @@ export function createRenderer(options){
         });
     };
 
+    /** What a draw of the fixed function was prepared at. @param {RenderModel} model */
+    const preparedVersion = model=>{
+        const marks = marksOf(model);
+        return marks && (marks.all + contents.version | 0);
+    };
+
     /**
      * Everything a fixed-function draw needs that is not its geometry, or null
      * when the draw cannot be rendered by what exists -- counted, not raised,
@@ -10927,9 +10968,8 @@ export function createRenderer(options){
             preparedState = null;
             preparedCache.clear();
         }
-        const version = model.drawStateVersion;
+        const version = preparedVersion(model);
         if (preparedState !== null && version !== undefined && preparedState.version === version
-            && preparedState.contentVersion === contentVersion
             && preparedState.stride === stride && preparedState.topology === topology)
         {
             return reuse(model, preparedState);
@@ -10946,7 +10986,6 @@ export function createRenderer(options){
             // cheap path above.
             sendOwed(cached.textures);
             cached.version = version;
-            cached.contentVersion = contentVersion;
             cached.stride = stride;
             cached.topology = topology;
             preparedState = cached;
@@ -11065,8 +11104,7 @@ export function createRenderer(options){
         // block below writes those two fields again, here as in every later
         // draw of this state, so one draw and a hundred produce the same bytes.
         preparedState = {
-            version: model.drawStateVersion,
-            contentVersion,
+            version: preparedVersion(model),
             stride,
             topology,
             state,
@@ -11668,6 +11706,20 @@ export function createRenderer(options){
              */
             const keepsCopy = flags=>texture.pool === D3DPOOL.MANAGED
                 && (flags & (D3DLOCK.READONLY | D3DLOCK_NO_DIRTY_UPDATE)) !== 0;
+            // A level of detail changes how the texture is sampled, which the
+            // prepared state of the draw in hand holds: it is prepared again.
+            const setLod = texture.SetLOD;
+            if (typeof setLod === 'function')
+            {
+                texture.SetLOD = (/** @type {number} */ lod)=>{
+                    const was = setLod.call(texture, lod);
+                    if (texture.GetLOD() !== was)
+                    {
+                        contents.raise();
+                    }
+                    return was;
+                };
+            }
             if (texture.volume === true)
             {
                 trackVolumeLevels(texture, entry, soiled,
@@ -11740,20 +11792,6 @@ export function createRenderer(options){
             if (entry.autogen)
             {
                 texture.GenerateMipSubLevels = ()=>markMips(entry);
-            }
-            // A level of detail changes how the texture is sampled, which the
-            // prepared state of the draw in hand holds: it is prepared again.
-            const setLod = texture.SetLOD;
-            if (typeof setLod === 'function')
-            {
-                texture.SetLOD = (/** @type {number} */ lod)=>{
-                    const was = setLod.call(texture, lod);
-                    if (texture.GetLOD() !== was)
-                    {
-                        contentVersion++;
-                    }
-                    return was;
-                };
             }
             entry.base = texture.levelBase(0, 0);
         },
@@ -11917,7 +11955,7 @@ export function createRenderer(options){
                 }
                 entry.dirtyLevels.addAll();
                 entry.dirty = true;
-                contentVersion++;
+                contents.raise();
             }
         },
 
@@ -12345,7 +12383,6 @@ export function createRenderer(options){
             };
             const prepared = /** @type {PreparedDraw} */ ({
                 version: undefined,
-                contentVersion: 0,
                 stride: CLEAR_STRIDE,
                 topology: 'triangle-list',
                 state,
@@ -12909,6 +12946,7 @@ export function createRenderer(options){
                 mipsGenerated: counters.mipsGenerated,
                 prepared: { ...counters.prepared },
                 sampled: { ...counters.sampled },
+                whole: { ...counters.whole },
                 // The shaders' translations alive, and the characters of WGSL they hold.
                 shaderTexts: shaderTexts.stats(),
                 preparedDropped: counters.preparedDropped,
@@ -13531,7 +13569,7 @@ export function createRenderer(options){
     function soil(entry, level, part){
         entry.dirtyLevels.add(level, part);
         entry.dirty = true;
-        contentVersion++;
+        contents.raise();
     }
 
     /** An upload's texels out of the store, onto the queue. @param {any} command */

@@ -2777,13 +2777,14 @@ test('a texture written and a second target bound and let go of in every pass ma
         const triangle = new Uint8Array(3 * TRIANGLE_STRIDE);
         assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
         const part = { left: 1, top: 2, right: 5, bottom: 6 };
+        const lock = {};
         const frame = async()=>{
             device.BeginScene();
             for (let pass = 0; pass < 40; pass++)
             {
                 device.SetRenderTarget(0, targets[pass % 2]);
                 device.SetRenderTarget(1, (pass & 2) === 0 ? targets[2] : null);
-                texture.LockRect(0, part, {}, 0);
+                texture.LockRect(0, lock, part, 0);
                 texture.UnlockRect(0);
                 device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle, TRIANGLE_STRIDE);
             }
@@ -2952,6 +2953,46 @@ test('the report counts a default buffer by its being dynamic, and the copy kept
     assert.match(shadows, /buffer-default-dynamic 1: 1\.00 MiB/);
     fixed.release();
     assert.match(h.device.diagnostics().held, /buffer-default-static 0: 0\.00 MiB/);
+});
+
+test('a texture written between two draws of a frame is sampled by the first as it was, in a frame'
+    + ' after others that drew with it', async()=>{
+    const h = harness({ width: 8, height: 8 });
+    const { device, gpu } = h;
+    /** @type {{ texture?: any }} */
+    const made = {};
+    assert.equal(device.CreateTexture(4, 4, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made), D3D_OK);
+    /** @type {{ shader?: any }} */
+    const shader = {};
+    // ps_2_0: dcl t0; dcl_2d s0; texld r0, t0, s0; mov oC0, r0.
+    assert.equal(device.CreatePixelShader(Uint32Array.of(0xffff0200, 0x0200001f, 0x80000000,
+        0xb00f0000, 0x0200001f, 0x90000000, 0xa00f0800, 0x03000042, 0x800f0000, 0xb0e40000,
+        0xa0e40800, 0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff), shader), D3D_OK);
+    assert.equal(device.SetPixelShader(shader.shader), D3D_OK);
+    assert.equal(device.SetTexture(0, made.texture), D3D_OK);
+    assert.equal(device.SetFVF(FVF.XYZRHW | 1 << FVF.TEXCOUNT_SHIFT), D3D_OK);
+    const triangle = new Uint8Array(3 * 24);
+    const draw = ()=>assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle, 24),
+        D3D_OK);
+    for (let frame = 0; frame < 4; frame++)
+    {
+        const before = gpu.calls.length;
+        assert.equal(device.BeginScene(), D3D_OK);
+        draw();
+        /** @type {{ data?: any }} */
+        const lock = {};
+        assert.equal(made.texture.LockRect(0, lock, null, 0), D3D_OK);
+        assert.equal(made.texture.UnlockRect(0), D3D_OK);
+        draw();
+        assert.equal(device.EndScene(), D3D_OK);
+        await h.present();
+        const order = gpu.calls.slice(before).map((/** @type {any} */ { op })=>op)
+            .filter((/** @type {string} */ op)=>['draw', 'writeTexture', 'copyBufferToTexture']
+                .includes(op));
+        const last = order.lastIndexOf('draw');
+        assert.deepEqual(order.slice(order.indexOf('draw'), last + 1),
+            ['draw', 'copyBufferToTexture', 'draw'], `frame ${frame}: ${order}`);
+    }
 });
 
 test('a light enabled between two draws lights the second, before a pixel shader as without one',
