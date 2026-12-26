@@ -48,6 +48,20 @@ test('words asked for all along keep their value, however many others come and g
     assert.equal(made, 3300);
 });
 
+test('a frame of more words than a half keeps all of them', ()=>{
+    let made = 0;
+    const find = createWordTable(()=>++made);
+    const words = new Int32Array(1);
+    for (let frame = 0; frame < 10; frame++)
+    {
+        for (words[0] = 0; words[0] < 1500; words[0]++)
+        {
+            find(words, 1);
+        }
+    }
+    assert.equal(made, 1500);
+});
+
 test('words not asked for are let go of, and found again once made again', ()=>{
     const find = createWordTable(words=>({ word: words[0] }));
     const first = find(Int32Array.of(0), 1);
