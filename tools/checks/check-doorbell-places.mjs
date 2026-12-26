@@ -35,7 +35,7 @@ const NAMED = {
 };
 /** Who opens another's doorbell and lays nothing beside it. @type {Record<string, string>} */
 const OTHERS = {
-    'cork/src/runtime/translator.worker.js': 'the bell of the process\'s own link',
+    'cork/src/runtime/translating.js': 'the bell of the process\'s own link',
 };
 
 /** A module's text without its comments. @param {string} text */
