@@ -532,8 +532,8 @@ function declare(fn){
     Object.assign(fn, shapeOf(spec, form));
     fn.sig = spec.sig;
     fn.noRoom = spec.noRoom;
-    // The engine's own traps, which no program's name reaches, aside.
     fn.answeredElsewhere = spec.answeredElsewhere;
+    // The engine's own traps, which no program's name reaches, aside.
     fn.undeclared = spec.undeclared ?? (name.includes('!') && !isDeclared(spec, form));
     fn.spec = undefined;
 }
