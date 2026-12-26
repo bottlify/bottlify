@@ -66,6 +66,14 @@ import { TRANSPORT_LOST, asNetwork } from './transport.js';
  * @property {(offset: number, out: Uint8Array) => void} readInto
  * @property {(offset: number) => number} streamLength
  * @typedef {Uint8Array | SendSource} Payload
+ *
+ * @typedef {Object} Operation  What `onceReady` runs until it can answer.
+ * @property {any[]} watched
+ * @property {() => any} attempt
+ * @property {(outcome: any) => void} settle
+ * @property {(error: unknown) => void} refuse
+ * @property {boolean} trying
+ * @property {boolean} ended
  */
 
 /**
@@ -155,13 +163,63 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
     let disposed = false;
 
     /**
-     * Everything waiting on this socket becoming readable runs and is forgotten.
+     * An operation tried once more, and taken off its sockets once it has ended. A try moves
+     * bytes, which wakes the other end and may come back here: the one under way goes on.
+     *
+     * @param {Operation} operation
+     */
+    const tryAgain = operation=>{
+        if (operation.trying || operation.ended)
+        {
+            return;
+        }
+        operation.trying = true;
+        try
+        {
+            const outcome = operation.attempt();
+            const closed = operation.watched[0].closed;
+            if (outcome.error === WSAEWOULDBLOCK && !closed)
+            {
+                return;
+            }
+            leave(operation);
+            operation.settle(outcome.error === WSAEWOULDBLOCK ? failure(WSAENOTSOCK) : outcome);
+        }
+        catch (e){
+            leave(operation);
+            operation.refuse(e);
+        }
+        finally
+        {
+            operation.trying = false;
+        }
+    };
+
+    /** @param {Operation} operation */
+    const leave = operation=>{
+        operation.ended = true;
+        for (const socket of operation.watched)
+        {
+            socket.operations = socket.operations.filter(
+                (/** @type {Operation} */ other)=>other !== operation);
+        }
+    };
+
+    /**
+     * The operations under way on this socket are tried, in the order they were
+     * asked, and then everything waiting on it becoming readable runs and is
+     * forgotten: what an operation took is not there for who only looks.
      * Waking is never conditional: a waiter re-checks for itself, because the
      * condition it waited on may have been taken by whoever woke first.
      *
      * @param {any} socket
      */
     const wake = socket=>{
+        // The list is replaced as one ends, so this walks the one it began with.
+        for (const operation of socket.operations)
+        {
+            tryAgain(operation);
+        }
         const waiters = socket.waiters;
         socket.waiters = [];
         for (const waiter of waiters)
@@ -486,6 +544,8 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
             backlog: [],
             /** @type {(() => void)[]} */
             waiters: [],
+            /** @type {Operation[]} */
+            operations: [],
             /** @type {Map<number, number>} */
             options: new Map(),
             error: 0,
@@ -882,18 +942,22 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
         },
 
         /**
-         * A promise that settles when this socket has something to report --
-         * bytes, a connection to accept, or a peer that has gone.
+         * Runs an operation until it can answer: tried now and at every change of a socket it
+         * watches, ended in the change that let it. Not a promise later: the machine could find
+         * nothing to run in between, and pass the deadline of a wait the answer ends.
          *
-         * @param {any} socket
-         * @returns {Promise<void>}
+         * @param {any[]} watched  Its own socket first: the operation ends when that one closes.
+         * @param {() => any} attempt  Returns an outcome, or an error of WSAEWOULDBLOCK.
+         * @param {(outcome: any) => void} settle
+         * @param {(error: unknown) => void} refuse  What `attempt` or `settle` threw.
          */
-        readableSoon(socket){
-            if (readable(socket))
+        onceReady(watched, attempt, settle, refuse){
+            const operation = { watched, attempt, settle, refuse, trying: false, ended: false };
+            for (const socket of watched)
             {
-                return Promise.resolve();
+                socket.operations.push(operation);
             }
-            return new Promise(resolve=>socket.waiters.push(resolve));
+            tryAgain(operation);
         },
 
         /**
@@ -989,22 +1053,6 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
         available: socket=>queued(socket),
 
         writable,
-
-        /**
-         * A promise that settles when a send on this socket would hand over
-         * something, or it is closed or its peer has gone.
-         *
-         * @param {any} socket
-         * @returns {Promise<void>}
-         */
-        writableSoon(socket){
-            if (writable(socket) || socket.closed || socket.finished
-                || (socket.peer && socket.peer.closed))
-            {
-                return Promise.resolve();
-            }
-            return new Promise(resolve=>socket.waiters.push(resolve));
-        },
 
         /**
          * SO_ERROR is documented to clear itself, and frameworks depend on it:

@@ -122,12 +122,6 @@ export const WSAPROTOCOL_INFO = Object.freeze({
     iProtocol: 92,
 });
 
-/**
- * WSAOVERLAPPED: the status and the byte count the system keeps in the first
- * two words, and the event it signals at completion.
- */
-export const WSAOVERLAPPED = Object.freeze({ Internal: 0, InternalHigh: 4, hEvent: 16 });
-
 /** ADDRINFOA on 32-bit Windows, eight words; a node's address follows it here. */
 export const ADDRINFO = Object.freeze({
     ai_flags: 0,

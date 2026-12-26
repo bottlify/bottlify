@@ -37,7 +37,7 @@ import {
     FROM_PROTOCOL_INFO, HOSTENT, INADDR_ANY, INADDR_LOOPBACK, INADDR_NONE, INVALID_SOCKET,
     NI_DGRAM, NI_NAMEREQD, NI_NUMERICHOST, NI_NUMERICSERV, PROTOENT, SD_BOTH,
     SOCKET_ERROR, SOCK_DGRAM, SOCK_RAW, SOCK_RDM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
-    SO_TYPE, WSADATA, WSADESCRIPTION, WSAOVERLAPPED, WSAPROTOCOL_INFO, WSASYSSTATUS,
+    SO_TYPE, WSADATA, WSADESCRIPTION, WSAPROTOCOL_INFO, WSASYSSTATUS,
     WSAEAFNOSUPPORT, WSAEFAULT, WSAEINVAL, WSAENOTSOCK, WSAEMSGSIZE, WSAEOPNOTSUPP,
     WSAESOCKTNOSUPPORT, WSAEWOULDBLOCK, WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSANO_DATA,
     WSANO_RECOVERY, WSATYPE_NOT_FOUND, WSA_INVALID_HANDLE, WSA_INVALID_PARAMETER,
@@ -56,6 +56,7 @@ import { bufferPort, guestBytesEqual, verifyGuestRange, writeRange } from '../..
 import { struct } from '../../../system/layout.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { utf16z } from '../common/utf16.js';
+import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
 import { readToEnd } from '../common/stream-read.js';
 import { afterWait } from '../after-wait.js';
 
@@ -536,34 +537,14 @@ export function createWinsockFunctions(host){
     };
 
     /**
-     * Waits for a socket to be able to answer, then answers.
-     *
-     * The attempt is retried rather than trusted after a wake-up, because a
-     * wake-up says something changed and not that this caller is the one it
-     * changed for -- two threads reading one socket both wake, and only one
-     * finds bytes.
+     * What a call that waits answers, once its socket lets it.
      *
      * @param {any} socket
      * @param {() => any} attempt  Returns an outcome, or an error of WSAEWOULDBLOCK.
-     * @param {any} [target]  A pending AcceptEx also ends when its target closes.
      * @returns {Promise<any>}
      */
-    const until = async(socket, attempt, target)=>{
-        for (;;)
-        {
-            const outcome = attempt();
-            if (outcome.error !== WSAEWOULDBLOCK)
-            {
-                return outcome;
-            }
-            if (socket.closed)
-            {
-                return { error: WSAENOTSOCK };
-            }
-            await (target ? registry.anyReadySoon([socket, target], [], null)
-                : registry.readableSoon(socket));
-        }
-    };
+    const until = (socket, attempt)=>new Promise((resolve, reject)=>
+        registry.onceReady([socket], attempt, resolve, reject));
 
     /**
      * The shape every blocking call here shares: try it, and if it would block,
@@ -634,58 +615,67 @@ export function createWinsockFunctions(host){
     };
 
     /**
-     * A stream send past its first try, waiting for room until every byte is
-     * handed over: a blocking or overlapped send answers only when it has all
-     * gone, as on Windows. An error after some went is the answer, the rest
-     * lost with the connection.
+     * What is left of a stream send past its first try, as an operation: it
+     * answers only when every byte is handed over, as on Windows. An error
+     * after some went is the answer, the rest lost with the connection. The
+     * tail is the send's own until `release`.
+     *
+     * @param {any} socket @param {Outgoing} bytes @param {number} sent
+     * @returns {{ attempt: () => any, release: () => void }}
+     */
+    const restOf = (socket, bytes, sent)=>{
+        const total = bytes.length;
+        const start = sent;
+        /** @type {PendingSend | null} */
+        let tail = null;
+        if (bytes instanceof GuestSend && !bytes.retained)
+        {
+            try
+            {
+                tail = new PendingSend(bytes, sent);
+            }
+            catch (e){
+                if (roomDenied(e))
+                {
+                    // Already queued bytes cannot be sent a second time.
+                    const refused = sent ? { value: sent } : { error: WSAENOBUFS };
+                    return { attempt: ()=>refused, release: ()=>{} };
+                }
+                throw e;
+            }
+        }
+        return {
+            attempt: ()=>{
+                while (sent < total)
+                {
+                    const outcome = sendPart(socket, tail ?? bytes, tail ? sent - start : sent);
+                    if (outcome.error)
+                    {
+                        return outcome;
+                    }
+                    sent += outcome.value;
+                }
+                return { value: sent };
+            },
+            release: ()=>tail?.dispose(),
+        };
+    };
+
+    /**
+     * The rest of a send whose caller waits for it.
      *
      * @param {any} socket @param {Outgoing} bytes @param {number} sent
      * @returns {Promise<any>}
      */
     const sendRest = async(socket, bytes, sent)=>{
-        const total = bytes.length;
-        const start = sent;
-        let tail;
+        const rest = restOf(socket, bytes, sent);
         try
         {
-            if (bytes instanceof GuestSend && !bytes.retained)
-            {
-                try
-                {
-                    tail = new PendingSend(bytes, sent);
-                }
-                catch (e){
-                    if (roomDenied(e))
-                    {
-                        // Already queued bytes cannot be sent a second time.
-                        return sent ? { value: sent } : { error: WSAENOBUFS };
-                    }
-                    throw e;
-                }
-            }
-            while (sent < total)
-            {
-                const outcome = sendPart(socket, tail ?? bytes, tail ? sent - start : sent);
-                if (outcome.error === WSAEWOULDBLOCK)
-                {
-                    if (socket.closed)
-                    {
-                        return { error: WSAENOTSOCK };
-                    }
-                    await registry.writableSoon(socket);
-                    continue;
-                }
-                if (outcome.error)
-                {
-                    return outcome;
-                }
-                sent += outcome.value;
-            }
-            return { value: sent };
+            return await until(socket, rest.attempt);
         }
         finally
         {
-            tail?.dispose();
+            rest.release();
         }
     };
 
@@ -752,6 +742,8 @@ export function createWinsockFunctions(host){
 
     /** A pointer's bytes in the caller's layout. */
     const POINTER = guest.pointerSize;
+    /** Where the system keeps an operation's status and count, and its event. */
+    const OVERLAPPED = overlappedLayout(POINTER);
     const HOSTENT_HERE = HOSTENT.at(POINTER);
     const FDS = FD_SET.at(POINTER);
     /** How many bytes writeHostentAt needs, past what the caller already has room for. */
@@ -1211,7 +1203,7 @@ export function createWinsockFunctions(host){
      *
      * @param {number} overlapped
      */
-    const eventOf = overlapped=>(guest.u32(overlapped + WSAOVERLAPPED.hEvent) & ~1) >>> 0;
+    const eventOf = overlapped=>(guest.u32(overlapped + OVERLAPPED.event) & ~1) >>> 0;
 
     /**
      * An operation begun and not yet done, as Internal says while it lasts.
@@ -1222,8 +1214,7 @@ export function createWinsockFunctions(host){
      */
     const begin = (overlapped, event)=>{
         failures.delete(overlapped);
-        guest.set32(overlapped + WSAOVERLAPPED.Internal, STATUS_PENDING);
-        guest.set32(overlapped + WSAOVERLAPPED.InternalHigh, 0);
+        overlappedResult(guest.set32, OVERLAPPED, overlapped, STATUS_PENDING, 0);
         if (event !== 0)
         {
             resetEvent(event);
@@ -1250,7 +1241,7 @@ export function createWinsockFunctions(host){
         {
             return;
         }
-        const quiet = (guest.u32(overlapped + WSAOVERLAPPED.hEvent) & 1) !== 0;
+        const quiet = (guest.u32(overlapped + OVERLAPPED.event) & 1) !== 0;
         if (error === 0)
         {
             failures.delete(overlapped);
@@ -1259,8 +1250,7 @@ export function createWinsockFunctions(host){
         {
             failures.set(overlapped, error);
         }
-        guest.set32(overlapped + WSAOVERLAPPED.Internal, statusOf(error));
-        guest.set32(overlapped + WSAOVERLAPPED.InternalHigh, bytes);
+        overlappedResult(guest.set32, OVERLAPPED, overlapped, statusOf(error), bytes);
         if (event !== 0)
         {
             signalEvent(event);
@@ -1269,6 +1259,33 @@ export function createWinsockFunctions(host){
         {
             host.completed?.(socket.handle, bytes, overlapped, statusOf(error), atOnce);
         }
+    };
+
+    /**
+     * An operation left pending: it completes in the change of its sockets that lets it, on the
+     * thread that made the change, before that thread's own call answers.
+     *
+     * @param {number} overlapped @param {number} event
+     * @param {any[]} watched  Its own socket first.
+     * @param {() => any} attempt
+     * @param {(outcome: any) => { error: number, bytes: number }} finish
+     */
+    const pend = (overlapped, event, watched, attempt, finish)=>{
+        begin(overlapped, event);
+        let ended = false;
+        const settled = new Promise((/** @type {(value: void) => void} */ resolve, reject)=>
+            registry.onceReady(watched, attempt, (/** @type {any} */ outcome)=>{
+                ended = true;
+                const { error, bytes } = finish(outcome);
+                complete(overlapped, event, { error: error === WSAENOTSOCK
+                    ? WSA_OPERATION_ABORTED : error, bytes }, watched[0], false);
+                resolve();
+            }, reject));
+        if (!ended)
+        {
+            inFlight.set(overlapped, settled);
+        }
+        fail(WSA_IO_PENDING);
     };
 
     /** The calls whose completion routine has been refused, said once each. */
@@ -1380,20 +1397,17 @@ export function createWinsockFunctions(host){
             // Pending: the counts belong to the completion, and writing them
             // now is what makes a program read a byte count for data that has
             // not arrived. A socket closed under the operation aborts it.
-            begin(overlapped, event);
             const record = { kind: 'recv', overlapped, buffers: taken };
             socket.pending.push(record);
-            inFlight.set(overlapped, until(socket, attempt).then(outcome=>{
+            pend(overlapped, event, [socket], attempt, outcome=>{
                 const at = socket.pending.indexOf(record);
                 if (at >= 0)
                 {
                     socket.pending.splice(at, 1);
                 }
-                const result = deliver(outcome);
-                complete(overlapped, event, result.error === WSAENOTSOCK
-                    ? { error: WSA_OPERATION_ABORTED, bytes: 0 } : result, socket, false);
-            }));
-            return fail(WSA_IO_PENDING);
+                return deliver(outcome);
+            });
+            return SOCKET_ERROR;
         }
         if (socket.nonBlocking)
         {
@@ -1467,15 +1481,13 @@ export function createWinsockFunctions(host){
             return settle(first);
         }
         // Preserve the tail before writing any overlapping status fields.
-        const pending = sendRest(socket, bytes, sent);
-        begin(overlapped, event);
-        inFlight.set(overlapped, pending.then(outcome=>{
-            complete(overlapped, event, outcome.error
-                ? { error: outcome.error === WSAENOTSOCK ? WSA_OPERATION_ABORTED : outcome.error,
-                    bytes: 0 }
-                : { error: 0, bytes: outcome.value }, socket, false);
-        }));
-        return fail(WSA_IO_PENDING);
+        const rest = restOf(socket, bytes, sent);
+        pend(overlapped, event, [socket], rest.attempt, outcome=>{
+            rest.release();
+            return outcome.error ? { error: outcome.error, bytes: 0 }
+                : { error: 0, bytes: outcome.value };
+        });
+        return SOCKET_ERROR;
     };
 
     /**
@@ -2657,8 +2669,8 @@ export function createWinsockFunctions(host){
                     {
                         return 0;
                     }
-                    const status = guest.u32(at + WSAOVERLAPPED.Internal);
-                    guest.set32(transferred, guest.u32(at + WSAOVERLAPPED.InternalHigh));
+                    const status = guest.u32(at + OVERLAPPED.internal);
+                    guest.set32(transferred, guest.u32(at + OVERLAPPED.internalHigh));
                     if (flags !== 0)
                     {
                         guest.set32(flags, NO_FLAGS);
@@ -2666,7 +2678,7 @@ export function createWinsockFunctions(host){
                     const error = failures.get(at) ?? (status === STATUS_SUCCESS ? 0 : WSAEINVAL);
                     return error === 0 ? 1 : fail(error, 0);
                 };
-                if (guest.u32(at + WSAOVERLAPPED.Internal) !== STATUS_PENDING)
+                if (guest.u32(at + OVERLAPPED.internal) !== STATUS_PENDING)
                 {
                     return report();
                 }
@@ -3489,21 +3501,16 @@ export function createWinsockFunctions(host){
                     return fail(outcome.error === WSAEWOULDBLOCK
                         ? WSA_IO_PENDING : outcome.error, 0);
                 }
-                begin(overlapped, event);
-                inFlight.set(overlapped, until(listener,
-                    ()=>registry.accept(listener, accepting), accepting)
-                    .then(arrived=>{
+                pend(overlapped, event, [listener, accepting],
+                    ()=>registry.accept(listener, accepting), arrived=>{
                         if (arrived.error || accepting.closed)
                         {
-                            complete(overlapped, event,
-                                { error: WSA_OPERATION_ABORTED, bytes: 0 }, listener, false);
-                            return;
+                            return { error: WSA_OPERATION_ABORTED, bytes: 0 };
                         }
                         writeAddresses();
-                        complete(overlapped, event, { error: 0, bytes: 0 }, listener,
-                            false);
-                    }));
-                return fail(WSA_IO_PENDING, 0);
+                        return { error: 0, bytes: 0 };
+                    });
+                return 0;
             },
         },
 

@@ -2322,25 +2322,33 @@ test('disposing Winsock drains waiters without signalling events or posting pack
     assert.equal(fx.dword(receive), STATUS_PENDING);
 });
 
-test('disposal between a receive and its completion suppresses the sender address', async()=>{
-    const { fx, packets } = withPort();
-    const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
-    const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
-    writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
-    assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
-    fx.setDword(WSABUF, 8);
-    fx.setDword(WSABUF + 4, BUFFER);
-    fx.setDword(OUT2, SOCKADDR_IN_SIZE);
-    assert.equal(fx.call('WSARecvFrom',
-        [receiver, WSABUF, 1, OUT, TIMEVAL, NAME2, OUT2, overlapped(fx), 0]), SOCKET_ERROR);
-    assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
-    assert.equal(fx.call('sendto', [sender, TEXT, fx.put(TEXT, 'ping'), 0, NAME, 16]), 4);
-    await Promise.resolve();
-    assert.equal(fx.read(BUFFER, 4), 'ping');
-    assert.equal(fx.dword(OVERLAPPED), STATUS_PENDING);
-    fx.registry.dispose();
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(fx.bytes[NAME2], 0);
-    assert.deepEqual(fx.signalled, []);
-    assert.deepEqual(packets, []);
-});
+test('a receive ends in the send that brings its bytes, one that waits at disposal says nothing',
+    async()=>{
+        const { fx, packets } = withPort();
+        const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+        writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
+        assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
+        const receive = ()=>{
+            fx.setDword(WSABUF, 8);
+            fx.setDword(WSABUF + 4, BUFFER);
+            fx.setDword(OUT2, SOCKADDR_IN_SIZE);
+            assert.equal(fx.call('WSARecvFrom',
+                [receiver, WSABUF, 1, OUT, TIMEVAL, NAME2, OUT2, overlapped(fx), 0]),
+            SOCKET_ERROR);
+            assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
+        };
+        receive();
+        assert.equal(fx.call('sendto', [sender, TEXT, fx.put(TEXT, 'ping'), 0, NAME, 16]), 4);
+        assert.equal(fx.read(BUFFER, 4), 'ping');
+        assert.equal(fx.dword(OVERLAPPED), 0, 'done as the send answers, no promise later');
+        assert.deepEqual([fx.signalled.length, packets.length], [1, 1]);
+
+        fx.setDword(NAME2, 0);
+        receive();
+        fx.registry.dispose();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(fx.dword(NAME2), 0);
+        assert.equal(fx.dword(OVERLAPPED), STATUS_PENDING);
+        assert.deepEqual([fx.signalled.length, packets.length], [1, 1]);
+    });
