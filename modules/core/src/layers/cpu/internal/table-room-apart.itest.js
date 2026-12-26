@@ -39,10 +39,6 @@ async function sumsOf(name, refuses, full = ()=>false){
             if (begun && refuses(options?.name, bytes))
             {
                 refused++;
-                if (options?.wait === false)
-                {
-                    return -1;
-                }
                 throw Object.assign(new RangeError(`no room for ${bytes} bytes`),
                     { name: 'RoomRefused' });
             }
