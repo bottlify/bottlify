@@ -972,7 +972,9 @@ export function createMessageQueue(options = {}){
         // handler that runs long does not make the timer drift later and
         // later. Skipped forward when it has fallen a whole period behind,
         // because catching up on missed ticks is a backlog nobody wants.
-        timerDeadlines.move(slot, Math.max(at, due) + timer.elapse);
+        // At a whole millisecond, as it was set and as a wait ends: due between two, a
+        // loop that sleeps half a period missed it and had it a sleep later.
+        timerDeadlines.move(slot, dueAfter(Math.max(at, due), timer.elapse));
         return true;
     };
 
