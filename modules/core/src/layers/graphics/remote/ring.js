@@ -463,14 +463,16 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     /**
      * Ends the record the writer began with its tail, published.
      *
-     * @param {number} kind @param {number} number @param {number} time
+     * @param {number} kind @param {number} number
+     * @param {number | (() => number)} time  or the clock, read as the tail is written: a time
+     *     handed on is an object in V8 wherever the call is not built in
      */
     const end = (kind, number, time)=>{
         const at = sink.room(TAIL);
         const tail = pending ? new DataView(sink.bytes.buffer, sink.bytes.byteOffset) : words;
         tail.setUint32(at, kind, true);
         tail.setUint32(at + 4, number, true);
-        tail.setFloat64(at + 8, time, true);
+        tail.setFloat64(at + 8, typeof time === 'function' ? time() : time, true);
         sink.record.wrote(TAIL);
         if (pending)
         {
@@ -543,9 +545,9 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
 
         /**
          * Publishes what the writer holds as one record of `kind`, sent at
-         * `time`. Answers its bytes; nothing written, nothing sent.
+         * `time`, or as its clock says. Answers its bytes; nothing written, nothing sent.
          *
-         * @param {number} kind @param {number} time
+         * @param {number} kind @param {number | (() => number)} time
          * @returns {number}
          */
         publish(kind, time){

@@ -766,7 +766,7 @@ export function createRecording(options){
         {
             if (lent.at(at + 2) !== READ_IN_PLACE)
             {
-                writer.address(lent.at(at));
+                writer.addressAt(lent, at);
                 writer.u32(lent.at(at + 1));
                 writer.whole(lent.at(at + 2));
             }
@@ -920,7 +920,14 @@ export function createRecording(options){
         if (moved.delete(buffer))
         {
             sent.parts?.clear();
-            sent.stale = pageMarksOf(sent.base, sent.length, true);
+            if (sent.stale)
+            {
+                sent.stale.reset(true);
+            }
+            else
+            {
+                sent.stale = pageMarksOf(sent.base, sent.length, true);
+            }
         }
         return sent;
     };
@@ -1690,7 +1697,7 @@ export function createRecording(options){
         }
         if (to > from)
         {
-            handOver(target, from, to);
+            handOver(target, from, 0, to - from);
         }
     };
 
@@ -1717,10 +1724,14 @@ export function createRecording(options){
      * handed over in: the played side takes in what was locked, and the next lock may
      * begin inside a word.
      *
-     * @param {any} target @param {number} start @param {number} end
+     * @param {any} target
+     * @param {number} base  the address both ends are counted from: `make`, too large to have this
+     *     built in, handed over two addresses made anew
+     * @param {number} low @param {number} high
      */
-    const handOver = (target, start, end)=>{
-        const extent = extentOf(start, end - start);
+    const handOver = (target, base, low, high)=>{
+        const start = base + low;
+        const extent = extentOf(start, high - low);
         if (extent <= 0)
         {
             return;
@@ -2403,7 +2414,7 @@ export function createRecording(options){
                 if (bufferLocks.writtenTo > 0)
                 {
                     const base = /** @type {any} */ (target).base;
-                    handOver(target, base + bufferLocks.writtenFrom, base + bufferLocks.writtenTo);
+                    handOver(target, base, bufferLocks.writtenFrom, bufferLocks.writtenTo);
                 }
             }
             else if (unlocking)
@@ -2493,7 +2504,7 @@ export function createRecording(options){
                     writer.u32(allocs.length);
                     for (let index = 0; index < allocs.length; index++)
                     {
-                        writer.address(allocs.at(index));
+                        writer.addressAt(allocs, index);
                     }
                 }
                 if (replies)
@@ -2509,7 +2520,7 @@ export function createRecording(options){
                     writer.u32(lent.length / 3);
                     for (let at = 0; at < lent.length; at += 3)
                     {
-                        writer.address(lent.at(at));
+                        writer.addressAt(lent, at);
                         writer.u32(lent.at(at + 1));
                         writer.whole(lent.at(at + 2));
                     }

@@ -118,6 +118,19 @@ import {
 import { copyFloats } from '../../../system/floats.js';
 import { unsignedOf } from '../../../system/kept-numbers.js';
 
+/** Where a StretchRect's copy goes to, filled again by each. */
+const STRETCHED_TO = { x: 0, y: 0 };
+/** @type {any} */
+const NONE_MOVED = Object.freeze([]);
+/** The GPU made the copy: no bytes of the program's moved.
+ * @param {{ moves?: SurfaceMove[] } | undefined} out */
+const nothingMoved = out=>{
+    if (out)
+    {
+        out.moves = NONE_MOVED;
+    }
+};
+
 /** A clip plane never set. */
 const NO_PLANE = new Float32Array(4);
 
@@ -1408,6 +1421,18 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const describe = surface=>{
         surface.GetDesc(described);
         return described.desc;
+    };
+
+    /**
+     * Why a StretchRect was refused: a program told INVALIDCALL carries on without the copy, and
+     * the picture it meant to show is simply not there.
+     *
+     * @param {any} from @param {any} to  their descriptions @param {string} key @param {string} why
+     */
+    const refuseStretch = (from, to, key, why)=>{
+        report(`stretch-${key}`, `StretchRect from format ${from.Format} to ${
+            to.Format} refused: ${why}`);
+        return D3DERR_INVALIDCALL;
     };
 
     /** @param {number} stage @returns {Map<number, number>} */
@@ -5188,7 +5213,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} filter  D3DTEXTUREFILTERTYPE
          * @param {{ moves?: SurfaceMove[] }} [out]
          */
-        StretchRect(source, sourceRect, destination, destinationRect, filter, out = {}){
+        StretchRect(source, sourceRect, destination, destinationRect, filter, out = undefined){
             if (!source || !destination || filter > D3DTEXF_LINEAR)
             {
                 report('stretch-arguments', `StretchRect refused: ${!source ? 'no source surface'
@@ -5198,16 +5223,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const from = describe(source);
             const to = describe(destination);
             pictures.drew(destination);
-            // Every refusal says why: a program told INVALIDCALL here carries on without the
-            // copy, and the picture it meant to show is simply not there.
-            const refuse = (/** @type {string} */ key, /** @type {string} */ why)=>{
-                report(`stretch-${key}`, `StretchRect from format ${from.Format} to ${
-                    to.Format} refused: ${why}`);
-                return D3DERR_INVALIDCALL;
-            };
             if (from.Pool !== D3DPOOL.DEFAULT || to.Pool !== D3DPOOL.DEFAULT)
             {
-                return refuse('pool', 'a surface outside the default pool');
+                return refuseStretch(from, to, 'pool', 'a surface outside the default pool');
             }
             // A texture's level that is not a target takes no copy, and an
             // offscreen plain surface only another's; a texture's level goes
@@ -5216,23 +5234,28 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const toKind = stretchKindOf(destination);
             if (toKind === 'texture' || (toKind === 'plain' && fromKind !== 'plain'))
             {
-                return refuse('kind', `a ${fromKind} surface into a ${toKind} one`);
+                return refuseStretch(from, to, 'kind',
+                    `a ${fromKind} surface into a ${toKind} one`);
             }
             if (from.Format === D3DFMT.NULL || to.Format === D3DFMT.NULL)
             {
-                return refuse('none', 'a NULL target holds no pixels');
+                return refuseStretch(from, to, 'none', 'a NULL target holds no pixels');
             }
             const depth = FORMAT_INFO[from.Format].depth;
             if (depth !== FORMAT_INFO[to.Format].depth || (depth && from.Format !== to.Format))
             {
-                return refuse('depth', 'a depth surface with a colour one, or two depth formats');
+                return refuseStretch(from, to, 'depth',
+                    'a depth surface with a colour one, or two depth formats');
             }
             const rect = sourceRect ?? wholeOf(from);
             const target = destinationRect ?? wholeOf(to);
             if (!rectWithin(rect, from) || !rectWithin(target, to))
             {
-                return refuse('rect', 'a rectangle outside its surface');
+                return refuseStretch(from, to, 'rect', 'a rectangle outside its surface');
             }
+            const corner = STRETCHED_TO;
+            corner.x = target.left;
+            corner.y = target.top;
             const stretched = rect.right - rect.left !== target.right - target.left
                 || rect.bottom - rect.top !== target.bottom - target.top;
             if (depth)
@@ -5241,13 +5264,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 // not at all (Wine's d3d9 depth_blit_test).
                 if (stretched || !isWhole(rect, from) || !isWhole(target, to))
                 {
-                    return refuse('depth',
+                    return refuseStretch(from, to, 'depth',
                         'a depth surface copies only whole, into one of its size');
                 }
                 if (renderer?.copyDepth?.(source, destination)
                     || services.renderedElsewhere === true || services.drawsNothing === true)
                 {
-                    out.moves = [];
+                    nothingMoved(out);
                     return D3D_OK;
                 }
                 services.divergence?.('Direct3D 9', 'StretchRect between depth surfaces: the'
@@ -5260,11 +5283,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             if (stretched || from.Format !== to.Format)
             {
                 if ((!stretched && renderer?.copySurface?.(source, rect, destination,
-                    { x: target.left, y: target.top }))
+                    corner))
                     || renderer?.stretchSurface?.(source, rect, destination, target,
                         filter >= D3DTEXF_LINEAR))
                 {
-                    out.moves = [];
+                    nothingMoved(out);
                     return D3D_OK;
                 }
                 // Recording for a device that draws elsewhere, there is no
@@ -5278,12 +5301,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     && (drawnOnGpu(source) || stretchKindOf(source) === 'plain')
                     && drawnOnGpu(destination) && !oneTexture(source, destination))
                 {
-                    out.moves = [];
+                    nothingMoved(out);
                     return D3D_OK;
                 }
                 if (stretched)
                 {
-                    return refuse('scale', 'rectangles of different sizes, which only the GPU'
+                    return refuseStretch(from, to, 'scale',
+                        'rectangles of different sizes, which only the GPU'
                         + ' scales here, and one of these surfaces is not on it');
                 }
             }
@@ -5293,30 +5317,31 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // destination's alpha, undefined in Direct3D, then holds the source's); in guest
             // bytes only formats that differ in whether they keep an alpha do.
             if (renderer?.copySurface?.(source, rect, destination,
-                { x: target.left, y: target.top })
+                corner)
                 || (from.Format === to.Format && copiedElsewhere(source, destination)))
             {
-                out.moves = [];
+                nothingMoved(out);
                 return D3D_OK;
             }
             if (from.Format !== to.Format && alphaTwin(from.Format) !== to.Format)
             {
                 if (!isGpuResident(source) && convertBytes(source, rect, destination,
-                    { x: target.left, y: target.top }))
+                    corner))
                 {
-                    out.moves = [];
+                    nothingMoved(out);
                     renderer?.takeUp?.(destination, target);
                     return D3D_OK;
                 }
-                return refuse('convert', 'a conversion between these formats is not made here');
+                return refuseStretch(from, to, 'convert',
+                    'a conversion between these formats is not made here');
             }
             if (isGpuResident(source))
             {
                 report('readback', 'StretchRect copies a target\'s guest bytes, which the'
                     + ' rendered pixels are never read back into');
             }
-            deliverMoves([rectMove(source, rect, destination, { x: target.left, y: target.top })],
-                out);
+            deliverMoves([rectMove(source, rect, destination, corner)],
+                out ?? {});
             renderer?.takeUp?.(destination, target);
             return D3D_OK;
         },

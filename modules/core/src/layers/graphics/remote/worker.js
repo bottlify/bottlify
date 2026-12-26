@@ -1260,7 +1260,7 @@ export function serveGraphics(scope, deps){
                 {
                     said.writer.value({ type: 'failed', message: String(e?.message ?? e) },
                         ()=>undefined);
-                    said.publish(KIND.VALUE, sharedNow());
+                    said.publish(KIND.VALUE, sharedNow);
                 }
             }
             finally
