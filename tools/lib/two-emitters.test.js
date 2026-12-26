@@ -22,7 +22,7 @@ import { CUT, ENTRY_TOP, LABELS, PRIVATE, placeOf }
 import { Watch, batchesOf, bodiesOf, changed, compareEmitters, compareRoom, refusedBatches }
     from './two-emitters.mjs';
 
-const FEW = { regions: 3, sequences: 27 };
+const FEW = { regions: 3, sequences: 36 };
 /** @param {32 | 64} bits */
 const few = bits=>[...batchesOf(bits, FEW)];
 

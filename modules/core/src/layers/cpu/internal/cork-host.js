@@ -674,6 +674,10 @@ export function createCorkHost(config){
         codeBase = 0, hostAlias, memoryBudget, startup,
         memoryHolder, memoryRoom = null, onMemoryRefused, guestCharge, commitLimit = Infinity,
         space = memorySize, slotAt, executorAt, cleared = true, run: runMemory } = config;
+    if (corkConfig?.callReturn === false)
+    {
+        throw new Error('cpu: callReturn: false is for cork\'s own tests: no run is made with it');
+    }
     const long = bits === 64;
     /**
      * A space larger than the RAM (`space`): the memory is the run's (`run`), grown as its
@@ -3710,7 +3714,7 @@ export function createCorkHost(config){
     }
     // The pages read through past a RAM short of them, mapped where they are kept
     // (`mapFramesThrough`).
-    if (layout.wrap === undefined && !mapped)
+    if (!mapped)
     {
         for (const [from, to] of readThrough)
         {

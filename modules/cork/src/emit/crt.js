@@ -63,10 +63,9 @@ const R8 = 8;
  * @returns {boolean} false where the region's build cannot take it
  */
 export function emitCrt(e, instruction){
-    if (e.context.undo !== undefined || (e.layout.codeBase ?? 0) !== 0)
+    if ((e.layout.codeBase ?? 0) !== 0)
     {
-        // A build that logs every store for an undo, or code past 4 GiB whose words
-        // are no 32-bit address: the call is made as it was.
+        // Code past 4 GiB, whose words are no 32-bit address: the call is made as it was.
         return false;
     }
     // Every address a call forms is below 4 GiB (`argument`).

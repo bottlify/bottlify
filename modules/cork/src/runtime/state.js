@@ -14,9 +14,9 @@
  * memory. Nothing here changes after the start.
  */
 
-import { CallStack } from '../emit/calls.js';
 import { TIER_SLOT } from '../emit/module.js';
 import { features as probeFeatures } from '../wasm/features.js';
+import { needSimd } from '../wasm/need-simd.js';
 import { Body, ModuleBuilder, RANGE_IMPORT } from '../wasm/encoder.js';
 import { ValType } from '../wasm/types.js';
 import { widthOf } from '../emit/width.js';
@@ -30,6 +30,7 @@ import { CACHE_VERSION } from './cache.js';
 import { formOptionsOf, formingKey } from './form-options.js';
 import { runtimeSettings } from './settings.js';
 import { sharedStoreOf } from './shared-modules.js';
+import { CallStack } from './state-places.js';
 
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').EngineEnv} EngineEnv */
 
@@ -72,6 +73,11 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         read = byte && (address=>byte(address + codeBase));
     }
     const settings = runtimeSettings(config);
+    if (settings.callReturn === false && settings.emitRust === 'alone')
+    {
+        throw new Error('cork: callReturn: false is the JavaScript emitter\'s, which'
+            + ' emitRust: \'alone\' runs without');
+    }
     // The version translations are kept under: the translator's own, or a higher one
     // the host asks for, which empties every store of a lower version. Never lower
     // than the emitter's -- a record of an older emitter is code that is wrong now.
@@ -96,6 +102,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     new DataView(memory.buffer).setInt32(layout.regs + CallStack.SHORT, CallStack.LIMIT
         - Math.max(1, Math.min(CallStack.LIMIT, Math.trunc(settings.callDepth))), true);
     const probed = features ?? probeFeatures();
+    // Here, where the host hears it: of a batch refused it hears a count.
+    needSimd(probed);
     // An arm64 host is known by its default NaN, whatever NaN the emitter makes for it.
     const found = probed.defaultNaNNegative || settings.exactNaN === true ? probed
         : { ...probed, defaultNaNNegative: true, armHost: true };
@@ -114,7 +122,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     // A memory64's range is an i64, past 4 GiB as may be, and the code's addresses offsets
     // from it (`Body.memory64`): the bases too.
     const wide = layout.address === 'i64';
-    const emitWidth = widthOf(emitLayout, found);
+    const emitWidth = widthOf(emitLayout);
     const rangeParam = emitWidth.range === undefined ? undefined
         : wide ? BigInt(rangeAt) : rangeAt;
     /** @param {number} at */

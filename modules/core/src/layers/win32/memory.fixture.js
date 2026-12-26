@@ -18,7 +18,6 @@ export const memoryLayerAnswers = Object.freeze({
     makeRuns: ()=>false,
     commitRoom: ()=>null,
     unback: ()=>{},
-    growing: ()=>false,
     charge: ()=>true,
     uncharge: ()=>{},
     pageAccess: ()=>false,

@@ -875,7 +875,7 @@ test('the guest\'s RAM goes only to a root that lends from it, and a root lends 
 
 test('a RAM that is a memory of its own, not the run\'s, is never lent: its root is refused and'
     + ' the reason said once', async()=>{
-    // A process whose memory is its own (a growing one): the RAM and its frame table lie
+    // A process whose memory is its own (a test's host): the RAM and its frame table lie
     // there, and a place the frame table gives is no place of the run's memory.
     const { run } = await lendingOver(0x50000, 0x10000, 2);
     const own = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });

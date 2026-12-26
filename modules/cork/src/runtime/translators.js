@@ -361,6 +361,7 @@ export function createTranslators(state){
         crossTailCalls: settings.crossTailCalls !== false,
         resume: resumable,
         precise: settings.precise === true,
+        alignedVectors: settings.alignedVectors === true,
         atomic: settings.atomic === true,
         leaveOut,
         timings: import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true,

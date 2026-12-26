@@ -29,6 +29,9 @@ pub struct Config {
     pub memory64: bool,
     /// Flat code over one run of frames; else each access goes by the frame table.
     pub flat: bool,
+    /// Flat over a space's run, whose end is the word at `run_top`; else flat memory is the RAM
+    /// itself, and a read past it finds the RAM (`wrap_into_ram`).
+    pub run: bool,
     /// A transfer finds the next region by the entry hash, a call is a wasm call that returns.
     pub hash: bool,
     /// Accesses by the stack pointer go untested while it is on the thread's stack.
@@ -37,6 +40,8 @@ pub struct Config {
     pub by_table: bool,
     /// Every read has its pages tested too, else one instruction that only reads has not.
     pub check_reads: bool,
+    /// An SSE instruction's sixteen bytes are tested to lie on their boundary: long mode's always.
+    pub aligned: bool,
     /// Nothing relaxed: the x87's exceptions, flags left undefined, every read tested.
     pub precise: bool,
     /// A store leaves before a page a watch is kept of: each access is tested by itself.
@@ -150,7 +155,7 @@ impl Config {
         let mmu = tables + (3 << 20) + (1 << 18);
         Config {
             width: &WIDTH_32, space_bits: 32, stale_span: 0, code_block: 0, memory64: false,
-            flat: false, hash: false, loose: false, by_table: false, check_reads: false, precise: false,
+            flat: false, run: false, hash: false, loose: false, by_table: false, check_reads: false, aligned: false, precise: false,
             watch_writes: false, own_windows: false, leaves: [false; 3], closed: false, placed: false, moved: false, shared: false,
             stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size: ram_size as u64,
             page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
@@ -174,7 +179,8 @@ impl Config {
         Config {
             width: if flag(30) { &WIDTH_64 } else if flag(4) { &WIDTH_32_PLACED } else { &WIDTH_32 },
             space_bits: words[47], stale_span: words[50], code_block: words[48], memory64: flag(31),
-            flat: flag(0), hash: flag(1), loose: flag(2), by_table: flag(3), placed: flag(4),
+            flat: flag(0), hash: flag(1), loose: flag(2), by_table: flag(3) && !flag(0),
+            run: flag(3) && flag(0), placed: flag(4),
             moved: flag(7), shared: flag(18),
             stack_rebased: flag(5), fixed_loose: flag(6),
             ram_base: words[1], ram_size: words[2] as u64 | (words[49] as u64) << 32, page_flags: words[3], mmu: words[4],
@@ -190,7 +196,7 @@ impl Config {
             f64_to_bcd: words[25], x87_round: words[26], remainder: words[27],
             math: core::array::from_fn(|k| words[28 + k]),
             trap_port: words[35], trap: words[36], rdtsc: words[37], atomic: flag(13),
-            tail_calls: flag(14), roomy: flag(15), check_reads: flag(16) || precise,
+            tail_calls: flag(14), roomy: flag(15), check_reads: flag(16) || precise, aligned: flag(21) || flag(30),
             precise, x87_invalid: words[44],
             processors: words[45] & 0xff, processor: words[45] >> 8, apic: words[46],
             watch_writes: flag(17), interrupt: words[38],

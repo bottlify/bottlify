@@ -22,7 +22,7 @@ import { opcodeText } from './emit-rust-opcodes.js';
 import { CLOSED, CUT, LABELS, PRIVATE } from './runtime/record-words.js';
 
 /** Contexts the Rust has no code for: each asks something of every access or call. */
-const LEFT = Object.freeze(['undo', 'markBlocks', 'expansion']);
+const LEFT = Object.freeze(['markBlocks', 'expansion']);
 /** The configuration's words of a region's own (`Config::of`): the module's next function, and the
  * x87 top it is entered at. */
 const FIRST = 17, ENTRY_TOP = 22;
@@ -42,16 +42,14 @@ const leftOut = classes=>(classes.size === 0 ? 0 : (classes.has('x87') ? 1 << 26
 
 /** Why the Rust has no code for a context, or null. @param {any} context */
 export function leftFor(context){
-    const { layout, given } = context;
+    const { layout } = context;
     const long = context.width.bits === 64;
-    if (layout.wrap !== undefined || layout.stackSafe === undefined || layout.ramFloor !== undefined
-        || layout.regs + (long ? 128 : 32) !== layout.eip
-        || layout.nanFirst !== layout.regs + 1024
-        || given.runBase === undefined && context.flat === true)
+    if (layout.stackSafe === undefined || layout.regs + (long ? 128 : 32) !== layout.eip
+        || layout.nanFirst !== layout.regs + 1024)
     {
         return 'layout';
     }
-    if (!context.features.simd || context.hash && context.callReturn !== true)
+    if (context.hash && context.callReturn !== true)
     {
         return 'host';
     }
@@ -203,7 +201,7 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
         const { math } = context;
         const topology = topologyOf(layout);
         common = (flat ? 1 : 0) | (context.hash ? 2 : 0) | (context.looseStacks ? 4 : 0)
-            | (!flat && context.given.runBase !== undefined ? 8 : 0)
+            | (context.given.runBase !== undefined ? 8 : 0)
             | (layout.placed === true ? 16 : 0) | (context.moved === true ? 128 : 0)
             | (context.features.defaultNaNNegative ? 0 : 2048)
             | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0)
@@ -211,6 +209,7 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
             | (context.watchWrites === true ? 1 << 17 : 0) | (layout.shared === true ? 1 << 18 : 0)
             | (context.features.armHost === true ? 1 << 19 : 0)
             | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0)
+            | (context.alignedVectors === true ? 1 << 21 : 0)
             | leftOut(context.leaveOut) | (context.precise === true ? 1 << 29 : 0)
             | (context.width.bits === 64 ? 1 << 30 : 0) | (layout.address === 'i64' ? 1 << 31 : 0);
         view.set([common,

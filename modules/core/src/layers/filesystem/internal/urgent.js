@@ -34,7 +34,7 @@ export function keptForRead(put, what){
 
 /**
  * The failure of a read whose bytes (`what`) the run's cache did not keep in
- * room that must be had: its refusal (`NoRoom`), its reason said, or, with
+ * room that must be had: its refusal (`NoRoom`), what it says of who holds the room, or, with
  * none (null), their room taken back before they were written. Any other
  * error is answered as it is.
  *
@@ -48,5 +48,5 @@ export function notKept(refusal, what){
             + ' before it was written');
     }
     return refusal instanceof NoRoom ? new Error(`${what} not kept for the read waiting on it:`
-        + ` the run's cache has no room (${refusal.reason})`, { cause: refusal }) : refusal;
+        + ` the run's cache has no room (${refusal.message})`, { cause: refusal }) : refusal;
 }
