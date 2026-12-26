@@ -18,6 +18,10 @@ import { bufferReaching } from '@bottlify/cellar';
 export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room',
     'ways out']);
 
+/** Why a call's callees are not in its region, by the Rust's number of it (`Apart`). */
+export const WHY_APART = Object.freeze(['full', 'blocks', 'bytes', 'shape', 'nested', 'unpredicted',
+    'translated']);
+
 /** The answer's words, past why and what. */
 export const Answer = Object.freeze({
     WHY: 0, DETAIL: 1, WASM: 2, WASM_LENGTH: 3, FUNCTION: 4, COPIES: 5, LABELS: 6,

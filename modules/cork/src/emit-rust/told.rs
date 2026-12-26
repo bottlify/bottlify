@@ -127,7 +127,7 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>, long: bool)
         blocks[k] = Block {
             start: start as u64, end: end as u64, first, count: ins.n as u32 - first,
             exit: Exit { kind, calls, predicted: told & PREDICTED != 0, quiet: told & QUIET != 0,
-                apart: 0, cold: (told >> 16) as u8, table, count: held as u16, first: place,
+                apart: (told >> 24) as u8, cold: (told >> 16) as u8, table, count: held as u16, first: place,
                 next: after },
         };
     }
@@ -204,7 +204,7 @@ pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
         words.push(block.start as u32);
         words.push(block.end as u32);
         words.push(exit.kind as u32 | if exit.predicted { PREDICTED } else { 0 }
-            | if exit.quiet { QUIET } else { 0 } | (exit.cold as u32) << 16
+            | if exit.quiet { QUIET } else { 0 } | (exit.cold as u32) << 16 | (exit.apart as u32) << 24
             | if stub(block).is_some() { STUB } else { 0 }
             | if routines_of(region, block).next().is_some() { ROUTINE } else { 0 });
         let address = |words: &mut Vek<u32>, to: u64| {

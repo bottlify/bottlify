@@ -15,15 +15,14 @@ import { topologyOf } from './cpuid.js';
 import { Answer, WHY, createRustEmitter } from './emit-rust.js';
 import { createRustFormer } from './emit-rust-former.js';
 import { FrameFallback } from './emit/module-options.js';
-import { Tables, mmuAt, pageFlagsAt, spaceBits, usedAt } from './runtime/layout.js';
+import { Tables, blockProfileAt, mmuAt, pageFlagsAt, spaceBits, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
 import { ROOM } from './runtime/emitters.js';
 import { opcodeText } from './emit-rust-opcodes.js';
 import { CLOSED, CUT, LABELS, PRIVATE } from './runtime/record-words.js';
 
 /** Contexts the Rust has no code for: each asks something of every access or call. */
-const LEFT = Object.freeze(['undo',
-    'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
+const LEFT = Object.freeze(['undo', 'markBlocks', 'expansion']);
 /** The configuration's words of a region's own (`Config::of`): the module's next function, and the
  * x87 top it is entered at. */
 const FIRST = 17, ENTRY_TOP = 22;
@@ -227,7 +226,9 @@ export function rustEmitterBy(here, memory, place, module, { room, counts = fals
             layout.apic !== undefined ? layout.apic - layout.regs
                 : context.stateBase !== undefined ? 0xffffffff : 0,
             spaceBits(layout), (layout.codeBase ?? 0) / 2 ** 32,
-            Math.floor(layout.ramSize / 2 ** 32), layout.staleSpan ?? 0],
+            Math.floor(layout.ramSize / 2 ** 32), layout.staleSpan ?? 0,
+            context.blockProfile === true ? layout.tables + blockProfileAt(layout) : 0,
+            context.countTransfers === true ? layout.tables + Tables.TRANSFERS : 0],
         config);
     };
 
