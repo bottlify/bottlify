@@ -147,10 +147,13 @@ What needs each of them there:
   that asks in a frame would wait for it each time, where Windows answers at once: so the block has
   to hold them, or the questions be counted first (step 3).
 
-So the order is: count the questions; states, from the block; constants, once they have a place to
-be answered from; draws over static buffers. Until then the calls are only made cheaper: those of
-numbers alone are read from the record where it lies (`play`), 12 to 15 % of the engine's thread and
-6 to 10 % of the worker's in the same bench.
+States, matrices and constants are done (2026-12-26, `d3d8/owed-states.js`), and not from the block:
+the block is where the ring ends, and a `Capture` in the middle of a run needs the state as it was
+there. The engine's device lays each record's values down as it passes and hands them to its own
+setters, one call a state, before anything that may read them; so a question is answered at once,
+constants too. Left: how often games ask (`ringPlay` counts it), and draws over static buffers,
+the largest part. The calls of numbers alone that are still made are read from the record where it
+lies (`play`).
 
 ## Does it pay
 

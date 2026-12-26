@@ -180,16 +180,19 @@ function partOf(args){
  */
 
 /** @typedef {import('../webgpu/internal/changed.js').PageMarks} Pages */
+/** The longest piece joined of a run's draws: a lend is copied into one room. */
+const JOINED_MOST = 64 << 10;
+
 /** @typedef {import('../webgpu/internal/changed.js').SentParts} Parts */
 /**
  * What was last lent of a dynamic buffer a draw read, or of a buffer an unlock lent whole:
- * its address then and its length, the engine's watch over its writes since, the pages not
- * lent whole since they were written (`dirty`, what was lent of them in `parts`), those a move
- * left the played side without (`stale`), those asked about in run `askedRun` (`askedIn`).
+ * its address and length then, the engine's watch over its writes, the pages not lent whole
+ * since (`dirty`, what was lent of them in `parts`), those a move left the played side without
+ * (`stale`), those asked about in run `askedRun`, and its last piece in `drawn` (`joinLast`).
  *
  * @typedef {{ base: number, length: number, dirty: Pages, parts?: Parts,
  *     stale?: Pages, watch: { take: (address: number, length: number) => number[] },
- *     asked?: Pages, askedRun?: number }} Sent
+ *     asked?: Pages, askedRun?: number, drawnIn?: number, drawnAt?: number }} Sent
  */
 
 /**
@@ -335,6 +338,18 @@ function takeMoves(held){
     }
     held.moves = [];
     return moves;
+}
+
+/** What a call's services answered in it, a list filled again by the next: counted, not cut. */
+class Replies {
+    /** @type {any[]} */
+    items = [];
+    length = 0;
+
+    /** @param {any} answer */
+    push(answer){
+        this.items[this.length++] = answer;
+    }
 }
 
 /** No arguments to look through. */
@@ -854,6 +869,8 @@ export function createRecording(options){
         });
     }
     const drawn = new NumberList();
+    /** The number of the call `drawn` is of. */
+    let drawnFor = 0;
     const handed = new NumberList();
     /** How deep in calls the program is: a call the device makes back through the caller is part of its own. */
     let depth = 0;
@@ -969,6 +986,31 @@ export function createRecording(options){
             into.push(sent.base + WRITTEN_SPANS[index]);
             into.push(WRITTEN_SPANS[index + 1] - WRITTEN_SPANS[index]);
         }
+    };
+
+    /**
+     * What a draw put in `drawn` from `before` on, joined to the last piece of the same buffer
+     * where it goes on from it: a program that appends its vertices draws them piece after
+     * piece, and each was a lend. All of a call's are lent together, at its end, so a joined
+     * one is of the same bytes; never of two buffers, as each takes in a lend that lies in it.
+     *
+     * @param {Sent} sent @param {number} before
+     */
+    const joinLast = (sent, before)=>{
+        if (before === drawn.length)
+        {
+            return;
+        }
+        const last = sent.drawnIn === drawnFor ? sent.drawnAt ?? -1 : -1;
+        const length = last < 0 ? 0 : drawn.at(last + 1) + drawn.at(before + 1);
+        if (last >= 0 && drawn.at(last) + drawn.at(last + 1) === drawn.at(before)
+            && length <= JOINED_MOST)
+        {
+            drawn.set(last + 1, length);
+            drawn.remove(before, 2);
+        }
+        sent.drawnIn = drawnFor;
+        sent.drawnAt = before === drawn.length ? last : drawn.length - 2;
     };
 
     /**
@@ -1873,10 +1915,28 @@ export function createRecording(options){
     };
 
     /**
+     * A service's function as a call is given it. Its arguments by name, as `methodOf`'s.
+     *
+     * @param {Record<string, any>} service @param {string} key @param {{ replies: Replies }} holder
+     * @returns {(...args: any[]) => any}
+     */
+    const standInFor = (service, key, holder)=>/** @type {(...args: any[]) => any} */ (
+        function(a0, a1, a2, a3, more){
+            if (more !== undefined)
+            {
+                throw new RangeError(`remote: a service's ${key} given more than four`);
+            }
+            // Read at the call: what the service holds then is what answers.
+            const answer = service[key](a0, a1, a2, a3);
+            holder.replies.push(answer);
+            return answer;
+        });
+
+    /**
      * A service of the caller's as a call is given it: each of its functions
      * the service's own, what it answers kept for the played side.
      *
-     * @param {Record<string, any>} service @param {any[]} replies
+     * @param {Record<string, any>} service @param {Replies} replies
      */
     const serviceOf = (service, replies)=>{
         // One stand-in a service, its answers going to the call being made: a ring's run
@@ -1890,13 +1950,7 @@ export function createRecording(options){
             for (const key of Object.keys(service))
             {
                 const value = service[key];
-                standIn[key] = typeof value === 'function'
-                    ? (/** @type {any[]} */ ...args)=>{
-                        // Read at the call: what the service holds then is what answers.
-                        const answer = service[key].apply(service, args);
-                        holder.replies.push(answer);
-                        return answer;
-                    }
+                standIn[key] = typeof value === 'function' ? standInFor(service, key, holder)
                     : value;
             }
             services.add(standIn);
@@ -1908,7 +1962,7 @@ export function createRecording(options){
     };
     /**
      * Each service's stand-in and where its answers go now (`serviceOf`).
-     * @type {WeakMap<object, { standIn: Record<string, any>, holder: { replies: any[] } }>}
+     * @type {WeakMap<object, { standIn: Record<string, any>, holder: { replies: Replies } }>}
      */
     const standIns = new WeakMap();
 
@@ -2269,7 +2323,7 @@ export function createRecording(options){
             {
                 return countTo(target, number, method, applied);
             }
-            /** @type {any[] | null} */
+            /** @type {Replies | null} */
             let replies = null;
             transport.writing?.();
             placed.clear();
@@ -2298,7 +2352,11 @@ export function createRecording(options){
                 {
                     // A service of the caller's: the device is given one that
                     // keeps what it answers.
-                    replies ??= [];
+                    if (replies === null)
+                    {
+                        replies = replyLists[nested] ??= new Replies();
+                        replies.length = 0;
+                    }
                     args[index] = serviceOf(arg, replies);
                 }
                 applied = unwrapInto(applied, args, index);
@@ -2351,6 +2409,7 @@ export function createRecording(options){
             writes.clear();
             reads.clear();
             drawn.clear();
+            drawnFor++;
             depth++;
             let result;
             let failed = true;
@@ -2410,7 +2469,7 @@ export function createRecording(options){
                     writer.u32(replies.length);
                     for (let index = 0; index < replies.length; index++)
                     {
-                        writer.value(replies[index], refOf, 1);
+                        writer.value(replies.items[index], refOf, 1);
                     }
                 }
                 if (lent.length > 0)
@@ -2674,6 +2733,8 @@ export function createRecording(options){
     const argLists = [];
     /** @type {any[][][]} */
     const ownLists = [];
+    /** What the services handed to a call answered in it, by its depth. @type {Replies[]} */
+    const replyLists = [];
     /** The arguments of the call being made, until its list has them. @type {any[]} */
     const GIVEN = new Array(16).fill(undefined);
     let nested = 0;
@@ -3124,6 +3185,7 @@ export function createRecording(options){
                 now.drew(base + from, to - from, { buffer: buffer.length, from, to,
                     watched: true, dirty: sent.dirty.size });
             }
+            joinLast(sent, before);
         },
         moved(buffer){
             moved.add(buffer);
@@ -3376,9 +3438,9 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
      * device's object is known (`isCounted`): it has no number on the recording side.
      */
     const standIn = new Proxy({}, {
-        get: (_, key)=>(typeof key === 'string' && key !== 'addRef'
-            ? ()=>active?.replies?.[replied++] : undefined),
+        get: (_, key)=>(typeof key === 'string' && key !== 'addRef' ? nextReply : undefined),
     });
+    const nextReply = ()=>active?.replies?.[replied++];
     /** An argument: none where this side has none for it. @param {number} number */
     const argumentAt = number=>{
         const object = objectAt(number);

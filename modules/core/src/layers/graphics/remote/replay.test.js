@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { loopbackDirect3D } from './loopback.js';
 import { SWEEP_SLICE, createPlayer } from './replay.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { OP, SECTION, WAIT, createReader } from './wire.js';
 import { answeredByRenderer, playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { createReceiver, createSender } from './channel.js';
@@ -2145,4 +2146,7 @@ test('a service handed again and again is one stand-in, and each call\'s answers
     assert.deepEqual(handed.map(services=>services.size), [1, 1]);
     assert.equal(recorded.length, 2000);
     assert.deepEqual(played, recorded, 'each played call is given what its recording was');
+    // The list its answers were kept in and the one of its arguments were made at every call.
+    const bytes = await bytesMadeIn('remote/replay.js', asks);
+    assert.ok(bytes < 500 * 8, `${bytes} bytes for 500 calls`);
 });
