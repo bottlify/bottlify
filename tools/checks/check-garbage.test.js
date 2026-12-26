@@ -7,8 +7,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    agreed, anew, decide, doubted, grownLines, judge, medianOf, refuseOutside, seesWhatItMade,
-    settled, shrink, unreadLines, whose, partOf, baseline,
+    agreed, anew, baseline, decide, doubted, grown, grownLines, inDebt, judge, medianOf, owed,
+    partOf, refuseOutside, seesWhatItMade, settled, shrink, sleepLines, whose,
 } from './check-garbage.mjs';
 import { ofKnown } from './garbage-windows.mjs';
 
@@ -171,6 +171,81 @@ test('a listed site is gone only where no window of either run has it', ()=>{
     assert.equal(judge(agreed(none, none), listed).length, 1);
 });
 
+/** @param {number} bytes @param {number} was */
+const owing = (bytes, was)=>({ engine: { sites: { 'big a.js': 4000 }, numbers: 0,
+    debts: { [RUN]: { bytes, was, owner: 'the bridge' } } } });
+
+test('a debt is held closer than a site: past twice it fails, gone it is to be taken off', ()=>{
+    const makes = (/** @type {number} */ bytes)=>judge({ engine: thread({ 'big a.js': 4000,
+        ...bytes ? { [RUN]: bytes } : {} }) }, owing(100, 10));
+    assert.deepEqual(makes(190), []);
+    assert.deepEqual(makes(210), [`engine: ${RUN}:2034 allocates 210 bytes a step, 100 listed`]);
+    // A site of these bytes may read so: it is under four times, and little of its thread.
+    assert.deepEqual(judge({ engine: thread({ 'big a.js': 4000, [RUN]: 210 }) },
+        { engine: { sites: { 'big a.js': 4000, [RUN]: 100 }, numbers: 0 } }), []);
+    assert.match(makes(0)[0], /makes none: take it off/);
+    const doubt = thread({ [RUN]: 100 });
+    Object.assign(/** @type {any} */ (doubt.sites.get(RUN)), { steady: false, often: true });
+    assert.deepEqual(doubted({ engine: doubt }, owing(100, 10)), []);
+});
+
+test('a list written again keeps a debt one until it is what it was', ()=>{
+    const runs = (/** @type {number} */ bytes)=>Array.from({ length: 5 }, ()=>({
+        engine: thread({ 'big a.js': 4000, [RUN]: bytes }) }));
+    const kept = anew(runs(80), owing(100, 10)).engine;
+    assert.deepEqual([kept.sites, kept.debts],
+        [{ 'big a.js': 4000 }, { [RUN]: { bytes: 80, was: 10, owner: 'the bridge' } }]);
+    const paid = anew(runs(9), owing(100, 10)).engine;
+    assert.deepEqual([paid.sites, paid.debts], [{ 'big a.js': 4000, [RUN]: 9 }, undefined]);
+    const shrunk = (/** @type {number} */ bytes)=>
+        shrink(medianOf(runs(bytes)), owing(100, 10)).engine;
+    assert.equal(shrunk(20).debts?.[RUN].bytes, 20);
+    assert.deepEqual([shrunk(9).debts, shrunk(9).sites[RUN]], [undefined, 9]);
+});
+
+test('a site has grown where no run of either tree reads as the other\'s, not by its largest', ()=>{
+    const runs = (/** @type {number[]} */ ...bytes)=>bytes.map(one=>({
+        engine: thread(one > 0 ? { [RUN]: one } : {}) }));
+    const was = runs(18, 0, 4, 150, 9);
+    assert.deepEqual(grown(was, runs(148, 16, 20, 30, 12)), {}, 'the ranges overlap');
+    assert.deepEqual(grown(was, runs(160, 170, 155, 190, 165)), { engine: { [RUN]: 9 } });
+    assert.deepEqual(grown(runs(0, 0, 0), runs(80, 90, 85)), { engine: { [RUN]: 0 } });
+    assert.deepEqual(grown(runs(0, 0, 0), runs(8, 9, 8)), {}, 'too little to tell');
+    assert.deepEqual(grown(runs(28, 28, 28), runs(30, 30, 31)), {}, 'and so by how much');
+    // A part of `sleepOver` under a name of its own: 343 before, 54 and 209 after.
+    const bell = (/** @type {Record<string, number>} */ sites)=>[1, 2, 3].map(()=>({
+        engine: thread(Object.fromEntries(Object.entries(sites)
+            .map(([name, bytes])=>[`${name} cellar/src/bell.js`, bytes]))) }));
+    assert.deepEqual(grown(bell({ sleepOver: 343 }), bell({ sleepOver: 54, ownAnswer: 209 })), {});
+    assert.deepEqual(grown(bell({ sleepOver: 100 }), bell({ sleepOver: 54, ownAnswer: 209 })),
+        { engine: { 'ownAnswer cellar/src/bell.js': 0 } });
+});
+
+test('what grew goes among the debts with nobody named, a debt that did not is a site again', ()=>{
+    const listed = owing(100, 10);
+    const { sites, debts } = inDebt(listed, { engine: { 'big a.js': 3000 } }).engine;
+    assert.deepEqual([sites, debts], [{ [RUN]: 100 },
+        { 'big a.js': { bytes: 4000, was: 3000, owner: 'nobody yet' } }]);
+    assert.deepEqual(inDebt(listed, { engine: { [RUN]: 12 } }).engine.debts,
+        { [RUN]: { bytes: 100, was: 12, owner: 'the bridge' } });
+});
+
+test('what is owed is told with whose it is and what it was', ()=>{
+    assert.deepEqual(owed(owing(100, 10)),
+        ['owed by the bridge: engine runHere threads.js 100, was 10']);
+    assert.deepEqual(owed({ engine: { sites: {}, numbers: 0 } }), []);
+});
+
+test('sleeps are told by the step, a ring\'s apart, with the records of each', ()=>{
+    const window = { steps: 100, records: 600, threads: {
+        engine: { asked: 60, slept: 50, rings: 0 },
+        graphics: { asked: 200, slept: 200, rings: 150 } } };
+    assert.deepEqual(sleepLines([window, window]), [
+        'sleeps a step: engine 0.5 (0.6 asked), 0 on a ring\'s bell, 0.5 elsewhere',
+        'sleeps a step: graphics 2 (2 asked), 1.5 on a ring\'s bell, 0.5 elsewhere;'
+            + ' 6 records, 4 for each sleep on the bell']);
+});
+
 test('a list that names a folder of this machine is not written', ()=>{
     const listed = (/** @type {string} */ site)=>({ gl: { engine: { sites: { [site]: 5 },
         numbers: 0 } } });
@@ -209,6 +284,17 @@ const windowsOf = samples=>settled(samples.map(count=>({ steps: 100,
 /** @param {number[]} samples */
 const sampledIn = samples=>({ engine: { numbers: 0, grain: 0.1, sites: windowsOf(samples) } });
 const NONE = { engine: { sites: {}, numbers: 0 } };
+
+test('a thread whose waits are not counted is allowed a sleep a step, and no more', ()=>{
+    const [look, slept] = ['lookAsync cellar/src/bell.js', 'sleptAsync cellar/src/bell.js'];
+    // Behind the engine it slept in one step of twenty as the list was made.
+    const listed = { graphics: { sites: { [look]: 1.4, [slept]: 1.5, [RUN]: 1000 }, numbers: 0 } };
+    const run = (/** @type {number} */ bytes, /** @type {any} */ more = {})=>judge({ graphics: {
+        ...thread({ [look]: bytes, [RUN]: 1000 }), ...more } }, listed);
+    assert.deepEqual(run(80), []);
+    assert.equal(run(500).length, 1);
+    assert.equal(run(80, { waits: 1 }).length, 1, 'counted, they are held to the list');
+});
 
 test('an unlisted site in most windows with too few samples in one is in doubt, not passed', ()=>{
     assert.deepEqual(judge(sampledIn([5, 3, 8]), NONE), []);
@@ -293,20 +379,6 @@ test('an accusation names the boxed numbers\' sites, and whose a browser\'s are'
         [line, numbers, `    ${RUN}:2034 260`, '    few c.js:2034 40']);
 });
 
-test('a mark for an entry\'s owner stays while the entry does, and is said', ()=>{
-    const unread = { [RUN]: 'sound: 0 before', 'gone a.js': 'sound: 0 before',
-        numbers: 'sound: 9 before' };
-    const listed = { engine: { sites: { [RUN]: 64, 'gone a.js': 80 }, numbers: 40, unread } };
-    const run = { engine: thread({ [RUN]: 60 }, 40) };
-    const left = { [RUN]: 'sound: 0 before', numbers: 'sound: 9 before' };
-    assert.deepEqual(shrink(run, listed).engine.unread, left);
-    assert.deepEqual(anew([run, run], listed).engine.unread, left);
-    assert.equal(anew([run, run]).engine.unread, undefined);
-    assert.deepEqual(judge({ engine: thread({ [RUN]: 60, 'gone a.js': 80 }, 40) }, listed), []);
-    assert.deepEqual(unreadLines(listed)[0], `unread, engine: ${RUN}: sound: 0 before`);
-    assert.deepEqual(unreadLines({ engine: { sites: {}, numbers: 0 } }), []);
-});
-
 test('a listed site grown within the room a run has is named, and accuses nobody', ()=>{
     const listed = { engine: { sites: { [RUN]: 73, 'big b.js': 3000, 'small c.js': 4,
         'turn cellar/src/bell.js': 90 }, numbers: 0 } };
@@ -318,6 +390,9 @@ test('a listed site grown within the room a run has is named, and accuses nobody
             + ' 73 listed']);
     assert.deepEqual(grownLines({ engine: thread({ [RUN]: 105 }) }, listed), []);
     assert.deepEqual(grownLines({ other: thread({ [RUN]: 999 }) }, listed), []);
+    const owes = { engine: { sites: {}, debts: { [RUN]: { bytes: 73, was: 0, owner: 'sound' } },
+        numbers: 0 } };
+    assert.equal(grownLines({ engine: thread({ [RUN]: 127 }) }, owes).length, 1, 'a debt too');
 });
 
 test('the parts of a gate are all its scenarios, each once', ()=>{

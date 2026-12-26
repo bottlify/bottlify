@@ -37,6 +37,15 @@
  * had - a region formed late, a frame weighed in one run and not the next - is listed under
  * `sometimes`: it may make what it is listed with, and nothing.
  *
+ * What came anew or grew and is let in before it is cured is a debt (`debts`): what it may make,
+ * what it made before (`was`, 0 for a new one) and who is to cure it, a name written by hand. It is
+ * told at every run, fails past twice what it is listed with, however little of its thread that
+ * is, and is a site again only at what it was. `--anew
+ * --before <tree>` finds them by five runs of the other tree too, turn about: a site has grown
+ * where its median has and no run of either tree reads as one of the other's, and its file with it:
+ * a function taken out of another is no growth. A list says nothing of it, as small sites read tens
+ * of times over from run to run.
+ *
  * An unlisted site that most windows have, in too few samples to tell a step's from chance, is in
  * doubt: the program is run with longer windows, up to `LONGER`'s last, until it is clear whether
  * an ordinary window has `SURE` samples of it, and one that has is accused if another such run has
@@ -47,9 +56,6 @@
  * code: a site that moves by half between runs is not accused by the next.
  * A listed site past half as much again is named at every run, and by --anew against the list it
  * replaces, without failing: the room of four times is for what runs vary by.
- * An entry its owner has still to read, new or grown and taken in, stands in the thread's
- * `unread` with whose it is and what it was: said at every run, no failure, and taken off by hand
- * once read, or with its site.
  * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
  * run is accused of has to stand in a second one.
  *
@@ -60,13 +66,18 @@
  * `--part 2/4`: a quarter of the scenarios, each run of its own: the four together are all of them,
  * once. A list being written is written after each scenario, so one cut short keeps what it did.
  *
+ * `--sleeps` prints beside the bytes how often each thread slept on its event loop in a step
+ * (`Atomics.waitAsync`), on a ring of records' bell and elsewhere, and the records the graphics
+ * thread had for each such sleep: a wait that costs more is told so from more waits, and a ring
+ * rung for each record from one rung for a batch. Counted in a run of its own, in node alone.
+ *
  *     node tools/checks/check-garbage.mjs [scenario...] [--part N/OF] [--chrome]
- *         [--write | --anew] [--list]
+ *         [--write | --anew] [--list] [--sleeps] [--before <tree>]
  */
 
 import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { launch, shutdown } from '../lib/browser.mjs';
@@ -87,6 +98,8 @@ const NAMED_BOXES = 5;
  * times over from run to run. A new site is held strictly.
  */
 const GROWN = 4;
+/** And a debt, which is to go and not to grow: the bytes are the largest of five runs already. */
+const DEBT_GROWN = 2;
 /** And the share of its thread's listed bytes a site's growth has to be. */
 const WEIGHS = 0.02;
 /**
@@ -117,6 +130,12 @@ const WAITED = new RegExp('^(.* cellar/src/(bell|wake|link)\\.js'
     + '|answered modules/core/src/layers/bridge/internal/callback\\.js)$');
 /** How far past the listed its waits may read, taken together and for as many of them. */
 const WAITS_GROWN = 2;
+/**
+ * What a sleep a step makes, in bytes (gl's graphics thread, 0.8 to 1.1 of them), allowed to a
+ * thread whose waits are not counted: one that is behind sleeps in a step in twenty or in two, as
+ * the machine has it. What a sleep costs is held where a thread sleeps at every step.
+ */
+const ONE_SLEEP = 400;
 /** Samples in every window for a site to be a step's: fewer is chance. */
 const STEADY = 4;
 /**
@@ -135,6 +154,10 @@ const SURE = 1;
  * a small object in one run and does without it in the next, by how it optimised.
  */
 const GONE = 100;
+/** Bytes a step a site has to have grown by to be a debt: a few samples a window. */
+const DEBT_FROM = 20;
+/** A debt's owner till somebody is named. */
+const NOBODY = 'nobody yet';
 /** What an accusation of boxed numbers calls them, and that of a listed site not there. */
 const NUMBERS = 'bytes of boxed numbers';
 const GONE_SAID = 'take it off (--write)';
@@ -153,9 +176,9 @@ export const INTERVAL = 1064;
 export const seesWhatItMade = (seen, made)=>made > 0 && Math.abs(seen / made - 1) < 0.5;
 
 /**
+ * @typedef {{ bytes: number, was: number, owner: string }} Debt
  * @typedef {{ sites: Record<string, number>, sometimes?: Record<string, number>,
- *     unread?: Record<string, string>,
- *     numbers: number, waits?: number,
+ *     debts?: Record<string, Debt>, numbers: number, waits?: number,
  *     numbersWaits?: number }} Listed  bytes a step, and the engine's waits a step they were
  *     read at: the sites' in the one pass, the numbers' in the other
  * @typedef {{ bytes: number, line: number, steady: boolean, everywhere?: boolean,
@@ -220,6 +243,11 @@ const gone = (site, bytes, sites, grain)=>!sites.has(site) && bytes > GONE * gra
 
 const shown = (/** @type {number} */ bytes)=>String(Number(bytes.toPrecision(3)));
 
+/** What each site of a list may make, a debt as any other. @param {Listed} list
+ * @returns {Record<string, number>} */
+const heldOf = ({ sites, debts = {} })=>({ ...sites, ...Object.fromEntries(
+    Object.entries(debts).map(([site, { bytes }])=>[site, bytes])) });
+
 /** What is said of a site that is not listed. @param {string} thread @param {string} site
  * @param {{ bytes: number, line: number }} made */
 const unlisted = (thread, site, { bytes, line })=>
@@ -245,9 +273,10 @@ export function judge(measured, listed){
             found.push(`${thread}: a thread that is not listed`);
             continue;
         }
-        const whole = Object.values(list.sites).reduce((sum, bytes)=>sum + bytes, 0);
+        const held = heldOf(list);
+        const whole = Object.values(held).reduce((sum, bytes)=>sum + bytes, 0);
         // A wait's own are one figure: which of them makes its garbage is how it was woken.
-        const slept = Object.entries(list.sites).reduce((sum, [site, bytes])=>
+        const slept = Object.entries(held).reduce((sum, [site, bytes])=>
             sum + (WAITED.test(site) ? bytes : 0), 0) * more(waits, list.waits);
         let sleeping = 0;
         const sleeps = [...sites.keys()].some(site=>WAITED.test(site));
@@ -258,23 +287,25 @@ export function judge(measured, listed){
                 sleeping += steady ? bytes : 0;
                 continue;
             }
-            const allowed = list.sites[site] ?? list.sometimes?.[site];
+            const allowed = held[site] ?? list.sometimes?.[site];
             if (steady && allowed === undefined)
             {
                 found.push(unlisted(thread, site, { bytes, line }));
             }
-            else if (steady && bytes > GROWN * allowed && bytes - allowed > WEIGHS * whole)
+            else if (steady && (list.debts?.[site] ? bytes > DEBT_GROWN * allowed
+                : bytes > GROWN * allowed && bytes - allowed > WEIGHS * whole))
             {
                 found.push(`${thread}: ${site}:${line} allocates ${shown(bytes)} bytes a step, `
                     + `${allowed} listed`);
             }
         }
-        if (sleeping > WAITS_GROWN * slept && sleeping - slept > WEIGHS * whole)
+        if (sleeping > Math.max(WAITS_GROWN * slept, waits === undefined ? ONE_SLEEP : 0)
+            && sleeping - slept > WEIGHS * whole)
         {
             found.push(`${thread}: its waits allocate ${shown(sleeping)} bytes a step, `
                 + `${shown(slept)} listed for as many`);
         }
-        for (const [site, bytes] of Object.entries(list.sites))
+        for (const [site, bytes] of Object.entries(held))
         {
             if (!(sleeps && WAITED.test(site)) && gone(site, bytes, sites, grain))
             {
@@ -307,7 +338,7 @@ export function judge(measured, listed){
 export const grownLines = (measured, listed, by = 'the median of five runs')=>
     Object.entries(measured)
         .flatMap(([thread, { sites }])=>{
-            const list = listed[thread]?.sites ?? {};
+            const list = listed[thread] ? heldOf(listed[thread]) : {};
             const whole = Object.values(list).reduce((sum, bytes)=>sum + bytes, 0);
             return [...sites].filter(([site, { bytes }])=>list[site] !== undefined
             && !WAITED.test(site) && bytes > NAMED_GROWTH * list[site]
@@ -354,7 +385,7 @@ export const agreed = (one, other)=>Object.fromEntries(Object.entries(one)
  */
 export const doubted = (measured, listed)=>Object.entries(measured).flatMap(([thread, { sites }])=>
     [...sites].filter(([site, { steady, often }])=>often && !steady && listed[thread]
-        && listed[thread].sites[site] === undefined
+        && heldOf(listed[thread])[site] === undefined
         && listed[thread].sometimes?.[site] === undefined && !WAITED.test(site))
         .map(([site, made])=>({ thread, site, made })));
 
@@ -456,23 +487,96 @@ const waitsOf = ({ waits, numbersWaits })=>({
     ...waits ? { waits: Number(shown(waits)) } : {},
     ...numbersWaits ? { numbersWaits: Number(shown(numbersWaits)) } : {} });
 
-/**
- * A list with the marks for owners of the one before it, where their entries stand still;
- * `numbers` is the thread's own.
- * @param {Listed} now @param {Listed | undefined} before @returns {Listed}
- */
-const marked = (now, before)=>{
-    const left = Object.entries(before?.unread ?? {}).filter(([site])=>site === 'numbers'
-        || now.sites[site] !== undefined || now.sometimes?.[site] !== undefined);
-    return { ...now, ...left.length > 0 ? { unread: Object.fromEntries(left) } : {} };
-};
-
-/** The lines of a scenario's marks. @param {Record<string, Listed>} listed */
-export const unreadLines = listed=>Object.entries(listed).flatMap(([thread, { unread }])=>
-    Object.entries(unread ?? {}).map(([site, owner])=>`unread, ${thread}: ${site}: ${owner}`));
-
 /** A list's `sometimes`, of a thread that has any. @param {[string, number][]} sites */
 const sometimesOf = sites=>(sites.length > 0 ? { sometimes: Object.fromEntries(sites) } : {});
+
+/** What the sites `of` picks made of a step in each run, the least first.
+ * @param {Record<string, Measured>[]} runs @param {string} thread
+ * @param {(site: string) => boolean} of */
+const readings = (runs, thread, of)=>runs.map(run=>[...run[thread]?.sites ?? []]
+    .reduce((sum, [site, { bytes }])=>sum + (of(site) ? bytes : 0), 0)).sort((a, b)=>a - b);
+/** A site's file. @param {string} site */
+const fileOf = site=>site.slice(site.lastIndexOf(' ') + 1);
+
+/**
+ * The sites that grew from one tree's runs to another's: every reading past all of the former, by
+ * more than could be told from chance, and the same of all its file makes. `was` is the former
+ * median.
+ * @param {Record<string, Measured>[]} before @param {Record<string, Measured>[]} now
+ * @returns {Record<string, Record<string, number>>}  by thread, what each site was
+ */
+export function grown(before, now){
+    const middle = (/** @type {number[]} */ values)=>values[values.length >> 1];
+    /** @type {Record<string, Record<string, number>>} */
+    const found = {};
+    for (const thread of new Set(now.flatMap(run=>Object.keys(run))))
+    {
+        /** @param {(site: string) => boolean} of  the former median, or null where none grew */
+        const wasOf = of=>{
+            const was = readings(before, thread, of), is = readings(now, thread, of);
+            return is[0] > /** @type {number} */ (was.at(-1)) && middle(is) - middle(was) > DEBT_FROM
+                ? middle(was) : null;
+        };
+        for (const site of new Set(now.flatMap(run=>[...run[thread]?.sites.keys() ?? []])))
+        {
+            const was = wasOf(one=>one === site);
+            if (was !== null && wasOf(one=>fileOf(one) === fileOf(site)) !== null)
+            {
+                (found[thread] ??= {})[site] = Number(shown(was));
+            }
+        }
+    }
+    return found;
+}
+
+/**
+ * A list with what grew among its debts, the owner of each to be named by hand, and every debt it
+ * had that did not grow a site again.
+ * @param {Record<string, Listed>} listed @param {ReturnType<typeof grown>} by
+ * @returns {Record<string, Listed>}
+ */
+export const inDebt = (listed, by)=>Object.fromEntries(Object.entries(listed)
+    .map(([thread, { sites, sometimes = {}, debts = {}, ...rest }])=>{
+        const grew = by[thread] ?? {};
+        const all = { ...sometimes, ...heldOf({ sites, debts, numbers: 0 }) };
+        const owes = Object.keys(grew).filter(site=>all[site] !== undefined).sort();
+        const debtOf = (/** @type {string} */ site)=>[site, { bytes: all[site], was: grew[site],
+            owner: debts[site]?.owner ?? NOBODY }];
+        const without = (/** @type {string[]} */ names)=>Object.fromEntries(names
+            .filter(site=>!owes.includes(site)).sort().map(site=>[site, all[site]]));
+        return [thread, { sites: without(Object.keys({ ...sites, ...debts })),
+            ...sometimesOf(Object.entries(without(Object.keys(sometimes)))),
+            ...owes.length > 0 ? { debts: Object.fromEntries(owes.map(debtOf)) } : {}, ...rest }];
+    }));
+
+/**
+ * A thread's sites, those that were debts apart from the rest: one no more than it was is paid.
+ * @param {[string, number][]} sites @param {Record<string, Debt>} [debts]
+ */
+const debtsApart = (sites, debts = {})=>{
+    const unpaid = sites.filter(([site, bytes])=>bytes > (debts[site]?.was ?? Infinity));
+    return { sites: Object.fromEntries(sites.filter(one=>!unpaid.includes(one))),
+        ...unpaid.length > 0 ? { debts: Object.fromEntries(unpaid.map(([site, bytes])=>
+            [site, { ...debts[site], bytes }])) } : {} };
+};
+
+/**
+ * What a list owes, a line for each owner. @param {Record<string, Listed>} listed
+ * @returns {string[]}
+ */
+export function owed(listed){
+    /** @type {Map<string, string[]>} */
+    const by = new Map();
+    for (const [thread, { debts = {} }] of Object.entries(listed))
+    {
+        for (const [site, { bytes, was, owner }] of Object.entries(debts))
+        {
+            by.set(owner, [...by.get(owner) ?? [],
+                `${thread} ${site.replace(/ .*\//, ' ')} ${bytes}, was ${was}`]);
+        }
+    }
+    return [...by].map(([owner, sites])=>`owed by ${owner}: ${sites.join('; ')}`);
+}
 
 /**
  * The list with what is gone taken off and what fell lowered; nothing added, nothing raised.
@@ -482,8 +586,8 @@ const sometimesOf = sites=>(sites.length > 0 ? { sometimes: Object.fromEntries(s
 export function shrink(measured, listed){
     return Object.fromEntries(Object.entries(listed).map(([thread, list])=>{
         const now = measured[thread];
-        return [thread, !now ? list : marked({
-            sites: Object.fromEntries(Object.entries(list.sites)
+        return [thread, !now ? list : {
+            ...debtsApart(Object.entries(heldOf(list))
                 .filter(([site, bytes])=>!gone(site, bytes, now.sites, now.grain))
                 .map(([site, bytes])=>{
                     const made = now.sites.get(site);
@@ -493,12 +597,12 @@ export function shrink(measured, listed){
                     return [site, made?.bytes && bytes >
                         Math.max(GROWN * made.bytes, GONE * now.grain)
                         ? Number(shown(made.bytes)) : bytes];
-                })),
+                }), list.debts),
             ...sometimesOf(Object.entries(list.sometimes ?? {})
                 .filter(([site])=>now.sites.has(site))),
             numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))
                 : list.numbers,
-            ...waitsOf(list) }, list)];
+            ...waitsOf(list) }];
     }));
 }
 
@@ -507,11 +611,11 @@ export function shrink(measured, listed){
  * beside it what fewer have in most of their windows (`sometimes`). A run past what a site may
  * grow by was a burst of its own, and the median stands. A merge brings others'
  * code, whose garbage was no part of the list before; from the new one on it only shrinks again.
- * @param {Record<string, Measured>[]} runs
- * @param {Record<string, Listed>} [before]  the list there is, whose marks stay
+ * A debt stays one, by the list before (`listed`).
+ * @param {Record<string, Measured>[]} runs @param {Record<string, Listed>} [listed]
  * @returns {Record<string, Listed>}
  */
-export function anew(runs, before = {}){
+export function anew(runs, listed = {}){
     return Object.fromEntries(Object.entries(medianOf(runs)).map(([thread, made])=>{
         const { sites } = made;
         const all = [...sites.keys()].map(site=>{
@@ -525,13 +629,14 @@ export function anew(runs, before = {}){
                     return steady || often;
                 }), bytes: largest > GROWN * middle ? middle : largest };
         }).filter(({ bytes })=>bytes > 0).sort((a, b)=>(a.site < b.site ? -1 : 1));
-        const listed = (/** @type {typeof all} */ some)=>some.map(({ site, bytes })=>
+        const figures = (/** @type {typeof all} */ some)=>some.map(({ site, bytes })=>
             /** @type {[string, number]} */ ([site, Number(shown(bytes))]));
-        return [thread, marked({ sites: Object.fromEntries(listed(all.filter(({ most })=>most))),
-            ...sometimesOf(listed(all.filter(({ site, most, told })=>
-                !most && told && !WAITED.test(site)))),
-            numbers: Number(shown(Math.max(...runs.map(run=>run[thread].numbers)))),
-            ...waitsOf(made) }, before[thread])];
+        return [thread, { ...debtsApart(figures(all.filter(({ most })=>most)),
+            listed[thread]?.debts),
+        ...sometimesOf(figures(all.filter(({ site, most, told })=>
+            !most && told && !WAITED.test(site)))),
+        numbers: Number(shown(Math.max(...runs.map(run=>run[thread].numbers)))),
+        ...waitsOf(made) }];
     }));
 }
 
@@ -541,7 +646,7 @@ export function anew(runs, before = {}){
  */
 export function refuseOutside(scenarios){
     const outside = Object.values(scenarios).flatMap(threads=>Object.values(threads))
-        .flatMap(({ sites, sometimes })=>Object.keys({ ...sites, ...sometimes }))
+        .flatMap(({ sites, sometimes, debts })=>Object.keys({ ...sites, ...sometimes, ...debts }))
         .filter(site=>/ (\.\.\/|\/)/.test(site));
     if (outside.length > 0)
     {
@@ -565,25 +670,56 @@ const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-coun
  * One pass of a scenario, in a node of its own: each thread's windows.
  * @param {string} scenario @param {'objects' | 'numbers'} what
  * @param {Place} place @param {number} [longer]  how many times longer the windows are
+ * @param {string} [tree]  whose engine and scene run: this one's
  * @returns {Promise<Record<string, Window[]>>}
  */
-export async function runOf(scenario, what, place, longer = 1){
-    const run = [fileURLToPath(new URL(PLACES[place].run, import.meta.url)), scenario, what,
+export async function runOf(scenario, what, place, longer = 1, tree = REPO_ROOT){
+    const run = [join(tree, 'tools/checks', PLACES[place].run), scenario, what,
         String(longer)];
     const flags = what === 'objects' ? NAMED : [];
     return JSON.parse((await promisify(execFile)(process.execPath,
         place === 'chrome' ? [...run, ...flags] : [...SHIPPED, ...flags, ...run],
-        { cwd: REPO_ROOT, maxBuffer: 1 << 28 })).stdout);
+        { cwd: tree, maxBuffer: 1 << 28 })).stdout);
 }
+
+/**
+ * How often each thread slept in a step over all the windows, a line each: on a ring's bell
+ * apart, and of the graphics thread the records it had for each such sleep.
+ * @param {{ steps: number, records: number,
+ *     threads: Record<string, import('./garbage-windows.mjs').Sleeps> }[]} windows
+ * @returns {string[]}
+ */
+export function sleepLines(windows){
+    const whole = (/** @type {(one: typeof windows[0]) => number} */ of)=>
+        windows.reduce((sum, one)=>sum + of(one), 0);
+    const steps = whole(one=>one.steps), records = whole(one=>one.records);
+    const names = new Set(windows.flatMap(({ threads })=>Object.keys(threads)));
+    return [...names].map(name=>{
+        const [asked, slept, rings] = /** @type {const} */ (['asked', 'slept', 'rings'])
+            .map(what=>whole(({ threads })=>threads[name]?.[what] ?? 0));
+        return `sleeps a step: ${name} ${shown(slept / steps)} (${shown(asked / steps)} asked), ${
+            shown(rings / steps)} on a ring's bell, ${shown((slept - rings) / steps)} elsewhere`
+            + (name === 'graphics' && rings > 0 ? `; ${shown(records / steps)} records, ${
+                shown(records / rings)} for each sleep on the bell` : '');
+    });
+}
+
+/** The sleeps of a scenario, compiled as the pass that names the objects is.
+ * @param {string} scenario */
+const sleepsOf = async scenario=>sleepLines(JSON.parse((await promisify(execFile)(process.execPath,
+    [...SHIPPED, ...NAMED, '--import', new URL('../fixtures/count-sleeps.mjs', import.meta.url).href,
+        fileURLToPath(new URL(PLACES.node.run, import.meta.url)), scenario, 'sleeps'],
+    { cwd: REPO_ROOT })).stdout));
 
 /**
  * A scenario measured, both passes, one after the other: they time nothing but would take
  * the processor from each other's executors.
- * @param {string} scenario @param {Place} [place] @returns {Promise<Record<string, Measured>>}
+ * @param {string} scenario @param {Place} [place] @param {string} [tree]
+ * @returns {Promise<Record<string, Measured>>}
  */
-export async function measure(scenario, place = 'node'){
-    const objects = await runOf(scenario, 'objects', place);
-    const numbers = await runOf(scenario, 'numbers', place);
+export async function measure(scenario, place = 'node', tree = undefined){
+    const objects = await runOf(scenario, 'objects', place, 1, tree);
+    const numbers = await runOf(scenario, 'numbers', place, 1, tree);
     const waits = (/** @type {Window[] | undefined} */ windows)=>windows?.[0]?.waits === undefined
         ? undefined : windows.map(one=>one.waits ?? 0).sort((a, b)=>a - b)[windows.length >> 1];
     return Object.fromEntries(Object.keys(objects).map(thread=>[thread, {
@@ -657,15 +793,22 @@ async function accused(scenario, listed, place){
     return { measured: both, found };
 }
 
-/** What `--write` goes by. @param {string} scenario @param {Place} place */
-async function rewritten(scenario, place){
+/** What `--write` goes by; of the tree before too, turn about, where one is named.
+ * @param {string} scenario @param {Place} place @param {string | null} before */
+async function rewritten(scenario, place, before){
     /** @type {Record<string, Measured>[]} */
     const runs = [];
+    /** @type {Record<string, Measured>[]} */
+    const former = [];
     for (let run = 0; run < WRITTEN_BY; run++)
     {
+        if (before !== null)
+        {
+            former.push(await measure(scenario, place, before));
+        }
         runs.push(await measure(scenario, place));
     }
-    return { measured: medianOf(runs), runs, found: /** @type {string[]} */ ([]) };
+    return { measured: medianOf(runs), runs, former, found: /** @type {string[]} */ ([]) };
 }
 
 /** @param {Place} [place] @returns {Record<string, Record<string, Listed>>} */
@@ -714,6 +857,12 @@ if (isMain(import.meta.url))
     const place = argv.includes('--chrome') ? 'chrome' : 'node';
     const listed = baseline(place);
     const writes = argv.includes('--write') || argv.includes('--anew');
+    const asked = argv.indexOf('--before');
+    const before = asked < 0 ? null : resolve(argv.splice(asked, 2)[1] ?? '');
+    if (before !== null && !argv.includes('--anew'))
+    {
+        throw new Error('--before <tree> is for --anew');
+    }
     const part = option(argv, '--part', undefined);
     const named = argv.filter(arg=>!arg.startsWith('--') && arg !== part);
     for (const scenario of partOf(named.length > 0 ? named : Object.keys(listed), part))
@@ -722,15 +871,20 @@ if (isMain(import.meta.url))
         {
             throw new Error(`no scenario ${scenario}: one of ${Object.keys(listed).join(', ')}`);
         }
-        const { measured, runs, found: held } = writes ? await rewritten(scenario, place)
-            : { runs: [], ...await check(scenario, listed[scenario], place) };
+        const { measured, runs, former, found: held } = writes
+            ? await rewritten(scenario, place, before)
+            : { runs: [], former: [], ...await check(scenario, listed[scenario], place) };
         // Against the list as it stood: of --anew's five runs, by their median.
-        const grown = grownLines(measured, listed[scenario], writes ? undefined
+        const higher = grownLines(measured, listed[scenario], writes ? undefined
             : 'this run, and five may not have it (--anew --list)');
         if (writes)
         {
             listed[scenario] = argv.includes('--anew') ? anew(runs, listed[scenario])
                 : shrink(measured, listed[scenario]);
+            if (before !== null)
+            {
+                listed[scenario] = inDebt(listed[scenario], grown(former, runs));
+            }
             refuseOutside(listed);
             writeFileSync(new URL(PLACES[place].list, import.meta.url),
                 `${JSON.stringify({ on: await madeOn(place), scenarios: listed }, null, 1)}\n`);
@@ -740,7 +894,12 @@ if (isMain(import.meta.url))
         const sums = Object.entries(measured).map(([thread, { sites, numbers }])=>`${thread} ${
             shown([...sites.values()].reduce((sum, { bytes })=>sum + bytes, 0))} + ${
             shown(numbers)} in numbers`);
-        console.log(`${scenario}: bytes a step: ${sums.join('; ')}`);
+        console.log([`${scenario}: bytes a step: ${sums.join('; ')}`, ...owed(listed[scenario])]
+            .join('\n  '));
+        if (argv.includes('--sleeps') && place === 'node')
+        {
+            console.log(`  ${(await sleepsOf(scenario)).join('\n  ')}`);
+        }
         if (argv.includes('--list'))
         {
             for (const [thread, { waits, numbersWaits }] of Object.entries(measured))
@@ -767,7 +926,7 @@ if (isMain(import.meta.url))
         {
             console.error(`  ${line}`);
         }
-        for (const line of [...grown, ...unreadLines(listed[scenario])])
+        for (const line of higher)
         {
             console.log(`  ${line}`);
         }
