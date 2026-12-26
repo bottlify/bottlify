@@ -1816,6 +1816,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 
 ### `gates/`
 
+- [`gates/all.mjs`](gates/all.mjs) - Do all gates in a real browser pass, one after another, each within its time? The one list of them (`npm run cdp:all [-- NAME...]`)
 - [`gates/probe.mjs`](gates/probe.mjs) - Does a browser, a page and a worker answer? (CI) (`npm run cdp:probe`)
 - [`gates/triangle.mjs`](gates/triangle.mjs) - Does a guest program's draw reach the screen, four pixels exact? (`node tools/gates/triangle.mjs [--glsl]`)
 - [`gates/shader-gate.mjs`](gates/shader-gate.mjs) - Do Direct3D 9 shaders translate as the reference machine computes them? (CI) (`npm run cdp:shaders`)

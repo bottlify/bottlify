@@ -1240,6 +1240,17 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/gates/all.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Do all gates in a real browser pass, one after another, each within its time? The one list of them",
+   "command": "npm run cdp:all [-- NAME...]",
+   "tests": [
+    "tools/gates/all.test.js"
+   ]
+  },
+  {
    "path": "tools/gates/probe.mjs",
    "category": "gates",
    "kind": "gate",

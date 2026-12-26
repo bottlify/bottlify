@@ -25,6 +25,7 @@
     "test:tools": "node tools/run/test-stages.mjs unit tools",
     "check:boundaries": "node tools/checks/run-checks.mjs",
     "docs": "node tools/docs/site.mjs",
+    "cdp:all": "node tools/gates/all.mjs",
     "cdp:probe": "node tools/gates/probe.mjs",
     "cdp:shaders": "node tools/gates/shader-gate.mjs",
     "cdp:clip": "node tools/gates/shader-clip.mjs",
