@@ -3705,10 +3705,15 @@ export function createRenderer(options){
             stale: moved && !watch.brought ? pageMarksOf(base, buffer.length, true) : null,
             /** @type {import('../webgpu/internal/changed.js').SentParts | undefined} */
             parts: undefined,
-            /** What was made of each storage of the buffer, the newest last. @type {any[]} */
-            storages: moved ? known.storages : [] };
+            /** What was made of each storage of the buffer, the newest last. @type {any} */
+            storages: moved ? known.storages : null };
         tracked.address = base;
-        tracked.storages.push(tracked);
+        // A list of one, for a buffer most often never moved: pushed to, it has room for seventeen.
+        tracked.storages ??= [tracked];
+        if (moved)
+        {
+            tracked.storages.push(tracked);
+        }
         if (tracked.storages.length > STORAGES_WATCHED)
         {
             tracked.storages.shift();
