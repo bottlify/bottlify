@@ -1661,7 +1661,7 @@ function recordStretch(app, { afterSeconds, to, ...asked }, ended){
  * harness's own, a run said nothing of the sleep an idle machine takes for a player.
  *
  * @param {Pick<import('../../../src/host/engine-pacing.js').PacingDeps,
- *     'run' | 'turn' | 'concurrency' | 'cork'>} deps
+ *     'run' | 'turn' | 'concurrency'>} deps
  */
 export function asPlayed(deps){
     const memory = placePageLink(deps.run);
@@ -2069,7 +2069,7 @@ export function createHarness(canvas, how = {}){
         const onRunMemory = (memory, turn)=>{
             theRun = memory;
             player = asPlayed({ run: memory, turn,
-                concurrency: request.concurrency ?? undefined, cork: request.cork || undefined });
+                concurrency: request.concurrency ?? undefined });
             return player.options;
         };
         const app = await createApp({

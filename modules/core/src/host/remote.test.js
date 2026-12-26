@@ -25,6 +25,7 @@ import { createJournal, Level } from '../layers/log/internal/journal.js';
 import { createMetrics } from '../layers/log/internal/metrics.js';
 import { soundDirectory, connectSound, deviceOf } from '../layers/audio/output/directory.js';
 import { testRun } from '../layers/log/testing.fixture.js';
+import { withStarters } from '../process/cork-emitter.js';
 import {
     createProfiler, FRAME_COLUMNS, PHASE_COLUMNS, PHASE_ROWS,
 } from '../layers/log/internal/profiler.js';
@@ -393,8 +394,8 @@ async function connect(options = {}, { journal, duringBuild, on, run = testRun, 
             // The run's memory, which the page's link is placed in - the one the fake
             // app's journal lies in, as in a run - and what the starter makes over
             // it, as `createApp` does.
-            const given = { ...appOptions, ...appOptions.onRunMemory?.(run,
-                ()=>Promise.resolve(), ()=>Promise.resolve()) };
+            const given = withStarters(appOptions, appOptions.onRunMemory?.(run,
+                ()=>Promise.resolve(), ()=>Promise.resolve()));
             built = given;
             app.options = given;
             // What `buildApp` does for real: emit before the `start` request's

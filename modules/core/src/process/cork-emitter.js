@@ -71,3 +71,21 @@ export function withEmitter(cork, stretch = false){
         ? { emitRust: 'alone', worker: config.worker ?? true } : { emitRust: false };
     return /** @type {any} */ ({ ...cork, config: { ...config, ...emitter } });
 }
+
+/**
+ * A run's options with what its starter makes over the run's memory (`onRunMemory`): the
+ * translator's settings it gives are added to the run's, whose emitter is named by then. In their
+ * place they left a run with none named, which a package refuses.
+ *
+ * @template {{ cork?: { config?: Record<string, any> } }} T
+ * @param {T} options @param {Partial<T> | void} given
+ * @returns {T}
+ */
+export function withStarters(options, given){
+    if (!given?.cork)
+    {
+        return { ...options, ...given };
+    }
+    return { ...options, ...given, cork: { ...options.cork, ...given.cork,
+        config: { ...options.cork?.config, ...given.cork.config } } };
+}

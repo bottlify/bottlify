@@ -109,7 +109,7 @@ import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.j
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
-import { onWorkers, withEmitter } from './process/cork-emitter.js';
+import { onWorkers, withEmitter, withStarters } from './process/cork-emitter.js';
 import {
     corkArtifacts, engineVersion, settingProblemsOf, inputRecipient, journalEvents,
     recordFramesOf,
@@ -4112,7 +4112,8 @@ async function startApp(options, onFailure){
     // Only settlement matters. Mapping the wake reason to void costs another promise per turn.
     const turn = /** @type {() => Promise<void>} */ (turnBell.turn);
     const nap = napOn(turnBell);
-    options = { ...options, run, turn, nap, ...options.onRunMemory?.(run, turn, nap) };
+    options = withStarters({ ...options, run, turn, nap },
+        options.onRunMemory?.(run, turn, nap));
     // The run's graphics worker joins its memory as every worker of the run does, over a
     // link its frames come back on, which the devices are handed with it.
     if (!options.system && !options.device?.link
