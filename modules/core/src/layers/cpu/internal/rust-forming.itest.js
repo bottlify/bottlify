@@ -96,7 +96,7 @@ async function leaves(seed, cork, program = undefined, most = Infinity, bits = 3
             await new Promise(resolve=>setTimeout(resolve, 5));
         }
         return { seen, emitters: host.corkDiagnostics?.()?.emitters,
-            interpreted,
+            regions: host.corkDiagnostics?.()?.regions, interpreted,
             rooms: roomsNow() };
     }
     finally
@@ -144,6 +144,28 @@ for (const [bits, seed] of /** @type {[32 | 64, number][]} */ ([[64, 1], [64, 2]
         assert.deepEqual(emitters.why, {});
     }));
 }
+
+test('a run of one value stored in a memory64, a word at a time, as interpreted', ifRoom(async()=>{
+    const le = (/** @type {number} */ value)=>[0, 8, 16, 24].map(by=>value >> by & 0xff);
+    // `mov ecx, n; mov edi, at; std or cld; rep stos; cld` of eax, not one byte repeated.
+    const fills = [[100, 0x10, 0xfc, 0xab], [100, 0x700, 0xfd, 0xab],
+        [300, 0x803, 0xfc, 0x66, 0xab], [11, 0xf0, 0xfc, 0xab]]
+        .flatMap(([count, at, way, ...stos])=>[0xb9, ...le(count), 0xbf,
+            ...le(IMAGE + DATA + at), way, 0xf3, ...stos, 0xfc]);
+    // mov ebx, 9; the fills; dec ebx; jnz back to them
+    const program = { code: [0xbb, ...le(9), ...fills, 0x4b, 0x0f, 0x85,
+        ...le(-fills.length - 7), ...END], data: new Uint8Array(0x1000) };
+    const model = await leaves(3, { translate: false, wasmInterpreter: false }, program);
+    for (const emitRust of [false, 'alone'])
+    {
+        // A module the engine refuses throws here (`onLoss`).
+        const { seen, emitters, regions } = await leaves(3, { worker: true, emitRust }, program,
+            Infinity, 32, 6 * 2 ** 30);
+        assert.deepEqual(seen, model.seen);
+        assert.ok(regions > 0, 'translated');
+        emitRust && assert.ok(emitters.taken.regions > 0 && emitters.left.regions === 0);
+    }
+}));
 
 test('a region past the room a worker has at first is emitted once it has more', async()=>{
     // mov ebx, DATA; mov ecx, 40; add [ebx + n], eax, 2,600 times; dec ecx; jnz.
