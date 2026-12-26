@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as turn } from 'node:timers/promises';
 import { GL } from './constants.js';
 import { TESS } from './context-tessellation.js';
-import { HDC, begin, side } from './two-sides.fixture.js';
+import { HDC, VERTICES, begin, side } from './two-sides.fixture.js';
 import { generationOf } from '../webgpu/internal/object-cache.js';
 import { glRun } from './run.fixture.js';
 
@@ -51,6 +51,14 @@ const generated = async(on, kind)=>{
 };
 /** @param {Side} on */
 const drawn = on=>on.gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+/** Drawn out of the program's memory: with no array enabled nothing is. @param {Side} on @param {number} [mode] */
+const drawnFromMemory = async(on, mode = GL.TRIANGLES)=>{
+    await on.gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+    await on.gl('glEnableClientState', GL.VERTEX_ARRAY);
+    await on.gl('glVertexPointer', 3, GL.FLOAT, 0, VERTICES);
+    await on.gl('glDrawArrays', mode, 0, 3);
+    await on.gl('glDisableClientState', GL.VERTEX_ARRAY);
+};
 /** Drawn whatever arrays are enabled. @param {Side} on */
 const triangle = async on=>{
     await on.gl('glBegin', GL.TRIANGLES);
@@ -218,7 +226,7 @@ const KINDS = {
     query: async on=>{
         const name = await generated(on, 'Queries');
         await on.gl('glBeginQuery', 0x8914, name);
-        await drawn(on);
+        await drawnFromMemory(on);
         await on.gl('glEndQuery', 0x8914);
         await on.gl('glDeleteQueries', 1, NAMES);
     },
@@ -279,7 +287,7 @@ const KINDS = {
             programs.push(program);
         }
         await on.gl('glBindProgramPipeline', pipeline);
-        await drawn(on);
+        await drawnFromMemory(on);
         await on.gl('glBindProgramPipeline', 0);
         on.write(NAMES, new Uint8Array(Uint32Array.of(pipeline).buffer));
         await on.gl('glDeleteProgramPipelines', 1, NAMES);
@@ -316,7 +324,7 @@ const KINDS = {
             [GL.FRAGMENT_SHADER, core('out vec4 c; void main(){ c = vec4(1.0); }')]] });
         await on.gl('glUseProgram', program);
         await on.gl('glPatchParameteri', TESS.PATCH_VERTICES, 3);
-        await on.gl('glDrawArrays', TESS.PATCHES, 0, 3);
+        await drawnFromMemory(on, TESS.PATCHES);
         await on.gl('glUseProgram', 0);
         await on.gl('glDeleteProgram', program);
     },
@@ -374,18 +382,22 @@ const MANY = new Map([['texture', 9000], ['buffer', 9000],
         'a context of a thread that ended'].map(kind=>
         /** @type {[string, number]} */ ([kind, 150]))]);
 const OTHERS = 1500;
+/** Those no draw uses: any other that draws nothing reaches none of what a draw keeps. */
+const NOT_DRAWN = new Set(['mapped buffer', 'texture never drawn', 'texture drawn into',
+    'renderbuffer', 'display list', 'sampler', 'compute program', 'vertex array object', 'sync']);
 /** Entries more in the maps one place makes, of thousands made. */
 const MOST_MORE = 100;
 /**
  * What is kept on purpose up to a number, and swings below it: held to what it may come to and
  * not to what it grew by. The device's groups of bindings, two generations in each of two lists
- * of the two devices the tests here make; the names let go of in the run's cache, a thousand
+ * of the two devices the tests here make, and in as many its pipelines; the names let go of in the run's cache, a thousand
  * in each of its tables, and four thousand of what a reader of Cellar's ended; what draws'
  * states came to, two thousand a table; and the modules and the checked shaders of the
  * pipelines kept.
  */
 const BOUNDED = [
-    { at: /webgpu\/internal\/object-cache\.js/, most: 8 * generationOf('bind group') },
+    { at: /webgpu\/internal\/object-cache\.js/,
+        most: 8 * generationOf('bind group') + 16 * generationOf('pipeline') },
     { at: /system\/names-held\.js/, most: 4 * 1024 },
     { at: /^reader\.js/, most: 4 * 4096 },
     { at: /webgpu\/internal\/word-table\.js/, most: 8 * 1024 },
@@ -403,7 +415,9 @@ const makeAll = async(on, share, kinds)=>{
     for (const kind of kinds)
     {
         const one = KINDS[kind];
-        for (let k = 0; k < (MANY.get(kind) ?? OTHERS) * share; k++)
+        const many = (MANY.get(kind) ?? OTHERS) * share;
+        const { draws } = on.gpu.stats;
+        for (let k = 0; k < many; k++)
         {
             await one(on);
             count++;
@@ -415,6 +429,9 @@ const makeAll = async(on, share, kinds)=>{
             }
         }
         assert.equal(await on.gl('glGetError'), GL.NO_ERROR, kind);
+        // Asked in the first round, a long one: the twin has draws of the last to play still.
+        assert.ok(share < 1 || NOT_DRAWN.has(kind) || on.gpu.stats.draws - draws > many / 4,
+            `${on.gpu.stats.draws - draws} draws of ${many} of the kind ${kind}`);
     }
     return count;
 };
