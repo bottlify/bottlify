@@ -8,9 +8,12 @@
 
 import { turning } from '@bottlify/cellar/advanced';
 
-/** The module's file, beside this one; a package's build gives it a name with its digest. */
+/** The module's files, beside this one: for a memory of 32-bit addresses and for a memory64, which
+ * no run without one asks for. A package's build gives them names with their digests. */
 const FILE = /** @type {{ BOTTLIFY_EMIT_RUST?: string }} */ (import.meta).BOTTLIFY_EMIT_RUST
     ?? './emit-rust.wasm';
+const FILE64 = /** @type {{ BOTTLIFY_EMIT_RUST64?: string }} */ (import.meta).BOTTLIFY_EMIT_RUST64
+    ?? './emit-rust64.wasm';
 
 /** @param {URL} url @returns {Promise<WebAssembly.Module>} */
 export async function compileFrom(url){
@@ -35,19 +38,25 @@ export async function compileFrom(url){
     return turning(WebAssembly.compile(bytes));
 }
 
-/** @type {Promise<WebAssembly.Module> | null} */
-let compiling = null;
-/** The emitter's module, compiled once a thread or given (`takeRustEmitter`); a failure is not
- * kept, so it is tried again. */
-export const loadRustEmitter = ()=>compiling ??= compileFrom(new URL(FILE, import.meta.url))
-    .catch(e=>{
-        compiling = null;
+/** By `wide`. @type {Map<boolean, Promise<WebAssembly.Module>>} */
+const compiling = new Map();
+/** The emitter's module, a memory64's where `wide`, compiled once a thread or given
+ * (`takeRustEmitter`); a failure is not kept, so it is tried again.
+ * @param {boolean} [wide] @returns {Promise<WebAssembly.Module>} */
+export function loadRustEmitter(wide = false){
+    const held = compiling.get(wide) ?? compileFrom(new URL(
+        wide ? FILE64 : FILE, import.meta.url)).catch(e=>{
+        compiling.delete(wide);
         throw e;
     });
+    compiling.set(wide, held);
+    return held;
+}
 
-/** One compiled on another thread: this one compiles none. @param {WebAssembly.Module} module */
-export const takeRustEmitter = module=>{
-    compiling = Promise.resolve(module);
+/** One compiled on another thread: this one compiles none. @param {WebAssembly.Module} module
+ * @param {boolean} wide */
+export const takeRustEmitter = (module, wide)=>{
+    compiling.set(wide, Promise.resolve(module));
 };
 
 /** The message that gives a worker the module, ahead of its runtime's first. */
@@ -59,9 +68,9 @@ export const RUST_GIVEN = 'rust-emitter';
  * where it cannot.
  *
  * @param {{ post: (message: any, transfer: any[]) => void }} worker
- * @param {unknown} emitRust  the setting
+ * @param {unknown} emitRust  the setting @param {boolean} [wide]  the run's memory is a memory64
  */
-export async function giveRustEmitter(worker, emitRust){
-    const module = emitRust ? await loadRustEmitter().catch(()=>null) : null;
-    module && worker.post({ type: RUST_GIVEN, module }, []);
+export async function giveRustEmitter(worker, emitRust, wide = false){
+    const module = emitRust ? await loadRustEmitter(wide).catch(()=>null) : null;
+    module && worker.post({ type: RUST_GIVEN, module, wide }, []);
 }

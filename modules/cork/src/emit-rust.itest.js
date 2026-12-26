@@ -21,7 +21,7 @@ import { emitRegion } from './emit/region.js';
 import { finishModule, prepareModule } from './emit/module.js';
 import { Answer, PLACE_BYTES, createRustEmitter } from './emit-rust.js';
 import { loadRustEmitter } from './emit-rust-file.js';
-import { SOURCE_SHA256, WASM_SHA256 } from './emit-rust.built.js';
+import { BUILDS, SOURCE_SHA256 } from './emit-rust.built.js';
 import { formRegion } from './region.js';
 import { ownLayout } from './runtime/layout.js';
 import { integerProgram } from './testing/integer-programs.js';
@@ -89,7 +89,7 @@ function reference({ code, at, entry }){
 function answered(rust){
     const { words, bytes } = rust;
     const list = (/** @type {number} */ at, by = 1)=>Array.from(new Uint32Array(bytes.buffer,
-        words[at], words[at + 1] * by));
+        4 * words[at], words[at + 1] * by));
     const hex = (/** @type {number} */ at)=>words[at].toString(16).padStart(8, '0');
     return {
         wasm: Buffer.from(rust.wasm()),
@@ -103,8 +103,9 @@ function answered(rust){
             full: words[Answer.FULL] !== 0, hash: hex(Answer.HASH) + hex(Answer.HASH + 1),
             pages: list(Answer.PAGES), reads: list(Answer.READS), granted: list(Answer.GRANTED),
             sources: list(Answer.SOURCES, 2),
-            sourceBytes: Buffer.from(bytes.subarray(words[Answer.SOURCE_BYTES],
-                words[Answer.SOURCE_BYTES] + words[Answer.SOURCE_BYTES_LENGTH])).toString('hex'),
+            sourceBytes: Buffer.from(bytes.subarray(4 * words[Answer.SOURCE_BYTES],
+                4 * words[Answer.SOURCE_BYTES] + words[Answer.SOURCE_BYTES_LENGTH]))
+                .toString('hex'),
         },
     };
 }
@@ -142,8 +143,12 @@ test('the module is built from the sources beside it, its tables from the decode
     assert.equal(readFileSync(new URL('./emit-rust/tables.rs', import.meta.url), 'utf8'),
         tablesOf().text, 'decode/table.js or helpers.js changed: run build-emit-rust.mjs');
     assert.equal(SOURCE_SHA256, digestOf(), 'emit-rust/ changed: run build-emit-rust.mjs');
-    assert.equal(createHash('sha256').update(readFileSync(new URL('./emit-rust.wasm',
-        import.meta.url))).digest('hex'), WASM_SHA256, 'emit-rust.wasm is another build\'s');
+    for (const { wide, sha256 } of BUILDS)
+    {
+        const name = `emit-rust${wide ? '64' : ''}.wasm`;
+        assert.equal(createHash('sha256').update(readFileSync(new URL(name, import.meta.url)))
+            .digest('hex'), sha256, `${name} is another build's`);
+    }
     assert.ok(WebAssembly.Module.imports(MODULE).every(({ kind })=>
         kind !== 'function'), 'it calls nothing outside');
 });

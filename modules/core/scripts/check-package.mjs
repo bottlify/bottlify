@@ -65,11 +65,14 @@ export function packageProblems(files, manifest){
             problems.push(`${path}: not in the tarball`);
         }
     }
-    // The emitter in Rust, whose name carries its digest.
-    if (![...sizes].some(([path, size])=>/^dist\/cork\/cork-emit-rust-[A-Z0-9]{8}\.wasm$/.test(path)
-        && size >= BINARY_MIN_BYTES))
+    // The emitter in Rust, a memory64's too, whose names carry their digests.
+    for (const name of ['cork-emit-rust', 'cork-emit-rust64'])
     {
-        problems.push('dist/cork/cork-emit-rust-*.wasm: not in the tarball, or too small');
+        if (![...sizes].some(([path, size])=>size >= BINARY_MIN_BYTES
+            && new RegExp(`^dist/cork/${name}-[A-Z0-9]{8}\\.wasm$`).test(path)))
+        {
+            problems.push(`dist/cork/${name}-*.wasm: not in the tarball, or too small`);
+        }
     }
     for (const path of OPTIONAL_VENDOR)
     {

@@ -1496,7 +1496,7 @@ impl<'a> Emitter<'a> {
         }
         self.defer(Fix::Bases);
         if self.cfg.memory64 && self.cfg.placed {
-            let range = self.lazy(lazy::RANGE_BASE);
+            let range = if self.is_long() { self.lazy(lazy::RANGE_BASE) } else { RANGE };
             self.b.wide = Some(Wide { roster: self.roster, range: Some(RangeAt::Local(range)) });
         }
         self.prologue();

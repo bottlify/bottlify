@@ -16,7 +16,7 @@ import { once as onceOf } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
-import { BEFORE, createRustEmitter } from './emit-rust.js';
+import { BEFORE, createRustEmitter, wordAt } from './emit-rust.js';
 import { MODE_64, decode } from './decode/decoder.js';
 import { basesBy, formRegion } from './region.js';
 import { ANY_TOP, createEntries } from './runtime/entries.js';
@@ -376,7 +376,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const { unrun, held } = wanted;
             const why = formHere(rust, { ...one, under: { .../** @type {Under} */ (one.under),
                 marks, stops: seam === undefined ? [] : [seam] } }, places,
-            [1 | (switchOnce ? 2 : 0), told]);
+            [1 | (switchOnce ? 2 : 0), wordAt(told)]);
             assert.equal(why, 0, one.name);
             assert.deepEqual([rust.formed[9], rust.formed[10]], [unrun.length, held.length],
                 one.name);
@@ -433,8 +433,9 @@ test('read where it runs, through frames, closed pages, stubs and stacks: each r
         {
             bits[page >>> 5] |= Number(runs.has(page)) << (page & 31);
         }
-        const list = [layout.ramBase, mmuAt(layout), pageFlagsAt(layout), pages, stubs.length,
-            ...stubs, ...asBits ? [0xffffffff, bits.byteOffset]
+        const list = [...[layout.ramBase, mmuAt(layout), pageFlagsAt(layout)].map(wordAt), pages, 0,
+            stubs.length,
+            ...stubs, ...asBits ? [0xffffffff, wordAt(bits.byteOffset)]
                 : [runs.bounds.length, ...runs.bounds]];
         words.set(list);
         const open = (/** @type {number} */ address)=>(rust.bytes[pageFlagsAt(layout)
@@ -474,8 +475,8 @@ test('code written as it is read: what is decoded, hashed and kept is one text',
     const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
     const rust = createRustEmitter(memory, at, MODULE, ROOM);
     const told = at + ROOM, FROM = 0x2000, LENGTH = 1200;
-    new Uint32Array(memory.buffer, told, 6).set([layout.ramBase, mmuAt(layout),
-        pageFlagsAt(layout), pages, 0, 0]);
+    new Uint32Array(memory.buffer, told, 7).set([...[layout.ramBase, mmuAt(layout),
+        pageFlagsAt(layout)].map(wordAt), pages, 0, 0, 0]);
     // `inc eax` or `mov al, imm8`, a branch or a compare: another decoding from there on.
     const writer = new Worker(`
         const { workerData: { buffer, from, length } } = require('node:worker_threads');
@@ -493,7 +494,7 @@ test('code written as it is read: what is decoded, hashed and kept is one text',
         // On a busy machine the writer may get little time of its own: on till it wrote enough.
         for (let k = 0; k < 4000 || texts.size <= 100 && k < 400000; k++)
         {
-            const why = formHere(rust, { name: '', code: new Uint8Array(6), at: 0, entry: FROM },
+            const why = formHere(rust, { name: '', code: new Uint8Array(7), at: 0, entry: FROM },
                 { code: told, marks: 0 }, [LIVE, 0]);
             assert.equal(why, 0);
             const got = answered(rust);

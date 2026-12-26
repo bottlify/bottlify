@@ -15,9 +15,10 @@
  * the corpus and 8.4 MB for one of 16,200 instructions, about as many as fit a region. */
 export const RUST_BYTES = 1 << 20, RUST_MOST = 16 << 20;
 
-/** Where a worker's emitter lies and how it is asked (`rustEmitter`).
- * @typedef {{ at: number, bytes: number, counts: boolean, layers: boolean,
- *     guest: boolean }} RustPlace */
+/** Where a worker's emitter lies, and whether in a memory64, whose build it is then.
+ * @typedef {{ at: number, bytes: number, wide: boolean }} RustRoom */
+/** That and how it is asked (`rustEmitter`).
+ * @typedef {RustRoom & { counts: boolean, layers: boolean, guest: boolean }} RustPlace */
 
 /** Why the Rust leaves a region whose tables are past the room it has (`WHY` of `emit-rust.js`). */
 export const ROOM = 'room';
