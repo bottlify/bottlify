@@ -27,7 +27,7 @@ const CORE = fileURLToPath(new URL('../../../../', HERE));
 const PROGRAMS = ['level-homes', 'last-context', 'stores-away', 'texture-answers', 'far-memory']
     .map(name=>`${name}.itest.js`);
 /** They count what is made, or let go of objects themselves. */
-const APART = /^(draw-garbage|filled-again)\./;
+const APART = /garbage\.|^filled-again\./;
 
 test('no test of the layer meets an object let go of', { timeout: 600_000 }, ()=>{
     const units = readdirSync(HERE).filter(name=>name.endsWith('.test.js') && !APART.test(name));

@@ -390,6 +390,22 @@ export class ViewLevels
     }
 
     /** @param {number} key */
+    shapeOf(key){
+        return this.get(key);
+    }
+
+    anyFourthColour(){
+        for (const level of this.values())
+        {
+            if ((level.source ?? level).fourthColour)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @param {number} key */
     has(key){
         return this.get(key) !== undefined;
     }

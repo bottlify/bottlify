@@ -15,9 +15,13 @@ import { KeptList } from '../../../system/kept-list.js';
  * @template {object} T
  */
 export class Spares {
-    /** @param {() => T} make  one empty, where none is spare */
-    constructor(make){
+    /**
+     * @param {() => T} make  one empty, where none is spare
+     * @param {number} [most]  spare at once, past which one let go of goes to the collector
+     */
+    constructor(make, most = Infinity){
         this.make = make;
+        this.most = most;
         /** @type {KeptList<T>} */
         this.free = new KeptList();
     }
@@ -34,7 +38,10 @@ export class Spares {
             poison(object);
             return;
         }
-        this.free.push(object);
+        if (this.free.count < this.most)
+        {
+            this.free.push(object);
+        }
     }
 }
 

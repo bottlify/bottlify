@@ -19,7 +19,7 @@ import { GroupMark } from '../internal/mark.js';
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { colourMaterialTargets, lightVertex, normalMatrix, normalise } from './lighting.js';
-import { baseLevelOf, knownOf } from './objects.js';
+import { baseLevelOf, baseShapeOf, knownOf } from './objects.js';
 import { compare, drawPrimitive } from './pipeline.js';
 import { TESS } from './context-tessellation.js';
 import { CONVENTIONAL_UNITS } from './state.js';
@@ -209,8 +209,9 @@ class BoundUnit {
 /** A face of a scene unit's texture: its base level, whose texels are read only where read. */
 class UnitImage {
     constructor(){
-        /** @type {import('./objects.js').TextureLevel} */
-        this.level = /** @type {any} */ (null);
+        /** @type {import('./objects.js').TextureObject} */
+        this.texture = /** @type {any} */ (null);
+        this.face = 0;
         this.width = 0;
         this.height = 0;
     }
@@ -218,7 +219,9 @@ class UnitImage {
     // Read where something reads them: a compressed level is decoded only then, and a
     // device sampling its blocks never does.
     get texels(){
-        return this.level.texels ?? blankTexels(this.level);
+        const level = /** @type {import('./objects.js').TextureLevel} */ (
+            baseLevelOf(this.texture, this.face));
+        return level.texels ?? blankTexels(level);
     }
 }
 
@@ -259,22 +262,23 @@ function fillUnit(record, entry, matrices, levels){
     record.images = cube ? record.six : record.one;
     for (let face = 0; face < record.images.length; face++)
     {
-        const level = /** @type {import('./objects.js').TextureLevel} */ (
-            baseLevelOf(texture, face));
         // Needed by a draw: the processor keeps its bytes where it reads them.
-        levels?.drawn(level);
+        levels?.drawn(baseLevelOf(texture, face));
+        const shape = /** @type {import('./level-shapes.js').LevelShape} */ (
+            baseShapeOf(texture, face));
         const image = record.images[face];
-        image.level = level;
-        image.width = level.width;
-        image.height = level.height;
+        image.texture = texture;
+        image.face = face;
+        image.width = shape.width;
+        image.height = shape.height;
     }
     record.index = index;
     record.texture = texture;
     record.cube = cube;
     // A rectangle (3.1) is read at texel coordinates.
     record.rectangle = texture.target === GL.TEXTURE_RECTANGLE;
-    record.baseFormat = /** @type {import('./objects.js').TextureLevel} */ (
-        baseLevelOf(texture)).baseFormat;
+    record.baseFormat = /** @type {import('./level-shapes.js').LevelShape} */ (
+        baseShapeOf(texture)).baseFormat;
     const parameters = record.parameters;
     parameters.magFilter = texture.parameters.get(GL.TEXTURE_MAG_FILTER);
     parameters.minFilter = texture.parameters.get(GL.TEXTURE_MIN_FILTER);

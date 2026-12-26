@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GL } from './constants.js';
-import { Level, TextureLevels, createShareGroup, createTextureObject, levelOf } from './objects.js';
+import { Level, createShareGroup, createTextureObject, levelOf } from './objects.js';
 
 /** What stays from one to the next on purpose. */
 const RISING = new Set(['version', 'parametersVersion']);
@@ -55,11 +55,12 @@ test('a texture filled again is a new one, its version higher and its lists empt
         baseFormat: GL.RGBA }));
     first.levels.viewed = true;
     first.dirty.set(3, null);
-    first.borderColour.fill(1);
+    first.borderColour = new Float64Array(4).fill(1);
     first.images[0] = { texture: first, face: 0, cube: true };
     first.parametersVersion = 7;
     // One a view is over, and a view, are let go of to nobody.
-    spoil(first, ['parameters', 'levels', 'dirty', 'borderColour', 'images', 'view']);
+    spoil(first, ['parameters', 'levels', 'dirty', 'images', 'view',
+        'awake', 'listed']);
     textures.remove(1);
     textures.letGo(first);
     const next = textures.make(2, GL.TEXTURE_RECTANGLE);
@@ -71,8 +72,8 @@ test('a texture filled again is a new one, its version higher and its lists empt
     {
         // Its lists are looked at below, and the five after them found again before they are
         // read (`knownOf`).
-        for (const key of ['parameters', 'levels', 'dirty', 'images', 'complete', 'baseSized',
-            'baseLevel', 'swizzle', 'compares'])
+        for (const key of ['parameters', 'levels', 'dirty', 'images', 'awake', 'complete',
+            'baseSized', 'baseLevel', 'swizzle', 'compares'])
         {
             /** @type {any} */ (of)[key] = null;
         }
@@ -88,7 +89,7 @@ test('a texture filled again is a new one, its version higher and its lists empt
 
 test('a level filled again is a new one, and one a view reads is never another', ()=>{
     const shape = { width: 8, height: 2, internalFormat: GL.RGBA8, baseFormat: GL.RGBA };
-    const levels = new TextureLevels();
+    const levels = /** @type {any} */ (createTextureObject(1, GL.TEXTURE_2D)).levels;
     const first = levelOf(shape);
     levels.set(0, first);
     // Freed of what it holds as it leaves; the rest may be anything.

@@ -54,6 +54,7 @@ import { writeNormalMatrix } from './lighting.js';
 import { EMPTY_STORE,
     FACE_STRIDE, Level, attachedLevelKey, attachmentImage, attachmentLayers,
     createTextureObject, isTextureComplete, knownOf, levelKey, ownBytes, textureCopies,
+    blocksOnDevice,
     textureEdits, unionRect,
     widenWritten,
 } from './objects.js';
@@ -543,7 +544,9 @@ const nobodys = ()=>false;
  */
 class TextureCopy
 {
-    constructor(){
+    /** @param {(level: import('./objects.js').TextureLevel) => void} releaseHome */
+    constructor(releaseHome){
+        this.releaseHome = releaseHome;
         /** @type {any} */
         this.gpu = null;
         this.users = 0;
@@ -601,6 +604,29 @@ class TextureCopy
         this.sampleView = undefined;
         this.baseViews.clear();
         return this;
+    }
+
+    /**
+     * A level given its home here; that it is one more of the copy's users is its caller's to
+     * count.
+     *
+     * @param {import('./objects.js').TextureLevel} image @param {number} level
+     * @param {number} face
+     */
+    home(image, level, face){
+        const home = image.spareHome ?? { copy: this, texture: null, format: '', kind: 'f', level,
+            face, asData: false };
+        const { storage } = this;
+        image.spareHome = home;
+        home.copy = this;
+        home.texture = this.gpu.texture;
+        home.format = this.format;
+        home.kind = this.kind ?? 'f';
+        home.level = level;
+        home.face = face;
+        home.asData = !!storage && storage.conversion === null && !storage.depth;
+        image.home = home;
+        image.releaseHome = this.releaseHome;
     }
 }
 
@@ -1591,6 +1617,8 @@ export function createGpuRenderer(services){
     /**
      * @typedef {Object} TextureRecord
      * @property {any} gpu    a backend surface
+     * @property {(image: import('./objects.js').TextureLevel, level: number, face: number) =>
+     *           void} home  gives a level its home here
      * @property {number} users  the current copy and each level that still lives here
      * @property {boolean} [standalone]  a single level outside the sampled chain
      * @property {WeakMap<object, TextureRecord>} [aliases]  texture views of this copy
@@ -1616,7 +1644,7 @@ export function createGpuRenderer(services){
      *           GL_TEXTURE_BASE_LEVEL above zero, by that level
      */
     /** The records whose last user left. */
-    const textureSpares = new Spares(()=>new TextureCopy());
+    const textureSpares = new Spares(()=>new TextureCopy(releaseHome));
     /** What a texture's copy of texels or blocks is made by, filled again for each. */
     const TEXTURE_SURFACE = { width: 0, height: 0, format: '', mipLevelCount: 1, layers: 1,
         dimension: /** @type {string | undefined} */ (undefined), label: '',
@@ -2042,6 +2070,8 @@ export function createGpuRenderer(services){
      * @param {import('./objects.js').TextureObject} texture @param {TextureRecord} [next]
      */
     const replaceCopy = (texture, next)=>{
+        // Those at rest lie in the copy by their place in it.
+        texture.copy && texture.levels.wakeAll();
         const old = texture.copy;
         // A guard: no road was found where a copy goes with no edit of its texture beside it.
         textureCopies.raise();
@@ -2062,17 +2092,6 @@ export function createGpuRenderer(services){
             old.aliases = undefined;
             releaseCopy(old);
         }
-    };
-    /** What levels say whose blocks the device alone holds: one a format. @type {Map<number, any>} */
-    const deviceBlocks = new Map();
-    /** @param {number} format */
-    const blocksOnDevice = format=>{
-        let blocks = deviceBlocks.get(format);
-        if (blocks === undefined)
-        {
-            deviceBlocks.set(format, blocks = Object.freeze({ format, bytes: null }));
-        }
-        return blocks;
     };
     /** @param {import('./objects.js').TextureLevel} image */
     const releaseHome = image=>{
@@ -2102,19 +2121,7 @@ export function createGpuRenderer(services){
         }
         releaseHome(image);
         record.users++;
-        image.releaseHome = releaseHome;
-        const home = image.spareHome ?? { copy: record, texture: null, format: '', kind: 'f',
-            level, face, asData: false };
-        image.spareHome = home;
-        home.copy = record;
-        home.texture = record.gpu.texture;
-        home.format = record.format;
-        home.kind = record.kind ?? 'f';
-        home.level = level;
-        home.face = face;
-        home.asData = !!record.storage && record.storage.conversion === null
-            && !record.storage.depth;
-        image.home = home;
+        record.home(image, level, face);
     };
     /**
      * A level's extent on the device: its rows, and its layers (an array's, a volume's
@@ -3363,7 +3370,7 @@ export function createGpuRenderer(services){
      * A sized level can lose precision if a legacy copy becomes its home.
      * Array layers stay constant while a volume's depth halves.
      * @param {number} target @param {TextureShape} base
-     * @param {import('./objects.js').TextureLevel} image @param {number} at
+     * @param {TextureShape} image @param {number} at
      */
     const fitsLevel = (target, base, image, at)=>{
         if (image.width !== Math.max(1, base.width >> at))
@@ -3391,7 +3398,7 @@ export function createGpuRenderer(services){
     const someFits = (texture, base, at)=>{
         for (let face = 0; face < (texture.target === GL.TEXTURE_CUBE_MAP ? 6 : 1); face++)
         {
-            const image = texture.levels.get(levelKey(at, face));
+            const image = texture.levels.shapeOf(levelKey(at, face));
             if (image && fitsLevel(texture.target, base, image, at))
             {
                 return true;
@@ -3558,7 +3565,11 @@ export function createGpuRenderer(services){
         const uploaded = texture.dirty.size > 0
             ? uploadDirty(texture, record, recording, ordered, bcFormat) : 0;
         record.usedIn = recording.id;
-        letsGo && uploaded && letGoSent(texture, record, uploaded, levels, blocksGo);
+        if (letsGo && uploaded)
+        {
+            letGoSent(texture, record, uploaded, levels, blocksGo);
+            texture.mayRest();
+        }
         return record;
     };
 
@@ -9303,7 +9314,7 @@ export function createGpuRenderer(services){
     const spillIdle = texture=>{
         if (texture.copy === undefined)
         {
-            texture.levels?.forEach(spillLevel, texture);
+            texture.levels?.forEachAwake(spillLevel, texture);
         }
     };
     /** @this {any} @param {any} image */

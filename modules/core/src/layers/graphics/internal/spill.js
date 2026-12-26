@@ -24,6 +24,11 @@ import { ownedBytes } from './held-bytes.js';
  */
 export class BytesElsewhere
 {
+    constructor(){
+        /** Whether it is one for many owners, with nothing of any in it. */
+        this.shared = false;
+    }
+
     /** @param {any} owner @returns {any} */
     read(owner){
         void owner;

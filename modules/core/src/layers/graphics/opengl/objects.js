@@ -37,6 +37,8 @@ import { ByNumber } from '../internal/by-number.js';
 import { BytesElsewhere, plainIn } from '../internal/spill.js';
 import { Spares } from '../internal/spares.js';
 import { sizedList } from '../internal/sized-list.js';
+import { KeptList } from '../../../system/kept-list.js';
+import { shapeAt, shapeIndexOf } from './level-shapes.js';
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
@@ -244,9 +246,11 @@ export class Level
     }
 }
 
+/** A few textures' worth: a level at rest needs none, and one woken is soon at rest. */
+const LEVELS_SPARE = 512;
 /** The levels that left their textures. */
 const levelSpares = new Spares(()=>new Level({ width: 0, height: 0, internalFormat: 0,
-    baseFormat: 0 }));
+    baseFormat: 0 }), LEVELS_SPARE);
 
 /**
  * A level of a texture's own, made of `fields`: one that left another filled again, or a new one.
@@ -493,18 +497,51 @@ class DirtyLevels extends ByNumber
     }
 }
 
+/** What the device alone holds of a level's blocks: one a format. @type {ByNumber<any>} */
+const deviceBlocks = new ByNumber();
+/** @param {number} format */
+export const blocksOnDevice = format=>{
+    let blocks = deviceBlocks.get(format);
+    if (blocks === undefined)
+    {
+        blocks = Object.freeze({ format, bytes: null });
+        deviceBlocks.set(format, blocks);
+    }
+    return blocks;
+};
+
+// The flags of a level at rest, below the number of its kind.
+const FOURTH = 1;
+const ASKED = 2;
+/** The device alone holds its blocks (`blocksOnDevice`). */
+const BLOCKS = 4;
+/** Its texels are made elsewhere when read (`TextureLevels.elsewhere`). */
+const MADE = 8;
+/** Its home is its own place in its texture's copy on the device. */
+const HOMED = 16;
+const KIND = 32;
+
 /**
  * A texture's levels: a level that leaves them lets go of its bytes then
  * (`levelLeft`), whichever call made the change.
+ *
+ * A level that holds no bytes here and lies where it belongs on the device rests as a number:
+ * its kind (`level-shapes.js`) and the flags above. Whoever gets it gets a `Level` of it, which
+ * is the level from then on, until `rest` is asked between two calls of the program. Who only
+ * looks at what it is asks `shapeOf`, and wakes nothing.
  *
  * @extends {TextureMap<TextureLevel>}
  */
 export class TextureLevels extends TextureMap
 {
-    constructor(){
+    /** @param {Texture} texture  whose */
+    constructor(texture){
         super();
+        this.texture = texture;
         /** Whether a view reads these levels, and keeps its own of them (`texture-views.js`). */
         this.viewed = false;
+        /** Where the texels of the levels at rest are made. @type {BytesElsewhere | null} */
+        this.elsewhere = null;
     }
 
     /** A level that left. @param {TextureLevel} level @param {TextureLevel} [next] */
@@ -516,20 +553,57 @@ export class TextureLevels extends TextureMap
         }
     }
 
+    /** @param {number} key @returns {TextureLevel | undefined} */
+    get(key){
+        const level = /** @type {any} */ (super.get(key));
+        return typeof level === 'number' ? this.wake(key, level) : level;
+    }
+
+    /** @param {number} key */
+    has(key){
+        return super.get(key) !== undefined;
+    }
+
+    /**
+     * What the level is: its extent and formats, none of its bytes.
+     *
+     * @param {number} key @returns {import('./level-shapes.js').LevelShape | TextureLevel
+     *     | undefined}
+     */
+    shapeOf(key){
+        const level = /** @type {any} */ (super.get(key));
+        return typeof level === 'number' ? shapeAt(Math.floor(level / KIND)) : level;
+    }
+
+    /** Whether any level was given a block with a texel of its fourth colour. */
+    anyFourthColour(){
+        for (let key = 0; key < this.near.length; key++)
+        {
+            const level = /** @type {any} */ (this.near[key]);
+            if (typeof level === 'number' ? (level & FOURTH) !== 0
+                : level !== undefined && (level.source ?? level).fourthColour)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** @param {number} key @param {TextureLevel} level */
     set(key, level){
-        const was = super.get(key);
+        const was = this.get(key);
         super.set(key, level);
         if (was !== undefined && was !== level)
         {
             this.left(was, level);
         }
+        this.texture.mayRest();
         return this;
     }
 
     /** @param {number} key */
     delete(key){
-        const was = super.get(key);
+        const was = this.get(key);
         const deleted = super.delete(key);
         if (was !== undefined)
         {
@@ -543,7 +617,136 @@ export class TextureLevels extends TextureMap
         super.clear();
         this.viewed = false;
     }
+
+    /**
+     * Each level, those at rest woken.
+     *
+     * @template T
+     * @param {(this: T, level: TextureLevel, key: number, levels: this) => void} visit
+     * @param {T} [self]
+     */
+    forEach(visit, self){
+        for (let key = 0; key < this.near.length; key++)
+        {
+            const level = this.get(key);
+            if (level !== undefined)
+            {
+                visit.call(/** @type {T} */ (self), level, key, this);
+            }
+        }
+    }
+
+    /**
+     * Each level that is not at rest: the only ones that hold anything here.
+     *
+     * @template T
+     * @param {(this: T, level: TextureLevel, key: number, levels: this) => void} visit
+     * @param {T} [self]
+     */
+    forEachAwake(visit, self){
+        for (let key = 0; key < this.near.length; key++)
+        {
+            const level = /** @type {any} */ (this.near[key]);
+            if (level !== undefined && typeof level !== 'number')
+            {
+                visit.call(/** @type {T} */ (self), level, key, this);
+            }
+        }
+    }
+
+    /** @returns {Generator<[number, TextureLevel]>} */
+    *entries(){
+        for (let key = 0; key < this.near.length; key++)
+        {
+            const level = this.get(key);
+            if (level !== undefined)
+            {
+                yield [key, level];
+            }
+        }
+    }
+
+    /** All of them objects, before the device's copy they lie in is another. */
+    wakeAll(){
+        this.forEach(nothing);
+    }
+
+    /**
+     * The level at rest as an object again, which is the level from now on.
+     *
+     * @param {number} key @param {number} resting @returns {Level}
+     */
+    wake(key, resting){
+        const level = levelSpares.take();
+        level.fill(/** @type {any} */ (shapeAt(Math.floor(resting / KIND))));
+        level.fourthColour = (resting & FOURTH) !== 0;
+        level.asked = (resting & ASKED) !== 0;
+        level.heldTexels = (resting & MADE) !== 0 ? this.elsewhere : null;
+        level.heldCompressed = (resting & BLOCKS) !== 0
+            ? blocksOnDevice(/** @type {number} */ (level.compressedFormat)) : null;
+        if ((resting & HOMED) !== 0)
+        {
+            const at = key % FACE_STRIDE;
+            this.texture.copy.home(level, at, (key - at) / FACE_STRIDE);
+        }
+        this.near[key] = level;
+        this.texture.mayRest();
+        return level;
+    }
+
+    /** Those that hold nothing here put to rest: nobody may be in the midst of one. */
+    rest(){
+        if (this.viewed || this.far !== null)
+        {
+            return;
+        }
+        for (let key = 0; key < this.near.length; key++)
+        {
+            const level = /** @type {any} */ (this.near[key]);
+            if (level instanceof Level)
+            {
+                const resting = this.resting(level, key);
+                if (resting >= 0)
+                {
+                    this.near[key] = /** @type {any} */ (resting);
+                    level.home = undefined;
+                    level.releaseHome = undefined;
+                    levelSpares.letGo(level);
+                }
+            }
+        }
+    }
+
+    /** What a level is at rest, -1 for one that cannot. @param {Level} level @param {number} key */
+    resting(level, key){
+        const texels = level.heldTexels;
+        const blocks = level.heldCompressed;
+        const { home } = level;
+        const at = key % FACE_STRIDE;
+        if (level.heldData !== null || level.blockWrites !== undefined || level.source !== undefined
+            || rgbaCache.has(level)
+            || (texels !== null && !(texels instanceof BytesElsewhere && texels.shared))
+            || (blocks !== null && blocks !== deviceBlocks.get(level.compressedFormat ?? -1))
+            || (home !== undefined && (home.copy !== this.texture.copy || home.copy.standalone
+                || home.level !== at || home.face !== (key - at) / FACE_STRIDE)))
+        {
+            return -1;
+        }
+        if (texels !== null && this.elsewhere !== texels)
+        {
+            if (this.elsewhere !== null)
+            {
+                return -1;
+            }
+            this.elsewhere = texels;
+        }
+        const kind = shapeIndexOf(level);
+        return kind < 0 ? -1 : kind * KIND + (level.fourthColour ? FOURTH : 0)
+            + (level.asked ? ASKED : 0) + (blocks !== null ? BLOCKS : 0)
+            + (texels !== null ? MADE : 0) + (home !== undefined ? HOMED : 0);
+    }
 }
+const nothing = ()=>{};
 
 /**
  * An image of a texture as a target names it, a cube's by its face.
@@ -577,6 +780,7 @@ export class TextureLevels extends TextureMap
  * @property {number} immutableLevels  the levels glTexStorage gave it, zero where none did: no
  *           image call may change their shape from then on (section 8.19)
  * @property {string} label  glObjectLabel's (4.3)
+ * @property {() => void} mayRest  its levels are looked at by its group's next `rest`
  * @property {any} copy  the device's copy of it (`gpu.js` `TextureRecord`), where it has one
  * @property {{ samples: number, fixed: boolean }} [multisample]  a multisample texture's
  *           (3.2): the samples asked and whether their locations are fixed
@@ -755,8 +959,8 @@ const BUFFER_DEFAULTS = new Map(BUFFER_PARAMETERS);
 
 /**
  * A texture's parameters: those the program set, over its kind's defaults, which every
- * texture of the kind shares. A program sets a few of the seventeen, so they are two lists
- * looked through, which stay when the texture is another's. Every change is counted
+ * texture of the kind shares. A program sets a few of the seventeen, so they are a list
+ * looked through, which stays when the texture is another's. Every change is counted
  * (`textureEdits`).
  */
 export class TextureParameters
@@ -767,9 +971,7 @@ export class TextureParameters
      */
     constructor(defaults, from){
         this.defaults = defaults;
-        /** @type {number[]} */
-        this.keys = [];
-        /** @type {number[]} */
+        /** Each one set, then its value. @type {number[]} */
         this.own = [];
         this.size = 0;
         this.fill(defaults, from);
@@ -779,19 +981,18 @@ export class TextureParameters
     fill(defaults, from){
         this.defaults = defaults;
         this.size = from?.size ?? 0;
-        for (let k = 0; k < this.size; k++)
+        for (let k = 0; k < this.size * 2; k++)
         {
-            this.keys[k] = /** @type {TextureParameters} */ (from).keys[k];
             this.own[k] = /** @type {TextureParameters} */ (from).own[k];
         }
         textureEdits++;
     }
 
-    /** @param {number} key @returns {number}  its place among those set, or -1 */
+    /** @param {number} key @returns {number}  its place in `own`, or -1 */
     placeOf(key){
-        for (let k = 0; k < this.size; k++)
+        for (let k = 0; k < this.size * 2; k += 2)
         {
-            if (this.keys[k] === key)
+            if (this.own[k] === key)
             {
                 return k;
             }
@@ -802,7 +1003,7 @@ export class TextureParameters
     /** @param {number} key */
     get(key){
         const place = this.placeOf(key);
-        return place >= 0 ? this.own[place] : this.defaults.get(key);
+        return place >= 0 ? this.own[place + 1] : this.defaults.get(key);
     }
 
     /** @param {number} key */
@@ -814,17 +1015,17 @@ export class TextureParameters
     set(key, value){
         textureEdits++;
         const place = this.placeOf(key);
-        const at = place >= 0 ? place : this.size++;
-        this.keys[at] = key;
-        this.own[at] = value;
+        const at = place >= 0 ? place : this.size++ * 2;
+        this.own[at] = key;
+        this.own[at + 1] = value;
         return this;
     }
 
     /** Those set. @returns {Generator<[number, number]>} */
     *[Symbol.iterator](){
-        for (let k = 0; k < this.size; k++)
+        for (let k = 0; k < this.size * 2; k += 2)
         {
-            yield [this.keys[k], this.own[k]];
+            yield [this.own[k], this.own[k + 1]];
         }
     }
 }
@@ -897,20 +1098,13 @@ export function noteFourthColour(level){
  * @param {TextureObject} texture
  */
 function strayAlpha(texture){
-    const base = baseLevelOf(texture);
+    const base = baseShapeOf(texture);
     return !!base && DXT1_ALPHA.get(base.internalFormat) === false && holdsFourthColour(texture);
 }
 
 /** Whether any level of a texture was given a fourth colour. @param {TextureObject} texture */
 export function holdsFourthColour(texture){
-    for (const level of texture.levels.values())
-    {
-        if ((level.source ?? level).fourthColour)
-        {
-            return true;
-        }
-    }
-    return false;
+    return texture.levels.anyFourthColour();
 }
 
 /**
@@ -964,6 +1158,9 @@ export function swizzledTexel(value, code, scalar){
         : letter === '1' ? `${scalar}(1)` : `${value}.${letter}`)).join(', ')})`;
 }
 
+/** The border colour of a texture none was given, shared by them all and never written. */
+export const NO_BORDER = new Float64Array(4);
+
 /** The defaults a texture of a target begins with. @param {number} target */
 const defaultsOf = target=>(target === GL.TEXTURE_RECTANGLE ? RECTANGLE_DEFAULTS
     : target === GL.TEXTURE_BUFFER || target === GL.TEXTURE_2D_MULTISAMPLE
@@ -982,13 +1179,17 @@ class Texture
         this.target = 0;
         this.parameters = new TextureParameters(TEXTURE_DEFAULTS);
         this.parametersVersion = 0;
-        this.borderColour = new Float64Array(4);
+        this.borderColour = NO_BORDER;
         /** @type {any} */
-        this.levels = new TextureLevels();
+        this.levels = new TextureLevels(this);
         /** @type {TextureImage[]} */
         this.images = [];
         /** @type {any} */
         this.copy = undefined;
+        /** Its group's textures with a level that may rest, and whether it is among them.
+         * @type {KeptList<Texture> | null} */
+        this.awake = null;
+        this.listed = false;
         /** @type {any} */
         this.dirty = new DirtyLevels();
         this.knownAt = -1;
@@ -1009,13 +1210,28 @@ class Texture
         this.view = undefined;
     }
 
+    /** Let go of: in no list. */
+    leaving(){
+        this.listed && this.awake?.remove(this);
+        this.listed = false;
+    }
+
+    /** Its levels are looked at by the group's next `rest`. */
+    mayRest(){
+        if (!this.listed && this.awake !== null)
+        {
+            this.listed = true;
+            this.awake.push(this);
+        }
+    }
+
     /** @param {number} name @param {number} target */
     fill(name, target){
         this.name = name;
         this.target = target;
         this.parameters.fill(defaultsOf(target));
         this.parametersVersion++;
-        this.borderColour.fill(0);
+        this.borderColour = NO_BORDER;
         this.levels.clear();
         this.dirty.clear();
         this.copy = undefined;
@@ -1033,6 +1249,13 @@ class Texture
         return this;
     }
 }
+
+/** A texture of a group, whose levels rest. @param {KeptList<Texture>} awake */
+const textureOf = awake=>{
+    const texture = new Texture();
+    texture.awake = awake;
+    return texture;
+};
 
 /**
  * @param {number} name
@@ -1213,7 +1436,7 @@ export function knownOf(texture){
     texture.knownAt = textureEdits;
     texture.complete = completeNow(texture);
     texture.baseLevel = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;
-    texture.baseSized = baseLevelOf(texture)?.sized;
+    texture.baseSized = baseShapeOf(texture)?.sized;
     texture.swizzle = swizzleCode(texture.parameters, strayAlpha(texture));
     texture.compares = texture.parameters.get(TEX.TEXTURE_COMPARE_MODE)
         === TEX.COMPARE_REF_TO_TEXTURE;
@@ -1241,7 +1464,7 @@ function completeNow(texture){
     const target = texture.target;
     const faces = target === GL.TEXTURE_CUBE_MAP ? 6 : 1;
     const first = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;
-    const base = texture.levels.get(levelKey(first));
+    const base = texture.levels.shapeOf(levelKey(first));
     if (!base || base.width === 0 || base.height === 0)
     {
         return false;
@@ -1270,7 +1493,7 @@ function completeNow(texture){
     {
         for (let step = 0; step <= steps; step++)
         {
-            const image = texture.levels.get(levelKey(first + step, face));
+            const image = texture.levels.shapeOf(levelKey(first + step, face));
             if (!image || image.internalFormat !== base.internalFormat
                 || (image.border ?? 0) !== (base.border ?? 0)
                 || interiorWidth(image) !== (step === 0 ? width : Math.max(1, width >> step))
@@ -1297,23 +1520,33 @@ export function baseLevelOf(texture, face = 0){
 }
 
 /**
+ * What that level is (`TextureLevels.shapeOf`).
+ *
+ * @param {TextureObject} texture @param {number} [face]
+ */
+export function baseShapeOf(texture, face = 0){
+    return texture.levels.shapeOf(
+        levelKey(texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0, face));
+}
+
+/**
  * A level's extent without its border (1.x, section 3.8.1): the border is
  * on both sides of each dimension the target has, so a 1D image's height
  * and an array's layers carry none.
  *
- * @param {TextureLevel} image
+ * @param {Pick<TextureLevel, 'width' | 'border'>} image
  */
 function interiorWidth(image){
     return image.width - 2 * (image.border ?? 0);
 }
 
-/** @param {number} target @param {TextureLevel} image */
+/** @param {number} target @param {Pick<TextureLevel, 'height' | 'depth' | 'border'>} image */
 function interiorHeight(target, image){
     const flat = target === GL.TEXTURE_1D || target === 0x8c18;
     return image.height - (flat ? 0 : 2 * (image.border ?? 0));
 }
 
-/** @param {number} target @param {TextureLevel} image */
+/** @param {number} target @param {Pick<TextureLevel, 'height' | 'depth' | 'border'>} image */
 function interiorDepth(target, image){
     return (image.depth ?? 1) - (target === GL.TEXTURE_3D ? 2 * (image.border ?? 0) : 0);
 }
@@ -1412,7 +1645,10 @@ function createNamespace({ objects = new ByNumber(), spares } = {}){
         },
 
         /** One removed that nothing names, for `make`. @param {any} object */
-        letGo: object=>spares?.letGo(object),
+        letGo: object=>{
+            object.leaving?.();
+            spares?.letGo(object);
+        },
 
         /** @param {number} name */
         remove(name){
@@ -1442,13 +1678,15 @@ function createNamespace({ objects = new ByNumber(), spares } = {}){
  *             glsl: ReturnType<typeof createNamespace>,
  *             renderbuffers: ReturnType<typeof createNamespace>,
  *             framebuffers: Map<number, FramebufferObject | null>,
- *             contexts: number, used: boolean }}
+ *             rest: () => void, contexts: number, used: boolean }}
  */
 export function createShareGroup(){
+    /** @type {KeptList<Texture>} */
+    const awake = new KeptList();
     return {
         // Which texture a name is, is asked of again after any was made or removed.
         textures: createNamespace({ objects: new TextureMap(),
-            spares: new Spares(()=>new Texture()) }),
+            spares: new Spares(()=>textureOf(awake)) }),
         lists: createNamespace(),
         buffers: createNamespace({ spares: new Spares(()=>new Buffer()) }),
         programs: createNamespace(),
@@ -1462,6 +1700,17 @@ export function createShareGroup(){
          * @type {Map<number, FramebufferObject | null>}
          */
         framebuffers: new Map(),
+        /**
+         * Levels that hold nothing here put to rest, of the textures given or woken since: asked
+         * between two calls of the program, where nobody has one in hand.
+         */
+        rest(){
+            for (let texture = awake.pop(); texture !== undefined; texture = awake.pop())
+            {
+                texture.listed = false;
+                texture.levels.rest();
+            }
+        },
         /** How many contexts name this group. The objects outlive all but the last. */
         contexts: 0,
         /**

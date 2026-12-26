@@ -89,6 +89,8 @@ function steps(random, length){
         blocks: ()=>pick([['glCompressedTexImage2DARB', GL.TEXTURE_2D, 0, DXT1, 8, 8, 0, 32,
             texels(32)], ['glCompressedTexImage2DARB', GL.TEXTURE_2D, 1, DXT1, 4, 4, 0, 8,
             texels(8)]]),
+        compress: ()=>['glTexImage2D', GL.TEXTURE_2D, 0, DXT1, 8, 8, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, texels(256)],
         blocksInto: ()=>['glCompressedTexSubImage2DARB', GL.TEXTURE_2D, 0, 4, 0, 4, 4, DXT1, 8,
             texels(8)],
         into: ()=>['glTexSubImage2D', GL.TEXTURE_2D, pick([0, 0, 1]), 1, 1, 2, 2, GL.RGBA,
@@ -149,10 +151,11 @@ let questions = 0;
  * The calls made, and all that came of them: `asked`, the look-ups each made.
  *
  * @param {Step[]} calls
- * @param {{ stale?: boolean, compressed?: boolean }} options
- *     `stale`: every answer kept of a texture out of date before each call
+ * @param {{ stale?: boolean, compressed?: boolean, rest?: 'as ever' | 'never' | 'always' }} options
+ *     `stale`: every answer kept of a texture out of date before each call; `rest`: when the
+ *     levels that hold nothing are put to rest (`TextureLevels`), always before each call
  */
-async function run(calls, { stale = false, compressed = true } = {}){
+async function run(calls, { stale = false, compressed = true, rest = 'as ever' } = {}){
     const cache = await testCache({ budget: 32 << 20 });
     const gpu = createFakeDevice({ features: compressed ? ['texture-compression-bc'] : [] });
     const backend = createBackend({ scratches: name=>cache.api.scratch(name), device: gpu.device,
@@ -211,6 +214,13 @@ async function run(calls, { stale = false, compressed = true } = {}){
         gl.glEnable(GL.TEXTURE_2D);
         assert.equal(gl.glGetError(), GL.NO_ERROR);
     }
+    const { shareGroup } = contexts[0];
+    const restNow = shareGroup.rest;
+    if (rest !== 'as ever')
+    {
+        shareGroup.rest = ()=>{};
+    }
+    let resting = 0;
     const unused = new TextureMap();
     const unusedLevel = new Level({ width: 1, height: 1, internalFormat: DXT1,
         baseFormat: GL.RGB });
@@ -228,6 +238,16 @@ async function run(calls, { stale = false, compressed = true } = {}){
             unused.delete(0);
             unused.clear();
             unusedLevel.compressed = null;
+        }
+        if (rest === 'always')
+        {
+            shareGroup.textures.objects.forEach((/** @type {any} */ texture)=>
+                texture.mayRest());
+            restNow();
+            shareGroup.textures.objects.forEach((/** @type {any} */ { levels })=>{
+                resting += levels.near?.filter((/** @type {any} */ level)=>
+                    typeof level === 'number').length ?? 0;
+            });
         }
         const before = questions;
         if (name === 'draw')
@@ -272,7 +292,7 @@ async function run(calls, { stale = false, compressed = true } = {}){
     {
         gl.destroy();
     }
-    return { told: gpu.calls.map(describe), said, answers, asked, stats };
+    return { told: gpu.calls.map(describe), said, answers, asked, stats, resting };
 }
 
 /**
@@ -367,3 +387,26 @@ test('a draw that samples what the one before did looks up nothing of its textur
     const unwritten = await run(calls.filter(([, name])=>name !== 'glTexSubImage2D'));
     assert.equal(stats.uploads, unwritten.stats.uploads + 1, 'and texels written since go up');
 });
+
+for (const compressed of [true, false])
+{
+    test('levels put to rest before every call are what they are where none ever is, '
+        + `${compressed ? 'with' : 'without'} compressed textures`, { timeout: 600000 }, async()=>{
+        let rested = 0;
+        for (let seed = 101; seed <= 140; seed++)
+        {
+            const calls = steps(seeded(seed), 200);
+            const awake = await run(calls, { compressed, rest: 'never' });
+            const resting = await run(calls, { compressed, rest: 'always' });
+            const at = awake.told.findIndex((told, k)=>told !== resting.told[k]);
+            assert.equal(at, -1, `seed ${seed}, device call ${at}: `
+                + parting(awake.told[at] ?? '', resting.told[at] ?? ''));
+            assert.equal(awake.told.length, resting.told.length, `seed ${seed}`);
+            assert.deepEqual(resting.said, awake.said, `seed ${seed}`);
+            assert.deepEqual(resting.answers, awake.answers, `seed ${seed}`);
+            assert.equal(awake.resting, 0);
+            rested += resting.resting;
+        }
+        assert.ok(rested > 10_000, `${rested} levels seen at rest`);
+    });
+}

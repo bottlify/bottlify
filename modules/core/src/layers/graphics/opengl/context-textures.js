@@ -29,7 +29,8 @@ import { BytesElsewhere } from '../internal/spill.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { digestBlocks, digestImage, digestRows } from './texel-digests.js';
 import {
-    BUFFER_ROW, BoundNames, Level, NO_NAMES, TextureParameters, createTextureObject, dropRgba,
+    BUFFER_ROW, BoundNames, Level, NO_BORDER, NO_NAMES, TextureParameters, createTextureObject,
+    dropRgba,
     forgetRgba, isTextureComplete, levelOf, keepRgba, levelKey, markDirty as markLevelDirty,
     noteBlocks, holdsFourthColour, noteFourthColour, ownRgba, replaceBytes, rgbaCache,
 } from './objects.js';
@@ -260,6 +261,10 @@ export function setSampling(target, parameter, values, clamp = false){
     let changed = false;
     if (parameter === GL.TEXTURE_BORDER_COLOR)
     {
+        if (target.borderColour === NO_BORDER)
+        {
+            target.borderColour = new Float64Array(4);
+        }
         changed = setColour(target.borderColour, values, clamp);
     }
     else
@@ -1513,6 +1518,7 @@ export function installTextureCalls(context, kernel){
     function texImage(name, target, level, internal, width, height, depth, border, format, type,
         pixels)
     {
+        kernel.shareGroup().rest();
         const isProxy = PROXIES.has(target);
         const bound = isProxy ? null : imageTarget(target);
         if (!isProxy && !bound)
@@ -1779,6 +1785,7 @@ export function installTextureCalls(context, kernel){
 
     /** A sized level's RGBA (`sizedLevel`): one for every sized level of the context. */
     const sizedTexels = Object.assign(new BytesElsewhere(), {
+        shared: true,
         /** @param {Level} level */
         read(level){
             const cached = rgbaCache.get(level);
@@ -2810,6 +2817,7 @@ export function installTextureCalls(context, kernel){
      * @param {number | Uint8Array | null} data
      */
     function compressedTexImage(name, target, level, internal, width, height, border, size, data){
+        kernel.shareGroup().rest();
         const isProxy = PROXIES.has(target) && IMAGE_TARGETS[2].has(target);
         const image = isProxy ? null : imageTarget(target);
         if (!image && !isProxy)
@@ -3017,6 +3025,7 @@ export function installTextureCalls(context, kernel){
      * the texels are the level's own from then on.
      */
     const s3tcTexels = Object.assign(new BytesElsewhere(), {
+        shared: true,
         /** @param {Level} level */
         read(level){
             const cached = rgbaCache.get(level);
@@ -4639,8 +4648,10 @@ export function installTextureCalls(context, kernel){
             // The original's state is the view's, but for what makes it a view.
             texture.parameters = new TextureParameters(from.parameters.defaults,
                 from.parameters);
-            texture.borderColour = from.borderColour.slice();
+            texture.borderColour = from.borderColour === NO_BORDER ? NO_BORDER
+                : from.borderColour.slice();
             texture.view = range;
+            range.root.levels.wakeAll();
             range.root.levels.viewed = true;
             texture.levels = /** @type {any} */ (new ViewLevels(target, range));
             texture.dirty = /** @type {any} */ (new ViewDirty(target, range));

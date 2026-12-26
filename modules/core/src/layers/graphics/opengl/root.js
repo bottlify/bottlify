@@ -103,6 +103,8 @@ export function createOpenglRoot(services){
     /** The textures the looks for idle levels walk, one look at a time. */
     const alive = new AliveTextures(groups);
     /** @param {any} group */
+    const rests = group=>group.rest();
+    /** @param {any} group */
     const groupGone = group=>{
         groups.delete(group);
         processorGroups.delete(group);
@@ -230,6 +232,7 @@ export function createOpenglRoot(services){
             gpu?.uploadGiven?.();
             const shown = renderer()?.present(context) ?? false;
             services.keep?.frame();
+            groups.forEach(rests);
             // Now and then, what the contexts' textures hold that no draw has
             // needed goes to the run's cache (`spill`).
             if (++swaps % SPILL_SWAPS === 0)
