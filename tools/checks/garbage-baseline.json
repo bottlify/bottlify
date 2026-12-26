@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "945a92776",
+  "commit": "3755657f8",
   "node": "v24.24.0"
  },
  "scenarios": {
@@ -729,6 +729,45 @@
     "numbers": 719
    }
   },
+  "heap": {
+   "engine": {
+    "sites": {
+     "#resize modules/core/src/system/keyed-rows.js": 0.0598,
+     "(no JS caller)": 0.111,
+     "after modules/core/src/layers/win32/kernel32/heap.js": 0.0176,
+     "ahead modules/core/src/system/keyed-rows.js": 0.00791,
+     "classOf cellar/src/spans.js": 0.00763,
+     "createTableMemory cellar/src/table.js": 0.0855,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 0.00849,
+     "enterRegion modules/cork/src/emit/region.js": 0.0355,
+     "frameOf modules/core/src/layers/cpu/internal/cork-host.js": 0.0399,
+     "handler modules/core/src/layers/win32/kernel32/heap.js": 0.0192,
+     "insert modules/core/src/layers/win32/kernel32/heap.js": 1.43,
+     "localTable modules/core/src/system/slot-rows.js": 0.0156,
+     "longNow cellar/src/pages.js": 0.00764,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.0172,
+     "namedMark cellar/src/pages.js": 0.00825,
+     "namedOf cellar/src/table.js": 0.0147,
+     "namesWord cellar/src/table.js": 0.0228,
+     "nextTurn cellar/src/bell.js": 0.284,
+     "openTable cellar/src/table.js": 0.333,
+     "placeIn cellar/src/bytes.js": 0.00785,
+     "remove modules/core/src/layers/win32/kernel32/heap.js": 0.0611,
+     "run modules/core/src/process/controller.js": 0.206,
+     "sweepNext cellar/src/keeper.js": 0.0157
+    },
+    "sometimes": {
+     "(anonymous) modules/core/src/layers/bridge/internal/dispatch.js": 0.00749,
+     "bits modules/core/src/layers/cpu/module.js": 0.00765,
+     "holdGap modules/core/src/layers/win32/kernel32/heap.js": 0.0296,
+     "joinWords cellar/src/bytes.js": 0.00905,
+     "returnSpan modules/core/src/layers/win32/kernel32/heap.js": 0.00733,
+     "startWoken modules/core/src/layers/kernel/internal/threads.js": 0.0182,
+     "sweepRecords cellar/src/keeper.js": 0.00743
+    },
+    "numbers": 7.98
+   }
+  },
   "files": {
    "engine": {
     "sites": {
@@ -859,7 +898,6 @@
      "openPath modules/core/src/layers/win32/kernel32/files.js": 79.7,
      "openPathOnce modules/core/src/layers/win32/kernel32/files.js": 392,
      "parentOf modules/core/src/layers/win32/kernel32/files.js": 29.5,
-     "place modules/core/src/layers/win32/kernel32/heap.js": 65.3,
      "read modules/core/src/layers/filesystem/internal/page-file.js": 93.9,
      "remember modules/core/src/layers/filesystem/internal/tree.js": 36.4,
      "resolve modules/core/src/layers/filesystem/module.js": 172,
@@ -873,8 +911,6 @@
      "turn cellar/src/bell.js": 0.0677
     },
     "sometimes": {
-     "compacted modules/core/src/layers/win32/kernel32/heap.js": 0.0708,
-     "placed modules/core/src/layers/win32/kernel32/heap.js": 0.0847,
      "sweepRecords cellar/src/keeper.js": 0.0633
     },
     "numbers": 86.8
