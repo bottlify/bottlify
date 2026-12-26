@@ -57,7 +57,7 @@ mod x87_plan;
 mod x87_precise;
 mod x87_stack;
 
-use arena::{Arena, T};
+use arena::{Arena, Vek, T};
 use shape::Region;
 use core::ptr::{addr_of, addr_of_mut};
 
@@ -324,6 +324,75 @@ pub extern "C" fn emit_kept(copies: u32) -> u32 {
     out[0] = why as u32;
     out[1] = detail;
     out[0]
+}
+
+/// A region held: its records are made again of the bytes read of it as it is emitted, which take
+/// a tenth of their room; and its calls of import stubs, an address and the slot.
+#[derive(Clone, Copy)]
+pub struct Held {
+    region: Region,
+    through: T<[u32; 2]>,
+}
+
+/// Keeps the region formed last beside those held before it, for `take_held`, while others are
+/// formed: answers where it lies, 0 where all of them would take more than `most` bytes. What was
+/// told of it besides (`formed_at`) is gone.
+#[no_mangle]
+pub extern "C" fn hold(most: usize) -> u32 {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    let region = kept(arena);
+    unsafe { KEPT = None };
+    let calls = region.ins.items().iter().filter(|one| one.stub);
+    let mut through: Vek<[u32; 2]> = Vek { t: arena.aside(calls.clone().count()), n: 0 };
+    calls.for_each(|call| { through.push([call.eip, call.ops[0].value]); });
+    arena.let_down();
+    let from = arena.mark();
+    // Each goes down over what lay before it, in the order they lie in.
+    let held = Held {
+        region: Region {
+            blocks: arena.settle(region.blocks),
+            source_bytes: arena.settle(region.source_bytes),
+            targets: settled(arena, region.targets),
+            tables: settled(arena, region.tables),
+            table_entries: settled(arena, region.table_entries),
+            sources: settled(arena, region.sources),
+            ins: Vek::none(), pages: Vek::none(), reads: Vek::none(), granted: Vek::none(),
+            ..region
+        },
+        through: arena.settle(through.t),
+    };
+    let mut at: T<Held> = arena.room(1);
+    at[0] = held;
+    if arena.mark() > most {
+        arena.back_to(from);
+        return 0;
+    }
+    arena.keep(true);
+    at.address()
+}
+
+fn settled<E: Copy>(arena: &mut Arena, list: Vek<E>) -> Vek<E> {
+    Vek { t: arena.settle(list.t.part(0, list.n)), n: list.n }
+}
+
+/// Gives back what the regions held took: none of them is emitted after.
+#[no_mangle]
+pub extern "C" fn let_go() {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    unsafe { KEPT = None };
+    arena.keep(false);
+}
+
+/// Makes a region held the one `emit_kept` emits.
+#[no_mangle]
+pub extern "C" fn take_held(at: *const Held) {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    let Held { mut region, through } = unsafe { *at };
+    arena.clear();
+    region.targets = form::with_room(arena, region.targets.items());
+    let text = form::Text::Read { spans: region.sources.t, bytes: region.source_bytes };
+    region.decode(arena, text, through.items());
+    unsafe { KEPT = Some((region, arena.mark())) };
 }
 
 /// Tells the region formed last to JavaScript, which emits it where this one has no code for it:

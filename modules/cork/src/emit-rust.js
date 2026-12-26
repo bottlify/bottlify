@@ -33,7 +33,7 @@ export const Answer = Object.freeze({
 const STACK = 128 << 10;
 const TABLES = 32 << 20;
 /** What an instance takes before its tables. */
-const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
+export const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
 /** The bytes an instance is placed in, 16 bytes aligned. */
 export const PLACE_BYTES = BEFORE + TABLES;
 

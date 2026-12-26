@@ -21,7 +21,7 @@ import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch } from './emit-built.js';
-import { NO_ROOM } from './emitters.js';
+import { ROOM } from './emitters.js';
 import { relinkJob } from './relink-forming.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
@@ -648,7 +648,7 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (batch.roomGrew === true && message.endsWith(NO_ROOM))
+            else if (batch.roomGrew === true && message.endsWith(ROOM))
             {
                 askAgain(metas[i]);
             }

@@ -13,12 +13,13 @@
  * worker has twice as many only once a region found no room (`growRust`): 200 KB are its own, its
  * tables take up to 544 KB for a region of the corpus and 5.5 MB for one of 4,800 instructions. */
 export const RUST_BYTES = 1 << 20, RUST_MOST = 8 << 20;
-/** Why a region was left for want of room (`WHY` of `emit-rust.js`). */
-export const NO_ROOM = 'room';
 
 /** Where a worker's emitter lies and how it is asked (`rustEmitter`).
  * @typedef {{ at: number, bytes: number, counts: boolean, layers: boolean,
  *     guest: boolean }} RustPlace */
+
+/** Why the Rust leaves a region whose tables are past the room it has (`WHY` of `emit-rust.js`). */
+export const ROOM = 'room';
 
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;

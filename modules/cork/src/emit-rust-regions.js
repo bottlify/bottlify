@@ -18,6 +18,7 @@ import { FrameFallback } from './emit/module.js';
 import { NONE_WRITTEN } from './wasm/encoder.js';
 import { Tables, mmuAt, pageFlagsAt, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
+import { ROOM } from './runtime/emitters.js';
 import { CLOSED, CUT, LABELS, PRIVATE } from './runtime/record-words.js';
 
 /** Contexts the Rust has no code for: each asks something of every access or call. */
@@ -29,7 +30,7 @@ const FIRST = 17, ENTRY_TOP = 22;
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
 /** The last reason, for which a region is tried once more with tables three times over. */
-const ROOM = 'room', ROOMY = 1 << 15;
+const ROOMY = 1 << 15;
 const NO_COUNTS = new Map();
 
 /** @typedef {import('./emit/region.js').ModuleContext} Context */

@@ -16,7 +16,7 @@ import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
-import { NO_ROOM, RUST_BYTES, RUST_MOST, addEmitters } from './emitters.js';
+import { ROOM, RUST_BYTES, RUST_MOST, addEmitters } from './emitters.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
@@ -427,7 +427,7 @@ export function createTranslators(state){
         if (data.emitters !== undefined)
         {
             addEmitters(counts.emitters, data.emitters);
-            data.batch.roomGrew = data.emitters.why.some(([why])=>why === NO_ROOM)
+            data.batch.roomGrew = data.emitters.why.some(([why])=>why.endsWith(ROOM))
                 && growRust(translator);
         }
         // Compiled again on this thread at publish, which counts its own refusal.

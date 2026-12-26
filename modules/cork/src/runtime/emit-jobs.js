@@ -22,6 +22,7 @@ import { digestOfText } from '../hash.js';
 import { finishModule, prepareModule } from '../emit/module.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { RowWriter } from './batch-rows.js';
+import { ROOM } from './emitters.js';
 import { FIRST_CALL_BYTES, copiesOf } from './compiled-ahead.js';
 import { exportNameOf } from './record-words.js';
 import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
@@ -42,6 +43,9 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 /** What forms a relink's regions, or throws why it does not.
  * @typedef {typeof import('./relink-forming.js').relinkForming} RelinkForming */
 /** @typedef {import('./relink-forming.js').FormedOver} FormedOver */
+/** What a batch's jobs were formed over just now on this thread: `formed` what the JavaScript read
+ * and found; `held`, by job, where the Rust holds its region and the bytes of its code (`hold` of
+ * `emit-rust-former.js`). @typedef {{ formed?: FormedOver, held?: number[] }} Over */
 
 /**
  * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`);
@@ -356,7 +360,7 @@ export function relinkPages(buffer, layout, pages){
  * @param {Parameters<typeof emitBatchBy>[4]} [options]
  * @param {ReturnType<typeof import('./stored-functions.js').storedFunctions>} [stored]
  *     the functions of the regions `from` names, taken rather than emitted
- * @param {FormedOver} [over]  what the jobs were formed over just now on this thread
+ * @param {Over} [over]
  * @param {ReturnType<typeof import('../emit-rust-regions.js').rustEmitterBy> | null} [rust]
  *     forms and emits what it can of the jobs before `emitRegion` is asked
  * @returns {BuiltBatch}
@@ -364,11 +368,25 @@ export function relinkPages(buffer, layout, pages){
 export function relinkBatchBy(by, { jobs, pages, ram, form, formable, from }, layout,
     features, options = {}, stored = undefined, over = undefined, rust = null)
 {
-    const forming = by.relinkForming({ jobs, pages, ram, form, formable }, over);
+    const forming = by.relinkForming({ jobs, pages, ram, form, formable }, over?.formed);
     const byRust = rust === null || ram === undefined || !rust.former.reaches(ram, form) ? undefined
         : (/** @type {number} */ index, /** @type {any} */ context, /** @type {any} */ told)=>{
-            const { former: { asSaid, region }, emitFormed } = rust;
+            const { former: { asSaid, region, take, letGo }, emitFormed, emitter } = rust;
             const job = jobs[index];
+            const at = over?.held === undefined ? 0 : over.held[2 * index];
+            if (at === undefined)
+            {
+                return null;
+            }
+            if (take(at, over?.held?.[2 * index + 1] ?? 0))
+            {
+                const made = emitFormed(context, told);
+                // Out of room beside those held: once more with the whole of it.
+                if (made !== null || emitter.why !== ROOM || !letGo())
+                {
+                    return made;
+                }
+            }
             if (job.bases !== undefined
                 || !asSaid(ram, form, job, job.formable ?? formable ?? ram.pages))
             {
@@ -389,6 +407,7 @@ export function relinkBatchBy(by, { jobs, pages, ram, form, formable, from }, la
     }
     finally
     {
+        rust?.former.letGo();
         stored?.release();
         forming.end();
     }

@@ -111,7 +111,7 @@ function eachStart(summary, top, each){
  *     form: Parameters<typeof import('../region.js').formRegion>[2] } & Helped} request
  * @param {(index: number) => void} [progress]
  * @returns {Formed & { jobs: import('./emit-jobs.js').RelinkJob[], from: number[],
- *     pages: number[], over: import('./emit-jobs.js').FormedOver | undefined }} */
+ *     pages: number[], over: import('./emit-jobs.js').Over }} */
 export function formBatchBy(forming, request, progress = undefined){
     const { claimed } = request.around;
     const claims = claimed === null ? null
@@ -202,6 +202,10 @@ export class Batch {
     entry = 0;
     onStubs = false;
     apart = false;
+    /** Of each job made, where the Rust holds its region and the bytes of its code: 0 where it is
+     * to form it again, nothing where it did not form it. The last batch's stay
+     * till the next. @type {number[]} */
+    held = [];
     /** Asked before the JavaScript, null where it does not form as this batch asks.
      * @type {NonNullable<Helped['former']> | null} */
     former = null;
@@ -235,6 +239,7 @@ export class Batch {
         this.made = [];
         this.from = [];
         this.pages = [];
+        this.held.length = 0;
         this.stops = noStops();
         COVERED.clear();
         ASKED.clear();
@@ -400,6 +405,8 @@ export class Batch {
         const summary = former.summary();
         this.covers(entryTop, summary);
         this.keep(index, region, region.reads, region.formable, summary);
+        this.held[2 * this.made.length - 1] = region.bytes;
+        this.held[2 * this.made.length - 2] = former.hold();
         return true;
     }
 
@@ -455,13 +462,14 @@ export class Batch {
             this.giveWay(claims, before);
         }
         return { firsts, jobs: this.made, from: this.from, pages: this.pages, stops,
-            over: forming?.over(alone) };
+            over: { formed: forming?.over(alone),
+                held: this.former === null ? undefined : this.held } };
     }
 
     /** Leaves out the regions whose address a batch before this one has: that one answers for it.
      * @param {Claims} claims @param {number[]} before  the tickets of those batches */
     giveWay(claims, before){
-        const { all, made, from, firsts, ticket } = this;
+        const { all, made, from, firsts, ticket, held } = this;
         claims.await(before);
         for (let i = made.length - 1; i >= 0; i--)
         {
@@ -476,6 +484,7 @@ export class Batch {
             eachKey(first, key=>claims.release(key, ticket));
             firsts[from[i]] = { entry, entryTop, none: 'covered' };
             made.splice(i, 1);
+            held.length > 0 && held.splice(2 * i, 2);
             from.splice(i, 1);
         }
     }

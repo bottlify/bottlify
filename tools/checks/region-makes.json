@@ -1,7 +1,7 @@
 {
  "32": {
   "regions": 207,
-  "made": 20808,
+  "made": 20852,
   "by": {
    "decode/decoder.js decodeAt": 658,
    "decode/decoder.js imm": 19,
@@ -78,7 +78,7 @@
    "runtime/first-batch.js addCallee": 188,
    "runtime/first-batch.js begin": 352,
    "runtime/first-batch.js end": 220,
-   "runtime/first-batch.js form": 276,
+   "runtime/first-batch.js form": 320,
    "runtime/first-batch.js noStops": 176,
    "runtime/first-forming.js begin": 44,
    "runtime/first-forming.js end": 44,
@@ -132,7 +132,7 @@
  },
  "64": {
   "regions": 199,
-  "made": 17566,
+  "made": 17602,
   "by": {
    "decode/decoder.js decodeAt": 351,
    "decode/decoder.js imm": 7,
@@ -210,7 +210,7 @@
    "runtime/first-batch.js addCallee": 188,
    "runtime/first-batch.js begin": 288,
    "runtime/first-batch.js end": 180,
-   "runtime/first-batch.js form": 228,
+   "runtime/first-batch.js form": 264,
    "runtime/first-batch.js noStops": 144,
    "runtime/first-forming.js begin": 36,
    "runtime/first-forming.js end": 36,
