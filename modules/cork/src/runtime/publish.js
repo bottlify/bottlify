@@ -635,14 +635,19 @@ export function createPublish(state, onPublished){
             const message = rowMessage(rows, i);
             const changed = message === 'changed';
             const unwritten = changed && !writtenSince(metas[i]);
-            const job = unwritten && rt.emitter !== null ? emitJob(metas[i]) : null;
             if (unwritten && rt.emitter === null)
             {
                 // Asked for as one a translator forms itself: what it forms is then what runs.
                 counts.formedApart++;
                 askAgain(metas[i]);
+                continue;
             }
-            else if (job !== null)
+            const job = unwritten ? rt.withTables(emitJob, madeWithRoom, metas[i]) : null;
+            if (job === undefined)
+            {
+                continue;
+            }
+            if (job !== null)
             {
                 // The worker formed it otherwise though nobody wrote its bytes: the
                 // region formed here is the one that runs, emitted here. Barren, it
@@ -653,9 +658,12 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (message.endsWith(ROOM) && askAgain(metas[i]))
+            else if (message.endsWith(ROOM))
             {
+                // The run had no range more to lend it (`lendMore`), or was long in saying so.
                 counts.emitters.again++;
+                counts.noTables++;
+                madeWithRoom(metas[i]);
             }
             else if (changed && !unwritten)
             {
@@ -688,9 +696,9 @@ export function createPublish(state, onPublished){
                 counts.emitFailures++;
             }
         }
-        const here = apart.length === 0 ? 0 : publishBatch(apart,
-            /** @type {NonNullable<typeof rt.emitter>} */ (rt.emitter).emitBatch(apartJobs,
-                emitLayout, found, emitOptions()), null, store);
+        const own = apart.length === 0 ? null
+            : rt.withTables(emittedHere, allWithRoom, apartJobs, apart);
+        const here = own === null ? 0 : publishBatch(apart, own, null, store);
         if (!anyOk(rows))
         {
             uncoverKeys(covers);
@@ -1163,6 +1171,44 @@ export function createPublish(state, onPublished){
         return published;
     };
 
+    /** One of a batch had no room for its tables: a candidate is asked for again, a region that
+     * runs goes on as it is and is wanted still. @param {any} one @returns {undefined} */
+    const madeWithRoom = one=>{
+        const { replaces } = one;
+        if (replaces === undefined)
+        {
+            rt.askWithRoom(one.region.entry, one.entryTop);
+        }
+        else if (one.copying === true)
+        {
+            (one.copies === true && replaces.copies !== true ? rt.copiesWanted
+                : rt.flatWanted).add(replaces);
+        }
+    };
+    /** @param {unknown} _ @param {any[]} ones @returns {null} */
+    const allWithRoom = (_, ones)=>{
+        ones.forEach(madeWithRoom);
+        return null;
+    };
+    /** @param {import('./emit-jobs.js').EmitJob[]} jobs */
+    const emittedHere = jobs=>/** @type {NonNullable<typeof rt.emitter>} */ (rt.emitter)
+        .emitBatch(jobs, emitLayout, found, emitOptions());
+    /** @param {any[]} ones */
+    const formedAndEmitted = ones=>emittedHere(/** @type {any[]} */ (ones.map(emitJob)));
+    /** A batch without those there was no room to judge the record of (`accepted`).
+     * @param {any[]} formed */
+    const roomed = formed=>{
+        let left = false;
+        for (let i = 0; i < formed.length; i++)
+        {
+            if (formed[i].noTables === true)
+            {
+                madeWithRoom(formed[i]);
+                left = true;
+            }
+        }
+        return left ? formed.filter(one=>one.noTables !== true) : formed;
+    };
     /**
      * The publish half of a batch, when its store lookups are back (or at
      * once, without a store or with one that answers at once): the regions
@@ -1175,6 +1221,7 @@ export function createPublish(state, onPublished){
      * @returns {number} regions published
      */
     const finishBatch = (formed, store)=>{
+        formed = roomed(formed);
         if (rt.workerClosed)
         {
             // The machine went away while the store's bytes were in flight.
@@ -1322,10 +1369,13 @@ export function createPublish(state, onPublished){
             // The batch in one module, as the worker would have made it; a
             // region the emitter fails on is named in the report and the
             // program runs on without it.
-            const jobs = unbuilt.map(emitJob);
             const emittedAt = performance.now();
-            const batch = rt.emitter.emitBatch(jobs, emitLayout, found, emitOptions());
+            const batch = rt.withTables(formedAndEmitted, allWithRoom, unbuilt, unbuilt);
             emittedHereMs += performance.now() - emittedAt;
+            if (batch === null)
+            {
+                return published;
+            }
             counts.emitMs += batch.emitMs;
             counts.encodeMs += batch.encodeMs;
             published += publishBatch(unbuilt, batch, null, store);

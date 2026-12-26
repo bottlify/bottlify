@@ -465,7 +465,7 @@ export function createForming(state){
         const beside = !batchMayGo() || holding() && freeTranslator() === null;
         for (const one of formed)
         {
-            if (one.cached === null && beside)
+            if (one.cached === null && (beside || one.noTables === true))
             {
                 releaseBlocks(one.region);
                 continue;
@@ -682,8 +682,18 @@ export function createForming(state){
                 covered.add(key);
                 continue;
             }
-            const region = regionOfRecord(record, eip) ?? (record === null
-                ? formNew(eip, entryTop, together) : formAt(eip, record.shape, together));
+            const region = rt.withTables(()=>{
+                const made = regionOfRecord(record, eip) ?? (record === null
+                    ? formNew(eip, entryTop, together) : formAt(eip, record.shape, together));
+                // Its summary is made here too, by tables of its own; kept, it is asked again.
+                summaryOf(made, entryTop);
+                return made;
+            }, ()=>null);
+            if (region === null)
+            {
+                stays || rt.askWithRoom(eip, entryTop);
+                continue;
+            }
             const { seen } = rt;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
                 && record === null)

@@ -85,6 +85,10 @@ let high = 0;
 let spent = 0;
 const GIVEN_UP = Symbol('an analysis given up');
 
+/** The run had no page for a translation's tables: it is not made now (`runtime/table-room.js`).
+ * The one refusal every table goes through, whatever the tables were for. */
+export class NoTables extends Error {}
+
 /** @returns {string} */
 function threadName(){
     const named = /** @type {{ name?: unknown }} */ (globalThis).name;
@@ -608,13 +612,28 @@ export function leaveWorkspace(run){
     }
 }
 
+/** A range of a run's memory for tables. @param {WorkspaceRun} run @param {number} bytes */
+function placeTables(run, bytes){
+    try
+    {
+        return run.place(bytes, NAMED);
+    }
+    catch (e){
+        if (/** @type {any} */ (e)?.name !== 'RoomRefused')
+        {
+            throw e;
+        }
+        throw new NoTables(/** @type {Error} */ (e).message, { cause: e });
+    }
+}
+
 /** `placeWorkspaceIn`'s range, taken now. */
 function takeFromRun(){
     const run = /** @type {WorkspaceRun} */ (placedIn);
-    const offset = run.place(placedBytes, NAMED);
+    const offset = placeTables(run, placedBytes);
     placeWorkspace(bufferReaching(run.memory, offset + placedBytes), offset, placedBytes,
         wanted=>{
-            const at = run.place(wanted, NAMED);
+            const at = placeTables(run, wanted);
             return { offset: at, buffer: bufferReaching(run.memory, at + wanted), bytes: wanted };
         },
         at=>run.give(at));
