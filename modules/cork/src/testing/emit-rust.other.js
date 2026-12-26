@@ -7,6 +7,7 @@
 /** The Rust emitter as `tools/checks/two-emitters.mjs --other` takes a second one: `emitBatch`
  * with the Rust asked first, the plain JavaScript again once it returns. */
 
+import assert from 'node:assert/strict';
 import { emitFirstBy } from '../emit/region.js';
 import { loadRustEmitter } from '../emit-rust-file.js';
 import { rustEmitter } from '../emit-rust-told.js';
@@ -20,12 +21,17 @@ export const taken = ()=>told.taken.regions;
 /** Why it left the others. */
 export const left = ()=>told.why;
 
-/** @type {typeof built.emitBatch} */
+/** Whatever test asks, a module with a region of the Rust's is one an engine takes.
+ * @type {typeof built.emitBatch} */
 export function emitBatch(...given){
+    const before = taken();
     emitFirstBy(emitter);
     try
     {
-        return built.emitBatch(...given);
+        const answer = built.emitBatch(...given);
+        assert.ok(taken() === before || WebAssembly.validate(Uint8Array.from(answer.module)),
+            'the Rust emitted a module that is not valid');
+        return answer;
     }
     finally
     {

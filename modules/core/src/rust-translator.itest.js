@@ -27,6 +27,11 @@ const appOf = (executable, emitRust)=>createApp({ executable, windows: 'winxp',
 const toldBy = async app=>(await app.diagnostics()).find((/** @type {{ name: string }} */ layer)=>
     layer.name === 'cpu').metrics.cork.emitters;
 
+/** What the translators' answers were refused for, a module no engine takes among them: its code is
+ * interpreted, and the program ends the same. @param {any} app */
+const refusedBy = async app=>(await app.diagnostics()).find((/** @type {any} */ layer)=>
+    layer.name === 'cpu').metrics.cork.refused ?? {};
+
 /** @param {any} emitters */
 const leftForming = emitters=>Object.keys(emitters?.why ?? {})
     .filter(why=>why.startsWith('forming'));
@@ -64,6 +69,7 @@ for (const emitRust of /** @type {const} */ ([true, 'alone']))
                 assert.equal(await app.run({ timeoutMs: 100_000 }), 0, output.join(''));
                 assert.ok(output.join('').split('\r\n').filter(Boolean).length >= checks);
                 assert.deepEqual(leftForming(await toldBy(app)), [], 'left to the JavaScript');
+                assert.deepEqual(await refusedBy(app), {});
             });
     }
 }
@@ -87,6 +93,7 @@ for (const name of ['vcthreads', 'vcthreads64'])
             assert.ok(metrics.cork.emitters.taken.regions > 0, 'none was emitted by the Rust');
             assert.deepEqual([metrics.cork.cacheHits, metrics.cork.cacheMisses], [0, 0],
                 'a store was asked');
+            assert.deepEqual(metrics.cork.refused ?? {}, {});
         });
 }
 

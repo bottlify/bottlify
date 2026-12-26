@@ -12,7 +12,7 @@
 
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { HOSTS, JOB_KINDS, layoutsOf } from '../../../tools/lib/two-emitters.mjs';
+import { HOSTS, JOB_KINDS, OPTION_SETS, USUAL, layoutsOf } from '../../../tools/lib/two-emitters.mjs';
 import { MODE_64 } from './decode/decoder.js';
 import { emitFirstBy } from './emit/region.js';
 import { loadRustEmitter } from './emit-rust-file.js';
@@ -33,6 +33,9 @@ const LAYOUTS = layoutsOf(64);
 /** What is asked of a region besides, but for a job whose bytes changed. */
 const JOBS = JOB_KINDS.filter(job=>job !== null);
 const OPTIONS = { hash: true, callReturn: true };
+/** A run's, each of which changes something of the usual; none but the last two has no trap port. */
+const ASKED = [...OPTION_SETS.filter(set=>!('blockProfile' in set))
+    .map(set=>({ ...USUAL, ...set })), OPTIONS, OPTIONS];
 
 before(placeTestWorkspace);
 
@@ -70,11 +73,12 @@ function compared(programs, { jobs = [{ entryTop: 0, copies: true }], all = fals
         const { name: under, layout, options } = oneOf(LAYOUTS);
         const job = oneOf(jobs);
         const { features } = oneOf(HOSTS);
+        const asked = oneOf(ASKED);
         const looseStacks = oneOf([true, false]);
         const emitted = (/** @type {any} */ by)=>{
             emitFirstBy(by);
             const { module, rows } = emitBatch([{ region, ...job }], layout, features, {
-                ...OPTIONS, looseStacks, ...options,
+                ...asked, looseStacks, ...options,
                 ...atomic === undefined ? {} : { atomic } });
             emitFirstBy(null);
             return { module: Buffer.from(module), rows: structuredClone(rows) };
@@ -88,8 +92,9 @@ function compared(programs, { jobs = [{ entryTop: 0, copies: true }], all = fals
         }
         const wanted = emitted(null);
         const name = `${Buffer.from(code).toString('hex')}, ${under}, ${JSON.stringify(
-            { ...job, ...features, looseStacks })}`;
+            { ...job, ...features, ...asked, looseStacks })}`;
         assert.ok(got.module.equals(wanted.module), `${name}: the module`);
+        assert.ok(WebAssembly.validate(got.module), `${name}: valid`);
         assert.deepEqual(got.rows, wanted.rows, `${name}: the rows`);
         (all ? region.blocks.flatMap(({ instructions })=>instructions) : [first])
             .forEach(({ op })=>taken.add(op));
@@ -462,6 +467,18 @@ test('a loop that stores where no program reaches is left by both', ()=>{
     const { rows } = emitBatch([{ region, entryTop: 0, copies: true }], LAYOUTS[0].layout,
         HOSTS[0].features, OPTIONS);
     assert.match(rows.text.join(), /unchecked turn charges/);
+});
+
+test('the ports, the host\'s among them, at every size: the same', ()=>{
+    // mov edx, port; mov eax, 31; the instruction; one after it, which the host's call goes on to.
+    const ports = [0xb077, 0x80].flatMap(port=>[[0xe4, 5], [0xe5, 5], [0xe6, 5], [0xe7, 5], [0xec],
+        [0xed], [0xee], [0xef], [0x6c], [0x6d], [0x6e], [0x6f]].flatMap(code=>[[], [0x48], [0x66],
+        [0x41]].map(under=>[0xba, port & 0xff, port >> 8, 0, 0, 0xb8, 31, 0, 0, 0, ...under,
+        ...code, 0x48, 0x89, 0xc1])));
+    // By turns under every option set, layout and host.
+    const { same, left } = compared(Array.from({ length: 12 }, ()=>ports).flat());
+    assert.deepEqual([...left.keys()], []);
+    assert.ok(same > 1000, `${same} regions`);
 });
 
 /** What sets the flags, each way the record keeps them. */
