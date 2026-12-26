@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    BITMAP, BITMAP64, BITMAPCOREHEADER, BITMAPINFOHEADER, DIBSECTION, DIBSECTION64, EXTLOGPEN64,
+    BITMAP, BITMAP64, BITMAPCOREHEADER, BITMAPINFOHEADER, DIBSECTION, DIBSECTION64, EXTLOGPEN,
     LOGBRUSH, LOGBRUSH64, LOGFONTA, LOGFONT, LOGPALETTE, LOGPEN, PALETTEENTRY_SIZE, POINT,
     SIZE, TEXTMETRICA, readLogPen, readPoints, writeTextMetrics,
 } from './structs.js';
@@ -45,8 +45,13 @@ test('the 64-bit structures move each pointer-sized field to eight', ()=>{
     assert.deepEqual([BITMAP64.bmBitsPixel, BITMAP64.bmBits, BITMAP64.SIZE], [18, 24, 32]);
     assert.deepEqual([DIBSECTION64.dsBmih, DIBSECTION64.dsBitfields, DIBSECTION64.dshSection,
         DIBSECTION64.dsOffset, DIBSECTION64.SIZE], [32, 72, 88, 96, 104]);
-    assert.deepEqual([EXTLOGPEN64.elpColor, EXTLOGPEN64.elpHatch, EXTLOGPEN64.elpNumEntries,
-        EXTLOGPEN64.elpStyleEntry, EXTLOGPEN64.SIZE], [12, 16, 24, 28, 32]);
+    for (const [width, offsets] of /** @type {const} */ (
+        [[4, [12, 16, 20, 24, 28]], [8, [12, 16, 24, 28, 32]]]))
+    {
+        const at = EXTLOGPEN.at(width);
+        assert.deepEqual([at.elpColor, at.elpHatch, at.elpNumEntries, at.elpStyleEntry, at.SIZE],
+            offsets);
+    }
 });
 
 test('a TEXTMETRICW puts its characters in WCHARs and everything after four bytes on', ()=>{

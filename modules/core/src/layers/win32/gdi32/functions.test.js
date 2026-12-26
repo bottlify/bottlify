@@ -2894,12 +2894,71 @@ for (const at of HEADERS)
         put(at.pitch, 8);
         assert.equal(make(), 0xc000000d, 'a pitch too short');
 
-        put(0x80, hdc);
-        put(0x80 + at.destroyed, bitmap);
-        assert.equal(fns.D3DKMTDestroyDCFromMemory.handler([DESC + 0x80]), 0);
+        // DIBSECTION, whose header comes after the BITMAP.
+        const [section, header] = at.pointerSize === 8 ? [104, 32] : [84, 24];
+        const image = (/** @type {number} */ of)=>{
+            assert.equal(fns.GetObjectA.handler([of, section, DIB]), section);
+            return [20, 32, 36].map(field=>view.getUint32(DIB + header + field, true));
+        };
+        assert.deepEqual(image(bitmap), [0, 0, 0], 'biSizeImage is left unsaid');
+        const other = fns.CreateCompatibleBitmap.handler([hdc, 4, 4]);
+        assert.equal(fns.SelectObject.handler([hdc, other]), 0, 'it keeps the bitmap it has');
+        assert.equal(fns.GetCurrentObject.handler([hdc, OBJ_BITMAP]), bitmap);
+
+        const destroy = (/** @type {number} */ dc, /** @type {number} */ of)=>{
+            put(0x80, dc);
+            put(0x80 + at.destroyed, of);
+            return fns.D3DKMTDestroyDCFromMemory.handler([DESC + 0x80]) >>> 0;
+        };
+        assert.equal(destroy(hdc, other), 0xc000000d, 'not a pair');
+        assert.equal(destroy(hdc, bitmap), 0);
+        assert.equal(destroy(hdc, bitmap), 0xc000000d, 'nor is one that is gone');
         assert.equal(fns.GetObjectType.handler([hdc]), 0, 'the DC is gone');
         assert.equal(fns.GetObjectType.handler([bitmap]), 0, 'and the bitmap');
         assert.ok(!context.surfaces.freed.includes(PIXELS), 'the pixels stay the program\'s');
+
+        put(at.format, 41);
+        put(at.pitch, 4);
+        assert.equal(make(), 0, 'P8 with no colour table');
+        assert.deepEqual(image(view.getUint32(DESC + at.bitmap, true)), [0, 256, 256],
+            'biClrUsed and biClrImportant');
+    });
+
+    test(`the null pen is a LOGPEN, and an EXTLOGPEN to room for just one, ${bits}`, ()=>{
+        const { fns, memory } = setup({}, at.pointerSize);
+        const view = new DataView(memory.bytes.buffer);
+        const PEN = 0x2000;
+        const extended = at.pointerSize === 8 ? 32 : 28;
+        const nullPen = fns.GetStockObject.handler([8]);
+        const ask = (/** @type {number} */ pen, /** @type {number} */ room)=>{
+            memory.bytes.fill(0xb0, PEN, PEN + 0x80);
+            return fns.GetObjectA.handler([pen, room, room === 0 ? 0 : PEN]);
+        };
+        for (const room of [0, 16, extended - 4, extended + 4, 0x80])
+        {
+            assert.equal(ask(nullPen, room), 16, `room ${room}`);
+        }
+        assert.equal(view.getInt32(PEN + 4, true), 1, 'its width there');
+        assert.equal(ask(nullPen, extended), extended);
+        assert.deepEqual([...memory.bytes.subarray(PEN, PEN + extended)],
+            [5, ...new Array(extended - 1).fill(0)], 'and here none');
+
+        // LOGBRUSH, solid.
+        memory.bytes.fill(0, STRUCT, STRUCT + 24);
+        view.setUint32(STRUCT + 4, 0x123456, true);
+        const [PS_NULL_, PS_USERSTYLE, GEOMETRIC, DASHES] = [5, 7, 0x10000, 0x2200];
+        const make = (/** @type {number} */ style, /** @type {number} */ width, count = 0)=>
+            fns.ExtCreatePen.handler([style, width, STRUCT, count, count === 0 ? 0 : DASHES]);
+        assert.equal(make(PS_NULL_, 123), nullPen, 'whatever its width');
+        assert.equal(ask(make(GEOMETRIC, -123), extended), extended - 4, 'no dash of its own');
+        assert.equal(view.getUint32(PEN + 4, true), 123, 'a width has no sign');
+        const dashed = (/** @type {number[]} */ ...dashes)=>{
+            memory.putU32s(DASHES, dashes);
+            return make(GEOMETRIC | PS_USERSTYLE, 5, dashes.length);
+        };
+        assert.ok(dashed(0, 4) > 0);
+        assert.equal(dashed(4, -1), 0, 'a dash below nothing');
+        assert.equal(dashed(0, 0), 0, 'dashes of nothing');
     });
 
     test(`D3DKMT answers the adapter, its LUID and source where the header has them, ${bits}`, ()=>{

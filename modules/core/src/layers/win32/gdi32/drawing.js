@@ -36,7 +36,7 @@ import { stageRecords, writeRecords } from '../../../system/records.js';
  *   a program checks before deciding to redraw.
  */
 
-import { guestFields, verifyGuestRange } from '../../../system/port.js';
+import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { readRect } from '../user32/structs.js';
 
 export { bezierPoints } from './paths.js';
@@ -59,7 +59,7 @@ import {
     BITMAPINFOHEADER,
     DIBSECTION,
     DIBSECTION64,
-    EXTLOGPEN64,
+    EXTLOGPEN,
     LOGBRUSH64,
     PALETTEENTRY_SIZE,
     colorEntryBytes,
@@ -256,6 +256,7 @@ const OBJ_PEN = 1;
 const OBJ_BRUSH = 2;
 const PS_SOLID = 0;
 const BS_SOLID = 0;
+const PS_NULL = 5;
 const BS_HATCHED = 2;
 /** HS_HORIZONTAL through HS_DIAGCROSS. */
 const HATCHES = Object.freeze([0, 1, 2, 3, 4, 5]);
@@ -5065,27 +5066,10 @@ function describeObject(record, room, text, long = false){
         // width, brush style, colour, hatch and the dash table. A buffer
         // short of the dashes is refused, as one short of the rest is.
         case 'pen':
-            if (long && attributes.extended !== undefined)
-            {
-                /** @type {number[]} */
-                const entries = attributes.entries ?? [];
-                // Up to its last dash, as the 32-bit one is.
-                const bytes = new Uint8Array(EXTLOGPEN64.elpStyleEntry + entries.length * 4);
-                const view = new DataView(bytes.buffer);
-                view.setUint32(EXTLOGPEN64.elpPenStyle, attributes.extended >>> 0, true);
-                view.setUint32(EXTLOGPEN64.elpWidth, attributes.width | 0, true);
-                view.setUint32(EXTLOGPEN64.elpBrushStyle, attributes.brushStyle >>> 0, true);
-                view.setUint32(EXTLOGPEN64.elpColor, attributes.color >>> 0, true);
-                view.setUint32(EXTLOGPEN64.elpHatch, attributes.hatch >>> 0, true);
-                view.setUint32(EXTLOGPEN64.elpNumEntries, entries.length, true);
-                entries.forEach((entry, index)=>view.setUint32(
-                    EXTLOGPEN64.elpStyleEntry + index * 4, entry >>> 0, true));
-                return bytes;
-            }
-            return attributes.extended !== undefined
-                ? dwords([attributes.extended >>> 0, attributes.width | 0,
-                    attributes.brushStyle >>> 0, attributes.color >>> 0, attributes.hatch >>> 0,
-                    (attributes.entries ?? []).length, ...(attributes.entries ?? [])])
+            // The null pen is one too, but only to a caller with exactly the room of one.
+            return attributes.extended !== undefined || attributes.style === PS_NULL
+                && room === EXTLOGPEN.at(long ? 8 : 4).SIZE
+                ? describeExtendedPen(attributes, long)
                 : dwords([attributes.style | 0, attributes.width | 0, 0, attributes.color >>> 0]);
         // LOGBRUSH: style, colour, hatch.
         case 'brush':
@@ -5109,6 +5093,29 @@ function describeObject(record, room, text, long = false){
         default:
             return null;
     }
+}
+
+/**
+ * A pen's EXTLOGPEN; the null pen's, made by no ExtCreatePen, is of no width and whole.
+ *
+ * @param {any} attributes @param {boolean} long
+ */
+function describeExtendedPen(attributes, long){
+    const layout = EXTLOGPEN.at(long ? 8 : 4);
+    const extended = attributes.extended !== undefined;
+    /** @type {number[]} */
+    const entries = attributes.entries ?? [];
+    const bytes = new Uint8Array(extended ? layout.elpStyleEntry + entries.length * 4
+        : layout.SIZE);
+    const fields = bufferPort(bytes, long ? 8 : 4);
+    fields.set32(layout.elpPenStyle, extended ? attributes.extended : attributes.style);
+    fields.set32(layout.elpWidth, extended ? attributes.width : 0);
+    fields.set32(layout.elpBrushStyle, attributes.brushStyle ?? BS_SOLID);
+    fields.set32(layout.elpColor, attributes.color);
+    fields.set32(layout.elpHatch, attributes.hatch ?? 0);
+    fields.set32(layout.elpNumEntries, entries.length);
+    entries.forEach((entry, index)=>fields.set32(layout.elpStyleEntry + index * 4, entry));
+    return bytes;
 }
 
 /** @param {number[]} values @returns {Uint8Array} the values as little-endian DWORDs */
@@ -5170,6 +5177,7 @@ function describeBitmap(attributes, asSection, long = false){
     header(BITMAPINFOHEADER.biXPelsPerMeter, attributes.pelsPerMeter?.[0] ?? 0);
     header(BITMAPINFOHEADER.biYPelsPerMeter, attributes.pelsPerMeter?.[1] ?? 0);
     header(BITMAPINFOHEADER.biClrUsed, attributes.palette?.length ?? 0);
+    header(BITMAPINFOHEADER.biClrImportant, attributes.colorsImportant ?? 0);
     const masks = implied ? masksFor(attributes, 16) : attributes.bitfields ?? [0, 0, 0];
     for (let index = 0; index < 3; index++)
     {
