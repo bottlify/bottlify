@@ -223,6 +223,7 @@ class Batch {
     job = null;
     entry = 0;
     onStubs = false;
+    apart = false;
 
     /** @param {Request} request @param {Claims | null} claims */
     begin(request, claims){
@@ -313,7 +314,7 @@ class Batch {
     formed = (told, first = false)=>{
         const { options } = this;
         const { targets, bases } = told;
-        options.shared = this.onStubs ? undefined : this.shared;
+        options.shared = this.apart ? undefined : this.shared;
         options.callTargets = targets === undefined ? undefined : new Map(targets);
         options.stops = told.stops;
         options.ran = told.ran;
@@ -449,7 +450,10 @@ class Batch {
                 continue;
             }
             this.onStubs = STUBS.has(entry >>> 12);
-            this.onStubs && alone.add(entry);
+            // One on a stub's page or a stack's may bring in other pages than the rest: what was
+            // found of a callee for them is not so for it.
+            this.apart = this.onStubs || this.onStack(entry >>> 12);
+            this.apart && alone.add(entry);
             if (again !== undefined)
             {
                 const { region, missed } = formAgain(this.formed, again);

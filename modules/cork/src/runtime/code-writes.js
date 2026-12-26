@@ -656,6 +656,10 @@ export function createCodeWrites(state){
         {
             rt.stackAstray('told by another executor');
         }
+        if ((raised & SharedSwitch.PAST_RUN) !== 0)
+        {
+            rt.runPassed();
+        }
         if ((raised & SharedSwitch.READS_CHECKED) !== 0)
         {
             readsFaulted();

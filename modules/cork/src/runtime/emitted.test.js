@@ -357,6 +357,8 @@ const EMITTED = {
     311: '4f9a2de6d64d4681',
     // A way out in a loop stores the vector registers the loop writes after it.
     312: '2daa6d8ea17b927b',
+    // A string compare's answer in ecx is a register written; a pushad moves the stack window.
+    313: '56f17f80f68cc7ee',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };
@@ -574,6 +576,15 @@ function digest(){
             ramSize: 2 << 20, hash: true, callReturn: true, form: { formDepth: 2 },
             code: [...loop, 0x75, 0xfe - loop.length, 0xf4, 0x40, 0xc3] }).wasm);
     }
+    // A string compare that answers in ecx, between a count set there and the rep that takes it:
+    // mov ecx, 8; pcmpistri xmm0, xmm0, 0x0c; rep movsb; hlt.
+    hash.update('compared in ecx:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, code: [0xb9, 8, 0, 0, 0, 0x66, 0x0f, 0x3a, 0x63, 0xc0, 0x0c, 0xf3, 0xa4,
+            0xf4] }).wasm);
+    // A push past a pushad, across a frame's start where the block is entered just above one, its
+    // stack untested: pushad; push ecx; pop ebx; popad; hlt.
+    hash.update('past a pushad:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        looseStacks: true, ramSize: 2 << 20, code: [0x60, 0x51, 0x5b, 0x61, 0xf4] }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 
