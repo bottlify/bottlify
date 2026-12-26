@@ -25,7 +25,6 @@ pub struct Config {
     pub stale_span: u32,
     pub code_block: u32,
     /// The memory is a memory64: its addresses i64, a frame's entry 8 bytes.
-    #[expect(dead_code, reason = "the accesses of long mode")]
     pub memory64: bool,
     /// Flat code over one run of frames; else each access goes by the frame table.
     pub flat: bool,

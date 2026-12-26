@@ -44,6 +44,7 @@ mod plan;
 mod rare;
 mod region;
 mod rest;
+mod roster;
 mod shape;
 mod simd;
 mod sites;
