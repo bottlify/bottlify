@@ -24,6 +24,7 @@
  * rather than an invented one.
  */
 
+import { FILETIME_EPOCH_MS } from './due-time.js';
 import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { ZONE_KEYS, zoneForYear } from './timezones.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -133,6 +134,25 @@ export function systemTimeToMs(bytes){
 }
 
 /**
+ * A moment as a FILETIME written where it lies, to the hundred nanoseconds: in two halves, a
+ * bigint of the whole being an object a call.
+ *
+ * @param {{ set32: (address: number, value: number) => void }} guest
+ * @param {number} address @param {number} ms  since 1970
+ */
+export function setFileTime(guest, address, ms){
+    const whole = Math.floor(ms);
+    const since = whole + FILETIME_EPOCH_MS;
+    const high = Math.floor(since / 2 ** 32);
+    const low = (since - high * 2 ** 32) * 10_000 + Math.floor((ms - whole) * 10_000);
+    guest.set32(address, low % 2 ** 32);
+    guest.set32(address + 4, high * 10_000 + Math.floor(low / 2 ** 32));
+}
+
+/** The date `setSystemTime` reads the parts of a moment from, one for all. */
+const MOMENT = new Date(0);
+
+/**
  * The SYSTEMTIME of a moment written where it lies, the day of the week filled in.
  *
  * @param {{ set32: (address: number, value: number) => void }} guest
@@ -140,7 +160,8 @@ export function systemTimeToMs(bytes){
  */
 export function setSystemTime(guest, address, ms){
     // Two words to a dword: half the checked writes.
-    const at = new Date(ms);
+    const at = MOMENT;
+    at.setTime(ms);
     guest.set32(address, at.getUTCFullYear() | (at.getUTCMonth() + 1) << 16);
     guest.set32(address + 4, at.getUTCDay() | at.getUTCDate() << 16);
     guest.set32(address + 8, at.getUTCHours() | at.getUTCMinutes() << 16);

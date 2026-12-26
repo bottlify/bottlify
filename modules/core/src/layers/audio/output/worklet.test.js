@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { soundDirectory, connectSound, deviceOf } from './directory.js';
-import { ringOf, soundMemory, soundRun } from './sound.fixture.js';
+import { playedIn, ringOf, soundMemory, soundRun } from './sound.fixture.js';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { buildSync } from 'esbuild';
@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createMixer } from './mixer.js';
 import { openSeqlock, seqlockBytes } from '@bottlify/cellar';
-import { ENGINE_WORDS, slotOffset, tableViews } from './mix.js';
+import { ENGINE_WORDS, mixBlock, slotOffset, tableViews } from './mix.js';
 import { readSoundTable } from '../../../host/sound-meter.js';
 
 /**
@@ -188,6 +188,30 @@ test('a silent block counts STARVED_BLOCKS and STARVED_FRAMES', ()=>{
 
     assert.deepEqual(readSoundTable(mixer.table),
         { rate: 48000, blocks: 1, starvedBlocks: 1, starvedFrames: 16 });
+});
+
+test('silence nobody asked a sound in is not hunger', ()=>{
+    const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
+    const played = playedIn(mixer.table);
+    const starvedIn = (/** @type {number} */ blocks)=>{
+        const before = readSoundTable(mixer.table).starvedBlocks;
+        for (let block = 0; block < blocks; block++)
+        {
+            mixBlock(played, new Float32Array(256), 128);
+        }
+        return readSoundTable(mixer.table).starvedBlocks - before;
+    };
+    assert.equal(starvedIn(20), 0, 'before the program opened a sound');
+    const voice = /** @type {any} */ (mixer.openVoice({ sampleRate: 48000, channels: 1,
+        bitsPerSample: 16, bytes: 512 }));
+    assert.equal(starvedIn(3), 0, 'a voice not played yet');
+    voice.play(false);
+    assert.equal(starvedIn(2), 0, 'played, 256 frames of it');
+    assert.ok(starvedIn(5) <= 1, 'and over: the block its end was told in, at the most');
+    const track = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 });
+    assert.equal(starvedIn(4), 4, 'a queue open with nothing in it is hungry');
+    track.paused = true;
+    assert.equal(starvedIn(4), 0, 'and paused it is not');
 });
 
 test('MIXED_FRAMES and the ring\'s consumed count advance by exactly what was mixed', ()=>{

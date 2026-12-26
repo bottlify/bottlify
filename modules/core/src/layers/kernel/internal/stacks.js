@@ -14,8 +14,7 @@
  * end has only ever had a few alive, and a pool that never took one back ran
  * out after as many threads as it holds stacks.
  *
- * The pool is a fixed span below the heap, sixteen of the stacks a program
- * linked for four megabytes and more gets. A thread past them takes its stack
+ * The pool is a fixed span below the heap. A thread it has no room for takes its stack
  * from the process's free address space, as every stack is on Windows, through
  * a lender the layer that owns that space gives (`lend`); without one it is not
  * made.

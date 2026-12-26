@@ -20,6 +20,7 @@ import { bufferLockFlags, createDirect3D7, d3dFormatOf } from './device.js';
 import {
     D3DDEVCAPS_HWRASTERIZATION, D3DDEVCAPS_HWTRANSFORMANDLIGHT, D3DERR_INBEGINSTATEBLOCK,
     D3DERR_INVALIDSTATEBLOCK, D3DERR_INVALIDVERTEXFORMAT, D3DERR_NOTINBEGINSTATEBLOCK,
+    D3DERR_TOOMANYVERTICES,
     D3DERR_SCENE_IN_SCENE, D3DERR_SCENE_NOT_IN_SCENE, D3DERR_SURFACENOTINVIDMEM, D3DFMT,
     D3DRENDERSTATE, D3DRENDERSTATE_MAX, D3DSBT, D3DTRANSFORMSTATE, D3DVBCAPS_OPTIMIZED, D3DZB,
     D3D_OK, DDERR_INVALIDCAPS, DDERR_INVALIDPARAMS, DDERR_NOTFOUND, DEVICE_IDS,
@@ -631,6 +632,31 @@ test('a vertex buffer gives its guest memory back with its last reference', ()=>
     assert.equal(made.buffer.release(), 0);
     assert.deepEqual(freed, [0x200000]);
     assert.equal(root.release('IDirectDraw7'), 0);
+});
+
+test('a vertex buffer of more vertices than an index of sixteen bits reaches is refused as too many'
+    + ' and asks for no memory (test_map_synchronisation)', ()=>{
+    /** @type {number[]} */
+    const asked = [];
+    const root = ddrawObject({ free: ()=>{}, allocate: (/** @type {number} */ bytes)=>{
+        asked.push(bytes);
+        return 0x200000;
+    } });
+    const d3d = createDirect3D7(root, deviceRooms());
+    // The last is the test's: a count that came out negative, as a DWORD.
+    for (const numVertices of [0x10001, 150000, 0xffb66fd8])
+    {
+        const { hr, buffer } = d3d.createVertexBuffer({ caps: 0, fvf: FVF_TL, numVertices });
+        assert.equal(hr, D3DERR_TOOMANYVERTICES, `${numVertices}`);
+        assert.equal(buffer, null);
+    }
+    assert.deepEqual(asked, []);
+    for (const numVertices of [65534, 65535, 65536])
+    {
+        const { hr, buffer } = d3d.createVertexBuffer({ caps: 0, fvf: FVF_TL, numVertices });
+        assert.equal(hr, D3D_OK, `${numVertices}`);
+        buffer.release();
+    }
 });
 
 test('a vertex buffer is a guest allocation with one lock at a time', ()=>{

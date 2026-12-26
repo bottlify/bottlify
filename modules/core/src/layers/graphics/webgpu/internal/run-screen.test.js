@@ -13,6 +13,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
+import { createRunScreen } from './run-screen.js';
 import { SETTLE_SHOWN } from './run-screen.js';
 import {
     DRAWN, FORMAT, PART, STORAGE, TEXTURE_BINDING, VEIL, rig, window,
@@ -215,3 +217,21 @@ test('seeded programs of two processes: whole and half frames, veils, windows th
     }
     assert.ok(borrowed > copies / 4, `${borrowed} of ${copies} copies not made`);
 });
+
+test('a process\'s picture lent at every frame, and taken in the next one\'s place, makes nothing',
+    async()=>{
+        const device = { createTexture: ()=>assert.fail('a copy'), createCommandEncoder: ()=>
+            assert.fail('an encoder') };
+        const screen = createRunScreen(/** @type {any} */ ({ device, queue: {}, windows: ()=>[],
+            now: ()=>0 }));
+        const surfaces = [0, 1].map(()=>({ texture: { usage: 0x17 }, width: 8, height: 4,
+            format: 'bgra8unorm' }));
+        const frame = { surface: surfaces[0], source: 1, lent: true, frameIndex: 0 };
+        let at = 0;
+        const made = await bytesPerCall(()=>{
+            frame.surface = surfaces[at ^= 1];
+            screen.take(frame);
+        });
+        // The time it was taken is a number of its own, which only V8 makes an object of.
+        assert.ok(made < 30, `${made} bytes a frame`);
+    });

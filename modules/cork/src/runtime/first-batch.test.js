@@ -475,3 +475,34 @@ test('a batch that failed half way leaves nothing of itself in the next', ()=>{
         [whole.firsts, whole.jobs, whole.pages, whole.stops]);
     assert.equal(next.over.formed?.alone.size, 0);
 });
+
+test('a region entered on a stack\'s page is in a batch what it is alone, and formed again', ()=>{
+    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 12 });
+    const pages = pagesFor(layout, tablesSize(layout));
+    const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
+    const write = (/** @type {number} */ at, /** @type {number[]} */ code)=>
+        new Uint8Array(memory.buffer).set(code, layout.ramBase + at);
+    // Both call 0x2ff0, a leaf that goes on to the stack's page: inc eax; jmp 0x3010, and there
+    // inc eax; ret. Code off the stacks brings in none on them.
+    const OFF = 0x2f00, ON = 0x3100;
+    write(OFF, [0xe8, 0xeb, 0, 0, 0, 0xf4]);
+    write(ON, [0xe8, 0xeb, 0xfe, 0xff, 0xff, 0xf4]);
+    write(0x2ff0, [0x40, 0xe9, 0x1a, 0, 0, 0]);
+    write(0x3010, [0x40, 0xc3]);
+    const ram = relinkPages(memory.buffer, layout, []);
+    const form = { maxBlocks: 128 };
+    const batch = (/** @type {number[]} */ entries)=>{
+        const { jobs, pages: read } = formBatch({ ram, form,
+            jobs: entries.map(entry=>({ entry, entryTop: 0 })),
+            around: { buffer: memory.buffer, held: null, seen: null, stacks: { runs: [3, 4] },
+                stubs: [], most: entries.length, fresh: {}, claimed: null } });
+        const again = relinkBatch({ jobs, ram: { ...ram, pages: read }, form }, layout,
+            { simd: true, tailCalls: true });
+        return new Map(jobs.map(({ entry, hash }, k)=>[entry, { hash,
+            formedAgain: resultOf(again.rows, k).ok }]));
+    };
+    const alone = new Map([...batch([OFF]), ...batch([ON])]);
+    assert.ok([...alone.values()].every(({ formedAgain })=>formedAgain));
+    assert.deepEqual(batch([OFF, ON]), alone, 'the one off the stacks first');
+    assert.deepEqual(batch([ON, OFF]), new Map([...alone].reverse()), 'the one on them first');
+});

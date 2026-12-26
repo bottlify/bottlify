@@ -445,6 +445,10 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         memory.writeU32(at, 0);
     };
 
+    /** The slabs `drain` gave cells back to, a few, empty between its calls.
+     * @type {(Slab | null)[]} */
+    const drained = [];
+
     /**
      * The oldest half of a full cache back to the host.
      *
@@ -454,8 +458,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         const area = classArea(heap.handle, cls);
         const count = memory.readU32(area + CONTROL.COUNT);
         const taken = Math.min(DRAIN, count);
-        /** @type {Set<Slab>} */
-        const touched = new Set();
+        let touched = 0;
         for (let i = 0; i < taken; i++)
         {
             const address = memory.readU32(area + CONTROL.ENTRIES + i * 8);
@@ -464,15 +467,20 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
             {
                 slab.free.push(indexOf(slab, address));
                 listPartial(slab);
-                touched.add(slab);
+                if (drained.indexOf(slab) < 0)
+                {
+                    drained[touched++] = slab;
+                }
             }
         }
         memory.copyBytes(area + CONTROL.ENTRIES, area + CONTROL.ENTRIES + taken * 8,
             (count - taken) * 8);
         memory.writeU32(area + CONTROL.COUNT, count - taken);
         counts.drains++;
-        for (const slab of touched)
+        while (touched > 0)
         {
+            const slab = /** @type {Slab} */ (drained[--touched]);
+            drained[touched] = null;
             releaseIfEmpty(slab);
         }
     };

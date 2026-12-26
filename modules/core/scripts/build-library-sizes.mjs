@@ -19,13 +19,22 @@ import { fileURLToPath } from 'node:url';
 import { ALWAYS_LOADED, createApp } from '../src/app.js';
 import { WINDOWS_VERSIONS } from '../src/layers/win32/kernel32/versions.js';
 import { libraryPlaces } from '../src/process/library-layout.js';
+import { LIBRARY_SIZES } from '../src/process/library-sizes.js';
 import { isMain } from '../../../tools/lib/common.mjs';
 
 const TARGET = new URL('../src/process/library-sizes.js', import.meta.url);
 /** A program of each width: only its header is read, nothing of it runs. */
 const PROGRAMS = { 32: 'hello.exe', 64: 'hello64.exe' };
-/** Room enough for any library while it is measured, and all of them below the heap. */
+/** Room enough for any library while it is measured. */
 const AMPLE = { granules: 8, pages: 200, stubs: 2400 };
+/** The granules a library may take while it is measured: twice what it took the last time and one
+ * more, so that all of them end below the heap; a new one has `AMPLE`'s.
+ * @param {string} region */
+const roomFor = region=>{
+    const sizes = /** @type {Record<string, readonly (readonly number[])[]>} */ (LIBRARY_SIZES);
+    const known = sizes[region];
+    return known ? 2 * Math.max(known[0][0], known[1][0]) + 1 : AMPLE.granules;
+};
 const UNITS = /** @type {const} */ (['granules', 'pages', 'stubs']);
 
 /**
@@ -40,8 +49,9 @@ export async function measured(bits, windows, order = records=>records, gpuProfi
     const took = new Map();
     /** @type {string[]} */
     const regions = [];
-    // Where the next one's routines and stubs go: after what the last one took.
-    const next = { pages: 0, stubs: 0 };
+    // Where the next one goes: past the room of the last, its routines and stubs after what
+    // that took.
+    const next = { granules: 0, pages: 0, stubs: 0 };
     const places = {
         ...libraryPlaces(bits, {}),
         // Each asked for once, in the order they are laid out, and read as it is made.
@@ -53,9 +63,11 @@ export async function measured(bits, windows, order = records=>records, gpuProfi
                 return { granules: [0, 0], pages: [800 + shared, 810 + shared],
                     stubs: [26000 + shared * 10, 26100 + shared * 10] };
             }
-            const at = (regions.push(region) - 1) * AMPLE.granules;
+            regions.push(region);
+            const at = next.granules;
+            next.granules += roomFor(region);
             return {
-                granules: [at, at + AMPLE.granules],
+                granules: [at, next.granules],
                 get pages(){
                     return [next.pages, next.pages + AMPLE.pages];
                 },
