@@ -540,7 +540,7 @@ flowchart TB
 - **A DISCARD in the guest.** A `DISCARD` of a dynamic buffer while the ring still holds draws
   the host has not made would write over what those draws read. Rather than leave it to the host,
   which would make the draws first, the first such `DISCARD` of a buffer gives it another storage
-  of its length (`d3d8/storages.js`, two at most). From then on the guest's `Lock` moves the buffer onto
+  of its length (`d3d8/device-buffer.js`, two at most). From then on the guest's `Lock` moves the buffer onto
   a free one, writes the move into the ring (`Buffer.Rename`) and goes on writing there; the host
   makes the move in order with the draws, so each draw reads the storage it was made with, and
   frees the storage left. What the buffer held outside the range locked comes along, copied by

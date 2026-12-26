@@ -36,6 +36,8 @@ const STORAGES = 3;
  *     playedFirst: (() => void) | undefined,
  *     left: ((address: number, length: number, buffer: any) => void) | undefined }} BufferServices
  *     `left`: told of a storage a DISCARD left
+ */
+/**
  * @typedef {{ allocate: (bytes: number, cleared: boolean, kind: string) => number,
  *     free: (address: number) => void, spare: (bytes: number, kind: string) => number }} BufferHeap
  * @typedef {{ counts: (pool: number, bytes: number) => void,
