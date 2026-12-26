@@ -17,7 +17,7 @@
  */
 
 import { FNV_OFFSET, fnv1aString } from '../hash.js';
-import { FRAME_CHECK, FRAME_OUT, deltaOf, frameAt, frameBits,
+import { FRAME_CHECK, FRAME_OUT, FRAME_TRIMMED, deltaOf, frameAt, frameBits,
     frameDelta as entryDelta, isUnmapped, markSeams } from '@bottlify/cellar';
 import { STATE_PLACES } from './state-places.js';
 
@@ -895,30 +895,60 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity, settled 
  * @param {Int32Array} off  a bit a frame of the table, kept from look to look
  */
 export function framesHome(memory, layout, off){
-    const table = frameTableOf(memory, layout);
     const nullFrame = nullFrameOf(layout);
     const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
+    const table = frameTableOf(memory, layout);
     let home = 0;
+    if (table instanceof BigInt64Array)
+    {
+        for (let frame = 0; frame < table.length; frame++)
+        {
+            if ((frameBits(table, frame) & FRAME_OUT) === 0 || isUnmapped(table, frame, nullFrame))
+            {
+                home += cameHome(off, frame, !isUnmapped(table, frame, nullFrame)
+                    && (frame >= runFrames || entryDelta(table, frame) !== layout.runBase));
+            }
+        }
+        return home;
+    }
+    // Read by halves, the bits and the delta's upper one: a word past 2^30 is an object to V8,
+    // and the whole table was three a frame. An entry changed between them is read again.
+    const halves = new Uint16Array(table.buffer, table.byteOffset, 2 * table.length);
+    const { runBase = 0 } = layout;
+    const homeDelta = runBase % 0x10000 === 0 ? runBase / 0x10000 : -1;
+    const nowhere = nullFrame / 0x10000;
     for (let frame = 0; frame < table.length; frame++)
     {
-        if ((frameBits(table, frame) & FRAME_OUT) !== 0 && !isUnmapped(table, frame, nullFrame))
+        let bits = Atomics.load(halves, 2 * frame);
+        let delta = Atomics.load(halves, 2 * frame + 1);
+        for (let again = Atomics.load(halves, 2 * frame); again !== bits;
+            again = Atomics.load(halves, 2 * frame))
         {
-            continue;
+            bits = again;
+            delta = Atomics.load(halves, 2 * frame + 1);
         }
-        const bit = 1 << (frame & 31);
-        const lies = (frame >= runFrames || entryDelta(table, frame) !== layout.runBase)
-            && !isUnmapped(table, frame, nullFrame);
-        if (lies)
+        const none = (bits & (FRAME_CHECK | FRAME_OUT | FRAME_TRIMMED)) === FRAME_CHECK
+            && (frame + delta & 0xffff) === nowhere;
+        if (none || (bits & FRAME_OUT) === 0)
         {
-            off[frame >>> 5] |= bit;
-        }
-        else if ((off[frame >>> 5] & bit) !== 0)
-        {
-            off[frame >>> 5] &= ~bit;
-            home++;
+            home += cameHome(off, frame, !none && (frame >= runFrames || delta !== homeDelta));
         }
     }
     return home;
+}
+
+/** Notes whether a frame lies off the run: 1 where it did and does no more.
+ * @param {Int32Array} off @param {number} frame @param {boolean} lies */
+function cameHome(off, frame, lies){
+    const bit = 1 << (frame & 31), at = frame >>> 5;
+    if (lies)
+    {
+        off[at] |= bit;
+        return 0;
+    }
+    const was = (off[at] & bit) !== 0;
+    off[at] &= ~bit;
+    return was ? 1 : 0;
 }
 
 /**
