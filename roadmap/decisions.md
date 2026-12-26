@@ -3156,12 +3156,14 @@ from the GPU instead would make a lock wait for a frame. What the processor read
 make a draw - the indices of a fan, a flat-shaded strip, a wireframe or points, and the vertices of
 points - goes to the graphics worker with the draw. An indexed strip with 0xFFFF (0xFFFFFFFF in 32
 bits) among its indices is rewritten too, and looking for one at every strip would cost each draw its
-indices: they are looked through when the program next locks any of them to write, and if one is there
-the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
-indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
-test's shared memory; in a browser not measured). A dynamic buffer keeps the third copy: its many
-small writes gather there for one upload a frame. *2026-12-21, indices 2026-12-22, the default and
-system pools 2026-12-24.*
+indices: what the strips drawn span is looked through once, at the first draw after a lock that lets
+the program write there, and where one is found every strip's indices go with its draw until the next
+such lock. They were looked for at that lock, and by then a frame of a buffer nobody locked could be
+out on the disk with the worker still to read it. A look that finds none costs 5 us at 3000 indices
+drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 looks made at a lock, node 24 over
+a test's shared memory; at a draw and in a browser not measured). A dynamic buffer keeps the third copy: its many
+small writes gather there for one upload a frame. *2026-12-21, indices 2026-12-22 and 2026-12-26, the
+default and system pools 2026-12-24.*
 
 **A303. Views of one file agree at the edges of a turn, through the file.**
 Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the

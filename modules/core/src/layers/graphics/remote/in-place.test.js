@@ -996,3 +996,19 @@ test('a copy the played device makes in the program\'s memory reads nothing duri
     port.copy(base + 0x200, base + 0x100, 4);
     assert.deepEqual([forwarded, lost], [[[base + 0x200, [1, 2, 3, 4]]], []]);
 });
+
+test('a read of a frame out on the disk no call was lent is said apart from one of no memory of the'
+    + ' program, each once', async()=>{
+    const { memory, borrower, lost } = await inPlaceOver(0x10000);
+    // All past the memory, so in no place of it.
+    borrower.putOut = address=>address < 0x38000;
+    for (const address of [0x30000, 0x31000, 0x38000, 0x39000])
+    {
+        assert.deepEqual([...memory.readBytes(address, 4)], [0, 0, 0, 0]);
+    }
+    assert.deepEqual(lost, [
+        '4 bytes at 0x30000 a call reads are out on the disk, and no call was lent them:'
+            + ' read as zeros',
+        '4 bytes at 0x38000 a call reads lie in no memory of the program: read as zeros',
+    ]);
+});

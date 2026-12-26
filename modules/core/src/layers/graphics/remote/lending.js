@@ -97,6 +97,29 @@ export function placeOf(ram, frames, base, address, length, entryBytes = 4,
         : placeIn(tableAt(ram.buffer, frames, entryBytes, frameCount), base, address, length);
 }
 
+/**
+ * Whether a frame of `length` bytes from guest `address` is out on the disk, by the frame table as
+ * `placeOf` reads it: the program's still, where one it gave back or never had is not.
+ *
+ * @param {Uint8Array} ram @param {number} frames  -1 for no table, which puts nothing out
+ * @param {number} address @param {number} length
+ * @param {number} [entryBytes] @param {number} [frameCount]
+ */
+export function putOutOf(ram, frames, address, length, entryBytes = 4, frameCount = LOW_FRAMES){
+    if (frames < 0)
+    {
+        return false;
+    }
+    const table = tableAt(ram.buffer, frames, entryBytes, frameCount);
+    const last = Math.min(frameOf(address + length - 1), table.length - 1);
+    let out = false;
+    for (let frame = frameOf(address); !out && frame <= last; frame++)
+    {
+        out = (frameBits(table, frame) & NOT_THERE) !== 0;
+    }
+    return out;
+}
+
 /** The view of each table by its memory's buffer and its place there: a table is one, and is
  * asked at every look for where an address lies.
  * @type {WeakMap<ArrayBufferLike, Map<number, Int32Array | BigInt64Array>>} */
@@ -746,10 +769,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     };
 }
 
-/**
- * @typedef {Object} BorrowerSide @property {ReturnType<typeof createWriteStamps>} stamps
+/** @typedef {Object} BorrowerSide @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
  * @property {(address: number, length: number) => number} placed  a span's place, or -1
+ * @property {(address: number, length: number) => boolean} putOut  whether that is for the disk
  * @property {(end: number) => Uint8Array} memory  the lending's memory, as far as `end` at least
  * @property {number} from  where the program's memory begins in the lending's
  * @property {(end: number) => Uint8Array} past  the same from `from` on: a place a small number
@@ -795,10 +818,10 @@ const wholeFrom = (memory, from)=>{
  * @param {Borrower['placed']} placed  as the lender found it (`placeOf`): the frame table
  *     holds while a range is lent
  * @param {BorrowerRun} run  this thread's part of the run, which takes the lending back
- * @param {Borrower['lost']} [lost] @param {number} [from]  `Borrower.from`
+ * @param {Borrower['lost']} [lost] @param {number} [from] @param {Borrower['putOut']} [putOut]
  * @returns {Borrower}
  */
-export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
+export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0, putOut = ()=>false){
     const stamps = createWriteStamps(run);
     const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
     // As long as this thread last saw the memory, made again where a place lies past them: the
@@ -814,6 +837,7 @@ export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
         past: end=>(past.view.byteLength >= end ? past.view
             : (past.view = new Uint8Array(bufferReaching(held, from + end), from))),
         lost,
+        putOut,
         stamps,
         placed,
         memory: end=>(whole.view = viewReaching(whole.view, held, end)),

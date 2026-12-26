@@ -57,7 +57,7 @@ import { STAGE_COUNT, createRenderer } from './render.js';
 import { copyLight, copyMaterial, createViewports, sameLight, sameMaterial, writeLight,
     writeMaterial } from './state-values.js';
 import {
-    createIndexRanges, namesRestart, reportDynamicReads, reportProcessorReads,
+    createIndexRanges, forgetStrips, noStrips, reportDynamicReads, reportProcessorReads,
 } from './drawn.js';
 import { storageCalls } from './storages.js';
 import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js';
@@ -356,8 +356,6 @@ function isTransformType(type){
  *     Told of every frame a present queues; what it answers is what the
  *     present waits on before it answers the program. Absent, a present never
  *     waits.
- * @property {() => void} [playedFirst]  a device that draws elsewhere's: the call being made
- *     returns once every draw before it is played
  * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
  * @property {(buffer: any, from: number, to: number) => void} [drawsFrom]
@@ -490,7 +488,7 @@ export function createDirect3D8(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
-        drawReads, playedFirst, occlusionCounted, leftStorage,
+        drawReads, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
@@ -503,7 +501,7 @@ export function createDirect3D8(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
-        drawReads, playedFirst, occlusionCounted, leftStorage,
+        drawReads, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
         scratches, holds,
@@ -1464,10 +1462,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                if (buffer.strips.to > 0 && (flags & D3DLOCK.READONLY) === 0
-                    && namesRestart(services.guest, buffer, offset, size))
+                if ((flags & D3DLOCK.READONLY) === 0)
                 {
-                    services.playedFirst?.();
+                    forgetStrips(buffer, offset, size);
                 }
                 if (out)
                 {
@@ -1483,8 +1480,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
 
             /** How many locks are held, which nest (`createBufferLocks`): its `lockCount`. */
             locks,
-            /** The bytes strips were drawn from since the last lock (`namesRestart`). */
-            strips: { from: 0, to: 0 },
+            strips: noStrips(),
         });
         Object.assign(buffer, storageCalls(buffer, storages,
             { allocate: bytes=>storage.whole(()=>allocate(bytes, true,
@@ -2495,8 +2491,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 reportDynamicReads(services.drawsFrom, streamRecords, baseVertexIndex + minIndex,
                     numVertices, indices, startIndex, vertexCountOf(type, primitiveCount),
                     indexedRead);
-                reportProcessorReads(services.drawReads, renderStates, type, stream(0),
-                    baseVertexIndex + minIndex, numVertices, indices, startIndex,
+                reportProcessorReads(services.drawReads, services.guest, renderStates, type,
+                    stream(0), baseVertexIndex + minIndex, numVertices, indices, startIndex,
                     vertexCountOf(type, primitiveCount));
             }
             if (renderer && stream(0).buffer && indices)

@@ -5754,6 +5754,48 @@ export function createRenderer(options){
     };
 
     /**
+     * Takes in what the call being played brought of a draw's buffers and the draw did not: one
+     * not drawn yet (its pipeline is still being made), or one whose indices or vertices the
+     * processor read. Left, those pages would count as written since, and a later call would read
+     * them where no lend holds them: newer bytes by then, or a frame out on the disk.
+     *
+     * @param {RenderModel} model
+     */
+    const takeLeft = model=>{
+        if (!options.watchWrites)
+        {
+            return;
+        }
+        takeLeftOf(model.indices);
+        takeLeftOf(model.stream.buffer);
+        for (let stream = 1; model.streamAt && stream < MAX_STREAMS; stream++)
+        {
+            takeLeftOf(model.streamAt(stream)?.buffer);
+        }
+    };
+    /** @param {any} source */
+    const takeLeftOf = source=>{
+        if (typeof source?.base !== 'number')
+        {
+            return;
+        }
+        const entry = bufferFor(source);
+        const tracked = writtenOf(source, entry.gpu);
+        const brought = /** @type {any} */ (tracked?.watch)?.brought;
+        if (!brought)
+        {
+            return;
+        }
+        if (entry.system && !entry.held)
+        {
+            // Sent at its unlock: brought again for the processor alone.
+            brought(tracked.address, source.length, UNSENT_SPANS);
+            return;
+        }
+        takeWritten(source, entry.gpu, tracked, 0, 0);
+    };
+
+    /**
      * The vertex buffers a draw binds past stream zero's, slot by slot, or
      * null when one of them cannot be bound as it lies: WebGPU starts a
      * vertex buffer at a multiple of four bytes, and stream zero's offset is
@@ -9531,6 +9573,7 @@ export function createRenderer(options){
         if (!streams)
         {
             skip('stream');
+            takeLeft(model);
             return;
         }
         const instances = geometry.indices ? instancesOf(model) : 1;
@@ -12205,6 +12248,7 @@ export function createRenderer(options){
                 FILLED[fill] ?? (rewrite ? LIST_OF[type] : TOPOLOGY[type]));
             if (!prepared)
             {
+                takeLeft(model);
                 return;
             }
             const streamBuffer = stream.buffer ? bufferFor(stream.buffer).gpu : null;
@@ -12265,6 +12309,7 @@ export function createRenderer(options){
             if (!format)
             {
                 skip('indexFormat');
+                takeLeft(model);
                 return;
             }
             const count = vertexCountOf(type, primitiveCount);
@@ -12289,7 +12334,12 @@ export function createRenderer(options){
                     : list === undefined ? TOPOLOGY[type] : list);
             if (!prepared)
             {
+                takeLeft(model);
                 return;
+            }
+            if (strip || list !== undefined || prepared.state.points)
+            {
+                takeLeft(model);
             }
             if (!stream.buffer)
             {

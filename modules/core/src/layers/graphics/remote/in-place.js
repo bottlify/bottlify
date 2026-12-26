@@ -60,7 +60,8 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     /** What reaches the range `lentWhole` looks at: a start and an end each. @type {number[]} */
     const reach = [];
     /** Whether a read of no memory was said: once a root. */
-    let saidMissing = false;
+    /** @type {Set<string>} */
+    const saidMissing = new Set();
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
 
@@ -369,11 +370,14 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             else if (place < 0)
             {
                 out.fill(0, into, into + (end - at));
-                if (!saidMissing)
+                const why = borrower.putOut(at, end - at)
+                    ? 'are out on the disk, and no call was lent them'
+                    : 'lie in no memory of the program';
+                if (!saidMissing.has(why))
                 {
-                    saidMissing = true;
+                    saidMissing.add(why);
                     borrower.lost(`${end - at} bytes at 0x${at.toString(16)} a call`
-                        + ' reads lie in no memory of the program: read as zeros');
+                        + ` reads ${why}: read as zeros`);
                 }
             }
             else

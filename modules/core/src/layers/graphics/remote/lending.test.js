@@ -10,7 +10,8 @@ import { Worker } from 'node:worker_threads';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, createMemory, openMemory }
     from '@bottlify/cellar';
 import { settledBytes } from '../opengl/allocation.fixture.js';
-import { STASH_BYTES, createBorrower, createLender, placeLending, placeOf } from './lending.js';
+import { STASH_BYTES, createBorrower, createLender, placeLending, placeOf, putOutOf }
+    from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { NumberList } from '../internal/number-list.js';
@@ -404,6 +405,33 @@ test('8-byte entries of a memory64 place a span past 4 GiB, and a span across fr
     assert.equal(placeOf(memory, 0, 0, 4 * 0x10000 + 16, 0x10000, 8), -1, 'frames apart');
     table[3] |= BigInt(FRAME_CHECK);
     assert.equal(placeOf(memory, 0, 0, 3 * 0x10000 + 16, 16, 8), -1, 'a frame with CHECK');
+});
+
+test('a frame out on the disk is told from one the program does not have', ()=>{
+    for (const entryBytes of [4, 8])
+    {
+        const memory = new Uint8Array(new ArrayBuffer(0x10000 * 8));
+        const set = (/** @type {number} */ frame, /** @type {number} */ bits)=>{
+            if (entryBytes === 8)
+            {
+                new BigInt64Array(memory.buffer)[frame] = BigInt(bits);
+            }
+            else
+            {
+                new Int32Array(memory.buffer)[frame] = bits;
+            }
+        };
+        set(4, FRAME_CHECK | FRAME_OUT);
+        set(5, FRAME_CHECK | FRAME_CLOSED | FRAME_TRIMMED);
+        set(6, FRAME_CHECK);
+        const out = (/** @type {number} */ address, /** @type {number} */ length)=>
+            putOutOf(memory, 0, address, length, entryBytes);
+        assert.deepEqual([3, 4, 5, 6].map(frame=>out(frame * 0x10000 + 16, 16)),
+            [false, true, true, false]);
+        assert.equal(out(0x3fff8, 16), true, 'reaching into one');
+        assert.equal(out(0x3fff0, 16), false, 'ending before it');
+        assert.equal(putOutOf(memory, -1, 4 * 0x10000, 16, entryBytes), false, 'no table');
+    }
 });
 
 test('looking where an address lies makes no view of the table, and a table of another width at a'

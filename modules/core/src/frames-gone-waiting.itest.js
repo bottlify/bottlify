@@ -122,7 +122,8 @@ for (const [name, program] of Object.entries(PROGRAMS))
         assert.equal(code, 0, text);
         // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.
         assert.deepEqual(divergences.filter(detail=>
-            !/^16384 bytes at \S+ a call reads lie in no memory/.test(detail)), []);
+            !/^16384 bytes at \S+ a call reads (lie in no memory|are out on the disk, and no call)/
+                .test(detail)), []);
         assert.ok(draws >= SHAPE.draws, `${draws} draws`);
         assert.deepEqual(given, [false], 'the GPU was given what lay in a frame gone');
         giveBack();
