@@ -3373,7 +3373,9 @@
    "browser": false,
    "question": "An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers",
    "command": "node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]",
-   "tests": []
+   "tests": [
+    "tools/fixtures/gl-frames-program.test.js"
+   ]
   },
   {
    "path": "tools/fixtures/gl-arb-program.mjs",
