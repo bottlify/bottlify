@@ -727,6 +727,7 @@ export function createSceneBuilder(kernel){
         built.boundTextures = !programmed ? NO_UNITS
             : boundUnits ??= side.units.map((/** @type {any} */ unused, /** @type {number} */ index)=>
                 new BoundUnit(side, index));
+        built.texturesBound = side.texturesBound.version;
         // Read at the draw, which keeps none of it: each value is replaced whole when set.
         built.genericAttribs = programmed && programsSide ? programsSide.attribValues : NO_PLANES;
 
