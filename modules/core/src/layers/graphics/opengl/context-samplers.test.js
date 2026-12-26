@@ -92,7 +92,7 @@ test('a scene reads the bound sampler until the next state change', ()=>{
     gl.samplerParameter(name, GL.TEXTURE_MIN_LOD, [0.25]);
     assert.equal(sampler.parametersVersion, 2);
     colour.fill(0);
-    assert.deepEqual(sampler.borderColour, [1, 0.5, 0, 1]);
+    assert.deepEqual([...sampler.borderColour], [1, 0.5, 0, 1]);
     gl.glBindSampler(0, 0);
     assert.equal(bound[0], null);
 });

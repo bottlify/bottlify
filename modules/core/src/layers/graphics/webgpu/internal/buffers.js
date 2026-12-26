@@ -21,7 +21,7 @@
  */
 
 import { verifyGuestRange } from '../../../../system/port.js';
-import { GuestSpan, byteOf, putBytes } from '../../../../system/byte-source.js';
+import { GuestSpan, byteOf } from '../../../../system/byte-source.js';
 import { onNow } from '../../../cache/scratch.js';
 import { refusedRoom } from '../../internal/lost-rooms.js';
 import { visitRecordRanges } from '../../internal/guest-records.js';
@@ -221,6 +221,9 @@ export function createCarries(device){
 
 /** No bytes: a buffer never locked, a lease not filled. */
 const EMPTY = new Uint8Array(0);
+
+/** Where bytes of the guest's lie while they are compared (`takeIn`). */
+const PIECE = new Uint8Array(4096);
 
 /** The most bytes a lease is written, or a buffer read, one by one. */
 const MOVED_BY_ONE = 256;
@@ -524,13 +527,12 @@ class DynamicBuffer {
     }
 
     /**
-     * Whether the `length` bytes of `bytes` from `from` are others than a draw not submitted
-     * yet reads at `offset`.
+     * Whether the first `length` of `bytes` at `offset` are others than a draw not submitted yet
+     * reads there.
      *
-     * @param {number} offset @param {Uint8Array} bytes @param {number} from
-     * @param {number} length
+     * @param {number} offset @param {Uint8Array} bytes @param {number} length
      */
-    #changesRead(offset, bytes, from, length){
+    #changesRead(offset, bytes, length){
         const end = offset + length;
         for (let at = 0; at < this.#readCount && this.#reads[at].start < end; at++)
         {
@@ -542,7 +544,7 @@ class DynamicBuffer {
             const to = Math.min(this.#reads[at].end, end);
             for (let k = Math.max(this.#reads[at].start, offset); k < to; k++)
             {
-                if (now[k] !== bytes[from + k - offset])
+                if (now[k] !== bytes[k - offset])
                 {
                     return true;
                 }
@@ -905,14 +907,19 @@ class DynamicBuffer {
      * that read other bytes there keeps its own, the backing renamed under it.
      *
      * @param {number} offset @param {Uint8Array} bytes
-     * @param {number} [from] @param {number} [length]  the part of them, no view of it made
      */
-    rewrite(offset, bytes, from = 0, length = bytes.length - from){
+    rewrite(offset, bytes){
         if (this.#options.source)
         {
             throw new Error(`"${this.label}" reads its bytes from its source`);
         }
-        if (this.#readCount > 0 && this.#changesRead(offset, bytes, from, length))
+        this.#rewrite(offset, bytes, bytes.length);
+    }
+
+    /** `rewrite` of the first `length` of `bytes`. @param {number} offset @param {Uint8Array} bytes
+     * @param {number} length */
+    #rewrite(offset, bytes, length){
+        if (this.#readCount > 0 && this.#changesRead(offset, bytes, length))
         {
             this.#overwrites++;
             this.#rename();
@@ -922,28 +929,46 @@ class DynamicBuffer {
             this.#copied.sameOver++;
             this.#copied.sameOverBytes += length;
         }
-        putBytes(this.#shadowed(), offset, bytes, from, length);
+        const into = this.#shadowed();
+        if (length === bytes.length)
+        {
+            into.set(bytes, offset);
+        }
+        else
+        {
+            for (let at = 0; at < length; at++)
+            {
+                into[offset + at] = bytes[at];
+            }
+        }
         this.#rewritten(offset, length);
     }
 
     /**
-     * `rewrite` of bytes that lie in memory, copied from there with no view of them made:
-     * where no draw not submitted yet reads there, so that nothing is compared.
+     * `rewrite` of bytes that lie in memory, copied from there with no view of them made.
      *
      * @param {number} offset @param {number} length
      * @param {Pick<import('../../../../system/port.js').Port, 'snapshot'>} memory
      * @param {number} address
-     * @returns {boolean}  whether they were taken
      */
     takeIn(offset, length, memory, address){
-        if (this.#options.source
-            || (this.#readCount > 0 && this.#readUnsubmitted(offset, offset + length)))
+        if (this.#options.source)
         {
-            return false;
+            throw new Error(`"${this.label}" reads its bytes from its source`);
         }
-        memory.snapshot(address, length, this.#shadowed(), offset);
-        this.#rewritten(offset, length);
-        return true;
+        if (this.#readCount === 0 || !this.#readUnsubmitted(offset, offset + length))
+        {
+            memory.snapshot(address, length, this.#shadowed(), offset);
+            this.#rewritten(offset, length);
+            return;
+        }
+        // Compared with what a draw not submitted yet reads, a page at a time through one kept.
+        for (let done = 0; done < length; done += PIECE.length)
+        {
+            const count = Math.min(PIECE.length, length - done);
+            memory.snapshot(address + done, count, PIECE);
+            this.#rewrite(offset + done, PIECE, count);
+        }
     }
 
     /**

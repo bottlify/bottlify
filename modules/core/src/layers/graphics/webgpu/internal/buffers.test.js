@@ -8,6 +8,7 @@ import { GuestSpan } from '../../internal/guest-span.js';
 import { portOver } from '../../../memory/pointers.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
 import { LockFlags, SPARE_FRAMES, alignOutward, createCarries, createDynamicBuffer }
     from './buffers.js';
 import { createFakeDevice } from './checked-device.fixture.js';
@@ -470,14 +471,11 @@ test('bytes rewritten under a draw not yet submitted leave it what it read, and 
     const lock = dynamic.lock(0, 4096, LockFlags.NONE);
     dynamic.markRead(1024, 2048);
     const read = dynamic.gpu;
-    // Each a part of a longer list, whose other bytes are no one's.
-    const part = (/** @type {number} */ length, /** @type {number} */ byte)=>
-        new Uint8Array(length + 40).fill(0x99).fill(byte, 16, 16 + length);
-    dynamic.rewrite(1000, part(100, 0x22), 16, 100);
-    dynamic.rewrite(2048, part(64, 0x33), 16, 64);
+    dynamic.rewrite(1000, new Uint8Array(100).fill(0x22));
+    dynamic.rewrite(2048, new Uint8Array(64).fill(0x33));
     assert.equal(dynamic.gpu, read, 'the same bytes, and others beside');
     // The first of these the draw reads, the rest it does not.
-    dynamic.rewrite(2047, part(8, 0x44), 16, 8);
+    dynamic.rewrite(2047, new Uint8Array(8).fill(0x44));
     const second = dynamic.gpu;
     assert.notEqual(second, read);
     dynamic.markRead(2040, 2060);
@@ -491,8 +489,7 @@ test('bytes rewritten under a draw not yet submitted leave it what it read, and 
     endFrame();
     assert.equal(read.bytes[2047], 0x22);
     assert.equal(read.bytes[2048], 0x33, 'written before the rename');
-    assert.deepEqual([...second.bytes.subarray(2046, 2056)], [0x22,
-        ...new Array(8).fill(0x44), 0x33]);
+    assert.deepEqual([...second.bytes.subarray(2046, 2050)], [0x22, 0x44, 0x44, 0x44]);
     assert.ok(third.bytes.every((/** @type {number} */ byte)=>byte === 0x55));
 });
 
@@ -834,8 +831,8 @@ test('a buffer\'s one lease, filled again by each lock, gives that lock\'s range
 
 test('bytes taken in from memory leave the buffer as bytes rewritten do: over random writes, reads'
     + ' of draws, submits and frames', ()=>{
-    let taken = 0;
-    let compared = 0;
+    let renamed = 0;
+    let same = 0;
     for (let seed = 1; seed <= 40; seed++)
     {
         let state = seed;
@@ -843,35 +840,38 @@ test('bytes taken in from memory leave the buffer as bytes rewritten do: over ra
             state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
             return (state >>> 8) % below;
         };
-        const memory = new Uint8Array(1024);
+        const memory = new Uint8Array(24 << 10);
         const guest = portOver(memory);
-        /** A buffer that takes in where it can, and one rewritten alone. */
+        /** A buffer that takes in, and one rewritten a page at a time. */
         const sides = [true, false].map(takes=>{
             const gpu = createFakeDevice();
             const frames = { presents: 0, submits: 0, aside: 0 };
             const copied = { frame: 0, sameOver: 0, sameOverBytes: 0 };
             return { takes, gpu, frames, copied, dynamic: createDynamicBuffer({
-                room: testScratch('dynamic'), device: gpu.device, queue: gpu.queue, size: 512,
+                room: testScratch('dynamic'), device: gpu.device, queue: gpu.queue, size: 10240,
                 usage: 0x2c, label: 'vertices', frames, copied }) };
         });
         for (let step = 0; step < 60; step++)
         {
             const what = next(8);
-            const offset = next(120) * 4;
-            const length = Math.min(512 - offset, 4 + next(30) * 4);
-            const address = next(120) * 4;
-            memory.fill(next(3), address, address + length);
+            const offset = next(2400) * 4;
+            const length = Math.min(10240 - offset, 4 + next(what % 2 ? 30 : 2200) * 4);
+            const address = next(2400) * 4;
+            next(3) && memory.fill(next(3), address + next(length), address + length);
             for (const { takes, gpu, frames, dynamic } of sides)
             {
                 if (what < 4)
                 {
-                    const by = takes && dynamic.takeIn(offset, length, guest, address);
-                    if (!by)
+                    if (takes)
                     {
-                        dynamic.rewrite(offset, memory.slice(address, address + length));
+                        dynamic.takeIn(offset, length, guest, address);
+                        continue;
                     }
-                    taken += by ? 1 : 0;
-                    compared += takes && !by ? 1 : 0;
+                    for (let done = 0; done < length; done += 4096)
+                    {
+                        dynamic.rewrite(offset + done, memory.slice(address + done,
+                            address + Math.min(length, done + 4096)));
+                    }
                 }
                 else if (what < 6)
                 {
@@ -890,11 +890,37 @@ test('bytes taken in from memory leave the buffer as bytes rewritten do: over ra
                 assert.deepEqual(gpu.errors, []);
             }
             const [one, other] = sides.map(({ gpu, dynamic, copied })=>({
-                bytes: [...dynamic.bytes(0, 512)], renames: dynamic.renames, copied: { ...copied },
+                bytes: [...dynamic.bytes(0, 10240)], renames: dynamic.renames,
+                copied: { ...copied },
                 sent: gpu.of('writeBuffer').map((/** @type {any} */ call)=>[
                     call.bufferOffset, [...call.bytes]]) }));
             assert.deepEqual(one, other, `seed ${seed}, step ${step}`);
+            renamed = Math.max(renamed, one.renames);
+            same = Math.max(same, one.copied.sameOver);
         }
     }
-    assert.ok(taken > 100 && compared > 100, `${taken} taken in, ${compared} compared`);
+    assert.ok(renamed > 3 && same > 3, `${renamed} renames, ${same} found the same`);
+});
+
+test('bytes taken in over what a draw not submitted reads make nothing', async()=>{
+    const gpu = createFakeDevice({ quiet: true });
+    const memory = new Uint8Array(16 << 10);
+    // As the played device's: a copy with no view made of either side.
+    const guest = { snapshot(/** @type {number} */ address, /** @type {number} */ length,
+        /** @type {any} */ into, at = 0)
+    {
+        for (let k = 0; k < length; k++)
+        {
+            into[at + k] = memory[address + k];
+        }
+        return into;
+    } };
+    const dynamic = createDynamicBuffer({ room: testScratch('dynamic'), device: gpu.device,
+        queue: gpu.queue, size: 10000, usage: 0x2c, label: 'vertices',
+        frames: { presents: 0, submits: 0, aside: 0 } });
+    dynamic.takeIn(0, 10000, guest, 0);
+    dynamic.markRead(0, 10000);
+    const made = await bytesPerCall(()=>dynamic.takeIn(100, 9000, guest, 100));
+    assert.equal(dynamic.renames, 0, 'the same bytes');
+    assert.ok(made < 10, `${made} bytes a call of three pages`);
 });

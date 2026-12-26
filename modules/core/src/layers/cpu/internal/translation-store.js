@@ -228,6 +228,12 @@ function recordReader(frames, writes, lookup){
     };
 }
 
+const THERE = ()=>true;
+/** `TranslationStore.hot` of the records `reader` reads under the names `nameOf` gives.
+ * @param {import('@bottlify/cellar').Reader} reader @param {(key: string) => string} nameOf
+ * @returns {(key: string) => boolean} */
+export const hotIn = (reader, nameOf)=>key=>reader.with(nameOf(key), THERE) === true;
+
 /** A record framed already, laid as it is. @param {Uint8Array} framed
  * @returns {import('../engine.js').Framed} */
 export const asFramed = framed=>({ length: framed.length, write: plainWriter(framed) });
@@ -319,7 +325,8 @@ export function recordsIn(reader, prefix, frames){
         /** @param {string} key @param {number} length */
         roomFor: (key, length)=>writes.room(nameOf(key), length),
         /** @param {string} key */
-        warm: key=>lookup(key, ()=>true) === true,
+        warm: key=>lookup(key, THERE) === true,
+        hot: hotIn(reader, nameOf),
         /** @param {string} key */
         getNow: key=>lookup(key, owned),
         /** @template T @param {string} key @param {(record: Uint8Array, lent: boolean) => T} read */
@@ -669,8 +676,9 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
             {
                 await seeding;
             }
-            return lookup(key, ()=>true) === true;
+            return lookup(key, THERE) === true;
         },
+        hot: hotIn(reader, nameOf),
         async get(key){
             await seeding;
             return lookup(key, owned);

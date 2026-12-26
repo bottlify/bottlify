@@ -2634,7 +2634,7 @@ function freshValues(values){
 
 /** Instructions that move the stack pointer by what they push, pop or name. */
 const STACK_MOVERS = new Set(['push', 'pop', 'call', 'ret', 'enter', 'leave', 'pushf',
-    'popf', 'pusha', 'popa', 'iret']);
+    'popf', 'pushad', 'popad', 'iret']);
 
 /**
  * Whether an instruction writes esp (rsp): a stack operation, or esp as a
@@ -2980,6 +2980,12 @@ function effect(ins, values, forward = false, word = 4){
     }
     if (FLAGS_ONLY.has(op))
     {
+        return;
+    }
+    if (op === 'pcmpistri' || op === 'pcmpestri')
+    {
+        // Its answer goes to ecx, which is no operand it is read by.
+        bumpReg(values, 1);
         return;
     }
     let byOp = KNOWN_OPS.get(op);

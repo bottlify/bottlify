@@ -3704,36 +3704,28 @@ export function createGpuRenderer(services){
     const rectangles = (scene, target)=>{
         // The last answer while nothing it is made from moved: the draws of a
         // frame keep their rectangles and never change them, so they share it.
-        const v = scene.viewport;
         const box = scene.scissor;
-        const range = scene.depthRange;
-        const was = rectanglesFrom;
-        if (lastRectangles !== null && was[0] === v[0] && was[1] === v[1] && was[2] === v[2]
-            && was[3] === v[3] && was[4] === box.x0 && was[5] === box.y0 && was[6] === box.x1
-            && was[7] === box.y1 && was[8] === range[0] && was[9] === range[1]
-            && was[10] === target.width && was[11] === target.height
-            && was[12] === (target.flipped ? 1 : 0))
+        const asked = rectanglesAsked;
+        asked.set(scene.viewport);
+        asked.set(scene.depthRange, 4);
+        asked[6] = box.x0;
+        asked[7] = box.y0;
+        asked[8] = box.x1;
+        asked[9] = box.y1;
+        asked[10] = target.width;
+        asked[11] = target.height;
+        asked[12] = target.flipped ? 1 : 0;
+        if (lastRectangles !== null && sameDoubles(asked, rectanglesFrom))
         {
             return lastRectangles;
         }
-        was[0] = v[0];
-        was[1] = v[1];
-        was[2] = v[2];
-        was[3] = v[3];
-        was[4] = box.x0;
-        was[5] = box.y0;
-        was[6] = box.x1;
-        was[7] = box.y1;
-        was[8] = range[0];
-        was[9] = range[1];
-        was[10] = target.width;
-        was[11] = target.height;
-        was[12] = target.flipped ? 1 : 0;
+        rectanglesFrom.set(asked);
         lastRectangles = rectanglesOf(scene, target);
         return lastRectangles;
     };
     /** What `rectangles` last answered, and the numbers it answered from. */
     const rectanglesFrom = new Float64Array(13);
+    const rectanglesAsked = new Float64Array(13);
     /** @type {ReturnType<typeof rectanglesOf> | null} */
     let lastRectangles = null;
 
@@ -4102,6 +4094,23 @@ export function createGpuRenderer(services){
         return true;
     };
 
+    /** `sameNumbers` of lists of doubles alone: a loop that takes several kinds makes a number of
+     * each it reads. @param {Float64Array} a @param {Float64Array} b */
+    const sameDoubles = (a, b)=>{
+        if (a.length !== b.length)
+        {
+            return false;
+        }
+        for (let i = 0; i < a.length; i++)
+        {
+            if (a[i] !== b[i])
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
     /**
      * Whether a scene's active units read into the fixed block what the cache's did: the same
      * units in the same order, each with the same environment colour where `colours` says they
@@ -4120,7 +4129,7 @@ export function createGpuRenderer(services){
         {
             const unit = units[i];
             if (unit.index !== kept.unitIndices[i] || unit.generation !== null
-                || (colours && !sameNumbers(unit.env.colour, kept.unitColours[i])))
+                || (colours && !sameDoubles(unit.env.colour, kept.unitColours[i])))
             {
                 return false;
             }
@@ -4143,35 +4152,30 @@ export function createGpuRenderer(services){
         for (let i = 0; i < units.length; i++)
         {
             kept.unitIndices[i] = units[i].index;
-            keepNumbers(kept.unitColours, i, units[i].env.colour);
+            (kept.unitColours[i] ??= new Float64Array(4)).set(units[i].env.colour);
             kept.unitsGenerate ||= units[i].generation !== null;
         }
     };
 
     /**
-     * @typedef {{ color: ArrayLike<number>, secondary: ArrayLike<number>,
-     *     normal: ArrayLike<number>, texCoords: ArrayLike<ArrayLike<number>>, fogCoord: number,
-     *     version?: number }} CurrentNumbers
-     */
-    /**
      * Whether the current attributes read as the cache's parts did: the context's record
      * (`currentAttributes`) at the version they were taken at, or the same values.
-     * @param {CurrentNumbers} a  the cache's own @param {CurrentNumbers} b
+     * @param {import('./pipeline.js').SceneCurrent} a  the cache's own @param {import('./pipeline.js').SceneCurrent} b
      */
     const sameCurrent = (a, b)=>{
         if (b.version !== undefined && a.version === b.version)
         {
             return true;
         }
-        if (!sameNumbers(a.color, b.color) || !sameNumbers(a.secondary, b.secondary)
-            || !sameNumbers(a.normal, b.normal) || a.fogCoord !== b.fogCoord
+        if (!sameDoubles(a.color, b.color) || !sameDoubles(a.secondary, b.secondary)
+            || !sameDoubles(a.normal, b.normal) || !sameDoubles(a.fogCoord, b.fogCoord)
             || a.texCoords.length !== b.texCoords.length)
         {
             return false;
         }
         for (let i = 0; i < a.texCoords.length; i++)
         {
-            if (!sameNumbers(a.texCoords[i], b.texCoords[i]))
+            if (!sameDoubles(a.texCoords[i], b.texCoords[i]))
             {
                 return false;
             }
@@ -4201,22 +4205,13 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * @param {import('./pipeline.js').Scene['fog']} a
-     * @param {import('./pipeline.js').Scene['fog']} b
+     * The values alone: the mode and the coordinate's source are the shader's.
+     *
+     * @param {{ fogParams: Float64Array, fogColour: Float64Array }} kept
+     * @param {import('./pipeline.js').SceneFog} fog
      */
-    const sameFog = (a, b)=>{
-        if (a === b)
-        {
-            return true;
-        }
-        if (a === null || b === null)
-        {
-            return false;
-        }
-        return a.mode === b.mode && a.density === b.density && a.start === b.start
-            && a.end === b.end && a.fromCoordinate === b.fromCoordinate
-            && sameNumbers(a.colour, b.colour);
-    };
+    const sameFog = (kept, fog)=>sameDoubles(kept.fogParams, fog.params)
+        && sameDoubles(kept.fogColour, fog.colour);
 
     /**
      * GL lets the near value be the greater, and maps depth backwards; a
@@ -4237,19 +4232,16 @@ export function createGpuRenderer(services){
      *           unitIndices: number[], unitColours: any[], unitCount: number,
      *           unitsGenerate: boolean,
      *           current: { color: Float64Array, secondary: Float64Array, normal: Float64Array,
-     *               texCoords: Float64Array[], fogCoord: number, version: number | undefined },
-     *           fog: import('./pipeline.js').Scene['fog'],
-     *           fogValues: NonNullable<import('./pipeline.js').Scene['fog']>,
-     *           alphaReference: number,
+     *               texCoords: Float64Array[], fogCoord: Float64Array,
+     *               version: number | undefined },
+     *           fogParams: Float64Array, fogColour: Float64Array,
+     *           alphaReference: Float64Array,
      *           depthDirection: number, ySign: number, height: number,
      *           upperLeft: boolean, zeroToOne: boolean,
      *           block: UniformSlot, lit: boolean,
      *           clipPlanes: (readonly number[])[], clipCount: number }>}
      */
     const fixedUniformsCache = new WeakMap();
-
-    /** What a block holds of the alpha test. @param {import('./pipeline.js').Scene} scene */
-    const alphaReferenceOf = scene=>(scene.alphaTest ? scene.alphaTest.reference : 0);
 
     /**
      * Reloading the same matrices or changing only program parameters leaves
@@ -4272,13 +4264,14 @@ export function createGpuRenderer(services){
         const sameMatrices = cached?.matrices === scene.matrices
             && cached.matrixVersion === scene.matrices.version;
         if (cached && cached.floats >= floats
-            && ((fields & READS.product) === 0 || sameMatrices || sameNumbers(cached.mvp, mvp))
+            && ((fields & READS.product) === 0 || sameMatrices || sameDoubles(cached.mvp, mvp))
             && ((fields & READS.matrices) === 0 || sameMatrices)
             && ((fields & READS.units) === 0
                 || sameUnits(cached, scene.units, (fields & READS.colours) !== 0))
             && ((fields & READS.current) === 0 || sameCurrent(cached.current, scene.current))
-            && ((fields & READS.fog) === 0 || sameFog(cached.fog, scene.fogState))
-            && ((fields & READS.alpha) === 0 || cached.alphaReference === alphaReferenceOf(scene))
+            && ((fields & READS.fog) === 0 || sameFog(cached, scene.fogState))
+            && ((fields & READS.alpha) === 0 || sameDoubles(cached.alphaReference,
+                scene.alphaReference))
             && ((fields & READS.clipPlanes) === 0 || sameClipPlanes(cached, scene.clipPlanes))
             && ((fields & READS.lighting) === 0 || (!scene.lighting && !cached.lit))
             && cached.depthDirection === depthDirectionOf(scene) && cached.ySign === ySign
@@ -4334,33 +4327,22 @@ export function createGpuRenderer(services){
         block.set(current.secondary, o + UNIFORM.secondary);
         if (floats > UNIFORM.normal)
         {
-            const normalAt = o + UNIFORM.normal;
-            block[normalAt] = current.normal[0];
-            block[normalAt + 1] = current.normal[1];
-            block[normalAt + 2] = current.normal[2];
+            block.set(current.normal, o + UNIFORM.normal);
         }
         const texCoords = current.texCoords;
         const texCoordCount = floats > UNIFORM.texCoord
             ? Math.min(texCoords.length, VARYING_TEXCOORDS) : 0;
         for (let unit = 0; unit < texCoordCount; unit++)
         {
-            const coords = texCoords[unit];
-            const tcAt = o + UNIFORM.texCoord + unit * 4;
-            block[tcAt] = coords[0];
-            block[tcAt + 1] = coords[1] ?? 0;
-            block[tcAt + 2] = coords[2] ?? 0;
-            block[tcAt + 3] = coords[3] ?? 1;
+            block.set(texCoords[unit], o + UNIFORM.texCoord + unit * 4);
         }
         // With fog off too: a fragment program's fog option and a vertex program's fog
         // coordinate read them all the same.
         const fog = scene.fogState;
         block.set(fog.colour, o + UNIFORM.fogColor);
-        const fogAt = o + UNIFORM.fogParams;
-        block[fogAt] = fog.density;
-        block[fogAt + 1] = fog.start;
-        block[fogAt + 2] = fog.end;
-        block[fogAt + 3] = current.fogCoord;
-        block[o + UNIFORM.misc] = alphaReferenceOf(scene);
+        block.set(fog.params, o + UNIFORM.fogParams);
+        block.set(current.fogCoord, o + UNIFORM.fogParams + 3);
+        block.set(scene.alphaReference, o + UNIFORM.misc);
         const depthDirection = depthDirectionOf(scene);
         block[o + UNIFORM.misc + 2] = ySign;
         block[o + UNIFORM.misc + 3] = target.height;
@@ -4389,9 +4371,10 @@ export function createGpuRenderer(services){
             mvp: new Float64Array(16), floats,
             unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
             current: { color: new Float64Array(4), secondary: new Float64Array(4),
-                normal: new Float64Array(3), texCoords: [], fogCoord: 0, version: -1 },
-            fog: null, fogValues: { mode: 0, density: 0, start: 0, end: 0, colour: [],
-                fromCoordinate: false }, alphaReference: 0, depthDirection, block: slot,
+                normal: new Float64Array(3), texCoords: [], fogCoord: new Float64Array(1),
+                version: -1 },
+            fogParams: new Float64Array(3), fogColour: new Float64Array(4),
+            alphaReference: new Float64Array(1), depthDirection, block: slot,
             lit: false, clipPlanes: [], clipCount: 0, ySign, height: 0, upperLeft, zeroToOne };
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
@@ -4412,13 +4395,11 @@ export function createGpuRenderer(services){
         {
             (parts.texCoords[unit] ??= new Float64Array(4)).set(texCoords[unit]);
         }
-        parts.fogCoord = current.fogCoord;
+        parts.fogCoord.set(current.fogCoord);
         parts.version = current.version;
-        kept.fog = kept.fogValues;
-        const { colour } = kept.fogValues;
-        Object.assign(kept.fogValues, scene.fogState).colour = colour;
-        keepNumbers(kept.fogValues, 'colour', scene.fogState.colour);
-        kept.alphaReference = alphaReferenceOf(scene);
+        kept.fogParams.set(fog.params);
+        kept.fogColour.set(fog.colour);
+        kept.alphaReference.set(scene.alphaReference);
         kept.depthDirection = depthDirection;
         kept.block = slot;
         kept.lit = scene.lighting !== null;
@@ -6217,7 +6198,7 @@ export function createGpuRenderer(services){
                 : builtin === 'gl_SecondaryColor' ? current.secondary
                     : builtin === 'gl_Normal' ? current.normal : builtin === 'gl_FogCoord' ? null
                         : current.texCoords[builtin.charCodeAt('gl_MultiTexCoord'.length) - 48];
-        gathering[at] = value ? value[0] : builtin === 'gl_FogCoord' ? current.fogCoord : 0;
+        gathering[at] = value ? value[0] : builtin === 'gl_FogCoord' ? current.fogCoord[0] : 0;
         gathering[at + 1] = value ? value[1] : 0;
         gathering[at + 2] = value ? value[2] : 0;
         gathering[at + 3] = builtin === 'gl_Normal' ? 0 : value ? value[3] : 1;
@@ -6246,16 +6227,15 @@ export function createGpuRenderer(services){
         {
             return 0;
         }
-        /** @type {number[]} */
-        const counts = [];
+        let fewest = Infinity;
         for (const attachment of bound.fbo.attachments.values())
         {
             if (attachment.kind === 'texture' && attachment.layered)
             {
-                counts.push(attachmentLayers(attachment));
+                fewest = Math.min(fewest, attachmentLayers(attachment));
             }
         }
-        return counts.length > 0 ? Math.max(1, Math.min(...counts)) : 0;
+        return fewest === Infinity ? 0 : Math.max(1, fewest);
     };
 
     /**
@@ -7742,7 +7722,7 @@ export function createGpuRenderer(services){
 
     /**
      * What a read of the framebuffer reads: the read framebuffer's read
-     * buffer, or the window's back buffer.
+     * buffer, or the window's back buffer. One record, filled again by the next.
      *
      * @param {DrawableSurfaces} surfaces @param {any} readFbo @param {Recording} recording
      * @returns {{ view: any, width: number, height: number, flipped: boolean } | null}
@@ -7750,8 +7730,7 @@ export function createGpuRenderer(services){
     const sourceOf = (surfaces, readFbo, recording)=>{
         if (!readFbo)
         {
-            return { view: surfaces.colour, width: surfaces.width, height: surfaces.height,
-                flipped: false };
+            return sourceIs(surfaces.colour, surfaces.width, surfaces.height, false);
         }
         const attachment = readFbo.attachments.get(readFbo.readBuffer);
         const image = attachment ? attachmentImage(attachment) : null;
@@ -7759,8 +7738,17 @@ export function createGpuRenderer(services){
         {
             return null;
         }
-        return { view: attachmentView(attachment, recording, false), width: image.width,
-            height: image.height, flipped: true };
+        return sourceIs(attachmentView(attachment, recording, false), image.width, image.height,
+            true);
+    };
+    const sourceNow = { view: /** @type {any} */ (null), width: 0, height: 0, flipped: false };
+    /** @param {any} view @param {number} width @param {number} height @param {boolean} flipped */
+    const sourceIs = (view, width, height, flipped)=>{
+        sourceNow.view = view;
+        sourceNow.width = width;
+        sourceNow.height = height;
+        sourceNow.flipped = flipped;
+        return sourceNow;
     };
 
     /**
@@ -8278,7 +8266,7 @@ export function createGpuRenderer(services){
         const count = countAwaited(recording);
         if (count)
         {
-            return count.then(()=>replay(recording, colour, shown, read));
+            return replayAfter(count, recording, colour, shown, read);
         }
         const show = shown ? showPipeline() : null;
         const listed = recording.pipelines;
@@ -8290,12 +8278,22 @@ export function createGpuRenderer(services){
         {
             if (!outcomes.has(listed.items[k]))
             {
-                return waitForPipelines(listed, k)
-                    .then(()=>submit(recording, colour, shown, show, read));
+                return submitAfter(waitForPipelines(listed, k), recording, colour, shown, show,
+                    read);
             }
         }
         return submit(recording, colour, shown, show, read);
     };
+
+    // Apart, as their closures would make a scope for every frame replayed.
+    /** @param {Promise<any>} count @param {Recording} recording @param {any} colour
+     * @param {any} shown @param {any} read */
+    const replayAfter = (count, recording, colour, shown, read)=>
+        count.then(()=>replay(recording, colour, shown, read));
+    /** @param {Promise<any>} made @param {Recording} recording @param {any} colour
+     * @param {any} shown @param {any} show @param {any} read */
+    const submitAfter = (made, recording, colour, shown, show, read)=>
+        made.then(()=>submit(recording, colour, shown, show, read));
 
     /**
      * @param {Recording} recording @param {any} colour @param {any} shown
@@ -8698,11 +8696,14 @@ export function createGpuRenderer(services){
             freeRecording(recording);
             return undefined;
         }
-        return copied().then(shot=>{
-            freeRecording(recording);
-            return shot;
-        });
+        return freedWith(copied(), recording);
     };
+    /** Apart, as its closure would make a scope for every frame with nothing copied out.
+     * @param {Promise<any>} shot @param {Recording} recording */
+    const freedWith = (shot, recording)=>shot.then(read=>{
+        freeRecording(recording);
+        return read;
+    });
 
     /**
      * Finish draws that need their submitted results before they can be released.
@@ -9322,6 +9323,7 @@ export function createGpuRenderer(services){
                 height: source.height, format: source.view.format,
                 mipLevel: attachment?.kind === 'texture' ? attachment.level : 0,
                 layer: attachment?.kind === 'texture' ? attachment.face : 0 };
+            const { flipped } = source;
             const swapped = read.format === COLOUR_FORMAT;
             if (!swapped && read.format !== TEXTURE_FORMAT)
             {
@@ -9342,7 +9344,7 @@ export function createGpuRenderer(services){
                     {
                         continue;
                     }
-                    const line = source.flipped ? y : taken.height - 1 - y;
+                    const line = flipped ? y : taken.height - 1 - y;
                     for (let column = 0; column < width; column++)
                     {
                         const x = rect.x + column;

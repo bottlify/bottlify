@@ -485,7 +485,7 @@ export function installShaderCalls(context, kernel){
             previous.users--;
             releaseProgram(previous);
         }
-        kernel.setState(GL.CURRENT_PROGRAM, [currentName]);
+        kernel.setValue(GL.CURRENT_PROGRAM, currentName);
     };
 
     /** The matrix form `uniformMatrix` writes by, filled again by each call. */
@@ -2310,7 +2310,7 @@ const SUB = Object.freeze({
 function installSubroutineCalls(context, kernel, objectOf, running){
     const { enter, setError } = kernel;
     /** @type {Map<string, number[]>} the index chosen at each location, by stage */
-    let choices = new Map();
+    const choices = new Map();
     /** @type {Executable | null} what the choices were made for */
     let chosenFor = null;
 
@@ -2319,7 +2319,7 @@ function installSubroutineCalls(context, kernel, objectOf, running){
         const executable = running();
         if (executable !== chosenFor)
         {
-            choices = new Map();
+            choices.clear();
             chosenFor = executable;
         }
         return executable;
@@ -2616,9 +2616,14 @@ function installSubroutineCalls(context, kernel, objectOf, running){
         'glLinkProgram'])
     {
         const plain = context[name];
-        context[name] = (/** @type {any[]} */ ...args)=>{
-            const answer = plain.apply(context, args);
-            choices = new Map();
+        // Up to glUseProgramStages' three: a list of them and a map were made at every
+        // program put in use.
+        context[name] = (/** @type {any} */ a, /** @type {any} */ b, /** @type {any} */ c)=>{
+            const answer = plain.call(context, a, b, c);
+            if (choices.size > 0)
+            {
+                choices.clear();
+            }
             return answer;
         };
     }
