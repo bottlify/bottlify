@@ -9,14 +9,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createScratches, roomFor } from '../../cache/scratch.js';
-import { roomy } from '../../cache/testing.fixture.js';
+import { freshSpace } from '../../cache/testing.fixture.js';
 import { GL } from './constants.js';
 import { createOpenglRoot } from './root.js';
 import { glRun } from './run.fixture.js';
 
 test('a store defined small after a large one of its frame does not keep the large room', ()=>{
     // A level load fills one buffer object with a large store and then with its small last one.
-    const rooms = createScratches(roomy.api.hold);
+    const rooms = createScratches(freshSpace('scratch').hold);
     const root = createOpenglRoot({ run: glRun, holds: rooms.hold });
     const gl = /** @type {any} */ (root.CreateContext({}));
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
