@@ -1775,12 +1775,14 @@ export function createCpuModule(){
                  * grown to where it grows; false where it could not.
                  *
                  * @param {number} from @param {number} to @param {string} [caller]
+                 * @param {number[]} [given]  filled with the spans of frames it was given now,
+                 *     zeroed: where each begins and ends, upwards
                  * @returns {boolean}
                  */
-                back: (from, to, caller)=>{
+                back: (from, to, caller, given)=>{
                     if (state.host)
                     {
-                        return state.host.back?.(from, to, caller) ?? true;
+                        return state.host.back?.(from, to, caller, given) ?? true;
                     }
                     if (to > (settings.space ?? settings.memorySize))
                     {
