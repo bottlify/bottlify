@@ -466,7 +466,7 @@ export function createTranslators(state){
      * @param {Pending} pending @param {Uint8Array} bytes */
     const moduleOf = (pending, bytes)=>
         turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
-            .then(module=>compiledAhead(module, pending.ahead ?? []));
+            .then(module=>compiledAhead(module, pending.ahead ?? [], bytes.length));
     /** What is left of an answer whose module was refused, in one of its own.
      * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} rest */
     const publishRest = async(pending, rest)=>publishAnswer(pending,
@@ -586,13 +586,13 @@ export function createTranslators(state){
      * `module` once the functions exported as `ahead` are compiled on a worker
      * (`compileFunctions`), so none is at its first call here; at once where no worker is
      * ready, or where it goes meanwhile. Nor is one waited for that has a relink's chunk: the
-     * code is wanted now, that is not. The worker has the module then until it collects: where
-     * the engine compiles nothing at a first call none is handed one.
+     * code is wanted now, that is not. The worker has the module then until it collects
+     * (`weighModule`): where the engine compiles nothing at a first call none is handed one.
      *
-     * @param {WebAssembly.Module} module @param {string[]} ahead
+     * @param {WebAssembly.Module} module @param {string[]} ahead @param {number} bytes  its own
      * @returns {Promise<WebAssembly.Module>}
      */
-    const compiledAhead = (module, ahead)=>new Promise(resolve=>{
+    const compiledAhead = (module, ahead, bytes)=>new Promise(resolve=>{
         if (ahead.length === 0 || settings.firstCallBytes === Infinity)
         {
             resolve(module);
@@ -618,7 +618,7 @@ export function createTranslators(state){
             clearTimeout(silent);
             resolve(module);
         });
-        translator.adapter.post({ compile: id, module, ahead }, []);
+        translator.adapter.post({ compile: id, module, ahead, bytes }, []);
     });
     /** A translator that reads `store` itself, or none. @param {any} store */
     const readerOf = store=>{
