@@ -98,8 +98,9 @@ impl Own<'_> {
 
     fn range(&mut self) {
         if self.cfg.memory64 {
-            // The code's addresses are offsets from the range, which each access adds.
-            self.b.i32(0);
+            // The code's addresses are offsets from the range, which each access adds: a zero in its
+            // place, never one with a constant stored before it.
+            self.b.byte(0x41).byte(0);
         } else if self.ranged {
             self.b.get(RANGE);
         } else {

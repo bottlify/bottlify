@@ -519,6 +519,20 @@ impl Body {
         self
     }
 
+    /// `memory.copy` of the places and the i32 length on the stack.
+    pub fn copy_bytes(&mut self) -> &mut Self {
+        self.widen_length().raw(&[0xfc, 0x0a, 0, 0])
+    }
+
+    /// `memory.fill` of the place, the byte and the i32 length on the stack.
+    pub fn fill_bytes(&mut self) -> &mut Self {
+        self.widen_length().raw(&[0xfc, 0x0b, 0])
+    }
+
+    fn widen_length(&mut self) -> &mut Self {
+        if self.wide.is_some() { self.byte(op::EXTEND_U) } else { self }
+    }
+
     /// The same at an address that is the memory's already.
     pub fn at_place(&mut self, Access(opcode, align): Access, offset: u32) -> &mut Self {
         self.byte(opcode).u32(align as u32).u32(offset)

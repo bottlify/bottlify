@@ -197,6 +197,14 @@ pub struct X87State {
 }
 
 impl X87State {
+    pub fn register(&self, k: u32) -> u32 {
+        self.base + k
+    }
+
+    pub fn has_marks(&self) -> bool {
+        self.marks >= 0
+    }
+
     /// Of a region planned so, no function of it begun.
     pub fn of(plan: Option<Analysis>) -> Self {
         X87State {

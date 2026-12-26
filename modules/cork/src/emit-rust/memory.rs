@@ -136,17 +136,30 @@ impl Emitter<'_> {
 
     /// Adds its frame's delta to the address on the stack.
     fn add_delta(&mut self, displacement: u32) {
+        let wide = self.cfg.memory64;
         if self.armed >= 0 {
-            self.b.get(self.armed as u32).op(op::ADD);
+            if wide {
+                self.b.op(op::EXTEND_U).get(self.armed as u32).op(op::ADD_64);
+            } else {
+                self.b.get(self.armed as u32).op(op::ADD);
+            }
         } else {
             let address = self.lazy(lazy::ADDRESS);
-            self.b.tee(address).get(address);
+            self.b.tee(address);
+            if wide {
+                self.b.op(op::EXTEND_U);
+            }
+            self.b.get(address);
             if displacement != 0 {
                 self.b.i32(displacement as i32).op(op::ADD);
             }
             self.frame_place();
             self.load_mmu();
-            self.b.i32(!FRAME_ENTRY_BITS).op(op::AND).op(op::ADD);
+            self.mask_entry();
+            self.b.op(if wide { op::ADD_64 } else { op::ADD });
+            if wide {
+                self.add_high(Held::Whole);
+            }
         }
     }
 
@@ -172,7 +185,59 @@ impl Emitter<'_> {
 
     /// The address on the stack as its frame's place in the table.
     pub fn frame_slot(&mut self) {
-        self.b.i32(16).op(op::SHR_U).i32(2).op(op::SHL);
+        self.b.i32(16).op(op::SHR_U);
+        self.entry_place();
+    }
+
+    /// A frame's number as its entry's place in the table.
+    pub fn entry_place(&mut self) {
+        self.b.i32(self.cfg.entry_bytes().trailing_zeros() as i32).op(op::SHL);
+    }
+
+    /// Takes the bits off the entry on the stack: the delta an access adds to its address, a
+    /// memory64's of the whole address.
+    pub fn mask_entry(&mut self) {
+        if self.cfg.memory64 {
+            self.b.i64(!FRAME_ENTRY_BITS).op(op::AND_64);
+        } else {
+            self.b.i32(!FRAME_ENTRY_BITS).op(op::AND);
+        }
+    }
+
+    /// The entry on the stack made its low 32 bits, where its bits are.
+    pub fn entry_low(&mut self) {
+        if self.cfg.memory64 {
+            self.b.op(op::WRAP);
+        }
+    }
+
+    /// Adds the high half of a space's address to a memory64's delta on the stack, where the
+    /// address may have one.
+    fn add_high(&mut self, held: Held) {
+        const HIGH: i64 = -1 << 32;
+        if !self.takes_high(held) {
+            return;
+        }
+        if let Held::Fixed(at) = held {
+            self.b.long(at & HIGH).op(op::ADD_64);
+            return;
+        }
+        let whole = self.lazy(lazy::WHOLE);
+        self.b.get(whole).long(HIGH).op(op::AND_64).op(op::ADD_64);
+    }
+
+    fn takes_high(&self, held: Held) -> bool {
+        self.cfg.memory64 && self.finds_high()
+            && !matches!(held, Held::Fixed(at) if at < 1 << 32)
+    }
+
+    /// The same to the delta in a local.
+    fn finish_delta(&mut self, delta: u32, held: Held) {
+        if self.takes_high(held) {
+            self.b.get(delta);
+            self.add_high(held);
+            self.b.set(delta);
+        }
     }
 
     /// A space past 4 GiB, whose addresses a local holds whole beside the address local.
@@ -183,6 +248,19 @@ impl Emitter<'_> {
     /// Such a space, its code not of one run below 4 GiB: the half above says which page.
     fn reaches_high(&self) -> bool {
         self.in_space() && !self.cfg.flat
+    }
+
+    /// Whether an access's frame is found by the whole address.
+    fn finds_high(&self) -> bool {
+        self.reaches_high() && !self.below
+    }
+
+    /// Emits code every address of which lies below 4 GiB, as it was tested: its frames are found by
+    /// the address alone, not by the half above of one another access left.
+    pub fn below_four(&mut self, emit: impl FnOnce(&mut Self)) {
+        self.below = true;
+        emit(self);
+        self.below = false;
     }
 
     /// The local an address of long mode is whole in.
@@ -196,7 +274,7 @@ impl Emitter<'_> {
         if !self.in_space() {
             return;
         }
-        if self.cfg.flat {
+        if !self.finds_high() {
             self.b.op(op::EXTEND_U);
             return;
         }
@@ -204,14 +282,20 @@ impl Emitter<'_> {
         self.b.get(whole).op(op::WRAP).op(op::XOR).op(op::EXTEND_U).get(whole).op(op::XOR_64);
     }
 
+    /// How far a whole address goes down to its frame's place in the table.
+    fn frame_shift(&self) -> i32 {
+        16 - self.cfg.entry_bytes().trailing_zeros() as i32
+    }
+
     /// Makes the address on the stack its frame's place in the table.
     fn frame_place(&mut self) {
-        if !self.reaches_high() {
+        if !self.finds_high() {
             self.frame_slot();
             return;
         }
         self.widen_address();
-        self.b.i64(14).op(op::SHR_U_64).op(op::WRAP).i32(self.cfg.frames_mask()).op(op::AND);
+        let shift = self.frame_shift();
+        self.b.i64(shift).op(op::SHR_U_64).op(op::WRAP).i32(self.cfg.frames_mask()).op(op::AND);
     }
 
     /// Pushes the index of the page `delta` bytes past the access's address.
@@ -277,12 +361,13 @@ impl Emitter<'_> {
     /// Loads the frame table's entry whose place is on the stack.
     pub fn load_mmu(&mut self) {
         self.add_range();
-        self.b.at(LOAD, self.cfg.mmu);
+        self.b.at(if self.cfg.memory64 { LOAD_I64 } else { LOAD }, self.cfg.mmu);
     }
 
     /// Adds where the process's range lies, for what lies in it.
     fn add_range(&mut self) {
-        if self.cfg.placed {
+        // Each access to a memory64 adds it.
+        if self.cfg.placed && !self.cfg.memory64 {
             self.push_range();
             self.b.op(op::ADD);
         }
@@ -664,11 +749,13 @@ impl Emitter<'_> {
     fn load_entry(&mut self, held: Held) {
         match held {
             Held::Fixed(at) => {
-                self.b.i32((at / 0x10000 * 4) as i32 & self.cfg.frames_mask());
+                self.b.i32((at / 0x10000 * self.cfg.entry_bytes() as i64) as i32
+                    & self.cfg.frames_mask());
             }
             Held::Whole | Held::Window if self.in_space() => {
                 let whole = self.lazy(lazy::WHOLE);
-                self.b.get(whole).i64(14).op(op::SHR_U_64).op(op::WRAP).i32(self.cfg.frames_mask())
+                let shift = self.frame_shift();
+                self.b.get(whole).i64(shift).op(op::SHR_U_64).op(op::WRAP).i32(self.cfg.frames_mask())
                     .op(op::AND);
             }
             _ => {
@@ -701,7 +788,9 @@ impl Emitter<'_> {
     fn take_frame_entry(&mut self, size: u8, pages: Pages, held: Held) {
         let entry = self.lazy(lazy::FRAME_ENTRY);
         self.load_entry(held);
-        self.b.tee(entry).i32(FRAME_CHECK | FRAME_SEAM).op(op::AND);
+        self.b.tee(entry);
+        self.entry_low();
+        self.b.i32(FRAME_CHECK | FRAME_SEAM).op(op::AND);
         self.open_access_guard(name::ANY, EMPTY);
         self.settle_entry(size as i64, entry, pages, held);
         self.open_guard(name::ANY);
@@ -714,6 +803,7 @@ impl Emitter<'_> {
         self.block_retired += 1;
         self.close();
         self.close();
+        self.finish_delta(entry, held);
         self.armed = entry as i32;
     }
 
@@ -721,25 +811,45 @@ impl Emitter<'_> {
     /// A frame with a closed page is asked for its delta, where the region is made for one: the
     /// answer's low bit says no.
     fn settle_entry(&mut self, width: i64, entry: u32, pages: Pages, held: Held) {
-        self.b.get(entry).i32(FRAME_CHECK).op(op::AND);
+        self.b.get(entry);
+        self.entry_low();
+        self.b.i32(FRAME_CHECK).op(op::AND);
         if pages == Pages::Leave || !self.cfg.closed {
             if width > 1 {
                 self.crosses_frame(width);
                 self.b.op(op::OR);
             }
-            self.b.get(entry).i32(FRAME_SEAM).op(op::XOR).set(entry);
+            self.b.get(entry);
+            self.unseam();
+            self.b.set(entry);
             return;
         }
         let last = width as i32 - 1;
-        self.b.when(I32);
+        self.b.when(self.cfg.delta_type());
         self.push_guest(held);
         self.b.i32(if pages == Pages::Test { !last } else { last }).get(entry).call(self.cfg.frame_entry)
-            .otherwise().get(entry).i32(FRAME_SEAM).op(op::XOR);
+            .otherwise().get(entry);
+        self.unseam();
         if width > 1 {
             self.crosses_frame(width);
-            self.b.op(op::OR);
+            if self.cfg.memory64 {
+                self.b.op(op::EXTEND_U).op(op::OR_64);
+            } else {
+                self.b.op(op::OR);
+            }
         }
-        self.b.end().tee(entry).i32(1).op(op::AND);
+        self.b.end().tee(entry);
+        self.entry_low();
+        self.b.i32(1).op(op::AND);
+    }
+
+    /// The seam's bit off the entry on the stack, which has it.
+    fn unseam(&mut self) {
+        if self.cfg.memory64 {
+            self.b.i64(FRAME_SEAM).op(op::XOR_64);
+        } else {
+            self.b.i32(FRAME_SEAM).op(op::XOR);
+        }
     }
 
     /// Pushes whether so many bytes at the address local run past the end of its frame.
@@ -766,9 +876,17 @@ impl Emitter<'_> {
 
     fn open_window(&mut self, width: i64, first: u32, kind: u8, pages: Pages) {
         self.load_entry(Held::Whole);
-        self.b.tee(first).i32(FRAME_CHECK | FRAME_SEAM).op(op::AND);
+        self.b.tee(first);
+        self.entry_low();
+        self.b.i32(FRAME_CHECK | FRAME_SEAM).op(op::AND);
         self.open_access_guard(name::ANY, kind);
         self.settle_entry(width, first, pages, Held::Whole);
+    }
+
+    /// The end of its branch.
+    fn close_window(&mut self, first: u32) {
+        self.close();
+        self.finish_delta(first, Held::Whole);
     }
 
     /// Tests, after a store no plan answers for, whether it was into code.
@@ -924,16 +1042,17 @@ impl Emitter<'_> {
             let origin = plan.row(row.origin);
             let mut delta = origin.local;
             if delta == 0 {
-                delta = self.new_local(I32) as i32;
+                delta = self.new_local(self.cfg.delta_type()) as i32;
                 self.plans[which].row_mut(row.origin).local = delta;
             }
             let window = if previous == delta { self.lazy(lazy::RUN_DELTA) } else { delta as u32 };
             let pages = if reads { Pages::Test } else { Pages::Tested };
             self.open_window(row.width as i64, window, EMPTY, pages);
             self.leave_window_if(at, shared);
-            self.close();
+            self.close_window(window);
             if window != delta as u32 {
-                self.b.get(window).get(delta as u32).op(op::NE);
+                self.b.get(window).get(delta as u32)
+                    .op(if self.cfg.memory64 { op::NE_64 } else { op::NE });
                 self.leave_window_if(at, shared);
             }
             previous = delta;
@@ -1225,19 +1344,22 @@ impl Emitter<'_> {
 
     fn stream_frame(&mut self, k: usize, width: i64, pages: Pages) {
         if self.streams.streams[k].local < 0 {
-            let made = self.new_local(I32);
+            let made = self.new_local(self.cfg.delta_type());
             self.streams.streams[k].local = made as i32;
         }
         let first = self.streams.streams[k].local as u32;
         self.open_window(width, first, I32, pages);
         self.b.otherwise().i32(0);
-        self.close();
+        self.close_window(first);
     }
 
     /// Pushes whether a fixed frame, its entry in a local, may not be read as the code assumes.
     pub fn fixed_frame_miss(&mut self, entry: u32, pages: &[u32]) {
-        self.b.get(entry).i32(FRAME_CHECK).op(op::AND).unlikely().when(I32);
-        self.b.get(entry).i32(NOT_CLOSED).op(op::AND).i32(CLOSED).op(op::NE);
+        self.b.get(entry);
+        self.entry_low();
+        self.b.i32(FRAME_CHECK).op(op::AND).unlikely().when(I32).get(entry);
+        self.entry_low();
+        self.b.i32(NOT_CLOSED).op(op::AND).i32(CLOSED).op(op::NE);
         for (k, &page) in pages.iter().enumerate() {
             self.b.i32(page as i32);
             self.page_flags(LOAD_8U);

@@ -28,8 +28,7 @@ const MODULE = await loadRustEmitter();
 const PAGES = 600;
 const memory = new WebAssembly.Memory({ initial: PAGES, maximum: PAGES, shared: true });
 const CODE_AT = 0x80000;
-/** The Rust has no code for a memory64. */
-const LAYOUTS = layoutsOf(64).filter(({ name })=>name !== 'memory64');
+const LAYOUTS = layoutsOf(64);
 /** What is asked of a region besides, but for a job whose bytes changed. */
 const JOBS = JOB_KINDS.filter(job=>job !== null);
 const OPTIONS = { hash: true, callReturn: true };

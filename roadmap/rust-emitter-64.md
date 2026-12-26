@@ -4,7 +4,7 @@ Status: a plan, 2026-12-26. Done: piece 0; A, the decoder (`emit-rust-decode.ite
 its switches and a translator's batches of it (`emit-rust-forming.itest.js`); B, C and E, every form
 of the decoder's tables between registers and on memory, strings, loops, locked and runtime routines
 (`emit-rust-long.itest.js`); D (`emit-rust-long-branches.itest.js`, `emit-rust-module.itest.js`). Each
-is the JavaScript's byte for byte, but for a memory64. The runtime asks for no 64-bit region yet:
+is the JavaScript's byte for byte, a memory64 too. The runtime asks for no 64-bit region yet:
 `WIDTHS` of `emit-rust-former.js` opens it. Numbers marked (guess) were not measured.
 
 The product's translator is to be wasm alone at both widths, with the JavaScript kept as the tests'
