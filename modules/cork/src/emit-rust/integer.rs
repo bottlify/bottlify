@@ -43,12 +43,14 @@ pub struct Ops {
     pub shl: u8,
     pub shr_s: u8,
     pub shr_u: u8,
+    pub eqz: u8,
 }
 
 const NARROW: Ops = Ops { add: op::ADD, sub: op::SUB, and: op::AND, or: op::OR, xor: op::XOR,
-    shl: op::SHL, shr_s: op::SHR_S, shr_u: op::SHR_U };
+    shl: op::SHL, shr_s: op::SHR_S, shr_u: op::SHR_U, eqz: op::EQZ };
 const WHOLE: Ops = Ops { add: op::ADD_64, sub: op::SUB_64, and: op::AND_64, or: op::OR_64,
-    xor: op::XOR_64, shl: op::SHL_64, shr_s: op::SHR_S_64, shr_u: op::SHR_U_64 };
+    xor: op::XOR_64, shl: op::SHL_64, shr_s: op::SHR_S_64, shr_u: op::SHR_U_64,
+    eqz: op::EQZ_64 };
 
 pub fn ops_of(size: u8) -> &'static Ops {
     if size == 8 { &WHOLE } else { &NARROW }

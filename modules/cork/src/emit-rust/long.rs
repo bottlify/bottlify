@@ -32,9 +32,6 @@ impl Emitter<'_> {
         if is_x87(one) || one.mmx || one.op == CRT || SIMD.contains(&one.op) || MMX.contains(&one.op) {
             return Some(Why::LongVectors);
         }
-        if one.near && one.memory && one.op != LEA || STRINGS.contains(&one.op) {
-            return Some(Why::LongMemory);
-        }
         match one.op {
             CALL | RET => Some(Why::LongFunction),
             JMP if one.ops[0].kind != REL => Some(Why::LongFunction),

@@ -20,6 +20,7 @@ import { rustEmitter } from './emit-rust-told.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { TABLE_FORMS } from './testing/integer-programs.js';
+import { random } from './testing/sequences.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
 const MODULE = await loadRustEmitter();
@@ -105,9 +106,9 @@ function *everyForm(){
     }
 }
 
-/** What waits: the strings, the calls and returns, the vectors' piece, whose registers are eight
+/** What waits: the calls and returns, the vectors' piece, whose registers are eight
  * still. */
-const WAITS = /^long mode: (accesses|x87 and vectors|functions)$|^fault: simd\.rs/;
+const WAITS = /^long mode: (x87 and vectors|functions)$|^fault: simd\.rs/;
 
 test('each form of the decoder\'s tables between long mode\'s registers: the same', t=>{
     const { same, left, taken } = compared(everyForm());
@@ -180,6 +181,84 @@ test('accesses however they are reached, the stack\'s among them: the same', t=>
     const { same, left } = compared(programs);
     t.diagnostic(`${same} the same`);
     assert.deepEqual([same, [...left.keys()]], [programs.length, []]);
+});
+
+/** The string instructions, each alone, repeated both ways, at each size, by narrower pointers and
+ * off a segment: after nothing, with a count the block set, and between accesses it plans. */
+function *everyString(){
+    for (const op of [0xa4, 0xa5, 0xa6, 0xa7, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf])
+    {
+        for (const repeat of [[], [0xf3], [0xf2]])
+        {
+            for (const under of [[], [0x48], [0x66], [0x67], [0x64], [0x65]])
+            {
+                const string = [...under.filter(byte=>!isRex(byte)), ...repeat,
+                    ...under.filter(isRex), op];
+                yield string;
+                yield [0xb9, 18, 0, 0, 0, ...string, 0x74, 1, 0x90];
+                yield [0x48, 0x8b, 0x06, ...string, 0x48, 0x89, 0x47, 8];
+            }
+        }
+    }
+}
+
+test('the string instructions, however they repeat: the same', ()=>{
+    const { same, left, taken } = compared(everyString());
+    assert.deepEqual([...left.keys()], []);
+    assert.ok(same >= 400, `${same} regions`);
+    assert.deepEqual(['movs', 'cmps', 'stos', 'lods', 'scas'].filter(op=>!taken.has(op)), []);
+});
+
+/** What a loop's turn is made of: loads and stores off rsi, rdi and an index, the registers moved
+ * whole and by their low halves, kept in others, summed, exchanged; strings and the stack. */
+const TURNS = [[0x8b, 0x07], [0x48, 0x8b, 0x06], [0x89, 0x07], [0x48, 0x89, 0x06],
+    [0x88, 0x04, 0x0f], [0x0f, 0xb6, 0x04, 0x0e], [0x42, 0x89, 0x04, 0x8f],
+    [0x48, 0x89, 0x44, 0xcf, 8], [0x41, 0x89, 0x01], [0x41, 0x8b, 0x04, 0x24],
+    [0x89, 0x05, 0, 1, 0, 0], [0x01, 0x44, 0x24, 8], [0x48, 0x83, 0xc7, 8], [0x48, 0x83, 0xee, 4],
+    [0x48, 0xff, 0xc1], [0xff, 0xc1], [0xff, 0xc9], [0x83, 0xc1, 4], [0x83, 0xe9, 1],
+    [0x83, 0xc7, 0xfc], [0x89, 0xc8], [0x89, 0xf9], [0x41, 0x89, 0xc9], [0x89, 0xc9],
+    [0x48, 0x8d, 0x4c, 0x0f, 4], [0x8d, 0x4c, 0x8f, 4], [0x48, 0x8d, 0x7f, 0x10], [0x8d, 0x49, 1],
+    [0x67, 0x8d, 0x49, 1], [0x4c, 0x8d, 0x0c, 0x4e], [0x4a, 0x8d, 0x0c, 0xc9],
+    [0x48, 0x8d, 0x0c, 0x3d, 1, 0, 0, 0], [0x48, 0x63, 0xc9], [0x48, 0x01, 0xc8],
+    [0x48, 0x87, 0xfe], [0x48, 0x89, 0xf7], [0xa4], [0x48, 0xa5], [0x48, 0xab], [0xac], [0x50],
+    [0x58]];
+const TESTS = [[0x48, 0x39, 0xd1], [0x39, 0xd1], [0x48, 0x39, 0xd7], [0x85, 0xc9],
+    [0x48, 0x83, 0xf9, 0x40]];
+const LOOPS = 1500;
+
+/** Loops of those, and a byte copy by an index as a compiler makes one: up and down, the index kept
+ * or not, either register compared. */
+function *everyLoop(){
+    const next = random(64);
+    const oneOf = (/** @type {number[][]} */ list)=>list[Math.floor(next() * list.length)];
+    const back = (/** @type {number[]} */ turn)=>[...turn, 0x75, -(turn.length + 2) & 0xff];
+    for (let n = 0; n < LOOPS; n++)
+    {
+        const turn = Array.from({ length: 1 + Math.floor(next() * 6) }, ()=>oneOf(TURNS)).flat();
+        yield back([...turn, ...oneOf(TESTS)]);
+    }
+    for (const kept of [[], [0x48, 0x89, 0xc1], [0x48, 0x89, 0xc3]])
+    {
+        for (const step of [[0x48, 0x83, 0xc0, 1], [0x48, 0x83, 0xe8, 1], [0x48, 0xff, 0xc0]])
+        {
+            for (const last of [0xd0, 0xc2, 0xd1, 0xd3])
+            {
+                for (const [at, ...past] of [[0x0c], [0x4c, 5]])
+                {
+                    // Once for each layout.
+                    yield *LAYOUTS.map(()=>back([0x0f, 0xb6, at, 0x06, ...past, 0x88, at, 0x07,
+                        ...past, ...kept, ...step, 0x48, 0x39, last]));
+                }
+            }
+        }
+    }
+}
+
+test('loops whose accesses are tested for many turns at once: the same', t=>{
+    const { same, left } = compared(everyLoop());
+    t.diagnostic(`${same} the same`);
+    assert.deepEqual([...left.keys()], []);
+    assert.ok(same >= LOOPS, `${same} loops`);
 });
 
 /** What sets the flags, each way the record keeps them. */

@@ -1143,18 +1143,20 @@ impl Emitter<'_> {
                 self.nope(Why::Shape, 0);
                 return;
             }
-            if stream.base >= 0 {
-                let base = self.register(stream.base as i8);
-                self.b.get(base);
+            self.loop_value(stream.base, stream.index, stream.scale);
+            if self.is_long() {
+                self.b.long(from).op(op::ADD_64).tee(local::T64).get(local::T64).long(width - 1)
+                    .op(op::ADD_64).op(op::OR_64).i64(32).op(op::SHR_U_64);
+                self.past_space();
+                self.b.op(op::OR).get(local::T64).op(op::WRAP).set(local::ADDR);
+                if self.in_space() {
+                    let whole = self.lazy(lazy::WHOLE);
+                    self.b.get(local::T64).set(whole);
+                }
             } else {
-                self.b.i32(0);
+                self.b.i32(from as i32).op(op::ADD).set(local::ADDR);
             }
-            if stream.index >= 0 {
-                let index = self.register(stream.index as i8);
-                self.b.get(index).i32(stream.scale as i32).op(op::MUL).op(op::ADD);
-            }
-            self.b.i32(from as i32).op(op::ADD).set(local::ADDR);
-            let whole = stream.store || stream.tested || self.cfg.check_reads
+            let whole = self.is_long() || stream.store || stream.tested || self.cfg.check_reads
                 || width > self.cfg.ram_size as i64;
             if self.cfg.flat && !whole {
                 self.past_run(width, Held::Low);
@@ -1173,7 +1175,34 @@ impl Emitter<'_> {
                 self.b.op(op::OR);
             }
         }
+        for k in 0..self.streams.ranges.n {
+            let range = self.streams.ranges[k];
+            let span = (turns - 1) * range.stride;
+            self.loop_value(range.base, range.index, range.scale);
+            let bits = if self.reaches_high() { self.cfg.space_bits } else { 32 };
+            self.b.tee(local::T64).long(range.low + span.min(0)).op(op::ADD_64).get(local::T64)
+                .long(range.high + span.max(0)).op(op::ADD_64).op(op::OR_64).i64(bits as i32)
+                .op(op::SHR_U_64).op(op::WRAP).op(op::OR);
+        }
         self.b.op(op::EQZ);
+    }
+
+    /// Pushes a register and another times a scale, as a loop's turn finds them.
+    fn loop_value(&mut self, base: i32, index: i32, scale: i64) {
+        let word = self.cfg.width.slot as u8;
+        let ops = ops_of(word);
+        if base >= 0 {
+            let base = self.register(base as i8);
+            self.b.get(base);
+        } else {
+            self.number(0, word);
+        }
+        if index >= 0 {
+            let index = self.register(index as i8);
+            self.b.get(index);
+            self.number(scale as i32, word);
+            self.b.op(if word == 8 { op::MUL_64 } else { op::MUL }).op(ops.add);
+        }
     }
 
     fn stream_pages(&mut self, width: i32, store: bool) {

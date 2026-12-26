@@ -1136,7 +1136,7 @@ impl<'a> Emitter<'a> {
             mem_plan: MemPlan::None,
             slot: 0,
             access_used: false,
-            streams: LoopPlan { slots: T::none(), streams: Vek::none(), turns: 0,
+            streams: LoopPlan { slots: T::none(), streams: Vek::none(), ranges: Vek::none(), turns: 0,
                 forward: false },
             x87,
             simd,
