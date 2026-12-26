@@ -47,8 +47,9 @@ async function regionsOf(){
     await placeTestWorkspace();
     const list = [...images(32, ENTRIES)].map(({ code, entries })=>({ entries,
         code: Buffer.from(code).toString('base64') }));
-    const arm = await rustArm(list, IMAGE_BASE,
-        await import('../../modules/cork/src/emit-rust.js'));
+    const arm = await rustArm(list, IMAGE_BASE, {
+        ...await import('../../modules/cork/src/emit-rust.js'),
+        ...await import('../../modules/cork/src/emit-rust-file.js') });
     return { at: IMAGE_BASE, images: list.map(({ code, entries }, image)=>({ code,
         entries: entries.filter(entry=>arm.takes(image, entry)) })) };
 }
@@ -116,7 +117,7 @@ async function jsArm(images, at, path){
 function build(dir, trees){
     const emitter = [['testing/workspace.fixture.js', 'placeTestWorkspace'],
         ['region.js', 'formRegion'], ['wasm/encoder.js', 'ModuleBuilder'],
-        ['emit/region.js', 'emitRegion, finishModule, prepareModule'],
+        ['emit/region.js', 'emitRegion'], ['emit/module.js', 'finishModule, prepareModule'],
         ['runtime/layout.js', 'ownLayout']];
     const own = [['emit-rust.js', 'createRustEmitter, PLACE_BYTES'],
         ['emit-rust-file.js', 'loadRustEmitter']];
