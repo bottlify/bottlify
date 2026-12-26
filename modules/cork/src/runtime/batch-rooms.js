@@ -117,6 +117,27 @@ class ModulePlace {
 export const piecesOf = (ranges, keeps = false, lend = ()=>null)=>
     new Pieces([...ranges ?? []], keeps, lend);
 
+/**
+ * Ranges of the run's memory as a message names them: where each begins and how long it is. A
+ * message never carries them: JavaScriptCore counts a view over shared memory it hands a thread
+ * as the whole memory allocated there, so each such message had the heap collected.
+ * @param {Uint8Array[] | null} ranges
+ */
+export const namedRanges = ranges=>ranges?.flatMap(({ byteOffset, length })=>[byteOffset, length])
+    ?? null;
+
+/** The ranges a message named. @param {number[] | null} named @param {WebAssembly.Memory} memory
+ * @returns {Uint8Array[]} */
+export function rangesNamed(named, memory){
+    const ranges = [];
+    for (let i = 0; i < (named?.length ?? 0); i += 2)
+    {
+        const [at, length] = /** @type {number[]} */ (named).slice(i, i + 2);
+        ranges.push(new Uint8Array(bufferReaching(memory, at + length), at, length));
+    }
+    return ranges;
+}
+
 class Pieces {
     needed = 0;
     own = 0;

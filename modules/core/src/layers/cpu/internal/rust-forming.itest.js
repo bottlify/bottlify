@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
+import { watchMessages } from '../../../../../cork/src/testing/worker-messages.fixture.js';
 import { createCorkHost } from './cork-host.js';
 import { testAccount } from '../testing.fixture.js';
 import * as engine from '../../../../../cork/src/index.js';
@@ -112,6 +113,23 @@ async function leaves(seed, cork, program = undefined, most = Infinity, bits = 3
     {
         await host.cork()?.flush();
     }
+}
+
+for (const emitRust of [true, 'alone'])
+{
+    test(`no message of a translator carries shared memory (${emitRust})`, async()=>{
+        const messages = watchMessages();
+        try
+        {
+            await leaves(1, { worker: true, emitRust, relinkAfter: 4, relinkQuiet: 0 });
+        }
+        finally
+        {
+            messages.stop();
+        }
+        assert.ok(messages.counts.asked > 2 && messages.counts.answered > 2);
+        assert.deepEqual([...messages.carried], []);
+    });
 }
 
 const ASKED = /** @type {[number, boolean | string][]} */ ([[1, true], [2, true], [3, true],
