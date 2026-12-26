@@ -17,7 +17,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describePaging,
-    describeWatchedLeft, describeSpoiled, describeEmitters, describeStart,
+    describeWatchedLeft, describeSpoiled, describeEmitters, describeNoTranslator, describeStart,
     describeStoreModules, describeStoresOnCode,
     describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
@@ -506,6 +506,9 @@ test('a timeout uses the last frame report and says when it could not read one',
 });
 
 test('the marks of code are one line, and not measured where a process has one executor', ()=>{
+    assert.equal(describeNoTranslator({}), 'waits for a translator: not measured');
+    assert.equal(describeNoTranslator({ noTranslator: { ms: 1200.4, longestMs: 900, times: 2 } }),
+        'waits for a translator, none there: 2, 1200 ms in all, the longest 900 ms');
     assert.equal(describeCodeMarks({}), 'code marks: not measured');
     assert.equal(describeCodeMarks({ codeMarks: { stores: 900, marked: 31, looks: 8, pages: 40 } }),
         'code marks: 900 stores told the other executors, 31 new to one; 8 looks found 40 pages');

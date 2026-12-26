@@ -319,6 +319,8 @@ export function createDiagnostics(state){
         workerEmitMs: 0, workerEncodeMs: 0, workerCompileMs: 0, workerPackMs: 0,
         // With `emitRust`: what each emitter took on the workers, and why the Rust left the rest.
         emitters: noEmitters(),
+        // Work that waited for a translator to be there, none lent or none loaded.
+        noTranslator: { ms: 0, longestMs: 0, times: 0 },
     };
     /**
      * The engine thread's long holds, host milliseconds: what a guest thread
@@ -791,8 +793,9 @@ export function createDiagnostics(state){
             workerEncodeMs: counts.workerEncodeMs,
             workerCompileMs: counts.workerCompileMs,
             workerPackMs: counts.workerPackMs,
-            ...counts.emitters.left.regions + counts.emitters.taken.regions === 0 ? {}
-                : { emitters: counts.emitters },
+            // Said as zeroes too: none taken yet is not the same as not asked for.
+            ...settings.emitRust === false ? {} : { emitters: counts.emitters },
+            noTranslator: rt.translatorWaits(),
             inFlightMs: counts.inFlightMs,
             behindMs: counts.behindMs,
             queueMax: counts.queueMax,
