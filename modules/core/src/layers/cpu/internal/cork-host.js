@@ -236,6 +236,7 @@ export class NotInMemory extends Error {
     }
 }
 
+const nothing = ()=>{};
 /** @param {import('@bottlify/cellar').Frames} space */
 const settleSpace = space=>{
     space.settle();
@@ -2147,6 +2148,18 @@ export function createCorkHost(config){
             }
         }
     };
+    /** Unmaps the frames of `spans`: how many a pin kept. @param {number[]} spans */
+    const keptOf = spans=>{
+        let kept = 0;
+        const pinned = ()=>{
+            kept++;
+        };
+        for (let i = 0; i < spans.length; i += 2)
+        {
+            unmapBacked(spans[i], spans[i + 1], nothing, pinned);
+        }
+        return kept;
+    };
     /**
      * `map` of the `wanted` frames of `spans` that answered `said`, asked again as room is made
      * where that was `later`: the frames another was given meanwhile are its, their charge given
@@ -2185,17 +2198,7 @@ export function createCorkHost(config){
                 }
             }
         }
-        let kept = 0;
-        if (answer !== 'ok')
-        {
-            for (let i = 0; i < rest.length; i += 2)
-            {
-                unmapBacked(rest[i], rest[i + 1], ()=>{}, ()=>{
-                    kept++;
-                });
-            }
-        }
-        giveGuestRam((answer === 'ok' ? taken.size : wanted - kept) * 0x10000);
+        giveGuestRam((answer === 'ok' ? taken.size : wanted - keptOf(rest)) * 0x10000);
         return answer === 'ok' ? rest : null;
     };
     /**

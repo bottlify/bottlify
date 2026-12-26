@@ -47,6 +47,7 @@ import { tellOpen } from '../../../system/link-tell.js';
  *     slice ends inside
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
  * @property {boolean} [store]  the process answers for the run's translation store
+ * @property {boolean} [paged]  the process has a page file, which its frames go out to as well
  * @property {string} [records]  its record prefix when held in the same cache
  * @property {import('../../cache/module.js').Joined | null} [cache]  the run's cache as
  *     the process joined this executor to it, where it reads the records put there
@@ -240,7 +241,7 @@ function framesAcross(link){
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken, store,
-    cache, records, interpreter }, here)
+    paged, cache, records, interpreter }, here)
 {
     const link = side.open(here.parent);
     opened = link;
@@ -258,8 +259,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         onMemoryRefused: (/** @type {any} */ refusal)=>{
             across('refused', [refusal]);
         },
-        // Its frames go out and come back through the process's page file.
-        pageFile: {
+        // Its frames go out and come back through the process's page file, where it has one: one
+        // named where there is none had every wait for room try to put frames out to it.
+        pageFile: paged !== true ? null : {
             evict: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>
                 across('evict', [name, view.byteOffset, view.length]) === true,
             restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>
