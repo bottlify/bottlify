@@ -242,14 +242,14 @@ const nothing = ()=>{};
 const settleSpace = space=>{
     space.settle();
 };
+/** A map whose pages come at their first access (Cellar's). */
+const AT_TOUCH = Object.freeze({ deferred: true });
 /** What the calls that may wait for room are made of (`roomFor`), each a function of what it is
  * given: a page brought back made four closures.
  * @param {import('@bottlify/cellar').Frames} opened @param {number} frame */
 const faultFrame = (opened, frame)=>opened.fault(frame);
 /** @param {import('@bottlify/cellar').Frames} opened @param {number} from @param {number} bytes */
 const pinBytes = (opened, from, bytes)=>opened.pin(from, bytes);
-/** @param {import('@bottlify/cellar').Frames} opened @param {number} first @param {number} end */
-const mapRun = (opened, first, end)=>opened.map(first * 0x10000, (end - first) * 0x10000);
 /**
  * One ask of `call` (a `map`, `source` or `fault` of a space's frames) for Cellar's
  * `withRoom`: every space of this thread settled first, so each gives for the demand
@@ -2108,10 +2108,24 @@ export function createCorkHost(config){
     const counts = (caller = 'other')=>callers[caller] ??= [0, 0];
     const callerTotals = ()=>Object.fromEntries(Object.entries(callers)
         .map(([name, [maps, unmaps]])=>[name, [maps, unmaps]]));
+    /** @param {import('@bottlify/cellar').Frames} opened @param {number} first
+     * @param {number} end */
+    const mapRun = (opened, first, end)=>
+        opened.map(first * 0x10000, (end - first) * 0x10000);
+    /** `mapRun`, each page given at its first access. @type {typeof mapRun} */
+    const mapAtTouch = (opened, first, end)=>
+        opened.map(first * 0x10000, (end - first) * 0x10000, AT_TOUCH);
+    /**
+     * What a program commits for itself, by the caller's name: a VirtualAlloc, a heap's large
+     * block. As on Windows, a page of it is there once it is touched - where code reads the
+     * frame table, which a home's plain accesses do not, and where others' pages can go to the
+     * disk for it: with no page file whoever asked first would have the page promised here.
+     */
+    const COMMITS = new Set(spaceRun === null && config.pageFile ? ['virtual', 'heap large'] : []);
     /** `map` of frames asked for again as room is made (`roomFor`).
      * @param {NonNullable<typeof frames>} opened @param {number} first @param {number} end
-     * @param {number} wanted */
-    const mapLater = (opened, first, end, wanted)=>roomFor(wanted, mapRun, opened,
+     * @param {number} wanted @param {typeof mapRun} map */
+    const mapLater = (opened, first, end, wanted, map)=>roomFor(wanted, map, opened,
         first, end);
     /**
      * The requests waiting for room, the last inside the wait of the one before it: the spans of
@@ -2167,10 +2181,10 @@ export function createCorkHost(config){
      * back, and none of a refused request stays mapped.
      *
      * @param {string} said @param {number} first @param {number} end @param {number} wanted
-     * @param {number[]} spans
+     * @param {number[]} spans @param {typeof mapRun} map
      * @returns {number[] | null}  the spans that are the request's, null where it is refused
      */
-    const waitForRoom = (said, first, end, wanted, spans)=>{
+    const waitForRoom = (said, first, end, wanted, spans, map)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const request = { spans, taken: /** @type {Set<number>} */ (new Set()) };
         requests.push(request);
@@ -2178,7 +2192,7 @@ export function createCorkHost(config){
         let answer;
         try
         {
-            answer = said === 'later' ? mapLater(opened, first, end, wanted) : 'failed';
+            answer = said === 'later' ? mapLater(opened, first, end, wanted, map) : 'failed';
         }
         finally
         {
@@ -2248,12 +2262,13 @@ export function createCorkHost(config){
         {
             return false;
         }
-        const answer = opened.map(first * 0x10000, (end - first) * 0x10000);
+        const map = COMMITS.has(caller ?? '') ? mapAtTouch : mapRun;
+        const answer = map(opened, first, end);
         if (answer !== 'ok')
         {
             // What was mapped before it stays, as Cellar answers `later` and `failed`.
-            earlier = waitForRoom(answer, first, end, wanted, [...earlier ?? [], low, high])
-                ?? undefined;
+            earlier = waitForRoom(answer, first, end, wanted, [...earlier ?? [], low, high],
+                map) ?? undefined;
             if (earlier === undefined)
             {
                 return false;

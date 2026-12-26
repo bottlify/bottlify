@@ -12,7 +12,8 @@
  */
 
 import { bufferNow } from '../../../system/buffer-now.js';
-import { FRAME_CHECK, FRAME_SEAM, createMemory, frameBits, openMemory } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_OUT, FRAME_SEAM, createMemory, frameBits, openMemory }
+    from '@bottlify/cellar';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createHook } from 'node:async_hooks';
 import { test } from 'node:test';
@@ -763,6 +764,109 @@ test('a space larger than the RAM refuses a host write into a frame not backed, 
         'zeroes gave no frame');
     assert.deepEqual([...h.readPhysical(0x4001fff0, 4)], [0, 0, 0, 0], 'the backed one zeroed');
 });
+
+// What a program commits has its pages at their first access (`COMMITS`), and every reader has
+// to ask for them: one that went by the frame's place alone would read another's bytes.
+/** @type {Record<string, (h: any, at: number) => Promise<any> | any>} */
+const UNTOUCHED = {
+    'a snapshot': (h, at)=>[...h.readPhysical(at - 40, 80, true)],
+    'a view': (h, at)=>[...h.readPhysical(at + 8, 80)],
+    'a read into a buffer': (h, at)=>{
+        const into = new Uint8Array(80).fill(0xee);
+        return [h.readInto(at - 40, 80, into, 0), ...into];
+    },
+    'a fold': (h, at)=>{
+        /** @type {number[]} */
+        const taken = [];
+        h.foldPhysical(at - 40, 80, (/** @type {any} */ _, /** @type {number} */ offset,
+            /** @type {Uint8Array} */ bytes)=>
+        {
+            taken.push(offset, ...bytes);
+        }, null);
+        return taken;
+    },
+    'a run read in place': (h, at)=>[...h.contiguousPhysical(at + 8, 80)],
+    'a write beside it': (h, at)=>{
+        h.writePhysical(at - 2, Uint8Array.of(1, 2, 3, 4));
+        return [...h.readPhysical(at - 40, 80, true)];
+    },
+    'a fill beside it': (h, at)=>{
+        h.fillData(at - 2, 7, 4);
+        return [...h.readPhysical(at - 40, 80, true)];
+    },
+    'a stack named over it': (h, at)=>[h.pinRange(at - FRAME, at + FRAME),
+        ...h.readPhysical(at - 40, 80, true)],
+    'a run held for a mixer': (h, at)=>{
+        const held = h.pinRun(at, at + FRAME);
+        const place = h.placed(at);
+        return [held, ...h.ramView(place + 80, true).subarray(place, place + 80)];
+    },
+    // mov eax, [ebx - 2]; hlt
+    'a load over the edge': (h, at)=>runOver(h, at, [0x8b, 0x43, 0xfe, 0xf4]),
+    // fld qword [ebx - 4]; fstp qword [ebx + 64]; mov eax, [ebx + 68]; hlt
+    'an x87 load over the edge': (h, at)=>runOver(h, at,
+        [0xdd, 0x43, 0xfc, 0xdd, 0x5b, 0x40, 0x8b, 0x43, 0x44, 0xf4]),
+    // lea esi, [ebx - 64]; lea edi, [ebx + 256]; mov ecx, 32; rep movsd; mov eax, [ebx + 380]; hlt
+    'a string copied over the edge': (h, at)=>runOver(h, at, [0x8d, 0x73, 0xc0, 0x8d, 0xbb,
+        0, 1, 0, 0, 0xb9, 32, 0, 0, 0, 0xf3, 0xa5, 0x8b, 0x83, 0x7c, 1, 0, 0, 0xf4]),
+    // lea esp, [ebx + 4]; pop eax; push eax; push eax; push eax; pop eax; hlt
+    'a stack popped over the edge': (h, at)=>runOver(h, at,
+        [0x8d, 0x63, 0x04, 0x58, 0x50, 0x50, 0x50, 0x58, 0xf4]),
+};
+const FRAME = 0x10000;
+/** Runs `code` with ebx at `at`, warm on frames of its own first. @param {any} h
+ * @param {number} at @param {number[]} code */
+async function runOver(h, at, code){
+    const [codeAt, warm] = [0x400000, 0x480000];
+    h.back(codeAt, codeAt + FRAME);
+    h.back(warm - FRAME, warm + FRAME);
+    h.writePhysical(codeAt, Uint8Array.from(code));
+    const go = (/** @type {number} */ ebx)=>{
+        h.writeReg32('eax', 0x5a5a5a5a);
+        h.writeReg32('ebx', ebx);
+        h.writeReg32('eip', codeAt);
+        h.runSlice(1000);
+        assert.equal(h.fault(), null);
+    };
+    for (let k = 0; k < 4; k++)
+    {
+        go(warm);
+        await h.cork().translatePending?.();
+    }
+    go(at);
+    return [h.readReg32('eax'), ...h.readPhysical(at - 128, 640, true)];
+}
+
+for (const [reader, read] of Object.entries(UNTOUCHED))
+{
+    test(`frames committed and never touched read as zeros by ${reader}`, async()=>{
+        for (const cork of [{ wasmInterpreter: false, translate: false },
+            { wasmInterpreter: true, wasmInterpreterAfter: 0, hotThreshold: 1e9 },
+            { hotThreshold: 1 }])
+        {
+            /** @type {any[]} */
+            const answers = [];
+            for (const caller of [undefined, 'virtual'])
+            {
+                const h = spaceHost({ run: await spaceRun(), pageFile: testPageFile(), cork });
+                // Another's bytes in the pages given next.
+                assert.equal(h.back(0x20000000, 0x20100000), true);
+                h.writePhysical(0x20000000, new Uint8Array(0x100000).fill(0xcc));
+                h.unback(0x20000000, 0x20100000);
+                h.frames().settle();
+                const at = 0x40010000;
+                assert.equal(h.back(at - FRAME, at + FRAME, caller), true);
+                const table = new Int32Array(h.wasmMemory().buffer, h.framesAt(), 0x8000);
+                assert.equal((frameBits(table, at / FRAME) & FRAME_OUT) !== 0,
+                    caller !== undefined, 'whether its page is still to come');
+                const answer = [await read(h, at)].flat();
+                assert.ok(!answer.some(one=>(one & 0xff) === 0xcc), `another's: ${answer}`);
+                answers.push(answer);
+            }
+            assert.deepEqual(answers[1], answers[0], JSON.stringify(cork));
+        }
+    });
+}
 
 // The process's state page and tables are a run of the RAM's frames, as anything else
 // is (owner, 2026-12-04), so another process's RAM may be the same memory, and the

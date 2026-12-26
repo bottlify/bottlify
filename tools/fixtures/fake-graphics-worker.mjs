@@ -53,7 +53,9 @@ if (workerData?.look)
                 // Of a run of one word, the last could begin it too.
                 for (let from = at; !seen[i] && words[from] === word; from++)
                 {
-                    seen[i] = look[i].compare(held, from * 4, from * 4 + look[i].length) === 0;
+                    // A shorter one that begins alike does not hold them.
+                    const end = from * 4 + look[i].length;
+                    seen[i] = end <= held.length && look[i].compare(held, from * 4, end) === 0;
                 }
             }
         }
@@ -64,6 +66,10 @@ if (workerData?.look)
     let read = 0;
     /** @type {any[]} */
     const buffers = [];
+    // What a program filled as one is written in as many runs as its frames lie in: a write
+    // that begins where the one before it ended is looked through with it.
+    /** @type {{ buffer: any, end: number, bytes: Uint8Array }} */
+    let written = { buffer: null, end: 0, bytes: new Uint8Array() };
     const submit = gpu.queue.submit.bind(gpu.queue);
     gpu.queue.submit = (/** @type {any} */ commands)=>{
         for (; read < gpu.calls.length; read++)
@@ -73,7 +79,14 @@ if (workerData?.look)
             {
                 buffers.push(call.createBuffer);
             }
-            else if ((call.op === 'writeBuffer' || call.op === 'writeTexture') && call.bytes)
+            else if (call.op === 'writeBuffer' && call.bytes)
+            {
+                const follows = written.buffer === call.buffer && written.end === call.bufferOffset;
+                written = { buffer: call.buffer, end: call.bufferOffset + call.bytes.length,
+                    bytes: follows ? Buffer.concat([written.bytes, call.bytes]) : call.bytes };
+                find(written.bytes);
+            }
+            else if (call.op === 'writeTexture' && call.bytes)
             {
                 find(call.bytes);
             }
