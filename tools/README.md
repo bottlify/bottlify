@@ -1965,6 +1965,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/spin-program.mjs`](fixtures/spin-program.mjs) - A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call (`node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills | moved]`)
 - [`fixtures/threads-program.mjs`](fixtures/threads-program.mjs) - A program of worker threads calling the host while the main thread waits on them a millisecond at a time: a process waiting on and answering its other executors (`node tools/fixtures/threads-program.mjs OUT.exe [ROUNDS] [THREADS]`)
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
+- [`fixtures/d3d-made-draw.mjs`](fixtures/d3d-made-draw.mjs) - A draw of a buffer and a texture made for it, for the Direct3D 8 and 9 frame programs
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program
 - [`fixtures/file-rounds-program.mjs`](fixtures/file-rounds-program.mjs) - A program that reads a file by 4 KB into its heap and writes each piece to another, for ever
 - [`fixtures/load-rounds-program.mjs`](fixtures/load-rounds-program.mjs) - A game that loads: opens a file and reads it, asks for one that is not there, takes a heap block and gives it back, for ever
