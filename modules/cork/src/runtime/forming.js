@@ -936,7 +936,9 @@ export function createForming(state){
         // Those formed with the answer go in the same batch, past the store's lookups.
         const { firsts, stored } = step;
         const finish = stored === undefined ? finishBatch : finishStored;
-        const whole = firsts?.length ? [...formed, ...firsts] : formed;
+        // Mostly one of the two: spread together, each was an object more.
+        const whole = !firsts?.length ? formed : formed.length === 0 ? firsts
+            : [...formed, ...firsts];
         if (store === null)
         {
             return finishBatch(whole, null);

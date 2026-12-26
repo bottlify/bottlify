@@ -19,7 +19,7 @@
 import { turning } from '@bottlify/cellar/advanced';
 import { soundPart } from './refused-module.js';
 import { Cut } from './cut-module.js';
-import { formationOf } from '../region-told.js';
+import { tellFormation } from '../region-told.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { NO_STRETCH, lacksRoom } from './emitters.js';
 import { relinkJob } from './relink-job.js';
@@ -264,7 +264,7 @@ export function createPublish(state, onPublished){
         }
         /** @type {RegionRecord} */
         const record = {
-            entry: region.entry, slots: [], table: -1, blocksSent: false, madeAt: rt.corkRetired,
+            entry: region.entry, slots: NONE, table: -1, blocksSent: false, madeAt: rt.corkRetired,
             facts: rt.facts.put(summary, words, at),
             entryTop: one.entryTop, hash: region.hash,
             linked: (words[at + FLAGS] & LINKED) !== 0,
@@ -286,7 +286,7 @@ export function createPublish(state, onPublished){
         {
             record.byHash = true;
         }
-        Object.assign(record, formationOf(region, one.targets));
+        tellFormation(record, region, one.targets);
         if (keepsSources && codeShared === null)
         {
             // A store into code met this page before: what forming read is kept,
@@ -588,10 +588,12 @@ export function createPublish(state, onPublished){
                 met.set(old, (met.get(old) ?? 0) + 1);
             }
         }
-        if (met === null)
-        {
-            return NONE;
-        }
+        return met === null ? NONE : wholeOf(met, record);
+    };
+    /** Apart from `heldWhole`: what an inner function takes of its caller is an object made at each
+     * call, and few regions meet another.
+     * @param {Map<RegionRecord, number>} met @param {RegionRecord} record */
+    const wholeOf = (met, record)=>{
         /** @type {RegionRecord[]} */
         const whole = [];
         for (const [old, count] of met)
@@ -1361,6 +1363,18 @@ export function createPublish(state, onPublished){
         }
         return left ? formed.filter(one=>one.noTables !== true) : formed;
     };
+    /** Whether a translator forms every one of a batch, as it does most batches.
+     * @param {any[]} formed */
+    const allFirst = formed=>{
+        for (let i = 0; i < formed.length; i++)
+        {
+            if (formed[i].first !== true)
+            {
+                return false;
+            }
+        }
+        return formed.length > 0;
+    };
     /**
      * The publish half of a batch, when its store lookups are back (or at
      * once, without a store or with one that answers at once): the regions
@@ -1446,8 +1460,8 @@ export function createPublish(state, onPublished){
         /** Those to be made; those a translator forms first, past them. @type {any[]} */
         const unbuilt = [];
         /** @type {any[]} */
-        let firsts = NONE;
-        for (let i = 0; i < formed.length; i++)
+        let firsts = allFirst(formed) ? formed : NONE;
+        for (let i = 0; i < formed.length && firsts !== formed; i++)
         {
             const one = formed[i];
             if (one.first === true)
@@ -1470,7 +1484,7 @@ export function createPublish(state, onPublished){
         if (firsts.length > 0 && translator?.words === undefined)
         {
             // The one they were kept for has gone. A region to form again runs on as it is.
-            firsts.splice(0).filter(one=>one.replaces === undefined).forEach(askAgain);
+            firsts.filter(one=>one.replaces === undefined).forEach(askAgain);
             return finishBatch(unbuilt, store) + published;
         }
         if (translator !== null)
