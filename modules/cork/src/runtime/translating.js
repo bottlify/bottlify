@@ -12,7 +12,7 @@
 
 import { bufferReaching, createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
-import { LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
+import { LENT_WORDS, LENT_WORDS_BYTES, rangesFrom } from './lent-ranges.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { RUST_GIVEN, loadRustEmitter, takeRustEmitter } from '../emit-rust-file.js';
@@ -218,7 +218,7 @@ function connection(emitting, send, loan = null){
                 const module = await loadRustEmitter();
                 const own = asked.bytes - LENT_WORDS_BYTES;
                 ranges = rangesFrom(new Int32Array(bufferReaching(memory, asked.at + asked.bytes),
-                    asked.at + own, 2), ask=>{
+                    asked.at + own, LENT_WORDS), ask=>{
                     send({ id: current, ...ask }, []);
                     ring();
                 });
