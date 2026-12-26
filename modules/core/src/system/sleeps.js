@@ -16,6 +16,7 @@
  */
 
 import { viewsTo } from '@bottlify/cellar/advanced';
+import { bufferNow } from './buffer-now.js';
 
 /** What a thread is, by the number its slot has. */
 export const ROLES = Object.freeze(['', 'engine', 'executor', 'graphics', 'process', 'keeper']);
@@ -291,7 +292,7 @@ export function openSleeps(memory, at){
         /** A word of the run as it is now, null for one past its end: a thread may sleep on a word
          * of another run's memory, which its place does not tell. @param {number} index */
         wordNow: index=>{
-            const { byteLength } = memory instanceof WebAssembly.Memory ? memory.buffer : memory;
+            const { byteLength } = memory instanceof WebAssembly.Memory ? bufferNow(memory) : memory;
             return (index + 1) * 4 > byteLength ? null
                 : Atomics.load(viewsTo(memory, (index + 1) * 4).ints, index);
         } };

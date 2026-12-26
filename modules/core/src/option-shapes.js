@@ -181,6 +181,7 @@ const SHAPE = {
     pageFile: ['"local"|boolean|object', {
         root: '*',
     }],
+    sleeps: 'boolean|function',
     watchLeft: 'boolean',
     id: 'string',
     files: 'array',

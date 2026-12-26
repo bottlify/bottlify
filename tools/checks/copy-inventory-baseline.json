@@ -241,7 +241,7 @@
    "block into a JS array ([...])": 1,
    "block into block (.set)": 26,
    "guest -> host (readMemory)": 10,
-   "guest -> unverified destination": 4,
+   "guest -> unverified destination": 2,
    "guest read use": 10
   },
   "src/layers/graphics/d3d8/stateblock.js": {
@@ -1326,7 +1326,7 @@
   "src/layers/win32/kernel32/vfs.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 3,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/libcef/functions.js": {
    "host -> guest (writeMemory)": 1
