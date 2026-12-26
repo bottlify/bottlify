@@ -1065,6 +1065,11 @@ function describeCork(cork, say){
             + ` ${Object.entries(by).sort((a, b)=>b[1] - a[1]).map(([why, n])=>
                 `${n} ${why}`).join(', ')}`);
     }
+    if (cork.refusedModules)
+    {
+        say(`    the browser refused ${cork.refusedModules} modules of ours for ${
+            cork.refusedRegions} regions, left as they were`);
+    }
     if (cork.firstCalls)
     {
         const { functions, bytes, largest } = cork.firstCalls;
