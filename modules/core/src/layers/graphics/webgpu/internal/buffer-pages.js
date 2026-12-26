@@ -113,6 +113,14 @@ export function createBufferPages(device, usage){
         }
         return false;
     };
+    /** One empty page stays, for the next room's. @param {Page} page */
+    const emptied = page=>{
+        if (pages.some(other=>other !== page && other.taken === 0))
+        {
+            pages.splice(pages.indexOf(page), 1);
+            page.gpu.destroy();
+        }
+    };
     return {
         /**
          * Gives `part` its place: `page`, its buffer `gpu` and where it begins there. What lies in
@@ -139,12 +147,7 @@ export function createBufferPages(device, usage){
             page.give(part.base, partBytes(part.size));
             part.page = part.gpu = null;
             given++;
-            // One empty stays, for the next room's.
-            if (page.taken === 0 && pages.some(other=>other !== page && other.taken === 0))
-            {
-                pages.splice(pages.indexOf(page), 1);
-                page.gpu.destroy();
-            }
+            page.taken === 0 && emptied(page);
         },
 
         /** For a report. */
