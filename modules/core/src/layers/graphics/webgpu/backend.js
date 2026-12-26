@@ -857,7 +857,12 @@ export function createBackend(options){
             /** @type {any} */
             this.indexBound = null;
             this.indexFormat = '';
-            this.indexOffset = -1;
+            this.indexOffset = 0;
+            /** Where a draw's indices begin, by `setIndexBuffer`: bound no sooner than it draws. */
+            /** @type {any} */
+            this.indices = null;
+            this.indicesFormat = '';
+            this.indicesOffset = 0;
             /** The colour it blends by, no number until it is given one. */
             this.blendNow = new Float64Array(4).fill(NaN);
             /** @type {any[]} */
@@ -1256,16 +1261,21 @@ export function createBackend(options){
 
         /** @param {any} buffer @param {string} format @param {number} [offset] */
         setIndexBuffer(buffer, format, offset = 0){
-            const gpu = buffer.gpu === undefined ? buffer : buffer.gpu;
-            if (this.indexBound === gpu && this.indexFormat === format
-                && this.indexOffset === offset)
+            this.indices = buffer.gpu === undefined ? buffer : buffer.gpu;
+            this.indicesFormat = format;
+            this.indicesOffset = offset;
+        }
+
+        /** Binds the draw's index buffer where it is another. @param {number} offset */
+        bindIndices(offset){
+            if (this.indexBound !== this.indices || this.indexFormat !== this.indicesFormat
+                || this.indexOffset !== offset)
             {
-                return;
+                this.indexBound = this.indices;
+                this.indexFormat = this.indicesFormat;
+                this.indexOffset = offset;
+                this.raw.setIndexBuffer(this.indices, this.indicesFormat, offset);
             }
-            this.indexBound = gpu;
-            this.indexFormat = format;
-            this.indexOffset = offset;
-            this.raw.setIndexBuffer(gpu, format, offset);
         }
 
         /**
@@ -1297,33 +1307,24 @@ export function createBackend(options){
         }
 
         /**
-         * As `draw` passes its arguments.
+         * The buffer is bound from its start and the draw says where its indices begin: draws
+         * out of one buffer, a ring or a level's, each bound it anew for its place alone.
          *
          * @param {number} count @param {number} [instances] @param {number} [first]
          * @param {number} [baseVertex] @param {number} [firstInstance]
          */
-        drawIndexed(count, instances, first, baseVertex, firstInstance){
+        drawIndexed(count, instances = 1, first = 0, baseVertex = 0, firstInstance = 0){
             profiler.countDraw();
             this.counted();
-            if (firstInstance !== undefined)
+            this.bindIndices(0);
+            const from = first + this.indicesOffset / (this.indicesFormat === 'uint32' ? 4 : 2);
+            if (firstInstance !== 0)
             {
-                this.raw.drawIndexed(count, instances, first, baseVertex, firstInstance);
-            }
-            else if (baseVertex !== undefined)
-            {
-                this.raw.drawIndexed(count, instances, first, baseVertex);
-            }
-            else if (first !== undefined)
-            {
-                this.raw.drawIndexed(count, instances, first);
-            }
-            else if (instances !== undefined)
-            {
-                this.raw.drawIndexed(count, instances);
+                this.raw.drawIndexed(count, instances, from, baseVertex, firstInstance);
             }
             else
             {
-                this.raw.drawIndexed(count);
+                this.raw.drawIndexed(count, instances, from, baseVertex);
             }
         }
 
@@ -1338,6 +1339,8 @@ export function createBackend(options){
             if (indexed)
             {
                 this.counted();
+                // Its first index is the GPU's to read: the buffer is bound at its place.
+                this.bindIndices(this.indicesOffset);
                 this.raw.drawIndexedIndirect(buffer, offset);
             }
             else
@@ -1349,12 +1352,12 @@ export function createBackend(options){
         end(){
             this.raw.end();
             // Bound to nothing, and good for no call; what it drew into may still be asked.
-            this.raw = this.occlusion = this.pipeline = this.indexBound = null;
+            this.raw = this.occlusion = this.pipeline = this.indexBound = this.indices = null;
             this.encoder = null;
             this.vertexBound.fill(null);
             this.groupsBound.fill(null);
             this.indexFormat = '';
-            this.indexOffset = -1;
+            this.indexOffset = 0;
         }
     }
     /** The one pass, open or ended. */

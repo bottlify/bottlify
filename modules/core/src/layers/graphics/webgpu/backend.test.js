@@ -245,8 +245,10 @@ test('a pass sends a buffer or a group it already holds once, and binds again in
         for (let draw = 0; draw < 3; draw++)
         {
             pass.setVertexBuffer(0, vertices, 0);
-            pass.setIndexBuffer(indices, 'uint16', 0);
+            // Another place in the buffer is the draw's to say.
+            pass.setIndexBuffer(indices, 'uint16', draw * 4);
             pass.setBindings(1, layout, [{ binding: 0, resource: view }]);
+            pass.drawIndexed(1);
         }
         assert.equal(gpu.count('setVertexBuffer'), 1);
         assert.equal(gpu.count('setIndexBuffer'), 1);
@@ -255,6 +257,7 @@ test('a pass sends a buffer or a group it already holds once, and binds again in
         // Another offset, format or block is another binding.
         pass.setVertexBuffer(0, vertices, 32);
         pass.setIndexBuffer(indices, 'uint32', 0);
+        pass.drawIndexed(1);
         const block = pass.uniforms(new Uint8Array(64));
         pass.setBindings(1, layout, [{ binding: 0, resource: block }]);
         pass.setBindings(1, layout, [{ binding: 0, resource: block }]);
@@ -267,10 +270,84 @@ test('a pass sends a buffer or a group it already holds once, and binds again in
         const next = frame.beginPass({ target: target(backend) });
         next.setVertexBuffer(0, vertices, 32);
         next.setIndexBuffer(indices, 'uint32', 0);
+        next.drawIndexed(1);
         assert.equal(gpu.count('setVertexBuffer'), 3);
         assert.equal(gpu.count('setIndexBuffer'), 3);
         frame.end();
     });
+
+test('a draw reads the indices it was given, wherever the buffer is bound from', ()=>{
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        let state = seed;
+        const random = (/** @type {number} */ below)=>{
+            state = state * 48271 % 0x7fffffff;
+            return state % below;
+        };
+        const { gpu, backend } = harness();
+        const buffers = [0, 1, 2].map(()=>gpu.device.createBuffer({ size: 4096, usage: 0x10 }));
+        const counts = gpu.device.createBuffer({ size: 256, usage: 0x100 });
+        /** What each draw was asked: the buffer, format, first byte, and the rest. @type {any[]} */
+        const asked = [];
+        const frame = backend.beginFrame();
+        let pass = frame.beginPass({ target: target(backend) });
+        let own = [buffers[0], 'uint16', 0];
+        pass.setIndexBuffer(...own);
+        for (let step = 0; step < 200; step++)
+        {
+            const kind = random(10);
+            if (kind < 5)
+            {
+                const format = random(4) === 0 ? 'uint32' : 'uint16';
+                const size = format === 'uint32' ? 4 : 2;
+                own = [buffers[random(8) === 0 ? 1 + random(2) : 0], format, random(100) * size];
+                pass.setIndexBuffer(...own);
+            }
+            else if (kind === 9 && random(4) === 0)
+            {
+                pass = frame.beginPass({ target: target(backend) });
+                pass.setIndexBuffer(...own);
+            }
+            else if (kind === 8)
+            {
+                pass.drawIndirect(counts, 0, true);
+                asked.push([...own, 'indirect']);
+            }
+            else
+            {
+                const [first, base, instance] = [random(50), random(9) - 4, random(3)];
+                const size = own[1] === 'uint32' ? 4 : 2;
+                pass.drawIndexed(3, 1, first, base, instance);
+                asked.push([own[0], own[1], own[2] + first * size, 3, 1, base, instance]);
+            }
+        }
+        frame.end();
+        /** @type {any} */
+        let bound = null;
+        /** @type {any[]} */
+        const read = [];
+        for (const call of gpu.calls)
+        {
+            if (call.op === 'setIndexBuffer')
+            {
+                bound = call;
+            }
+            else if (call.op === 'drawIndexed')
+            {
+                const [count, instances, first, base, instance = 0] = call.args;
+                read.push([bound.buffer, bound.format, (bound.offset ?? 0)
+                    + first * (bound.format === 'uint32' ? 4 : 2), count, instances, base,
+                instance]);
+            }
+            else if (call.op === 'drawIndexedIndirect')
+            {
+                read.push([bound.buffer, bound.format, bound.offset ?? 0, 'indirect']);
+            }
+        }
+        assert.deepEqual(read, asked, `seed ${seed}`);
+        assert.deepEqual(gpu.errors, []);
+    }
+});
 
 test('the binding cache survives a pass boundary and a frame boundary', ()=>{
     // A group names a layout, a view, a sampler and the uniform ring: nothing

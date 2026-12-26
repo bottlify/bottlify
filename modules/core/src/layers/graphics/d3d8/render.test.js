@@ -2433,7 +2433,7 @@ test('recorded: an indexed strip is drawn as a strip from the program\'s own ind
     // list on the processor and wrote it to the ring.
     const { draws, bound, primitives } = await indexedStrip([3, 2, 1, 0]);
     assert.deepEqual(draws[0], [4, 1, 0, 7], 'four indices of the strip, base kept');
-    assert.deepEqual(draws[1], [3, 1, 0, 7], 'a list draws from the bound buffer');
+    assert.deepEqual(draws[1], [3, 1, 1, 7], 'a list from the bound buffer, at its place');
     assert.match(bound[0].buffer.descriptor.label, /^indices#/, 'the program\'s own buffer');
     assert.equal(bound[0].format, 'uint16');
     assert.deepEqual(primitives.map((/** @type {any} */ p)=>[p.topology, p.stripIndexFormat]),
