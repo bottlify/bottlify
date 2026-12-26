@@ -2019,12 +2019,17 @@ test('the ring goes round while the host reads it: every call once, in the order
     let beside = ()=>{};
     for (const name of /** @type {const} */ (['load', 'store', 'compareExchange']))
     {
-        const own = /** @type {any} */ (Atomics)[name];
-        t.mock.method(Atomics, name, (/** @type {any[]} */ ...args)=>{
+        // Not a mock's: it keeps every call, and there are millions here.
+        const table = /** @type {Record<string, any>} */ (/** @type {unknown} */ (Atomics));
+        const own = table[name];
+        table[name] = (/** @type {any[]} */ ...args)=>{
             beside();
             const answer = own(...args);
             beside();
             return answer;
+        };
+        t.after(()=>{
+            table[name] = own;
         });
     }
     const block = 0x100;
