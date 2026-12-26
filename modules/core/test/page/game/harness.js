@@ -2526,6 +2526,7 @@ export function createHarness(canvas, how = {}){
             // how many: the ring above is the last few thousand calls, which a
             // thread waiting in a loop fills by itself.
             byFunction: metrics('bridge').byFunction ?? [],
+            awaited: metrics('bridge').awaited ?? [],
             recent: (metrics('bridge').recentDetailed ?? []).slice(-LIMITS.calls)
                 .map((/** @type {any} */ call)=>({ ...call, fromName: where(call.from >>> 0) })),
             // Named rather than left to `scalars`, which keeps only numbers and
@@ -2570,6 +2571,7 @@ export function createHarness(canvas, how = {}){
             compressedTextures: graphics.seam?.compressedTextures ?? null,
             // Of OpenGL's host time, what playing each call's ring took and
             // what the calls themselves did; and what posting the batches took.
+            openglDrawsLeft: graphics.seam?.openglDrawsLeft ?? null,
             openglMs: graphics.seam ? { ring: graphics.seam.openglRingMs,
                 calls: graphics.seam.openglCallMs } : null,
             // Whose time a host call's was, and what it mapped (`seam/d3d10.js`).

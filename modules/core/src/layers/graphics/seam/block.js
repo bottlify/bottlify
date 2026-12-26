@@ -581,6 +581,13 @@ export const DEVICE_RING_BYTES = 1024 * 1024;
  */
 export const HELD_WAIT_MS = 200;
 export const COMMAND_SLACK = 20 * 1024;
+/**
+ * The most of the program's bytes a record of an OpenGL context's ring copies: a buffer's data
+ * or a draw's indices, past which the host reads them where they lie. Doom 3 draws from lists of
+ * 20 to 31 KiB and writes a frame's vertices 66 KiB at once; at 16 KiB those were 7 crossings a
+ * frame, 0.17 ms each.
+ */
+export const GL_RECORD_BYTES = 72 * 1024;
 
 /** What the host clears a word of the block with; never written to. */
 export const ZERO_WORD = new Uint8Array(4);

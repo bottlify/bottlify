@@ -3652,5 +3652,7 @@ with a store and without; the engine's thread translates for 0.66 to 0.71 s with
 1.6, and the bottle holds 15 to 20 MB less of records. The price: a worker is busy for 8 s of that
 start rather than 3, and 1 to 7 MB more wasm is held. Executors make their own translations too:
 `vcthreads` on three took 1.73 and 1.86 s without a store, 1.92 and 1.95 with (Node, two runs each);
-a game's and two processes' were not measured. A trial, as the emitter is: to be weighed on a Mac
+a game's were not measured. A
+process translates again what the one before it did, and is no slower for it
+(`no-translation-store.md`). A trial, as the emitter is: to be weighed on a Mac
 and a phone before the store goes for good. A `store` that is named is kept as before. *2026-12-26.*

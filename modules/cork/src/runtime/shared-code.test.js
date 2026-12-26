@@ -1343,6 +1343,9 @@ test('a relink is the executor\'s till its last region has moved, one that waits
     await turnsUntil(()=>asked !== null && relinked() === entries.length - 1);
     await a.translatePending();
     assert.equal(other.claimRelink(), false, 'one has not moved yet');
+    // A relink is let in over minutes, and the runtime is asked every turn meanwhile.
+    const idle = a.translatePending();
+    assert.equal(a.translatePending(), idle, 'no promise made while there is nothing to end');
     answer({ compile: asked, compiledAhead: 1 });
     await turnsUntil(()=>relinked() === entries.length);
     await a.translatePending();
