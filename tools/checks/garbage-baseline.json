@@ -9,8 +9,6 @@
    "engine": {
     "sites": {
      "(no JS caller)": 0.741,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 1.07,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 1.84,
      "enterRegion modules/cork/src/emit/region.js": 0.322,
      "foldHeat modules/cork/src/runtime/relink.js": 0.0282,
      "look modules/core/src/process/run-waits.js": 0.41,
@@ -68,8 +66,7 @@
     "sites": {
      "(anonymous) modules/core/src/layers/audio/dsound/seam.js": 68.4,
      "(no JS caller)": 710,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 78.1,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 166,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 11.4,
      "handler modules/core/src/layers/win32/kernel32/process.js": 123,
      "js-to-wasm:iiiiii:i wasm": 89,
      "lookAsync cellar/src/bell.js": 114,
@@ -1042,10 +1039,8 @@
      "write modules/core/src/layers/win32/common/text.js": 2.07
     },
     "sometimes": {
-     "(anonymous) modules/core/src/layers/bridge/internal/callback.js": 0.136,
      "bytesThatStay cellar/src/keeper.js": 0.131,
      "enterRegion modules/cork/src/emit/region.js": 0.128,
-     "freeStackFor modules/core/src/layers/bridge/internal/parking.js": 0.134,
      "fresh modules/core/src/layers/graphics/gdi/screen.js": 0.32,
      "handler modules/core/src/layers/win32/user32/windows.js": 0.461,
      "isParkedCall modules/core/src/layers/bridge/internal/parking.js": 0.11,
