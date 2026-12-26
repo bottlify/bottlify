@@ -1,0 +1,8 @@
+// Taking and giving back so many MiB again and again: node give-back.mjs <MiB> <turns> <homes | no>, run in modules/core.
+import '../cork/src/testing/workspace.preload.js';
+const { buildExe } = await import('../../tools/fixtures/make-pe.mjs'); const { createApp } = await import('./src/app.js'); const M = 2 ** 20, le = v=>[v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+const [mib, turns, flat] = [+process.argv[2], +process.argv[3], process.argv[4] === 'homes'];
+const run = async n=>{ const executable = buildExe({ codeSize: 0x200, imports: { 'KERNEL32.dll': ['VirtualAlloc', 'VirtualFree', 'ExitProcess'] }, code: ({ iat })=>{ const call = k=>[0xff, 0x15, ...le(iat(k))]; const body = [0x6a, 4, 0x68, ...le(0x3000), 0x68, ...le(mib * M), 0x6a, 0, ...call('VirtualAlloc'), 0xc7, 0, ...le(1), 0x68, ...le(0x8000), 0x6a, 0, 0x50, ...call('VirtualFree'), 0x4e]; return [0xbe, ...le(n), ...body, 0x75, -(body.length + 2) & 255, 0x6a, 0, ...call('ExitProcess')]; } });
+  const app = await createApp({ executable, memorySize: 512 * M, pageFile: false, cork: { config: { flatSpace: flat } } }); const t = performance.now(); await app.run({ timeoutMs: 60000 }); const ms = performance.now() - t; await app.dispose(); return ms; };
+await run(5); const few = [], many = []; for (let k = 0; k < 5; k++) { few.push(await run(5)); many.push(await run(5 + turns)); } const mid = a=>a.sort((x, y)=>x - y)[2]; const each = many.map((m, k)=>(m - mid([...few])) / turns * 1000).sort((a, b)=>a - b);
+console.log(`${String(mib).padStart(2)} MiB, ${flat ? 'homes' : 'no homes'}: VirtualAlloc + a write + VirtualFree, us each: median ${each[2].toFixed(0)} (${each[0].toFixed(0)}..${each[4].toFixed(0)})`); process.exit();
