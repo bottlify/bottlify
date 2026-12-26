@@ -359,6 +359,47 @@ test('reads at the code\'s own addresses, looked at once as the function is ente
     assert.ok(ends.whole > 300 && ends.left > 50 && ends.short > 100, JSON.stringify(ends));
 });
 
+for (const bounded of [false, true])
+{
+    test(`a switch's table is read where the run's memory reaches it alone, its bound test ${
+        bounded ? 'taken in' : 'none'}`, ()=>{
+        // The cases read their own words of the table (`casesByEntry`, `emitFusedSwitch`).
+        const table = RAM * 3 / 4;
+        // and eax, 3, or cmp eax, 3; ja the hlt; jmp [table + eax*4]
+        const head = [...bounded ? [0x83, 0xf8, 3, 0x77, 7 + 4 * 8] : [0x83, 0xe0, 3],
+            0xff, 0x24, 0x85, ...le(table)];
+        // Four of add ebx, n; jmp the hlt
+        const cases = [1, 20, 300, 4000].flatMap((by, k)=>
+            [0x81, 0xc3, ...le(by), 0xeb, (3 - k) * 8]);
+        const code = [...head, ...cases, 0xf4];
+        for (let index = 0; index < 4; index++)
+        {
+            const registers = NAMES.map((_, i)=>(i === ESP ? STACK : i === EAX ? index : 0));
+            const made = ()=>{
+                const m = machineOf(code, registers);
+                m.write(table, [0, 1, 2, 3].flatMap(k=>le(CODE + head.length + 8 * k)));
+                return m;
+            };
+            const alone = made();
+            assert.equal(finish(alone), 'halt');
+            for (const frameFallback of [0, 2])
+            {
+                for (const top of [RAM, RAM / 2])
+                {
+                    const m = made();
+                    const translated = m.translate(CODE, { frameFallback });
+                    new DataView(m.memory.buffer).setUint32(
+                        /** @type {number} */ (m.layout.runTop), runReach(top), true);
+                    const { kind } = translated.run(CODE);
+                    assert.equal(kind === Exit.HALT, top === RAM, `case ${index}, ${top}`);
+                    kind === Exit.HALT || finish(m);
+                    assert.deepEqual(seen(m), seen(alone));
+                }
+            }
+        }
+    });
+}
+
 test('reads off one register look at the run\'s ends once, reads off esp never', ()=>{
     /** Times the code takes the null range off an address: `i32.const 65536; i32.sub`.
      * @param {number[]} code */

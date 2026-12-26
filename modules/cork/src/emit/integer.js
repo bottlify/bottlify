@@ -39,7 +39,7 @@ import { Exit, Local, STATE_PARAMS, controlName, keepsFlags } from './region.js'
 import {
     addressUnasked, armsKnown, belowFourGiB, checkAccess,
     emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
-    stackLow, windowAddress, placedPointer, takeFrame, inFrame, placedIn, leadOf, fixedEnd,
+    stackLow, windowAddress, placedPointer, takeFrame, inFrame, placedIn, leadOf, fixedOpen,
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
 import { Mechanism, NULL_RANGE } from '../runtime/layout.js';
@@ -5319,8 +5319,8 @@ function casesByEntry(e){
     const { b } = e;
     const table = e.region.blocks[e.blockIndex].exit.table;
     if (table === undefined || isLong(e) || !wrapsRead(e, false)
-        || table.address + 4 * table.entries.length > fixedEnd(e)
-        || e.layout.space !== undefined)
+        || e.layout.space !== undefined
+        || !fixedOpen(e, table.address + 4 * table.entries.length))
     {
         return false;
     }
