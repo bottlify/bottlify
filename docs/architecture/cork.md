@@ -122,8 +122,9 @@ for the access keeps testing one window for several (`closedReached`).
   function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
   published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
   and the next do not wait. The report counts what is left to first calls (`firstCalls`). Of a module
-  the engine refuses, the regions at fault are found by halves, said as a loss and left to the
-  interpreter until their page is written, and the others published
+  the engine refuses, the regions at fault are found by halves, said as a loss and made once
+  more, as their bytes may have been changed on the way; refused again, they are left to the
+  interpreter until their page is written. The others are published
   ([`refused-module.js`](../../modules/cork/src/runtime/refused-module.js)). A stored
   batch is read, inflated and cut to the regions wanted by a worker (`makeStored`), which reads
   the store itself, and compiled as any other; the engine's thread cuts it only where none can.
