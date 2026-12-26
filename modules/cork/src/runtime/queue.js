@@ -65,6 +65,8 @@ export function createQueue(state){
         (page, noted)=>(noted ? watch : unwatch)(page, WATCH_KEYS));
     /** The bucket from which a waiting candidate is hot (met eight times or more while it waits). */
     const HOT_BUCKET = 3;
+    /** When the queue last began to fill (`gatherMs`). */
+    const gathering = Float64Array.of(0);
     /** Adds a candidate at its heat, evicting the coldest when the queue is full.
      * @param {number} eip @param {number} top @param {number} hotness */
     const enqueue = (eip, top, hotness)=>{
@@ -72,6 +74,10 @@ export function createQueue(state){
         {
             candidates.evict();
             counts.queueEvictions++;
+        }
+        if (settings.gatherMs > 0 && candidates.queued === 0)
+        {
+            gathering[0] = performance.now();
         }
         noteWay(eip, 'queued');
         rt.madeLog?.asked(eip);
@@ -193,6 +199,7 @@ export function createQueue(state){
         candidates,
         HOT_BUCKET,
         enqueue,
+        gathering,
         watch,
         unwatch,
         watched,
