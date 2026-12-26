@@ -17,7 +17,7 @@ test('a kept list holds what an array does, whatever is put in and taken out', (
     {
         const item = step;
         const at = step * 7 % (like.length + 1);
-        const what = step * 31 % 11;
+        const what = step * 31 % 12;
         if (what < 3)
         {
             list.push(item);
@@ -34,8 +34,15 @@ test('a kept list holds what an array does, whatever is put in and taken out', (
             assert.ok(!list.has(like[at]));
             like.splice(at, 1);
         }
+        else if (what === 9)
+        {
+            const count = step % (like.length - at + 1);
+            list.drop(at, count);
+            like.splice(at, count);
+        }
         else
         {
+            assert.equal(list.last(), like.at(-1));
             assert.equal(list.pop(), like.pop());
         }
         assert.equal(list.remove(-1), false);

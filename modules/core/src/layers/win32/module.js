@@ -2829,7 +2829,7 @@ export function createWin32Module(){
                     /** @param {any} call */
                     callGuest: call=>bridge.callGuest(call),
                     stackPointer: thread=>restingStack(thread),
-                    callbackFrame: thread=>wholeAddress(thread.callbackFrames.at(-1).frameBase),
+                    callbackFrame: thread=>wholeAddress(thread.callbackFrames.last().frameBase),
                     /** @param {any} where */
                     continueAt: ({ rip, rsp, eflags, long, below = rsp })=>
                         bridge.continueAt({ eip: rip, esp: rsp, eflags, long }, { below }),
@@ -2940,7 +2940,7 @@ export function createWin32Module(){
              * @param {number} code @param {any} thread
              */
             const raiseRpcLater = (code, thread)=>{
-                const call = thread?.hostCalls?.at(-1);
+                const call = thread?.hostCalls?.last();
                 if (!call)
                 {
                     return Promise.resolve(raiseRpc(code));
@@ -3555,8 +3555,8 @@ export function createWin32Module(){
              * @param {any} thread
              */
             const restingStack = thread=>{
-                const at = Math.min(thread?.callbackFrames?.at(-1)?.frameBase ?? Infinity,
-                    thread?.hostCalls?.at(-1)?.restingStack ?? Infinity);
+                const at = Math.min(thread?.callbackFrames?.last()?.frameBase ?? Infinity,
+                    thread?.hostCalls?.last()?.restingStack ?? Infinity);
                 return at === Infinity ? cpuRegisters.stack() : wholeAddress(at);
             };
 

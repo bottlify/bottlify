@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { argumentPlan, readLongArguments, typedArguments } from './arguments.js';
+import { ArgumentKind, argumentPlan, readLongArguments, typedArguments } from './arguments.js';
 import { halvesOf } from './long-machine.fixture.js';
 
 /*
@@ -362,4 +362,74 @@ test('a structure\'s copy past 4 GiB is read there, not 4 GiB below', ()=>{
     const args = [0, 0, 0, 0];
     readLongArguments(plan, cpu, memory, 0x10000, args, [0, 0, 0, 0]);
     assert.deepEqual(args, [11, 15, 19, 23]);
+});
+
+/** A signature's slots by the plainest reading of what it declares, a list a slot.
+ * @param {number} count @param {any} declared */
+function plainPlan(count, { quadwords, floats, structs, addresses, sizes, numbers, dwords }){
+    const kindOf = /** @type {Record<string, number>} */ ({ u32: ArgumentKind.U32,
+        handle: ArgumentKind.U32, u16: ArgumentKind.U16, i16: ArgumentKind.I16,
+        u8: ArgumentKind.U8, i8: ArgumentKind.I8 });
+    const slots = [];
+    for (let word = 0; word < count;)
+    {
+        const slot = structs?.[word] !== undefined ? [ArgumentKind.STRUCT, structs[word]]
+            : floats?.[word] === 'f64' ? [ArgumentKind.F64, 2]
+                : floats?.[word] === 'f32' ? [ArgumentKind.F32, 1]
+                    : quadwords?.includes(word) ? [ArgumentKind.QUAD, 2]
+                        : addresses?.includes(word) ? [ArgumentKind.PTR, 1]
+                            : sizes?.includes(word) ? [ArgumentKind.SIZE, 1]
+                                : numbers?.[word] ? [numbers[word] === 'iptr'
+                                    ? ArgumentKind.IPTR : ArgumentKind.UPTR, 1]
+                                    : dwords?.[word] ? [(kindOf)[dwords[word]], 1]
+                                        : [ArgumentKind.WORD, 1];
+        slots.push([slot[0], word, slot[1]]);
+        word += slot[1];
+    }
+    return slots;
+}
+
+test('a plan is what its declaration says, and one for functions declared alike', ()=>{
+    let state = 5;
+    const pick = (/** @type {number} */ n)=>{
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return Math.floor(state / 2 ** 32 * n);
+    };
+    /** @type {Map<string, any>} */
+    const made = new Map();
+    let shared = 0;
+    for (let turn = 0; turn < 20_000; turn++)
+    {
+        const count = pick(9);
+        /** @type {any} */
+        const declared = { quadwords: [], floats: {}, structs: {}, addresses: [], sizes: [],
+            numbers: {}, dwords: {} };
+        for (let word = 0; word < count; word++)
+        {
+            [()=>{}, ()=>{}, ()=>declared.quadwords.push(word), ()=>{
+                declared.floats[word] = ['f32', 'f64'][pick(2)];
+            }, ()=>{ declared.structs[word] = 1 + pick(4); }, ()=>declared.addresses.push(word),
+            ()=>declared.sizes.push(word), ()=>{
+                declared.numbers[word] = ['iptr', 'uptr'][pick(2)];
+            }, ()=>{
+                declared.dwords[word] = ['u32', 'handle', 'u16', 'i16', 'u8', 'i8'][pick(6)];
+            }][pick(9)]();
+        }
+        const plan = argumentPlan(count, pick(2) === 0 ? declared
+            : { ...declared, ...declared.quadwords.length > 0 ? {} : { quadwords: null } });
+        const plain = plainPlan(count, declared);
+        const text = JSON.stringify([count, plain]);
+        assert.deepEqual([...plan.kinds].map((kind, slot)=>
+            [kind, plan.word[slot], plan.words[slot]]), plain);
+        const asIs = [ArgumentKind.WORD, ArgumentKind.QUAD, ArgumentKind.F32, ArgumentKind.F64,
+            ArgumentKind.STRUCT, ArgumentKind.IPTR];
+        const typed = plain.flatMap(([kind], slot)=>(asIs.includes(kind) ? [] : [slot]));
+        assert.deepEqual(plan.typed === null ? [] : [...plan.typed], typed);
+        assert.equal(plan.typed === null, typed.length === 0);
+        assert.equal(plan.count, count);
+        shared += Number(made.has(text));
+        assert.ok(!made.has(text) || made.get(text) === plan, 'one plan');
+        made.set(text, plan);
+    }
+    assert.ok(shared > 1000 && made.size > 1000, `${made.size} plans, ${shared} asked for again`);
 });

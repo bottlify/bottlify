@@ -34,6 +34,22 @@ export class KeptList {
         return item;
     }
 
+    /** The last one, left in; undefined where there is none. @returns {T | undefined} */
+    last(){
+        return this.count === 0 ? undefined : this.items[this.count - 1];
+    }
+
+    /** `count` of them out from the place `from`, those past them closing up.
+     * @param {number} from @param {number} count */
+    drop(from, count){
+        for (let at = from; at < this.count; at++)
+        {
+            this.items[at] = at + count < this.count ? this.items[at + count]
+                : /** @type {any} */ (null);
+        }
+        this.count -= count;
+    }
+
     /** Puts `item` at `at`, those from there on one further. @param {number} at @param {T} item */
     insert(at, item){
         for (let to = this.count++; to > at; to--)
