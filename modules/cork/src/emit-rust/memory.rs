@@ -12,7 +12,7 @@ use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_8U
 use crate::decode::{Ins, Operand, MEM, DF};
 use crate::integer::ops_of;
 use crate::plan::{reads_only, LoopPlan, READS_ONLY};
-use crate::region::{exit, lazy, local, name, Emitter, MemPlan, Pushed, RANGE};
+use crate::region::{exit, lazy, local, name, Emitter, MemPlan, Pushed};
 use crate::Why;
 
 /// The page flags: code there, a write watched for.
@@ -160,8 +160,7 @@ impl Emitter<'_> {
     /// Pushes the base of an address in the process's range, and answers its offset.
     pub fn fixed_place(&mut self, address: u32) -> u32 {
         if self.cfg.placed {
-            self.b.ranged = true;
-            self.b.get(RANGE);
+            self.push_range();
             return address;
         }
         self.b.i32(address as i32);
@@ -291,8 +290,8 @@ impl Emitter<'_> {
     /// Adds where the process's range lies, for what lies in it.
     fn add_range(&mut self) {
         if self.cfg.placed {
-            self.b.ranged = true;
-            self.b.get(RANGE).op(op::ADD);
+            self.push_range();
+            self.b.op(op::ADD);
         }
     }
 
@@ -341,7 +340,7 @@ impl Emitter<'_> {
 
     /// An operand's displacement, from the block its code lies in where it is `rip`'s; past 2^53,
     /// where the access faults, as the JavaScript's numbers round it.
-    fn whole_disp(&self, operand: &Operand) -> i64 {
+    pub fn whole_disp(&self, operand: &Operand) -> i64 {
         let block = if operand.rip() { (self.cfg.code_block as i64) << 32 } else { 0 };
         (operand.disp() + block) as f64 as i64
     }
@@ -405,9 +404,11 @@ impl Emitter<'_> {
         let delta = if self.cfg.flat || !grouped || !store && self.selected().loose() { -1 }
             else { self.plan_delta() };
         if self.in_space() && delta < 0 && (grouped || wraps) {
-            let whole = self.lazy(lazy::WHOLE);
             if !unasked {
                 self.emit_whole_address(operand);
+            }
+            let whole = self.lazy(lazy::WHOLE);
+            if !unasked {
                 self.b.set(whole);
             }
             self.emit_address(operand);
@@ -854,8 +855,7 @@ impl Emitter<'_> {
     /// Pushes the base of a place the layout fixes, in the process's range where that is placed.
     fn span_place(&mut self, at: u32) -> u32 {
         if self.cfg.placed {
-            self.b.ranged = true;
-            self.b.get(RANGE);
+            self.push_range();
         } else {
             self.b.i32(0);
         }

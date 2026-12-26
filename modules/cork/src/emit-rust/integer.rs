@@ -468,8 +468,7 @@ impl Emitter<'_> {
             }
             pushed = true;
         }
-        let block = if operand.rip() { self.cfg.code_block as i64 } else { 0 };
-        let disp = operand.disp() + (block << 32);
+        let disp = self.whole_disp(operand);
         if disp != 0 || !pushed {
             self.b.long(disp);
             if pushed {

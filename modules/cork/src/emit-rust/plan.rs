@@ -1027,7 +1027,9 @@ impl Planner<'_> {
                 self.buckets[bucket] = g;
             }
         }
-        let fixed = b < 0 && j < 0 && off & 0xffff <= 0x10000 - w.size;
+        // A frame's delta is held for a fixed address below 4 GiB alone.
+        let fixed = b < 0 && j < 0 && (self.word() == 4 || (0..1 << 32).contains(&off))
+            && off & 0xffff <= 0x10000 - w.size;
         let wanted = if self.masked { w.store || !fresh && !fixed } else { !fresh };
         if id == 0 && wanted {
             let group = self.groups[g];

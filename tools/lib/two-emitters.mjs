@@ -62,6 +62,13 @@ export function layoutsOf(bits){
             address: 'i64', entryBytes: 8 }) },
         { name: 'space, code past 4 GiB', options: {},
             layout: ownLayout({ ...space, codeBase: 2 ** 32 }) },
+        { name: 'space placed', options: {},
+            layout: placedLayout(ownLayout({ ...space, stateAt: RAM })) },
+        { name: 'space in a run placed', options: flat,
+            layout: placedLayout(sharedLayout(inRun(ownLayout({ ...space, stateAt: RAM }), RUN))) },
+        { name: 'space in a run placed, three executors', options: { ...flat, atomic: true },
+            layout: placedLayout(sharedLayout(inRun(ownLayout({ ...space, stateAt: RAM,
+                processors: 3 }), RUN))) },
     ];
 }
 

@@ -13,6 +13,7 @@ use crate::flags;
 use crate::integer::{load_of, store_of};
 use crate::memory::Options;
 use crate::region::{local, name, Emitter, Refused};
+use crate::long::HALF;
 use crate::tables::*;
 
 /// The atomic accesses, by the opcode of the 32-bit one.
@@ -31,7 +32,7 @@ pub mod atomic {
 /// Tested as a store's, and the address written: an atomic takes no displacement of its own.
 const STORED: Options = Options { through: false, store: true };
 
-type Push<'a> = &'a dyn Fn(&mut Emitter);
+pub type Push<'a> = &'a dyn Fn(&mut Emitter);
 
 fn all_bits(size: u8) -> i32 {
     match size {
@@ -43,7 +44,7 @@ fn all_bits(size: u8) -> i32 {
 
 impl Emitter<'_> {
     /// An atomic access of guest memory, of so many bytes.
-    fn atomic_guest(&mut self, kind: u8, size: u8) {
+    pub fn atomic_guest(&mut self, kind: u8, size: u8) {
         if !self.cfg.flat {
             match kind {
                 atomic::LOAD => self.framed(None, 0),
@@ -136,7 +137,7 @@ impl Emitter<'_> {
     }
 
     /// `body`'s plain accesses, indivisible against every other such: they leave no way out.
-    fn lock_held(&mut self, body: Push) {
+    pub fn lock_held(&mut self, body: Push) {
         if self.cfg.lock_word == 0 {
             body(self);
             return;
@@ -153,22 +154,33 @@ impl Emitter<'_> {
         self.atomic(atomic::STORE, 4, word);
     }
 
-    fn address_locked(&mut self, operand: &Operand, size: u8) {
+    pub fn address_locked(&mut self, operand: &Operand, size: u8) {
         self.prepare(operand, STORED);
         self.note_store(size);
     }
 
     /// Two registers as one quadword.
     fn push_pair(&mut self, high: i8, low: i8) {
-        let high = self.register(high);
-        self.b.get(high).op(op::EXTEND_U).i64(32).op(op::SHL_64);
-        let low = self.register(low);
-        self.b.get(low).op(op::EXTEND_U).op(op::OR_64);
+        let (high, low, long) = (self.register(high), self.register(low), self.is_long());
+        self.b.get(high);
+        if !long {
+            self.b.op(op::EXTEND_U);
+        }
+        self.b.i64(32).op(op::SHL_64).get(low);
+        if long {
+            self.b.long(HALF).op(op::AND_64);
+        } else {
+            self.b.op(op::EXTEND_U);
+        }
+        self.b.op(op::OR_64);
     }
 
     pub fn locked(&mut self, one: &Ins, live: bool) {
         let (dst, src, size) = (&one.ops[0], &one.ops[1], one.size);
         match one.op {
+            CMPXCHG8B => self.locked_quadword(dst, live),
+            CMPXCHG16B => self.exchange_two(one, live),
+            _ if self.is_long() => self.locked_long(one, live),
             XCHG => {
                 let (memory, register) = if dst.kind == MEM { (dst, src) } else { (src, dst) };
                 self.address_locked(memory, size);
@@ -247,7 +259,6 @@ impl Emitter<'_> {
                 self.write_own(0, size, false);
                 self.close();
             }
-            CMPXCHG8B => self.locked_quadword(dst, live),
             _ => self.refuse(Refused::NoLowering),
         }
     }
@@ -374,8 +385,13 @@ impl Emitter<'_> {
         }
         self.b.otherwise();
         let (eax, edx) = (self.register(0), self.register(2));
-        self.b.get(local::T64).op(op::WRAP).set(eax);
-        self.b.get(local::T64).i64(32).op(op::SHR_U_64).op(op::WRAP).set(edx);
+        if self.is_long() {
+            self.b.get(local::T64).long(HALF).op(op::AND_64).set(eax);
+            self.b.get(local::T64).i64(32).op(op::SHR_U_64).set(edx);
+        } else {
+            self.b.get(local::T64).op(op::WRAP).set(eax);
+            self.b.get(local::T64).i64(32).op(op::SHR_U_64).op(op::WRAP).set(edx);
+        }
         self.close();
     }
 }

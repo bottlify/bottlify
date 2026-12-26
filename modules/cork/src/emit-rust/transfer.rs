@@ -65,7 +65,8 @@ pub fn functions(arena: &mut Arena, cfg: &Config, shape: &Shape, arms: &[u32]) -
         write: &dyn Fn(&mut Own)|
     {
         let b = Body::new(arena, room, 64 + arms.len());
-        let mut one = Own { b, cfg, shape, ranged };
+        // Long mode's registers take the parameters.
+        let mut one = Own { b, cfg, shape, ranged: ranged && cfg.width.bits == 32 };
         write(&mut one);
         let made = Function::of(arena, locals, one.b);
         out.push(made);
@@ -521,7 +522,7 @@ impl Own<'_> {
         for &r in self.cfg.width.carried {
             self.load_register(self.cfg.width.slot * r as u32);
         }
-        if self.cfg.placed {
+        if self.cfg.placed && !self.is_long() {
             self.range();
         }
         self.b.return_call(self.cfg.transfer).end();

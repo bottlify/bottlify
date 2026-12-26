@@ -140,6 +140,7 @@ impl Emitter<'_> {
                 self.write_own(0, size, true);
                 self.close();
             }
+            CMPXCHG16B => self.exchange_two(one, live),
             CMPXCHG8B => {
                 self.prepare(dst, PLAIN);
                 let ram = self.cfg.ram_base;

@@ -18,14 +18,13 @@ use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, 
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
 use crate::memory::{reads_alone, stores_any};
 use crate::integer::StackRun;
-use crate::long::long_lacks;
 use crate::mmx::Mmx;
 use crate::module::Module;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
     Selected, Sources, Values, WindowPlan, looks_at_budget, moves_stack,
     reaches_host};
 use crate::shape::{guest_of, Block, Kind, Region, SITE};
-use crate::simd::SimdState;
+use crate::simd::{Aligned, SimdState};
 use crate::strings::{repeats_compare, StringLocals};
 use crate::tables::*;
 use crate::width::{LONG_SCRATCH, LONG_WIDE};
@@ -102,7 +101,9 @@ pub mod lazy {
     pub const WHOLE: usize = 21;
     /// A switch's index, where its register is written over before the jump.
     pub const SWITCH_INDEX: usize = 22;
-    pub const COUNT: usize = 23;
+    /// Where the process's range lies, read once in long mode.
+    pub const RANGE_BASE: usize = 23;
+    pub const COUNT: usize = 24;
 }
 
 /// The return stack, in the state page.
@@ -198,6 +199,8 @@ const WIDEST: i64 = 16;
 pub const PARAMS: u32 = 6;
 /// The parameter a placed function takes its process's range in.
 pub const RANGE: u32 = 5;
+/// The module's global that says the same.
+const RANGE_GLOBAL: u32 = 0;
 /// The record's locals, as the state has its words (`State`).
 const RECORD: [u32; 5] = [local::KIND, local::RES, local::OP1, local::OP2, local::CIN];
 
@@ -526,6 +529,7 @@ pub struct Emitter<'a> {
     pub streams: LoopPlan,
     pub x87: X87State,
     pub simd: SimdState,
+    pub aligned: Aligned,
     pub strings: StringLocals,
     pub mmx: Mmx,
     /// A call out of the region is a wasm call it goes on after: under the entry hash, and with
@@ -670,14 +674,6 @@ type Made<'a> = (Emitter<'a>, u32, Option<u32>);
 fn emit_formed<'a>(arena: &'a mut Arena, formed: &Region, config: Config, copied: bool)
     -> Result<Made<'a>, (Why, u32)>
 {
-    if config.width.bits == 64 {
-        let blocks = formed.blocks.items().iter();
-        let lacking = blocks.flat_map(|block| formed.code(block))
-            .find_map(|one| Some((long_lacks(one)?, one.eip)));
-        if let Some(why) = lacking {
-            return Err(why);
-        }
-    }
     let index = Index::over(arena, formed.blocks);
     let region = sites::sited(arena, formed, index);
     let is_sited = region.blocks.len() != formed.blocks.len();
@@ -1059,6 +1055,7 @@ impl<'a> Emitter<'a> {
         Emitter {
             module: Module::new(arena),
             why: (Why::Emitted, 0),
+            aligned: Aligned::new(cfg.width.regs),
             cfg,
             loose: false,
             region,
@@ -1826,10 +1823,21 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// Pushes where the process's range lies: a parameter, in long mode the module's global, whose
+    /// registers take the parameters.
+    pub fn push_range(&mut self) {
+        self.b.ranged = true;
+        if self.is_long() {
+            self.push_base(RANGE_GLOBAL, lazy::RANGE_BASE);
+        } else {
+            self.b.get(RANGE);
+        }
+    }
+
     /// Pushes where the state begins.
     pub fn push_state(&mut self) -> &mut Body {
         if self.cfg.moved {
-            self.b.get(RANGE);
+            self.push_range();
         } else if self.cfg.shared {
             self.push_base(self.cfg.state_global, lazy::STATE_BASE);
         } else {
@@ -1841,7 +1849,7 @@ impl<'a> Emitter<'a> {
     /// Pushes where the tables begin.
     pub fn at_tables(&mut self) -> &mut Body {
         if self.cfg.moved {
-            self.b.get(RANGE);
+            self.push_range();
         } else if self.cfg.shared {
             self.push_base(self.cfg.tables_global, lazy::TABLES_BASE);
         } else {
@@ -1950,15 +1958,18 @@ impl<'a> Emitter<'a> {
     fn prologue(&mut self) {
         let used = self.cfg.used + (self.region.entry.wrapping_mul(0x9e3779b1) >> 14);
         let placed = self.cfg.placed;
-        self.b.ranged |= placed;
         let offset = if placed { used } else { 0 };
-        let base = |b: &mut Body| {
-            if placed { b.get(RANGE) } else { b.i32(used as i32) };
+        let base = |e: &mut Self| {
+            if placed {
+                e.push_range();
+            } else {
+                e.b.i32(used as i32);
+            }
         };
-        base(&mut self.b);
+        base(self);
         self.b.at(LOAD_8U, offset).i32(1).op(op::AND).op(op::EQZ).when(EMPTY);
-        base(&mut self.b);
-        base(&mut self.b);
+        base(self);
+        base(self);
         self.b.at(LOAD_8U, offset).i32(1).op(op::OR).at(STORE_8, offset).end();
         self.b.i32(1).global_set(self.cfg.entered);
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
@@ -2214,7 +2225,7 @@ impl<'a> Emitter<'a> {
 
     fn fill_bases(&mut self) {
         self.bases_held = true;
-        for (which, global) in [(lazy::STATE_BASE, self.cfg.state_global),
+        for (which, global) in [(lazy::RANGE_BASE, RANGE_GLOBAL), (lazy::STATE_BASE, self.cfg.state_global),
             (lazy::TABLES_BASE, self.cfg.tables_global)] {
             if self.lazy[which] >= 0 {
                 self.b.global_get(global).set(self.lazy[which] as u32);
@@ -3715,6 +3726,12 @@ impl<'a> Emitter<'a> {
         let counted = self.instructions;
         self.emit_instructions(block, index, MemPlan::Loop);
         let turn = self.block_retired;
+        if turn != block.count as i32 {
+            // An access that always faults left on the way: charged less than its bound was made
+            // for, a turn would run past the pages the test cleared.
+            self.nope(Why::Shape, block.start as u32);
+            return;
+        }
         if paired {
             self.push_branch_condition(block);
             self.open_if(name::ANY, EMPTY);
@@ -3891,6 +3908,9 @@ impl<'a> Emitter<'a> {
         }
         self.stack_run = None;
         self.forget_lows();
+        if self.is_long() {
+            self.aligned = Aligned::new(self.cfg.width.regs);
+        }
         self.start_bytes(index);
         if self.stack_proofs[index] && !self.stack_rebased {
             self.load_stack_delta();
@@ -3980,7 +4000,7 @@ impl<'a> Emitter<'a> {
                 self.open_guard(name::ANY);
                 self.exit_at(one.eip as u64 + one.length as u64, exit::UNTRANSLATED, RARE);
                 self.close();
-            } else if self.cfg.space_bits > 32 && self.cfg.loose && moves_stack_anywhere(&one) {
+            } else if self.cfg.space_bits > 32 && self.loose && moves_stack_anywhere(&one) {
                 // Accesses through rsp go untested only while the stack is below 4 GiB: one moved
                 // past it leaves, and the runtime tests stacks from then on.
                 let esp = self.register(4);

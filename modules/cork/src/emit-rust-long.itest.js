@@ -12,14 +12,15 @@
 
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { HOSTS, layoutsOf } from '../../../tools/lib/two-emitters.mjs';
+import { HOSTS, JOB_KINDS, layoutsOf } from '../../../tools/lib/two-emitters.mjs';
 import { MODE_64 } from './decode/decoder.js';
 import { emitFirstBy } from './emit/region.js';
 import { loadRustEmitter } from './emit-rust-file.js';
 import { rustEmitter } from './emit-rust-told.js';
+import { RUNTIME_HELPERS, fingerprint } from './helpers.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
-import { TABLE_FORMS } from './testing/integer-programs.js';
+import { MMX_OPS, TABLE_FORMS, VECTOR_OPS } from './testing/integer-programs.js';
 import { random } from './testing/sequences.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
@@ -29,26 +30,36 @@ const memory = new WebAssembly.Memory({ initial: PAGES, maximum: PAGES, shared: 
 const CODE_AT = 0x80000;
 /** The Rust has no code for a memory64. */
 const LAYOUTS = layoutsOf(64).filter(({ name })=>name !== 'memory64');
+/** What is asked of a region besides, but for a job whose bytes changed. */
+const JOBS = JOB_KINDS.filter(job=>job !== null);
 const OPTIONS = { hash: true, callReturn: true };
 
 before(placeTestWorkspace);
 
 /**
  * How many of the programs the Rust emits, all the same as the JavaScript does; why it leaves the
- * others, and the operations each is of.
+ * others, and the operations each is of, its first one's or all.
  * @param {Iterable<number[]>} programs
+ * @param {{ jobs?: any[], all?: boolean, atomic?: boolean, helpers?: any[],
+ *     held?: Map<number, number> }} [how]  jobs: what is asked besides, by turns; held: the bytes
+ *     beside the program
  */
-function compared(programs){
+function compared(programs, { jobs = [{ entryTop: 0, copies: true }], all = false, atomic,
+    helpers, held } = {})
+{
     const { emitter, told } = rustEmitter(memory, 1024, MODULE);
     /** @type {Map<string, Set<string>>} */
     const left = new Map();
     /** @type {Set<string>} */
     const taken = new Set();
-    let same = 0, met = 0;
+    let same = 0;
+    // What each is emitted under is drawn, so that no layout goes with one stack or host alone.
+    const next = random(1);
+    const oneOf = (/** @type {readonly any[]} */ list)=>list[Math.floor(next() * list.length)];
     for (const code of programs)
     {
-        const region = formRegion(address=>code[address - CODE_AT] ?? 0xf4, CODE_AT,
-            { mode: MODE_64 });
+        const region = formRegion(address=>code[address - CODE_AT] ?? held?.get(address)
+            ?? 0xf4, CODE_AT, { mode: MODE_64, ...helpers === undefined ? {} : { helpers } });
         // A branch back has its target's block before its own.
         const first = region.blocks.flatMap(({ instructions })=>instructions)
             .find(({ eip })=>eip === CODE_AT);
@@ -56,12 +67,15 @@ function compared(programs){
         {
             continue;
         }
-        const number = met++;
-        const { layout, options } = LAYOUTS[number % LAYOUTS.length];
+        const { name: under, layout, options } = oneOf(LAYOUTS);
+        const job = oneOf(jobs);
+        const { features } = oneOf(HOSTS);
+        const looseStacks = oneOf([true, false]);
         const emitted = (/** @type {any} */ by)=>{
             emitFirstBy(by);
-            const { module, rows } = emitBatch([{ region, entryTop: 0, copies: true }], layout,
-                HOSTS[0].features, { ...OPTIONS, looseStacks: number % 2 === 0, ...options });
+            const { module, rows } = emitBatch([{ region, ...job }], layout, features, {
+                ...OPTIONS, looseStacks, ...options,
+                ...atomic === undefined ? {} : { atomic } });
             emitFirstBy(null);
             return { module: Buffer.from(module), rows: structuredClone(rows) };
         };
@@ -73,10 +87,12 @@ function compared(programs){
             continue;
         }
         const wanted = emitted(null);
-        const name = Buffer.from(code).toString('hex');
+        const name = `${Buffer.from(code).toString('hex')}, ${under}, ${JSON.stringify(
+            { ...job, ...features, looseStacks })}`;
         assert.ok(got.module.equals(wanted.module), `${name}: the module`);
         assert.deepEqual(got.rows, wanted.rows, `${name}: the rows`);
-        taken.add(first.op);
+        (all ? region.blocks.flatMap(({ instructions })=>instructions) : [first])
+            .forEach(({ op })=>taken.add(op));
         same++;
     }
     return { same, left, taken };
@@ -106,14 +122,15 @@ function *everyForm(){
     }
 }
 
-/** What waits: the vectors' piece, whose registers are eight still. */
-const WAITS = /^long mode: x87 and vectors$/;
+/** Of the vectors' and MMX's, those with no form between registers, and those left in long mode. */
+const REACH_MEMORY = new Set(['movntps', 'movntpd', 'movntdq', 'movntq', 'lddqu', 'ldmxcsr',
+    'stmxcsr', 'maskmovq', 'maskmovdqu', 'movntdqa', 'movlpd', 'movhpd']);
 
 test('each form of the decoder\'s tables between long mode\'s registers: the same', t=>{
     const { same, left, taken } = compared(everyForm());
     t.diagnostic(`${same} the same; ${[...left].map(([why, ops])=>`${why}: ${ops.size}`).join()}`);
-    assert.deepEqual([...left.keys()].filter(why=>!WAITS.test(why)), []);
-    // Of the integers none is left.
+    assert.deepEqual([...left.keys()], []);
+    // Of the integers none is left where it reaches no memory.
     for (const op of ['mov', 'movzx', 'movsx', 'movsxd', 'add', 'adc', 'sub', 'sbb', 'cmp',
         'and', 'or', 'xor', 'test', 'inc', 'dec', 'neg', 'not', 'shl', 'shr', 'sar', 'rol', 'ror',
         'rcl', 'rcr', 'shld', 'shrd', 'imul', 'mul', 'div', 'idiv', 'xchg', 'xadd', 'cmpxchg',
@@ -123,6 +140,61 @@ test('each form of the decoder\'s tables between long mode\'s registers: the sam
     {
         assert.ok(taken.has(op), `${op} was never taken`);
     }
+    // Nor of the vectors and MMX.
+    assert.deepEqual([...VECTOR_OPS, ...MMX_OPS].filter(op=>!taken.has(op)
+        && !REACH_MEMORY.has(op)), []);
+});
+
+/** What works on the low lanes, held apart from their vectors, and what they are compared by. */
+const LOW = /^(mov[sa]|mov[dq]|add|sub|mul|div|sqrt|max|min|cvt|u?comis)/;
+const VECTORS = TABLE_FORMS.filter(({ op })=>VECTOR_OPS.includes(op));
+const LANES = VECTORS.filter(({ op })=>LOW.test(op));
+const PACKED = TABLE_FORMS.filter(({ op })=>MMX_OPS.includes(op));
+
+/** The second byte of those that take an immediate. */
+const IMMEDIATE = new Set([0x3a, 0x70, 0x71, 0x72, 0x73, 0xc2, 0xc4, 0xc5, 0xc6]);
+
+/** One after another between registers, at random: SSE's, MMX's, the x87's, and branches over the
+ * next that read a compare's flags, or an integer's. @param {number} seed */
+function vectorProgram(seed){
+    const next = random(seed);
+    const below = (/** @type {number} */ n)=>Math.floor(next() * n);
+    const [x87, mmx] = [seed % 3 === 0 ? 0.4 : 0, seed % 4 === 0 ? 0.4 : 0];
+    const code = [];
+    for (let left = 2 + below(24); left > 0; left--)
+    {
+        const kind = next();
+        if (kind < x87)
+        {
+            code.push(0xd8 + below(8), 0xc0 + below(64));
+            continue;
+        }
+        const from = kind < x87 + mmx ? PACKED : below(3) > 0 ? LANES : VECTORS;
+        const { prefix = [], bytes, row } = from[below(from.length)];
+        const rex = below(3) > 0 ? [0x40 | below(16)] : [];
+        code.push(...prefix, ...rex, ...bytes, 0xc0 | (row < 0 ? below(8) : row) << 3 | below(8));
+        if (IMMEDIATE.has(bytes[1]))
+        {
+            code.push(below(256));
+        }
+        if (below(4) === 0)
+        {
+            code.push(...[[0x0f, 0x2e, 0xc1], [0x66, 0x41, 0x0f, 0x2f, 0xd0], [0x48, 0x39, 0xc8],
+                [0xdb, 0xf1]][below(4)], ...below(2) === 0 ? [0x90] : [], 0x70 | below(16), 1,
+            0x90);
+        }
+    }
+    return code;
+}
+
+test('seeded programs of vectors, MMX and the x87 between registers: taken, and the same', t=>{
+    const { same, left, taken } = compared(Array.from({ length: 3000 },
+        (_, seed)=>vectorProgram(seed + 1)), { jobs: JOBS, all: true });
+    t.diagnostic(`${same} the same, of ${taken.size} operations; ${[...left.keys()].join()}`);
+    // A few bytes that an immediate was not told of are read as an access.
+    assert.deepEqual([...left.keys()].filter(why=>why !== 'long mode: accesses'), []);
+    assert.ok(same > 2800, `${same} the same`);
+    assert.ok(taken.size > 200, `${taken.size} operations met`);
 });
 
 test('an address taken, however it is reached and at each size: the same', ()=>{
@@ -134,6 +206,126 @@ test('an address taken, however it is reached and at each size: the same', ()=>{
     const { same, left } = compared(programs);
     assert.deepEqual([same, [...left.keys()]], [programs.length, []]);
 });
+
+/** [rbx], [rsp + 8], [r9 + r8 * 4 + 0x1234], an address, rip's, and gs:[rbx]: the prefix, REX's
+ * bits, the modrm without its middle field, and the rest. */
+const PLACES = [{ modrm: 0x03 }, { modrm: 0x44, rest: [0x24, 8] },
+    { rex: 0x43, modrm: 0x84, rest: [0x81, 0x34, 0x12, 0, 0] },
+    { modrm: 0x04, rest: [0x25, 0, 0x20, 0x40, 0] }, { modrm: 0x05, rest: [0x10, 0, 0, 0] },
+    { prefix: [0x65], modrm: 0x03 }];
+/** Nothing after that reads a flag, then what does: `pushfq` and `adc`. */
+const READERS = [[0x31, 0xd2], [0x9c], [0x83, 0xd2, 0]];
+
+/** An instruction on each place, under each size. @param {number[]} opcode @param {number} middle
+ * @param {number[]} after @param {number[]} [first]  the prefix that names it */
+function *placed(opcode, middle, after, first = []){
+    for (const { prefix = [], rex = 0, modrm, rest = [] } of PLACES)
+    {
+        for (const size of [0, 0x48, 0x44, 0x66])
+        {
+            const own = size === 0x66 ? 0 : size;
+            yield [...size === 0x66 ? [0x66] : [], ...prefix, ...first,
+                ...rex | own ? [rex | own] : [], ...opcode, modrm | middle << 3, ...rest, ...after];
+        }
+    }
+}
+
+test('each form of the tables on a place in memory: the same', t=>{
+    function *programs(){
+        for (const { prefix = [], bytes, row } of TABLE_FORMS)
+        {
+            for (const middle of row < 0 ? [0, 2] : [row])
+            {
+                // Twice, as what the first tested the second may be let through by.
+                for (const one of placed(bytes, middle, [1, 0, 0, 0], prefix))
+                {
+                    yield one;
+                    yield [...one.slice(0, -3), ...one];
+                }
+            }
+        }
+        for (let escape = 0xd8; escape < 0xe0; escape++)
+        {
+            for (let middle = 0; middle < 8; middle++)
+            {
+                yield *placed([escape], middle, []);
+            }
+        }
+    }
+    const { same, left } = compared(programs(), { jobs: JOBS });
+    t.diagnostic(`${same} the same; ${[...left].map(([why, ops])=>`${why}: ${ops.size}`).join()}`);
+    assert.deepEqual([...left.keys()], []);
+});
+
+test('sixteen bytes on their boundary, tested once while what they are reached by is known', ()=>{
+    // movaps xmm0, [rbx + n]; then rbx moved so far, or written; then another by it.
+    const moves = [[], [0x48, 0x83, 0xc3, 0x20], [0x48, 0x83, 0xc3, 8], [0x48, 0xff, 0xc3],
+        [0x48, 0x89, 0xc3], [0x48, 0x8d, 0x5b, 0x10], [0x53, 0x5b]];
+    const { left } = compared(moves.flatMap(move=>[0, 8, 0x10].flatMap(from=>[0, 8, 0x30].map(to=>
+        [0x0f, 0x28, 0x43, from, ...move, 0x66, 0x0f, 0xfe, 0x4b, to]))));
+    assert.deepEqual([...left.keys()], []);
+});
+
+test('each locked instruction, by width, place and flags read: the same', ()=>{
+    /** By its opcode, the modrm's middle field and what follows.
+     * @type {[number[], number, number[]][]} */
+    const forms = [...[0, 1, 2, 3, 4, 5, 6].flatMap(op=>/** @type {any} */ ([[[op * 8 + 1], 1, []],
+        [[op * 8], 6, []], [[0x83], op, [5]], [[0x80], op, [0x85]]])),
+    ...[0, 1].flatMap(op=>/** @type {any} */ ([[[0xff], op, []], [[0xfe], op, []]])),
+    ...[2, 3].flatMap(op=>/** @type {any} */ ([[[0xf7], op, []], [[0xf6], op, []]])),
+    ...[[0x87], [0x0f, 0xc1], [0x0f, 0xb1]].flatMap(op=>[1, 6].flatMap(middle=>
+        /** @type {any} */ ([[op, middle, []],
+            [[...op.slice(0, -1), op[op.length - 1] - 1], middle, []]]))),
+    ...[5, 6, 7].flatMap(op=>/** @type {any} */ ([[[0x0f, 0x83 + op * 8], 1, []],
+        [[0x0f, 0xba], op, [0x2d]]])),
+    [[0x0f, 0xc7], 1, []]];
+    function *programs(){
+        for (const [opcode, middle, after] of forms)
+        {
+            for (const one of placed(opcode, middle, after))
+            {
+                for (const reader of READERS)
+                {
+                    yield [0xf0, ...one, ...reader];
+                }
+            }
+        }
+    }
+    for (const atomic of [true, false])
+    {
+        const { left } = compared(programs(), { atomic });
+        assert.deepEqual([...left.keys()], []);
+    }
+});
+
+test('each routine of a 64-bit runtime a call is made as, called and through an import: the same',
+    ()=>{
+        const FUNCTION = 0x90000, SLOT = 0x91000;
+        const dword = (/** @type {number} */ value)=>[0, 8, 16, 24].map(by=>value >>> by & 255);
+        const kinds = new Map(RUNTIME_HELPERS.filter(({ bits })=>bits === 64)
+            .map(helper=>[helper.does, helper]));
+        assert.ok(kinds.size > 6);
+        for (const [does, helper] of kinds)
+        {
+            for (const word of helper.word === undefined ? [0] : [0x404010, 0x404ffc, 0x7ffffff0])
+            {
+                const body = [0x90, 0x90, ...dword(word), ...Buffer.from(String(does)), 0xc3];
+                const known = { name: helper.name, does, bits: helper.bits, length: body.length,
+                    hash: fingerprint(at=>body[at], 0, body.length),
+                    ...helper.word === undefined ? {} : { word: 2 } };
+                const held = new Map([...body.map((byte, k)=>/** @type {const} */ (
+                    [FUNCTION + k, byte])), ...[...dword(FUNCTION), 0, 0, 0, 0].map((byte, k)=>
+                    /** @type {const} */ ([SLOT + k, byte]))]);
+                const ways = [[0xe8, ...dword(FUNCTION - CODE_AT - 5)],
+                    [0xff, 0x15, ...dword(SLOT - CODE_AT - 6)]];
+                const { left, taken } = compared(ways.map(way=>[...way, 0x48, 0x01, 0xc8, 0xc3]),
+                    { held, helpers: [known], jobs: JOBS });
+                assert.deepEqual([...left.keys()], [], does);
+                assert.ok(taken.has('crt') || [...left.values()].some(ops=>ops.has('crt')),
+                    `${does}: not formed`);
+            }
+        }
+    });
 
 /** Instructions of a memory operand: their bytes before it, its row, or 1 for a register's, and the
  * immediate past it. @type {[number[], number, number[]][]} */
@@ -244,9 +436,9 @@ function *everyLoop(){
             {
                 for (const [at, ...past] of [[0x0c], [0x4c, 5]])
                 {
-                    // Once for each layout.
-                    yield *LAYOUTS.map(()=>back([0x0f, 0xb6, at, 0x06, ...past, 0x88, at, 0x07,
-                        ...past, ...kept, ...step, 0x48, 0x39, last]));
+                    const turn = [0x0f, 0xb6, at, 0x06, ...past, 0x88, at, 0x07, ...past, ...kept,
+                        ...step, 0x48, 0x39, last];
+                    yield *Array.from({ length: 6 }, ()=>back(turn));
                 }
             }
         }
@@ -258,6 +450,18 @@ test('loops whose accesses are tested for many turns at once: the same', t=>{
     t.diagnostic(`${same} the same`);
     assert.deepEqual([...left.keys()], []);
     assert.ok(same >= LOOPS, `${same} loops`);
+});
+
+test('a loop that stores where no program reaches is left by both', ()=>{
+    // mov [rdi], eax; mov [0xffffffff80000000], eax; add rdi, 4; cmp rdi, rdx; jne back.
+    const code = [0x89, 0x07, 0x89, 0x04, 0x25, 0, 0, 0, 0x80, 0x48, 0x83, 0xc7, 4, 0x48, 0x39,
+        0xd7, 0x75, 0xee];
+    const { same, left } = compared([code]);
+    assert.deepEqual([same, [...left.keys()]], [0, ['shape']]);
+    const region = formRegion(address=>code[address - CODE_AT] ?? 0xf4, CODE_AT, { mode: MODE_64 });
+    const { rows } = emitBatch([{ region, entryTop: 0, copies: true }], LAYOUTS[0].layout,
+        HOSTS[0].features, OPTIONS);
+    assert.match(rows.text.join(), /unchecked turn charges/);
 });
 
 /** What sets the flags, each way the record keeps them. */
