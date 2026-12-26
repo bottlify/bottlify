@@ -63,7 +63,7 @@ const CUT = {
     engine: [[/^make commands\.js/, 3], [/drawnStreams /, 3], [/commandObjects /, 4],
         [/unwrap replay\.js/, 3], [/shipPending /, 3], [/namedRange /, 3],
         [/keep drawn\.js/, 3], [/scanIndices /, 3], [/lendWhole /, 3]],
-    worker: [[/samplerEntriesOf /, 3], [/samplerBindingsOf /, 3], [/overTaken /, 3],
+    worker: [[/bindingSetOf /, 3], [/^of binding-sets/, 3], [/bindBlocks /, 3], [/samplerBindingsOf /, 3], [/overTaken /, 3],
         [/takenView /, 3], [/copyOf in-place/, 3], [/writtenSpans /, 8], [/value wire\.js/, 3],
         [/^make commands\.js/, 3], [/^blockFor /, 3], [/countLighting /, 3], [/formatsOf /, 3],
         [/extraSurfacesOf /, 3], [/prepareProgram /, 3], [/bufferFor /, 3],

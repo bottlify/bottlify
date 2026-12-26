@@ -11,7 +11,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { machine, piece } from '../testing/seeded-pieces.js';
+import { createMemory } from '@bottlify/cellar';
+import { machine, piece, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
 import { memoryTranslationStore } from './cache.js';
 
 const COUNT = 240;
@@ -119,6 +120,47 @@ test('new code that never stops coming puts a relink off no longer than its wait
         await m.runtime.flush();
     }
 });
+
+for (const [translators, emitRust] of /** @type {const} */ (
+    [[1, false], [2, false], [1, true], [2, true]]))
+{
+    test(`a relink that is due begins while new code is out, with ${translators} to make it`
+        + `, emitRust ${emitRust}`,
+    { timeout: 120000 }, async()=>{
+        // Asked for at once: something waits whenever a translator is free, as one is while
+        // the engine compiles the batch it answered.
+        const count = 600;
+        const m = machine({ worker: true, translators, batchRegions: 8, maxBatchRegions: 8,
+            relinkAfter: 100, relinkQuiet: 0, relinkUnrun: true, relinkPauseMs: 0,
+            emitRust, run: await createMemory({ memory: { hot: 2 ** 26 }, threads: 4 }) },
+        { shared: true, now: ()=>performance.now() });
+        try
+        {
+            const starts = Array.from({ length: count }, (_, i)=>0x100000 + i * 0x200);
+            starts.forEach(start=>m.write(start, piece(start, 40, 3).code));
+            // Of a layout with no run the Rust makes code that reads the frame table.
+            emitRust && m.runtime.runLeft?.();
+            await untilTranslatorsLoaded(m, translators);
+            starts.forEach(start=>m.runtime.noteHot(start, 0, 2));
+            const figures = ()=>/** @type {any} */ (m.runtime.diagnostics());
+            const missing = ()=>starts.filter(start=>m.runtime.entryOf(start) < 0).length;
+            let most = 0;
+            while (missing() > 0)
+            {
+                await m.runtime.translatePending();
+                await new Promise(resolve=>setTimeout(resolve, 1));
+                most = Math.max(most, figures().heldModules);
+            }
+            assert.equal(figures().emitters?.taken.regions > 0, emitRust !== false);
+            assert.ok(figures().relinks > 1, `${figures().relinks} relinks`);
+            assert.ok(most < count / 8 / 2, `${most} modules held at once`);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+}
 
 test('with no store too what was never entered goes as a relink begins, and made again as the'
     + ' program comes to it brings no other', async()=>{

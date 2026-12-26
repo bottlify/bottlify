@@ -1371,13 +1371,13 @@ export function createDirect3D9Seam(
             // may have set since the device last looked.
             /** @param {any} block */
             Capture: block=>{
-                shadowOf(owners.get(block))?.sync();
+                shadowOf(owners.get(block))?.sync('StateBlock.Capture');
                 return block.Capture();
             },
             /** @param {any} block */
             Apply: block=>{
                 const shadow = shadowOf(owners.get(block));
-                shadow?.sync();
+                shadow?.sync('StateBlock.Apply');
                 const hr = block.Apply();
                 // What the block holds is all it changed, and the getters in
                 // the guest read only these of it.

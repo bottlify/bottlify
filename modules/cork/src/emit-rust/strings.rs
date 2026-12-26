@@ -144,9 +144,6 @@ fn indexed_copy(code: &[Ins]) -> Option<IndexedCopy> {
     Some(IndexedCopy { index, step: if step.op == ADD { 1 } else { -1 }, value, copy, compared, end })
 }
 
-const COPY: [u8; 4] = [0xfc, 0x0a, 0, 0];
-const FILL: [u8; 3] = [0xfc, 0x0b, 0];
-
 impl Emitter<'_> {
     fn string_local(&mut self, of: impl Fn(&mut StringLocals) -> &mut i32) -> u32 {
         if *of(&mut self.strings) < 0 {
@@ -164,7 +161,7 @@ impl Emitter<'_> {
         if let Some(held) = self.strings.deltas[..count].iter().find(|held| held.0 == pointer) {
             return held.1;
         }
-        let made = self.new_local(I32);
+        let made = self.new_local(self.cfg.delta_type());
         self.strings.deltas[count] = (pointer, made);
         self.strings.pointers += 1;
         made
@@ -180,8 +177,11 @@ impl Emitter<'_> {
         self.b.get(pointer);
         self.frame_slot();
         self.load_mmu();
-        self.b.tee(entry).i32(AWAY).op(op::AND);
-        self.b.get(entry).i32(!0xffff).op(op::AND).set(entry);
+        self.b.tee(entry);
+        self.entry_low();
+        self.b.i32(AWAY).op(op::AND).get(entry);
+        self.mask_entry();
+        self.b.set(entry);
     }
 
     /// The same for the bytes from it on: whether a frame they reach is away or lies elsewhere.
@@ -197,10 +197,16 @@ impl Emitter<'_> {
         self.b.get(pointer).get(bytes).op(op::ADD).i32(1).op(op::SUB).i32(16).op(op::SHR_U).set(last);
         self.b.block(EMPTY).loops();
         self.b.get(at).get(last).op(op::GE_U).br_if(1);
-        self.b.get(at).i32(1).op(op::ADD).tee(at).i32(2).op(op::SHL);
+        self.b.get(at).i32(1).op(op::ADD).tee(at);
+        self.entry_place();
         self.load_mmu();
         let entry = self.pointer_delta(pointer);
-        self.b.get(entry).op(op::XOR).i32(!0xffff | AWAY).op(op::AND);
+        self.b.get(entry);
+        if self.cfg.memory64 {
+            self.b.op(op::XOR_64).i64(!0xffff | AWAY).op(op::AND_64).i64(0).op(op::NE_64);
+        } else {
+            self.b.op(op::XOR).i32(!0xffff | AWAY).op(op::AND);
+        }
         self.b.get(away).op(op::OR).tee(away).op(op::EQZ).br_if(0);
         self.b.end().end().get(away);
     }
@@ -226,7 +232,11 @@ impl Emitter<'_> {
                 self.placed_in(pointer);
             }
         }
-        self.b.op(op::SUB);
+        if self.cfg.memory64 {
+            self.b.op(op::SUB_64).op(op::WRAP);
+        } else {
+            self.b.op(op::SUB);
+        }
     }
 
     // --- The instructions.
@@ -514,7 +524,7 @@ impl Emitter<'_> {
         if movs {
             self.lowest(edi, size);
             self.lowest(esi, size);
-            self.b.get(local::T1).raw(&COPY);
+            self.b.get(local::T1).copy_bytes();
         } else {
             // One byte repeated is a fill; any other value goes an element at a time.
             let lanes = [1, 0x0101, 0x01010101][shift as usize];
@@ -523,7 +533,7 @@ impl Emitter<'_> {
             self.b.op(op::EQ);
             self.open_if(name::ANY, EMPTY);
             self.lowest(edi, size);
-            self.b.get(eax).get(local::T1).raw(&FILL).otherwise();
+            self.b.get(eax).get(local::T1).fill_bytes().otherwise();
             self.lowest(edi, size);
             self.b.tee(local::ADDR).get(local::T1).op(op::ADD).set(local::PFLAGS);
             self.open_loop(name::STRING_WORDS);
@@ -560,44 +570,46 @@ impl Emitter<'_> {
         }
         self.b.i64(32).op(op::SHR_U_64).op(op::EQZ_64);
         self.open_if(name::ANY, EMPTY);
-        for &(pointer, low) in sides {
-            self.b.get(pointer).op(op::WRAP).set(low);
-        }
-        self.b.get(step).i64(size).op(op::EQ_64).set(local::T2);
-        self.b.get(rcx).i64(PAGE).get(rcx).i64(PAGE).op(op::LT_U_64).op(op::SELECT).op(op::WRAP)
-            .set(local::T0);
-        for &(_, low) in sides {
-            self.bulk_room(size, low);
-        }
-        self.b.get(local::T0).i32(shift).op(op::SHL).set(local::T1).get(local::T0).i32(0)
-            .op(op::NE);
-        self.page_clear(to, self.cfg.shut | STORE_FLAGS);
-        self.b.op(op::AND);
-        if movs {
-            self.page_clear(from, self.cfg.shut);
-            self.b.op(op::AND);
-            self.apart(to, from, size);
-            self.b.op(op::AND);
-        } else {
-            let ones = u64::MAX >> (64 - 8 * size);
-            self.b.get(rax).i64(0xff).op(op::AND_64).long((ones / 255) as i64).op(op::MUL_64)
-                .get(rax).long(ones as i64).op(op::AND_64).op(op::EQ_64).op(op::AND);
-        }
-        self.open_if(name::ANY, EMPTY);
-        self.lowest(to, size);
-        if movs {
-            self.lowest(from, size);
-            self.b.get(local::T1).raw(&COPY);
-        } else {
-            self.b.get(rax).op(op::WRAP).get(local::T1).raw(&FILL);
-        }
-        for &(pointer, _) in sides {
-            self.b.get(pointer).get(local::T0).op(op::EXTEND_U).get(step).op(op::MUL_64)
-                .op(op::ADD_64).set(pointer);
-        }
-        self.b.get(rcx).get(local::T0).op(op::EXTEND_U).op(op::SUB_64).set(rcx);
-        self.ran_bulk();
-        self.close();
+        self.below_four(|e| {
+            for &(pointer, low) in sides {
+                e.b.get(pointer).op(op::WRAP).set(low);
+            }
+            e.b.get(step).i64(size).op(op::EQ_64).set(local::T2);
+            e.b.get(rcx).i64(PAGE).get(rcx).i64(PAGE).op(op::LT_U_64).op(op::SELECT).op(op::WRAP)
+                .set(local::T0);
+            for &(_, low) in sides {
+                e.bulk_room(size, low);
+            }
+            e.b.get(local::T0).i32(shift).op(op::SHL).set(local::T1).get(local::T0).i32(0)
+                .op(op::NE);
+            e.page_clear(to, e.cfg.shut | STORE_FLAGS);
+            e.b.op(op::AND);
+            if movs {
+                e.page_clear(from, e.cfg.shut);
+                e.b.op(op::AND);
+                e.apart(to, from, size);
+                e.b.op(op::AND);
+            } else {
+                let ones = u64::MAX >> (64 - 8 * size);
+                e.b.get(rax).i64(0xff).op(op::AND_64).long((ones / 255) as i64).op(op::MUL_64)
+                    .get(rax).long(ones as i64).op(op::AND_64).op(op::EQ_64).op(op::AND);
+            }
+            e.open_if(name::ANY, EMPTY);
+            e.lowest(to, size);
+            if movs {
+                e.lowest(from, size);
+                e.b.get(local::T1).copy_bytes();
+            } else {
+                e.b.get(rax).op(op::WRAP).get(local::T1).fill_bytes();
+            }
+            for &(pointer, _) in sides {
+                e.b.get(pointer).get(local::T0).op(op::EXTEND_U).get(step).op(op::MUL_64)
+                    .op(op::ADD_64).set(pointer);
+            }
+            e.b.get(rcx).get(local::T0).op(op::EXTEND_U).op(op::SUB_64).set(rcx);
+            e.ran_bulk();
+            e.close();
+        });
         self.close();
     }
 
@@ -856,14 +868,16 @@ impl Emitter<'_> {
         self.range_flags(to, turns);
         self.b.i32(self.cfg.shut | STORE_FLAGS).op(op::AND).op(op::OR);
         self.branch_if(name::COPY_LOOP);
-        self.take_frames(from, turns);
-        self.take_frames(to, turns);
-        self.b.op(op::OR);
-        self.lead_of(to, from);
-        self.b.get(turns).op(op::ADD).i32(1).op(op::SUB).get(turns).i32(1).op(op::SHL).i32(1)
-            .op(op::SUB).op(op::LT_U).op(op::OR);
-        self.branch_if(name::COPY_LOOP);
-        self.copy_run([to, from], turns, offset, left, 1);
+        self.below_four(|e| {
+            e.take_frames(from, turns);
+            e.take_frames(to, turns);
+            e.b.op(op::OR);
+            e.lead_of(to, from);
+            e.b.get(turns).op(op::ADD).i32(1).op(op::SUB).get(turns).i32(1).op(op::SHL).i32(1)
+                .op(op::SUB).op(op::LT_U).op(op::OR);
+            e.branch_if(name::COPY_LOOP);
+            e.copy_run([to, from], turns, offset, left, 1);
+        });
         // The registers as the last turn leaves them.
         if copy.copy != copy.value {
             self.b.get(from);

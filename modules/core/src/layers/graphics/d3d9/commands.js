@@ -15,7 +15,7 @@
 import { IDIRECT3DDEVICE9_SLOTS } from './interfaces.js';
 import {
     BUFFER_COMMANDS, BUFFER_SLOTS, SHARED_COMMANDS, TEXTURE_COMMANDS, TEXTURE_SLOTS, commandSet,
-    rectIn,
+    argAt, rectIn, vectorAt,
 } from '../d3d8/commands.js';
 import { DRAW } from '../seam/block.js';
 import { D3DERR_INVALIDCALL } from './constants.js';
@@ -34,7 +34,8 @@ const D3DUSAGE_DEPTHSTENCIL = 0x2;
  */
 const constants = (name, kind, width, most)=>({
     args: 3, pointer: 1, count: { arg: 2, shift: width === 1 ? 2 : 4, most }, span: 0,
-    make: (d, c)=>d[name](c.arg(0), c.first(kind, c.arg(2) * width), c.arg(2)),
+    play: (d, w, at)=>d[name](argAt(w, at),
+        vectorAt(w, at + 3, kind, argAt(w, at + 2) * width), argAt(w, at + 2)),
 });
 
 /**
@@ -57,7 +58,8 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
         make: (d, c)=>d.SetTexture(c.arg(0), c.object()) },
     // D3DSAMP_ADDRESSU to D3DSAMP_DMAPOFFSET: any other type is refused.
     SetSamplerState: { args: 3, within: [{ arg: 1, ranges: [[1, 13]] }],
-        make: (d, c)=>d.SetSamplerState(c.arg(0), c.arg(1), c.arg(2)) },
+        play: (d, w, at)=>d.SetSamplerState(argAt(w, at), argAt(w, at + 1),
+            argAt(w, at + 2)) },
     SetStreamSource: { args: 4, objects: [1], within: [{ arg: 0, ranges: [[0, 15]] }],
         make: (d, c)=>d.SetStreamSource(c.arg(0), c.object(), c.arg(2), c.arg(3)) },
     SetIndices: { args: 1, objects: [0], make: (d, c)=>d.SetIndices(c.object()) },
@@ -107,8 +109,8 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
     DrawIndexedPrimitive: { args: 6, draws: true, fresh: true,
         within: [{ arg: 0, ranges: [[1, 6]] }, { arg: 5, ranges: [[1, 0xffffffff]] }],
         needs: DRAW.SCENE | DRAW.DECLARED | DRAW.STREAM | DRAW.INDEXED,
-        make: (d, c)=>d.DrawIndexedPrimitive(c.arg(0), c.arg(1) | 0, c.arg(2), c.arg(3),
-            c.arg(4), c.arg(5)) },
+        play: (d, w, at)=>d.DrawIndexedPrimitive(argAt(w, at), w[at + 1], argAt(w, at + 2),
+            argAt(w, at + 3), argAt(w, at + 4), argAt(w, at + 5)) },
     'StateBlock.Capture': { args: 1, self: true, objects: [0],
         make: (d, c)=>c.object()?.Capture() ?? D3DERR_INVALIDCALL },
     // What the block applies is the device's state, which the guest's getters

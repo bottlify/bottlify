@@ -4,7 +4,7 @@ Status: a plan, 2026-12-26. Done: piece 0; A, the decoder (`emit-rust-decode.ite
 its switches and a translator's batches of it (`emit-rust-forming.itest.js`); B, C and E, every form
 of the decoder's tables between registers and on memory, strings, loops, locked and runtime routines
 (`emit-rust-long.itest.js`); D (`emit-rust-long-branches.itest.js`, `emit-rust-module.itest.js`). Each
-is the JavaScript's byte for byte, but for a memory64. With `emitRust` a 64-bit process has its
+is the JavaScript's byte for byte, a memory64 too. With `emitRust` a 64-bit process has its
 regions formed and emitted so: whole programs leave what the interpreter does
 (`runtime64-rust.itest.js`, core's `rust-forming.itest.js` and `rust-translator.itest.js`). Numbers
 marked (guess) were not measured.
