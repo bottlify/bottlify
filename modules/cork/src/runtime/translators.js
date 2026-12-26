@@ -321,11 +321,13 @@ export function createTranslators(state){
     };
     /** The room the largest of a batch needs. @param {Pending} pending
      * @param {{ jobs: { entry: number }[] }} relink */
-    const rustNeedOf = ({ metas = [] }, { jobs })=>{
+    const rustNeedOf = ({ metas }, { jobs })=>{
+        const formed = metas?.length ?? 0;
         let most = 0;
-        for (let i = 0; rustNeeds.size > 0 && i < metas.length + jobs.length; i++)
+        for (let i = 0; rustNeeds.size > 0 && i < formed + jobs.length; i++)
         {
-            const { entry } = i < metas.length ? metas[i].region : jobs[i - metas.length];
+            const { entry } = metas !== undefined && i < formed ? metas[i].region
+                : jobs[i - formed];
             most = Math.max(most, rustNeeds.get(entry) ?? 0);
         }
         return most;
