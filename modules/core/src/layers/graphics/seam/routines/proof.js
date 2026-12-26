@@ -27,13 +27,11 @@ import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_REPEATS, GL_UNIT_WORDS } fr
  * `key`: what an error of the call hangs on, null where the block does not hold it, kept in
  * `places` (a power of two) from `at`, chosen by its first `spread` words. In doubt whatever it
  * is: outside `primitive`, a negative one of `signs`, `ordered`'s second below its first, a value
- * `only` does not name; a matrix `stack` with no room; the bound buffer's `store`. `binds`: a
- * program
+ * `only` does not name; a matrix `stack` with no room; the bound buffer's `store`.
  * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number, spread?: number,
  *     only?: Values, primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[],
  *     stack?: 1 | -1, ordered?: readonly [number, number], store?: 'given' | 'part',
- *     binds?: boolean }} Proof
- */
+ *     binds?: boolean }} Proof  `binds`: a program */
 
 /** How many places in a row a key may lie in, from its own: keys that share one keep both. */
 const PROBES = 4;
@@ -225,8 +223,9 @@ export function proofCode(proof, slot, mirrored = false){
     const doubt = [
         { label: 'doubt' },
         // Refused, it leaves the block naming a program not bound (`GL_REPEATS`).
-        // mov dword [ecx+STAMP], 0
-        ...(binds ? [[0xc7, 0x81, ...imm32(GL_REPEATS.STAMP), ...imm32(0)]] : []),
+        // mov dword [ecx+STAMP], NONE
+        ...(binds ? [[0xc7, 0x81, ...imm32(GL_REPEATS.STAMP), ...imm32(GL_REPEATS.NONE)]]
+            : []),
         [0x83, 0xb9, ...imm32(GL_DOUBT.CALL), 0x00],             // cmp dword [ecx+CALL], 0
         { jcc: 0x75, to: 'proved', near: true },                 // jne proved
         [0xc7, 0x81, ...imm32(GL_DOUBT.CALL), ...imm32(slot)],   // mov dword [ecx+CALL], slot

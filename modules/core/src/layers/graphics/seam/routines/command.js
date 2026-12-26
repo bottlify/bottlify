@@ -843,8 +843,9 @@ export function commandCode(at, trap, shape, width = I386){
             : shape.dirty ? dirtyPrologue(shape.dirty, 'slow', width)
                 : prologue('slow', fresh ? FLAG_SLOW_PATH | FLAG_DRAW_STALE : FLAG_SLOW_PATH,
                     width)),
-        [0x83, 0xb9, ...imm32(SHADOW.COMMANDS), 0x00],           // cmp dword [ecx+disp], 0
-        { jcc: 0x74, to: 'slow', near: true },                   // je slow
+        ...(thread ? [] : /** @type {Part[]} */ ([
+            [0x83, 0xb9, ...imm32(SHADOW.COMMANDS), 0x00],       // cmp dword [ecx+disp], 0
+            { jcc: 0x74, to: 'slow', near: true }])),            // je slow
         ...repeated.hot,
         ...(shape.repeats ? [{ label: 'general' }] : []),
         ...(touchedLast ? [] : touchedFirst(shape, sizes, argIndex, width)),

@@ -432,13 +432,13 @@ export const getterPrologue = (width = I386)=>prologue('slow', FLAG_SLOW_PATH | 
 /**
  * The prologue of a function rather than a method: the block is the calling
  * thread's, in its TEB where Windows keeps the thread's current OpenGL
- * context (`GlContext`), written by the host when a context is made current.
+ * context (`GlContext`), written by the host when a context is made current. Every call of
+ * the thread asks this, some twenty-six thousand a frame, so it asks no more: a block there has
+ * its ring for good, and the host has no use for `FLAG_SLOW_PATH` in one.
  *
  *     mov ecx, fs:[TEB_GL_CONTEXT]
  *     test ecx, ecx
  *     jz slow                     ; no context current: the host's
- *     test dword [ecx], 1
- *     jnz slow
  *
  * @param {string} [slow]
  * @returns {(number[] | { jcc: number, to: string })[]}
@@ -447,8 +447,6 @@ export const threadPrologue = (slow = 'slow')=>[
     [0x64, 0x8b, 0x0d, ...imm32(TEB_GL_CONTEXT)],            // mov ecx, fs:[disp]
     [0x85, 0xc9],                                            // test ecx, ecx
     { jcc: 0x74, to: slow },                                 // jz slow
-    [0xf7, 0x01, ...imm32(FLAG_SLOW_PATH)],                  // test dword [ecx], 1
-    { jcc: 0x75, to: slow },                                 // jnz slow
 ];
 
 /**

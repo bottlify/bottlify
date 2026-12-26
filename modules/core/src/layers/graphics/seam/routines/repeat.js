@@ -92,8 +92,6 @@ const keptCode = ({ own })=>[
     ]) : [[0x83, 0x78, OWNER, ENVIRONMENT & 0xff]]),             // cmp dword [eax+OWNER], -1
     { jcc: 0x75, to: 'general', near: true },                    // jne general
     [0x8b, 0x91, ...imm32(GL_REPEATS.STAMP)],                    // mov edx, [ecx+STAMP]
-    [0x85, 0xd2],                                                // test edx, edx
-    { jcc: 0x74, to: 'general', near: true },                    // je general
     [0x3b, 0x10],                                                // cmp edx, [eax]
     { jcc: 0x75, to: 'general', near: true },                    // jne general
 ];
@@ -199,6 +197,9 @@ export const keepRepeatCode = (repeat, args)=>[
     [0x39, 0x93, ...imm32(GL_BLOCK.PRIMITIVE)],                  // cmp [ebx+PRIMITIVE], edx
     { jcc: 0x75, to: 'unknown' },                                // jne unknown
     [0x8b, 0x93, ...imm32(GL_REPEATS.STAMP)],                    // mov edx, [ebx+STAMP]
+    [0x83, 0xfa, GL_REPEATS.NONE & 0xff],                        // cmp edx, NONE
+    { jcc: 0x75, to: 'unknown' },                                // jne unknown
+    [0x31, 0xd2],                                                // xor edx, edx
     { label: 'unknown' },
     [0x89, 0x10],                                                // mov [eax], edx
     { label: 'unkept' },

@@ -23,15 +23,15 @@ const floats = values=>Array.from(new Uint8Array(Float32Array.from(values).buffe
 /** By call: its arguments the k-th time, and the most instructions one takes.
  * @type {Record<string, [(k: number) => number[], number]>} */
 const CALLS = {
-    glProgramEnvParameter4fvARB: [()=>[GL.VERTEX_PROGRAM_ARB, 5, DATA], 55],
-    glVertexAttribPointerARB: [k=>[8, 2, GL.FLOAT, 0, 60, 56 + k * 64], 59],
-    glDrawElements: [k=>[GL.TRIANGLES, 300 + 3 * k, GL.UNSIGNED_SHORT, DATA], 117],
-    glActiveTextureARB: [k=>[GL.TEXTURE0 + (k & 3)], 28],
-    glBindTexture: [k=>[GL.TEXTURE_2D, 10 + (k & 7)], 46],
-    glVertexPointer: [k=>[3, GL.FLOAT, 60, k * 64], 45],
-    glColorPointer: [k=>[4, GL.UNSIGNED_BYTE, 60, 12 + k * 64], 45],
-    glBindBufferARB: [k=>[GL.ARRAY_BUFFER, 1 + (k & 7)], 48],
-    glDepthMask: [k=>[k & 1], 26],
+    glProgramEnvParameter4fvARB: [()=>[GL.VERTEX_PROGRAM_ARB, 5, DATA], 49],
+    glVertexAttribPointerARB: [k=>[8, 2, GL.FLOAT, 0, 60, 56 + k * 64], 55],
+    glDrawElements: [k=>[GL.TRIANGLES, 300 + 3 * k, GL.UNSIGNED_SHORT, DATA], 113],
+    glActiveTextureARB: [k=>[GL.TEXTURE0 + (k & 3)], 24],
+    glBindTexture: [k=>[GL.TEXTURE_2D, 10 + (k & 7)], 42],
+    glVertexPointer: [k=>[3, GL.FLOAT, 60, k * 64], 41],
+    glColorPointer: [k=>[4, GL.UNSIGNED_BYTE, 60, 12 + k * 64], 41],
+    glBindBufferARB: [k=>[GL.ARRAY_BUFFER, 1 + (k & 7)], 44],
+    glDepthMask: [k=>[k & 1], 22],
 };
 
 for (const [name, [argsOf, most]] of Object.entries(CALLS))
@@ -71,7 +71,11 @@ test('a parameter written again as it was makes no record, and one that moved th
             const plain = (/** @type {number[]} */ record)=>[...record.slice(0, 16),
                 ...record.slice(-16)];
             write([1, 2, 3, 4]);
-            assert.deepEqual(write([1, 2, 3, 4]).record, [], `${name}: as it was`);
+            const again = write([1, 2, 3, 4]);
+            assert.deepEqual(again.record, [], `${name}: as it was`);
+            // Nine of ten are such in Doom 3; a fragment program's is found by one test more.
+            assert.ok(again.instructions <= (/Env/.test(name) ? 33 : 45),
+                `${name}: ${again.instructions} instructions`);
             for (const values of [[9, 2, 3, 4], [9, 2, 3, 5], [NaN, 2, 3, 5]])
             {
                 const short = write(values);

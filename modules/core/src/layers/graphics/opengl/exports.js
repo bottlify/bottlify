@@ -923,6 +923,7 @@ export function createOpengl(services){
             unsure: false, wrong: true, failed: 0,
             pointers: new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS) };
         guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
+        guest.set32(block + GL_REPEATS.STAMP, GL_REPEATS.NONE);
         rings.set(context, entry);
         return entry;
     };
@@ -1130,7 +1131,7 @@ export function createOpengl(services){
             ring.stamp++;
             repeatsForgotten++;
         }
-        STAMP[0] = context.listOpen ? 0 : ring.stamp;
+        STAMP[0] = context.listOpen ? GL_REPEATS.NONE : ring.stamp;
         writeChanged(ring, GL_REPEATS.STAMP, STAMP);
     };
     /**
@@ -1174,7 +1175,7 @@ export function createOpengl(services){
             if (ring && guest.u32(ring.block + GL_DOUBT.SHARED) !== shared)
             {
                 // What another wrote of a program both have is not in this one's table.
-                guest.set32(ring.block + GL_REPEATS.STAMP, 0);
+                guest.set32(ring.block + GL_REPEATS.STAMP, GL_REPEATS.NONE);
                 ring.wrong = true;
                 guest.set32(ring.block + GL_DOUBT.SHARED, shared);
                 ring.proved = true;
