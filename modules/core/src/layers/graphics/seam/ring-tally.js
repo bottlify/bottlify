@@ -32,6 +32,8 @@ export class RingTally {
     wholeMs = 0;
     /** @type {Record<string, Asked>} */
     asked = {};
+    /** How often each came for the ring, with something in it or not. @type {Record<string, number>} */
+    crossings = {};
     /** @type {Record<string, Kind>} */
     kinds = {};
     /** When what is being told of began: a run's part, its calls, the last call timed. */
@@ -50,8 +52,18 @@ export class RingTally {
         this.since = this.now();
         this.runs = this.objectsMs = this.callsMs = this.wholeMs = this.depth = 0;
         this.asked = {};
+        this.crossings = {};
         this.kinds = {};
         countCalls(null);
+    }
+
+    /**
+     * The engine reached by what may ask for the ring: a call of the program's no routine in the
+     * guest answers, by its name, most of all.
+     * @param {string} why
+     */
+    crossed(why){
+        this.crossings[why] = (this.crossings[why] ?? 0) + 1;
     }
 
     /**
@@ -127,7 +139,7 @@ export class RingTally {
     figures(){
         return { ms: this.now() - this.since, runs: this.runs, objectsMs: this.objectsMs,
             playMs: this.callsMs, recordMs: this.wholeMs - this.callsMs,
-            asked: this.asked, kinds: this.kinds };
+            asked: this.asked, crossings: this.crossings, kinds: this.kinds };
     }
 }
 
@@ -155,7 +167,7 @@ export function ringPlay(on, tally = ringTally){
  * The figures as lines: per second, and each kind's time from the runs timed.
  * @param {ReturnType<RingTally['figures']>} figures
  */
-export function ringLines({ ms, runs, objectsMs, playMs, recordMs, asked, kinds }){
+export function ringLines({ ms, runs, objectsMs, playMs, recordMs, asked, crossings, kinds }){
     if (runs === 0)
     {
         return [`command ring: not measured (no run in ${(ms / 1000).toFixed(1)} s)`];
@@ -169,6 +181,9 @@ export function ringLines({ ms, runs, objectsMs, playMs, recordMs, asked, kinds 
         lines.push(`  played for ${why}: ${perSecond(one.plays)} plays, ${perSecond(one.calls)}`
             + ` calls, ${perSecond(one.ms)} ms`);
     }
+    const came = Object.entries(crossings).sort((a, b)=>b[1] - a[1]);
+    lines.push(`  came to the engine, a second: ${came.map(([why, count])=>
+        `${why} ${perSecond(count)}`).join(', ')}`);
     // The timed runs' share, laid over all of the kind's calls.
     const costs = Object.entries(kinds).map(([name, kind])=>({ name, ...kind,
         us: kind.timed > 0 ? kind.timedMs * 1000 / kind.timed : null }));

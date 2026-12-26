@@ -253,7 +253,7 @@ export function createGlMemory(services){
  * @property {(texture: any, filtered: boolean, compared: boolean) => any} samplerFor
  * @property {(scene: any, executable: any, blocks: number[], recording: any) => object[]}
  *     uniformBlocksFor
- * @property {(scene: any, executable: any) => string} samplerSwizzlesOf
+ * @property {(scene: any) => string} samplerSwizzlesOf
  * @property {(buffer: any) => any} bufferFor  a buffer object's GPU copy
  * @property {(recording: any, work: object[]) => void} dispatchAll
  * @property {(detail: string, severity?: 'loss') => void} diverge
@@ -346,7 +346,7 @@ export function createGlCompute(services){
         {
             return false;
         }
-        const swizzles = services.samplerSwizzlesOf(scene, executable);
+        const swizzles = services.samplerSwizzlesOf(scene);
         const stage = stageFor(executable.linked, swizzles);
         if (stage.error)
         {

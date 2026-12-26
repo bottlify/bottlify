@@ -222,9 +222,6 @@ export function createCarries(device){
 /** No bytes: a buffer never locked, a lease not filled. */
 const EMPTY = new Uint8Array(0);
 
-/** Where bytes of the guest's lie while they are compared (`takeIn`). */
-const PIECE = new Uint8Array(4096);
-
 /** The most bytes a lease is written, or a buffer read, one by one. */
 const MOVED_BY_ONE = 256;
 
@@ -331,6 +328,10 @@ const flushed = { start: 0, end: 0 };
  * @type {DynamicBuffer | null} */
 let placing = null;
 let placedAt = 0;
+/** The one whose bytes a visit of guest runs is compared with, and where in it they begin.
+ * @type {DynamicBuffer | null} */
+let comparing = null;
+let comparedAt = 0;
 /** @param {Uint8Array} part @param {number} at @param {number} run @param {number} first */
 const place = (part, at, run, first)=>placing?.put(part, at, run, placedAt, first);
 
@@ -527,13 +528,15 @@ class DynamicBuffer {
     }
 
     /**
-     * Whether the first `length` of `bytes` at `offset` are others than a draw not submitted yet
-     * reads there.
+     * Whether `length` of `bytes` from `from`, at `offset`, are others than a draw not submitted
+     * yet reads there.
      *
-     * @param {number} offset @param {Uint8Array} bytes @param {number} length
+     * @param {number} offset @param {Uint8Array} bytes @param {number} from
+     * @param {number} length
      */
-    #changesRead(offset, bytes, length){
+    #changesRead(offset, bytes, from, length){
         const end = offset + length;
+        const past = from - offset;
         for (let at = 0; at < this.#readCount && this.#reads[at].start < end; at++)
         {
             if (this.#reads[at].frame < this.#frames.submits)
@@ -544,7 +547,7 @@ class DynamicBuffer {
             const to = Math.min(this.#reads[at].end, end);
             for (let k = Math.max(this.#reads[at].start, offset); k < to; k++)
             {
-                if (now[k] !== bytes[k - offset])
+                if (now[k] !== bytes[past + k])
                 {
                     return true;
                 }
@@ -913,42 +916,20 @@ class DynamicBuffer {
         {
             throw new Error(`"${this.label}" reads its bytes from its source`);
         }
-        this.#rewrite(offset, bytes, bytes.length);
-    }
-
-    /** `rewrite` of the first `length` of `bytes`. @param {number} offset @param {Uint8Array} bytes
-     * @param {number} length */
-    #rewrite(offset, bytes, length){
-        if (this.#readCount > 0 && this.#changesRead(offset, bytes, length))
+        if (this.#readCount > 0 && this.#readUnsubmitted(offset, offset + bytes.length))
         {
-            this.#overwrites++;
-            this.#rename();
+            this.#overRead(this.#changesRead(offset, bytes, 0, bytes.length), bytes.length);
         }
-        else if (this.#copied && this.#readUnsubmitted(offset, offset + length))
-        {
-            this.#copied.sameOver++;
-            this.#copied.sameOverBytes += length;
-        }
-        const into = this.#shadowed();
-        if (length === bytes.length)
-        {
-            into.set(bytes, offset);
-        }
-        else
-        {
-            for (let at = 0; at < length; at++)
-            {
-                into[offset + at] = bytes[at];
-            }
-        }
-        this.#rewritten(offset, length);
+        this.#shadowed().set(bytes, offset);
+        this.#rewritten(offset, bytes.length);
     }
 
     /**
-     * `rewrite` of bytes that lie in memory, copied from there with no view of them made.
+     * `rewrite` of bytes that lie in memory, compared where they lie and copied once: a page of
+     * the heap's to compare them in took a copy more, with a view made for it.
      *
      * @param {number} offset @param {number} length
-     * @param {Pick<import('../../../../system/port.js').Port, 'snapshot'>} memory
+     * @param {Pick<import('../../../../system/port.js').Port, 'snapshot' | 'foldRuns'>} memory
      * @param {number} address
      */
     takeIn(offset, length, memory, address){
@@ -956,18 +937,37 @@ class DynamicBuffer {
         {
             throw new Error(`"${this.label}" reads its bytes from its source`);
         }
-        if (this.#readCount === 0 || !this.#readUnsubmitted(offset, offset + length))
+        if (this.#readCount > 0 && this.#readUnsubmitted(offset, offset + length))
         {
-            memory.snapshot(address, length, this.#shadowed(), offset);
-            this.#rewritten(offset, length);
-            return;
+            comparing = this;
+            comparedAt = offset;
+            const changed = memory.foldRuns(address, length, DynamicBuffer.#compare, false);
+            comparing = null;
+            this.#overRead(changed, length);
         }
-        // Compared with what a draw not submitted yet reads, a page at a time through one kept.
-        for (let done = 0; done < length; done += PIECE.length)
+        memory.snapshot(address, length, this.#shadowed(), offset);
+        this.#rewritten(offset, length);
+    }
+
+    /**
+     * @param {boolean} changed @param {number} done @param {Uint8Array} bytes
+     * @param {number} [from] @param {number} [length]
+     */
+    static #compare = (changed, done, bytes, from = 0, length = bytes.length)=>changed
+        || comparing !== null && comparing.#changesRead(comparedAt + done, bytes, from, length);
+
+    /** About to be written over what a draw not submitted yet reads.
+     * @param {boolean} changed  by other bytes @param {number} length */
+    #overRead(changed, length){
+        if (changed)
         {
-            const count = Math.min(PIECE.length, length - done);
-            memory.snapshot(address + done, count, PIECE);
-            this.#rewrite(offset + done, PIECE, count);
+            this.#overwrites++;
+            this.#rename();
+        }
+        else if (this.#copied)
+        {
+            this.#copied.sameOver++;
+            this.#copied.sameOverBytes += length;
         }
     }
 

@@ -337,6 +337,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [wrapped]  compiled with its reads wrapped into RAM, untested
  * @property {boolean} [flat]  compiled with guest memory addressed flat, no frame's entry read
  * @property {boolean} blocksSent  its blocks are in the store's map, sent by this runtime
+ * @property {number} madeAt  the instructions translated code had run as it was published
  * @property {boolean} [byMap]  formed by its image's functions (`by-function.js`), and kept in
  *     the store as such (`regionKey`)
  * @property {boolean} [checked]  an x87 region whose entries test nothing of the stack's shape

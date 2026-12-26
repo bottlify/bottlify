@@ -21,7 +21,7 @@ import { AGAINS } from './queue.js';
 import { RUST_BYTES, addEmitters } from './emitters.js';
 import { AGAIN_MS } from './table-room.js';
 import { createImageScans } from './image-scans.js';
-import { LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
+import { LENT_WORDS, LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
 import { openTranslationWorker } from './translator.js';
 import { giveRustEmitter } from '../emit-rust-file.js';
 import { startAt, startsOf } from './standing-region.js';
@@ -349,7 +349,7 @@ export function createTranslators(state){
         }
         const end = rust.at + rust.bytes;
         answerLent(new Int32Array(bufferReaching(runOfWorkspace.memory, end),
-            end - LENT_WORDS_BYTES, 2), turn, range);
+            end - LENT_WORDS_BYTES, LENT_WORDS), turn, range);
     };
     /** The images' scans take a translator only while no batch is out. */
     const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,

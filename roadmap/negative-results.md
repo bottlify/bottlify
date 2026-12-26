@@ -175,6 +175,7 @@ vcall 0.9995).
 
 | Date | Idea | Result | Status | Revisit when |
 | --- | --- | --- | --- | --- |
+| 2026-12-26 | the graphics worker's state, keys and bindings in wasm (Rust): it reads the ring in shared memory and writes a list of numbers that a loop in JavaScript plays, as wasm cannot call WebGPU | Direct3D 9 draws by shader, 2,400 a frame, the same GPU calls in each arm, ns a draw, medians, node 24.24.0, 4-core VM, on 033c50cfc: today's code 4,800, 6,800, 3,750 (`d3d9-ring-draws.mjs --stream shader, states, still`), written anew in JavaScript 263, 530, 134, the same in wasm with its list played 202, 350, 84. Wasm against that JavaScript 1.3 to 1.8 times in Chrome 159, 1.3 to 1.5 in WebKitGTK: 0.1 to 0.4 ms a frame | holds: the time is in what is asked again at every draw, which cleaning takes off in either language; the new arms know only these frames, so their distance is the most there is to win. Today's code carried over as it is was not measured | a draw costs under some 1,000 ns there |
 | 2026-10-09 | not waiting for a render-target copy that stays on the GPU | 10.81 vs 10.87 ms a frame, RC menu, 1 run | holds | GPU-only copies show waits |
 | 2026-10-09 | client arrays read once a glLockArraysEXT rather than once a draw | 6.78 vs 6.64 ms a frame; bytes -35 % | holds | copies show in a profile |
 | 2026-10-10 | reading a fence target back ahead, as each frame is presented | +3 ms a frame, RC level, 3 samples | holds | the device runs in step |

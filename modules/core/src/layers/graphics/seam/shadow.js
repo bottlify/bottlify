@@ -1790,6 +1790,10 @@ export function createShadow(deps){
         }
         const why = asking;
         asking = UNNAMED;
+        if (ringTally.on && !taking)
+        {
+            ringTally.crossed(why);
+        }
         if (ringTally.on && commandReader !== null && !taking && commandReader.waiting() > 0)
         {
             ringTally.played(why, syncNow, commandReader.taken);
