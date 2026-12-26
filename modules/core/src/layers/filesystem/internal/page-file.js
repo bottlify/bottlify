@@ -415,11 +415,15 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         {
             aside.pop()?.release();
         }
-        for (const held of copies.values())
+        // Seldom any, and this is asked at every write.
+        if (copies.size > 0)
         {
-            held.release();
+            for (const held of copies.values())
+            {
+                held.release();
+            }
+            copies.clear();
         }
-        copies.clear();
     };
 
     /** A write refused for good, said once as a loss: the disk is full. */
