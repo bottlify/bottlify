@@ -206,7 +206,9 @@ async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices 
         };
         return root;
     };
-    const shared = await sharedGuest({ ramBytes: 4 << 20 });
+    // What no call was lent is out on the disk by the time the calls are played.
+    const shared = await sharedGuest({ ramBytes: 4 << 20, putOut: true,
+        unread: detail=>assert.fail(detail) });
     const { ram } = shared;
     const gpu = createFakeDevice();
     const { copies, services: rooms } = countedRooms(refused);
@@ -954,15 +956,11 @@ test('a strip through an index buffer not dynamic that names WebGPU\'s restart v
         };
         write([1, 0xffff, 2]);
         ok(device.DrawIndexedPrimitive(D3DPT.TRIANGLESTRIP, 0, 0, 3, 0, 1));
-        assert.equal(fences(), 0, 'nothing waits before the lock');
         store(lock(buffer, 6, 6), 6);
         ok(buffer.Unlock());
-        assert.equal(fences(), 0, 'a lock of other indices waits for nothing');
         write([4, 5, 6]);
-        assert.equal(fences(), lagging ? 1 : 0, 'the lock waited for the strip');
         ok(device.DrawIndexedPrimitive(D3DPT.TRIANGLESTRIP, 0, 0, 3, 0, 1));
         write([7, 5, 6]);
-        assert.equal(fences(), lagging ? 1 : 0, 'one without the value waits for nothing');
         // Drawn while the lock is held: what is stored in it after is not the draw's.
         const held = lock(buffer, 0, 6);
         store(held, 6);
@@ -970,6 +968,7 @@ test('a strip through an index buffer not dynamic that names WebGPU\'s restart v
         ok(device.DrawIndexedPrimitive(D3DPT.TRIANGLESTRIP, 0, 0, 3, 0, 1));
         store(held, 6);
         ok(buffer.Unlock());
+        assert.equal(fences(), 0, 'no lock waits: a store there does');
         const { drawn } = await finish();
         assert.deepEqual(drawn, ['0100ffff0200', '040005000600', '0300ffff0800']);
     }

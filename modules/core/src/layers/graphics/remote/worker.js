@@ -98,7 +98,7 @@ import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
 import { watchDevice, watchPlayed } from './worker-watch.js';
-import { createBorrower, placeOf } from './lending.js';
+import { createBorrower, placeOf, putOutOf } from './lending.js';
 import { createPassed } from './order.js';
 import { createShares } from '../internal/sharing.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
@@ -970,7 +970,9 @@ export function serveGraphics(scope, deps){
             /** @type {NonNullable<typeof lending>} */ (lending).lending,
             (address, length)=>placeOf(/** @type {Uint8Array} */ (memory), table, 0, address,
                 length, entryBytes, frameCount), here,
-            detail=>post({ type: 'divergence', api, detail, severity: 'loss' }), ramStart);
+            detail=>post({ type: 'divergence', api, detail, severity: 'loss' }), ramStart,
+            (address, length)=>putOutOf(/** @type {Uint8Array} */ (memory), table, address,
+                length, entryBytes, frameCount));
         /** The root's number in the capture, once it is written down there. */
         let captured = 0;
         if (capture)

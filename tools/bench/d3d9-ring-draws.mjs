@@ -18,7 +18,7 @@
  * guest memory, `--batch` draws a run.
  *
  *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
- *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>]
+ *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--put-out]
  *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
  *       [--stream mixed|shader|states|still] [--floor]
  *
@@ -37,6 +37,8 @@
  * `--digest` prints instead a hash of everything each frame asked of
  * the GPU, with the fake GPU keeping its log. The calls after the first frame agree
  * for a direct run and a remote one of the same seed (`d3d9-ring-replay.itest.js`).
+ * `--put-out` has every frame of the program's memory no lend holds out as the worker plays, as
+ * a full bottle puts them out, and fails where the worker finds bytes nowhere.
  * `--capture` writes instead what the worker was sent, the frames after the warm ones marked,
  * for `tools/read/graphics-replay.mjs`.
  * `--stream` takes another frame: `shader`, every draw through the shaders; `states`, each with
@@ -88,6 +90,7 @@ const runs = Number(flag('--runs', '1'));
 const topSites = Number(flag('--sites', '12'));
 const seed = Number(flag('--seed', '1'));
 const remote = flag('--mode', 'remote') === 'remote';
+const putOut = args.includes('--put-out');
 const cases = Number(flag('--cases', '0'));
 const digest = args.includes('--digest');
 /** Where `--digest` writes each frame's calls as the text it hashed, to compare two runs. */
@@ -219,7 +222,10 @@ function plain(value, ids, depth = 0){
  */
 async function run(profiler = null, capture = null, kept = null){
     const next = random(seed);
-    const shared = await sharedGuest({ ramBytes: 32 << 20, cacheBytes: CACHE_BYTES });
+    const shared = await sharedGuest({ ramBytes: 32 << 20, cacheBytes: CACHE_BYTES, putOut,
+        unread: (/** @type {string} */ detail)=>{
+            throw new Error(detail);
+        } });
     const cache = await testCache({ budget: CACHE_BYTES - (16 << 20), segmentBytes: 16 << 20,
         memory: shared.run.arena });
     const bytes = shared.ram;

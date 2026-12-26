@@ -94,7 +94,7 @@ import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
 import { createBufferLocks } from '../d3d8/buffer-locks.js';
 import {
-    createIndexRanges, namesRestart, reportDynamicReads, reportProcessorReads,
+    createIndexRanges, forgetStrips, noStrips, reportDynamicReads, reportProcessorReads,
 } from '../d3d8/drawn.js';
 import { storageCalls } from '../d3d8/storages.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
@@ -707,8 +707,6 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     waits.
  * @property {boolean} [renderedElsewhere]  the device records for one that draws in
  *     another thread, which makes the GPU's copies there
- * @property {() => void} [playedFirst]  a device that draws elsewhere's: the call being made
- *     returns once every draw before it is played
  * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
  * @property {(buffer: any, from: number, to: number) => void} [drawsFrom]
@@ -747,7 +745,7 @@ export function createDirect3D9(options = {}){
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
+        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         sharing = createShares().of(0, options.backend), gone, ...caps
@@ -761,7 +759,7 @@ export function createDirect3D9(options = {}){
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
+        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         sharing,
@@ -1770,10 +1768,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                if (buffer.strips.to > 0 && (flags & D3DLOCK.READONLY) === 0
-                    && namesRestart(services.guest, buffer, offset, size))
+                if ((flags & D3DLOCK.READONLY) === 0)
                 {
-                    services.playedFirst?.();
+                    forgetStrips(buffer, offset, size);
                 }
                 if (out)
                 {
@@ -1789,8 +1786,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
             /** How many locks are held, which nest (`createBufferLocks`): its `lockCount`. */
             locks,
-            /** The bytes strips were drawn from since the last lock (`namesRestart`). */
-            strips: { from: 0, to: 0 },
+            strips: noStrips(),
 
             /** @param {{ desc?: any }} out */
             GetDesc(out){
@@ -4209,8 +4205,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 reportDynamicReads(services.drawsFrom, drawnStreams(), base + minIndex, numVertices,
                     indices, startIndex, vertexCountOf(type, primitiveCount),
                     indexedRead);
-                reportProcessorReads(services.drawReads, renderStates, type, model.stream,
-                    base + minIndex, numVertices, indices, startIndex,
+                reportProcessorReads(services.drawReads, services.guest, renderStates, type,
+                    model.stream, base + minIndex, numVertices, indices, startIndex,
                     vertexCountOf(type, primitiveCount));
             }
             renderer?.drawIndexedPrimitive(model, type, startIndex, primitiveCount, minIndex,
