@@ -25,8 +25,7 @@
  * UTF-16, which the file keeps as UTF-16 or UTF-8 (see widetext.js).
  */
 
-import { diskFull, fileRange, truncateTo, writeAt } from '../kernel32/vfs.js';
-import { ROOM_TRIES } from '../../../system/byte-range.js';
+import { diskFull, fileRange, roomAgain, truncateTo, writeAt } from '../kernel32/vfs.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from '../kernel32/console.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { EACCES, EBADF, EEXIST, EINVAL, EMFILE, ENOENT, ENOSPC } from './globals.js';
@@ -832,7 +831,8 @@ export function createDescriptors(host){
         {
             return state;
         }
-        if (!state.output && !file.unicode && (!file.text || !bytes.includes(LF)))
+        // Not a part lent to be turned (`turns`): nothing is written while it is.
+        if (!state.output && !state.turns && (!file.text || !bytes.includes(LF)))
         {
             state.done += store(file, bytes);
             return state;
@@ -922,11 +922,9 @@ export function createDescriptors(host){
             {
                 break;
             }
-            // Nothing of the program's memory is held here: by its address it is lent anew.
             asked = state.full && state.taken === 0 ? asked + 1 : 0;
-            if (state.full && (asked > ROOM_TRIES || files.makeRoom?.(file.node) !== true))
+            if (state.full && !roomAgain(files, file.node, asked))
             {
-                files.sayFull?.(file.node);
                 break;
             }
         }

@@ -29,7 +29,7 @@
  */
 
 import { ERROR_DISK_FULL, ERROR_IO_DEVICE, diskFull, guestPut, guestTarget,
-    lengthSet } from './vfs.js';
+    lengthSet, roomAgain } from './vfs.js';
 import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
@@ -59,7 +59,7 @@ import {
 } from './reparse.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { ROOM_TRIES, roomDenied } from '../../../system/byte-range.js';
+import { roomDenied } from '../../../system/byte-range.js';
 import { foldName, sameName } from '../../../system/text.js';
 import { struct } from '../../../system/layout.js';
 
@@ -1297,11 +1297,8 @@ export function createFileFunctions(host){
                 /** @type {ReturnType<typeof store>} */ (0));
             if (stored === DISK_FULL)
             {
-                // Room is made with the program's bytes let go of: made while they are
-                // borrowed, their own frame can be given away under the write.
-                if (++asked > ROOM_TRIES || files.makeRoom?.(to.node) !== true)
+                if (!roomAgain(files, to.node, ++asked))
                 {
-                    files.sayFull?.(to.node);
                     return DISK_FULL;
                 }
                 continue;
@@ -2717,26 +2714,25 @@ export function createFileFunctions(host){
         };
         /**
          * The chunk at `at` refused as a full disk, what it was read from let go of: copied
-         * again once, where room was made.
+         * again, where room was made.
          *
-         * @param {number} at @param {boolean} parked @param {boolean} asked
+         * @param {number} at @param {boolean} parked @param {number} asked
          * @returns {number | Promise<number>}
          */
         const refused = (at, parked, asked)=>{
-            if (!asked && files.makeRoom?.(output) === true)
+            if (roomAgain(files, output, asked + 1))
             {
-                return copyFrom(at, parked, true);
+                return copyFrom(at, parked, asked + 1);
             }
-            files.sayFull?.(output);
             return abort(true, parked, ERROR_DISK_FULL);
         };
         /**
          * @param {number} from @param {boolean} parked
-         * @param {boolean} [asked]  room was made for the chunk at `from` already
+         * @param {number} [asked]  how often room was made for the chunk at `from` already
          * @returns {number | Promise<number>}
          */
-        const copyFrom = (from, parked, asked = false)=>{
-            for (let at = from; at < entry.size; at += COPY_CHUNK, asked = false)
+        const copyFrom = (from, parked, asked = 0)=>{
+            for (let at = from; at < entry.size; at += COPY_CHUNK, asked = 0)
             {
                 const end = Math.min(at + COPY_CHUNK, entry.size);
                 // Each piece the source hands is written where it lies, with no

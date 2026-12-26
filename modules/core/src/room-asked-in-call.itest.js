@@ -8,7 +8,7 @@
  * A call that asks the run's cache for room in a bottle its program fills: the room can only be
  * made of the program's own pages, and a view of one is good as long as the call stands in its
  * section. So it is made where the call says it holds none (`outsideFrames`), and refused, saying
- * so, everywhere else.
+ * so, everywhere else. The other executor's host is here on the test's own thread, no worker.
  */
 
 import { test } from 'node:test';
