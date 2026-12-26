@@ -1,0 +1,208 @@
+# What lives in Doom 3's tab after the common round (92550464dc): f7797f768d, emitRust alone, 512 MB, sound playing, WebKitGTK 2.52.6, one run; after two full collections of every heap, made for the measure alone.
+the process  1217.3 MB
+  504.2  pieces given out
+  338.2  THE BOTTLE
+  149.7  files, read only
+  146.9  MACHINE CODE
+   63.7  empty beside them on their pages, and pages all empty
+   23.2  libpas's own tables
+    8.3    (of it pages all empty)
+    7.9  nameless, not libpas's: smaller
+    2.3  written pages of [heap]
+    1.2  written pages of libraries
+    0.1  written pages of [stack]
+    0.0  nameless, not libpas's: over 256 MB
+    0.0  rest of large pieces' pages
+ 1237.4  the rows together
+
+HEAPS h0(3784) h1(2539) h2(152) h3(126) h4(84) h5(42)
+
+PIECES GIVEN OUT, by group and thread (MB resident, pieces)
+  116.8     7517 1 cells of JavaScript (16 KB blocks) | h0(3784) 61.7, h1(2539) 41.3, h3(126) 6.8, h4(84) 3.5
+   67.7   263213 2 records of FTL code | h0(3784) 44.8, h1(2539) 21.6, h2(152) 0.6, h5(42) 0.6
+   29.9   124420 3 records of DFG code | h0(3784) 19.7, h1(2539) 5.2, h3(126) 2.6, h2(152) 1.4
+   93.6   444627 4 records of baseline code, inline caches, metadata | h0(3784) 57.8, h1(2539) 25.6, h3(126) 4.4, h2(152) 2.9
+   79.2   610502 5 bytecode, source and its tables | h0(3784) 61.3, h1(2539) 13.4, h3(126) 1.8, h2(152) 1.6
+   81.0   135009 6 wasm: modules, callees, instances | h0(3784) 77.1, h1(2539) 3.2, h2(152) 0.7, h3(126) 0.0
+   12.1     4898 7 typed arrays and buffers | h1(2539) 8.9, h0(3784) 3.1, h2(152) 0.1, h3(126) 0.0
+    7.6    45300 8 storage of large objects, arrays, maps | h0(3784) 4.6, h1(2539) 2.5, h2(152) 0.3, h3(126) 0.2
+   11.6    18488 9 the rest of the engine and the page | h3(126) 5.2, h0(3784) 3.6, h1(2539) 1.8, h2(152) 0.5
+    4.7    66021 99 untold | none 4.7
+blocks no collection has met 790
+two could claim   112.3
+
+BY OWNER
+  116.8     7517 JavaScript cells: blocks | h0(3784) 61.7, h1(2539) 41.3, h3(126) 6.8, h4(84) 3.5
+   76.1   369863 cell FunctionCodeBlock | h0(3784) 46.3, h1(2539) 21.4, h3(126) 3.6, h2(152) 2.5
+   65.7   245823 FTL::JITCode | h0(3784) 43.2, h1(2539) 21.2, h2(152) 0.6, h5(42) 0.6
+   52.3    81900 cell WebAssemblyFunction | h0(3784) 49.6, h1(2539) 2.1, h2(152) 0.6, h3(126) 0.0
+   42.3   432834 cell UnlinkedFunctionCodeBlock | h0(3784) 33.5, h1(2539) 7.2, h2(152) 0.9, h3(126) 0.5
+   29.8   124325 DFG::JITCode | h0(3784) 19.7, h1(2539) 5.2, h3(126) 2.6, h2(152) 1.4
+   28.1    52037 cell JSWebAssemblyModule | h0(3784) 26.9, h1(2539) 1.0, h2(152) 0.1, h3(126) 0.0
+   13.6    10138 cell FunctionExecutable | h0(3784) 8.9, h1(2539) 3.8, h2(152) 0.4, h4(84) 0.3
+   11.4    48737 BaselineJITCode | h0(3784) 8.2, h1(2539) 2.4, h2(152) 0.3, h3(126) 0.2
+    9.7    32083 cell WebAssemblyModuleRecord | h0(3784) 9.4, h1(2539) 0.3, h3(126) 0.0, h2(152) 0.0
+    8.3     1764 cell JSGenericTypedArrayView<JSC::Uint8Adaptor> | h1(2539) 7.6, h0(3784) 0.6, h2(152) 0.0, h3(126) 0.0
+    7.2     8535 IsoSubspace | h3(126) 5.1, h1(2539) 0.9, h0(3784) 0.6, h2(152) 0.4
+    5.6    55579 cell SymbolTable | h0(3784) 4.0, h1(2539) 0.9, h3(126) 0.3, h4(84) 0.2
+    4.8    14565 cell UnlinkedModuleProgramCodeBlock | h0(3784) 3.2, h1(2539) 1.7, h4(84) 0.0, h3(126) 0.0
+    4.4    66019 UNTOLD | none 4.4
+    4.3    63706 cell UnlinkedFunctionExecutable | h0(3784) 3.1, h1(2539) 0.7, h3(126) 0.2, h2(152) 0.1
+    3.0    29157 cell JSString | h0(3784) 1.6, h1(2539) 1.4, h2(152) 0.0, h3(126) 0.0
+    2.3      245 SlotVisitor | h0(3784) 2.0, h1(2539) 0.1, h4(84) 0.1, h2(152) 0.0
+    1.7     7443 cell PropertyTable | h0(3784) 1.2, h1(2539) 0.4, h3(126) 0.1, h2(152) 0.0
+    1.6    14684 B3::DataSection | h0(3784) 1.3, h1(2539) 0.3, h2(152) 0.0, h3(126) 0.0
+    1.4      952 cell JSModuleRecord | h0(3784) 1.2, h1(2539) 0.1, h3(126) 0.1
+    1.3     1194 cell JSArrayBuffer | h1(2539) 0.6, h0(3784) 0.6, h2(152) 0.0, h3(126) 0.0
+    1.1      703 cell SparseArrayValueMap | h0(3784) 0.7, h1(2539) 0.2, h2(152) 0.2, h3(126) 0.0
+    1.0     6514 cell Structure | h0(3784) 0.8, h1(2539) 0.1, h2(152) 0.1, h3(126) 0.0
+    0.9      269 cell JSGenericTypedArrayView<JSC::Float64Adaptor> | h0(3784) 0.9, h1(2539) 0.0
+    0.8      813 cell ModuleProgramExecutable | h0(3784) 0.5, h1(2539) 0.3, h3(126) 0.0
+    0.8     7585 cell NativeExecutable | h0(3784) 0.7, h1(2539) 0.1, h3(126) 0.0, h2(152) 0.0
+    0.7     2542 WeakGCMap<StructureTransitionTable::Hash::Key, Structure, StructureTransitionTab | h0(3784) 0.4, h1(2539) 0.3, h3(126) 0.0, h2(152) 0.0
+    0.7     1195 cell JSGenericTypedArrayView<JSC::Uint32Adaptor> | h0(3784) 0.4, h1(2539) 0.2, h2(152) 0.1
+    0.6      381 cell JSGenericTypedArrayView<JSC::Int32Adaptor> | h0(3784) 0.3, h1(2539) 0.3, h3(126) 0.0
+    0.6     1912 StringSourceProvider | h0(3784) 0.4, h1(2539) 0.1, h2(152) 0.0, h3(126) 0.0
+    0.5      203 cell JSWeakMap | h1(2539) 0.4, h0(3784) 0.2, h3(126) 0.0, h4(84) 0.0
+    0.5      143 SharedTaskFunctor<void (CCallHelpers&, B3::StackmapGenerationParams const&), Was | h0(3784) 0.5, h1(2539) 0.0
+    0.4     2233 cell ModuleProgramCodeBlock | h3(126) 0.2, h4(84) 0.1, h5(42) 0.0
+    0.4        2 UNTOLD over 64 KB | none 0.4
+    0.3     1085 dead cell FunctionCodeBlock | h5(42) 0.1, h3(126) 0.1, h0(3784) 0.1, h4(84) 0.0
+    0.3     2524 dead cell SymbolTable | h3(126) 0.3, h4(84) 0.0, h5(42) 0.0, h0(3784) 0.0
+    0.2      341 dead cell JSModuleRecord | h3(126) 0.2
+    0.2      997 cell RegExp | h1(2539) 0.2, h0(3784) 0.0, h3(126) 0.0, h2(152) 0.0
+    0.2      726 JITThunks | h1(2539) 0.1, h3(126) 0.0, h2(152) 0.0, h4(84) 0.0
+    0.2     1477 dead cell UnlinkedModuleProgramCodeBlock | h3(126) 0.2
+    0.2     5485 NativeJITCode | h0(3784) 0.0, h3(126) 0.0, h1(2539) 0.0, h2(152) 0.0
+    0.2       21 cell JSGenericTypedArrayView<JSC::Int16Adaptor> | h1(2539) 0.1, h0(3784) 0.1
+    0.1       48 cell JSGenericTypedArrayView<JSC::Float32Adaptor> | h0(3784) 0.1, h1(2539) 0.1
+    0.1      745 SharedTaskFunctor<void (CCallHelpers&, FTL::LazySlowPath::GenerationParams&), FT | h0(3784) 0.1, h1(2539) 0.0, h2(152) 0.0, h3(126) 0.0
+    0.1      210 cell JSModuleNamespaceObject | h0(3784) 0.1
+    0.1     1110 dead cell UnlinkedFunctionCodeBlock | h4(84) 0.1, h3(126) 0.0
+    0.1      463 ScopeNode | h0(3784) 0.1, h1(2539) 0.0, h2(152) 0.0, h3(126) 0.0
+    0.1     1508 Detail::CallableWrapper<WaiterListManager::waitAsyncImpl<int>(JSGlobalObject*, V | none 0.1, h0(3784) 0.0, h1(2539) 0.0, h3(126) 0.0
+    0.1      804 B3::Value | h0(3784) 0.1, h1(2539) 0.0, h3(126) 0.0, h2(152) 0.0
+
+OWNED BY DEAD CELLS
+    0.3     1085 dead cell FunctionCodeBlock small | h5(42) 0.1, h3(126) 0.1, h0(3784) 0.1, h4(84) 0.0
+    0.3     2524 dead cell SymbolTable small | h3(126) 0.3, h4(84) 0.0, h5(42) 0.0, h0(3784) 0.0
+    0.2      341 dead cell JSModuleRecord small | h3(126) 0.2
+    0.2     1477 dead cell UnlinkedModuleProgramCodeBlock small | h3(126) 0.2
+    0.1     1110 dead cell UnlinkedFunctionCodeBlock small | h4(84) 0.1, h3(126) 0.0
+    0.1      356 dead cell PropertyTable small | h3(126) 0.1, h4(84) 0.0, h0(3784) 0.0, h5(42) 0.0
+    0.0      242 dead cell JSString small | h3(126) 0.0, h1(2539) 0.0, h4(84) 0.0
+    0.0      371 dead cell JSFinalObject small | h0(3784) 0.0, h1(2539) 0.0, h2(152) 0.0, h3(126) 0.0
+    0.0      209 dead cell UnlinkedFunctionExecutable small | h4(84) 0.0, h5(42) 0.0, h3(126) 0.0
+    0.0      148 dead cell JSCellButterfly small | h0(3784) 0.0, h1(2539) 0.0
+    0.0       10 dead cell JSGenericTypedArrayView<JSC::Uint8Adaptor> small | h3(126) 0.0, h0(3784) 0.0, h1(2539) 0.0
+    0.0        9 dead cell WebAssemblyModuleRecord small | h0(3784) 0.0
+    0.0       14 dead cell JSWeakMap small | h3(126) 0.0, h4(84) 0.0
+    0.0       16 dead cell NativeExecutable small | h3(126) 0.0, h5(42) 0.0, h4(84) 0.0
+    0.0        2 dead cell SparseArrayValueMap small | h3(126) 0.0
+    0.0        3 dead cell JSDataView small | h3(126) 0.0, h0(3784) 0.0
+    0.0        5 dead cell JSDataViewPrototype small | h0(3784) 0.0, h3(126) 0.0, h1(2539) 0.0
+    0.0        4 dead cell Structure small | h3(126) 0.0, h4(84) 0.0
+    0.0        1 dead cell JSArrayBuffer small | h0(3784) 0.0
+    0.0        2 dead cell WebAssemblyMemoryPrototype small | h3(126) 0.0
+    0.0        3 dead cell JSLexicalEnvironment small | h0(3784) 0.0, h1(2539) 0.0
+    0.0        2 dead cell JSWebAssemblyMemory small | h3(126) 0.0
+    0.0        2 dead cell JSSet small | h1(2539) 0.0, h0(3784) 0.0
+    0.0        1 dead cell JSGenericTypedArrayView<JSC::Uint32Adaptor> small | h0(3784) 0.0
+    0.0        1 dead cell DatePrototype small | h0(3784) 0.0
+    0.0        1 dead cell NumberConstructor small | h1(2539) 0.0
+    0.0        1 dead cell GeneratorPrototype small | h0(3784) 0.0
+
+# CELLS BY HEAP
+blocks of cells 116.8 pieces with no owner 5.4
+HEAP 0: blocks seen 58.8; cells live 36.4, their fields 7.7, dead 7.1; outside, of the living 268.2, of the dead 7.6
+  cells: JSFinalObject 9.0, JSCellButterfly 8.6, FunctionExecutable 3.6, UnlinkedFunctionExecutable 3.0, UnlinkedFunctionCodeBlock 2.4, FunctionCodeBlock 1.6, Structure 1.4, JSArrowFunction 1.4
+  outside: FunctionCodeBlock 79.1, WebAssemblyFunction 54.3, UnlinkedFunctionCodeBlock 40.5, FunctionExecutable 35.4, JSWebAssemblyModule 28.2, WebAssemblyModuleRecord 10.3, SymbolTable 4.1, UnlinkedModuleProgramCodeBlock 3.2
+HEAP 1: blocks seen 39.5; cells live 25.1, their fields 4.8, dead 6.0; outside, of the living 67.5, of the dead 7.2
+  cells: JSFinalObject 12.0, JSCellButterfly 3.9, JSLexicalEnvironment 1.9, JSArrowFunction 1.4, JSString 1.0, FunctionExecutable 0.8, JSGenericTypedArrayView<JSC::Uint8Adaptor> 0.6, UnlinkedFunctionExecutable 0.6
+  outside: FunctionCodeBlock 42.4, UnlinkedFunctionCodeBlock 9.2, FunctionExecutable 5.5, JSGenericTypedArrayView<JSC::Uint8Adaptor> 2.2, JSString 2.1, UnlinkedModuleProgramCodeBlock 1.6, SymbolTable 0.9, UnlinkedFunctionExecutable 0.7
+HEAP 2: blocks seen 2.3; cells live 0.8, their fields 0.2, dead 0.3; outside, of the living 8.6, of the dead 0.0
+  cells: FunctionExecutable 0.1, UnlinkedFunctionExecutable 0.1, FunctionCodeBlock 0.1, UnlinkedFunctionCodeBlock 0.1, Structure 0.1, JSFinalObject 0.1, JSCellButterfly 0.1, NativeExecutable 0.0
+  outside: FunctionCodeBlock 4.5, UnlinkedFunctionCodeBlock 1.3, WebAssemblyFunction 1.3, FunctionExecutable 0.8, SparseArrayValueMap 0.2, SymbolTable 0.2, UnlinkedFunctionExecutable 0.1, JSGenericTypedArrayView<JSC::Uint32Adaptor> 0.1
+HEAP 3: blocks seen 1.9; cells live 0.9, their fields 0.1, dead 0.4; outside, of the living 7.5, of the dead 3.2
+  cells: FunctionExecutable 0.2, UnlinkedFunctionExecutable 0.2, Structure 0.1, FunctionCodeBlock 0.1, UnlinkedFunctionCodeBlock 0.1, JSCellButterfly 0.0, NativeExecutable 0.0, JSArrowFunction 0.0
+  outside: FunctionCodeBlock 5.3, FunctionExecutable 0.7, UnlinkedFunctionCodeBlock 0.5, SymbolTable 0.3, ModuleProgramCodeBlock 0.3, UnlinkedFunctionExecutable 0.2, JSModuleRecord 0.1, PropertyTable 0.1
+HEAP 4: blocks seen 1.2; cells live 0.5, their fields 0.1, dead 0.2; outside, of the living 2.9, of the dead 0.3
+  cells: FunctionExecutable 0.1, UnlinkedFunctionExecutable 0.1, JSCellButterfly 0.0, Structure 0.0, NativeExecutable 0.0, FunctionCodeBlock 0.0, UnlinkedFunctionCodeBlock 0.0, JSLexicalEnvironment 0.0
+  outside: FunctionCodeBlock 1.6, FunctionExecutable 0.6, SymbolTable 0.2, ModuleProgramCodeBlock 0.1, UnlinkedFunctionExecutable 0.1, UnlinkedFunctionCodeBlock 0.1, Structure 0.1, NativeExecutable 0.0
+HEAP 5: blocks seen 0.6; cells live 0.2, their fields 0.1, dead 0.1; outside, of the living 8.7, of the dead 0.3
+  cells: FunctionExecutable 0.0, UnlinkedFunctionExecutable 0.0, NativeExecutable 0.0, Structure 0.0, FunctionCodeBlock 0.0, JSLexicalEnvironment 0.0, UnlinkedFunctionCodeBlock 0.0, JSFunction 0.0
+  outside: FunctionCodeBlock 7.8, FunctionExecutable 0.7, UnlinkedFunctionCodeBlock 0.1, SymbolTable 0.1, NativeExecutable 0.0, UnlinkedFunctionExecutable 0.0, PropertyTable 0.0, Structure 0.0
+HEAP 6: blocks seen 0.0; cells live 0.0, their fields 0.0, dead 0.0; outside, of the living 0.0, of the dead 0.0
+  cells: 
+  outside: 
+
+# THE BOTTLE BY HOLDER
+  218.8 MB, of zeros   26.4 frames
+   43.7 MB, of zeros    6.8 cache
+   37.5 MB, of zeros   19.2 free
+   11.4 MB, of zeros    2.4 placed tables
+    8.3 MB, of zeros    2.0 placed lend
+    4.6 MB, of zeros    0.9 placed calls
+    4.1 MB, of zeros    0.6 placed emit
+    3.1 MB, of zeros    2.6 placed page
+    1.8 MB, of zeros    1.4 placed log
+    1.6 MB, of zeros    1.4 placed sound
+    1.3 MB, of zeros    0.0 placed small
+    1.0 MB, of zeros    0.1 placed
+    0.6 MB, of zeros    0.4 placed report
+    0.3 MB, of zeros    0.1 placed link
+    0.2 MB, of zeros    0.0 placed states
+
+# OUR JAVASCRIPT BY MODULE AND THREAD
+ALL graphics                         56.3 | hot 33.0 base 8.9 code 8.3 bytecode 3.4 idle bytecode 2.7 | functions 6250, ran 2170, with code 1236
+ALL engine                          140.2 | hot 71.7 base 21.3 code 22.1 bytecode 9.7 idle bytecode 15.4 | functions 29921, ran 9148, with code 3897
+ALL translator                        6.7 | hot 3.1 base 1.6 code 1.2 bytecode 0.5 idle bytecode 0.2 | functions 1051, ran 315, with code 200
+ALL undefined                         4.5 | hot 0.3 base 3.7 code 0.3 bytecode 0.1 idle bytecode 0.0 | functions 365, ran 103, with code 114
+ALL page                              5.7 | hot 0.0 base 4.8 code 0.5 bytecode 0.4 idle bytecode 0.0 | functions 2067, ran 442, with code 343
+ALL log                               1.8 | hot 0.0 base 1.5 code 0.1 bytecode 0.1 idle bytecode 0.1 | functions 1247, ran 303, with code 135
+graphics graphics/opengl             31.2 | hot 19.1 base 5.0 code 4.4 bytecode 1.6 idle bytecode 1.0 | functions 2263, ran 780, with code 536
+engine Cellar                        25.8 | hot 15.0 base 3.2 code 3.8 bytecode 2.2 idle bytecode 1.7 | functions 3136, ran 1587, with code 703
+engine graphics/opengl               20.0 | hot 12.8 base 2.6 code 2.8 bytecode 0.9 idle bytecode 0.9 | functions 2683, ran 615, with code 406
+engine cork: runtime                 15.8 | hot 7.7 base 3.3 code 3.1 bytecode 1.3 idle bytecode 0.5 | functions 1277, ran 655, with code 485
+engine win32/kernel32                 9.3 | hot 4.3 base 1.6 code 1.4 bytecode 0.6 idle bytecode 1.5 | functions 2995, ran 696, with code 202
+graphics not placed                   8.4 | hot 5.6 base 0.9 code 0.9 bytecode 0.4 idle bytecode 0.5 | functions 881, ran 299, with code 168
+engine cork: emitter                  7.6 | hot 2.8 base 1.5 code 1.5 bytecode 0.6 idle bytecode 1.3 | functions 794, ran 482, with code 207
+engine kernel                         7.6 | hot 4.8 base 1.1 code 1.0 bytecode 0.5 idle bytecode 0.2 | functions 513, ran 266, with code 182
+engine cpu                            7.4 | hot 4.3 base 0.9 code 1.2 bytecode 0.6 idle bytecode 0.5 | functions 736, ran 384, with code 248
+graphics graphics/webgpu              6.5 | hot 3.0 base 1.5 code 1.4 bytecode 0.5 idle bytecode 0.2 | functions 528, ran 257, with code 181
+graphics Cellar                       5.7 | hot 2.9 base 0.6 code 0.9 bytecode 0.4 idle bytecode 0.8 | functions 1931, ran 540, with code 196
+engine win32/user32                   5.2 | hot 1.6 base 0.9 code 0.8 bytecode 0.3 idle bytecode 1.6 | functions 1716, ran 484, with code 169
+page Cellar                           4.9 | hot 0.0 base 4.2 code 0.4 bytecode 0.3 idle bytecode 0.0 | functions 1138, ran 294, with code 235
+undefined not placed                  4.5 | hot 0.3 base 3.7 code 0.3 bytecode 0.1 idle bytecode 0.0 | functions 354, ran 103, with code 114
+engine core: system                   4.1 | hot 2.2 base 0.6 code 0.7 bytecode 0.3 idle bytecode 0.3 | functions 583, ran 291, with code 122
+engine graphics/remote                4.0 | hot 2.0 base 0.7 code 0.7 bytecode 0.3 idle bytecode 0.3 | functions 483, ran 193, with code 105
+engine memory                         3.6 | hot 2.2 base 0.5 code 0.5 bytecode 0.2 idle bytecode 0.1 | functions 209, ran 149, with code 104
+translator cork: emitter              3.5 | hot 1.4 base 1.0 code 0.8 bytecode 0.4 idle bytecode 0.1 | functions 289, ran 117, with code 96
+engine bridge                         3.4 | hot 1.7 base 0.7 code 0.6 bytecode 0.2 idle bytecode 0.1 | functions 281, ran 153, with code 101
+engine core: process                  3.3 | hot 1.4 base 0.6 code 0.6 bytecode 0.3 idle bytecode 0.4 | functions 727, ran 339, with code 112
+engine audio                          3.1 | hot 1.8 base 0.4 code 0.4 bytecode 0.2 idle bytecode 0.4 | functions 544, ran 220, with code 77
+graphics graphics/remote              2.9 | hot 1.6 base 0.4 code 0.5 bytecode 0.2 idle bytecode 0.2 | functions 315, ran 158, with code 94
+translator cork: runtime              2.7 | hot 1.6 base 0.5 code 0.4 bytecode 0.1 idle bytecode 0.1 | functions 229, ran 107, with code 77
+engine not placed                     2.6 | hot 1.2 base 0.5 code 0.5 bytecode 0.2 idle bytecode 0.2 | functions 579, ran 273, with code 105
+engine filesystem                     2.2 | hot 1.1 base 0.4 code 0.3 bytecode 0.1 idle bytecode 0.3 | functions 391, ran 207, with code 73
+engine graphics/gdi                   1.4 | hot 0.6 base 0.3 code 0.3 bytecode 0.1 idle bytecode 0.2 | functions 246, ran 101, with code 54
+engine graphics/webgpu                1.4 | hot 0.4 base 0.3 code 0.3 bytecode 0.1 idle bytecode 0.3 | functions 626, ran 131, with code 50
+engine win32/gdi32                    1.3 | hot 0.4 base 0.3 code 0.2 bytecode 0.1 idle bytecode 0.3 | functions 742, ran 116, with code 47
+engine win32/module                   1.2 | hot 0.4 base 0.1 code 0.3 bytecode 0.1 idle bytecode 0.3 | functions 996, ran 202, with code 65
+log not placed                        1.2 | hot 0.0 base 1.1 code 0.0 bytecode 0.0 idle bytecode 0.0 | functions 397, ran 60, with code 61
+graphics cache                        1.2 | hot 0.6 base 0.3 code 0.2 bytecode 0.1 idle bytecode 0.0 | functions 124, ran 66, with code 39
+engine win32/msvcrt                   1.2 | hot 0.2 base 0.1 code 0.1 bytecode 0.0 idle bytecode 0.7 | functions 1870, ran 290, with code 21
+engine graphics/seam                  1.1 | hot 0.4 base 0.1 code 0.2 bytecode 0.1 idle bytecode 0.3 | functions 281, ran 90, with code 39
+engine input                          0.8 | hot 0.4 base 0.1 code 0.1 bytecode 0.0 idle bytecode 0.2 | functions 213, ran 86, with code 17
+engine loader                         0.8 | hot 0.2 base 0.1 code 0.1 bytecode 0.0 idle bytecode 0.2 | functions 135, ran 88, with code 17
+page not placed                       0.6 | hot 0.0 base 0.5 code 0.1 bytecode 0.0 idle bytecode 0.0 | functions 342, ran 69, with code 63
+log Cellar                            0.6 | hot 0.0 base 0.4 code 0.0 bytecode 0.1 idle bytecode 0.1 | functions 757, ran 206, with code 64
+engine core: app                      0.6 | hot 0.2 base 0.1 code 0.1 bytecode 0.1 idle bytecode 0.1 | functions 255, ran 126, with code 31
+engine win32/common                   0.6 | hot 0.3 base 0.1 code 0.1 bytecode 0.0 idle bytecode 0.1 | functions 225, ran 73, with code 28
+engine graphics/d3d8                  0.5 | hot 0.3 base 0.1 code 0.1 bytecode 0.0 idle bytecode 0.0 | functions 55, ran 18, with code 12
+engine graphics/module                0.5 | hot 0.2 base 0.1 code 0.1 bytecode 0.0 idle bytecode 0.1 | functions 160, ran 71, with code 36
+engine log                            0.5 | hot 0.2 base 0.1 code 0.1 bytecode 0.0 idle bytecode 0.1 | functions 108, ran 58, with code 28
+engine win32/ntdll                    0.4 | hot 0.0 base 0.0 code 0.0 bytecode 0.0 idle bytecode 0.4 | functions 526, ran 47, with code 1
+engine win32/advapi32                 0.4 | hot 0.0 base 0.0 code 0.0 bytecode 0.0 idle bytecode 0.3 | functions 675, ran 77, with code 7
+engine cache                          0.3 | hot 0.1 base 0.1 code 0.0 bytecode 0.0 idle bytecode 0.1 | functions 111, ran 57, with code 9
+BY MODULE, all threads: graphics/opengl 51.2; Cellar 37.1; cork: runtime 18.5; not placed 17.5; cork: emitter 11.2; win32/kernel32 9.3; graphics/webgpu 7.9; kernel 7.6; cpu 7.4; graphics/remote 6.9; win32/user32 5.2; core: system 4.5; memory 3.6; bridge 3.4; core: process 3.3; audio 3.1; filesystem 2.2; cache 1.5; graphics/gdi 1.4; win32/gdi32 1.3; win32/module 1.2; win32/msvcrt 1.2; graphics/seam 1.1; input 0.8; loader 0.8; core: app 0.6; win32/common 0.6; graphics/d3d8 0.5; graphics/module 0.5; log 0.5
