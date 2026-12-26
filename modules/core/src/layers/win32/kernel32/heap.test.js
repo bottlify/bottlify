@@ -1009,6 +1009,123 @@ function framesMachine(options = {}){
     } };
 }
 
+test('a commit zeroes nothing in frames its own call was given, and all it hands over that was'
+    + ' there before: random programs over frames that do not always go back', ()=>{
+    const COUNT = 40;
+    const arena = { base: GRANULARITY, size: COUNT * GRANULARITY };
+    let zeroed = 0;
+    let given = 0;
+    for (let seed = 1; seed <= 30; seed++)
+    {
+        let state = seed * 7919;
+        const roll = (/** @type {number} */ most)=>{
+            state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+            return (state >>> 8) % most;
+        };
+        const host = fakeHost(arena);
+        /** @type {Set<number>} */
+        const frames = new Set();
+        /** The frames the call under way was given. @type {Set<number>} */
+        const fresh = new Set();
+        host.onWrite((address, length)=>{
+            for (let page = address; page < address + length; page += 4096)
+            {
+                assert.ok(!fresh.has(Math.floor(page / GRANULARITY)), `seed ${seed}: written`);
+            }
+        });
+        /** @param {number} from @param {number} to @param {string} [_caller]
+         * @param {number[]} [spans] */
+        const back = (from, to, _caller, spans)=>{
+            for (let at = from - from % GRANULARITY; at < to; at += GRANULARITY)
+            {
+                if (!frames.has(at))
+                {
+                    frames.add(at);
+                    fresh.add(at / GRANULARITY);
+                    host.bytes.fill(0, at, at + GRANULARITY);
+                    spans?.push(at, at + GRANULARITY);
+                }
+            }
+            return true;
+        };
+        const unback = (/** @type {number} */ from, /** @type {number} */ to)=>{
+            for (let at = from; at < to; at += GRANULARITY)
+            {
+                // One another holds stays, with what the program left there.
+                if (roll(4) > 0 && frames.delete(at))
+                {
+                    host.bytes.fill(0xee, at, at + GRANULARITY);
+                }
+            }
+        };
+        const allocator = createHeapAllocator({ ...arena,
+            back: (from, to, caller = '')=>back(from, to, caller, []), unback });
+        const fns = createHeapFunctions({ ...host, allocator, back, unback });
+        /** @type {{ at: number, pages: number, held: Map<number, number> }[]} */
+        const blocks = [];
+        const alloc = (/** @type {number[]} */ ...args)=>{
+            fresh.clear();
+            const before = host.filled();
+            const answer = Number(fns.VirtualAlloc.handler(args)) >>> 0;
+            zeroed += host.filled() - before;
+            given += fresh.size;
+            return answer;
+        };
+        for (let turn = 0; turn < 120; turn++)
+        {
+            const block = blocks[roll(blocks.length || 1)];
+            const kind = roll(5);
+            if (block === undefined || kind === 0)
+            {
+                const pages = 1 + roll(80);
+                const committing = roll(2) === 0;
+                const at = alloc(0, pages * 4096, committing ? 0x3000 : 0x2000, 4);
+                at !== 0 && blocks.push({ at, pages, held: new Map(committing
+                    ? Array.from({ length: pages }, (_, k)=>[k, 0]) : []) });
+            }
+            else if (kind === 1)
+            {
+                fns.VirtualFree.handler([block.at, 0, 0x8000]);
+                blocks.splice(blocks.indexOf(block), 1);
+            }
+            else
+            {
+                const from = roll(block.pages);
+                const count = 1 + roll(block.pages - from);
+                if (kind === 2)
+                {
+                    fns.VirtualFree.handler([block.at + from * 4096, count * 4096, 0x4000]);
+                }
+                else
+                {
+                    assert.notEqual(alloc(block.at + from * 4096, count * 4096, 0x1000, 4), 0);
+                }
+                for (let k = from; k < from + count; k++)
+                {
+                    kind === 2 ? block.held.delete(k) : block.held.has(k) || block.held.set(k, 0);
+                }
+            }
+            for (const { at, held } of blocks)
+            {
+                for (const [k, value] of held)
+                {
+                    const page = host.bytes.subarray(at + k * 4096, at + (k + 1) * 4096);
+                    assert.ok([0, 1111, 4095].every(byte=>page[byte] === value),
+                        `seed ${seed}, turn ${turn}: page ${k} of 0x${at.toString(16)} is not`
+                        + ` all ${value}`);
+                    if (roll(3) === 0)
+                    {
+                        const next = 1 + roll(200);
+                        page.fill(next);
+                        held.set(k, next);
+                    }
+                }
+            }
+        }
+    }
+    assert.ok(zeroed > 0 && given > 500, `${zeroed} bytes zeroed, ${given} frames given`);
+});
+
 // A load frees and allocates the same sizes over and over: a heap's frames a freed block
 // left whole stay backed for its next blocks, not unmapped to be mapped again at once.
 test('a heap\'s block freed and allocated again keeps its frames backed', ()=>{

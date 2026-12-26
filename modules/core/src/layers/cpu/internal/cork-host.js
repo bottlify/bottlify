@@ -2119,8 +2119,9 @@ export function createCorkHost(config){
      * has no room.
      *
      * @param {number} from @param {number} to @param {string} [caller]
+     * @param {number[]} [fresh]  filled with the spans of frames given now, upwards
      */
-    const backRange = (from, to, caller)=>{
+    const backRange = (from, to, caller, fresh)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const first = frameOf(from);
         const end = Math.ceil(to / 0x10000);
@@ -2174,10 +2175,12 @@ export function createCorkHost(config){
             for (let i = 0; i < earlier.length; i += 2)
             {
                 openBacked(earlier[i], earlier[i + 1]);
+                fresh?.push(earlier[i] * 0x10000, earlier[i + 1] * 0x10000);
             }
         }
         counts(caller)[0] += wanted;
         openBacked(low, high);
+        fresh?.push(low * 0x10000, high * 0x10000);
         return true;
     };
     /**
@@ -6227,8 +6230,10 @@ export function createCorkHost(config){
          * frames backed, or within a memory of its own.
          *
          * @param {number} from @param {number} to @param {string} [caller]
+         * @param {number[]} [fresh]  as `backRange` fills it
          */
-        back: (from, to, caller)=>(mapped ? backRange(from, to, caller) : to <= held),
+        back: (from, to, caller, fresh)=>(mapped ? backRange(from, to, caller, fresh)
+            : to <= held),
         /**
          * Backs [from, to), whole frames none backed yet, with `source` (`sourceRange`):
          * each frame filled by it when first touched. False where the memory is no space
