@@ -63,7 +63,7 @@ function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()
     {
         return null;
     }
-    /** @type {{ name: string, bytes: number }[]} */
+    /** @type {number[]} */
     const bodies = [];
     jobs.forEach((job, index)=>{
         if (job === null)
@@ -85,11 +85,7 @@ function moduleOf(emitting, { jobs, layout, features, options }, room, take = ()
             copies = made.copiesIndex;
         }
         m.region(index, job.region.entry, own, copies);
-        bodies.push({ name: `r${index}`, bytes: m.ownBytes });
-        if (copies >= 0)
-        {
-            bodies.push({ name: `r${index}-copies`, bytes: m.copiesBytes });
-        }
+        bodies.push(index, m.ownBytes, copies >= 0 ? m.copiesBytes : -1);
     });
     return { module: Buffer.from(m.end()), bodies };
 }

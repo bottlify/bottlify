@@ -15,6 +15,7 @@
  * of it is done.
  */
 
+import { exportNameOf } from './record-words.js';
 import { mathImports } from '../emit/math-imports.js';
 import { widthOf } from '../emit/width.js';
 
@@ -32,7 +33,8 @@ export const FIRST_CALL_BYTES = 16384;
 /** The export of a region's copies (`emitCopies`), by its region's. @param {string} name */
 export const copiesOf = name=>`${name}-copies`;
 
-/** A function of a module by its export's name. @typedef {{ name: string, bytes: number }} Body */
+/** The regions of a module just emitted, three numbers each: its export's (`exportNameOf`), its
+ * body's bytes, and its copies' body's or -1 for none. @typedef {number[]} Bodies */
 /** Functions their first call compiles: how many, their bodies' bytes and the largest's.
  * @typedef {{ functions: number, bytes: number, largest: number }} FirstCalls */
 
@@ -41,26 +43,40 @@ export const copiesOf = name=>`${name}-copies`;
  * copies', to be compiled before they are published, and what is left to first calls. Those of
  * `done` are compiled already.
  *
- * @param {readonly Body[]} bodies @param {readonly string[]} done  regions, by their exports
+ * @param {Readonly<Bodies>} bodies @param {readonly string[]} done  regions, by their exports
  * @param {number} bound  the bytes from which on one is large
  * @returns {{ large: string[], firstCalls: FirstCalls }}
  */
 export function firstCallsOf(bodies, done, bound){
-    /** @param {Body} body */
-    const regionOf = ({ name })=>name.replace(/-copies$/, '');
-    const ready = new Set(done);
-    const left = bodies.filter(body=>!ready.has(regionOf(body)));
-    const large = new Set(left.filter(({ bytes })=>bytes >= bound).map(regionOf));
+    /** @type {string[]} */
+    const large = [];
     const firstCalls = { functions: 0, bytes: 0, largest: 0 };
-    for (const body of left)
+    for (let i = 0; i < bodies.length; i += 3)
     {
-        // A region is compiled with its copies where they are exported, or they are small.
-        if (!large.has(regionOf(body)) || body.name !== regionOf(body) && body.bytes < bound)
+        const name = exportNameOf(bodies[i]), own = bodies[i + 1], copies = bodies[i + 2];
+        if (done.length > 0 && done.includes(name))
         {
-            addFirstCalls(firstCalls, { functions: 1, bytes: body.bytes, largest: body.bytes });
+            continue;
         }
+        // A region is compiled with its copies where they are exported, or they are small.
+        if (own >= bound || copies >= bound)
+        {
+            large.push(name);
+        }
+        else
+        {
+            addFirstCall(firstCalls, own);
+        }
+        copies >= 0 && copies < bound && addFirstCall(firstCalls, copies);
     }
-    return { large: [...large], firstCalls };
+    return { large, firstCalls };
+}
+
+/** @param {FirstCalls} into @param {number} bytes */
+function addFirstCall(into, bytes){
+    into.functions++;
+    into.bytes += bytes;
+    into.largest = Math.max(into.largest, bytes);
 }
 
 /** @param {FirstCalls} into @param {FirstCalls} more */

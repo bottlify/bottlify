@@ -63,7 +63,7 @@ function aheadHere(...of){
  */
 /**
  * @param {ReturnType<typeof storedIn>} stored @param {StoredWanted} from
- * @param {(length: number) => Uint8Array} room  where the bytes go back in
+ * @param {ReturnType<typeof piecesOf>} room  where the bytes go back in
  * @returns {{ made?: StoredMade }}
  */
 function storedHere(stored, { name, names, spent }, room){
@@ -74,16 +74,21 @@ function storedHere(stored, { name, names, spent }, room){
     }
     const cut = cutWorth(batch, new Set(names), spent);
     const bytes = cut ?? batch;
-    const module = room(bytes.length);
+    const module = room.take(bytes.length);
     module.set(bytes);
     return { made: { module, cut: cut !== null, length: bytes.length, bytes: batch.length } };
 }
 
-/** A batch's request with the regions formed here past those it named.
- * @param {ReturnType<typeof readRequest>} asked @param {ReturnType<typeof formBatchBy>} formed
- * @returns {ReturnType<typeof readRequest>} */
-const withFormed = (asked, { jobs, pages })=>({ ...asked, jobs: [...asked.jobs, ...jobs],
-    ram: asked.ram && { ...asked.ram, pages: [...new Set([...asked.ram.pages, ...pages])] } });
+/** Puts the regions formed here past those a batch's request named.
+ * @param {ReturnType<typeof readRequest>} asked @param {ReturnType<typeof formBatchBy>} formed */
+function addFormed(asked, { jobs, pages }){
+    const { ram } = asked;
+    asked.jobs = asked.jobs.length === 0 ? jobs : [...asked.jobs, ...jobs];
+    if (ram)
+    {
+        ram.pages = ram.pages.length === 0 ? pages : [...new Set([...ram.pages, ...pages])];
+    }
+}
 
 /**
  * A lent worker can serve several runtimes. Only the active batch may use
@@ -107,6 +112,8 @@ function connection(emitting, send, loan = null){
     /** @type {Int32Array | undefined} */
     let job;
     let current = 0, next = 0, interval = 0;
+    /** How many jobs the batch named, and by those formed past them which each is. */
+    let named = 0, order = /** @type {number[] | null} */ (null);
     /** Job numbers increase within a batch. A long job must still time out.
      * @param {number} index */
     const began = index=>{
@@ -119,6 +126,16 @@ function connection(emitting, send, loan = null){
             send({ id: current, alive: index }, []);
             next = performance.now() + interval;
         }
+    };
+    const forming = (/** @type {number} */ index)=>began(named + index);
+    const emits = (/** @type {number} */ index)=>began(order === null || index < named ? index
+        : named + order[index - named]);
+    /** A range more for the module being made. @param {number} bytes */
+    const lend = bytes=>{
+        const at = workspace === null ? 0 : ranges?.lent(bytes) ?? 0;
+        return at === 0 ? null : new Uint8Array(bufferReaching(
+            /** @type {{ memory: WebAssembly.Memory }} */ (workspace).memory, at + bytes), at,
+        bytes);
     };
     /** The trial emitter its runtime gave a place (`emitRust`), asked at its batches alone.
      * @type {ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null} */
@@ -201,7 +218,7 @@ function connection(emitting, send, loan = null){
         if (data.from !== undefined)
         {
             const answer = workspace === null || stored === undefined ? {}
-                : storedHere(stored, data.from, piecesOf(data.room).take);
+                : storedHere(stored, data.from, piecesOf(data.room));
             send({ compile: data.compile, ...answer },
                 answer.made === undefined ? [] : transferOf(answer.made));
             ring();
@@ -226,13 +243,8 @@ function connection(emitting, send, loan = null){
         current = id;
         next = job ? started + interval : 0;
         Object.assign(options, data.options);
-        options.progress = began;
-        room = piecesOf(data.room, data.keeps, bytes=>{
-            const at = workspace === null ? 0 : ranges?.lent(bytes) ?? 0;
-            return at === 0 ? null : new Uint8Array(bufferReaching(
-                /** @type {{ memory: WebAssembly.Memory }} */ (workspace).memory, at + bytes), at,
-            bytes);
-        });
+        options.progress = emits;
+        room = piecesOf(data.room, data.keeps, lend);
         options.room = take;
         try
         {
@@ -244,20 +256,16 @@ function connection(emitting, send, loan = null){
             emitting.first(rust, room);
             const asked = readRequest(words, data.record, setup.form);
             const forms = rust?.forms ? rust : null;
-            const formed = data.first === undefined ? null
-                : formBatchBy(emitting.firstForming, { ...data.first,
-                    jobs: readJobs(data.first.jobs, data.first.count),
-                    form: setup.form, former: forms?.former },
-                index=>began(asked.jobs.length + index));
-            const request = formed === null ? asked : withFormed(asked, formed);
-            if (formed !== null)
-            {
-                options.progress = (/** @type {number} */ index)=>began(index < asked.jobs.length
-                    ? index : asked.jobs.length + formed.from[index - asked.jobs.length]);
-            }
+            named = asked.jobs.length;
+            const { first } = /** @type {{ first?: any }} */ (data);
+            const formed = first === undefined ? null
+                : formBatchBy(emitting.firstForming, { ...first, form: setup.form,
+                    jobs: readJobs(first.jobs, first.count), former: forms?.former }, forming);
+            order = formed?.from ?? null;
+            formed !== null && addFormed(asked, formed);
             // One with jobs of its own reads them anew.
-            const batch = relinkBatchBy(emitting, request, layout, features, options,
-                stored, asked.jobs.length === 0 ? formed?.over : undefined, forms);
+            const batch = relinkBatchBy(emitting, asked, layout, features, options,
+                stored, named === 0 ? formed?.over : undefined, forms);
             // Before the answer, with which what was lent goes back.
             rust?.rust.narrow();
             // Its bytes alone go back: a module made here is this thread's too, whole with its

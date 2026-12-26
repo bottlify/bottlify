@@ -17,7 +17,7 @@ import { createRustFormer } from './emit-rust-former.js';
 import { FrameFallback } from './emit/module-options.js';
 import { Tables, blockProfileAt, mmuAt, pageFlagsAt, spaceBits, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
-import { ROOM } from './runtime/emitters.js';
+import { ROOM, SIDES } from './runtime/emitters.js';
 import { opcodeText } from './emit-rust-opcodes.js';
 import { CLOSED, CUT, LABELS, PRIVATE } from './runtime/record-words.js';
 
@@ -157,6 +157,8 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
     const config = exports.config_at() >>> 0;
     const told = { taken: none(), left: none(), formed: none(), why: /** @type {Map<string, number>} */ (new Map()),
         layers: /** @type {Map<string, number>} */ (new Map()) };
+    /** The counts a message carries, written over for each. */
+    const sent = new Array(3 * SIDES.length).fill(0);
     /** @param {Map<string, number>} map @param {string} name */
     const note = (map, name)=>map.set(name, (map.get(name) ?? 0) + 1);
 
@@ -357,6 +359,10 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
         },
     };
     return { emitter, told, rust,
+        /** The module its batches are made in, one after another (`beginRustModule`).
+         * @type {import('./runtime/held-under.js').HeldUnder<
+         *     import('./emit-rust-module.js').RustModule | string> | undefined} */
+        modules: undefined,
         /** Tells the Rust what a region of the context is emitted under. */
         configure,
         /** Whether batches are to have it form their regions too. */
@@ -370,15 +376,27 @@ export function rustEmitterBy(here, memory, place, module, { room, lend, counts 
         emitFormed: (context, options)=>counted(context, null, former.region.bytes, options),
         /** What was told since it was last asked, as a message carries it. */
         take(){
-            const { taken, left, formed, why, layers: needs } = told;
-            const out = { taken: { ...taken }, left: { ...left },
-                formed: { ...formed }, why: [...why],
-                layers: [...needs] };
-            Object.assign(taken, none());
-            Object.assign(left, none());
-            Object.assign(formed, none());
-            why.clear();
-            needs.clear();
+            const { why, layers: needs } = told;
+            for (let side = 0; side < SIDES.length; side++)
+            {
+                const count = told[SIDES[side]];
+                sent[3 * side] = count.regions;
+                sent[3 * side + 1] = count.bytes;
+                sent[3 * side + 2] = count.ms;
+                count.regions = count.bytes = count.ms = 0;
+            }
+            /** @type {import('./runtime/emitters.js').EmittersTold} */
+            const out = { counts: sent };
+            if (why.size > 0)
+            {
+                out.why = [...why];
+                why.clear();
+            }
+            if (needs.size > 0)
+            {
+                out.layers = [...needs];
+                needs.clear();
+            }
             return out;
         } };
 }

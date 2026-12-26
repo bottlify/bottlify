@@ -112,54 +112,71 @@ class ModulePlace {
  *     made goes into arrays of its own
  * @param {Lend} [lend]
  */
-export function piecesOf(ranges, keeps = false, lend = ()=>null){
-    const rests = [...ranges ?? []];
-    const room = {
-        needed: 0,
-        own: 0,
-        /** A region was left for want of room: the next batch has `needed` at least. */
-        short: false,
-        /** The longest stretch, for a module made where it is to lie (`RustModule`), or null.
-         * @returns {import('../emit-rust-module.js').ModuleRoom | null} */
-        whole(){
-            let longest = 0;
-            for (let i = 1; i < rests.length; i++)
+export const piecesOf = (ranges, keeps = false, lend = ()=>null)=>
+    new Pieces([...ranges ?? []], keeps, lend);
+
+class Pieces {
+    needed = 0;
+    own = 0;
+    /** A region was left for want of room: the next batch has `needed` at least. */
+    short = false;
+
+    /** @param {Uint8Array[]} rests @param {boolean} keeps @param {Lend} lend */
+    constructor(rests, keeps, lend){
+        this.rests = rests;
+        this.keeps = keeps;
+        this.lend = lend;
+    }
+
+    /** The longest stretch, for a module made where it is to lie (`RustModule`), or null.
+     * @returns {import('../emit-rust-module.js').ModuleRoom | null} */
+    whole(){
+        const { rests } = this;
+        const last = rests.length - 1;
+        if (last < 0)
+        {
+            this.short = true;
+            this.needed += PAGE_BYTES;
+            return null;
+        }
+        let longest = 0;
+        for (let i = 1; i <= last; i++)
+        {
+            longest = rests[i].length > rests[longest].length ? i : longest;
+        }
+        const range = rests[longest];
+        for (let i = longest; i < last; i++)
+        {
+            rests[i] = rests[i + 1];
+        }
+        rests.pop();
+        return new ModulePlace(range, this, rests, !this.keeps && compilesShared(range),
+            this.lend);
+    }
+
+    /** @param {number} length @returns {Uint8Array} */
+    take(length){
+        const { rests, keeps } = this;
+        const whole = Math.ceil(length / 8) * 8;
+        this.needed += whole;
+        let best = -1;
+        for (let i = 0; i < rests.length; i++)
+        {
+            if (rests[i].length >= whole
+                && (best < 0 || rests[i].length < rests[best].length))
             {
-                longest = rests[i].length > rests[longest].length ? i : longest;
+                best = i;
             }
-            const [range] = rests.splice(longest, 1);
-            if (range === undefined)
-            {
-                room.short = true;
-                room.needed += PAGE_BYTES;
-                return null;
-            }
-            return new ModulePlace(range, room, rests, !keeps && compilesShared(range), lend);
-        },
-        /** @param {number} length @returns {Uint8Array} */
-        take(length){
-            const whole = Math.ceil(length / 8) * 8;
-            room.needed += whole;
-            let best = -1;
-            for (let i = 0; i < rests.length; i++)
-            {
-                if (rests[i].length >= whole
-                    && (best < 0 || rests[i].length < rests[best].length))
-                {
-                    best = i;
-                }
-            }
-            if (best < 0 || keeps)
-            {
-                room.own += length;
-                return new Uint8Array(length);
-            }
-            const rest = rests[best];
-            rests[best] = rest.subarray(whole);
-            return rest.subarray(0, length);
-        },
-    };
-    return room;
+        }
+        if (best < 0 || keeps)
+        {
+            this.own += length;
+            return new Uint8Array(length);
+        }
+        const rest = rests[best];
+        rests[best] = rest.subarray(whole);
+        return rest.subarray(0, length);
+    }
 }
 
 /**

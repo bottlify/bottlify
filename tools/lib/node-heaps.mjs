@@ -18,11 +18,12 @@ export const MAIN = 'main';
 
 /**
  * Follows every worker made from here on; nothing is sampled before `begin`.
- * @param {{ interval?: number, answerMs?: number }} [options]  `interval`: the bytes between
+ * @param {{ interval?: number, answerMs?: number, alive?: boolean }} [options]  `alive`: only
+ *     what is still held when a window closes, collected first; `interval`: the bytes between
  *     two samples, 1064 telling boxed numbers from objects; `answerMs`: how long a worker may
  *     take to answer - one in a native call answers once that returns
  */
-export async function sampleHeaps({ interval = 1064, answerMs = 5000 } = {}){
+export async function sampleHeaps({ interval = 1064, answerMs = 5000, alive = false } = {}){
     const session = new Session();
     session.connect();
     /** @type {Map<string, string>} */
@@ -33,8 +34,8 @@ export async function sampleHeaps({ interval = 1064, answerMs = 5000 } = {}){
     /** @type {Map<number, (answer: any) => void>} */
     const asked = new Map();
     let last = 0;
-    const sampling = { samplingInterval: interval, includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true };
+    const sampling = { samplingInterval: interval, includeObjectsCollectedByMajorGC: !alive,
+        includeObjectsCollectedByMinorGC: !alive };
     /** @param {string} worker @param {string} method @param {any} [params] @returns {Promise<any>} */
     const ask = (worker, method, params = {})=>new Promise((resolve, reject)=>{
         const id = ++last;
@@ -108,6 +109,11 @@ export async function sampleHeaps({ interval = 1064, answerMs = 5000 } = {}){
          * @returns {Promise<{ name: string, profile: any }[]>}
          */
         async end(){
+            if (alive)
+            {
+                await askAll('HeapProfiler.collectGarbage');
+                await session.post('HeapProfiler.collectGarbage');
+            }
             const { profile } = await session.post('HeapProfiler.stopSampling');
             open = false;
             if (ended.length > 0)

@@ -81,14 +81,15 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         const asked = await answerOf({ counts: false, layers: true });
         assert.equal(plain.emitters, undefined);
         assert.ok(plain.module.equals(counted.module) && plain.module.equals(asked.module));
-        assert.deepEqual([counted.emitters.taken.regions, counted.emitters.left.regions], [0, 3]);
-        assert.deepEqual([asked.emitters.taken.regions, asked.emitters.left.regions], [3, 0]);
-        assert.deepEqual([asked.emitters.why, asked.emitters.layers], [[], []]);
+        /** The regions of each of `SIDES`. @param {any} answer */
+        const regions = ({ emitters: { counts } })=>[counts[0], counts[3], counts[6]];
+        assert.deepEqual(regions(counted).slice(0, 2), [0, 3]);
+        assert.deepEqual(regions(asked).slice(0, 2), [3, 0]);
+        assert.deepEqual([asked.emitters.why, asked.emitters.layers], [undefined, undefined]);
         // With no emitter in JavaScript what the Rust does not emit is a failure, and why.
         const alone = await answerOf({ counts: false, layers: false }, 'alone');
         assert.ok(alone.module.equals(plain.module));
-        assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions,
-            alone.emitters.formed.regions], [3, 0, 3]);
+        assert.deepEqual(regions(alone), [3, 0, 3]);
         const bytes = BEFORE + (26 << 10);
         await assert.rejects(answerOf({ counts: false, layers: false, bytes }, 'alone'),
             /a module's end has no room/);
@@ -99,5 +100,5 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         addEmitters(sum, asked.emitters);
         addEmitters(sum, { ...asked.emitters, why: [['a routine', 2]], layers: [['routine', 2]] });
         assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.why['a routine'],
-            sum.layers.routine], [6, 3, counted.emitters.left.bytes, 2, 2]);
+            sum.layers.routine], [6, 3, counted.emitters.counts[4], 2, 2]);
     });

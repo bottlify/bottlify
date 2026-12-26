@@ -33,59 +33,74 @@ const before = (one, other)=>(other - one & TICKETS) - 1 >>> 0 < TICKETS >> 1;
 export const ticketOf = n=>1 + n % TICKETS;
 
 /** @param {Int32Array} words  as many as a power of two, zeros at first */
-export function createClaims(words){
-    const mask = words.length - 1;
+export const createClaims = words=>new Claims(words);
+
+class Claims {
+    /** @param {Int32Array} words */
+    constructor(words){
+        this.words = words;
+    }
+
     /** @param {number} key */
-    const slotOf = key=>TURNS + ((Math.imul(folded(key), 0x85ebca6b) >>> 12) & mask) % (mask + 1
-        - TURNS);
-    return {
-        /** @param {number} key @param {number} ticket */
-        claim(key, ticket){
-            const slot = slotOf(key), mark = markOf(key);
-            for (;;)
+    #slotOf(key){
+        const mask = this.words.length - 1;
+        return TURNS + ((Math.imul(folded(key), 0x85ebca6b) >>> 12) & mask) % (mask + 1 - TURNS);
+    }
+
+    /** @param {number} key @param {number} ticket */
+    claim(key, ticket){
+        const { words } = this;
+        const slot = this.#slotOf(key), mark = markOf(key);
+        for (;;)
+        {
+            const now = Atomics.load(words, slot);
+            if ((now & ~TICKETS) === mark && before(now & TICKETS, ticket)
+                || Atomics.compareExchange(words, slot, now, mark | ticket) === now)
             {
-                const now = Atomics.load(words, slot);
-                if ((now & ~TICKETS) === mark && before(now & TICKETS, ticket)
-                    || Atomics.compareExchange(words, slot, now, mark | ticket) === now)
-                {
-                    return;
-                }
+                return;
             }
-        },
-        /** Whether a batch sent before this one's has it. @param {number} key
-         * @param {number} ticket */
-        taken(key, ticket){
-            const now = Atomics.load(words, slotOf(key));
-            return (now & ~TICKETS) === markOf(key) && before(now & TICKETS, ticket);
-        },
-        /** @param {number} key @param {number} [ticket]  that batch's claim alone */
-        release(key, ticket = 0){
-            const slot = slotOf(key), now = Atomics.load(words, slot);
-            if ((now & ~TICKETS) === markOf(key) && (ticket === 0 || (now & TICKETS) === ticket))
+        }
+    }
+
+    /** Whether a batch sent before this one's has it. @param {number} key
+     * @param {number} ticket */
+    taken(key, ticket){
+        const now = Atomics.load(this.words, this.#slotOf(key));
+        return (now & ~TICKETS) === markOf(key) && before(now & TICKETS, ticket);
+    }
+
+    /** @param {number} key @param {number} [ticket]  that batch's claim alone */
+    release(key, ticket = 0){
+        const { words } = this;
+        const slot = this.#slotOf(key), now = Atomics.load(words, slot);
+        if ((now & ~TICKETS) === markOf(key) && (ticket === 0 || (now & TICKETS) === ticket))
+        {
+            Atomics.compareExchange(words, slot, now, 0);
+        }
+    }
+
+    /** This batch's regions are formed, or never will be. @param {number} ticket */
+    formed(ticket){
+        Atomics.store(this.words, ticket % TURNS, ticket);
+        Atomics.notify(this.words, ticket % TURNS);
+    }
+
+    /** Waits till the batches sent before have formed theirs. @param {number[]} tickets */
+    await(tickets){
+        const { words } = this;
+        for (let i = 0; i < tickets.length; i++)
+        {
+            const ticket = tickets[i], turn = ticket % TURNS;
+            const now = Atomics.load(words, turn);
+            if (now !== ticket)
             {
-                Atomics.compareExchange(words, slot, now, 0);
+                Atomics.wait(words, turn, now, PATIENCE_MS);
             }
-        },
-        /** This batch's regions are formed, or never will be. @param {number} ticket */
-        formed(ticket){
-            Atomics.store(words, ticket % TURNS, ticket);
-            Atomics.notify(words, ticket % TURNS);
-        },
-        /** Waits till the batches sent before have formed theirs. @param {number[]} tickets */
-        await(tickets){
-            for (const ticket of tickets)
-            {
-                const turn = ticket % TURNS;
-                const now = Atomics.load(words, turn);
-                if (now !== ticket)
-                {
-                    Atomics.wait(words, turn, now, PATIENCE_MS);
-                }
-            }
-        },
-        /** The claims, not whose turn it is. */
-        clear(){
-            words.fill(0, TURNS);
-        },
-    };
+        }
+    }
+
+    /** The claims, not whose turn it is. */
+    clear(){
+        this.words.fill(0, TURNS);
+    }
 }
