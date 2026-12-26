@@ -29,6 +29,8 @@ import * as table from '../src/decode/table.js';
 import { CRT_EFFECTS, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
 import { LIBM } from '../src/emit/module.js';
 import { SIMD } from '../src/wasm/simd.js';
+import { recordOffsets } from '../src/emit/flags.js';
+import { ownLayout } from '../src/runtime/layout.js';
 
 const SOURCES = new URL('../src/emit-rust/', import.meta.url);
 const BYTES = new URL('../src/emit-rust.bytes.js', import.meta.url);
@@ -212,6 +214,24 @@ function routineLines(){
     ];
 }
 
+/** Where the state block's fields lie in a width's layouts (`State` of `width.rs`), from its start.
+ * @param {32 | 64} bits */
+function stateLines(bits){
+    const layout = /** @type {any} */ (ownLayout({ ramSize: 1 << 20, bits }));
+    const { kind, res, op1, op2, cin } = recordOffsets(layout);
+    const record = [kind, res, op1, op2, cin].map(at=>layout.flagRecord - layout.regs + at);
+    const fields = ['eip', 'previousIp', 'eflags', 'x87', 'x87Top', 'x87Empty', 'x87Control',
+        'x87Status', 'x87Exact', 'xmm', 'mxcsr', 'fsBase', 'gsBase', 'counter', 'origin', 'stackLo',
+        'stackHi', 'stackSafe', 'stackRoom', 'nanFirst', 'tsc'];
+    const at = (/** @type {string} */ name)=>(layout[name] < 0 ? 0 : layout[name] - layout.regs);
+    return [`/// The state block's fields at ${bits} bits.`,
+        `pub static STATE_${bits}: crate::width::State = crate::width::State {`,
+        `    record: [${record.join(', ')}],`,
+        ...fields.map(name=>`    ${name.replace(/[A-Z](?=[a-z])/g, one=>`_${one.toLowerCase()}`)}: ${
+            at(name)},`),
+        '};', ''];
+}
+
 /** `tables.rs`, and the operations' names by the number the Rust gives each. */
 export function tablesOf(){
     const names = [...MINE, ...LEFT];
@@ -326,6 +346,7 @@ export function tablesOf(){
             + `core::ops::Range<u16> = ${MINE.indexOf(ops[0])}..${
                 MINE.indexOf(ops[0]) + ops.length};`),
         ...routineLines(),
+        ...[32, 64].flatMap(bits=>stateLines(/** @type {32 | 64} */ (bits))),
         `/// The operations below this one are emitted here.\npub const MINE: u16 = ${MINE.length};`,
         '',
         "/// The vector operations by their number after wasm's prefix (`wasm/simd.js`).",

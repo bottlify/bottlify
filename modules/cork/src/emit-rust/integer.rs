@@ -8,12 +8,13 @@
 //! flags recorded, the result written.
 
 use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, STORE, STORE_16, STORE_8};
-use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, DS, IMM, MEM, NONE, OF, REG, REL, SEG};
+use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, NONE, OF, REG, REL, SEG};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
 use crate::shape::Block;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
-use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed, FS_BASE, Refused};
+use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed, Refused};
 use crate::tables::*;
+use crate::x87_stack::is_x87;
 
 /// Pushes or pops in a row: where the first is among the block's, how many, and the local their
 /// addresses are from.
@@ -54,6 +55,12 @@ impl Emitter<'_> {
     pub fn emit_instruction(&mut self, live: bool) {
         let one = *self.current();
         let (dst, src) = (&one.ops[0], &one.ops[1]);
+        if self.cfg.width.bits == 64 && !matches!(one.op, NOP | JCC) {
+            let vectors = is_x87(&one) || one.mmx || one.op == CRT || SIMD.contains(&one.op)
+                || MMX.contains(&one.op);
+            let why = if vectors { crate::Why::LongVectors } else { crate::Why::LongIntegers };
+            return self.nope(why, one.eip);
+        }
         if one.near && one.memory && !matches!(one.op, LEA | LEAVE) {
             // Sixteen bits of address are met in `lea` alone.
             self.refuse(Refused::NoLowering);
@@ -136,7 +143,7 @@ impl Emitter<'_> {
                     // By the pointer as it is after the pop, which moves only once the store is
                     // known to be let through.
                     let up = if dst.base == 4 { dst.size as u32 } else { 0 };
-                    let to = Operand { value: dst.value.wrapping_add(up), ..*dst };
+                    let to = dst.at(dst.value.wrapping_add(up));
                     self.prepare(&to, STORE_ONLY);
                     let offset = self.begin_write(&to);
                     self.b.get(local::T1);
@@ -159,7 +166,7 @@ impl Emitter<'_> {
             }
             LEA => {
                 // No segment has a say in it: nothing is read there.
-                self.emit_address(&Operand { segment: DS, ..*src });
+                self.emit_address(&src.unsegmented());
                 self.finish_write(dst, 0, false);
             }
             INC | DEC => {
@@ -340,11 +347,11 @@ impl Emitter<'_> {
                 self.b.op(op::ADD);
             }
         }
-        if operand.short {
+        if operand.short() {
             self.b.i32(0xffff).op(op::AND);
         }
         if operand.fs() {
-            self.at_state(FS_BASE).op(op::ADD);
+            self.at_state(self.cfg.at().fs_base).op(op::ADD);
         }
     }
 
