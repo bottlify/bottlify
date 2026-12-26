@@ -22,6 +22,10 @@ import { machine, piece, translateUntil, untilTranslatorsLoaded } from '../testi
 import { workspaceRun } from '../emit/workspace.js';
 import { unpackRegion } from './cache.js';
 import * as recordFrames from './record-frame.js';
+import { expectInvalid } from '../testing/valid-modules.js';
+
+// Records are spoiled here on purpose.
+expectInvalid();
 
 const { frame, plain, unframe } = recordFrames;
 // The memory translators compile over, as much as the machines here ask for.

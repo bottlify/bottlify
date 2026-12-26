@@ -461,7 +461,7 @@ test('a run whose RAM the program\'s frames hold whole: a batch\'s stretch is th
     try
     {
         assert.equal(run.pages.free(), 0);
-        assert.ok(run.pages.run() !== null || run.pages.askRun(3) !== 0);
+        assert.ok(run.pages.run() !== null || /** @type {any} */ (run.pages).askRun(3) !== 0);
         const rooms = createBatchRooms(run, assert.fail);
         assert.equal(rooms.more(1 << 20), null, 'nobody stands for it');
         const began = performance.now();
