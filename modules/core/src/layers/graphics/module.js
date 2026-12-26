@@ -15,6 +15,7 @@ import { markWorkerFrame, publishFigures } from './figures.js';
 import { ringTrace } from './d3d8/ring-trace.js';
 import { noIndexReads } from './d3d8/drawn.js';
 import { ringPlay } from './seam/ring-tally.js';
+import { lendPlay } from './remote/lend-tally.js';
 import { cardCaps } from './seam/adapter.js';
 import { videoCard } from '../win32/devices.js';
 import { connectGraphicsWorker } from './remote/connect.js';
@@ -2023,12 +2024,14 @@ export function createGraphicsModule(){
                 ringTrace: (/** @type {number | undefined} */ count)=>ringTrace(count),
 
                 /**
-                 * Where the play of the Direct3D 8 and 9 rings goes on this thread, told
-                 * from now on while `on` (`ring-tally.js`): a debugging switch.
+                 * Where the play of the Direct3D 8 and 9 rings goes on this thread, what the
+                 * program asked for, and which of the lends to the graphics worker were too many
+                 * (`ring-tally.js`, `lend-tally.js`), told from now on while `on`: a debugging
+                 * switch.
                  *
                  * @param {boolean} [on]
                  */
-                ringPlay: (/** @type {boolean | undefined} */ on)=>ringPlay(on),
+                ringPlay: (/** @type {boolean | undefined} */ on)=>[...ringPlay(on), ...lendPlay(on)],
 
                 /**
                  * Turns the draw check on or off as the program runs: each draw

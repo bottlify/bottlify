@@ -8015,6 +8015,18 @@ export function createRenderer(options){
      */
     const HYBRID_USAGES = new Set([0, 9, 10, 5, 3, 4]);
 
+    /** The types of the enabled lights in their order, as a number: what shapes the vertex stage
+     * the fixed function has before a pixel shader. @param {RenderModel} model */
+    const lightTypesOf = model=>{
+        const lights = enabledLights(model);
+        let types = 1;
+        for (let index = 0; index < lights.length; index++)
+        {
+            types = Math.imul(types, 5) + lights[index].Type | 0;
+        }
+        return types;
+    };
+
     /**
      * Everything a draw through shaders needs that is not its geometry, or
      * null when no pipeline can be built for it -- counted and reported, not
@@ -8091,18 +8103,6 @@ export function createRenderer(options){
     const programWhole = { made: /** @type {number | undefined} */ (undefined), stride: 0,
         topology: '', srgb: true, contents: 0,
         vertex: /** @type {any} */ (null), pixel: /** @type {any} */ (null) };
-
-    /** The types of the enabled lights in their order, as a number: what shapes the vertex stage
-     * the fixed function has before a pixel shader. @param {RenderModel} model */
-    const lightTypesOf = model=>{
-        const lights = enabledLights(model);
-        let types = 1;
-        for (let index = 0; index < lights.length; index++)
-        {
-            types = Math.imul(types, 5) + lights[index].Type | 0;
-        }
-        return types;
-    };
 
     /**
      * A shader draw's preparation but for its constants, in `throughShaders`: false where it
