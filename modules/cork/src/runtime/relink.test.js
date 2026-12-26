@@ -104,7 +104,7 @@ test('a scene that stands, its calls sampled and looked at over and over, makes 
         predictAfter: 48, callWindow: 1024, reformWait: 0, maxRegionBlocks: 64, batchRegions: 8 },
     table: {}, layout: { callProfile: AT }, view: ()=>words, counts, CALL_SITES_CAP: 16384,
     byPage: new Map([[0x80001, new Set(records)]]), regions: new Set(records), corkRetired: 0,
-    facts: { holds: ()=>true }, logOf: ()=>undefined });
+    facts: { holds: ()=>true }, logOf: ()=>undefined, mayHaveTables: ()=>true });
     let turn = 0;
     const bytes = await bytesPerCall(()=>{
         sampleCalls();
