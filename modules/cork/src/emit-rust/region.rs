@@ -9,8 +9,9 @@
 //! out, and what is filled in once the whole is known.
 
 use crate::arena::{Arena, Vek, T};
-use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Body, Locals, EMPTY,
-    F32, F64, I32, I64, LOAD, LOAD_8U, STORE, STORE_8, V128, LOAD_I64, STORE_I64};
+use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Body, Locals, RangeAt, Wide,
+    EMPTY,
+    I32, I64, LOAD, LOAD_8U, STORE, STORE_8, V128, LOAD_I64, STORE_I64};
 use crate::config::Config;
 use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, ZF, Operand};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
@@ -24,6 +25,7 @@ use crate::module::Module;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
     Selected, Sources, Values, WindowPlan, looks_at_budget, moves_stack,
     reaches_host};
+use crate::roster::Roster;
 use crate::shape::{guest_of, Block, Kind, Region, SITE};
 use crate::simd::{Aligned, SimdState};
 use crate::strings::{repeats_compare, StringLocals};
@@ -72,35 +74,26 @@ pub mod local {
 
 /// The locals a function has only once something asks for one.
 pub mod lazy {
-    pub const SCRATCH: usize = 0;
-    pub const ADDRESS: usize = 1;
-    pub const FRAME_ENTRY: usize = 2;
-    pub const RUN_DELTA: usize = 3;
-    pub const FRAME_MISS: usize = 4;
-    pub const FIXED_BITS: usize = 5;
-    pub const STACK_LIMIT: usize = 6;
-    pub const STACK_MISSED: usize = 7;
+    pub const ADDRESS: usize = 0;
+    pub const FRAME_ENTRY: usize = 1;
+    pub const RUN_DELTA: usize = 2;
+    pub const FRAME_MISS: usize = 3;
+    pub const FIXED_BITS: usize = 4;
+    pub const STACK_LIMIT: usize = 5;
+    pub const STACK_MISSED: usize = 6;
     /// Flat over a run: where the last access may begin.
-    pub const RUN_TOP: usize = 8;
-    pub const STACK_WAS: usize = 9;
-    pub const STACK_FROM: usize = 10;
-    pub const STACK_SPAN: usize = 11;
+    pub const RUN_TOP: usize = 7;
+    pub const STACK_WAS: usize = 8;
+    pub const STACK_FROM: usize = 9;
+    pub const STACK_SPAN: usize = 10;
     /// Where the state and the tables lie, read once.
-    pub const STATE_BASE: usize = 12;
-    pub const TABLES_BASE: usize = 13;
-    /// What is parked while a store's address is placed, of its type.
-    pub const SCRATCH_I64: usize = 14;
-    pub const SCRATCH_F32: usize = 15;
-    pub const SCRATCH_F64: usize = 16;
-    pub const SCRATCH_V128: usize = 17;
-    /// The value under a scratch of its type, where an atomic takes two.
-    pub const SECOND: usize = 18;
-    pub const SECOND_I64: usize = 19;
+    pub const STATE_BASE: usize = 11;
+    pub const TABLES_BASE: usize = 12;
     /// A routine's size, as it was given.
-    pub const CRT_SIZE: usize = 20;
+    pub const CRT_SIZE: usize = 13;
     /// Long mode's address whole, in a space past 4 GiB.
-    pub const WHOLE: usize = 21;
-    pub const COUNT: usize = 22;
+    pub const WHOLE: usize = 14;
+    pub const COUNT: usize = 15;
 }
 
 /// The return stack, in the state page.
@@ -430,7 +423,7 @@ pub struct Emitter<'a> {
     // One function's own.
     copy_function: bool,
     pub b: Body,
-    locals: Vek<u8>,
+    pub roster: Roster,
     lazy: [i32; lazy::COUNT],
     byte_locals: [i32; 4],
     controls: Vek<(u32, u16)>,
@@ -1072,7 +1065,7 @@ impl<'a> Emitter<'a> {
             open_at: T::over(core::ptr::addr_of_mut!(OPEN_AT) as *mut u16, name::COUNT),
             copy_function: false,
             b: Body::none(),
-            locals: Vek::none(),
+            roster: Roster::NONE,
             lazy: [-1; lazy::COUNT],
             byte_locals: [-1; 4],
             controls: Vek::none(),
@@ -1182,9 +1175,11 @@ impl<'a> Emitter<'a> {
         let bytes = if self.x87.plan.is_some() || self.mmx.any() { 192 } else { 112 };
         self.copy_function = copies;
         self.b = Body::new(self.arena, bytes * units, 4 * units);
-        self.locals = self.arena.list(256 + units / 2);
+        self.roster = Roster::new(self.arena, PARAMS, 256 + units / 2);
+        self.b.wide = self.cfg.memory64.then_some(Wide { roster: self.roster,
+            range: self.cfg.placed.then_some(RangeAt::Local(RANGE)) });
         for &kind in self.cfg.width.locals.iter().chain(self.cfg.width.upper) {
-            self.locals.push(kind);
+            self.roster.push(kind);
         }
         self.strings = StringLocals::NONE;
         self.begin_simd();
@@ -1273,18 +1268,15 @@ impl<'a> Emitter<'a> {
     }
 
     pub fn new_local(&mut self, kind: u8) -> u32 {
-        self.locals.push(kind) as u32 + PARAMS
+        self.roster.push(kind)
     }
 
     pub fn lazy(&mut self, which: usize) -> u32 {
         if self.lazy[which] < 0 {
             self.lazy[which] = self.new_local(match which {
-                lazy::SCRATCH_I64 | lazy::SECOND_I64 | lazy::WHOLE => I64,
+                lazy::WHOLE => I64,
                 lazy::RUN_TOP | lazy::STACK_FROM | lazy::STACK_SPAN | lazy::STACK_WAS =>
                     self.cfg.width.register,
-                lazy::SCRATCH_F32 => F32,
-                lazy::SCRATCH_F64 => F64,
-                lazy::SCRATCH_V128 => V128,
                 _ => I32,
             }) as i32;
         }
@@ -1534,10 +1526,9 @@ impl<'a> Emitter<'a> {
         self.b.get(local::T0);
         self.fill_deferred();
         for which in self.scratch_named() {
-            self.locals[(local::VECTORS - PARAMS) as usize + which] = V128;
+            self.roster.set(local::VECTORS + which as u32, V128);
         }
-        let locals = self.locals;
-        self.module.function(self.arena, locals.items(), self.b);
+        self.module.function(self.arena, self.roster.kinds().items(), self.b);
     }
 
     /// Goes on to the next region where the run may: back into the region's own from a copy, else
@@ -3445,7 +3436,7 @@ impl<'a> Emitter<'a> {
             seen[t] |= 2;
             let total = reaching(work, 1, &ways, seen, 2, -1);
             if (0..total).all(|k| seen[work[k]] != 3 || keeps(work[k], registers)) {
-                self.tested_once[t] = self.locals.push(I32) as i32 + PARAMS as i32;
+                self.tested_once[t] = self.roster.push(I32) as i32;
                 found += 1;
             }
         }

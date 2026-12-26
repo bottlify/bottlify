@@ -84,7 +84,7 @@ impl Emitter<'_> {
         if !self.cfg.flat {
             self.framed(None, offset - self.cfg.ram_base);
         }
-        self.b.at(access, offset);
+        self.b.at_place(access, offset);
     }
 
     pub fn store_guest(&mut self, access: Access, offset: u32) {
@@ -97,7 +97,7 @@ impl Emitter<'_> {
             };
             self.framed(Some(kind), offset - self.cfg.ram_base);
         }
-        self.b.at(access, offset);
+        self.b.at_place(access, offset);
     }
 
     /// A vector's load or store at the address on the stack, or a lane's: the vector is over the
@@ -107,20 +107,14 @@ impl Emitter<'_> {
             let above = lane.is_some() || opcode == crate::tables::simd::STORE;
             self.framed(above.then_some(V128), 0);
         }
-        self.b.vector(opcode, align, self.cfg.ram_base, lane);
+        self.b.vector_place(opcode, align, self.cfg.ram_base, lane);
     }
 
     /// Adds the frame's delta to the address on the stack, under the value to store of the type
     /// `above`.
     pub fn framed(&mut self, above: Option<u8>, displacement: u32) {
         let (lifted, count) = if above.is_some() && self.armed >= 0 { self.b.lift() } else { ([0; 6], 0) };
-        let top = above.filter(|_| count == 0).map(|kind| self.lazy(match kind {
-            I64 => lazy::SCRATCH_I64,
-            F32 => lazy::SCRATCH_F32,
-            F64 => lazy::SCRATCH_F64,
-            V128 => lazy::SCRATCH_V128,
-            _ => lazy::SCRATCH,
-        }));
+        let top = above.filter(|_| count == 0).map(|kind| self.roster.scratch(kind, false));
         if let Some(top) = top {
             self.b.set(top);
         }
@@ -133,9 +127,8 @@ impl Emitter<'_> {
 
     /// The same under the two values a compare-exchange takes.
     pub fn framed_twice(&mut self, wide: bool) {
-        let (top, under) = if wide { (lazy::SCRATCH_I64, lazy::SECOND_I64) }
-            else { (lazy::SCRATCH, lazy::SECOND) };
-        let (top, under) = (self.lazy(top), self.lazy(under));
+        let kind = if wide { I64 } else { I32 };
+        let (top, under) = (self.roster.scratch(kind, false), self.roster.scratch(kind, true));
         self.b.set(top).set(under);
         self.add_delta(0);
         self.b.get(under).get(top);
