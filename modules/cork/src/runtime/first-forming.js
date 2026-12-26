@@ -6,13 +6,11 @@
 
 /**
  * first-forming - what a batch of first formings (`first-batch.js`) asks of the forming in
- * JavaScript: a region at an address, with what a map knows of its image, and one formed again. A
+ * JavaScript: a region at an address, and one formed again. A
  * translator that forms by the Rust alone has none of it.
  */
 
 import { formRegion, formShared, basesBy, instructionCount, releaseBlocks } from '../region.js';
-import { knownBy, noteStops } from './by-function.js';
-import { withCodeMap } from './code-maps.js';
 import { formAgain, formFirst } from './first-form.js';
 import { createLiveBytes } from './live-bytes.js';
 import { formBatchBy } from './first-batch.js';
@@ -20,16 +18,12 @@ import { summaryOf } from './summary.js';
 
 /** @typedef {import('./first-batch.js').Batch} Batch */
 /** @typedef {import('./first-batch.js').Request} Request */
-/** @typedef {import('./first-batch.js').KnownImage} KnownImage */
 /** @typedef {import('./first-batch.js').FirstJob} FirstJob */
 /** @typedef {import('./first-batch.js').Missed} Missed */
 /** @typedef {NonNullable<Parameters<typeof formRegion>[2]>} FormOptions */
 
 /** The runs of bytes a batch observed: the next takes their room. @type {Int16Array[]} */
 const RUNS = [];
-
-/** @param {KnownImage[]} images @param {number} address */
-const imageAt = (images, address)=>images.find(({ from, end })=>address >= from && address < end);
 
 /** Whether there is an instruction where a region is entered.
  * @param {import('../region.js').Region} region */
@@ -70,7 +64,7 @@ export class FirstForming {
 
     end(){
         this.batch = this.request = this.live = null;
-        this.surroundings.running = this.surroundings.known = null;
+        this.surroundings.running = null;
         this.options = {};
     }
 
@@ -101,34 +95,13 @@ export class FirstForming {
     };
 
     /** @type {Parameters<typeof formFirst>[0]} */
-    surroundings = { form: this.formed, seen: null, running: null, known: null };
+    surroundings = { form: this.formed, seen: null, running: null };
 
-    /** The region at the place being formed, with what a map knows of its image.
-     * @param {import('./by-function.js').Known | null} functions */
-    firstOf = functions=>{
-        const batch = /** @type {Batch} */ (this.batch);
-        const { entryTop, seam } = /** @type {FirstJob} */ (batch.job);
-        this.surroundings.known = functions;
-        const first = formFirst(this.surroundings, entryTop, seam);
-        noteStops(batch.stops.byMap, functions);
-        return first;
-    };
-
-    /** `firstOf` with the map of the image the place is in, where there is one. */
-    firstByMap(){
-        const { ram, around, maps = null } = /** @type {Request} */ (this.request);
-        const image = maps === null ? undefined
-            : imageAt(around.images ?? [], /** @type {Batch} */ (this.batch).entry + ram.codeBase);
-        return (maps === null || image?.place === undefined ? null
-            : this.firstIn(maps, image, image.place)) ?? this.firstOf(null);
-    }
-
-    /** @param {import('@bottlify/cellar').Reader} maps @param {KnownImage} image
-     * @param {import('./code-maps.js').BodiesPlace} place */
-    firstIn(maps, image, place){
-        const { ram, around } = /** @type {Request} */ (this.request);
-        return withCodeMap(maps, place, map=>this.firstOf(knownBy(map, image.from, image.changed,
-            ram.codeBase, around.stopBytes ?? 0)));
+    /** The region at the place being formed. */
+    firstOf(){
+        const { entryTop, seam } = /** @type {FirstJob} */ (
+            /** @type {Batch} */ (this.batch).job);
+        return formFirst(this.surroundings, entryTop, seam);
     }
 
     /** `keep` of a region the JavaScript formed, its blocks given back.
@@ -145,7 +118,7 @@ export class FirstForming {
         const batch = /** @type {Batch} */ (this.batch);
         const { entry, entryTop } = batch.all[index];
         const { stops, firsts } = batch;
-        const { region, unrun, held: stopped } = this.firstByMap();
+        const { region, unrun, held: stopped } = this.firstOf();
         stops.unrun += unrun.length;
         stops.held += stopped.length;
         if (!startsWithCode(region))

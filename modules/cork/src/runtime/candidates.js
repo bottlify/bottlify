@@ -26,7 +26,7 @@ const ROW = 8;
 const FIRST_ROW = Math.ceil((LAST + BUCKETS) / ROW);
 
 /** A row's words: the address; its top, what it is (LOOKED: waiting, and looked for in the store
- * since it does; ABSENT: which has none, asked, BY_MAP, as code formed by its image's map),
+ * since it does; ABSENT: which has none, asked),
  * its bucket and by how many regions not published yet it is covered; the next of its hash; its
  * neighbours in its bucket, or since when it is in flight; its neighbours on its page; why it
  * is barren. A free row's CHAIN is the next free one. */
@@ -34,7 +34,7 @@ const EIP = 0, META = 1, CHAIN = 2, BEFORE = 3, AFTER = 4, PAGE_BEFORE = 5, PAGE
     WHY = 7;
 const SINCE = BEFORE;
 const TOP = 15, QUEUED = 16, BARREN = 32, FLYING = 64, LOOKED = 128,
-    BUCKET_SHIFT = 8, ABSENT = 1 << 12, BY_MAP = 1 << 13, COVER_SHIFT = 14,
+    BUCKET_SHIFT = 8, ABSENT = 1 << 12, COVER_SHIFT = 14,
     COVER = 1 << COVER_SHIFT;
 const COVERS = -COVER;
 /** What a write of its page ends, and what its page is watched for. */
@@ -255,7 +255,7 @@ export class Candidates {
             this.#unlink(row);
         }
         this.#link(row, bucket);
-        this.#be(row, meta & (TOP | BARREN | LOOKED | ABSENT | BY_MAP | COVERS) | QUEUED
+        this.#be(row, meta & (TOP | BARREN | LOOKED | ABSENT | COVERS) | QUEUED
             | bucket << BUCKET_SHIFT);
     }
 
@@ -281,14 +281,13 @@ export class Candidates {
         }
     }
 
-    /** The store said it has none of a waiting key. @param {number} eip @param {number} top
-     * @param {boolean} byMap  asked as code formed by its image's map, a key of its own */
-    notStored(eip, top, byMap){
+    /** The store said it has none of a waiting key. @param {number} eip @param {number} top */
+    notStored(eip, top){
         const row = this.#find(eip, top);
         const meta = row === 0 ? 0 : this.#get(row + META);
         if ((meta & QUEUED) !== 0)
         {
-            this.#set(row + META, meta & ~BY_MAP | ABSENT | (byMap ? BY_MAP : 0));
+            this.#set(row + META, meta | ABSENT);
         }
     }
 
@@ -298,18 +297,17 @@ export class Candidates {
         {
             for (let row = this.#get(FIRST + bucket); row !== 0; row = this.#get(row + AFTER))
             {
-                this.#set(row + META, this.#get(row + META) & ~(LOOKED | ABSENT | BY_MAP));
+                this.#set(row + META, this.#get(row + META) & ~(LOOKED | ABSENT));
             }
         }
         this.unlooked = this.queued;
     }
 
-    /** Whether it said so, asked as that. @param {number} eip @param {number} top
-     * @param {boolean} byMap */
-    isNotStored(eip, top, byMap){
+    /** Whether it said so. @param {number} eip @param {number} top */
+    isNotStored(eip, top){
         const row = this.#find(eip, top);
         const meta = row === 0 ? 0 : this.#get(row + META);
-        return (meta & (QUEUED | ABSENT | BY_MAP)) === (QUEUED | ABSENT | (byMap ? BY_MAP : 0));
+        return (meta & (QUEUED | ABSENT)) === (QUEUED | ABSENT);
     }
 
     /** Lets the coldest go, of those the one that waited longest. */

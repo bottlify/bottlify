@@ -17,7 +17,6 @@ import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
 import { RUST_BYTES, addEmitters } from './emitters.js';
-import { createImageScans } from './image-scans.js';
 import { LENT_WORDS_BYTES, answerLent } from './lent-ranges.js';
 import { openTranslationWorker } from './translator.js';
 import { giveRustEmitter } from '../emit-rust-file.js';
@@ -75,24 +74,17 @@ export function createTranslators(state){
     let workerClosed = false;
     /** @param {Translator} one */
     const isFree = one=>one.ready && !one.leaving && one.pending === null;
-    /** One that can take a batch now, one that scans no image first. */
+    /** One that can take a batch now. */
     const freeTranslator = ()=>{
-        /** @type {Translator | null} */
-        let scanning = null;
         // Asked at every turn of a run: a loop makes no closure.
         for (let k = 0; k < translators.length; k++)
         {
-            const one = translators[k];
-            if (isFree(one))
+            if (isFree(translators[k]))
             {
-                if (one.scanning !== true)
-                {
-                    return one;
-                }
-                scanning ??= one;
+                return translators[k];
             }
         }
-        return scanning;
+        return null;
     };
     /** Whether any translator takes batches, free or not. */
     const translatorReady = ()=>{
@@ -315,11 +307,6 @@ export function createTranslators(state){
         answerLent(new Int32Array(bufferReaching(runOfWorkspace.memory, end),
             end - LENT_WORDS_BYTES, 2), turn, range);
     };
-    /** The images' scans take a translator only while no batch is out. */
-    const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
-        { wanted: settings.functionStarts === true || settings.functionStops === true,
-            least: settings.functionStopBytes },
-        ()=>(batchesOut() ? null : freeTranslator()));
     const batchRooms = createBatchRooms(runOfWorkspace, reason=>{
         refused[`batch room: ${reason.slice(0, 120)}`] = 1;
     }, import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
@@ -364,10 +351,6 @@ export function createTranslators(state){
     const postBatch = (translator, pending, relink, transfer)=>{
         translator.pending = pending;
         const { id, store, first } = pending;
-        for (const { region } of pending.metas ?? [])
-        {
-            imageScans.formed(region.entry);
-        }
         const version = rt.storeVersionFor(store);
         // The Rust makes a module nowhere else; for a store that keeps its bytes they are copied.
         const whole = settings.emitRust === 'alone', keeps = !borrows(store);
@@ -378,14 +361,11 @@ export function createTranslators(state){
         {
             Atomics.store(translator.progress, 0, 0);
         }
-        const cache = translator.toldCache === true || first === undefined ? undefined
-            : imageScans.cache();
-        translator.toldCache ||= cache !== undefined;
         translator.adapter.post(translator.words === undefined
             ? { id, relink, layout: emitLayout, features: found, room, keeps, ahead: pending.ahead,
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                ...first === undefined ? {} : { first: first.request, cache }, room, keeps,
+                ...first === undefined ? {} : { first: first.request }, room, keeps,
                 ahead: pending.ahead, ...version }, transfer);
     };
 
@@ -425,7 +405,7 @@ export function createTranslators(state){
             data.made);
         // The regions cover their blocks until they are published.
         let covers = pending.covers ?? [];
-        if (translator.leaving && translator.scanning !== true)
+        if (translator.leaving)
         {
             dropTranslator(translator);
         }
@@ -510,7 +490,6 @@ export function createTranslators(state){
     /** @param {Translator} translator */
     const dropTranslator = translator=>{
         const { pending } = translator;
-        imageScans.lost(translator);
         translator.asked.forEach(answered=>answered(null));
         translator.asked.clear();
         if (pending)
@@ -669,15 +648,6 @@ export function createTranslators(state){
                 rt.sendNext();
                 return;
             }
-            if (typeof data?.scan === 'number')
-            {
-                imageScans.answered(data);
-                if (translator.leaving && translator.pending === null)
-                {
-                    dropTranslator(translator);
-                }
-                return;
-            }
             if (typeof data?.compile === 'number')
             {
                 noteAhead(data);
@@ -706,7 +676,6 @@ export function createTranslators(state){
             // A translator free beside others still out takes the next batch
             // now rather than at the host's next ask.
             rt.sendNext();
-            imageScans.step();
         });
         adapter.onLost(reason=>{
             // A worker that cannot load or has died answers nothing again:
@@ -771,8 +740,7 @@ export function createTranslators(state){
             return;
         }
         translator.leaving = true;
-        imageScans.leaving(translator);
-        if (translator.pending === null && translator.scanning !== true)
+        if (translator.pending === null)
         {
             dropTranslator(translator);
         }
@@ -809,7 +777,6 @@ export function createTranslators(state){
         askAgain,
         cameOf,
         batchRooms,
-        imageScans,
         emitOptions,
         postBatch,
         dropTranslator,

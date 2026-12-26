@@ -157,7 +157,7 @@ export function createPublish(state, onPublished){
      * @param {{ region: import('./summary.js').SummedRegion, entryTop: number, stamp: number,
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
-     *     loose?: boolean, wrapped?: boolean, flat?: boolean, byMap?: boolean, anyTop?: boolean,
+     *     loose?: boolean, wrapped?: boolean, flat?: boolean, anyTop?: boolean,
      *     byHash?: boolean,
      *     replaces?: RegionRecord, targets?: [number, number[]][], copying?: boolean,
      *     sites?: number[], waited?: boolean, moduleKey?: string,
@@ -273,10 +273,6 @@ export function createPublish(state, onPublished){
         if (settings.summaries !== false && !rt.summaryStored())
         {
             record.summary = summary;
-        }
-        if (one.byMap === true)
-        {
-            record.byMap = true;
         }
         if ((one.byHash ?? one.replaces?.byHash) === true)
         {

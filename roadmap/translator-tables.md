@@ -55,7 +55,7 @@ lowered to what it came to.
 A module made and let go costs as much as one that lives, and in WebKit it stays for half a minute.
 What throws them away is counted first: a region formed again larger, a relink, code written, a
 module's room. Then each cause is met where it arises: the first wait before a region is formed again
-(`reformWait`), regions bounded by their function (`functionStarts`), a relink that leaves out what
+(`reformWait`), a relink that leaves out what
 the program does not come to (`relinkUnrun`). Measured by bytes made over bytes live at the end of a
 load and over a standing minute.
 
