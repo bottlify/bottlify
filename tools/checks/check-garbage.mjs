@@ -489,12 +489,13 @@ export const inDebt = (listed, by)=>Object.fromEntries(Object.entries(listed)
         const grew = by[thread] ?? {};
         const all = { ...sometimes, ...heldOf({ sites, debts, numbers: 0 }) };
         const owes = Object.keys(grew).filter(site=>all[site] !== undefined).sort();
+        const debtOf = (/** @type {string} */ site)=>[site, { bytes: all[site], was: grew[site],
+            owner: debts[site]?.owner ?? NOBODY }];
         const without = (/** @type {string[]} */ names)=>Object.fromEntries(names
             .filter(site=>!owes.includes(site)).sort().map(site=>[site, all[site]]));
         return [thread, { sites: without(Object.keys({ ...sites, ...debts })),
             ...sometimesOf(Object.entries(without(Object.keys(sometimes)))),
-            ...owes.length > 0 ? { debts: Object.fromEntries(owes.map(site=>[site, { bytes: all[site],
-                was: grew[site], owner: debts[site]?.owner ?? NOBODY }])) } : {}, ...rest }];
+            ...owes.length > 0 ? { debts: Object.fromEntries(owes.map(debtOf)) } : {}, ...rest }];
     }));
 
 /**
