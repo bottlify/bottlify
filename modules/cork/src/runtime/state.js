@@ -60,7 +60,7 @@ function noTierEntry(){
  * @param {EngineEnv & { features?: ReturnType<typeof probeFeatures> }} env
  */
 export function baseState({ memory, layout, sharedLayout = undefined, config = {},
-    read, imports, features, now: nowMs = ()=>performance.now() })
+    read, imports, features, onHashFull, now: nowMs = ()=>performance.now() })
 {
     const ramOf = memory;
     // A code block's (`codeBase`): the translator's addresses are offsets in it, the host's,
@@ -159,7 +159,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     // in the host's map alone (`createEntries`' own share).
     const entries = createEntries({ run: settings.run,
         ...table ? { memory, hashBase: layout.tables + Tables.HASH,
-            shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true } : {} });
+            shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true,
+            full: onHashFull } : {} });
     const facts = createRegionFacts(settings.run);
     /** @type {DataView | null} */
     let cachedView = null;

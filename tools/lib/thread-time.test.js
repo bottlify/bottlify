@@ -40,7 +40,8 @@ test('a thread\'s time is told apart: work, a spin, a sleep, nothing to do', ()=
     const time = threadTime(profileOf([
         [[['(idle)', '']], 500], [[['(garbage collector)', '']], 20],
         [[['frame', 'http://x/src/turn.js', 9], ['waitFor', BELL]], 200],
-        [[['frame', 'http://x/src/turn.js', 9], ['waitFor', BELL], ['sleepFor', BELL]], 180],
+        [[['frame', 'http://x/src/turn.js', 9], ['waitFor', BELL], ['sleepFor', BELL],
+            ['sleepIn', BELL]], 180],
         [[['r00401000', 'wasm://wasm/1']], 90], [[['waitFor', 'http://x/src/other.js']], 10]]));
     assert.deepEqual(time.kinds, { work: 100, spin: 200, asleep: 180, idle: 500, gc: 20 });
     assert.equal(describeThreadTime(time), 'WORK 10.0 %, garbage collector 2.0 %, waiting in a spin'

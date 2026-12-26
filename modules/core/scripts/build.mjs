@@ -52,24 +52,6 @@ const VENDOR_ARTIFACTS = [
 /** Files that must travel with the package, copied from the repository root. */
 const LEGAL = ['LICENSE', 'THIRD-PARTY-NOTICES.md'];
 
-/** The chunks the entries are split into (`chunkNames` below), and the emitter in Rust. */
-const CHUNK = /^(?:core|cork)-.+-[A-Z0-9]{8}\.(?:js|wasm)$/;
-
-/**
- * Removes the last build's chunks, whose names carry their contents' hash.
- *
- * @param {string} dir
- */
-async function removeChunks(dir){
-    for (const file of await readdir(dir))
-    {
-        if (CHUNK.test(file))
-        {
-            await rm(join(dir, file));
-        }
-    }
-}
-
 /**
  * Walks a directory and returns every file path.
  * @param {string} dir
@@ -161,7 +143,6 @@ async function copyVendor(){
 
 // Before anything is written: a dist of another Cellar's looks like any other.
 refuseWrongCellar(cellarStanding({ root: REPO }), console.warn);
-await mkdir(DIST, { recursive: true });
 // The runtime functions written as @guestCode are compiled to x86 again before
 // anything is bundled: the committed modules are what the source tree runs,
 // and the bundle carries what their source says.
@@ -234,7 +215,10 @@ const ENGINE_BUILD = {
 // so what two families both have is in the file of each. The files sit in dist/ beside the
 // entries, because the engine finds its workers, the translator and the vendor directory
 // beside the module it runs from.
-await removeChunks(DIST);
+// The folder is made anew: what an older build left there would go into the package and its
+// checksums, a worker the source has no more among it.
+await rm(DIST, { recursive: true, force: true });
+await mkdir(join(DIST, 'cork'), { recursive: true });
 /**
  * Builds families into a folder.
  *
@@ -270,7 +254,6 @@ await rename(join(DIST, 'index.js'), join(DIST, 'core.js'));
 // engine module and the translation worker it opens from beside itself, under
 // the same define. Node's worker and zlib are for a test process, never a page.
 await mkdir(join(DIST, 'cork'), { recursive: true });
-await removeChunks(join(DIST, 'cork'));
 // The emitter in Rust, compiled as it is fetched: named as a chunk is, so that no cache answers
 // a translator with another build's.
 const rustEmitter = await readFile(join(CORK_SRC, 'emit-rust.wasm'));
