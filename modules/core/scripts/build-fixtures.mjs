@@ -365,6 +365,9 @@ const PROGRAMS = [
     // A file read in big pieces by a program that fills its bottle.
     { name: 'full-read', source: 'full-read.c', cxx: false },
     { name: 'full-read64', source: 'full-read.c', cxx: false, x64: true },
+    // And one it writes, over pieces that went to the disk.
+    { name: 'full-write', source: 'full-write.c', cxx: false },
+    { name: 'full-write64', source: 'full-write.c', cxx: false, x64: true },
     { name: 'lastchance', source: 'lastchance.c', cxx: false },
     { name: 'lastchance64', source: 'lastchance.c', cxx: false, x64: true },
     { name: 'debugs', source: 'debugs.c', cxx: false },
