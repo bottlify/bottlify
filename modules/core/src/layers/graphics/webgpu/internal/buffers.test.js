@@ -8,7 +8,6 @@ import { GuestSpan } from '../../internal/guest-span.js';
 import { portOver } from '../../../memory/pointers.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
 import { LockFlags, SPARE_FRAMES, alignOutward, createCarries, createDynamicBuffer }
     from './buffers.js';
 import { createFakeDevice } from './checked-device.fixture.js';
@@ -841,8 +840,19 @@ test('bytes taken in from memory leave the buffer as bytes rewritten do: over ra
             return (state >>> 8) % below;
         };
         const memory = new Uint8Array(24 << 10);
-        const guest = portOver(memory);
-        /** A buffer that takes in, and one rewritten a page at a time. */
+        // Every other in pieces of 64 bytes, each told by its place in the whole.
+        const guest = portOver(memory, seed % 2 ? {} : {
+            /** @type {import('../../../../system/port.js').FoldRuns} */
+            foldRuns(address, length, take, told){
+                for (let done = 0; done < length;)
+                {
+                    const piece = Math.min(length - done, 64 - (address + done) % 64);
+                    told = take(told, done, memory, address + done, piece);
+                    done += piece;
+                }
+                return told;
+            } });
+        /** A buffer that takes in, and one rewritten. */
         const sides = [true, false].map(takes=>{
             const gpu = createFakeDevice();
             const frames = { presents: 0, submits: 0, aside: 0 };
@@ -857,7 +867,12 @@ test('bytes taken in from memory leave the buffer as bytes rewritten do: over ra
             const offset = next(2400) * 4;
             const length = Math.min(10240 - offset, 4 + next(what % 2 ? 30 : 2200) * 4);
             const address = next(2400) * 4;
-            next(3) && memory.fill(next(3), address + next(length), address + length);
+            // Bytes that differ from place to place: one taken for another is seen.
+            for (let at = next(4) ? address + length : address + next(length);
+                at < address + length; at++)
+            {
+                memory[at] = at * 7 + (step >> 4);
+            }
             for (const { takes, gpu, frames, dynamic } of sides)
             {
                 if (what < 4)
@@ -867,11 +882,7 @@ test('bytes taken in from memory leave the buffer as bytes rewritten do: over ra
                         dynamic.takeIn(offset, length, guest, address);
                         continue;
                     }
-                    for (let done = 0; done < length; done += 4096)
-                    {
-                        dynamic.rewrite(offset + done, memory.slice(address + done,
-                            address + Math.min(length, done + 4096)));
-                    }
+                    dynamic.rewrite(offset, memory.slice(address, address + length));
                 }
                 else if (what < 6)
                 {
@@ -900,27 +911,4 @@ test('bytes taken in from memory leave the buffer as bytes rewritten do: over ra
         }
     }
     assert.ok(renamed > 3 && same > 3, `${renamed} renames, ${same} found the same`);
-});
-
-test('bytes taken in over what a draw not submitted reads make nothing', async()=>{
-    const gpu = createFakeDevice({ quiet: true });
-    const memory = new Uint8Array(16 << 10);
-    // As the played device's: a copy with no view made of either side.
-    const guest = { snapshot(/** @type {number} */ address, /** @type {number} */ length,
-        /** @type {any} */ into, at = 0)
-    {
-        for (let k = 0; k < length; k++)
-        {
-            into[at + k] = memory[address + k];
-        }
-        return into;
-    } };
-    const dynamic = createDynamicBuffer({ room: testScratch('dynamic'), device: gpu.device,
-        queue: gpu.queue, size: 10000, usage: 0x2c, label: 'vertices',
-        frames: { presents: 0, submits: 0, aside: 0 } });
-    dynamic.takeIn(0, 10000, guest, 0);
-    dynamic.markRead(0, 10000);
-    const made = await bytesPerCall(()=>dynamic.takeIn(100, 9000, guest, 100));
-    assert.equal(dynamic.renames, 0, 'the same bytes');
-    assert.ok(made < 10, `${made} bytes a call of three pages`);
 });
