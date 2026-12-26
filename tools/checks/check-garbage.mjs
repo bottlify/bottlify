@@ -48,6 +48,10 @@
  * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
  * run is accused of has to stand in a second one.
  *
+ * `js-to-wasm:<signature>` is V8's own way into a wasm function: what it makes there, 64 bytes at a
+ * time, is no object of ours. Part of it is a new function's record of its calls, gone with
+ * `--no-wasm-inlining`. A signature that changes is a site renamed, not a new one.
+ *
  * `--chrome` holds the same scenes on a page of a headless browser to a list of its own
  * (`garbage-chrome-baseline.json`), by hand and before main: 10 minutes. It says
  * of each site it accuses whether node makes it too or it is Chrome's alone.
