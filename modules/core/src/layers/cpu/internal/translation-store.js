@@ -85,6 +85,12 @@ export const RECORDS = 'records';
 const SEEDED = '.seeded';
 /** How a record's name ends (`fileNameOf`): what tells it among the bodies under the prefix. */
 const RECORD_END = '.cork';
+/** How long additions refused for room wait to be made again, how often one is, and how many wait
+ * at once: each a few hundred bytes. */
+const OWED_MS = 1000;
+const OWED_TRIES = 8;
+const OWED_MOST = 256;
+const URGENT = Object.freeze({ urgent: true });
 
 /** What a body that does not read as a record answers (`lookup`). */
 const UNREAD = Symbol('unread');
@@ -415,12 +421,14 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         persistSoon();
         return true;
     };
+    /** Whether additions refused for room are being made again (`addOwed`), outside any call. */
+    let addsAgain = false;
     /** @param {string} recordName @param {Uint8Array} framed */
     const keep = (recordName, framed)=>keepWith(recordName, framed.length,
         view=>view.set(framed));
     /** @param {string} recordName @param {number} length @param {(view: Uint8Array) => void} write */
     const keepWith = (recordName, length, write)=>kept(
-        writes.write(bodyOf(recordName), length, write));
+        writes.write(bodyOf(recordName), length, write, addsAgain ? URGENT : undefined));
 
     /**
      * Takes a seed's records in, after the seeds before it.
@@ -569,6 +577,85 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         }
     };
 
+    /** Additions refused for want of room, in order. @type {{ key: string, bytes: Uint8Array }[]} */
+    const owed = [];
+    /** How often in a row the first of them was refused since. */
+    let owedTries = 0;
+    /** @type {any} */
+    let owedLater = null;
+    /**
+     * Whether an addition is made; not for want of room, which is no fault of the store's: a
+     * record made longer is laid anew whole, and in a call of the program none of its pages can go.
+     *
+     * @param {string} key @param {Uint8Array} bytes
+     */
+    const isAdded = (key, bytes)=>{
+        const refused = counts.refused;
+        try
+        {
+            appendNow(key, bytes);
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            return false;
+        }
+        return counts.refused === refused;
+    };
+    /** The additions owed made, waiting for room; what is still refused waits a while more. */
+    const addOwed = ()=>{
+        owedLater = null;
+        if (brokenBy !== null)
+        {
+            return;
+        }
+        addsAgain = true;
+        try
+        {
+            while (owed.length > 0)
+            {
+                const [{ key, bytes }] = owed;
+                if (!isAdded(key, bytes))
+                {
+                    if (++owedTries < OWED_TRIES)
+                    {
+                        addLater();
+                        return;
+                    }
+                    lose(key, bytes.length);
+                }
+                owedTries = 0;
+                owed.shift();
+            }
+        }
+        catch (e){
+            breakOn('an addition', e);
+        }
+        finally
+        {
+            addsAgain = false;
+        }
+    };
+    const addLater = ()=>{
+        if (owedLater === null && !closing)
+        {
+            owedLater = setTimeout(addOwed, OWED_MS);
+            owedLater.unref?.();
+        }
+    };
+    /** A record or an addition there was no room for, said once. @param {string} key
+     * @param {number} length */
+    const lose = (key, length)=>{
+        if (!lossSaid)
+        {
+            lossSaid = true;
+            said(`the translation store did not write ${key}: no room for its ${length} bytes in`
+                + ' the run\'s cache');
+        }
+    };
+
     /** Seeds being taken in: a lookup waits for them (`get`), `getNow` answers later. */
     let seedsTaking = 0;
     /** @type {Promise<unknown>} */
@@ -654,11 +741,9 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
     const save = (key, one, framed)=>{
         const written = writes.write(nameOf(key), framed.length, framed.write);
         kept(written, one);
-        if (written === null && !lossSaid)
+        if (written === null)
         {
-            lossSaid = true;
-            said(`the translation store did not write ${key}: no room for its`
-                + ` ${framed.length} bytes in the run's cache`);
+            lose(key, framed.length);
         }
     };
     /** @type {SeedableStore} */
@@ -771,7 +856,19 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
             }
             try
             {
-                appendNow(key, bytes);
+                if (owed.length > 0 || !isAdded(key, bytes))
+                {
+                    if (owed.length < OWED_MOST)
+                    {
+                        // The link takes the bytes back as this returns.
+                        owed.push({ key, bytes: bytes.slice() });
+                        addLater();
+                    }
+                    else
+                    {
+                        lose(key, bytes.length);
+                    }
+                }
             }
             catch (e){
                 breakOn('an addition', e);
@@ -900,8 +997,11 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
             {
                 return;
             }
+            clearTimeout(owedLater);
+            addOwed();
             closing = true;
             clearTimeout(later);
+            clearTimeout(owedLater);
             await seeding;
         },
     };
