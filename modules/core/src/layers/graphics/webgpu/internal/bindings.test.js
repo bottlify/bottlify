@@ -630,3 +630,46 @@ test('the ring\'s pages share a buffer: each block is on the GPU where its draw 
     pool.release();
     assert.ok([...bound].every(buffer=>buffer.destroyed), 'every buffer goes with the pool');
 });
+
+test('a group is the one a plain table of names would give, whatever was asked before it', ()=>{
+    for (let seed = 1; seed <= 30; seed++)
+    {
+        let state = seed;
+        const random = (/** @type {number} */ below)=>{
+            state = state * 48271 % 0x7fffffff;
+            return state % below;
+        };
+        const gpu = createFakeDevice({ quiet: true });
+        // Turned over every few groups, so the last found at a place outlives the table's.
+        const cache = createBindingCache({ device: gpu.device, generation: 4 });
+        const layouts = [{}, {}];
+        const things = Array.from({ length: 5 }, ()=>({}));
+        const buffers = Array.from({ length: 3 }, ()=>gpu.device.createBuffer({}));
+        /** What each group was made to bind, by the group. @type {Map<any, string>} */
+        const named = new Map();
+        const entries = Array.from({ length: 3 }, (_, k)=>({ binding: k,
+            resource: /** @type {any} */ (null) }));
+        for (let ask = 0; ask < 400; ask++)
+        {
+            const layout = random(2);
+            let name = `${layout}`;
+            for (const entry of entries)
+            {
+                const thing = random(8);
+                entry.binding = random(2) * 4 + entries.indexOf(entry);
+                const [offset, size] = [random(2) * 256, 64 + random(2) * 64];
+                entry.resource = thing < 5 ? things[thing] : { buffer: buffers[thing - 5],
+                    offset, size, dynamicOffset: random(4) * 256 };
+                name += `|${entry.binding}:${thing}${thing < 5 ? '' : `@${offset}+${size}`}`;
+            }
+            for (let again = random(3); again >= 0; again--)
+            {
+                const group = cache.get(layouts[layout], entries, undefined, random(3));
+                assert.equal(named.get(group) ?? name, name, `seed ${seed}, ask ${ask}`);
+                named.set(group, name);
+            }
+        }
+        const { reused, letGo } = cache.stats();
+        assert.ok(reused > 0 && letGo > 0, `seed ${seed}: ${reused} found, ${letGo} let go`);
+    }
+});
