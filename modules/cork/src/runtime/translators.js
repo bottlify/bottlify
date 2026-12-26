@@ -434,6 +434,16 @@ export function createTranslators(state){
                 metas.forEach(askAgain);
                 uncoverKeys(covers);
             })
+            .catch(e=>{
+                // Said as a forming that failed is, its code left interpreted: what is covered
+                // still, by no batch that waits to be published, is let go.
+                settings.onLoss?.(`publishing hot code failed, it runs interpreted: ${
+                    /** @type {any} */ (e)?.stack ?? e}`);
+                if (!pending.relink && !rt.toPublish.some(one=>one.covers === covers))
+                {
+                    uncoverKeys(covers);
+                }
+            })
             .finally(()=>{
                 compiling.delete(pending);
                 // Stored from there as it was published.
