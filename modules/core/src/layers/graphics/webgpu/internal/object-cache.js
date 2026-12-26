@@ -83,13 +83,13 @@ const NO_FRAMES = Object.freeze({ presents: 0, before: 0 });
 /** @template K, V */
 export class ObjectCache {
     /**
-     * @param {CachedKind} kind
+     * @param {CachedKind | 'pieces'} kind  'pieces': no object of the GPU's, with a `generation`
      * @param {{ letGo?: (value: V) => void, generation?: number,
      *     frames?: { presents: number, before: number } }} [options]  `letGo` is told
      *     each value that goes; `frames` are its owner's (`scope.js` `Cuts`), none for a cache
-     *     asked outside any frame; `generation` is for a test
+     *     asked outside any frame; `generation` how many one holds, else by what the kind costs
      */
-    constructor(kind, { letGo, generation = generationOf(kind), frames = NO_FRAMES } = {}){
+    constructor(kind, { letGo, generation = generationOf(/** @type {CachedKind} */ (kind)), frames = NO_FRAMES } = {}){
         this.kind = kind;
         this.letGo = letGo;
         this.generation = generation;

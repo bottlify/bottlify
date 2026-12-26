@@ -94,6 +94,7 @@ import {
 } from '../webgpu/internal/fixedfunction.js';
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
 import { ASTC_BLOCKS, hasFourthColour } from '../webgpu/internal/astc.js';
+import { ObjectCache } from '../webgpu/internal/object-cache.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
 import { COMMAND_BYTES, RECORDING_BYTES } from '../internal/recorded.js';
@@ -1537,9 +1538,18 @@ const copyPart = (part, surface, at)=>{
     part.origin.y = at.y;
     part.origin.z = surface.layer ?? 0;
 };
+/** @type {Uint8Array} */
+const NO_BYTES = new Uint8Array(0);
+/** A surface's top left. */
+const CORNER = Object.freeze({ x: 0, y: 0 });
 /** What a clear of a whole target clears it to, until the pass has it. */
 const CLEARED = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
 
+/**
+ * How many pieces of shader draws a generation holds, of which a frame names many: a piece
+ * rebuilt runs the sampler plan, the program's key and the pipeline cache's lookup.
+ */
+const PIECES_KEPT = 1024;
 /** The last arena serial handed out (`createUniformArena`). */
 let arenaSerials = 0;
 /** The floats a full cache is asked for at the least, 4 KiB. */
@@ -6594,13 +6604,11 @@ export function createRenderer(options){
     const widenRows = (address, direct, out, format, width, rows, stride, output)=>{
         const { bytesPerPixel } = FORMAT_INFO[format];
         const row = width * bytesPerPixel;
-        let start = 0;
-        /** @param {Uint8Array} part @param {number} first */
-        const widen = (part, first)=>{
-            const at = (start + first) * output;
-            const count = part.length / bytesPerPixel;
-            expandTexels(format, part, count, float32, out.subarray(at, at + count * output));
-        };
+        widening.out = out;
+        widening.format = format;
+        widening.texel = bytesPerPixel;
+        widening.output = output;
+        widening.start = 0;
         const chunk = stride === row ? row * rows : row;
         const runs = stride === row ? 1 : rows;
         for (let run = 0; run < runs; run++)
@@ -6615,8 +6623,21 @@ export function createRenderer(options){
                 visitRecords(texelsIn.foldBytes, address + offset, chunk / bytesPerPixel,
                     bytesPerPixel, widen);
             }
-            start += width;
+            widening.start += width;
         }
+        widening.out = NO_BYTES;
+    };
+    /** What `widen` puts a run of texels into and by, and the texel its run begins at: a closure
+     * over them was made at each level sent. */
+    const widening = { out: NO_BYTES, format: 0, texel: 0, output: 0, start: 0 };
+    /** @param {Uint8Array} part @param {number} first */
+    const widen = (part, first)=>{
+        const { out, output } = widening;
+        const at = (widening.start + first) * output;
+        const count = part.length / widening.texel;
+        const whole = at === 0 && count * output === out.length;
+        expandTexels(widening.format, part, count, float32,
+            whole ? out : out.subarray(at, at + count * output));
     };
 
     /** What the backend keeps beside the program's memory for the buffers made now. */
@@ -8250,7 +8271,7 @@ export function createRenderer(options){
         {
             const key = programKeyOf(model, stride, topology, program, sampling.key,
                 program.vertex ? 0 : lightTypesOf(model));
-            pieces = keptRecently(programPiecesKept, key) ?? null;
+            pieces = programPiecesKept.get(key) ?? null;
             if (pieces === null)
             {
                 pieces = programPiecesOf(model, stride, topology, program, sampling);
@@ -8260,7 +8281,7 @@ export function createRenderer(options){
                 }
                 counters.prepared.built++;
                 reportWrap(model);
-                keepState(programPiecesKept, key, pieces);
+                programPiecesKept.set(key, pieces);
             }
             else
             {
@@ -8450,11 +8471,12 @@ export function createRenderer(options){
 
     /**
      * The pieces of the states the last frames' shader draws were made with, by
-     * `programKeyOf`, kept as `preparedCache` is.
+     * `programKeyOf`. They hold no texture, so one not drawn for a while stays: a level has over
+     * a thousand, and let go of as they left the view they were built again as it came back.
      *
-     * @type {Map<number, any>}
+     * @type {ObjectCache<number, any>}
      */
-    const programPiecesKept = new Map();
+    const programPiecesKept = new ObjectCache('pieces', { generation: PIECES_KEPT });
 
     /**
      * What a shader draw's pieces depend on, as a number: the device state
@@ -8896,7 +8918,6 @@ export function createRenderer(options){
             // The recording the pipeline was asked for in, and its index there: kept with the
             // pieces, where a draw's own preparation is made for it alone.
             pipelineKey: null,
-            usedAt: 0,
             recordedIn: 0,
             firstDraw: 0,
             source: {
@@ -8948,7 +8969,7 @@ export function createRenderer(options){
         if (pieces === null)
         {
             const key = programKeyOf(model, stride, topology, program, '', shape);
-            pieces = keptRecently(mixedPiecesKept, key) ?? null;
+            pieces = mixedPiecesKept.get(key) ?? null;
             if (pieces === null)
             {
                 pieces = mixedPiecesOf(model, stride, topology, program);
@@ -8956,7 +8977,7 @@ export function createRenderer(options){
                 {
                     return null;
                 }
-                keepState(mixedPiecesKept, key, pieces);
+                mixedPiecesKept.set(key, pieces);
             }
             else
             {
@@ -9094,7 +9115,6 @@ export function createRenderer(options){
             tail: tailOf(state),
             // What `record` asks for the pipeline by, once a frame.
             pipelineKey: null,
-            usedAt: 0,
             recordedIn: 0,
             firstDraw: 0,
             vertex,
@@ -9127,11 +9147,11 @@ export function createRenderer(options){
 
     /**
      * The pieces of the states the last frames' mixed draws were made with, by
-     * `programKeyOf`, kept as `preparedCache` is.
+     * `programKeyOf`, kept as `programPiecesKept` is.
      *
-     * @type {Map<number, any>}
+     * @type {ObjectCache<number, any>}
      */
-    const mixedPiecesKept = new Map();
+    const mixedPiecesKept = new ObjectCache('pieces', { generation: PIECES_KEPT });
 
     /** What `textureShapeOf` writes for a stage's texture, by its dimension. */
     const DIMENSION_CODES = Object.freeze({ '2d': 1, cube: 2, '3d': 3 });
@@ -10270,12 +10290,7 @@ export function createRenderer(options){
     const fixedPiecesKept = new Map();
     /** How many preparations are kept whether they are drawn with or not. */
     const PREPARED_KEPT = 64;
-    /**
-     * And how many pieces of shader draws, of which a frame names many more: a piece
-     * rebuilt runs the sampler plan, the program's key and the pipeline cache's lookup.
-     */
-    const PIECES_KEPT = 1024;
-    /** The most any of the three holds, for a program whose every draw is a state of its own. */
+    /** The most either holds, for a program whose every draw is a state of its own. */
     const STATES_AT_MOST = 2048;
     /** A state goes when this many frames, or twice as many, have not drawn with it. */
     const SWEEP_FRAMES = 4;
@@ -10341,14 +10356,6 @@ export function createRenderer(options){
         if (fixedPiecesKept.size > PREPARED_KEPT)
         {
             fixedPiecesKept.forEach(dropUnused);
-        }
-        if (programPiecesKept.size > PIECES_KEPT)
-        {
-            programPiecesKept.forEach(dropUnused);
-        }
-        if (mixedPiecesKept.size > PIECES_KEPT)
-        {
-            mixedPiecesKept.forEach(dropUnused);
         }
         sweptAt = cacheLooks;
     };
@@ -13130,7 +13137,8 @@ export function createRenderer(options){
                 whole: { ...counters.whole },
                 // The shaders' translations alive, and the characters of WGSL they hold.
                 shaderTexts: shaderTexts.stats(),
-                preparedDropped: counters.preparedDropped,
+                preparedDropped: counters.preparedDropped + programPiecesKept.gone
+                    + mixedPiecesKept.gone,
                 pipelineWaits: pipelineWaits.report(),
                 ...verify ? { verifyDynamic: verify.figures() } : {},
                 // What the uploads waiting for their frames keep, and where.
@@ -13784,12 +13792,13 @@ export function createRenderer(options){
      * @param {any} size  the smaller of the two
      */
     function copyCorner(frame, from, into, size){
-        return frame.copyTexture(
-            { texture: from.texture, mipLevel: from.mipLevel ?? 0,
-                origin: { x: 0, y: 0, z: from.layer ?? 0 } },
-            { texture: into.texture, mipLevel: into.mipLevel ?? 0,
-                origin: { x: 0, y: 0, z: into.layer ?? 0 } },
-            { width: size.width, height: size.height, depthOrArrayLayers: 1 });
+        copyPart(COPIED.from, from, CORNER);
+        copyPart(COPIED.to, into, CORNER);
+        COPIED.size.width = size.width;
+        COPIED.size.height = size.height;
+        COPIED.size.depthOrArrayLayers = 1;
+        frame.copyTexture(COPIED.from, COPIED.to, COPIED.size);
+        COPIED.from.texture = COPIED.to.texture = null;
     }
 
     /**

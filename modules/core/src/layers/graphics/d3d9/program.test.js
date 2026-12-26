@@ -1131,6 +1131,56 @@ test('a frame of a hundred shader states drawn twice builds each state\'s pieces
     ps.shader.release();
 });
 
+test('shader states a program looks away from for a while are not built again as it looks back',
+    async()=>{
+        // A level's: more than a generation, let go of within eight frames of leaving the view.
+        const h = harness();
+        /** @type {{ shader?: any }} */
+        const vs = {};
+        /** @type {{ shader?: any }} */
+        const ps = {};
+        assert.equal(h.device.CreateVertexShader(TEXTURED_VERTEX_SHADER, vs), D3D_OK);
+        assert.equal(h.device.CreatePixelShader(PIXEL_SHADER, ps), D3D_OK);
+        h.device.SetVertexShader(vs.shader);
+        h.device.SetPixelShader(ps.shader);
+        h.device.SetTexture(0, h.texture);
+        /** @param {number} from @param {number} to */
+        const frame = async(from, to)=>{
+            const { built } = h.device.diagnostics().prepared;
+            assert.equal(h.device.BeginScene(), D3D_OK);
+            for (let state = from; state < to; state++)
+            {
+                // The factor and the reference are the state's, and neither the pieces'.
+                assert.equal(h.device.SetRenderState(D3DRS.ALPHAREF, state & 0xff), D3D_OK);
+                assert.equal(h.device.SetRenderState(D3DRS.TEXTUREFACTOR, state >> 8), D3D_OK);
+                assert.equal(h.device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1), D3D_OK);
+            }
+            assert.equal(h.device.EndScene(), D3D_OK);
+            assert.equal(h.device.Present(), D3D_OK);
+            await h.device.idle();
+            return h.device.diagnostics().prepared.built - built;
+        };
+        assert.equal(await frame(0, 1500), 1500);
+        assert.equal(await frame(0, 1500), 0, 'a frame of more than a generation keeps its own');
+        for (let shown = 0; shown < 40; shown++)
+        {
+            assert.equal(await frame(0, 100), 0);
+        }
+        assert.equal(await frame(0, 1500), 0);
+        // And without end they do not gather.
+        for (let from = 1500; from < 9000; from += 500)
+        {
+            await frame(from, from + 500);
+        }
+        const { prepared, preparedDropped } = h.device.diagnostics();
+        assert.ok(prepared.built - preparedDropped <= 3000, `${prepared.built - preparedDropped}`);
+        h.device.SetTexture(0, null);
+        h.device.SetPixelShader(null);
+        h.device.SetVertexShader(null);
+        vs.shader.release();
+        ps.shader.release();
+    });
+
 test('fixed-function draws switching declarations each read through their own', async()=>{
     // The declaration is a binding the version does not move for, and the
     // fixed-function key holds the layout it names: a draw through another
