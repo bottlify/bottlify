@@ -224,7 +224,7 @@ class Pieces {
 export function createBatchRooms(run, refused, clock = ()=>0){
     /** By where each begins: its end, and the puts still reading it.
      * `placed`: given back as a place of the run's; `own`: a translator's, which keeps it.
-     * @type {Map<number, { end: number, reads: Promise<unknown>[], placed?: boolean,
+     * @type {Map<number, { end: number, reads: Promise<unknown>[] | null, placed?: boolean,
      *     own?: Stretch }>} */
     const lent = new Map();
     /** The stretch wanted and not found, how long and its ask, and the one that came for it:
@@ -271,7 +271,7 @@ export function createBatchRooms(run, refused, clock = ()=>0){
                     length = most === 1 ? 0 : length >>> 1;
                     continue;
                 }
-                lent.set(at, { end: at + length * PAGE_BYTES, reads: [] });
+                lent.set(at, { end: at + length * PAGE_BYTES, reads: null });
                 const size = length * PAGE_BYTES;
                 ranges.push(new Uint8Array(bufferReaching(run.memory, at + size), at, size));
                 counts.ranges++;
@@ -325,7 +325,7 @@ export function createBatchRooms(run, refused, clock = ()=>0){
     };
     /** @param {number} at @param {number} size @param {Stretch} [own] */
     const lentAt = (at, size, own = undefined)=>{
-        lent.set(at, { end: at + size, reads: [], placed: true, own });
+        lent.set(at, { end: at + size, reads: null, placed: true, own });
         counts.ranges++;
         counts.bytes += size;
         return new Uint8Array(bufferReaching(/** @type {WorkspaceRun} */ (run).memory, at + size),
@@ -513,11 +513,11 @@ export function createBatchRooms(run, refused, clock = ()=>0){
             {
                 return;
             }
-            for (const [at, { end, reads }] of lent)
+            for (const [at, range] of lent)
             {
-                if (bytes.byteOffset >= at && bytes.byteOffset < end)
+                if (bytes.byteOffset >= at && bytes.byteOffset < range.end)
                 {
-                    reads.push(done);
+                    (range.reads ??= []).push(done);
                 }
             }
         },

@@ -19,7 +19,7 @@
 import { bufferNow } from './buffer-now.js';
 import { CallSamples } from './call-samples.js';
 import { storedIn } from './stored-functions.js';
-import { relinkPages } from './emit-jobs.js';
+import { placesInto, relinkPages } from './emit-jobs.js';
 import { relinkJob } from './relink-job.js';
 import { readableFrameOffset } from './pages.js';
 import { CallProfile } from './state-places.js';
@@ -370,8 +370,11 @@ export function createRelink(state){
         {
             if (Array.isArray(pageSets) && pageSets.length === 0)
             {
-                return { given: { ram: relinkPages(bufferNow(ramOf), layout, []) },
+                // A batch of firsts alone, which say where the memory is themselves (`askOf`).
+                noneGiven ??= { given: { ram: relinkPages(ramOf.buffer, layout, []) },
                     transfer: [] };
+                placesInto(noneGiven.given.ram, ramOf.buffer, layout);
+                return noneGiven;
             }
             const pages = new Set();
             for (const set of pageSets)
@@ -388,6 +391,10 @@ export function createRelink(state){
         return { given: { pages: [...copies] },
             transfer: [...copies.values()].map(bytes=>/** @type {ArrayBuffer} */ (bytes.buffer)) };
     };
+
+    /** What is given where nothing was formed here, written over by each such batch.
+     * @type {ReturnType<typeof pagesFor> | null} */
+    let noneGiven = null;
 
     /** Where a running region's function is stored, for a relink to take it from; none where
      * no worker could read it there. @param {RegionRecord} record @param {any} store

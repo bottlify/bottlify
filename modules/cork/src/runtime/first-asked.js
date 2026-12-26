@@ -259,7 +259,9 @@ export function createFirstAsked(state){
         }
         request.jobs = endJobs();
         request.count = metas.length;
-        placesInto(ram, bufferNow(ramOf), layout);
+        // A translator that has the memory by itself is not told of it, and to have
+        // its buffer brought up to date V8 makes another.
+        placesInto(ram, rt.hasRam ? ramOf.buffer : bufferNow(ramOf), layout);
         around.buffer = memory.buffer;
         around.held = settings.translateOnce === false ? null : tables();
         around.seen = rt.seen === null ? null : rt.seenPlace;

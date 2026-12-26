@@ -317,6 +317,8 @@ export function createTranslators(state){
         && (candidates.coversOf(eip, ANY_TOP) > 0 || candidates.coversOf(eip, top) > 0);
     /** The run the workers' workspaces are taken from: the host's, else this thread's own's. */
     const runOfWorkspace = settings.run ?? workspaceRun();
+    /** Whether a translator's own memory is the guest's: no batch says which it is. */
+    const hasRam = ramOf === runOfWorkspace?.memory;
     /**
      * A worker's translation workspace, a range of the run's memory this thread takes
      * for it; none where the run has no room, counted in `refused`: it begins once there is
@@ -424,7 +426,7 @@ export function createTranslators(state){
             : writeRequest(translator.words, { id, relink, options: optionsNow(),
                 first: first?.request, room, keeps, ahead: pending.ahead,
                 storeVersion: store === null ? undefined : cacheVersion,
-                frames: store?.lent === true, ownRam: ramOf === runOfWorkspace?.memory,
+                frames: store?.lent === true, ownRam: hasRam,
                 ownAround: memory === runOfWorkspace?.memory }), transfer);
     };
 
@@ -958,6 +960,7 @@ export function createTranslators(state){
     };
     return {
         workerUrl,
+        hasRam,
         translators,
         compiling,
         compiledAhead,
