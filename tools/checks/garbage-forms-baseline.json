@@ -11101,13 +11101,12 @@
   "codeRange: list answered": 1
  },
  "modules/cork/src/emit/math-imports.js": {
-  "mathImports: object answered": 1
+  "slottedMath: object answered": 1
  },
  "modules/cork/src/emit/workspace.js": {
   "(anonymous): object answered": 1,
   "leaveWorkspace: key taken off": 1,
   "listOf: arrow handed over": 1,
-  "placeWorkerWorkspace: arrow handed over": 1,
   "placeWorkspace: shared length": 1,
   "releaseWorkspace: cleared": 1,
   "takeFromRun: arrow handed over": 2
@@ -11501,9 +11500,6 @@
   "words32: view made": 1
  },
  "modules/cork/src/runtime/batch-rooms.js": {
-  "(anonymous): list answered": 1,
-  "compilesShared: view made": 1,
-  "ended: view made": 2,
   "figures: object answered": 1,
   "figures: spread": 1,
   "giveNow: key taken off": 1,
@@ -11511,12 +11507,8 @@
   "here: taken apart": 1,
   "here: view made": 1,
   "longestOf: arrow handed over": 1,
-  "namedRanges: arrow handed over": 1,
   "noStretch: object answered": 1,
-  "piecesOf: spread": 1,
-  "rangesNamed: taken apart": 1,
-  "readUntil: entries walked": 1,
-  "take: view made": 2
+  "readUntil: entries walked": 1
  },
  "modules/cork/src/runtime/held-rows.js": {
   "(anonymous): list answered": 3,
@@ -11774,7 +11766,6 @@
   "publishCompiled: key taken off": 1,
   "publishLater: empty default": 1,
   "roomed: arrow handed over": 1,
-  "startOn: arrow handed over": 1,
   "stillWaiting: arrow handed over": 1,
   "takenAgain: key taken off": 1,
   "wholeOf: entries walked": 1,

@@ -26,7 +26,7 @@ const CALLED = {
 /** Their names: a run's helpers have each as a wasm function (`addSlotted`). */
 export const SLOTTED = /** @type {(keyof typeof CALLED)[]} */ (Object.keys(CALLED));
 
-/** The import object entries for `MATH_IMPORTS`. */
+/** The import object entries for `MATH_IMPORTS`: cold: once a thread or a run's helpers. */
 export const mathImports = ()=>({ sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2, ...CALLED,
     libm: libm() });
 
@@ -34,6 +34,7 @@ export const mathImports = ()=>({ sin: Math.sin, cos: Math.cos, tan: Math.tan, a
  * The same functions for a wasm one that leaves the number in memory at `at` and takes the answer
  * from there (`addSlotted`): nothing crosses, so nothing is made. The answers are theirs.
  * @param {() => DataView} view  over the memory @param {number} at
+ * cold: once a run's helpers
  */
 export const slottedMath = (view, at)=>({
     exp2m1(){

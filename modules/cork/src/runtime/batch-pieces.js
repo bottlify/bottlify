@@ -25,7 +25,7 @@ export const compilesNone = ()=>compiles === false;
 export function compilesShared(range){
     if (compiles === undefined)
     {
-        const bytes = range.subarray(0, 8);
+        const bytes = new Uint8Array(range.buffer, range.byteOffset, 8);
         bytes.set([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
         try
         {
@@ -96,10 +96,11 @@ class ModulePlace {
             module.length = length;
             return module;
         }
-        const copy = new Uint8Array(RECORD_ROOM + length);
-        copy.set(new Uint8Array(buffer, at, length), RECORD_ROOM);
-        pieces.own += copy.length;
-        return copy.subarray(RECORD_ROOM);
+        const room = new ArrayBuffer(RECORD_ROOM + length);
+        const copy = new Uint8Array(room, RECORD_ROOM);
+        copy.set(new Uint8Array(buffer, at, length));
+        pieces.own += room.byteLength;
+        return copy;
     }
 }
 
@@ -226,8 +227,20 @@ export const piecesOf = (...of)=>new Pieces().begin(...of);
  * as the whole memory allocated there, so each such message had the heap collected.
  * @param {Uint8Array[] | null} ranges
  */
-export const namedRanges = ranges=>ranges?.flatMap(({ byteOffset, length })=>[byteOffset, length])
-    ?? null;
+export function namedRanges(ranges){
+    if (ranges === null)
+    {
+        return null;
+    }
+    /** @type {number[]} */
+    const named = [];
+    for (let i = 0; i < ranges.length; i++)
+    {
+        named.push(ranges[i].byteOffset, ranges[i].length);
+    }
+    // cold: once a stored module
+    return named;
+}
 
 /** The ranges a message named. @param {number[] | null} named @param {WebAssembly.Memory} memory
  * @returns {Uint8Array[]} */
@@ -235,8 +248,10 @@ export function rangesNamed(named, memory){
     const ranges = [];
     for (let i = 0; i < (named?.length ?? 0); i += 2)
     {
-        const [at, length] = /** @type {number[]} */ (named).slice(i, i + 2);
+        const at = /** @type {number[]} */ (named)[i];
+        const length = /** @type {number[]} */ (named)[i + 1];
         ranges.push(new Uint8Array(bufferReaching(memory, at + length), at, length));
     }
+    // cold: once a stored module
     return ranges;
 }
