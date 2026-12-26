@@ -113,6 +113,14 @@ const encoder = new TextEncoder();
 export const isCounted = value=>typeof value.addRef === 'function';
 
 /**
+ * The longest text of an argument that is numbered, and how many texts a table holds at which no
+ * more of them are: a number is kept on both sides for good, and a program's shaders, each a
+ * text of its own, were all kept so. A call's name always is, being asked for by its number.
+ */
+const TEXT_NUMBERED = 64;
+const TEXTS_MOST = 4096;
+
+/**
  * The writer fills each reservation in place. A new reservation may move the record
  * or publish the part just written, so only the current reservation can be revised.
  *
@@ -210,11 +218,24 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         {
             strings.set(text, strings.size);
         }
+        emitText(text, numbered ? NEW_STRING : INLINE_STRING);
+        return numbered ? strings.size - 1 : -1;
+    };
+    /** @param {string} text @param {number} how */
+    const emitText = (text, how)=>{
         const encoded = encoder.encode(text);
-        emit32(numbered ? NEW_STRING : INLINE_STRING);
+        emit32(how);
         emit32(encoded.length);
         carry(encoded, 0, encoded.length);
-        return numbered ? strings.size - 1 : -1;
+    };
+    /** A text handed over, numbered only while it is short and few are. @param {string} text */
+    const emitArgument = text=>{
+        if (text.length <= TEXT_NUMBERED && (strings.size < TEXTS_MOST || strings.has(text)))
+        {
+            emitString(text);
+            return;
+        }
+        emitText(text, INLINE_STRING);
     };
     /** The least bytes of the program's a call hands over that go as their place, and who is told
      * of each to lend it (`placing`). */
@@ -379,7 +400,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
                 return false;
             case 'string':
                 emit8(TAG.STRING);
-                emitString(item);
+                emitArgument(item);
                 return false;
             case 'object':
                 break;
