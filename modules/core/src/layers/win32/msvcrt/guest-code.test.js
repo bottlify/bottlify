@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bufferPort } from '../../../system/port.js';
-import { guestMemory } from './guest-code.js';
+import { guestEntry, guestMemory } from './guest-code.js';
+import { allocationPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 
 test('fill over a host with no fillMemory writes the program\'s count a chunk at a time', ()=>{
     // memset handed a count of tens of megabytes: a buffer of that count made
@@ -89,4 +90,37 @@ test('a guest move keeps bytes on the port and splits at either 32-bit wrap', ()
                 bytes.subarray(first, first + 32));
         }
     }
+});
+
+/** What `guestEntry` reads of a compiled function. @param {string[]} params @param {string[]} uses */
+const compiled = (params, uses)=>/** @type {any} */ ({ name: 'made', params, returns: 'u32', uses,
+    code: new Uint8Array(1), relocations: [] });
+
+test('a call with no float among its arguments makes nothing, answered here or handed over',
+    async()=>{
+        const host = /** @type {any} */ ({ guest: bufferPort(new Uint8Array(64)) });
+        const { handler } = guestEntry(
+            (/** @type {any} */ guest, /** @type {number} */ a, /** @type {number} */ b)=>
+                (a === 9 ? guest.host() : a + b),
+            compiled(['i32', 'u32'], ['host', 'u32']), host, { handler: args=>args[1] * 2 });
+        assert.equal(handler([-1, 5]), 4);
+        assert.equal(handler([9, 5]), 10, 'handed over');
+        assert.equal(handler([1, 5]), 6, 'and the next is not');
+        const [here, over] = [[1, 5], [9, 5]];
+        let sum = 0;
+        const { heap } = await allocationPerCall(()=>{
+            sum = sum + handler(here) + handler(over) & 0xffff;
+        });
+        assert.ok(sum > 0);
+        assert.ok(heap < 40, `${heap} bytes a pair of calls`);
+    });
+
+test('a call made while one is handed over leaves the first its own arguments', ()=>{
+    const host = /** @type {any} */ ({ guest: bufferPort(new Uint8Array(64)) });
+    /** @type {{ handler: (args: number[]) => number }} */
+    const entry = guestEntry(
+        (/** @type {any} */ guest, /** @type {number} */ a)=>(a > 1 ? guest.host() : a),
+        compiled(['u32'], ['host', 'u32']), host,
+        { handler: ([a])=>a * 10 + entry.handler([a - 1]) });
+    assert.equal(entry.handler([3]), 3 * 10 + 2 * 10 + 1);
 });
