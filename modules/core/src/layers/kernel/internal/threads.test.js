@@ -2746,6 +2746,10 @@ test('a turn with nothing to run here leaves at once while a host call is still 
     assert.deepEqual(waits, [4],
         'a caller parked on the guest\'s own queue: the turn waits for the other executor');
 
+    assert.equal(sched.runOnce(true).elsewhere, true);
+    sched.runOnce();
+    assert.deepEqual(waits.splice(1), [1, 4], 'the sooner in the turn asked for it, and no other');
+
     answering = true;
     const left = sched.runOnce();
     assert.deepEqual({ elsewhere: left.elsewhere, rung: left.rung }, { elsewhere: true, rung: 0 },

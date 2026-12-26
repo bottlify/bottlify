@@ -55,7 +55,7 @@ import { NumberList } from '../internal/number-list.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
 import {
-    BUFFER, COMMAND, COMMAND_RING_BYTES, COMMAND_SLACK, D3DFMT_D24S8, D3DLOCK_DISCARD,
+    BUFFER, COMMAND, COMMAND_LONGEST, COMMAND_RING_BYTES, D3DFMT_D24S8, D3DLOCK_DISCARD,
     D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, D3DUSAGE_DYNAMIC, D3DUSAGE_RENDERTARGET,
     DEVICE_RING_BYTES, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE, HELD_HOST, HELD_WAIT_MS,
     LEVEL, LOCK_IN_PLACE, PAGE, PAGES, QUERY, SHADOW, SURFACE, TEXTURE, VERTEX_BUFFER7, WORLD_SLOT,
@@ -85,12 +85,18 @@ function spareIndex(guest, block, value){
 
 /**
  * Writes an empty command ring into a block: `ring` is pages of its own,
- * zeroed so that a length is only ever a finished record's.
+ * zeroed so that a length is only ever a finished record's. The limit and the head lie in one
+ * eight bytes, which the reader exchanges as one number (`sendBack`).
  *
- * @param {number} block @param {number} ring @param {GuestPort} guest
+ * @param {number} block  at a multiple of 8 @param {number} ring @param {GuestPort} guest
  * @param {number} [bytes]  its size
  */
 export function placeCommandRing(block, ring, guest, bytes = COMMAND_RING_BYTES){
+    if (block % 8 !== 0)
+    {
+        throw new Error(`graphics: a command ring's block at 0x${block.toString(16)}: its limit`
+            + ' and head are exchanged as one, at a multiple of 8');
+    }
     guest.fill(ring, 0, bytes);
     guest.set32s(block + SHADOW.COMMANDS, [ring, bytes]);
 }
@@ -256,8 +262,11 @@ export function deviceLock(guest, heldAt, refuse, pumpMemory, outside = wait=>wa
 /** The word of a record its length is in. */
 const LENGTH_WORD = COMMAND.BYTES >>> 2;
 
-/** The bytes read of a command ring that are cleared together. */
-const CLEARED_AT_ONCE = 64 * 1024;
+/**
+ * How much of a command ring is played, and cleared, before the routines have its room back, an
+ * eighth of a small one: all that waits played as one held a program a megabyte ahead as long.
+ */
+const PIECE_BYTES = 64 * 1024;
 
 /** @typedef {{ shared?: () => Uint8Array | null,
  *     placedRun?: (address: number, length: number) => number,
@@ -294,9 +303,11 @@ export function wordsInPlace(memory, address, length){
  * it since the host last read it, handed to `take` in order -- every record
  * whose length is there, up to the first one a routine has taken the space
  * for and not yet finished. The host zeroes what it read as soon as it is made,
- * so that a length is only ever a finished record's, and starts the ring over
- * once it has read everything up to a head near the end: a ring zeroed there,
- * whole, held the program's thread a megabyte at a time. The head is the guest's.
+ * so that a length is only ever a finished record's: a ring zeroed whole held
+ * the program's thread a megabyte at a time. The head is the guest's, and how far
+ * it may go the host's (`SHADOW.COMMAND_BYTES`): once more room lies below what
+ * was read than above the head, the routines are sent back to the start, as far
+ * as that, whether or not the rest was read yet.
  *
  * @param {Object} deps
  * @param {number} deps.block @param {number} deps.ring
@@ -304,7 +315,9 @@ export function wordsInPlace(memory, address, length){
  * @param {(records: ByteSource) => number} deps.take  makes the calls, says how many
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.bytes]  the ring's size, `COMMAND_RING_BYTES` unless given
- * @param {number} [deps.slack]  more than its longest record, `COMMAND_SLACK` unless given
+ * @param {number} [deps.longest]  its longest record, `COMMAND_LONGEST` unless given
+ * @param {boolean} [deps.writtenBeside]  its routines take no lock of the device's: a program
+ *     goes on writing while the host reads
  * @param {() => Uint8Array | null} [deps.shared]  the RAM over shared memory, byte 0 at
  *     address 0 (the memory layer's `shared`): the block and the ring read where they
  *     lie, the records handed on as the RAM's own bytes
@@ -314,7 +327,8 @@ export function wordsInPlace(memory, address, length){
  */
 export function createCommandReader(deps){
     const { block, ring, guest, take, refuse,
-        bytes = COMMAND_RING_BYTES, slack = COMMAND_SLACK } = deps;
+        bytes = COMMAND_RING_BYTES, longest = COMMAND_LONGEST,
+        writtenBeside = false } = deps;
     /**
      * Where the block and the ring lie in shared memory, each whole and held there, or both are
      * read through the memory: a window of the memory per word read was the largest share of the
@@ -328,6 +342,9 @@ export function createCommandReader(deps){
     let ramWords = null;
     let blockWords = 0;
     let ringWords = 0;
+    /** `SHADOW.COMMAND_BYTES` and `COMMAND_HEAD` there as one number, the head its upper half.
+     * @type {BigInt64Array<any> | null} */
+    let room = null;
     /** The ring's bytes there, one view for every take. @type {Uint8Array | null} */
     let ringBytes = null;
     /**
@@ -343,6 +360,8 @@ export function createCommandReader(deps){
             blockWords = ofBlock.at;
             ringWords = ofRing.at;
             ramWords = ofRing.words;
+            room = new BigInt64Array(ramWords.buffer,
+                ramWords.byteOffset + blockWords * 4 + SHADOW.COMMAND_BYTES, 1);
             ringBytes = new Uint8Array(ramWords.buffer, ramWords.byteOffset + ringWords * 4, bytes);
             return;
         }
@@ -367,7 +386,15 @@ export function createCommandReader(deps){
     /** @param {number} at */
     const ringWord = at=>(ramWords !== null
         ? Atomics.load(ramWords, ringWords + (at >>> 2)) >>> 0 : guest.u32(ring + at));
+    /** A record's length by its byte, read as the routines publish it (`xchg`). @param {number} at */
+    const ringLoad = at=>(ramWords !== null ? ringWord(at) : guest.load32(ring + at) >>> 0);
     let tail = 0;
+    /** Where the lap before ends while its last records wait and the routines write the next one
+     * from the start, -1 with one lap in the ring. */
+    let lapEnd = -1;
+    const piece = Math.min(PIECE_BYTES, bytes >>> 3);
+    /** `SHADOW.COMMAND_BYTES` as it stands: how far the routines may write. */
+    let limit = bytes;
     /**
      * How far the ring is zero again. A record not written yet has no length, so what was read
      * is cleared before the ring starts over: in pieces, not whole in one frame, and not at
@@ -426,6 +453,153 @@ export function createCommandReader(deps){
             reading = false;
         }
     };
+    /** Clears the records read, up to `end`. @param {number} end */
+    const clearTo = end=>{
+        if (end > cleared)
+        {
+            guest.fill(ring + cleared, 0, end - cleared);
+            cleared = end;
+        }
+    };
+    /**
+     * Moves the end of the room the routines take (`SHADOW.COMMAND_BYTES`), as one atomic write:
+     * what was cleared before it is clear for a routine that finds it moved.
+     *
+     * @param {number} to
+     */
+    const limitAt = to=>{
+        guest.compareExchange32(block + SHADOW.COMMAND_BYTES, limit, to);
+        limit = to;
+    };
+    /** The lap before is read to its end: the routines may go on to the ring's. */
+    const endLap = ()=>{
+        clearTo(lapEnd);
+        lapEnd = -1;
+        tail = 0;
+        cleared = 0;
+        limitAt(bytes);
+        if (ramWords === null && !closed)
+        {
+            place();
+        }
+    };
+    /**
+     * Sends the routines back to the start, as far as what was read, while the records past it
+     * wait to be read: a frame may write more than the ring holds. The limit and the head are
+     * one exchange: with a moment between them, a program that writes without a pause found the
+     * ring full at every other lap. What is left open: a routine put off between its look at the
+     * limit and its exchange for so long that the head comes round to the very same place takes
+     * room by the limit of a lap before.
+     *
+     * @returns {number}  where the head was
+     */
+    const sendBack = ()=>{
+        if (room !== null)
+        {
+            const next = BigInt(tail);
+            for (let was = Atomics.load(room, 0); ;)
+            {
+                const now = Atomics.compareExchange(room, 0, was, next);
+                if (now === was)
+                {
+                    limit = tail;
+                    return Number(was >> 32n);
+                }
+                was = now;
+            }
+        }
+        // Read through the memory: the limit first, as a head put back beside the old one would
+        // let the routines over records not read.
+        limitAt(tail);
+        for (let head = blockWord(SHADOW.COMMAND_HEAD); ;)
+        {
+            const was = guest.compareExchange32(block + SHADOW.COMMAND_HEAD, head, 0) >>> 0;
+            if (was === head)
+            {
+                return head;
+            }
+            head = was;
+        }
+    };
+    const startOver = ()=>{
+        clearTo(tail);
+        lapEnd = sendBack();
+        if (tail === lapEnd)
+        {
+            endLap();
+        }
+    };
+    /**
+     * Makes the calls of the whole records up to `end`: of a ring written beside its reader a
+     * piece at most (`PIECE_BYTES`), whose room the routines have as soon as it is read. One read
+     * under its device's lock is taken whole: a run may end with the block written again from
+     * the device (`remirror`), over what the records left unread have put there.
+     *
+     * @param {number} end @param {(() => void) | undefined} before
+     * @returns {number}  their bytes, 0 where the first is not finished
+     */
+    const takeTo = (end, before)=>{
+        // Each record's length first, each an atomic read of the routine's
+        // `xchg`, and its words after: on a host that reorders stores
+        // (arm64) a plain read could find a length whose record, or the
+        // vertices the program wrote before the call, were not there yet.
+        const available = (end - tail) >>> 2;
+        const most = writtenBeside ? Math.min(available, piece >>> 2) : available;
+        let whole = 0;
+        findUnread(available);
+        while (whole < most)
+        {
+            const length = lengthAt(whole);
+            if (length === 0)
+            {
+                break;
+            }
+            if (length < (COMMAND.ARGS >>> 2) || whole + length > available)
+            {
+                refuse('a command record the routines could not have written');
+                whole = available;
+                break;
+            }
+            whole += length;
+        }
+        if (whole > 0)
+        {
+            before?.();
+            // The whole batch, for state reconciliation. Calls may re-enter memory, so its
+            // address is passed, and its place where that is kept (`wordsInPlace`).
+            taken += takeSpan(whole * 4);
+        }
+        tail += whole * 4;
+        if (tail - cleared >= piece)
+        {
+            clearTo(tail);
+            if (lapEnd >= 0 && !reading)
+            {
+                limitAt(tail);
+            }
+        }
+        return whole * 4;
+    };
+    /** The bytes of records written and not read, by the head. @param {number} head */
+    const waiting = head=>(lapEnd >= 0 ? lapEnd - tail + head : Math.max(0, head - tail));
+    /**
+     * The pieces of the ring not read yet, in the order they were written: the rest of the lap
+     * before, and what follows it from the start.
+     *
+     * @param {(from: number, to: number) => void} each
+     */
+    const unreadPieces = each=>{
+        const head = blockWord(SHADOW.COMMAND_HEAD);
+        if (head > bytes || (lapEnd < 0 && head < tail))
+        {
+            return;
+        }
+        if (lapEnd >= 0)
+        {
+            each(tail, lapEnd);
+        }
+        each(lapEnd >= 0 ? 0 : tail, head);
+    };
     return {
         /**
          * @param {() => void} [before]  run once the ring is found to hold calls,
@@ -440,71 +614,47 @@ export function createCommandReader(deps){
                 // raises it again, and one before it is read now.
                 guest.set32(block + SHADOW.DRAWS_PENDING, 0);
             }
-            const head = blockWord(SHADOW.COMMAND_HEAD);
-            if (head === tail)
+            let head = blockWord(SHADOW.COMMAND_HEAD);
+            if (lapEnd < 0 && head === tail)
             {
                 return;
             }
             // Raised on another thread since: by a record this take may read.
             raised ||= blockWord(SHADOW.DRAWS_PENDING);
-            if (head < tail || head > bytes)
+            if (head > bytes || (lapEnd < 0 && head < tail))
             {
                 refuse('the command ring\'s head went back');
+                lapEnd = -1;
                 tail = head;
                 cleared = Math.min(cleared, tail);
+                limitAt(bytes);
                 return;
             }
-            // Each record's length first, each an atomic read of the routine's
-            // `xchg`, and its words after: on a host that reorders stores
-            // (arm64) a plain read could find a length whose record, or the
-            // vertices the program wrote before the call, were not there yet.
-            const available = (head - tail) >>> 2;
-            let whole = 0;
-            findUnread(available);
-            while (whole < available)
+            // A take made inside another's calls leaves the ring's laps to that one.
+            const inside = reading;
+            // What is there now: a program that goes on writing does not hold the take.
+            let left = waiting(head);
+            while (left > 0)
             {
-                const length = lengthAt(whole);
-                if (length === 0)
+                const read = takeTo(lapEnd >= 0 ? lapEnd : head, before);
+                left -= read;
+                if (read === 0 || inside)
                 {
-                    break;
+                    return;
                 }
-                if (length < (COMMAND.ARGS >>> 2) || whole + length > available)
+                if (tail === lapEnd)
                 {
-                    refuse('a command record the routines could not have written');
-                    whole = available;
-                    break;
+                    endLap();
+                    head = blockWord(SHADOW.COMMAND_HEAD);
                 }
-                whole += length;
-            }
-            if (whole > 0)
-            {
-                before?.();
-                // The whole batch, for state reconciliation. Calls may re-enter memory, so its
-                // address is passed, and its place where that is kept (`wordsInPlace`).
-                taken += takeSpan(whole * 4);
-            }
-            tail += whole * 4;
-            const over = tail === head && head > bytes - slack;
-            if (over || tail - cleared >= CLEARED_AT_ONCE)
-            {
-                guest.fill(ring + cleared, 0, tail - cleared);
-                cleared = tail;
-            }
-            if (over)
-            {
-                // A routine between reading the head and taking its space finds
-                // the head moved and takes it again, from the start. One on
-                // another executor may have taken space since the head was read
-                // here: the head goes back only from where it was read, as one
-                // compare-and-swap, and otherwise the next take starts it over.
-                if (guest.compareExchange32(block + SHADOW.COMMAND_HEAD, head, 0) === head)
+                // More room below what was read than above the head, and as much as the
+                // longest record takes: a processor that reorders loads may show a routine the
+                // head put back beside the limit of before, for the one record it takes then.
+                else if (lapEnd < 0 && tail >= longest
+                    && tail > bytes - blockWord(SHADOW.COMMAND_HEAD))
                 {
-                    tail = 0;
-                    cleared = 0;
-                    if (ramWords === null && !closed)
-                    {
-                        place();
-                    }
+                    startOver();
+                    head = blockWord(SHADOW.COMMAND_HEAD);
                 }
             }
         },
@@ -529,13 +679,13 @@ export function createCommandReader(deps){
             {
                 deps.unpinRun?.(block, SHADOW.SIZE);
                 deps.unpinRun?.(ring, bytes);
-                blockIn = ramWords = ringBytes = span.within = null;
+                blockIn = ramWords = room = ringBytes = span.within = null;
             }
         },
         /** The bytes of records written and not taken yet. */
         waiting(){
             const head = blockWord(SHADOW.COMMAND_HEAD);
-            return head > tail && head <= bytes ? head - tail : 0;
+            return head > bytes ? 0 : waiting(head);
         },
         /**
          * Whether a word of the records waiting passes `test`: an object's
@@ -544,20 +694,14 @@ export function createCommandReader(deps){
          * @param {(word: number) => boolean} test
          */
         holds(test){
-            const head = blockWord(SHADOW.COMMAND_HEAD);
-            if (head <= tail || head > bytes)
-            {
-                return false;
-            }
-            const count = (head - tail) >>> 2;
-            for (let at = 0; at < count; at++)
-            {
-                if (test(ringWord(tail + at * 4)))
+            let found = false;
+            unreadPieces((from, to)=>{
+                for (let at = from; at < to && !found; at += 4)
                 {
-                    return true;
+                    found = test(ringWord(at));
                 }
-            }
-            return false;
+            });
+            return found;
         },
         /**
          * How many finished records wait in the ring for the host's next
@@ -565,24 +709,19 @@ export function createCommandReader(deps){
          * leaves them there.
          */
         queued(){
-            const head = blockWord(SHADOW.COMMAND_HEAD);
-            if (head <= tail || head > bytes)
-            {
-                return 0;
-            }
-            const count = (head - tail) >>> 2;
             let records = 0;
-            findUnread(count);
-            for (let at = 0; at < count;)
-            {
-                const length = lengthAt(at);
-                if (length < (COMMAND.ARGS >>> 2))
+            unreadPieces((from, to)=>{
+                for (let at = from; at < to;)
                 {
-                    break;
+                    const length = ringLoad(at + COMMAND.BYTES);
+                    if (length < COMMAND.ARGS)
+                    {
+                        break;
+                    }
+                    records++;
+                    at += length;
                 }
-                records++;
-                at += length;
-            }
+            });
             return records;
         },
     };

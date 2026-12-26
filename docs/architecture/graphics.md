@@ -434,7 +434,12 @@ flowchart TB
   go into a ring of a megabyte in the context's block, found through the calling thread's TEB
   (`graphics/opengl/commands.js`, `seam/routines/command.js`), and the host plays it on its
   way into any other GL call and between the engine's turns, as Direct3D 9's (`drainRings`),
-  after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,
+  after those of the contexts that share its objects. Its routines take no lock, so the program
+  goes on writing while the host reads: the host reads 64 KiB at a time, and once more room lies
+  behind it than before the program, sends the routines back to the start of the ring, as far as
+  it has read (`sendBack`), as a frame may write more than the ring holds. While a ring is played
+  the engine's thread looks at it each millisecond (`process/ring-looks.js`), as nobody rings for
+  one that fills. A draw (`glDrawArrays`, `glDrawElements`,
   `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
   of the program's memory would be read when the ring is played, after the program may have
   written it again. Its indices, up to 72 KiB, are copied when no element buffer is bound. The

@@ -236,6 +236,11 @@ const RECENT_TURNS = 256;
  * one, and the turn's caller moves the guest's clock and looks at the event loop.
  */
 export const EXECUTORS_WAIT_MS = 4;
+/**
+ * And while what they write waits for the turn's caller to take it (`runOnce`'s `soon`): nobody
+ * rings for a command ring filled, and Doom 3 writes its megabyte in less than the look above.
+ */
+export const SOON_WAIT_MS = 1;
 
 /**
  * The fewest instructions a turn cut short by a deadline still runs: a deadline
@@ -2470,6 +2475,8 @@ export function createScheduler(options){
     };
 
     let crossingsUnclocked = 0;
+    /** Whether this turn's caller has more to take from the others' threads (`runOnce`). */
+    let lookSoon = false;
     /**
      * A crossing into the host, this executor's thread's or another's: the clock's move and
      * the look at the turn's length are due every so many, so code that computes pays nothing.
@@ -3415,7 +3422,7 @@ export function createScheduler(options){
                 const deadline = soonest();
                 readWall();
                 const waitFrom = wallMs[0];
-                bell.wait(seen, Math.max(0, Math.min(EXECUTORS_WAIT_MS,
+                bell.wait(seen, Math.max(0, Math.min(lookSoon ? SOON_WAIT_MS : EXECUTORS_WAIT_MS,
                     deadline === null ? Infinity : deadline - now())));
                 sharedTime.waitMs += wall() - waitFrom;
                 if (bell.rung() === seen)
@@ -3950,16 +3957,16 @@ export function createScheduler(options){
         lookAtNeed,
 
         /**
-         * Gives the CPU to the next ready thread and lets it run a quantum.
+         * Gives the CPU to the next ready thread and lets it run a quantum. Says what happened:
+         * progress, an idle system and a finished one look alike from a number alone.
          *
-         * Returns what happened, so a caller driving the machine can tell the
-         * difference between progress, an idle system and a finished one --
-         * three states that look identical if all you get back is a number.
-         *
+         * @param {boolean} [soon]  its caller takes what threads on other executors write, and
+         *     a turn with nothing to run here ends after `SOON_WAIT_MS`
          * @returns {Turn}
          */
-        runOnce(){
+        runOnce(soon = false){
             turnWork = 0;
+            lookSoon = soon;
             // Its window is a second: asked by turns, each look makes numbers of its times.
             if ((++needTurns & NEED_TURNS) === 0)
             {

@@ -977,8 +977,9 @@ export function createKernelModule(){
                         state.scheduler.noteHostTime(ms);
                     }
                 },
-                runOnce: ()=>live()
-                    ? state.scheduler.runOnce()
+                /** @param {boolean} [soon]  see the scheduler's */
+                runOnce: soon=>live()
+                    ? state.scheduler.runOnce(soon)
                     : { ran: null, instructions: 0, switched: false, elsewhere: false,
                         rung: undefined },
 

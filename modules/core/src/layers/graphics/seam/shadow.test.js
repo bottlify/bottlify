@@ -12,7 +12,8 @@ import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { commandWord, recordWords, wordBase } from '../d3d8/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import {
-    HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, syncedMethods, wordsInPlace,
+    HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, placeCommandRing,
+    syncedMethods, wordsInPlace,
 } from './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
@@ -1900,7 +1901,8 @@ test('a command reader holds its ring from its start to its end, and one refused
     const refused = new Set([ring]);
     /** @type {boolean[]} */
     const inPlace = [];
-    const reader = createCommandReader({ block, ring, bytes, guest: portOver(memory),
+    const reader = createCommandReader({ block, ring, bytes, longest: bytes / 2,
+        guest: portOver(memory),
         shared: ()=>memory,
         placedRun: (address, length)=>{
             if (refused.has(address))
@@ -1955,4 +1957,380 @@ test('a span is read by its place only where it lies whole in the shared RAM', (
     assert.equal(wordsInPlace({ ...memory, shared: ()=>null }, 0x40001000, 8), null, 'no RAM');
     assert.equal(wordsInPlace(memory, 0x40003ffc, 8), null, 'past its end');
     assert.equal(wordsInPlace(memory, 0x40001002, 8), null, 'between two words');
+});
+
+/**
+ * A routine as the host may find it (`commandCode`): one step between any two of its words.
+ * Answers false where the ring is full, the call then the host's.
+ *
+ * @param {DataView} words @param {number} block @param {number} ring
+ * @param {number} id @param {number} length  in bytes, its header included
+ * @param {boolean} [turned]  the limit seen before the head, as a processor that reorders
+ *     loads may show them: the first time alone, as its own exchange orders those after
+ * @returns {Generator<undefined, boolean, undefined>}
+ */
+function* routineSteps(words, block, ring, id, length, turned = false){
+    /** @type {number} */
+    let head;
+    for (let first = turned; ; first = false)
+    {
+        const before = words.getUint32(block + SHADOW.COMMAND_BYTES, true);
+        if (first)
+        {
+            yield;
+        }
+        head = words.getUint32(block + SHADOW.COMMAND_HEAD, true);
+        yield;
+        if (head + length > (first ? before
+            : words.getUint32(block + SHADOW.COMMAND_BYTES, true)))
+        {
+            return false;
+        }
+        yield;
+        if (words.getUint32(block + SHADOW.COMMAND_HEAD, true) === head)
+        {
+            words.setUint32(block + SHADOW.COMMAND_HEAD, head + length, true);
+            break;
+        }
+    }
+    yield;
+    const at = ring + head;
+    assert.equal(words.getUint32(at + COMMAND.BYTES, true), 0, 'a record over one not read');
+    words.setUint32(at + COMMAND.SLOT, id, true);
+    yield;
+    for (let word = COMMAND.ARGS; word < length; word += 4)
+    {
+        words.setUint32(at + word, id + word, true);
+    }
+    yield;
+    words.setUint32(at + COMMAND.BYTES, length, true);
+    return true;
+}
+
+/** @param {number} seed */
+const random = seed=>(/** @type {number} */ most)=>{
+    seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0;
+    return ((seed ^ seed >>> 13) >>> 0) % most;
+};
+
+test('the ring goes round while the host reads it: every call once, in the order made, whoever'
+    + ' steps in at which word', t=>{
+    /** Steps in beside the host's own reads and writes of shared memory. @type {() => void} */
+    let beside = ()=>{};
+    for (const name of /** @type {const} */ (['load', 'store', 'compareExchange']))
+    {
+        const own = /** @type {any} */ (Atomics)[name];
+        t.mock.method(Atomics, name, (/** @type {any[]} */ ...args)=>{
+            beside();
+            const answer = own(...args);
+            beside();
+            return answer;
+        });
+    }
+    const block = 0x100;
+    const ring = 0x1000;
+    const bytes = 4096;
+    const longest = COMMAND.ARGS + 4 * 340;
+    const totals = { calls: 0, full: 0, laps: 0, unfinished: 0, ahead: 0, stopped: 0, late: 0 };
+    for (let seed = 1; seed <= 400; seed++)
+    {
+        const next = random(seed);
+        const shared = seed % 2 === 0;
+        const memory = shared ? new Uint8Array(new SharedArrayBuffer(0x3000))
+            : new Uint8Array(0x3000);
+        const words = new DataView(memory.buffer);
+        words.setUint32(block + SHADOW.COMMANDS, ring, true);
+        words.setUint32(block + SHADOW.COMMAND_BYTES, bytes, true);
+        /** What the program called, and what the host made of it. @type {number[]} */
+        const called = [];
+        /** @type {number[]} */
+        const made = [];
+        let id = 0;
+        /** @type {Generator<undefined, boolean, undefined> | null} */
+        let routine = null;
+        let idOf = 0;
+        let wantsHost = false;
+        // How often the program gets on beside the host: hardly, evenly, or far ahead of it.
+        const pace = [1, 4, 40][seed % 3];
+        // The processor taken from the program amid a record, for that many looks.
+        let stopped = 0;
+        const program = (/** @type {number} */ steps)=>{
+            if (stopped > 0)
+            {
+                stopped--;
+                return;
+            }
+            for (let step = 0; step < steps && !wantsHost; step++)
+            {
+                if (routine === null)
+                {
+                    idOf = ++id;
+                    called.push(idOf);
+                    // The longest a third of the ring, most of them short.
+                    const long = next(6) === 0;
+                    routine = routineSteps(words, block, ring, idOf,
+                        COMMAND.ARGS + 4 * (1 + next(long ? 340 : 12)), next(2) === 0);
+                }
+                const { done, value } = routine.next();
+                if (done)
+                {
+                    routine = null;
+                    wantsHost = value === false;
+                }
+                else if (next(60) === 0)
+                {
+                    stopped = next(120);
+                    return;
+                }
+            }
+        };
+        const between = ()=>{
+            if (id < 300 || routine !== null)
+            {
+                program(next(pace + 1));
+            }
+        };
+        beside = shared ? between : ()=>{};
+        // Whether what the takes hand on is read where it lies as late as may be: as Direct3D
+        // 10's updates are on the graphics thread, a write by the host waiting for the read.
+        const lends = seed % 5 < 2;
+        /** @type {{ at: number, length: number }[]} */
+        const lent = [];
+        const readLent = (upTo = Infinity)=>{
+            while (lent.length > 0 && lent[0].at < upTo)
+            {
+                const { at, length } = /** @type {{ at: number, length: number }} */ (lent.shift());
+                totals.late++;
+                madeOf(memory.subarray(at, at + length));
+            }
+        };
+        /** Makes the calls of whole records. @param {Uint8Array} taken */
+        const madeOf = taken=>{
+            const view = new DataView(taken.buffer, taken.byteOffset, taken.byteLength);
+            for (let at = 0; at < taken.length;)
+            {
+                const length = view.getUint32(at + COMMAND.BYTES, true);
+                const slot = view.getUint32(at + COMMAND.SLOT, true);
+                assert.ok(length >= COMMAND.ARGS, `seed ${seed}: read once its room was given on`);
+                for (let word = COMMAND.ARGS; word < length; word += 4)
+                {
+                    assert.equal(view.getUint32(at + word, true), slot + word, `seed ${seed}`);
+                }
+                made.push(slot);
+                at += length;
+            }
+        };
+        const plain = portOver(memory);
+        plain.fill = (own=>(address, value, length)=>{
+            // The oldest first, as far as the last this writes over: a lap's lie in order.
+            if (lent.some(one=>one.at < address + length && address < one.at + one.length))
+            {
+                readLent(address + length);
+            }
+            own(address, value, length);
+        })(plain.fill);
+        const guest = { ...plain };
+        for (const name of /** @type {const} */ (['u32', 'load32', 'fill', 'compareExchange32',
+            'set32']))
+        {
+            const own = /** @type {any} */ (plain)[name];
+            /** @type {any} */ (guest)[name] = (/** @type {any[]} */ ...args)=>{
+                // In shared memory the limit goes down with the head, in one exchange: a program
+                // that never pauses found a full ring in any moment between the two.
+                assert.ok(!shared || name !== 'compareExchange32'
+                    || args[0] !== block + SHADOW.COMMAND_BYTES || args[2] >= args[1],
+                `seed ${seed}: the limit lowered by itself`);
+                between();
+                const answer = own(...args);
+                between();
+                return answer;
+            };
+        }
+        const reader = createCommandReader({ block, ring, bytes, longest, guest,
+            writtenBeside: seed % 8 < 6,
+            ...shared ? { shared: ()=>memory, placedRun: (/** @type {number} */ at)=>at } : {},
+            take: records=>{
+                const taken = captureRecords(records);
+                const view = new DataView(taken.buffer, taken.byteOffset, taken.byteLength);
+                let count = 0;
+                for (let at = 0; at < taken.length; count++)
+                {
+                    at += view.getUint32(at + COMMAND.BYTES, true);
+                    between();
+                }
+                if (lends)
+                {
+                    lent.push({ at: /** @type {any} */ (records).address, length: taken.length });
+                }
+                else
+                {
+                    madeOf(taken);
+                }
+                return count;
+            },
+            refuse: detail=>assert.fail(`seed ${seed}: ${detail}`) });
+        for (let turn = 0; turn < 40000 && made.length < 300; turn++)
+        {
+            between();
+            const head = words.getUint32(block + SHADOW.COMMAND_HEAD, true);
+            totals.unfinished += routine !== null && reader.waiting() > 0 ? 1 : 0;
+            reader.take();
+            totals.laps += words.getUint32(block + SHADOW.COMMAND_HEAD, true) < head ? 1 : 0;
+            totals.stopped += reader.waiting() > words.getUint32(block + SHADOW.COMMAND_HEAD, true)
+                && routine !== null ? 1 : 0;
+            totals.ahead += words.getUint32(block + SHADOW.COMMAND_BYTES, true) < bytes ? 1 : 0;
+            if (wantsHost)
+            {
+                // The host plays the ring, then makes the call it was left.
+                reader.take();
+                assert.equal(reader.waiting(), 0, `seed ${seed}: all before a call of the host's`);
+                assert.equal(reader.queued(), 0);
+                readLent();
+                made.push(idOf);
+                totals.full++;
+                wantsHost = false;
+            }
+        }
+        readLent();
+        assert.deepEqual(made, called.slice(0, made.length), `seed ${seed}`);
+        assert.ok(made.length >= 300, `seed ${seed}: ${made.length} made`);
+        totals.calls += made.length;
+    }
+    assert.ok(totals.laps > 1000 && totals.unfinished > 1000 && totals.full > 100
+        && totals.ahead > 100 && totals.stopped > 100
+        && totals.late > 1000,
+    JSON.stringify(totals));
+});
+
+test('a command ring\'s limit and head are one number of eight bytes, whatever the process\'s'
+    + ' width, and its block lies where they can be exchanged as one', ()=>{
+    // The block is of words of 32 bits in either width: these are its only offsets.
+    assert.equal(SHADOW.COMMAND_BYTES % 8, 0);
+    assert.equal(SHADOW.COMMAND_HEAD, SHADOW.COMMAND_BYTES + 4);
+    const guest = portOver(new Uint8Array(0x3000));
+    placeCommandRing(0x1008, 0x2000, guest, 1024);
+    for (const block of [0x1001, 0x1002, 0x1004])
+    {
+        assert.throws(()=>placeCommandRing(block, 0x2000, guest, 1024), /multiple of 8/);
+    }
+});
+
+test('a routine shown the limit of before beside the head put back writes over nothing unread, and'
+    + ' one stopped in a record is waited for', ()=>{
+    const [block, ring, bytes, longest] = [0x100, 0x1000, 4096, 1400];
+    let wentRound = 0;
+    for (const shared of [false, true])
+    {
+        for (let at = 1; at <= 8; at++)
+        {
+            const memory = new Uint8Array(new SharedArrayBuffer(0x3000));
+            const words = new DataView(memory.buffer);
+            words.setUint32(block + SHADOW.COMMAND_BYTES, bytes, true);
+            for (let id = 1; id <= 40; id++)
+            {
+                [...routineSteps(words, block, ring, id * 0x10000, 100)];
+            }
+            const late = routineSteps(words, block, ring, 41 * 0x10000, longest, true);
+            late.next();
+            /** @type {number[]} */
+            const made = [];
+            let plays = 0;
+            /** @type {boolean | undefined} */
+            let fits;
+            const reader = createCommandReader({ block, ring, bytes, longest,
+                writtenBeside: true, guest: portOver(memory),
+                ...shared ? { shared: ()=>memory, placedRun: (/** @type {number} */ to)=>to } : {},
+                take: records=>{
+                    if (++plays === at)
+                    {
+                        // On from the limit it saw, as far as its words but the length.
+                        for (let step = 0; step < 5 && fits === undefined; step++)
+                        {
+                            const { done, value } = late.next();
+                            fits = done ? value : undefined;
+                        }
+                    }
+                    const taken = captureRecords(records);
+                    const view = new DataView(taken.buffer, taken.byteOffset, taken.byteLength);
+                    let count = 0;
+                    for (let from = 0; from < taken.length; count++)
+                    {
+                        const length = view.getUint32(from + COMMAND.BYTES, true);
+                        const slot = view.getUint32(from + COMMAND.SLOT, true);
+                        for (let word = COMMAND.ARGS; word < length; word += 4)
+                        {
+                            assert.equal(view.getUint32(from + word, true), slot + word, `${at}`);
+                        }
+                        made.push(slot / 0x10000);
+                        from += length;
+                    }
+                    return count;
+                },
+                refuse: detail=>assert.fail(detail) });
+            reader.take();
+            const all = Array.from({ length: 40 }, (_, index)=>index + 1);
+            assert.deepEqual(made, all, `the routine on at play ${at}`);
+            if (plays >= at && fits === undefined)
+            {
+                wentRound++;
+                assert.ok(reader.waiting() > 0, 'its record is not finished');
+                reader.take();
+                assert.deepEqual(made, all, 'and is not passed');
+                assert.equal(late.next().value, true);
+                reader.take();
+                assert.deepEqual([made.at(-1), reader.waiting()], [41, 0]);
+            }
+        }
+    }
+    assert.ok(wentRound >= 4, `${wentRound} of the routines wrote after the head went back`);
+});
+
+test('with a lap to be read and the next begun, both are told of and both are read', ()=>{
+    const memory = new Uint8Array(0x3000);
+    const words = new DataView(memory.buffer);
+    const block = 0x100;
+    const ring = 0x1000;
+    const bytes = 1024;
+    words.setUint32(block + SHADOW.COMMAND_BYTES, bytes, true);
+    /** @type {number[]} */
+    const made = [];
+    let writing = false;
+    /** @param {number} id @param {number} length */
+    const call = (id, length)=>{
+        [...routineSteps(words, block, ring, id, length)];
+    };
+    const reader = createCommandReader({ block, ring, bytes, longest: 400, guest: portOver(memory),
+        take: records=>{
+            const taken = captureRecords(records);
+            const view = new DataView(taken.buffer, taken.byteOffset, taken.byteLength);
+            let count = 0;
+            for (let at = 0; at < taken.length; at += view.getUint32(at + COMMAND.BYTES, true))
+            {
+                made.push(view.getUint32(at + COMMAND.SLOT, true));
+                count++;
+            }
+            if (writing)
+            {
+                // Written while these are made: they wait past what the take has read.
+                writing = false;
+                call(3, 100);
+            }
+            return count;
+        },
+        refuse: detail=>assert.fail(detail) });
+    call(1, 400);
+    call(2, 400);
+    writing = true;
+    reader.take();
+    assert.equal(words.getUint32(block + SHADOW.COMMAND_HEAD, true), 0, 'sent back to the start');
+    call(4, 300);
+    assert.deepEqual([made, reader.waiting(), reader.queued()], [[1, 2], 400, 2]);
+    assert.equal(reader.holds(word=>word === 3), true, 'in the lap before');
+    assert.equal(reader.holds(word=>word === 4), true, 'and in this one');
+    assert.equal(reader.holds(word=>word === 1), false);
+    call(5, 600);
+    assert.equal(words.getUint32(block + SHADOW.COMMAND_HEAD, true), 300, 'no room for it');
+    reader.take();
+    assert.deepEqual([made, reader.waiting()], [[1, 2, 3, 4], 0]);
+    assert.equal(words.getUint32(block + SHADOW.COMMAND_BYTES, true), bytes, 'the whole ring');
 });
