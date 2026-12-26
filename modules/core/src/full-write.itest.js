@@ -61,6 +61,10 @@ for (const name of ['full-write', 'full-write64'])
                 'the rest is as it was written']
                 .map(line=>`ok   ${line}`));
             assert.equal(code, 0);
+            // Held memory cannot go to the disk: the limit of it and what is under way.
+            const { workingPeak, workingLimit } = app.diagnostics().find(
+                (/** @type {any} */ layer)=>layer.name === 'filesystem').metrics.pageFile;
+            assert.ok(workingPeak <= workingLimit + 4 * MiB, `${workingPeak} held`);
         });
     }
 }

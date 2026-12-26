@@ -1424,6 +1424,8 @@ export function createOverlay({
          * @param {boolean} [urgent]  asked of the programs' frames too */
         makeRoom: urgent=>writable.makeRoom?.(urgent) === true,
         /** Such a write refused for good. */
+        owes: ()=>writable.owes?.() === true,
+        putOwed: ()=>writable.putOwed?.(),
         sayFull: ()=>writable.sayFull?.(),
 
         /**
