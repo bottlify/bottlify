@@ -22,7 +22,8 @@
 
 import { GL } from './constants.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
-import { FACE_STRIDE, Level, LevelBytes, levelKey } from './objects.js';
+import { BytesElsewhere } from '../internal/spill.js';
+import { FACE_STRIDE, Level, levelKey } from './objects.js';
 import { blankStorage, rgbaOf, storageBytes, uncompressedTwin } from './texture-levels.js';
 
 /**
@@ -162,7 +163,7 @@ function sliceLevel(source, from, count, rows){
 }
 
 /** A slice level's bytes of one kind: a range of its source's, read and written in place. */
-class SliceBytes extends LevelBytes
+class SliceBytes extends BytesElsewhere
 {
     /** @param {'data' | 'texels'} kind @param {number} at @param {number} length */
     constructor(kind, at, length){
@@ -241,7 +242,7 @@ function reformatLevel(source, internal){
 }
 
 /** A reformatted level's data: its source's own bytes, whichever kind it keeps them as. */
-const REFORMAT_DATA = Object.assign(new LevelBytes(), {
+const REFORMAT_DATA = Object.assign(new BytesElsewhere(), {
     /** @param {Level} level */
     read(level){
         const source = /** @type {import('./objects.js').TextureLevel} */ (level.source);
@@ -262,7 +263,7 @@ const REFORMAT_DATA = Object.assign(new LevelBytes(), {
 });
 
 /** A reformatted level's RGBA, made from its data; the level keeps its own format's bytes. */
-const REFORMAT_TEXELS = Object.assign(new LevelBytes(), {
+const REFORMAT_TEXELS = Object.assign(new BytesElsewhere(), {
     /** @param {Level} level */
     read(level){
         const data = level.data;

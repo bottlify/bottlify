@@ -25,13 +25,13 @@ import { GL } from './constants.js';
 import { GuestSpan, noteRead, putBytes } from '../internal/guest-span.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { Mark } from '../internal/mark.js';
+import { BytesElsewhere } from '../internal/spill.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { digestBlocks, digestImage, digestRows } from './texel-digests.js';
 import {
-    BUFFER_ROW, BoundNames, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba,
-    forgetRgba,
-    isTextureComplete, keepRgba, levelKey, markDirty as markLevelDirty, noteBlocks,
-    holdsFourthColour, noteFourthColour, ownRgba, replaceBytes, rgbaCache,
+    BUFFER_ROW, BoundNames, Level, NO_NAMES, TextureParameters, createTextureObject, dropRgba,
+    forgetRgba, isTextureComplete, levelOf, keepRgba, levelKey, markDirty as markLevelDirty,
+    noteBlocks, holdsFourthColour, noteFourthColour, ownRgba, replaceBytes, rgbaCache,
 } from './objects.js';
 import { GL_TEXTURE_SLOTS } from '../seam/block.js';
 import { collectDeleted, giveBackTexture } from './deleted-objects.js';
@@ -60,16 +60,6 @@ import {
 /** glGetTexParameter's names for what glTexStorage makes (OpenGL 4.2, GL_ARB_texture_storage). */
 export const TEXTURE_IMMUTABLE_FORMAT = 0x912f;
 export const TEXTURE_IMMUTABLE_LEVELS = 0x82df;
-
-/**
- * The levels glTexStorage gave a texture, which no image call may change the
- * shape of from then on (section 8.19). Kept beside the object rather than in
- * its parameters, which glTexParameter writes. Shared by every context of a
- * share group, as the textures are.
- *
- * @type {WeakMap<import('./objects.js').TextureObject, number>}
- */
-const immutableLevels = new WeakMap();
 
 /**
  * The calls of the texture storage, copy, clear and read-back extensions a
@@ -1067,7 +1057,7 @@ export function installTextureCalls(context, kernel){
         texture.multisample = { samples, fixed };
         if (storage)
         {
-            immutableLevels.set(texture, 1);
+            texture.immutableLevels = 1;
         }
         kernel.shareGroup().used = true;
     }
@@ -1633,7 +1623,7 @@ export function installTextureCalls(context, kernel){
         givenFields.compressedFormat = blocks ? internal : undefined;
         givenFields.compressedBytes = blocks ? compressedBytes(internal, width, height)
             : undefined;
-        image.texture.levels.set(levelKey(level, image.face), new Level(givenFields));
+        image.texture.levels.set(levelKey(level, image.face), levelOf(givenFields));
         givenFields.texels = null;
         markDirty(image.texture, levelKey(level, image.face), null);
         kernel.shareGroup().used = true;
@@ -1788,7 +1778,7 @@ export function installTextureCalls(context, kernel){
     }
 
     /** A sized level's RGBA (`sizedLevel`): one for every sized level of the context. */
-    const sizedTexels = Object.assign(new LevelBytes(), {
+    const sizedTexels = Object.assign(new BytesElsewhere(), {
         /** @param {Level} level */
         read(level){
             const cached = rgbaCache.get(level);
@@ -2521,7 +2511,7 @@ export function installTextureCalls(context, kernel){
         }
         if (parameter === TEXTURE_IMMUTABLE_FORMAT)
         {
-            return [immutableLevels.has(texture) ? GL.TRUE : GL.FALSE];
+            return [texture.immutableLevels !== 0 ? GL.TRUE : GL.FALSE];
         }
         if (parameter === GL.TEXTURE_SWIZZLE_RGBA)
         {
@@ -2530,7 +2520,7 @@ export function installTextureCalls(context, kernel){
         }
         if (parameter === TEXTURE_IMMUTABLE_LEVELS)
         {
-            return [immutableLevels.get(texture) ?? 0];
+            return [texture.immutableLevels];
         }
         const view = texture.view;
         switch (parameter)
@@ -3016,7 +3006,7 @@ export function installTextureCalls(context, kernel){
         s3tcFields.baseFormat = /** @type {number} */ (baseFormatOf(internal));
         s3tcFields.compressedBytes = compressedBytes(internal, width, height);
         s3tcFields.compressed = kept ? { format: internal, bytes: kept } : null;
-        const level = new Level(s3tcFields);
+        const level = levelOf(s3tcFields);
         s3tcFields.compressed = null;
         noteBlocks(level, kept);
         return level;
@@ -3026,7 +3016,7 @@ export function installTextureCalls(context, kernel){
      * An S3TC level's RGBA (`s3tcLevel`): one for every S3TC level of the context. Written,
      * the texels are the level's own from then on.
      */
-    const s3tcTexels = Object.assign(new LevelBytes(), {
+    const s3tcTexels = Object.assign(new BytesElsewhere(), {
         /** @param {Level} level */
         read(level){
             const cached = rgbaCache.get(level);
@@ -3177,7 +3167,7 @@ export function installTextureCalls(context, kernel){
      * @returns {boolean}
      */
     function immutable(texture){
-        if (!immutableLevels.has(texture))
+        if (texture.immutableLevels === 0)
         {
             return false;
         }
@@ -3329,7 +3319,7 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
-        immutableLevels.set(texture, levels);
+        texture.immutableLevels = levels;
         kernel.shareGroup().used = true;
     }
 
@@ -3367,7 +3357,7 @@ export function installTextureCalls(context, kernel){
         if ((cube && [1, 2, 3, 4, 5].some(face=>{
             const other = texture.levels.get(levelKey(level, face));
             return !other || other.width !== base.width || other.height !== base.height;
-        })) || (level > 0 && !immutableLevels.has(texture) && !isTextureComplete(texture)))
+        })) || (level > 0 && texture.immutableLevels === 0 && !isTextureComplete(texture)))
         {
             return GL.INVALID_OPERATION;
         }
@@ -4310,7 +4300,7 @@ export function installTextureCalls(context, kernel){
             getCompressedTextureSubImage, clearTexImage,
         }),
         /** @param {import('./objects.js').TextureObject} texture */
-        immutableLevels: texture=>immutableLevels.get(texture) ?? 0,
+        immutableLevels: texture=>texture.immutableLevels,
     });
 
     Object.assign(kernel.side, {
@@ -4511,16 +4501,16 @@ export function installTextureCalls(context, kernel){
                 box, bufSize);
         },
 
-        /** @param {number} count @returns {number[]} */
+        /** @param {number} count @returns {number[]}  `reserve`'s */
         glGenTextures(count){
             if (!enter('glGenTextures', count))
             {
-                return [];
+                return NO_NAMES;
             }
             if (count < 0)
             {
                 setError(GL.INVALID_VALUE);
-                return [];
+                return NO_NAMES;
             }
             return kernel.shareGroup().textures.reserve(count);
         },
@@ -4559,7 +4549,7 @@ export function installTextureCalls(context, kernel){
                     setError(GL.INVALID_OPERATION);
                     return;
                 }
-                group.textures.define(name, createTextureObject(name, target));
+                group.textures.make(name, target);
                 group.used = true;
             }
             unit.bindings.set(target, name);
@@ -4600,7 +4590,7 @@ export function installTextureCalls(context, kernel){
                 return;
             }
             const base = from.levels.get(levelKey(0));
-            if (!immutableLevels.has(from) || !base)
+            if (from.immutableLevels === 0 || !base)
             {
                 setError(GL.INVALID_OPERATION);
                 return;
@@ -4612,7 +4602,7 @@ export function installTextureCalls(context, kernel){
                 return;
             }
             const levels = from.view?.numLevels
-                ?? /** @type {number} */ (immutableLevels.get(from));
+                ?? from.immutableLevels;
             const layers = from.view?.numLayers ?? layerCount(from);
             if (minLevel < 0 || minLayer < 0 || numLevels < 0 || numLayers < 0
                 || minLevel >= levels || minLayer >= layers)
@@ -4647,15 +4637,16 @@ export function installTextureCalls(context, kernel){
             };
             const texture = createTextureObject(name, target);
             // The original's state is the view's, but for what makes it a view.
-            const parameters = /** @type {TextureParameters} */ (from.parameters);
-            texture.parameters = new TextureParameters(parameters.defaults, parameters);
+            texture.parameters = new TextureParameters(from.parameters.defaults,
+                from.parameters);
             texture.borderColour = from.borderColour.slice();
             texture.view = range;
+            range.root.levels.viewed = true;
             texture.levels = /** @type {any} */ (new ViewLevels(target, range));
             texture.dirty = /** @type {any} */ (new ViewDirty(target, range));
             group.textures.define(name, texture);
             group.used = true;
-            immutableLevels.set(texture, /** @type {number} */ (immutableLevels.get(from)));
+            texture.immutableLevels = from.immutableLevels;
             if (!viewReadable(target, range) || !texture.levels.get(levelKey(0)))
             {
                 lose(`glTextureView of a ${from.target === GL.TEXTURE_CUBE_MAP
@@ -4671,8 +4662,9 @@ export function installTextureCalls(context, kernel){
                 return;
             }
             const group = kernel.shareGroup();
-            for (const name of names)
+            for (let k = 0; k < names.length; k++)
             {
+                const name = names[k];
                 if (name === 0)
                 {
                     // Silently ignored, not an error: programs delete arrays
@@ -4687,11 +4679,11 @@ export function installTextureCalls(context, kernel){
                 }
                 // Deleting a bound texture rebinds the default object, in
                 // every unit that had it.
-                for (const unit of units)
+                for (let unit = 0; unit < units.length; unit++)
                 {
-                    if (unit.bindings.get(texture.target) === name)
+                    if (units[unit].bindings.get(texture.target) === name)
                     {
-                        unit.bindings.set(texture.target, 0);
+                        units[unit].bindings.set(texture.target, 0);
                     }
                 }
                 // And detaches it from the framebuffers bound.

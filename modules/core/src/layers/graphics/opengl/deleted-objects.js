@@ -23,20 +23,30 @@ export function collectDeleted(kernel, object){
     const texture = 'levels' in object ? object : null;
     if (group.contexts > 1
         || (texture ? group.textures : group.renderbuffers).objects.get(object.name) === object
-        || [...group.framebuffers.values()].some(fbo=>fbo
-            && [...fbo.attachments.values()].some(held=>attachedObject(held) === object))
-        || (texture && [...group.textures.objects.values()].some(other=>other?.view?.root
-            === texture)))
+        || (group.framebuffers.size > 0 && attachedIn(group, object))
+        || (texture?.levels.viewed && viewedIn(group, texture)))
     {
         return;
     }
     if (texture)
     {
         giveBackTexture(kernel, texture);
+        // A view's levels are its root's, and no lists of its own.
+        texture.view === undefined && group.textures.letGo(texture);
         return;
     }
     kernel.renderbufferGone?.(/** @type {import('./objects.js').RenderbufferObject} */ (object));
 }
+
+/** Whether a framebuffer has `object` attached. @param {import('./objects.js').ShareGroup} group
+ * @param {object} object */
+const attachedIn = (group, object)=>[...group.framebuffers.values()].some(fbo=>fbo
+    && [...fbo.attachments.values()].some(held=>attachedObject(held) === object));
+
+/** Whether a view of `texture` lives. @param {import('./objects.js').ShareGroup} group
+ * @param {object} texture */
+const viewedIn = (group, texture)=>[...group.textures.objects.values()].some(other=>
+    other?.view?.root === texture);
 
 /**
  * A texture's copy on the device and its levels' bytes.
