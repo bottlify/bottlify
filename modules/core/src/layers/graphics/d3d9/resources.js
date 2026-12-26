@@ -485,26 +485,6 @@ const COUNTED = {
  */
 const counted = body=>Object.setPrototypeOf(body, COUNTED);
 
-/** A buffer's prototype: `COUNTED`'s, and how many of its locks are held, which nest. */
-const COUNTED_BUFFER = {
-    __proto__: COUNTED,
-    /** @this {{ locks: { count: number } }} */
-    get lockCount(){
-        return this.locks.count;
-    },
-};
-
-/**
- * A buffer as `counted` makes a resource, with `lockCount` read off its
- * `locks` (`createBufferLocks`).
- *
- * @template T
- * @param {T} body
- * @returns {NoInfer<T> & { readonly refCount: number, readonly destroyed: boolean,
- *     readonly lockCount: number }}
- */
-export const countedBuffer = body=>Object.setPrototypeOf(body, COUNTED_BUFFER);
-
 /**
  * The video memory a device reports as available: what it starts with, less
  * the bytes of the default-pool resources the program holds. A program that
@@ -522,18 +502,13 @@ export function createVideoMemory(total){
     const textures = new Map();
     return {
         /**
-         * A resource made in `pool`, holding `bytes`; what it answers gives
-         * them back, once its last reference has gone.
+         * A resource made in `pool`, holding `bytes`, or, once its last reference has gone, as
+         * many less.
          *
          * @param {number} pool @param {number} bytes
-         * @returns {() => void}
          */
-        take(pool, bytes){
-            const held = pool === D3DPOOL.DEFAULT ? bytes : 0;
-            used += held;
-            return ()=>{
-                used -= held;
-            };
+        counts(pool, bytes){
+            used += pool === D3DPOOL.DEFAULT ? bytes : 0;
         },
         /**
          * A texture's bytes in the program's memory, where every pool's lie, counted for a
@@ -589,7 +564,7 @@ export function chainBytes(format, width, height, depth, levels){
  *
  * @param {number} pool  D3DPOOL
  */
-export function createPriority(pool){
+function createPriority(pool){
     let priority = 0;
     return {
         /** @param {number} next @returns {number} */

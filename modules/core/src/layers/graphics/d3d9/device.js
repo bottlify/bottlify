@@ -53,7 +53,7 @@ import { writeRecords } from '../../../system/records.js';
 import { transformGuestRecords } from '../../../system/port.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
-import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
+import { TEXTURES_BY_POOL } from '../internal/held-by.js';
 import { createFilled } from '../internal/recorded.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
 import { createShares } from '../internal/sharing.js';
@@ -67,7 +67,7 @@ import {
     D3D_OK, FORMAT_INFO, SIMULTANEOUS_TARGETS, blockAligned, isCompressed, storageBytes,
     surfaceBytes, surfacePitch, videoPoolAllowed, holdsStencil,
 } from './constants.js';
-import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DTS } from '../d3d8/constants.js';
 import { createOwedStates, settlingFirst } from '../d3d8/owed-states.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { DrawMarks } from '../d3d8/draw-marks.js';
@@ -81,7 +81,7 @@ import { copyLight, copyMaterial, createViewports, depthWordsOf, sameLight, same
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { createDefaultRenderStates } from './renderstates.js';
 import {
-    HeldBindings, chainBytes, countedBuffer, createPriority, createReferenceCount, createSurface,
+    HeldBindings, chainBytes, createReferenceCount, createSurface,
     createTexture, createVideoMemory, createVolumeTexture, packColour, packerOf, rectMoveOf,
     regionAtLevel, VolumeUpdate, writeFrontBuffer, writePixels,
 } from './resources.js';
@@ -94,11 +94,10 @@ import { commandSlot, runCommands } from './commands.js';
 import { commandRefusals } from '../d3d8/commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
-import { createBufferLocks } from '../d3d8/buffer-locks.js';
 import {
-    createIndexRanges, namesRestart, reportDynamicReads, reportProcessorReads,
+    createIndexRanges, reportDynamicReads, reportProcessorReads,
 } from '../d3d8/drawn.js';
-import { storageCalls } from '../d3d8/storages.js';
+import { DeviceBuffer } from '../d3d8/device-buffer.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { fullTarget, viewportState, wholeTarget } from '../webgpu/internal/viewport.js';
 import { formatTraits } from '../webgpu/internal/textures.js';
@@ -1426,10 +1425,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
     /**
      * Every resource the program holds that lives in the default pool, and so
-     * has to be released before a reset. The set holds the counts rather than
-     * the resources, so nothing here keeps a resource alive.
+     * has to be released before a reset: a buffer itself, or another's count.
      *
-     * @type {Set<{ pool: number, count: import('./resources.js').ReferenceCount }>}
+     * @type {Set<{ pool: number, counter: import('./resources.js').ReferenceCount }>}
      */
     const pooled = new Set();
 
@@ -1448,7 +1446,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         // holds none, and taking it back takes one again (Wine's d3d9ex
         // test_reset_ex ends with the device's count at zero).
         count.addRef();
-        const giveBack = videoMemory.take(pool, bytes);
+        videoMemory.counts(pool, bytes);
         const made = createReferenceCount({
             onFirstRef: ()=>count.addRef(),
             onZero: ()=>count.release(),
@@ -1457,11 +1455,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // resets, would otherwise keep one entry for every buffer it made.
             onLastRef: ()=>{
                 pooled.delete(entry);
-                giveBack();
+                videoMemory.counts(pool, -bytes);
                 onGone();
             },
         });
-        const entry = { pool, count: made };
+        const entry = { pool, counter: made };
         pooled.add(entry);
         return made;
     };
@@ -1493,11 +1491,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const defaultPoolResourcesHeld = ()=>{
         for (const entry of pooled)
         {
-            if (entry.count.destroyed)
+            if (entry.counter.destroyed)
             {
                 pooled.delete(entry);
             }
-            else if (entry.pool === D3DPOOL.DEFAULT && entry.count.value > 0)
+            else if (entry.pool === D3DPOOL.DEFAULT && entry.counter.value > 0)
             {
                 return true;
             }
@@ -1714,94 +1712,22 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         return record;
     };
 
+    /** What its buffers have of the device. @type {import('../d3d8/device-buffer.js').BufferHome} */
+    const bufferHome = {
+        renderer, allocate, free, guest: services.guest, playedFirst: services.playedFirst,
+        left: services.leftStorage, vertexFormat: D3DFMT.UNKNOWN, reachable: true,
+        spare: (bytes, kind)=>storage.whole(()=>allocate(bytes, true, kind), 0),
+        counts: videoMemory.counts,
+        refers: (_, by)=>void (by > 0 ? count.addRef() : count.release()),
+        gone: buffer=>void pooled.delete(buffer),
+    };
     /**
-     * A vertex or index buffer. Its storage is guest memory at `base`, which is
-     * what a lock hands back; the renderer reads the locked range from there on
-     * unlock, under the flags the lock was taken with.
-     *
-     * @param {{ length: number, usage: number, pool: number, type: number, fvf?: number,
-     *           format?: number }} options
+     * @param {number} type  D3DRTYPE @param {number} length @param {number} usage
+     * @param {number} pool @param {number} [fvf] @param {number} [format]
      */
-    const createBuffer = options=>{
-        // Its storages go back when the last reference does, the program's or
-        // the device's binding, whichever is later.
-        const storages = [allocate(options.length, true, bufferKind(options.pool, options.usage))];
-        const bufferCount = explicitCount(options.pool, ()=>storages.forEach(free),
-            options.length);
-        const locks = createBufferLocks({
-            length: options.length,
-            lock: (offset, length, flags)=>renderer?.lockBuffer(buffer, offset, length, flags),
-            unlock: ()=>renderer?.unlockBuffer(buffer),
-        });
-        const buffer = countedBuffer({
-            ...options,
-            base: storages[0],
-            ...createPriority(options.pool),
-            reachable: ()=>!bufferCount.destroyed,
-            // Where guest code may count its references (`ReferenceCount.place`).
-            counter: bufferCount,
-            addRef: ()=>bufferCount.addRef(),
-            release: ()=>bufferCount.release(),
-            /** The device binds it (see `createReferenceCount`). */
-            hold: ()=>bufferCount.hold?.(),
-            letGo: ()=>bufferCount.letGo?.(),
-
-            /**
-             * A size of zero means "to the end", which is the only way a
-             * program asks for the whole buffer.
-             *
-             * @param {number} offset
-             * @param {number} size
-             * @param {{ pBits?: number } | null} out  Null on replay of a guest lock.
-             *        Left alone when the lock fails: callers read it back
-             *        unconditionally and would otherwise write through an
-             *        address the failed call invented.
-             * @param {number} [flags] D3DLOCK
-             */
-            Lock(offset, size, out, flags = 0){
-                if (locks.take(offset, size, flags) === null)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                if (buffer.strips.to > 0 && (flags & D3DLOCK.READONLY) === 0
-                    && namesRestart(services.guest, buffer, offset, size))
-                {
-                    services.playedFirst?.();
-                }
-                if (out)
-                {
-                    // The storage it is on now: a move in the guest changes it.
-                    out.pBits = buffer.base + offset;
-                }
-                return D3D_OK;
-            },
-
-            Unlock(){
-                return locks.release() ? D3D_OK : D3DERR_INVALIDCALL;
-            },
-
-            /** How many locks are held, which nest (`createBufferLocks`): its `lockCount`. */
-            locks,
-            /** The bytes strips were drawn from since the last lock (`namesRestart`). */
-            strips: { from: 0, to: 0 },
-
-            /** @param {{ desc?: any }} out */
-            GetDesc(out){
-                out.desc = {
-                    Format: options.type === D3DRTYPE.INDEXBUFFER ? options.format : D3DFMT.UNKNOWN,
-                    Type: options.type,
-                    Usage: options.usage,
-                    Pool: options.pool,
-                    Size: options.length,
-                    FVF: options.fvf ?? 0,
-                };
-                return D3D_OK;
-            },
-        });
-        Object.assign(buffer, storageCalls(buffer, storages,
-            { allocate: bytes=>storage.whole(()=>allocate(bytes, true,
-                bufferKind(options.pool, options.usage)), 0), renderer,
-            left: services.leftStorage }));
+    const createBuffer = (type, length, usage, pool, fvf, format)=>{
+        const buffer = new DeviceBuffer(bufferHome, type, length, usage, pool, fvf, format);
+        pooled.add(buffer);
         return buffer;
     };
 
@@ -4888,9 +4814,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.buffer = createBuffer({
-                length, usage, pool, fvf: vertexFormat, type: D3DRTYPE.VERTEXBUFFER,
-            });
+            out.buffer = createBuffer(D3DRTYPE.VERTEXBUFFER, length, usage, pool, vertexFormat);
             return D3D_OK;
         },
 
@@ -4910,9 +4834,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.buffer = createBuffer({
-                length, usage, pool, format, type: D3DRTYPE.INDEXBUFFER,
-            });
+            out.buffer = createBuffer(D3DRTYPE.INDEXBUFFER, length, usage, pool, undefined, format);
             return D3D_OK;
         },
 

@@ -6603,23 +6603,6 @@ export function createRenderer(options){
         };
         buffers.set(buffer, made);
         madeBuffers.add(made);
-        // The last release gives the buffer's GPU memory back, as a texture's
-        // does: once no stream binds it and the frames that drew from it are
-        // replayed. A program that loads a level makes and drops buffers by
-        // the ten thousand, and each one kept its storage and its staging
-        // copy for the rest of the run.
-        const releaseBuffer = buffer.release;
-        if (typeof releaseBuffer === 'function')
-        {
-            buffer.release = ()=>{
-                const left = releaseBuffer();
-                if (left === 0 && buffers.get(buffer) === made)
-                {
-                    releasedBuffers.set(buffer, made);
-                }
-                return left;
-            };
-        }
         return made;
     };
 
@@ -11857,6 +11840,22 @@ export function createRenderer(options){
             if ((desc.Usage & D3DUSAGE.RENDERTARGET) !== 0 && !FORMAT_INFO[desc.Format].depth)
             {
                 dirtyTargets.add(resource);
+            }
+        },
+
+        /**
+         * The program's last reference to a buffer went: its GPU memory goes back, as a
+         * texture's does, once no stream binds it and the frames that drew from it are replayed.
+         * A program that loads a level makes and drops buffers by the ten thousand, and each one
+         * kept its storage and its staging copy for the rest of the run.
+         *
+         * @param {any} buffer
+         */
+        bufferReleased(buffer){
+            const made = buffers.get(buffer);
+            if (made !== undefined)
+            {
+                releasedBuffers.set(buffer, made);
             }
         },
 

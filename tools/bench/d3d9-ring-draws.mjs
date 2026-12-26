@@ -20,7 +20,7 @@
  *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
  *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>]
  *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
- *       [--stream mixed|shader|states|still] [--floor]
+ *       [--stream mixed|shader|states|still] [--floor] [--makes <n>]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
@@ -37,6 +37,8 @@
  * `--digest` prints instead a hash of everything each frame asked of
  * the GPU, with the fake GPU keeping its log. The calls after the first frame agree
  * for a direct run and a remote one of the same seed (`d3d9-ring-replay.itest.js`).
+ * `--makes` adds to a frame that many draws, each from a vertex buffer made for it, filled through
+ * its lock and let go of a frame later.
  * `--capture` writes instead what the worker was sent, the frames after the warm ones marked,
  * for `tools/read/graphics-replay.mjs`.
  * `--stream` takes another frame: `shader`, every draw through the shaders; `states`, each with
@@ -89,6 +91,7 @@ const topSites = Number(flag('--sites', '12'));
 const seed = Number(flag('--seed', '1'));
 const remote = flag('--mode', 'remote') === 'remote';
 const cases = Number(flag('--cases', '0'));
+const makes = Number(flag('--makes', '0'));
 const digest = args.includes('--digest');
 /** Where `--digest` writes each frame's calls as the text it hashed, to compare two runs. */
 const dump = flag('--dump', '');
@@ -225,6 +228,10 @@ async function run(profiler = null, capture = null, kept = null){
     const bytes = shared.ram;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let heap = 16 << 20;
+    /** @type {Map<number, number>} */
+    const sizes = new Map();
+    /** @type {Map<number, number[]>} */
+    const freed = new Map();
     const gpu = createFakeDevice({ quiet: !digest && !kept });
     const backend = createBackend({ scratches: (/** @type {string} */ name)=>
         cache.api.scratch(name), device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
@@ -239,9 +246,18 @@ async function run(profiler = null, capture = null, kept = null){
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         allocate: (/** @type {number} */ length)=>{
-            const at = heap;
-            heap += (length + 0xff) & ~0xff;
+            // A block given back is the next of its size, as a heap's.
+            const size = (length + 0xff) & ~0xff;
+            const back = freed.get(size)?.pop();
+            const at = back ?? heap;
+            heap += back === undefined ? size : 0;
+            sizes.set(at, size);
             return at;
+        },
+        free: (/** @type {number} */ address)=>{
+            const size = /** @type {number} */ (sizes.get(address));
+            freed.has(size) || freed.set(size, []);
+            /** @type {number[]} */ (freed.get(size)).push(address);
         },
     };
     let workerMs = 0;
@@ -641,6 +657,29 @@ async function run(profiler = null, capture = null, kept = null){
         playRing();
     };
 
+    /** The buffers the frame before made. @type {any[]} */
+    const madeBefore = [];
+    /** @param {number} f */
+    const drawMade = f=>{
+        while (madeBefore.length > 0)
+        {
+            madeBefore.pop().release();
+        }
+        for (let k = 0; k < makes; k++)
+        {
+            ok(device.CreateVertexBuffer(VERTICES * STRIDE, D3DUSAGE.WRITEONLY, 0,
+                D3DPOOL.MANAGED, made), 'CreateVertexBuffer');
+            const { buffer } = /** @type {any} */ (made);
+            lockAndFill(buffer, at=>{
+                writing(at, VERTICES * STRIDE);
+                view.setFloat32(at + 4 * k % 256, f, true);
+            });
+            ok(device.SetStreamSource(0, buffer, 0, STRIDE), 'SetStreamSource');
+            ok(device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 2), 'DrawPrimitive');
+            madeBefore.push(buffer);
+        }
+    };
+
     let last = '';
     /** @param {number} first @param {number} count @param {number} f */
     const playRun = (first, count, f)=>{
@@ -704,6 +743,7 @@ async function run(profiler = null, capture = null, kept = null){
             playRun(d, Math.min(batch, draws - d), f);
         }
         drawCases(f);
+        onEngine(()=>drawMade(f));
         const presented = onEngine(()=>{
             ok(device.EndScene(), 'EndScene');
             return device.Present();

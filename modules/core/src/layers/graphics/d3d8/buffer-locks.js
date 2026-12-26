@@ -19,79 +19,80 @@ import { D3DLOCK } from './constants.js';
  * all of it. A lock to read is none to the renderer, so the first to write
  * inside one is taken as its own.
  *
- * @param {Object} options
- * @param {number} options.length  The buffer's size in bytes.
- * @param {(offset: number, length: number, flags: number) => void} options.lock
- * @param {() => void} options.unlock
+ * One record with its methods on the class: a program that makes its buffers anew each frame had
+ * a scope and six functions made for each.
  */
-export function createBufferLocks({ length, lock, unlock }){
-    let count = 0;
-    let from = 0;
-    let to = 0;
+export class BufferLocks {
+    #owner;
+    /** How many locks are held. */
+    count = 0;
+    #from = 0;
+    #to = 0;
     /** Whether a lock held may write. */
-    let writes = false;
-    return {
-        /** How many locks are held. */
-        get count(){
-            return count;
-        },
+    #writes = false;
 
-        // The recorder lends the same span the renderer will read, only
-        // when this unlock will release it. Read locks have no such span.
-        get writtenFrom(){
-            return count === 1 && writes ? from : 0;
-        },
-        get writtenTo(){
-            return count === 1 && writes ? to : 0;
-        },
+    /**
+     * @param {{ length: number, locked: (offset: number, length: number, flags: number) => void,
+     *     unlocked: () => void }} owner  the buffer, told what its renderer is to hold
+     */
+    constructor(owner){
+        this.#owner = owner;
+    }
 
-        /**
-         * A lock of `size` bytes from `offset`, zero meaning to the end.
-         *
-         * @param {number} offset @param {number} size @param {number} flags D3DLOCK
-         * @returns {number | null} the length locked, or null for a range the
-         *     buffer does not have
-         */
-        take(offset, size, flags){
-            const locked = size === 0 ? length - offset : size;
-            if (offset < 0 || !(locked > 0) || offset + locked > length)
-            {
-                return null;
-            }
-            const writing = (flags & D3DLOCK.READONLY) === 0;
-            if (count === 0 || (writing && !writes))
-            {
-                from = offset;
-                to = offset + locked;
-                writes = writing;
-                lock(offset, locked, flags);
-            }
-            else if (offset < from || offset + locked > to)
-            {
-                if (writing)
-                {
-                    from = Math.min(from, offset);
-                    to = Math.max(to, offset + locked);
-                    unlock();
-                    lock(from, to - from, D3DLOCK.NOOVERWRITE);
-                }
-            }
-            count++;
-            return locked;
-        },
+    // The recorder lends the same span the renderer will read, only
+    // when this unlock will release it. Read locks have no such span.
+    get writtenFrom(){
+        return this.count === 1 && this.#writes ? this.#from : 0;
+    }
 
-        /** @returns {boolean} false when nothing was locked */
-        release(){
-            if (count === 0)
-            {
-                return false;
-            }
-            count--;
-            if (count === 0)
-            {
-                unlock();
-            }
-            return true;
-        },
-    };
+    get writtenTo(){
+        return this.count === 1 && this.#writes ? this.#to : 0;
+    }
+
+    /**
+     * A lock of `size` bytes from `offset`, zero meaning to the end.
+     *
+     * @param {number} offset @param {number} size @param {number} flags D3DLOCK
+     * @returns {number | null} the length locked, or null for a range the
+     *     buffer does not have
+     */
+    take(offset, size, flags){
+        const { length } = this.#owner;
+        const locked = size === 0 ? length - offset : size;
+        if (offset < 0 || !(locked > 0) || offset + locked > length)
+        {
+            return null;
+        }
+        const writing = (flags & D3DLOCK.READONLY) === 0;
+        if (this.count === 0 || (writing && !this.#writes))
+        {
+            this.#from = offset;
+            this.#to = offset + locked;
+            this.#writes = writing;
+            this.#owner.locked(offset, locked, flags);
+        }
+        else if (writing && (offset < this.#from || offset + locked > this.#to))
+        {
+            this.#from = Math.min(this.#from, offset);
+            this.#to = Math.max(this.#to, offset + locked);
+            this.#owner.unlocked();
+            this.#owner.locked(this.#from, this.#to - this.#from, D3DLOCK.NOOVERWRITE);
+        }
+        this.count++;
+        return locked;
+    }
+
+    /** @returns {boolean} false when nothing was locked */
+    release(){
+        if (this.count === 0)
+        {
+            return false;
+        }
+        this.count--;
+        if (this.count === 0)
+        {
+            this.#owner.unlocked();
+        }
+        return true;
+    }
 }
