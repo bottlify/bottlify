@@ -1465,7 +1465,7 @@ export function createRelink(state){
      */
     const reformStep = store=>{
         // A part left from the last batch is due even without new samples.
-        if (!reformDue() || !rt.asksFirst() && !rt.mayHaveTables())
+        if (!reformDue() || !rt.mayHaveTables() && !rt.asksFirst())
         {
             return false;
         }
