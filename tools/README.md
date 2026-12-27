@@ -1929,6 +1929,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/sound-gate.mjs`](gates/sound-gate.mjs) - Does the player page play a program's sound after a press as a person's: does the audio thread take its blocks, and is what goes to the loudspeaker no silence? (CI) (`npm run cdp:sound`)
 - [`gates/high-address-gate.mjs`](gates/high-address-gate.mjs) - Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (`npm run cdp:high`)
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)
+- [`gates/gl-core-gate.mjs`](gates/gl-core-gate.mjs) - How do the existing GL context and an isolated Rust/Wasm subset compare in Chrome on the same ring bytes? (`node tools/gates/gl-core-gate.mjs [--adapter hardware] [--capture FILE]`)
 - [`gates/gl-stages-gate.mjs`](gates/gl-stages-gate.mjs) - Do the fixed stages act beside an OpenGL program as the specification has them? (`npm run cdp:stages`)
 - [`gates/gl-texel-gate.mjs`](gates/gl-texel-gate.mjs) - Does a program read out of an OpenGL texture what its format holds, by BC, by ASTC and decoded? (`npm run cdp:texels`)
 - [`gates/kept-textures-gate.mjs`](gates/kept-textures-gate.mjs) - Does every draw show the textures bound at it, by its pixels, where one binding, texel or shader changed since the draw before (Direct3D 8 and 9, OpenGL by ARB programs and by GLSL)? (`npm run cdp:kept`)

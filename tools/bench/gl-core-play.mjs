@@ -25,8 +25,9 @@ const names = new Map(Object.keys(GL_COMMANDS.COMMANDS).map(name=>
 /**
  * A kept draw has its original length in the header, but the indices aren't on the wire.
  * @param {any} pieces @param {(name: string)=>void} add
+ * @param {(name: string, view: DataView, at: number, length: number)=>void} [observe]
  */
-export function countRing(pieces, add){
+export function countRing(pieces, add, observe){
     const { records, base, cuts, cutsAt, marks, marksAt, count } = pieces;
     const words = new DataView(records.buffer, records.byteOffset, records.byteLength);
     for (let piece = 0; piece < count; piece++)
@@ -44,6 +45,7 @@ export function countRing(pieces, add){
                 throw new Error(`unrecognised GL record: slot ${slot}, length ${length}`);
             }
             add(name);
+            observe?.(name, words, at, length);
             at += length;
         }
     }
@@ -54,9 +56,10 @@ export function countRing(pieces, add){
  * separately from the remaining worker cost on a split run. Never patch a product file.
  * @param {AsyncIterable<Uint8Array>} chunks
  * @param {{ mode: string, settle: (turns?: number)=>Promise<void>,
+ *     observe?: Parameters<typeof countRing>[2],
  *     begin?: ()=>Promise<void>, end?: ()=>Promise<void> }} options
  */
-export async function playGL(chunks, { mode, settle, begin, end }){
+export async function playGL(chunks, { mode, settle, begin, end, observe }){
     const check = mode === 'verify';
     const original = PLAY.opengl;
     let active = false;
@@ -77,7 +80,7 @@ export async function playGL(chunks, { mode, settle, begin, end }){
                 {
                     if (call.m === 'commands')
                     {
-                        countRing(call.a[0], add);
+                        countRing(call.a[0], add, observe);
                     }
                     else if (/^gl[A-Z]/.test(call.m))
                     {

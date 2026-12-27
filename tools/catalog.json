@@ -1487,6 +1487,21 @@
    "tests": []
   },
   {
+   "path": "tools/gates/gl-core-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "How do the existing GL context and an isolated Rust/Wasm subset compare in Chrome on the same ring bytes?",
+   "command": "node tools/gates/gl-core-gate.mjs [--adapter hardware] [--capture FILE]",
+   "tests": [
+    "tools/gates/gl-core-gate.test.js"
+   ],
+   "parts": [
+    "tools/gates/gl-core-draw.mjs"
+   ],
+   "read": "Six 64x64 GPU comparisons, 1000 seeded state and error checks, repeated submission and completion times in microseconds per GL draw. Allocation sampling covers graphics code. Isolated runs use pre-existing WebGPU stand-ins. --capture checks and measures only seven state calls from the marked window, without drawing the level. See roadmap/opengl-core-probe.md."
+  },
+  {
    "path": "tools/gates/gl-stages-gate.mjs",
    "category": "gates",
    "kind": "gate",
