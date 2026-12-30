@@ -109,6 +109,7 @@ export function uploadKindOf(usage){
  */
 function countUploads(device, usageOf){
     const kinds = /** @type {Record<UploadKind, { calls: number, bytes: number }>} */ (
+        // cold: once a device.
         Object.fromEntries(UPLOAD_KINDS.map(kind=>[kind, { calls: 0, bytes: 0 }])));
     const sent = { kinds, submits: 0,
         /** @param {UploadKind} kind @param {number} bytes */
@@ -447,6 +448,7 @@ function openLedger(device, named){
         return count(this[CREATE_VIEW](view), 'view');
     }
 
+    // cold: once a device.
     const uploads = named ? countUploads(device, buffer=>buffer[USAGE] ?? 0) : null;
     const createBuffer = device.createBuffer.bind(device);
     device.createBuffer = (/** @type {any} */ descriptor)=>{
@@ -547,7 +549,9 @@ function openLedger(device, named){
             textureFormats: byFormat(shapes),
             heaviestShapes: lines(shapes, 24),
             made: { ...made },
+            // cold: for a report.
             uploads: uploads && { submits: uploads.submits, ...Object.fromEntries(
+                // cold: the same.
                 UPLOAD_KINDS.map(kind=>[kind, { ...uploads.kinds[kind] }])) },
             byCollector: Object.fromEntries(Object.entries(byCollector).map(([kind, one])=>
                 [kind, { ...one, alive: one.made - one.taken }])),
