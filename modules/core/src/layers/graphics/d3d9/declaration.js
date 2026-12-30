@@ -569,6 +569,9 @@ export function createVertexDeclaration(options){
         counter: options.count,
         addRef: ()=>options.count.addRef(),
         release: ()=>options.count.release(),
+        // The device's and a state block's, while they bind it (see `createReferenceCount`).
+        hold: ()=>options.count.hold?.(),
+        letGo: ()=>options.count.letGo?.(),
 
         /**
          * The elements, sentinel included, and how many that is; `copy` false

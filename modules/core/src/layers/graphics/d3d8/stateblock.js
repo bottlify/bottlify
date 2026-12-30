@@ -25,8 +25,10 @@
  * states Wine's tables leave out go where their Direct3D 9 counterparts do.
  */
 
+import { MAX_STREAMS } from '../d3d9/declaration.js';
 import { copyLight } from './state-values.js';
 import { D3DRS, D3DSBT } from './constants.js';
+import { BindingMap, HeldBindings, rebound } from '../d3d9/resources.js';
 import { IDENTITY } from './matrix.js';
 
 /** The render states a pixel block holds, by name. */
@@ -64,6 +66,9 @@ const statesNamed = names=>new Set(names.map(name=>{
 const PIXEL_STATES = statesNamed(PIXEL_RENDER_STATES);
 const VERTEX_STATES = statesNamed(VERTEX_RENDER_STATES);
 
+/** A stream never set. */
+const NO_STREAM = Object.freeze({ buffer: null, stride: 0 });
+
 /**
  * The device's own shapes, which this file only copies.
  *
@@ -72,21 +77,21 @@ const VERTEX_STATES = statesNamed(VERTEX_RENDER_STATES);
  */
 
 /**
- * @typedef {Object} StateBlock
+ * @typedef {Block8 & BlockStates} StateBlock
+ */
+/**
+ * @typedef {Object} BlockStates
  *     What a block holds. A map entry, or a field that is not undefined, is a
  *     state the block holds and Apply writes back; Apply leaves the rest.
  * @property {Map<number, number>} renderStates
  * @property {Map<number, number>} stageStates   Keyed by (stage << 8) | type.
  * @property {Map<number, Float32Array>} transforms
- * @property {Map<number, any>} textures         Per stage; null means "nothing bound".
  * @property {Map<number, { light?: Light, enabled?: boolean }>} lights
  *     A field left undefined is one the block did not record: a light only
  *     enabled keeps the device's parameters, one only set keeps its switch.
- * @property {Map<number, { buffer: any, stride: number }>} streams
  * @property {Map<number, Float32Array>} clipPlanes
  * @property {Material} [material]
  * @property {any} [viewport]              The paired viewport state.
- * @property {{ buffer: any, base: number }} [indices]
  * @property {number} [vertexShader]       A handle, or a vertex format.
  * @property {number} [pixelShader]
  * @property {Map<number, Float32Array>} vertexConstants   Four floats by register.
@@ -145,19 +150,67 @@ export function captureInto(map, key, values, Type){
     map.set(key, new Type(values));
 }
 
+/**
+ * The resources a block of either version names. It keeps each alive past the program's last
+ * Release, as the device does what it binds, and no count shows it (Wine's wined3d stateblock);
+ * a capture lets go of what it replaces, and the block's end of them all.
+ */
+export class BlockResources {
+    /** Per stage; null means "nothing bound". */
+    textures = new HeldBindings();
+    /** @type {BindingMap<any>} */
+    streams = new BindingMap();
+
+    letGo(){
+        this.textures.clear();
+        this.streams.clear();
+    }
+
+    /**
+     * The textures it names taken anew, each held before any is let go of: a stage may take
+     * what another had. @param {Map<number, any>} from
+     */
+    captureTextures(from){
+        this.textures.begin();
+        for (const stage of this.textures.keys())
+        {
+            this.textures.set(stage, from.get(stage) ?? null);
+        }
+        this.textures.settle();
+    }
+}
+
+/** Direct3D 8's, whose shaders are handles. */
+class Block8 extends BlockResources {
+    /** @type {{ buffer: any, base: number } | undefined} */
+    #indices;
+
+    get indices(){
+        return this.#indices;
+    }
+
+    set indices(value){
+        rebound(this.#indices?.buffer ?? null, value?.buffer ?? null);
+        this.#indices = value;
+    }
+
+    letGo(){
+        super.letGo();
+        this.indices = undefined;
+    }
+}
+
 /** @returns {StateBlock} a block holding nothing yet */
 export function emptyBlock(){
-    return {
+    return Object.assign(new Block8(), {
         renderStates: new Map(),
         stageStates: new Map(),
         transforms: new Map(),
-        textures: new Map(),
         lights: new Map(),
-        streams: new Map(),
         clipPlanes: new Map(),
         vertexConstants: new Map(),
         pixelConstants: new Map(),
-    };
+    });
 }
 
 /**
@@ -220,9 +273,10 @@ export function fillBlock(type, view, uncaptured = new Set()){
         {
             block.transforms.set(transform, new Float32Array(16));
         }
-        for (const index of view.streams.keys())
+        // Every stream, set or not: a capture takes one set after the block was made.
+        for (let index = 0; index < MAX_STREAMS; index++)
         {
-            block.streams.set(index, { buffer: null, stride: 0 });
+            block.streams.set(index, NO_STREAM);
         }
         for (const index of view.clipPlanes.keys())
         {
@@ -257,10 +311,7 @@ export function captureBlock(block, view){
         const matrix = view.transforms.get(type);
         captureInto(block.transforms, type, matrix ?? IDENTITY, Float32Array);
     }
-    for (const stage of block.textures.keys())
-    {
-        block.textures.set(stage, view.textures.get(stage) ?? null);
-    }
+    block.captureTextures(view.textures);
     for (const index of block.lights.keys())
     {
         const held = view.lights.get(index);
@@ -270,8 +321,8 @@ export function captureBlock(block, view){
     }
     for (const index of block.streams.keys())
     {
-        const held = view.stream(index);
-        block.streams.set(index, { buffer: held.buffer, stride: held.stride });
+        const held = view.streams.get(index);
+        block.streams.set(index, held ? { buffer: held.buffer, stride: held.stride } : NO_STREAM);
     }
     for (const index of block.clipPlanes.keys())
     {
@@ -352,8 +403,13 @@ export function applyBlock(block, view){
     }
     for (const [index, held] of block.streams)
     {
+        if (held === NO_STREAM && !view.streams.has(index))
+        {
+            // Never set, and the block has none: the device keeps no record of it to look at.
+            continue;
+        }
         const record = view.stream(index);
-        record.buffer = held.buffer;
+        record.buffer = rebound(record.buffer, held.buffer);
         record.stride = held.stride;
     }
     for (const [index, plane] of block.clipPlanes)

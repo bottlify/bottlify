@@ -81,9 +81,9 @@ import { copyLight, copyMaterial, createViewports, depthWordsOf, sameLight, same
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { createDefaultRenderStates } from './renderstates.js';
 import {
-    HeldBindings, chainBytes, createReferenceCount, createSurface,
+    BindingMap, HeldBindings, chainBytes, createReferenceCount, createSurface,
     createTexture, createVideoMemory, createVolumeTexture, packColour, packerOf, rectMoveOf,
-    LevelsUpdate, VolumeUpdate, writeFrontBuffer, writePixels,
+    rebound, LevelsUpdate, VolumeUpdate, writeFrontBuffer, writePixels,
 } from './resources.js';
 import {
     SURFACE_TYPE, reportedBackBufferCount, validatePresentParameters, volumeCreateResult,
@@ -1990,20 +1990,20 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return vertexDeclaration;
         },
         set vertexDeclaration(value){
-            vertexDeclaration = value;
+            bindDeclaration(value);
         },
         get vertexShader(){
             return vertexShader;
         },
         set vertexShader(value){
             if (vertexShader !== value) refusedSoftwareShader = false;
-            vertexShader = value;
+            vertexShader = rebound(vertexShader, value);
         },
         get pixelShader(){
             return pixelShader;
         },
         set pixelShader(value){
-            pixelShader = value;
+            pixelShader = rebound(pixelShader, value);
         },
         get indices(){
             return indices;
@@ -2259,6 +2259,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         // Its offset and stride go too (Wine's d3d9 test_draw_indexed).
         zero.offset = 0;
         zero.stride = 0;
+    };
+    /** Bound, and held as the shaders are. @param {{ declaration: any, fvf: number }} next */
+    const bindDeclaration = next=>{
+        rebound(vertexDeclaration.declaration, next.declaration);
+        vertexDeclaration = next;
+    };
+    const unbindShaders = ()=>{
+        bindDeclaration(NO_DECLARATION);
+        vertexShader = rebound(vertexShader, null);
+        pixelShader = rebound(pixelShader, null);
     };
     const unbindIndices = ()=>{
         indices = rebound(indices, null);
@@ -2592,6 +2602,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         textures.clear();
         streams.clear();
         indices = rebound(indices, null);
+        unbindShaders();
+        recording?.letGo();
         rebound(renderTargets[0], null);
         unbindExtraTargets();
         renderTargets.fill(null);
@@ -2674,10 +2686,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         materialVersion++;
         clipPlanes = new Map();
         nPatchMode = 0;
-        vertexDeclaration = NO_DECLARATION;
-        vertexShader = null;
         refusedSoftwareShader = false;
-        pixelShader = null;
+        unbindShaders();
         vertexConstants.clear();
         pixelConstants.clear();
         streams.clear();
@@ -3193,6 +3203,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 inScene = false;
             }
+            recording?.letGo();
             recording = null;
             deviceState = DEVICE_STATE.OK;
             if (!extended)
@@ -3849,7 +3860,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.vertexDeclaration = next;
                 return D3D_OK;
             }
-            vertexDeclaration = next;
+            bindDeclaration(next);
             marks.shaders.raise();
             return D3D_OK;
         },
@@ -3899,7 +3910,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.vertexDeclaration = next;
                 return D3D_OK;
             }
-            vertexDeclaration = next;
+            bindDeclaration(next);
             marks.shaders.raise();
             return D3D_OK;
         },
@@ -3940,7 +3951,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             refusedSoftwareShader = false;
-            vertexShader = shader ?? null;
+            vertexShader = rebound(vertexShader, shader ?? null);
             marks.shaders.raise();
             return D3D_OK;
         },
@@ -3974,7 +3985,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.pixelShader = shader ?? null;
                 return D3D_OK;
             }
-            pixelShader = shader ?? null;
+            pixelShader = rebound(pixelShader, shader ?? null);
             marks.shaders.raise();
             return D3D_OK;
         },
@@ -5656,7 +5667,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     /** @param {import('./stateblock.js').StateBlockRecord} record */
     const makeStateBlock = record=>createStateBlock({
         record,
-        count: explicitCount(),
+        // cold: with the block and its record, some hundreds of values.
+        count: explicitCount(D3DPOOL.MANAGED, ()=>record.letGo()),
         // Neither is legal while another block is recording.
         capture: ()=>{
             owed?.settle();
@@ -5927,51 +5939,6 @@ export function answerViewport(state, out){
         MinZ: rect.minDepth, MaxZ: rect.maxDepth };
     out.depthWords = state.depthWords
         ?? depthWordsOf({ MinZ: rect.minDepth, MaxZ: rect.maxDepth });
-}
-
-/**
- * A binding's move from one resource to another: the device holds what it
- * binds, so a resource the program released to nothing while bound lives on
- * until it is unbound, as Windows keeps it (Wine's d3d9ex test_reset_ex).
- *
- * @param {any} previous @param {any} next
- * @returns {any} next
- */
-export function rebound(previous, next){
-    if (previous !== next)
-    {
-        next?.hold?.();
-        previous?.letGo?.();
-    }
-    return next;
-}
-
-/**
- * The device's streams, whose records carry the binding's hold with them:
- * a record set over another moves it, and clearing them lets every one go.
- *
- * @extends {Map<number, { buffer: any, offset: number, stride: number }>}
- */
-class BindingMap extends Map {
-    /** @param {number} index @param {{ buffer: any, offset: number, stride: number }} record */
-    set(index, record){
-        rebound(this.get(index)?.buffer ?? null, record?.buffer ?? null);
-        return super.set(index, record);
-    }
-
-    /** @param {number} index */
-    delete(index){
-        this.get(index)?.buffer?.letGo?.();
-        return super.delete(index);
-    }
-
-    clear(){
-        for (const record of this.values())
-        {
-            record.buffer?.letGo?.();
-        }
-        super.clear();
-    }
 }
 
 /**

@@ -182,11 +182,54 @@ export class HeldBindings extends Map {
     }
 
     clear(){
+        // cold: at a Reset and at the device's or a state block's end.
         for (const [key, value] of super.entries())
         {
             this.#replace(key, value, undefined);
         }
-        super.clear();
+        super.clear(); // cold: with the walk above
+    }
+}
+
+/**
+ * A binding's move from one resource to another: the device holds what it
+ * binds, so a resource the program released to nothing while bound lives on
+ * until it is unbound, as Windows keeps it (Wine's d3d9ex test_reset_ex).
+ *
+ * @param {any} previous @param {any} next
+ * @returns {any} next
+ */
+export function rebound(previous, next){
+    if (previous !== next)
+    {
+        next?.hold?.();
+        previous?.letGo?.();
+    }
+    return next;
+}
+
+/**
+ * The device's streams, whose records carry the binding's hold with them:
+ * a record set over another moves it, and clearing them lets every one go. A state block's are
+ * held the same.
+ *
+ * @template {{ buffer: any }} Binding
+ * @extends {Map<number, Binding>}
+ */
+export class BindingMap extends Map {
+    /** @param {number} index @param {Binding} record */
+    set(index, record){
+        rebound(this.get(index)?.buffer ?? null, record.buffer);
+        return super.set(index, record);
+    }
+
+    clear(){
+        // cold: at a Reset and at the device's or a state block's end.
+        for (const record of this.values())
+        {
+            record.buffer?.letGo?.();
+        }
+        super.clear(); // cold: with the walk above
     }
 }
 

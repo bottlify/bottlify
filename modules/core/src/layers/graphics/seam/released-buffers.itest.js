@@ -59,6 +59,9 @@ const ORDERS = {
     'released locked, a host call between': 'bind lock release host unlock draw',
     'released locked, unlocked, unbound': 'bind lock release unlock unbind host',
     'in a state block alone': 'bind capture unbind lock unlock',
+    'in a state block, bound by it again': 'bind capture unbind lock unlock release apply draw',
+    'the same, its block let go of': 'bind capture release unbind host apply drop draw',
+    'in a state block that takes another': 'bind capture unbind release bind1 recapture apply draw',
     // Its storage goes back inside the record its last draw is of.
     'first drawn from after its last Release, then unbound': 'release1 bind release draw2 unbind',
 };
@@ -95,6 +98,9 @@ async function played(version, steps, { is: kind, usage, pool, flags }, { guest,
     /** @type {string[]} */
     const buffers = [];
     let fill = 0;
+    /** The state block: Direct3D 9's, and Direct3D 8's number; 0 for none. */
+    let block = '';
+    let token = 0;
     const shared = nine ? [0] : [];
     if (textured || indexed)
     {
@@ -134,7 +140,20 @@ async function played(version, steps, { is: kind, usage, pool, flags }, { guest,
         draw: ()=>indexed ? on('DrawIndexedPrimitive', [4, ...nine ? [0] : [], 0, 64, 0, 1])
             : on('DrawPrimitive', [4, 0, 1]),
         host: ()=>on('ValidateDevice', ['out3']),
-        capture: ()=>on('CreateStateBlock', [1, nine ? 'out' : 'out3']),
+        capture(){
+            calls.drop('');
+            block = on('CreateStateBlock', [1, nine ? 'out' : 'out3']);
+            token = m.memory.readU32(OUT + 2 * m.word);
+        },
+        recapture: ()=>nine ? ok(block, 'block', 'Capture') : on('CaptureStateBlock', [token]),
+        apply: ()=>nine ? ok(block, 'block', 'Apply') : on('ApplyStateBlock', [token]),
+        drop(){
+            if (token !== 0)
+            {
+                nine ? ok(block, 'block', 'Release') : on('DeleteStateBlock', [token]);
+                token = 0;
+            }
+        },
     };
     for (const [step, at] of steps)
     {
@@ -178,18 +197,21 @@ function drawnFrom(seed, late){
     const steps = [];
     const held = [0, 1, 2].map(()=>({ locked: false, released: false }));
     let bound = -1;
+    /** The state block's: -1 for a block of none, null for no block. @type {number | null} */
+    let kept = null;
     for (let time = 0; time < 40; time++)
     {
         const at = below(3);
         const one = held[at];
         const may = !one.released || (late && bound === at);
         const step = pick(['lock', 'unlock', 'unlock', 'bind', 'draw', 'draw', 'release', 'host',
-            'unbind']);
+            'unbind', 'capture', 'recapture', 'apply', 'apply', 'drop']);
         const legal = {
             lock: !one.released && !one.locked, unlock: may && one.locked,
             bind: !one.released && bound !== at, draw: bound !== -1 && !held[bound].locked,
             release: !one.released && (late || !one.locked), host: true,
-            unbind: bound !== -1 }[step];
+            unbind: bound !== -1, capture: true, recapture: kept !== null, apply: kept !== null,
+            drop: kept !== null }[step];
         if (!legal)
         {
             continue;
@@ -197,7 +219,9 @@ function drawnFrom(seed, late){
         steps.push([step, at]);
         one.locked = step === 'lock' || (one.locked && step !== 'unlock');
         one.released ||= step === 'release';
-        bound = step === 'bind' ? at : step === 'unbind' ? -1 : bound;
+        kept = step === 'capture' || step === 'recapture' ? bound : step === 'drop' ? null : kept;
+        bound = step === 'bind' ? at : step === 'unbind' ? -1
+            : step === 'apply' ? kept ?? -1 : bound;
     }
     return steps;
 }
