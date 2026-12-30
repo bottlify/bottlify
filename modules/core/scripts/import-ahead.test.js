@@ -63,6 +63,8 @@ for (const [thread, texts, entry, least, inSeveral] of /** @type {const} */ ([
             for (const [bits, width] of /** @type {const} */ ([[32, /\.x86-/], [64, /\.x64-/]]))
             {
                 const names = chunksOf(JSON.parse(files), [bits]).map(file=>file.slice(2));
+                assert.ok(!names.includes(module), module + ' must be imported only by load()');
+                if (!here.has(module)) names.push(module);
                 assert.equal(new Set(names).size, names.length, `${module}: a file named twice`);
                 const found = fetched([module]);
                 const guest = [...found].filter(file=>!here.has(file)).flatMap(file=>
