@@ -14,7 +14,7 @@ const wasm = new WebAssembly.Module(readFileSync(new URL(
 function make(){
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
         [m.name, ()=>assert.fail('unexpected ' + m.name)]));
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(8, 8), 0);
     return core;
 }
@@ -22,11 +22,13 @@ function make(){
 for (const [mode, kind] of [[7, 'dxt1'], [8, 'dxt3'], [9, 'dxt5']])
 {
     test(kind+' CPU fallback matches JS for every channel pair and colour selector', ()=>{
+        /** @type {any} */
         const core = make();
         const stride = mode === 7 ? 8 : 16;
         const input = new Uint8Array(core.memory.buffer, core.texels(), 4096 * stride);
         const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
         for (let i = 0; i < input.length; i++) input[i] = (i * 13 + 19) & 255;
+        /** @param {any} x */
         const color = x=>((x & 31) << 11) | (x << 5) | (31 - (x & 31));
         for (let i = 0; i < 4096; i++)
         {
@@ -35,7 +37,8 @@ for (const [mode, kind] of [[7, 'dxt1'], [8, 'dxt3'], [9, 'dxt5']])
             view.setUint16(at + 2, color(i & 63), true);
             view.setUint32(at + 4, 0xe4e4e4e4, true);
         }
-        const wanted = decodeS3tc(input, kind, 256, 256);
+        /** @type {any} */
+        const wanted = decodeS3tc(input, /** @type {any} */ (kind), 256, 256);
         const ptr = core.convert_texels(mode, 64, 64, 64 * stride);
         assert.ok(ptr > 0);
         const actual = new Uint8Array(core.memory.buffer, ptr, wanted.length);

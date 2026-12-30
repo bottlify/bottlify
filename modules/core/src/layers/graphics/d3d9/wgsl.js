@@ -2322,6 +2322,7 @@ export function translateShader(parsed, options = {}){
         ...(bumpRegister === undefined ? {} : { bumpRegister }),
         ...(clipRegister === undefined ? {} : { clipRegister }),
         ...(biasRegister === undefined ? {} : { biasRegister }),
+        // cold: as a shader is translated
         ...(!vertex && !pixelOutputs.has(0) ? { noPrimary: true } : {}),
         ...(!vertex && [...pixelOutputs].some(output=>output > 0)
             ? { targets: [...pixelOutputs].filter(output=>output > 0).sort() } : {}),

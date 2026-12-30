@@ -11,32 +11,29 @@ import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { D3DFMT } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
-function setup(t){
+function setup(){
     const { gpu, services } = machine({});
-    for (const key of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = {};
-            t.after(()=>delete globalThis[key]);
-        }
-    }
     return { services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
 }
 
+/** @param {string} name @param {...any} words */
 const record = (name, ...words)=>[commandSlot(name), 8 + 4*words.length, ...words];
+/** @param {any} x */
 const value = x=>new Uint32Array(Float32Array.of(x).buffer)[0];
 
 for (const kind of ['2d', 'cube', 'volume'])
 {
     test('fixed stage reads ' + kind + ' on the first draw and reuses the group', t=>{
-        const { gpuDevice, services } = setup(t);
+        const { gpuDevice, services } = setup();
+        /** @type {any[]} */
         const descriptors = [];
         const device = { ...gpuDevice, createSampler: services.createSampler,
+            /** @param {any} descriptor */
             createRenderPipeline(descriptor){
                 descriptors.push(descriptor);
                 return gpuDevice.createRenderPipeline(descriptor);
@@ -79,7 +76,7 @@ for (const kind of ['2d', 'cube', 'volume'])
         const [{ vertex, fragment }] = descriptors;
         assert.equal(vertex.entryPoint, 'textured');
         assert.equal(fragment.entryPoint, cube ? 'shadeCube' : volume ? 'shadeVolume' : 'shade2d');
-        const uv = vertex.buffers[0].attributes.find(a=>a.shaderLocation === 4);
+        const uv = vertex.buffers[0].attributes.find((/** @type {any} */ a)=>a.shaderLocation === 4);
         assert.equal(uv.offset, 12);
         assert.equal(uv.format, cube || volume ? 'float32x3' : 'float32x2');
     });

@@ -2805,7 +2805,7 @@ export async function game(options){
                 }
                 if (path.endsWith('/test/page/game/game.js'))
                 {
-                    return "import '/src/layers/graphics/opengl-core/live/status.mjs';\n"
+                    return "import '/rust-gl/rust-gl-page.mjs';\n"
                         + code + automatic;
                 }
                 let patched;
@@ -2867,6 +2867,7 @@ export async function game(options){
         srcDir: join(PACKAGE_DIR, 'src'),
         extra: [
             ...options.compactGl ? [{ prefix: '/compact/', root: compactDir }] : [],
+            ...options.rustGl ? [{ prefix: '/rust-gl/', root: TOOL_ROOT }] : [],
             { prefix: '/bundle/', root: directory },
             { prefix: '/entry/', root: entryDirectory },
             ...(options.disc ? [{ prefix: '/disc/', root: dirname(options.disc) }] : []),
@@ -3030,7 +3031,7 @@ export async function game(options){
     }
     if (options.rustGlPage)
     {
-        automatic = "\nimport { play } from '/src/layers/graphics/opengl-core/live/status.mjs';"
+        automatic = "\nimport { play } from '/rust-gl/rust-gl-page.mjs';"
             + `\nplay(${requestForPage()});\n`;
         if (options.compactGl)
         {

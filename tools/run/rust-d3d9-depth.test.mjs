@@ -11,29 +11,24 @@ import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { D3DFMT, FORMAT_INFO } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
-function setup(t){
+function setup(){
     const { gpu, services } = machine({});
-    for (const key of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = {};
-            t.after(()=>delete globalThis[key]);
-        }
-    }
     return { services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
 }
 
 function depthProbe(){
+    /** @type {any[]} */
     const log = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
-        [m.name, (...args)=>log.push([m.name, ...args])]));
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+        [m.name, (/** @type {any[]} */ ...args)=>log.push([m.name, ...args])]));
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(16, 16), 0);
+    /** @param {string} name @param {...any} args */
     const call = (name, ...args)=>{
         const words = Uint32Array.of(commandSlot(name), 8 + args.length*4, ...args);
         new Uint32Array(core.memory.buffer, core.input(), words.length).set(words);
@@ -49,7 +44,7 @@ for (const [name, gpuFormat, unit, webgpu] of [
 {
     test(name + ' matches JS depth metadata and copies only a matching whole surface', ()=>{
         const { core, call, log } = depthProbe();
-        const fmt = D3DFMT[name];
+        const fmt = /** @type {any} */ (D3DFMT)[name];
         assert.equal(FORMAT_INFO[fmt].depth, true);
         assert.equal(FORMAT_INFO[fmt].bytesPerPixel, unit);
         assert.equal(core.default_depth_format(fmt), gpuFormat);
@@ -70,12 +65,13 @@ for (const [name, gpuFormat, unit, webgpu] of [
         assert.equal(log.filter(c=>c[0] === 'stretch').length, 1);
     });
     test(name + ' allocates the expected default depth attachment and clears it', t=>{
-        const { gpuDevice } = setup(t);
+        const { gpuDevice } = setup();
+        /** @type {any[]} */
         const textures = [];
-        const probe = createProbeSync({ ...gpuDevice, createTexture(desc){
+        const probe = createProbeSync({ ...gpuDevice, createTexture(/** @type {any} */ desc){
             textures.push(desc);
             return gpuDevice.createTexture(desc);
-        } }, wasm, 16, 16, { autoDepthFormat: D3DFMT[name] });
+        } }, wasm, 16, 16, { autoDepthFormat: /** @type {any} */ (D3DFMT)[name] });
         t.after(()=>probe.destroy());
         assert.equal(textures.at(-1).format, webgpu);
         probe.setDefaultSurfaces(1, 2);

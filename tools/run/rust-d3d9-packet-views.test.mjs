@@ -9,23 +9,26 @@ import { test } from 'node:test';
 import { packets } from '../../modules/core/src/layers/graphics/d3d9-core/live/packets.mjs';
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 
+/** @param {any} n */
 const bits = n=>new Uint32Array(Float32Array.of(n).buffer)[0];
 
 function setup(){
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 3 });
     const probe = {
         input: new Uint8Array(memory.buffer, 32, 256),
+        /** @param {number} length @param {any} refs */
         replayDirect(length, refs){
             const words = new Uint32Array(this.input.buffer, this.input.byteOffset, length/4);
             assert.equal(words[1], length);
             return [...words, ...refs];
         },
     };
-    const pipe = packets(probe, obj=>{
+    const pipe = packets(probe, (/** @type {any} */ obj)=>{
         memory.grow(1);
         probe.input = new Uint8Array(memory.buffer, 96, 256);
         return obj.id;
     });
+    /** @param {string} name @param {any} args @param {any} data @param {any} [refs] */
     function check(name, args, data, refs = []){
         assert.deepEqual(pipe.single(name, args),
             [commandSlot(name), 8+data.length*4, ...data, ...refs]);
@@ -64,6 +67,7 @@ test('direct viewport keeps exact depth bits and clears stale values across call
 
 test('direct lights and materials keep distinct color order and field widths', ()=>{
     const { check } = setup();
+    /** @param {any} r */
     const color = r=>({ r, g: r+1, b: r+2, a: r+3 });
     const props = { Diffuse: color(1), Ambient: color(5), Specular: color(9),
         Emissive: color(13), Power: 17 };

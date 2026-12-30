@@ -2213,7 +2213,7 @@ test('D3D9 managed eviction lends the whole texture again only when sampled', as
         backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
     D3D_OK);
     const device = out.device;
-    const make = (pool = D3DPOOL.MANAGED)=>{
+    const make = (/** @type {number} */ pool = D3DPOOL.MANAGED)=>{
         /** @type {{ texture?: any }} */
         const made = {};
         assert.equal(device.CreateTexture(256, 128, 1, 0, D3DFMT.A8R8G8B8, pool, made), D3D_OK);

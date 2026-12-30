@@ -2669,6 +2669,7 @@ export function createRecording(options){
             if (evicts && result === 0)
             {
                 // Defer each transfer until the next draw that can sample it.
+                // cold: as the program evicts
                 for (const [address, entry] of managed)
                 {
                     if (entry.device === target)

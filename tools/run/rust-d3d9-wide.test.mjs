@@ -22,9 +22,9 @@ for (const [name, fallback, full] of [
 ])
 {
     test(name + ' matches JS expansion and row stride for both WebGPU tiers', ()=>{
-        const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+        const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
         assert.equal(core.reset(16, 16), 0);
-        const format = D3DFMT[name];
+        const format = /** @type {any} */ (D3DFMT)[name];
         const unit = FORMAT_INFO[format].bytesPerPixel;
         const cols = 256, rows = 32, count = rows*cols;
         const pitch = cols*unit + 8;
@@ -40,7 +40,7 @@ for (const [name, fallback, full] of [
             assert.equal(meta[10], unit);
             if (!meta[12])
             {
-                assert.ok(name.endsWith('16F') || (tier && name.endsWith('32F')));
+                assert.ok(/** @type {any} */ (name).endsWith('16F') || (tier && /** @type {any} */ (name).endsWith('32F')));
                 continue;
             }
             const stride = core.converted_unit(meta[12]);
@@ -50,9 +50,9 @@ for (const [name, fallback, full] of [
                 0x477fefff, 0x477ff000, 0x33000000, 0x33000001, 0x3f801000, 0x3f803000];
             for (let first = 0; first < 65536; first += count)
             {
-                for (let off = 0; off < source.length; off += name.endsWith('32F') ? 4 : 2)
+                for (let off = 0; off < source.length; off += /** @type {any} */ (name).endsWith('32F') ? 4 : 2)
                 {
-                    if (name.endsWith('32F'))
+                    if (/** @type {any} */ (name).endsWith('32F'))
                     {
                         const i = first + off/4;
                         values.setUint32(off, edges[i] ?? Math.imul(i, 0x9e3779b1), true);

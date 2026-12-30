@@ -7,42 +7,36 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { machine, PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
+import { machine,
+    PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
 import { flatScenes } from './d3d9-flat-scenes.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
+/** @param {import('node:test').TestContext} t */
 function setup(t){
     const { gpu, services } = machine({});
-    const flags = {
-        GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 },
-        GPUBufferUsage: { COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64 },
-        GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 },
-    };
-    for (const name of Object.keys(flags))
-    {
-        if (!globalThis[name])
-        {
-            globalThis[name] = flags[name];
-            t.after(()=>delete globalThis[name]);
-        }
-    }
+    /** @type {any[]} */
     const pipelines = [];
     const source = new Map();
-    const rust = createProbeSync({ ...gpu.device, queue: gpu.queue, createShaderModule(desc){
-        const module = gpu.device.createShaderModule(desc);
-        source.set(module, desc.code);
-        return module;
-    }, createRenderPipeline(desc){
-        pipelines.push(desc);
-        return gpu.device.createRenderPipeline(desc);
-    } }, wasm, edge, edge);
+    const rust =
+        createProbeSync(
+            { ...gpu.device, queue: gpu.queue, createShaderModule(/** @type {any} */ desc){
+                const module = gpu.device.createShaderModule(desc);
+                source.set(module, desc.code);
+                return module;
+            }, createRenderPipeline(/** @type {any} */ desc){
+                pipelines.push(desc);
+                return gpu.device.createRenderPipeline(desc);
+            } }, wasm, edge, edge);
     t.after(()=>rust.destroy());
+    /** @param {any} bytes @param {any} ids @param {any} calls */
     const replay = (bytes, ids, calls)=>{
         rust.input.set(bytes);
         assert.equal(rust.replay(bytes.length, ids), calls);
@@ -53,9 +47,11 @@ function setup(t){
 
 test('Wine shademode combinations use matching flat color links and smooth fallback', async t=>{
     const { rust, services, gpu, pipelines, source, replay } = setup(t);
+    /** @type {any} */
     const out = {};
     assert.equal(createDirect3D9(services).CreateDevice({ ...PARAMETERS, backBufferWidth: edge,
-        backBufferHeight: edge, enableAutoDepthStencil: true, autoDepthStencilFormat: 75 }, out), 0);
+        backBufferHeight: edge, enableAutoDepthStencil: true, autoDepthStencilFormat: 75 }, out),
+    0);
     const scenes = flatScenes(out.device, rust);
     for (const scene of scenes)
     {

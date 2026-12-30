@@ -7,17 +7,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { machine, PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
+import { machine,
+    PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 import { resources } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { D3DPOOL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
+/** @param {any} n */
 const word = n=>new Uint32Array(Float32Array.of(n).buffer)[0];
+/** @param {string} name @param {...any} args */
 const record = (name, ...args)=>[commandSlot(name), 8 + args.length * 4, ...args];
 const vertices = [[0, 0], [1, 0], [0, 1], [1, 1]].flatMap(([x, y])=>[
     word(x * 8), word(y * 8), word(0.5), word(1), 0xffffffff, word(x), word(y)]);
@@ -25,44 +29,50 @@ const draw = [record('BeginScene'), record('DrawPrimitiveUP', 5, 2, 1, 28, ...ve
     record('EndScene')];
 const mark = record('Texture.AddDirtyRect', 1, 1, 6, 6, 10, 10);
 
+/** @param {import('node:test').TestContext} t */
 function setup(t, batchSubmits = true){
     const { gpu, services } = machine({});
-    for (const key of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = key === 'GPUBufferUsage' ? { COPY_DST: 8 } : {};
-            t.after(()=>delete globalThis[key]);
-        }
-    }
-    const writes = [], events = [], staged = [];
-    const gpuDevice = { ...gpu.device, createCommandEncoder(descriptor){
+    /** @type {any[]} */
+    const writes = [];
+    /** @type {any[]} */
+    const events = [];
+    /** @type {any[]} */
+    const staged = [];
+    const gpuDevice = { ...gpu.device, createCommandEncoder(/** @type {any} */ descriptor){
         const encoder = gpu.device.createCommandEncoder(descriptor);
         const copy = encoder.copyBufferToTexture;
-        encoder.copyBufferToTexture = (from, to, size)=>{
-            staged.push([to.mipLevel, ...to.origin, ...size, from.buffer.bytes[from.offset]]);
-            copy(from, to, size);
-        };
+        encoder.copyBufferToTexture =
+            (/** @type {any} */ from, /** @type {any} */ to, /** @type {any} */ size)=>{
+                staged.push([to.mipLevel, ...to.origin, ...size, from.buffer.bytes[from.offset]]);
+                copy(from, to, size);
+            };
         return encoder;
     }, createSampler: services.createSampler,
-        queue: { ...gpu.queue, submit(items){
-            events.push('submit');
-            gpu.queue.submit(items);
-        }, writeTexture(to, bytes, layout, size){
-            events.push('write');
-            writes.push([to.mipLevel, ...to.origin, ...size, bytes[0]]);
-        } } };
-    const factory = rustFactory(services, (device, w, h, settings)=>
-        createProbeSync(device, wasm, w, h, { ...settings, batchSubmits }), ()=>{});
+    queue: { ...gpu.queue, submit(/** @type {any} */ items){
+        events.push('submit');
+        gpu.queue.submit(items);
+    }, writeTexture(/** @type {any} */ to, /** @type {any} */ bytes, /** @type {any} */ layout,
+        /** @type {any} */ size)
+    {
+        events.push('write');
+        writes.push([to.mipLevel, ...to.origin, ...size, bytes[0]]);
+    } } };
+    const factory =
+        rustFactory(services,
+            (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
+                /** @type {any} */ settings)=>
+                createProbeSync(device, wasm, w, h, { ...settings, batchSubmits }), ()=>{});
     t.after(factory.closeAll);
     const out = {}, made = {};
     assert.equal(factory.make({ ...services, gpuDevice }).CreateDevice({ ...PARAMETERS }, out), 0);
-    const { device } = out;
+    const { device } = /** @type {any} */ (out);
     assert.equal(device.CreateTexture(16, 16, 2, 0, 21, 1, made), 0);
-    const { texture } = made;
+    const { texture } = /** @type {any} */ (made);
+    /** @param {number} value */
     const fill = (value, flags = 0x8000)=>{
         for (const level of [0, 1])
         {
+            /** @type {any} */
             const lock = {};
             assert.equal(texture.LockRect(level, lock, null, flags), 0);
             services.guest.view(lock.pBits, lock.Pitch * (16 >> level)).fill(value + level);
@@ -72,6 +82,7 @@ function setup(t, batchSubmits = true){
     fill(1, 0);
     assert.equal(device.SetFVF(0x144), 0);
     assert.equal(device.SetTexture(0, texture), 0);
+    /** @param {any} records @param {any} [refs] */
     const send = (records, refs = [])=>{
         const packet = new Uint8Array(Uint32Array.from(records.flat()).buffer);
         assert.equal(device.commands(packet, refs), records.length);
@@ -89,7 +100,9 @@ function setup(t, batchSubmits = true){
     };
     return { send, texture, device, fill, events, copied };
 }
+/** @param {any} value */
 const whole = value=>[[0, 0, 0, 0, 16, 16, 1, value], [1, 0, 0, 0, 8, 8, 1, value+1]];
+/** @param {any} value */
 const part = value=>[[0, 6, 6, 0, 4, 4, 1, value], [1, 3, 3, 0, 2, 2, 1, value+1]];
 for (const batch of [false, true])
 {
@@ -137,35 +150,47 @@ test('eviction reloads a hidden mip only when it becomes visible again', t=>{
     assert.deepEqual([...send(draw), ...copied()], whole(10).slice(0, 1));
     assert.deepEqual(send(draw), []);
 });
-test('eviction marks all managed faces and volumes, leaving other pools and released objects alone', ()=>{
+test('eviction marks all managed faces and volumes, leaving other pools and released objects'
+    + ' alone', ()=>{
     const { services } = machine({});
     const root = createDirect3D9({ ...services, backend: undefined, renderedElsewhere: true });
+    /** @type {any} */
     const out = {};
     assert.equal(root.CreateDevice(PARAMETERS, out), 0);
     const { device } = out;
-    const marks = [], expected = [];
+    const expected = [];
+    /** @type {any[]} */
+    const marks = [];
     const store = resources(device, services.guest, {
         setDefaultSurfaces(){}, createTexture(){}, createCubeTexture(){}, createVolumeTexture(){},
+        /** @param {any} id @param {any} level @param {any} face */
         invalidateTexture(id, level, face){ marks.push([id, level, face]); },
     }, {});
     for (const [kind, dims, faces] of [
         ['CubeTexture', [8], 6], ['VolumeTexture', [8, 8, 8], 1], ['Texture', [8, 8], 1],
     ])
     {
+        /** @type {any} */
         const made = {};
-        assert.equal(device['Create' + kind](...dims, 2, 0, 21, D3DPOOL.MANAGED, made), 0);
+        assert.equal(
+            device['Create' + kind](.../** @type {any} */ (dims), 2, 0, 21, D3DPOOL.MANAGED, made),
+            0);
         const id = store.identify(made.texture);
-        for (let face = 0; face < faces; face++)
+        for (let /** @type {any} */ face = 0; face < faces; face++)
         {
             expected.push([id, 0, face], [id, 1, face]);
         }
     }
     for (const pool of [D3DPOOL.DEFAULT, D3DPOOL.SYSTEMMEM, D3DPOOL.MANAGED])
     {
+        /** @type {any} */
         const made = {};
         assert.equal(device.CreateTexture(8, 8, 2, 0, 21, pool, made), 0);
         store.identify(made.texture);
-        if (pool === D3DPOOL.MANAGED) made.texture.release();
+        if (pool === D3DPOOL.MANAGED)
+        {
+            made.texture.release();
+        }
     }
     assert.equal(device.EvictManagedResources(), 0);
     assert.deepEqual(marks, expected);

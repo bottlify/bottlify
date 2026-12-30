@@ -4,11 +4,21 @@
  * See LICENSE for details
  */
 
-// An open D3D9 count may span multiple WebGPU passes or overlap another count.
-// Every nonempty pass contributes one counter to every open measurement.
+/**
+ * An open D3D9 count may span multiple WebGPU passes or overlap another count.
+ * Every nonempty pass contributes one counter to every open measurement.
+ *
+ * @param {any} device @param {any} options
+ */
 export function queryAdapter(device, options){
-    const open = new Set(), submitted = [], pool = [];
-    let current, disposed = false;
+    const open = new Set();
+    /** @type {any[]} */
+    const submitted = [];
+    /** @type {any[]} */
+    const pool = [];
+    let disposed = false;
+    /** @type {any} */
+    let current;
     function resources(){
         return pool.pop() ?? {
             set: device.createQuerySet({ type: 'occlusion', count: 1 }),
@@ -18,11 +28,13 @@ export function queryAdapter(device, options){
                 usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
         };
     }
+    /** @param {any} slot */
     function destroy(slot){
         slot.set.destroy();
         slot.result.destroy();
         slot.read.destroy();
     }
+    /** @param {any} slot */
     async function read(slot){
         try
         {
@@ -48,12 +60,14 @@ export function queryAdapter(device, options){
             current = open.size ? resources() : null;
             return current?.set;
         },
+        /** @param {any} pass */
         begin(pass){
             if (current)
             {
                 pass.beginOcclusionQuery(0);
             }
         },
+        /** @param {any} pass @param {any} encoder */
         finish(pass, encoder){
             if (current)
             {
@@ -94,16 +108,19 @@ export function queryAdapter(device, options){
             createOcclusionQuery(){
                 return { open: null, latest: null, block: -1, measurement: 0 };
             },
+            /** @param {any} query */
             beginOcclusion(query){
                 query.open = [];
                 open.add(query);
             },
+            /** @param {any} query */
             endOcclusion(query){
                 open.delete(query);
                 const counts = query.open ?? [];
                 const { block, measurement } = query;
                 query.open = null;
                 query.block = -1;
+                /** @type {any} */
                 const count = { state: 'pending', value: null };
                 query.latest = count;
                 count.settled = Promise.all(counts).then(values=>{
@@ -118,6 +135,7 @@ export function queryAdapter(device, options){
                     return value;
                 });
             },
+            /** @param {any} query */
             occlusionResult(query){
                 // A pass with queries submits immediately.
                 return query.open ? { state: 'building' } : query.latest ?? { state: 'none' };

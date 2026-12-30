@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { parseShader, ShaderRoom, versionOf }
     from '../../modules/core/src/layers/graphics/d3d9/shader.js';
 
+/** @param {any} op */
 function register(op){
     return op ? (op.type << 27 | op.index << 16 | (op.relative ? 4096 : 0)
         | op.modifier << 8 | op.swizzle) >>> 0 : 0;
@@ -20,14 +21,16 @@ function register(op){
 export function createDecoderCheck(){
     const file = new URL('../../modules/core/src/layers/graphics/d3d9-core/bytecode-probe.wasm',
         import.meta.url);
-    const wasm = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(file))).exports;
+    const wasm = /** @type {any} */ (new WebAssembly.Instance(new WebAssembly.Module(readFileSync(file))).exports);
     const input = new Uint32Array(wasm.memory.buffer, wasm.input(), wasm.limit());
     const rows = new Uint32Array(wasm.memory.buffer, wasm.output(), wasm.limit()*wasm.width());
     const room = new ShaderRoom();
     const bridgeRoom = new ShaderRoom();
+    /** @type {any[]} */
     const info = [];
     const read = makeReader(wasm, versionOf, info);
     const expected = new Uint32Array(19);
+    /** @param {any} words */
     const decode = words=>{
         if (words.length > input.length)
         {
@@ -36,6 +39,7 @@ export function createDecoderCheck(){
         input.set(words);
         return wasm.decode(words.length);
     };
+    /** @param {any} words @param {any} [observe] */
     const compare = (words, observe)=>{
         const count = decode(words);
         const shader = parseShader(words, room);
@@ -44,6 +48,7 @@ export function createDecoderCheck(){
             throw new Error('D3D9 instruction count mismatch, Rust ' + count
                 + ', JS ' + (shader.error || shader.instructions.length));
         }
+        /** @param {number} k @param {any} op */
         const operand = (k, op)=>{
             expected[k] = register(op);
             expected[k+1] = register(op?.relative);
@@ -90,6 +95,7 @@ export function createDecoderCheck(){
         for (let i = 0; i < count; i++)
         {
             // The private scratch lists include stale references from previous shaders.
+            /** @type {any} */
             const left = { ...result.instructions[i], lists: undefined };
             const right = { ...shader.instructions[i], lists: undefined };
             deepStrictEqual(left, right);

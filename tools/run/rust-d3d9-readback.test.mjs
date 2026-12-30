@@ -11,29 +11,24 @@ import { machine, PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9
 import { D3DFMT, D3DERR_INVALIDCALL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
-function setup(t){
+function setup(){
     const { gpu, services } = machine({});
-    for (const key of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = {};
-            t.after(()=>delete globalThis[key]);
-        }
-    }
     return { services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
 }
 
+/** @param {import('node:test').TestContext} t */
 function played(t){
-    const { services, gpuDevice } = setup(t);
+    const { services, gpuDevice } = setup();
     const backend = fakeBackend();
     const factory = rustFactory(services,
-        (device, w, h, settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
+        (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
+    /** @type {any} */
     const out = {};
     const root = factory.make({ ...services, backend, gpuDevice });
     assert.equal(root.CreateDevice({ ...PARAMETERS }, out), 0);
@@ -42,10 +37,11 @@ function played(t){
 }
 
 function fakeBackend(){
+    /** @type {any[]} */
     const captures = [];
     return { captures, beginFrame(){
         let ended = false;
-        return { snapshot(image){
+        return { snapshot(/** @type {any} */ image){
             captures.push(image);
             return async()=>{
                 assert.equal(ended, true);
@@ -62,7 +58,7 @@ function fakeBackend(){
 test('GetRenderTargetData reads the implicit backbuffer into guest bytes before Present',
     async t=>{
         const { device, guest, captures } = played(t);
-        const dst = {}, src = {};
+        const /** @type {any} */ dst = {}, /** @type {any} */ src = {};
         assert.equal(device.GetRenderTarget(0, src), 0);
         assert.equal(device.CreateOffscreenPlainSurface(8, 8, D3DFMT.X8R8G8B8, 2, dst), 0);
         assert.equal(await device.GetRenderTargetData(src.surface, dst.surface), 0);
@@ -73,7 +69,7 @@ test('GetRenderTargetData reads the implicit backbuffer into guest bytes before 
 
 test('GetRenderTargetData validates both surfaces before a GPU read', t=>{
     const { device, captures } = played(t);
-    const dst = {}, src = {};
+    const /** @type {any} */ dst = {}, /** @type {any} */ src = {};
     assert.equal(device.GetRenderTarget(0, src), 0);
     assert.equal(device.CreateOffscreenPlainSurface(4, 8, D3DFMT.X8R8G8B8, 2, dst), 0);
     for (const [from, to] of [[null, dst.surface], [src.surface, null], [src.surface, src.surface],
@@ -86,7 +82,7 @@ test('GetRenderTargetData validates both surfaces before a GPU read', t=>{
 
 test('GetRenderTargetData selects the mip of a non-current texture target', async t=>{
     const { device, captures } = played(t);
-    const dst = {}, src = {}, level = {};
+    const /** @type {any} */ dst = {}, /** @type {any} */ src = {}, /** @type {any} */ level = {};
     assert.equal(device.CreateTexture(8, 8, 3, 1, D3DFMT.A8R8G8B8, 0, src), 0);
     assert.equal(src.texture.GetSurfaceLevel(1, level), 0);
     assert.equal(device.CreateOffscreenPlainSurface(4, 4, D3DFMT.A8R8G8B8, 2, dst), 0);

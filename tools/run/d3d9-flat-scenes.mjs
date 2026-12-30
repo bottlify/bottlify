@@ -6,14 +6,23 @@
 
 import { frame, record, word } from './d3d9-scenes.mjs';
 
-// Identity shaders keep each primitive's provoking color visible, including
-// the mixed fixed/program paths and SM3's explicitly declared color semantic.
+/**
+ * Identity shaders keep each primitive's provoking color visible, including
+ * the mixed fixed/program paths and SM3's explicitly declared color semantic.
+ *
+ * @param {any} device @param {any} rust
+ */
 export function flatScenes(device, rust){
     const stages = new Map([[0, null]]);
+    /** @param {string} kind @param {number} id @param {Uint32Array} code */
     const create = (kind, id, code)=>{
         const method = 'Create' + kind + 'Shader';
+        /** @type {any} */
         const out = {};
-        if (device[method](code, out) !== 0) throw new Error(method + ' failed');
+        if (device[method](code, out) !== 0)
+        {
+            throw new Error(method + ' failed');
+        }
         rust['create' + kind + 'Shader'](id, code);
         stages.set(id, out.shader);
     };
@@ -42,6 +51,7 @@ export function flatScenes(device, rust){
     // bound. Fixed-function positions here must cover the same quad as the VS.
     const identity = [256, 2, 3].map(state=>record('SetTransform', state, 1,
         ...[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1].map(word)));
+    /** @param {any} vertex @param {any} pixel */
     const make = (vertex, pixel, list = false, shade = 1)=>{
         const ids = [codes[vertex][0], codes[pixel][1], 0, 0];
         const indices = list ? [0, 1, 2, 2, 1, 3] : [0, 1, 2, 3];
@@ -52,10 +62,10 @@ export function flatScenes(device, rust){
             [100, 93, 0, list ? 0 : 255, list ? 255 : 0, 255]] : [];
         return { probes: probes.map(([x, y, ...rgba])=>({ x, y, rgba })),
             ...frame(name, ...identity, record('SetFVF', 0x42), record('SetRenderState', 9, shade),
-            record('SetVertexShader', ids[0]), record('SetPixelShader', ids[1]),
-            record('DrawPrimitiveUP', list ? 4 : 5, 2, 1, 16, ...indices.flatMap(i=>quad[i])),
-            record('SetPixelShader', 0), record('SetVertexShader', 0),
-            record('SetRenderState', 9, 2)), ids, objects: ids.map(id=>stages.get(id)) };
+                record('SetVertexShader', ids[0]), record('SetPixelShader', ids[1]),
+                record('DrawPrimitiveUP', list ? 4 : 5, 2, 1, 16, ...indices.flatMap(i=>quad[i])),
+                record('SetPixelShader', 0), record('SetVertexShader', 0),
+                record('SetRenderState', 9, 2)), ids, objects: ids.map(id=>stages.get(id)) };
     };
     return [make(0, 0), make(0, 0, true), make(0, 0, false, 3), make(0, 0, false, 2),
         make(1, 1), make(1, 1, true), make(0, 1), make(1, 0), make(2, 2), make(3, 3),

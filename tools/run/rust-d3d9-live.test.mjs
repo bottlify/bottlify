@@ -14,6 +14,7 @@ import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/command
 import { storageReads } from '../../modules/core/src/layers/graphics/d3d9-core/live/memory.mjs';
 import { declaration } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
 
+/** @param {string} file */
 function source(file){
     const path = '/modules/core/src/layers/graphics/' + file;
     const url = new URL('../..' + path, import.meta.url);
@@ -36,13 +37,14 @@ test('the opt-in worker routes D3D9 to Rust and rejects a second renderer', ()=>
 function bridge(){
     const probe = {
         input: new Uint8Array(128),
+        /** @param {number} n @param {any} refs @param {any} identify */
         replay(n, refs, identify){
-            const ids = identify ? refs.map(obj=>obj == null ? 0 : identify(obj)) : refs;
+            const ids = identify ? refs.map((/** @type {any} */ obj)=>obj == null ? 0 : identify(obj)) : refs;
             const words = new Uint32Array(this.input.buffer, this.input.byteOffset, n/4);
             return [[...words], [...ids]];
         },
     };
-    return packets(probe, obj=>{
+    return packets(probe, (/** @type {any} */ obj)=>{
         probe.input = probe.input.slice();
         return obj.id;
     });
@@ -80,11 +82,14 @@ test('D3DVERTEXELEMENT9 is packed as two little-endian shorts and four bytes', (
 
 function fixture(){
     const sourceBytes = Uint8Array.from({ length: 64 }, (_, i)=>i+1);
+    /** @type {any[]} */
     const reads = [];
+    /** @type {any[]} */
     let incoming = [];
     const storage = storageReads({
         watchWrites: ()=>({
             take: ()=>[],
+            /** @param {any} address @param {any} size @param {any} out */
             brought(address, size, out){
                 const count = incoming.length;
                 for (let k = 0; k < count; k++)
@@ -95,13 +100,13 @@ function fixture(){
                 return count;
             },
         }),
-        guest: { snapshot(at, length, dst, start){
+        guest: { snapshot(/** @type {any} */ at, /** @type {any} */ length, /** @type {any} */ dst, /** @type {any} */ start){
             reads.push([at, length]);
             dst.set(sourceBytes.subarray(at-4096, at-4096+length), start);
         } },
     });
     storage.add(12, 4096, 64, true);
-    return { storage, reads, give: values=>{ incoming = values; } };
+    return { storage, reads, give: (/** @type {any} */ values)=>{ incoming = values; } };
 }
 
 test('a range lent for one draw survives later draws and a new memory view', ()=>{
@@ -128,11 +133,12 @@ test('a range lent for one draw survives later draws and a new memory view', ()=
 
 test('a read-only lock uploads nothing and the last writable unlock updates just its bytes', ()=>{
     const { storage, give, reads } = fixture();
+    /** @type {any} */
     const owner = { base: 4096, length: 64, pool: 0 };
     const dst = new Uint8Array(64);
     let writes = 0;
     storage.attach({
-        lock: (id, start, size)=>dst.subarray(start, start+size),
+        lock: (/** @type {any} */ id, /** @type {number} */ start, /** @type {any} */ size)=>dst.subarray(start, start+size),
         unlock: ()=>writes++,
     }, owner, 12);
     owner.locked(0, 64, 16);
@@ -149,12 +155,14 @@ test('a read-only lock uploads nothing and the last writable unlock updates just
 
 test('a managed buffer sharing a page with another resource uses only its own lends', ()=>{
     const dst = new Uint8Array(64);
+    /** @type {any[]} */
     const reads = [];
     let incoming = [0, 40];
     let dirty = false;
     const memory = storageReads({
         watchWrites: ()=>({
             take: ()=>dirty ? [1] : [],
+            /** @param {any} _base @param {any} _length @param {number[]} out */
             brought(_base, _length, out){
                 const values = incoming;
                 incoming = [];
@@ -165,14 +173,15 @@ test('a managed buffer sharing a page with another resource uses only its own le
                 return values.length;
             },
         }),
-        guest: { snapshot(at, length, target, offset){
+        guest: { snapshot(/** @type {any} */ at, /** @type {any} */ length, /** @type {any} */ target, /** @type {any} */ offset){
             reads.push([at, length]);
             target.fill(7, offset, offset+length);
         } },
     });
+    /** @type {any} */
     const owner = { base: 4096, length: 64, pool: 1 };
     memory.add(5, 4096, 64, true);
-    memory.attach({ lock: (id, at, n)=>dst.subarray(at, at+n), unlock(){} }, owner, 5);
+    memory.attach({ lock: (/** @type {any} */ id, /** @type {number} */ at, /** @type {any} */ n)=>dst.subarray(at, at+n), unlock(){} }, owner, 5);
     owner.locked(0, 40, 0);
     owner.unlocked();
     assert.deepEqual(reads, [[4096, 40], [4136, 24]]);
@@ -199,22 +208,26 @@ test('the Rust batch publishes only surviving bindings and preserves storage cha
     const module = new WebAssembly.Module(readFileSync(file));
     const gpu = Object.fromEntries(WebAssembly.Module.imports(module).map(({ name })=>
         [name, ()=>{}]));
-    const { exports: core } = new WebAssembly.Instance(module, { gpu });
+    const { exports: core } = /** @type {any} */ (new WebAssembly.Instance(module, { gpu }));
     assert.equal(core.reset(64, 64), 0);
     const com = core.com_changes()/4;
     assert.equal(core.create_vertex_buffer(7, 256, 512, 0, 0), 0);
     assert.equal(core.add_storage(7, 4096, 1), 0);
     assert.equal(core.add_storage(7, 8192, 0), 0);
     const words = new Uint32Array(core.memory.buffer);
+    /** @param {string} name @param {...any} args */
     const record = (name, ...args)=>[commandSlot(name), 8+4*args.length, ...args];
+    /** @type {any[]} */
     const seen = [];
     let refs = 0;
     const vb = {
         hold(){ refs++; },
         letGo(){ refs--; },
+        /** @param {any} address */
         Rename(address){ seen.push(['rename', address]); return 0; },
     };
     const apply = bindings({
+        /** @param {any} slot @param {any} buffer @param {any} at @param {any} stride */
         SetStreamSource(slot, buffer, at, stride){
             assert.ok(refs > 0);
             seen.push([slot, buffer === vb, at, stride]);
@@ -223,10 +236,11 @@ test('the Rust batch publishes only surviving bindings and preserves storage cha
         BeginScene(){ seen.push('begin'); return 0; },
         EndScene(){ seen.push('end'); return 0; },
     });
+    /** @param {any} records @param {any} objects */
     function run(records, objects){
         const src = records.flat();
         words.set(src, core.input()/4);
-        words.set(objects.map(o=>o === vb ? 7 : 0), core.objects()/4);
+        words.set(objects.map((/** @type {any} */ o)=>o === vb ? 7 : 0), core.objects()/4);
         assert.equal(core.replay_objects(src.length*4, objects.length), records.length);
         return apply(words, com, objects);
     }
@@ -251,6 +265,7 @@ test('COM holds survive slot transfers and are balanced even on refusal', ()=>{
     const texture = commandSlot('SetTexture');
     const words = Uint32Array.of(2, texture, 0, 0, 0, 0, texture, 1, 1, 0, 0);
     const apply = bindings({
+        /** @param {number} slot @param {any} value */
         SetTexture(slot, value){
             if (slot === 0)
             {
@@ -275,7 +290,9 @@ test('COM holds survive slot transfers and are balanced even on refusal', ()=>{
 test('partial mirrors stay range-sensitive until the entire storage is current', ()=>{
     const { storage, give, reads } = fixture();
     const bytes = new Uint8Array(64);
+    /** @type {any} */
     const status = {};
+    /** @param {any} offset */
     const read = offset=>storage.readBuffer(12, 4096, offset, 4, bytes.buffer, 0, 64, status);
     read(0);
     assert.equal(status.complete, false);

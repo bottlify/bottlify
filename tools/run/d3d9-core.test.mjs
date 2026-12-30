@@ -13,7 +13,8 @@ import { DEFAULT_RENDER_STATES }
     from '../../modules/core/src/layers/graphics/d3d9/renderstates.js';
 import { D3DSAMP, D3DTSS9 } from '../../modules/core/src/layers/graphics/d3d9/samplerstates.js';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
-import { D3DFMT, D3DERR_INVALIDCALL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { D3DFMT,
+    D3DERR_INVALIDCALL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { commandSlot, runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { resources } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
@@ -23,19 +24,23 @@ import { eyePosition, viewerDirection }
     from '../../modules/core/src/layers/graphics/d3d8/render.js';
 import { samplerScenes } from './d3d9-sampler-scenes.mjs';
 import { scenes, edge, record, word } from './d3d9-scenes.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
+/** @param {...any} words */
 const bytes = (...words)=>new Uint8Array(Uint32Array.from(words.flat()).buffer);
 function probe(){
+    /** @type {any[]} */
     const log = [];
     const gpu = Object.fromEntries(['upload', 'clear', 'draw', 'submit',
         'clear_rect', 'stretch', 'make_buffer', 'write_buffer', 'drop_buffer',
         'read_buffer'].map(name=>
-        [name, (...args)=>log.push([name, ...args])]));
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+        [name, (/** @type {any[]} */ ...args)=>log.push([name, ...args])]));
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(edge, edge), 0);
     const input = new Uint8Array(core.memory.buffer, core.input(), core.capacity());
+    /** @param {any} data */
     const replay = data=>{
         input.set(data);
         return core.replay(data.length);
@@ -45,6 +50,7 @@ function probe(){
 
 test('JS device and Wasm accept the same records, at most one upload per run', async()=>{
     const { gpu, services } = machine({});
+    /** @type {any} */
     const out = {};
     assert.equal(createDirect3D9(services).CreateDevice({ ...PARAMETERS, backBufferWidth: edge,
         backBufferHeight: edge, backBufferFormat: D3DFMT.A8R8G8B8,
@@ -94,8 +100,10 @@ test('split batches retain state, unsupported records roll back and submit nothi
 
 test('an odd 16-bit index count consumes its padding and fans are triangulated', ()=>{
     const { replay, log, input } = probe();
+    /** @param {any} name */
     const testScene = name=>{
         log.length = 0;
+        /** @type {any} */
         const scene = scenes.find(item=>item.name === name);
         assert.equal(replay(scene.bytes), scene.calls);
         return log.find(call=>call[0] === 'draw');
@@ -117,6 +125,7 @@ test('rejects short records, invalid indices, overflow and excessive runs before
     }
     assert.equal(core.replay(core.capacity() + 4), -1);
     assert.equal(core.replay(3), -1);
+    /** @type {any} */
     const scene = scenes.find(item=>item.name === 'index16-padded');
     for (const offset of [3, 4, 5, 9, 10])
     {
@@ -165,6 +174,7 @@ test('nested locks merge dirty ranges and read-only locks never upload', ()=>{
     assert.equal(core.unlock(7), 0);
 });
 
+/** @param {any} core @param {any} records @param {any} [ids] */
 function send(core, records, ids){
     const data = bytes(...records);
     new Uint8Array(core.memory.buffer, core.input(), data.length).set(data);
@@ -219,6 +229,7 @@ test('bad object lists, locked draws and malformed ranges do not submit or rebin
         assert.equal(send(core, [bind], ids), -1);
     }
     assert.equal(send(core, [record('DrawPrimitive', 4, 1, 1)]), -1);
+    /** @param {number} base @param {number} start */
     const dip = (base, start)=>record('DrawIndexedPrimitive', 4, base, 2, 3, start, 1);
     for (const bad of [dip(-3, 1), dip(-1, 1), dip(-2, 2), dip(0, 0xffffffff)])
     {
@@ -230,8 +241,10 @@ test('bad object lists, locked draws and malformed ranges do not submit or rebin
     assert.equal(core.unlock(17), 0);
     assert.deepEqual(log, []);
     assert.equal(send(core, [dip(-2, 1), rename, draw]), 3);
+    /** @type {any} */
     const draws = log.filter(row=>row[0] === 'draw');
-    assert.deepEqual(draws.map(row=>row.slice(-4)), [[1, 0, 0, 0], [3, 0, 0, 0]]);
+    assert.deepEqual(draws.map((/** @type {any} */ row)=>row.slice(-4)),
+        [[1, 0, 0, 0], [3, 0, 0, 0]]);
     const normalized = new Uint32Array(core.memory.buffer, core.input() + draws[0][4], 3);
     assert.deepEqual([...normalized], [0, 1, 2]);
     assert.notEqual(core.lock(17, 0, 0, 16), ptr);
@@ -289,6 +302,7 @@ test('VS and PS have separate register files, shader lifetimes and transactional
             record('SetVertexShaderConstantF', 255, 1, 1, 0, 0, 0, 0), bad]), -1);
         assert.equal(core.bound_shader(0), 22);
     }
+    /** @param {number} stage @param {number} n */
     const file = (stage, n)=>new Uint32Array(core.memory.buffer, core.constant_words(stage), n * 4);
     assert.deepEqual([...file(0, 256).slice(-4)], pattern);
     assert.deepEqual([...file(1, 224).slice(-4)], [1, 2, 3, 4]);
@@ -310,7 +324,9 @@ test('Wine stream_test accepts multiple INDEXEDDATA streams even with no stream 
     const ptr = core.lock(14, 0, 0, 0);
     new Uint16Array(core.memory.buffer, ptr, 6).set([0, 1, 2, 2, 1, 3]);
     assert.equal(core.unlock(14), 0);
+    /** @param {number} n @param {number} v */
     const freq = (n, v)=>record('SetStreamSourceFreq', n, v);
+    /** @param {number} n @param {number} id @param {number} step */
     const bindAt = (n, id, step)=>record('SetStreamSource', n, id, 0, step);
     for (const [id, pos, color, shift, instances] of [[17, 0, 1, 2, 4], [18, 2, 3, 1, 3]])
     {
@@ -361,6 +377,7 @@ test('Crysis streamed indexed draws reuse the upload arena after complete valida
     assert.equal(core.bound_shader(0), 7);
     assert.equal(core.bound_shader(1), 8);
     assert.equal(log.filter(row=>row[0] === 'draw').length, 620);
+    /** @type {any} */
     const uploads = log.filter(row=>row[0] === 'upload');
     assert.ok(uploads.length >= 3);
     assert.equal(log.filter(row=>row[0] === 'submit').length, uploads.length);
@@ -375,6 +392,7 @@ test('Crysis streamed indexed draws reuse the upload arena after complete valida
 test('a live packet crossing the command limit preserves order and final COM references', ()=>{
     const { core, log } = probe();
     const changes = core.com_changes();
+    /** @param {any} n */
     const clear = n=>record('Clear', 0, 0, 1, n, 0, 0);
     const records = Array.from({ length: 4200 }, (_, i)=>clear(i & 255));
     const set = record('SetStreamSource', 0, 17, 0, 20);
@@ -411,6 +429,7 @@ test('draws snapshot only changed stage prefixes, with a viewport tail on VS', (
     assert.notEqual(offsets[2][1], offsets[3][1]);
     assert.notEqual(offsets[3][0], offsets[4][0]);
     assert.equal(offsets[3][1], offsets[4][1]);
+    /** @param {any} type @param {any} at */
     const vector = (type, at)=>[...new type(core.memory.buffer, core.input() + at + 32, 4)];
     assert.deepEqual(vector(Uint32Array, offsets[0][1]), [1, 2, 3, 4]);
     assert.deepEqual(vector(Uint32Array, offsets[3][1]), [9, 8, 7, 6]);
@@ -440,6 +459,7 @@ test('capture audit observes object order without rendering or accepting unknown
 
 test('overlapping float ranges survive multi-run updates like the D3D9 JS device', ()=>{
     const { services } = machine({});
+    /** @type {any} */
     const out = {};
     assert.equal(createDirect3D9(services).CreateDevice(PARAMETERS, out), 0);
     const { core, replay, log } = probe();
@@ -461,16 +481,18 @@ test('overlapping float ranges survive multi-run updates like the D3D9 JS device
         assert.equal(replay(data), js);
         for (const [which, total] of [['Vertex', 256], ['Pixel', 224]])
         {
+            /** @type {any} */
             const read = {};
             assert.equal(out.device['Get' + which + 'ShaderConstantF'](0, total, read), 0);
             const actual = new Float32Array(core.memory.buffer,
-                core.constant_words(Number(which === 'Pixel')), total * 4);
+                core.constant_words(Number(which === 'Pixel')), /** @type {any} */ (total) * 4);
             assert.deepEqual(actual, read.values);
         }
     }
     assert.deepEqual(log, []);
 });
 
+/** @param {any} core @param {any} words */
 function translate(core, words, layout = 0){
     new Uint32Array(core.memory.buffer, core.token_input(), words.length).set(words);
     const length = core.compile_shader(words.length, layout);
@@ -512,6 +534,7 @@ test('SM2 arithmetic, NOP and matrix register spans', ()=>{
     const { core } = probe();
     for (const [op, rows] of [[20, 4], [21, 3], [22, 4], [23, 3], [24, 2]])
     {
+        /** @param {any} n */
         const shader = n=>[0xfffe0200, 0x03000000 | op, 0xc00f0000, 0xa0e40000,
             0xa0e40000 + n, 0xffff];
         const { text, meta } = translate(core, shader(7));
@@ -558,6 +581,7 @@ test('texture matrices and projection bits are snapshotted across mixed draws', 
     const { core, log } = probe();
     assert.equal(core.register_shader(8, 1, 0), 0);
     const geometry = record('DrawPrimitiveUP', 4, 1, 1, 20, ...Array(15).fill(0));
+    /** @param {any} value */
     const flags = value=>record('SetTextureStageState', 2, 24, value);
     const matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0.25, 0, 2, 0, 0, 0, 0, 1];
     const commands = [record('BeginScene'), record('SetFVF', 0x102),
@@ -566,6 +590,7 @@ test('texture matrices and projection bits are snapshotted across mixed draws', 
         flags(0x103), geometry, flags(0x100), geometry, record('EndScene')];
     assert.equal(send(core, commands), commands.length);
     const draws = log.filter(row=>row[0] === 'draw');
+    /** @param {any} row @param {number} start @param {number} n */
     const words = (row, start, n)=>new Uint32Array(core.memory.buffer,
         core.input() + row[7] + start*4, n);
     assert.deepEqual(draws.map(row=>new Float32Array(core.memory.buffer,
@@ -648,32 +673,28 @@ test('a typed VS rejects a conflicting FVF before submitting a draw', ()=>{
     assert.deepEqual(log, []);
 });
 
-function recordingDevice(t){
+function recordingDevice(){
     const { gpu } = machine({});
-    for (const name of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[name])
-        {
-            globalThis[name] = {};
-            t.after(()=>delete globalThis[name]);
-        }
-    }
     return { ...gpu.device, queue: gpu.queue };
 }
 
 test('texture transform scenes replay on both command paths', async t=>{
     const { gpu, services, ram } = machine({});
+    /** @type {any} */
     const out = {};
     assert.equal(createDirect3D9(services).CreateDevice({ ...PARAMETERS, backBufferWidth: edge,
         backBufferHeight: edge, enableAutoDepthStencil: true,
         autoDepthStencilFormat: D3DFMT.D24S8 }, out), 0);
-    const rust = createProbeSync({ ...recordingDevice(t), createSampler: services.createSampler },
+    const rust = createProbeSync({ ...recordingDevice(), createSampler: services.createSampler },
         wasm, edge, edge);
     t.after(()=>rust.destroy());
     for (const scene of samplerScenes(out.device, ram, RAM_BASE, rust))
     {
-        if (!scene.name.startsWith('transform-')) continue;
-        scene.prepare();
+        if (!scene.name.startsWith('transform-'))
+        {
+            continue;
+        }
+        /** @type {any} */ (scene).prepare();
         assert.equal(runCommands(out.device, scene.bytes, scene.objects,
             name=>assert.fail(name)), scene.calls, scene.name);
         assert.equal(out.device.Present(), 0);
@@ -686,9 +707,10 @@ test('texture transform scenes replay on both command paths', async t=>{
 });
 
 test('partial depth and stencil clears with a NULL render target need no colour output', t=>{
-    const device = recordingDevice(t);
+    const device = recordingDevice();
+    /** @type {any[]} */
     const pipelines = [];
-    const rust = createProbeSync({ ...device, createRenderPipeline(desc){
+    const rust = createProbeSync({ ...device, createRenderPipeline(/** @type {any} */ desc){
         pipelines.push(desc);
         return device.createRenderPipeline(desc);
     } }, wasm, edge, edge);
@@ -714,61 +736,70 @@ test('partial depth and stencil clears with a NULL render target need no colour 
     assert.equal(colour.fragment.targets[0].writeMask, 0);
 });
 
-test('pass descriptors follow sparse targets and changing clear flags without retaining views', t=>{
-    const device = recordingDevice(t);
-    const snapshots = [], saved = [];
-    const rust = createProbeSync({ ...device, createCommandEncoder(){
-        const encoder = device.createCommandEncoder();
-        const begin = encoder.beginRenderPass.bind(encoder);
-        encoder.beginRenderPass = d=>{
-            saved.push(d);
-            snapshots.push({
-                colors: d.colorAttachments.map(c=>c && [!!c.view, c.loadOp, { ...c.clearValue }]),
-                depth: d.depthStencilAttachment && { ...d.depthStencilAttachment },
-            });
-            return begin(d);
-        };
-        return encoder;
-    } }, wasm, edge, edge);
-    rust.setDefaultSurfaces(4, 7);
-    rust.createRenderTarget(17, edge, edge, 21);
-    const commands = [
-        record('BeginScene'), record('SetRenderTarget', 0, 4), record('SetRenderTarget', 2, 17),
-        record('SetDepthStencilSurface', 7), record('Clear', 0, 0, 7, 0xffff0000, 0x3f000000, 73),
-        record('SetRenderTarget', 2, 0), record('Clear', 0, 0, 4, 0, 0, 9),
-        record('SetDepthStencilSurface', 0), record('Clear', 0, 0, 1, 0xff00ff00, 0, 0),
-        record('EndScene'),
-    ];
-    const data = bytes(...commands);
-    rust.input.set(data);
-    assert.equal(rust.replay(data.length), commands.length);
-    rust.flush();
-    const [first, second, last] = snapshots;
-    const red = [true, 'clear', { r: 1, g: 0, b: 0, a: 1 }];
-    assert.deepEqual(first.colors, [red, null, red]);
-    assert.ok(first.depth.view);
-    assert.equal(first.depth.depthClearValue, 0.5);
-    assert.equal(first.depth.stencilClearValue, 73);
-    assert.equal(second.colors.length, 1);
-    assert.equal(second.colors[0][1], 'load');
-    assert.equal(second.depth.depthLoadOp, 'load');
-    assert.equal(second.depth.depthClearValue, 1);
-    assert.equal(second.depth.stencilClearValue, 9);
-    assert.deepEqual(last.colors, [[true, 'clear', { r: 0, g: 1, b: 0, a: 1 }]]);
-    assert.equal(last.depth, undefined);
-    // A submit fills again the descriptors of the last one.
-    rust.input.set(data);
-    rust.replay(data.length);
-    rust.flush();
-    assert.equal(saved[3], saved[0]);
-    assert.equal(saved[2].colorAttachments[0].view, null);
-    rust.destroy();
-});
+test('pass descriptors follow sparse targets and changing clear flags without retaining views',
+    ()=>{
+        const device = recordingDevice();
+        /** @type {any[]} */
+        const snapshots = [];
+        /** @type {any[]} */
+        const saved = [];
+        const rust = createProbeSync({ ...device, createCommandEncoder(){
+            const encoder = device.createCommandEncoder();
+            const begin = encoder.beginRenderPass.bind(encoder);
+            encoder.beginRenderPass = (/** @type {any} */ d)=>{
+                saved.push(d);
+                snapshots.push({
+                    colors: d.colorAttachments.map(
+                        (/** @type {any} */ c)=>c && [!!c.view, c.loadOp, { ...c.clearValue }]),
+                    depth: d.depthStencilAttachment && { ...d.depthStencilAttachment },
+                });
+                return begin(d);
+            };
+            return encoder;
+        } }, wasm, edge, edge);
+        rust.setDefaultSurfaces(4, 7);
+        rust.createRenderTarget(17, edge, edge, 21);
+        const commands = [
+            record('BeginScene'), record('SetRenderTarget', 0, 4), record('SetRenderTarget', 2, 17),
+            record('SetDepthStencilSurface', 7),
+            record('Clear', 0, 0, 7, 0xffff0000, 0x3f000000, 73),
+            record('SetRenderTarget', 2, 0), record('Clear', 0, 0, 4, 0, 0, 9),
+            record('SetDepthStencilSurface', 0), record('Clear', 0, 0, 1, 0xff00ff00, 0, 0),
+            record('EndScene'),
+        ];
+        const data = bytes(...commands);
+        rust.input.set(data);
+        assert.equal(rust.replay(data.length), commands.length);
+        rust.flush();
+        const [first, second, last] = snapshots;
+        const red = [true, 'clear', { r: 1, g: 0, b: 0, a: 1 }];
+        assert.deepEqual(first.colors, [red, null, red]);
+        assert.ok(first.depth.view);
+        assert.equal(first.depth.depthClearValue, 0.5);
+        assert.equal(first.depth.stencilClearValue, 73);
+        assert.equal(second.colors.length, 1);
+        assert.equal(second.colors[0][1], 'load');
+        assert.equal(second.depth.depthLoadOp, 'load');
+        assert.equal(second.depth.depthClearValue, 1);
+        assert.equal(second.depth.stencilClearValue, 9);
+        assert.deepEqual(last.colors, [[true, 'clear', { r: 0, g: 1, b: 0, a: 1 }]]);
+        assert.equal(last.depth, undefined);
+        // A submit fills again the descriptors of the last one.
+        rust.input.set(data);
+        rust.replay(data.length);
+        rust.flush();
+        assert.equal(saved[3], saved[0]);
+        assert.equal(saved[2].colorAttachments[0].view, null);
+        rust.destroy();
+    });
 
-test('target changes copy back only the widened pass and refresh reused handles', t=>{
-    const device = recordingDevice(t);
-    const views = [], copies = [];
-    const rust = createProbeSync({ ...device, createTexture(desc){
+test('target changes copy back only the widened pass and refresh reused handles', ()=>{
+    const device = recordingDevice();
+    /** @type {any[]} */
+    const views = [];
+    /** @type {any[]} */
+    const copies = [];
+    const rust = createProbeSync({ ...device, createTexture(/** @type {any} */ desc){
         const texture = device.createTexture(desc);
         // The fixture only exposes extent. Use WebGPU's width and height in resize.
         texture.width = desc.size[0];
@@ -778,14 +809,15 @@ test('target changes copy back only the widened pass and refresh reused handles'
         const encoder = device.createCommandEncoder();
         const begin = encoder.beginRenderPass.bind(encoder);
         const copy = encoder.copyTextureToTexture.bind(encoder);
-        encoder.beginRenderPass = d=>{
+        encoder.beginRenderPass = (/** @type {any} */ d)=>{
             views.push(d.colorAttachments[0].view);
             return begin(d);
         };
-        encoder.copyTextureToTexture = (a, b, size)=>{
-            copies.push([a.texture, b.texture]);
-            return copy(a, b, size);
-        };
+        encoder.copyTextureToTexture =
+            (/** @type {any} */ a, /** @type {any} */ b, /** @type {any} */ size)=>{
+                copies.push([a.texture, b.texture]);
+                return copy(a, b, size);
+            };
         return encoder;
     } }, wasm, edge, edge);
     rust.setDefaultSurfaces(4, 7);
@@ -817,17 +849,20 @@ test('target changes copy back only the widened pass and refresh reused handles'
     rust.destroy();
 });
 
-test('direct StretchRect uses the Rust copy and blit paths after COM validation', t=>{
+test('direct StretchRect uses the Rust copy and blit paths after COM validation', ()=>{
     const { services } = machine({});
+    /** @type {any} */
     const out = {};
     const root = createDirect3D9({ ...services, backend: undefined, renderedElsewhere: true });
     assert.equal(root.CreateDevice(PARAMETERS, out), 0);
     const { device } = out;
-    const gpu = recordingDevice(t);
-    const rust = createProbeSync({ ...gpu, createSampler: value=>value }, wasm, edge, edge,
-        { batchSubmits: true, comBindings: true });
+    const gpu = recordingDevice();
+    const rust =
+        createProbeSync({ ...gpu, createSampler: (/** @type {any} */ value)=>value }, wasm, edge,
+            edge,
+            { batchSubmits: true, comBindings: true });
     resources(device, services.guest, rust, {});
-    const a = {}, b = {};
+    const /** @type {any} */ a = {}, /** @type {any} */ b = {};
     assert.equal(device.CreateRenderTarget(edge, edge, D3DFMT.A8R8G8B8, false, a), 0);
     assert.equal(device.CreateRenderTarget(edge, edge, D3DFMT.A8R8G8B8, false, b), 0);
     const crop = { left: 3, top: 4, right: 35, bottom: 36 };
@@ -843,18 +878,20 @@ test('direct StretchRect uses the Rust copy and blit paths after COM validation'
     rust.destroy();
 });
 
-test('resolve object IDs into the current Wasm view across real memory growth', t=>{
-    const rust = createProbeSync(recordingDevice(t), wasm, edge, edge);
+test('resolve object IDs into the current Wasm view across real memory growth', ()=>{
+    const rust = createProbeSync(recordingDevice(), wasm, edge, edge);
     const packet = bytes(record('SetStreamSource', 0, 0, 0, 20),
         record('SetStreamSource', 1, 0, 0, 24), record('SetStreamSource', 1, 0, 0, 0));
     const input = rust.input;
     input.set(packet);
+    /** @type {any[]} */
     const ids = [];
-    assert.equal(rust.replay(packet.length, [{ id: 11 }, { id: 12 }, null], obj=>{
-        ids.push(obj.id);
-        rust.createVertexBuffer(obj.id, 1024*1024, 0, 0, 0);
-        return obj.id;
-    }), 3);
+    assert.equal(
+        rust.replay(packet.length, [{ id: 11 }, { id: 12 }, null], (/** @type {any} */ obj)=>{
+            ids.push(obj.id);
+            rust.createVertexBuffer(obj.id, 1024*1024, 0, 0, 0);
+            return obj.id;
+        }), 3);
     assert.deepEqual(ids, [11, 12]);
     assert.notEqual(input.buffer, rust.input.buffer);
     assert.throws(()=>rust.replay(packet.length, [1], ()=>-1), RangeError);
@@ -864,8 +901,8 @@ test('resolve object IDs into the current Wasm view across real memory growth', 
     rust.destroy();
 });
 
-test('deferred submits keep the two runs until a flush', t=>{
-    const rust = createProbeSync(recordingDevice(t), wasm, edge, edge, { batchSubmits: true });
+test('deferred submits keep the two runs until a flush', ()=>{
+    const rust = createProbeSync(recordingDevice(), wasm, edge, edge, { batchSubmits: true });
     for (const scene of scenes.filter(s=>['gradient', 'perspective'].includes(s.name)))
     {
         rust.input.set(scene.bytes);
@@ -881,14 +918,18 @@ test('deferred submits keep the two runs until a flush', t=>{
     rust.destroy();
 });
 
-test('Crysis A8 surface locks upload the dirty rectangle with the original row stride', t=>{
+test('Crysis A8 surface locks upload the dirty rectangle with the original row stride', ()=>{
     const { core } = probe();
-    const device = { ...recordingDevice(t), createSampler: value=>value };
+    const device = { ...recordingDevice(), createSampler: (/** @type {any} */ value)=>value };
     const { services } = machine({});
     const root = createDirect3D9({ ...services, backend: undefined, renderedElsewhere: true });
-    const out = {}, made = {}, surface = {};
+    const /** @type {any} */ out = {}, /** @type {any} */ made = {},
+        /** @type {any} */ surface = {};
     assert.equal(root.CreateDevice(PARAMETERS, out), 0);
-    const writes = [], reads = [];
+    /** @type {any[]} */
+    const writes = [];
+    /** @type {any[]} */
+    const reads = [];
     device.queue = { ...device.queue, writeTexture(dest, src, layout, size){
         const offset = (src.byteOffset ?? 0) + (layout.offset ?? 0);
         const data = new Uint8Array(src.buffer ?? src, offset,
@@ -896,12 +937,15 @@ test('Crysis A8 surface locks upload the dirty rectangle with the original row s
         writes.push([dest.origin, size, data[3], data.at(-1)]);
     } };
     const images = imageAdapter(device, core, {}, {
-        readTexture(...args){
-            const data = store.readTexture(...args);
+        /** @param {...any} args */
+        readTexture(/** @type {any[]} */ ...args){
+            /** @type {any} */
+            const data = /** @type {any} */ (store).readTexture(...args);
             reads.push([data.pitch, data.bytes.length]);
             return data;
         },
-    }, { createView(){} }, { createView(){} }, x=>x, x=>x, ()=>{}, ()=>{}, ()=>{},
+    }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
+    (/** @type {any} */ x)=>x, ()=>{}, ()=>{}, ()=>{},
     device.queue.writeTexture);
     const store = resources(out.device, services.guest,
         { ...images.api, setDefaultSurfaces(){} }, {});
@@ -912,6 +956,7 @@ test('Crysis A8 surface locks upload the dirty rectangle with the original row s
     const ps = { reads: [512], signature: '0' };
     const sample = ()=>images.binding(ps, state, 0, {}, {});
     assert.equal(texture.GetSurfaceLevel(0, surface), 0);
+    /** @type {any} */
     const lock = {};
     const area = { left: 43, top: 25, right: 54, bottom: 43 };
     const update = ()=>{
@@ -934,13 +979,16 @@ test('Crysis A8 surface locks upload the dirty rectangle with the original row s
     surface.surface.release();
 });
 
-test('dirty mip rectangles merge, scale outwards and yield to a whole invalidation', t=>{
+test('dirty mip rectangles merge, scale outwards and yield to a whole invalidation', ()=>{
     const { core } = probe();
-    const device = { ...recordingDevice(t), createSampler: value=>value };
+    const device = { ...recordingDevice(), createSampler: (/** @type {any} */ value)=>value };
+    /** @type {any[]} */
     const reads = [];
     const images = imageAdapter(device, core, {}, {
-        readTexture(...args){ reads.push(args); },
-    }, { createView(){} }, { createView(){} }, x=>x, x=>x, ()=>{});
+        /** @param {...any} args */
+        readTexture(/** @type {any[]} */ ...args){ reads.push(args); },
+    }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
+    (/** @type {any} */ x)=>x, ()=>{});
     const state = new Uint32Array(45);
     state[5] = 12;
     const sample = ()=>images.binding({ reads: [512], signature: '0' }, state, 0, {}, {});
@@ -961,14 +1009,18 @@ test('dirty mip rectangles merge, scale outwards and yield to a whole invalidati
         [12, 2, 0], [12, 3, 0]]);
 });
 
-test('visible mip levels stay ready until invalidated or exposed by LOD', t=>{
+test('visible mip levels stay ready until invalidated or exposed by LOD', ()=>{
     const { core } = probe();
+    /** @type {any[]} */
     const reads = [];
-    const device = { ...recordingDevice(t), createSampler: value=>value };
+    const device = { ...recordingDevice(), createSampler: (/** @type {any} */ value)=>value };
+    /** @type {any} */
     const stats = {};
     const images = imageAdapter(device, core, stats, {
+        /** @param {any} id @param {any} level */
         readTexture(id, level){ reads.push([id, level]); },
-    }, { createView(){} }, { createView(){} }, x=>x, x=>x, ()=>{}, ()=>{},
+    }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
+    (/** @type {any} */ x)=>x, ()=>{}, ()=>{},
     ()=>device.createCommandEncoder());
     const ps = { reads: [512], signature: '0' };
     const state = new Uint32Array(45);
@@ -1004,12 +1056,13 @@ test('visible mip levels stay ready until invalidated or exposed by LOD', t=>{
     assert.equal(stats.liveTextureGroups, 0);
 });
 
-test('texture cache evicts old bindings and removes all references on release', t=>{
+test('texture cache evicts old bindings and removes all references on release', ()=>{
     const { core } = probe();
-    const device = { ...recordingDevice(t), createSampler: value=>value };
+    const device = { ...recordingDevice(), createSampler: (/** @type {any} */ value)=>value };
+    /** @type {any} */
     const stats = {};
     const images = imageAdapter(device, core, stats, {}, { createView(){} }, { createView(){} },
-        x=>x, x=>x, ()=>{});
+        (/** @type {any} */ x)=>x, (/** @type {any} */ x)=>x, ()=>{});
     const ps = { reads: [512, 513], signature: '0,1' };
     const state = new Uint32Array(45);
     state[5] = 100;
@@ -1029,20 +1082,28 @@ test('texture cache evicts old bindings and removes all references on release', 
     images.dispose();
 });
 
-test('compact managed mips grow by GPU copies before exposing an absolute surface', t=>{
-    const device = recordingDevice(t);
-    const textures = [], copies = [], writes = [];
+test('compact managed mips grow by GPU copies before exposing an absolute surface', ()=>{
+    const device = recordingDevice();
+    /** @type {any[]} */
+    const textures = [];
+    /** @type {any[]} */
+    const copies = [];
+    /** @type {any[]} */
+    const writes = [];
     const gpu = { ...device, features: new Set(['texture-compression-bc']),
+        /** @param {any} desc */
         createTexture(desc){
             textures.push(desc);
             return device.createTexture(desc);
         },
         createCommandEncoder(){
             return {
+                /** @param {any} a @param {any} b @param {any} size */
                 copyTextureToTexture(a, b, size){ copies.push([a.mipLevel, b.mipLevel, size]); },
                 finish(){} };
         },
-        queue: { writeTexture(dest){ writes.push(dest.mipLevel); }, submit(){} } };
+        queue: { writeTexture(/** @type {any} */ dest){ writes.push(dest.mipLevel); },
+            submit(){} } };
     const rust = createProbeSync(gpu, wasm, edge, edge);
     textures.length = 0;
     rust.createTexture(13, 16, 16, 5, 0, 0x31545844, 1);
@@ -1071,9 +1132,10 @@ test('compact managed mips grow by GPU copies before exposing an absolute surfac
 });
 
 test('fixed colour overrides select RGBA only for present, non-D3DCOLOR inputs', t=>{
-    const device = recordingDevice(t);
+    const device = recordingDevice();
+    /** @type {any[]} */
     const constants = [];
-    const rust = createProbeSync({ ...device, createRenderPipeline(desc){
+    const rust = createProbeSync({ ...device, createRenderPipeline(/** @type {any} */ desc){
         constants.push(desc.vertex.constants);
         return device.createRenderPipeline(desc);
     } }, wasm, edge, edge);
@@ -1101,8 +1163,8 @@ test('fixed colour overrides select RGBA only for present, non-D3DCOLOR inputs',
         { rgbaDiffuse: false, rgbaSpecular: true }]);
 });
 
-test('synchronous probe shares shader modules and pipelines across D3D9 handles', t=>{
-    const rust = createProbeSync(recordingDevice(t), wasm, edge, edge);
+test('synchronous probe shares shader modules and pipelines across D3D9 handles', ()=>{
+    const rust = createProbeSync(recordingDevice(), wasm, edge, edge);
     rust.setDefaultSurfaces(4, 7);
     rust.createVertexBuffer(18, 80, 520, 0, 0);
     rust.createVertexDeclaration(486, bytes(0, 2, 0xc0000, 0x50001));
@@ -1163,6 +1225,7 @@ test('D3D9 images validate aliases, mip dimensions, target switches and sampler 
     assert.ok(core.surface_level(9, 8, 0, 0) > 0);
     assert.ok(core.surface_level(10, 8, 6, 0) < 0);
     assert.ok(core.surface_level(10, 8, 0, 1) < 0);
+    /** @param {string} name @param {...number} args */
     const call = (name, ...args)=>send(core, [record(name, ...args)]);
     assert.equal(call('SetRenderTarget', 0, 9), 1);
     assert.equal(call('SetDepthStencilSurface', 0), 1);
@@ -1198,18 +1261,27 @@ test('DXT1 decodes blocks without BC support and L8 rows respect pitch', ()=>{
 });
 
 test('deferred reads merge adjacent writes to one physical buffer, reset keeps it alive', ()=>{
+    /** @type {any} */
     const ranges = [];
+    /** @type {any[]} */
     const reads = [];
+    /** @type {any} */
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm)
         .map(({ name })=>[name, ()=>{}]));
-    gpu.read_buffer = (id, address, offset, size, ptr, length, out)=>{
-        reads.push([id, address, offset, size, length]);
-        const span = new Uint32Array(core.memory.buffer, out, 2);
-        span.set([offset, offset + size]);
-        return 1;
-    };
-    gpu.write_buffer = (slot, offset, ptr, length)=>ranges.push([slot, offset, length]);
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+    gpu.read_buffer =
+        (/** @type {any} */ id, /** @type {any} */ address, /** @type {number} */ offset,
+            /** @type {any} */ size, /** @type {any} */ ptr, /** @type {any} */ length,
+            /** @type {number} */ out)=>
+        {
+            reads.push([id, address, offset, size, length]);
+            const span = new Uint32Array(core.memory.buffer, out, 2);
+            span.set([offset, offset + size]);
+            return 1;
+        };
+    gpu.write_buffer =
+        (/** @type {any} */ slot, /** @type {any} */ offset, /** @type {any} */ ptr,
+            /** @type {any} */ length)=>ranges.push([slot, offset, length]);
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     core.reset(edge, edge);
     core.lazy_buffers(1);
     assert.equal(core.create_vertex_buffer(17, 120, 0, 0, 1), 0);
@@ -1265,11 +1337,15 @@ test('POSITIONT bypasses a bound VS and passes color and UV through unchanged', 
 });
 
 test('deferred unlocks survive a rejected run and upload once at the first successful draw', ()=>{
+    /** @type {any} */
     const ranges = [];
+    /** @type {any} */
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm)
         .map(({ name })=>[name, ()=>0]));
-    gpu.write_buffer = (slot, offset, ptr, length)=>ranges.push([slot, offset, length]);
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+    gpu.write_buffer =
+        (/** @type {any} */ slot, /** @type {any} */ offset, /** @type {any} */ ptr,
+            /** @type {any} */ length)=>ranges.push([slot, offset, length]);
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     core.reset(edge, edge);
     core.lazy_buffers(1);
     assert.equal(core.create_vertex_buffer(17, 120, 0, 0, 1), 0);
@@ -1309,15 +1385,16 @@ test('indexed ranges include each SIMD lane and scalar tail, excluding neighbour
     assert.equal(core.create_vertex_buffer(17, 60, 520, 322, 0), 0);
     for (const [id, format, Type] of [[18, 101, Uint16Array], [19, 102, Uint32Array]])
     {
-        const length = 20 * Type.BYTES_PER_ELEMENT;
+        const length = 20 * /** @type {any} */ (Type).BYTES_PER_ELEMENT;
         assert.equal(core.create_index_buffer(id, length, 520, format, 0), 0);
         const start = record('SetIndices', id);
         assert.equal(send(core, id === 18 ? [...setup, bind, start] : [start]), id === 18 ? 4 : 1);
         const indexed = record('DrawIndexedPrimitive', 4, -2, 2, 3, 1, 6);
+        /** @param {number} at @param {number} value */
         function update(at, value){
             const ptr = core.lock(id, 0, 0, 0);
             assert.ok(ptr > 0);
-            const view = new Type(core.memory.buffer, ptr, 20);
+            const view = new /** @type {any} */ (Type)(core.memory.buffer, ptr, 20);
             view.fill(3);
             view[0] = view[19] = 65535;
             view[at] = value;
@@ -1341,6 +1418,7 @@ test('indexed ranges include each SIMD lane and scalar tail, excluding neighbour
 test('shader index preserves colliding handles across deletion, slot reuse and reset', ()=>{
     const { core } = probe();
     // Alternate pixel and vertex handles that land in the same bucket.
+    /** @type {number[][]} */
     const handles = [];
     for (let id = 1; handles.length < 4; id++)
     {
@@ -1378,17 +1456,21 @@ test('shader index preserves colliding handles across deletion, slot reuse and r
     assert.equal(core.release_shader(16, 1), 0);
 });
 
-test('texture cache refreshes dirty aliases and rejects stale views after id reuse', t=>{
+test('texture cache refreshes dirty aliases and rejects stale views after id reuse', ()=>{
     const { core } = probe();
-    const device = { ...recordingDevice(t), createSampler: value=>value };
+    const device = { ...recordingDevice(), createSampler: (/** @type {any} */ value)=>value };
+    /** @type {any[]} */
     const seen = [];
     const images = imageAdapter(device, core, {}, {
+        /** @param {any} id */
         readTexture(id){ seen.push(id); },
-    }, { createView(){} }, { createView(){} }, x=>x, x=>x, ()=>{});
+    }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
+    (/** @type {any} */ x)=>x, ()=>{});
     const ps = { reads: [512, 513, 514], signature: '512,513,514' };
     const state = new Uint32Array(45);
     state.set([12, 13, 13], 5);
     const sample = ()=>images.binding(ps, state, 0, {}, {});
+    /** @param {any} id */
     const create = id=>images.api.createTexture(id, 4, 4, 1, 0, 21, 1);
     create(12);
     create(13);
@@ -1405,10 +1487,15 @@ test('texture cache refreshes dirty aliases and rejects stale views after id reu
     images.dispose();
 });
 
-test('a complete mirror only suppresses repeat checks of the same physical slot in one run', t=>{
+test('a complete mirror only suppresses repeat checks of the same physical slot in one run', ()=>{
+    /** @type {any[]} */
     const checks = [];
     let complete = true, dirty = true;
-    const rust = createProbeSync(recordingDevice(t), wasm, edge, edge, {
+    const rust = createProbeSync(recordingDevice(), wasm, edge, edge, {
+        /**
+         * @param {any} id @param {any} address @param {any} offset @param {any} size
+         * @param {any} memory @param {number} base @param {number} length @param {any} status
+         */
         readBuffer(id, address, offset, size, memory, base, length, status){
             assert.equal(status.complete, false);
             checks.push(address);
@@ -1424,12 +1511,14 @@ test('a complete mirror only suppresses repeat checks of the same physical slot 
     rust.createVertexBuffer(17, 120, 520, 0, 0);
     rust.addStorage(17, 4096, true);
     rust.addStorage(17, 8192);
+    /** @param {...any} records */
     const run = (...records)=>{
         const data = bytes(...records);
         rust.input.set(data);
         return rust.replay(data.length);
     };
     const next = record('DrawPrimitive', 4, 3, 1);
+    /** @param {any} address */
     const rename = address=>record('Buffer.Rename', 17, address);
     assert.equal(run(...setup, bind, draw, next, rename(8192), draw, next,
         rename(4096), draw), 10);
@@ -1452,18 +1541,20 @@ test('a complete mirror only suppresses repeat checks of the same physical slot 
 });
 
 test('direct scene and draw calls return the JS HRESULT, batched failure stays strict', t=>{
+    /** @type {any} */
     const notices = [];
     const { services } = machine({});
-    const gpuDevice = recordingDevice(t);
+    const gpuDevice = recordingDevice();
     const factory = rustFactory(services,
-        (device, w, h, settings)=>createProbeSync(device, wasm, w, h, settings),
-        event=>notices.push(event));
+        (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
+            /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings),
+        (/** @type {any} */ event)=>notices.push(event));
     t.after(factory.closeAll);
     const root = factory.make({ ...services, gpuDevice });
-    const ref = {}, out = {};
+    const /** @type {any} */ ref = {}, out = {};
     assert.equal(createDirect3D9(services).CreateDevice({ ...PARAMETERS }, ref), 0);
     assert.equal(root.CreateDevice({ ...PARAMETERS }, out), 0);
-    const { device } = out;
+    const { device } = /** @type {any} */ (out);
     for (const name of ['EndScene', 'BeginScene', 'BeginScene', 'EndScene', 'EndScene'])
     {
         assert.equal(device[name](), ref.device[name]());
@@ -1480,19 +1571,21 @@ test('direct scene and draw calls return the JS HRESULT, batched failure stays s
     assert.equal(device.DrawIndexedPrimitive(4, 0, 0, 4, 0, 2), D3DERR_INVALIDCALL);
     assert.deepEqual(notices, []);
     assert.throws(()=>device.commands(bytes(record('DrawPrimitive', 4, 0, 2)), []), /slot 81/);
-    assert.match(notices[0].error, /slot 81/);
+    assert.match(/** @type {any} */ (notices[0]).error, /slot 81/);
 });
 
 test('direct and batched state getters match the JS DWORDs, including unused enums', t=>{
     const { services } = machine({});
-    const gpuDevice = recordingDevice(t);
+    const gpuDevice = recordingDevice();
     const factory = rustFactory(services,
-        (device, w, h, settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
+        (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
+            /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
-    const ref = {}, out = {};
+    const /** @type {any} */ ref = {}, /** @type {any} */ out = {};
     assert.equal(createDirect3D9(services).CreateDevice({ ...PARAMETERS }, ref), 0);
     const root = factory.make({ ...services, gpuDevice });
     assert.equal(root.CreateDevice({ ...PARAMETERS }, out), 0);
+    /** @param {string} name @param {...number} args */
     function verify(name, ...args){
         const get = 'Get'+name, set = 'Set'+name;
         const check = ()=>{
@@ -1547,16 +1640,19 @@ test('a malformed run leaves render and sampler state unchanged', ()=>{
 
 test('fixed state survives split D3D9 calls and is readable as on the JS device', t=>{
     const { services } = machine({});
-    const gpuDevice = recordingDevice(t);
+    const gpuDevice = recordingDevice();
     const factory = rustFactory(services,
-        (device, w, h, settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
+        (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
+            /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
-    const ref = {}, out = {};
+    const /** @type {any} */ ref = {}, /** @type {any} */ out = {};
     assert.equal(createDirect3D9(services).CreateDevice({ ...PARAMETERS }, ref), 0);
     const root = factory.make({ ...services, gpuDevice });
     assert.equal(root.CreateDevice({ ...PARAMETERS }, out), 0);
+    /** @param {any} name @param {...any} args */
     const set = (name, ...args)=>assert.equal(out.device[name](...args),
         ref.device[name](...args), name);
+    /** @param {any} name @param {...any} args */
     const get = (name, ...args)=>{
         const a = {}, b = {};
         assert.equal(out.device[name](...args, a), ref.device[name](...args, b), name);
@@ -1572,14 +1668,14 @@ test('fixed state survives split D3D9 calls and is readable as on the JS device'
     set('SetTransform', 2, null);
     set('SetClipPlane', 8, new Float32Array([0, 0, 1, -8]));
     get('GetClipPlane', 5);
-    const { material } = get('GetMaterial');
+    const { material } = /** @type {any} */ (get('GetMaterial'));
     material.Power = 8;
     material.Emissive.a = 0.5;
     set('SetMaterial', material);
     get('GetMaterial');
     get('GetLight', 123456);
     set('LightEnable', 123456, false);
-    const { light } = get('GetLight', 123456);
+    const { light } = /** @type {any} */ (get('GetLight', 123456));
     get('GetLightEnable', 123456);
     light.Position.x = 2;
     light.Ambient.r = 0.25;
@@ -1619,7 +1715,8 @@ test('PS 1.1 mul_x2 r0.rgb, t0, r0 preserves the previous alpha', ()=>{
         1, 0x800f0000, 0x90e40000, // mov r0, v0
         5, 0x81070000, 0xb0e40000, 0x80e40000, 65535]);
     assert.ok(length > 0, 'compile_shader returned ' + length);
-    assert.ok(text.includes('let val=(s0*s1)*2.0; r0=select(r0,val,vec4<bool>(true,true,true,false))'));
+    assert.ok(
+        text.includes('let val=(s0*s1)*2.0; r0=select(r0,val,vec4<bool>(true,true,true,false))'));
     assert.match(text, /o8_0=r0;/);
 });
 
@@ -1667,7 +1764,8 @@ test('PS 1.x TEXM3x3 emits the product, sample or reflected sample with the corr
         assert.deepEqual([...meta.slice(8, 8 + meta[1])], op === 86 ? [0x200] : [0x200, 0x203]);
         assert.ok(text.includes('let row3=dot(arg.t2.xyz,r16.xyz);'));
         assert.ok(text.includes('let row6=dot(arg.t1.xyz,r16.xyz);'));
-        assert.ok(text.includes('let last=dot(arg.t3.xyz,src.xyz); let product=vec3f(row3,row6,last);'));
+        assert.ok(
+            text.includes('let last=dot(arg.t3.xyz,src.xyz); let product=vec3f(row3,row6,last);'));
         if (op === 86)
         {
             assert.ok(text.includes('let val=vec4f(product,1.0); r19=val;'));
@@ -1705,8 +1803,8 @@ test('PS 1.x applies legacy source modifiers to swizzled operands', ()=>{
     ])
     {
         const { text } = translate(core, [0xffff0104,
-            1, 0x800f0000, 0x90ff0000 + modifier * 0x1000000, 65535]);
-        assert.ok(text.includes('let s0=' + expression + ';'), expression);
+            1, 0x800f0000, 0x90ff0000 + /** @type {any} */ (modifier) * 0x1000000, 65535]);
+        assert.ok(text.includes('let s0=' + expression + ';'), /** @type {any} */ (expression));
     }
 });
 
@@ -1724,6 +1822,7 @@ test('legacy pixel source modifiers stay invalid on VS and newer PS, reserved mo
 
 test('PS 1.x scales the whole result before saturation and rejects reserved shifts', ()=>{
     const { core } = probe();
+    /** @type {any} */
     const scales = { 1: '2.0', 2: '4.0', 3: '8.0', 13: '0.125', 14: '0.25', 15: '0.5' };
     for (const minor of [1, 2, 3, 4])
     {
@@ -1803,20 +1902,21 @@ test('Wine visual Clear ignores inverted rectangles and shares one uniform per l
     assert.deepEqual(log, []);
 });
 
-test('alternating shader layouts and a mismatched sampler keep stable bindings', t=>{
+test('alternating shader layouts and a mismatched sampler keep stable bindings', ()=>{
     const { core } = probe();
     let made = 0;
-    const device = { ...recordingDevice(t), createSampler: value=>value,
+    const device = { ...recordingDevice(), createSampler: (/** @type {any} */ value)=>value,
         createBindGroup: ()=>({ id: ++made }) };
     const stats = { textureGroupHits: 0 };
     const images = imageAdapter(device, core, stats, {}, { createView(){} }, { createView(){} },
-        x=>x, x=>x, ()=>{});
+        (/** @type {any} */ x)=>x, (/** @type {any} */ x)=>x, ()=>{});
     const state = new Uint32Array(45);
     state[5] = 100;
     images.api.createTexture(100, 1, 1, 1, 0, 21, 1);
     const implicit = { reads: [512], signature: '512/0' };
     const explicit = { reads: [512], explicit: 1, signature: '512/1' };
     const cube = { reads: [768], signature: '768/0' };
+    /** @param {any} ps */
     const bindTexture = ps=>images.binding(ps, state, 0, {}, {});
     const first = bindTexture(implicit);
     const second = bindTexture(explicit);
@@ -1849,19 +1949,23 @@ test('fixed highlights use the JS eye and viewer direction for transformed views
             ['specular-material', viewerDirection]])
         {
             log.length = 0;
+            /** @type {any} */
             const scene = scenes.find(item=>item.name === name);
             assert.equal(replay(scene.bytes), scene.calls);
             const at = log.find(call=>call[0] === 'draw')[7];
             const uniforms = new Float32Array(input.buffer, input.byteOffset + at, 128);
             assert.deepEqual(uniforms.slice(120, 124), Float32Array.of(0.35, 0.75, 0.85, 0));
-            assert.deepEqual(uniforms.slice(124, 128), Float32Array.of(...eyeOf(matrix), 4));
+            assert.deepEqual(uniforms.slice(124, 128),
+                Float32Array.of(.../** @type {any} */ (eyeOf)(matrix), 4));
         }
     }
 });
 
 test('unbound samplers preserve independent colour and alpha expressions', ()=>{
     const { replay, log, input } = probe();
+    /** @param {string} name */
     function globals(name){
+        /** @type {any} */
         const scene = scenes.find(item=>item.name === 'unbound-'+name);
         log.length = 0;
         assert.equal(replay(scene.bytes), scene.calls);
@@ -1900,6 +2004,7 @@ test('nonfinite DEF constants are bitcast at runtime', ()=>{
 
 test('masked SETP, predicated writes, IF p0 and BREAKP use per-component booleans', ()=>{
     const { core } = probe();
+    /** @param {...number} ops */
     function compile(...ops){
         const tokens = Uint32Array.of(0xffff0300,
             0x0301005e, 0xb0051000, 0xa0e40000, 0xa0e40001,

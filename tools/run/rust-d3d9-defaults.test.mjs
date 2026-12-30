@@ -23,18 +23,22 @@ for (const enabled of [false, true])
     test('implicit backbuffer survives slot 37, auto depth ' + enabled, ()=>{
         const { services } = machine({});
         const root = createDirect3D9({ ...services, backend: undefined, renderedElsewhere: true });
+        /** @type {any} */
         const out = {};
         const p = { ...PARAMETERS, enableAutoDepthStencil: enabled,
             autoDepthStencilFormat: D3DFMT.D24S8 };
         assert.equal(root.CreateDevice(p, out), 0);
         const { device } = out;
-        const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+        const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+        /** @type {any[]} */
         const defaults = [];
         const probe = {
+            /** @param {any} rt @param {any} ds */
             setDefaultSurfaces(rt, ds){
                 defaults.push([rt, ds]);
                 assert.equal(core.default_surfaces(rt, ds), 0);
             },
+            /** @param {any} w @param {any} h */
             reset(w, h){ assert.equal(core.reset_state(w, h), 0); },
         };
         assert.equal(core.reset(8, 8), 0);
@@ -43,7 +47,7 @@ for (const enabled of [false, true])
             const [color, depth] = defaults.at(-1);
             assert.ok(color > 0);
             assert.equal(depth !== 0, enabled);
-            const current = {}, back = {};
+            const /** @type {any} */ current = {}, /** @type {any} */ back = {};
             assert.equal(device.GetRenderTarget(0, current), 0);
             assert.equal(store.identify(current.surface), color);
             assert.equal(device.GetBackBuffer(0, 0, 0, back), 0);

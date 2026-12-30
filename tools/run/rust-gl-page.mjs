@@ -4,9 +4,16 @@
  * See LICENSE for details
  */
 
-import { createDomInput } from '../../../input/dom.js';
+/**
+ * The page `game.mjs --rust-gl-page` plays in: the state of the run above the picture, the mouse
+ * taken by a click.
+ */
 
+import { createDomInput } from '/src/layers/input/dom.js';
+
+/** @type {any} */
 const label = document.querySelector('h1');
+/** @type {any} */
 const canvas = document.querySelector('#frame');
 const capture = document.createElement('button');
 const status = document.createElement('span');
@@ -23,7 +30,7 @@ button { padding:5px 12px; color:#e7fff4; background:#21433a; cursor:pointer;
 #out { display:none; }
 `;
 document.head.append(style);
-const game = ()=>window.__bottlify__;
+const game = ()=>/** @type {any} */ (window).__bottlify__;
 const locked = ()=>document.pointerLockElement === canvas;
 const hint = ()=>{ capture.textContent = locked()
     ? 'Mouse in the game · Esc releases it' : 'Capture the mouse · click the game'; };
@@ -43,7 +50,7 @@ function engage(){
     controls.focus();
     controls.lockPointer();
 }
-canvas.addEventListener('pointerdown', event=>{
+canvas.addEventListener('pointerdown', (/** @type {any} */ event)=>{
     if (!locked())
     {
         event.preventDefault();
@@ -61,7 +68,7 @@ capture.addEventListener('click', ()=>{
         engage();
     }
 });
-canvas.addEventListener('keydown', event=>{
+canvas.addEventListener('keydown', /** @type {any} */ (/** @type {any} */ event)=>{
     if (event.code === 'F2' && !event.repeat)
     {
         event.preventDefault();
@@ -91,14 +98,14 @@ async function update(){
         const page = game();
         const frames = page?.presentsNow?.() ?? 0;
         status.textContent = 'OpenGL · Rust/WASM  /  WebGPU   ·   '
-            + (frames ? 'frame ' + frames : 'loading…');
+            + (frames ? 'frame ' + frames : 'loading...');
         if (page?.result)
         {
             status.textContent = page.result.error ?? 'The game has stopped';
             return;
         }
-        const reply = await window.__bottlify__?.debug?.('devices');
-        const report = reply?.devices?.find(d=>d?.rust);
+        const reply = await /** @type {any} */ (window).__bottlify__?.debug?.('devices');
+        const report = reply?.devices?.find((/** @type {any} */ d)=>d?.rust);
         if (!report)
         {
             return;
@@ -126,6 +133,7 @@ async function update(){
 }
 void update();
 
+/** @param {any} request */
 export async function play(request){
     const page = game();
     const visibility = ()=>void fetch('/rust-status', { method: 'POST',
@@ -141,7 +149,7 @@ export async function play(request){
         }
         page.start(request);
     }
-    catch (e){
+    catch (/** @type {any} */ e){
         page.result = { error: e.message };
     }
 }

@@ -24,10 +24,12 @@ for (const volume of [false, true])
     test(method + ' validates inline data and preserves the same region as JS', ()=>{
         const { services } = machine({});
         const root = createDirect3D9({ ...services, backend: undefined, renderedElsewhere: true });
+        /** @type {any} */
         const out = {};
         assert.equal(root.CreateDevice(PARAMETERS, out), 0);
         const device = out.device;
         const make = ()=>{
+            /** @type {any} */
             const result = {};
             const code = volume
                 ? device.CreateVolumeTexture(8, 8, 4, 1, 0, D3DFMT.A8R8G8B8, 2, result)
@@ -37,16 +39,18 @@ for (const volume of [false, true])
             return result.texture;
         };
         const target = make(), control = make();
-        const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+        const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
         assert.equal(core.reset(8, 8), 0);
         assert.ok(core.create_image(17, 8, 8, volume ? 4 : 1, 1, volume ? 4 : 2,
             0, D3DFMT.A8R8G8B8, 2, 0) > 0);
         const head = core.com_changes()/4;
         const slot = commandSlot(method);
+        /** @param {any} coords */
         const record = coords=>[slot, 16+4*coords.length, 123, 1234, ...coords];
         const a = record(volume ? [1, 2, 3, 5, 1, 2] : [1, 2, 3, 5]);
         const b = record(volume ? [2, 0, 7, 3, 0, 3] : [2, 0, 7, 3]);
         const words = new Uint32Array(core.memory.buffer);
+        /** @param {any} data */
         function replay(data){
             words.set(data, core.input()/4);
             words.set([17, 17], core.objects()/4);

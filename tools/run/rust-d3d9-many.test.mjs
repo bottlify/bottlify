@@ -9,38 +9,32 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
+import { D3DRS } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { record, word } from './d3d9-scenes.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
-function setup(t){
+function setup(){
     const { gpu, services } = machine({});
-    const flags = {
-        GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 },
-        GPUBufferUsage: { COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64 },
-        GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 },
-    };
-    for (const key of Object.keys(flags))
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = flags[key];
-            t.after(()=>delete globalThis[key]);
-        }
-    }
     return { calls: gpu.calls, services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
 }
 
+/** @param {import('node:test').TestContext} t */
 function fixture(t){
-    const { gpuDevice, services, calls } = setup(t);
+    const { gpuDevice, services, calls } = setup();
+    /** @type {any[]} */
     const descriptors = [];
     const device = { ...gpuDevice, createSampler: services.createSampler,
+        /** @param {any} descriptor */
         createRenderPipeline(descriptor){
             descriptors.push(descriptor);
             return gpuDevice.createRenderPipeline(descriptor);
         } };
     const p = createProbeSync(device, wasm, 16, 16);
     t.after(()=>p.destroy());
+    /** @param {...any} cmds */
     const batch = (...cmds)=>{
         const commands = [record('SetRenderState', 137, 0), record('BeginScene'),
             ...cmds, record('EndScene')];
@@ -52,13 +46,12 @@ function fixture(t){
     return { p, descriptors, batch, calls };
 }
 
-import { D3DRS } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
-import { record, word } from './d3d9-scenes.mjs';
 
-const state = (key, value)=>record('SetRenderState', D3DRS[key], value);
+/** @param {string} key @param {any} value */
+const state = (key, value)=>record('SetRenderState', /** @type {any} */ (D3DRS)[key], value);
+/** @param {any} bits */
 const mask = bits=>state('CLIPPLANEENABLE', bits);
-const quad = record('DrawPrimitiveUP', 5, 2, 1, 16, ...[-1, 1].flatMap(x=>
-    [-1, 1].flatMap(y=>[word(x), word(y), 0, 0xff002b7f])));
+/** @param {any} stage */
 const code = stage=>stage.module.descriptor.code.replaceAll(/\/\*.*?\*\//gs, '');
 
 for (const clip of [false, true])
@@ -82,22 +75,22 @@ for (const clip of [false, true])
         }
         commands.push(record('SetTexture', 4, 104), draw, record('SetTexture', 4, 0), draw);
         batch(...commands);
-        assert.equal(p.stats.draws,16);
+        assert.equal(p.stats.draws, 16);
         const entries=descriptors.map(d=>d.fragment.entryPoint);
-        assert.deepEqual(entries,['shade2d','shadePair','shadeMany3','shadeMany4','shadeMany5',
-            'shadeMany6','shadeMany7','shadeMany8','shadePair']);
+        assert.deepEqual(entries, ['shade2d', 'shadePair', 'shadeMany3', 'shadeMany4', 'shadeMany5',
+            'shadeMany6', 'shadeMany7', 'shadeMany8', 'shadePair']);
         for (const d of descriptors)
         {
             const many=d.fragment.entryPoint.startsWith('shadeMany');
-            assert.equal(d.vertex.entryPoint,many?'texturedMany':'textured');
-            for (const stage of [d.vertex,d.fragment])
+            assert.equal(d.vertex.entryPoint, many?'texturedMany':'textured');
+            for (const stage of [d.vertex, d.fragment])
             {
                 const text=code(stage);
-                assert.equal(/fn combineMany/.test(text),many);
-                assert.equal(/readState:/.test(text),many);
-                assert.equal(/clip0/.test(text),clip);
+                assert.equal(/fn combineMany/.test(text), many);
+                assert.equal(/readState:/.test(text), many);
+                assert.equal(/clip0/.test(text), clip);
             }
         }
-        assert.equal(p.stats.pipelineHits,7);
+        assert.equal(p.stats.pipelineHits, 7);
     });
 }

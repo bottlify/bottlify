@@ -102,9 +102,11 @@ try
     }
     codes.push('const AUDIT_SHAPE: [(u8,u8); 256] = [' + shapes.join(',') + '];');
     writeFileSync(join(dir, 'codes.rs'), codes.join('\n'));
-    for (const name of ['lib.rs', 'process.rs', 'process-math.rs', 'buffers.rs', 'declarations.rs', 'stages.rs', 'audit.rs',
+    for (const name of ['lib.rs', 'process.rs', 'process-math.rs', 'buffers.rs', 'declarations.rs',
+        'stages.rs', 'audit.rs',
         'textures.rs', 'regions.rs', 'targets.rs', 'bytecode.rs', 'com.rs', 'translate.rs',
-        'blit.wgsl', 'bias.wgsl', 'clip.wgsl', 'fixed.wgsl', 'fog.wgsl', 'srgb.wgsl', 'fixed.rs', 'block.rs'])
+        'blit.wgsl', 'bias.wgsl', 'clip.wgsl', 'fixed.wgsl', 'fog.wgsl', 'srgb.wgsl', 'fixed.rs',
+        'block.rs'])
     {
         writeFileSync(join(dir, name), readFileSync(join(root, name)));
     }
@@ -115,7 +117,8 @@ try
         '-Clto=fat', '-o', 'math.a', 'process-math.rs'], { cwd: dir, stdio: 'inherit' });
     execFileSync('rustc', ['--edition=2021', '--crate-type=cdylib', '--target',
         'wasm32-unknown-unknown', '-Dwarnings', '-Copt-level=3', '-Cpanic=abort', '-Cstrip=symbols',
-        '-Clto=fat', '-Clink-arg=math.a', '-o', 'd3d9.wasm', 'lib.rs'], { cwd: dir, stdio: 'inherit' });
+        '-Clto=fat', '-Clink-arg=math.a', '-o', 'd3d9.wasm', 'lib.rs'],
+    { cwd: dir, stdio: 'inherit' });
     // The guest must receive ProcessVertices bytes synchronously. Ship
     // a separate kernel for lazy instantiation by the recording worker.
     // Keep both builds on precisely the same generated state IDs. Public
@@ -131,7 +134,10 @@ try
     const file = join(root, 'd3d9-record.wasm');
     if (process.argv.includes('--check'))
     {
-        if (!data.equals(readFileSync(file))) throw new Error('D3D9 recorder is stale');
+        if (!data.equals(readFileSync(file)))
+        {
+            throw new Error('D3D9 recorder is stale');
+        }
     }
     else
     {

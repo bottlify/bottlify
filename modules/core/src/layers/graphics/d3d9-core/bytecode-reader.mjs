@@ -4,7 +4,11 @@
  * See LICENSE for details
  */
 
-/** Diagnostic bridge to the existing WGSL translator. No JS bytecode parser. */
+/**
+ * Diagnostic bridge to the existing WGSL translator. No JS bytecode parser.
+ *
+ * @param {any} wasm @param {any} versionOf @param {any} info @param {any} [observe]
+ */
 export function makeReader(wasm, versionOf, info, observe){
     const input = new Uint32Array(wasm.memory.buffer, wasm.input(), wasm.limit());
     const stride = wasm.width();
@@ -13,17 +17,19 @@ export function makeReader(wasm, versionOf, info, observe){
     {
         throw new Error('D3D9 bytecode ABI mismatch');
     }
+    /** @param {number} value */
     function unpack(value){
         const kind = value >>> 27;
         return ((kind & 7) << 28) | ((kind & 24) << 8) | ((value >>> 16) & 2047)
             | ((value & 4095) << 16);
     }
+    /** @param {any} room @param {number} at */
     function operand(room, at){
         const value = rows[at];
         const relative = value & 4096 ? room.operand(unpack(rows[at+1]), null) : null;
         return room.operand(unpack(value), relative);
     }
-    return function read(tokens, room){
+    return function read(/** @type {any} */ tokens, /** @type {any} */ room){
         room.clear();
         const { instructions } = room;
         const version = versionOf(tokens[0]) ?? { kind: 'vertex', major: 0, minor: 0 };

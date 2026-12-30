@@ -13,7 +13,12 @@ import { D3DSWAPEFFECT } from '../../modules/core/src/layers/graphics/d3d9/const
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 
-const ok = hr=>{ if (hr !== 0) throw new Error('D3D9 HRESULT ' + hr); };
+/** @param {any} hr */
+const ok = hr=>{ if (hr !== 0)
+{
+    throw new Error('D3D9 HRESULT ' + hr);
+} };
+/** @param {any} left @param {any} top @param {any} right @param {any} bottom */
 const rect = (left, top, right, bottom)=>({ left, top, right, bottom });
 
 // SM3 forwards a three-component TEXCOORD. Zero alpha takes a distinct
@@ -22,6 +27,7 @@ export const vertex = Uint32Array.of(0xfffe0300,
     0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x80000005, 0x900f0001,
     0x0200001f, 0x80000000, 0xe00f0000, 0x0200001f, 0x80000005, 0xe00f0001,
     0x02000001, 0xe00f0000, 0x90e40000, 0x02000001, 0xe00f0001, 0x90e40001, 0xffff);
+/** @param {boolean} volume */
 export const pixel = (volume, op = 66)=>Uint32Array.of(0xffff0300,
     0x05000051, 0xa00f0000, 0x3f333333, 0x3f4ccccd, 0x3f666666, 0,
     0x0200001f, 0x80000005, volume ? 0x90070000 : 0x90030000,
@@ -31,12 +37,14 @@ export const pixel = (volume, op = 66)=>Uint32Array.of(0xffff0300,
     0x02000001, 0x800f0001, 0xa0e40000, 0x0000002b,
     0x02000001, 0x800f0800, 0x80e40001, 0xffff);
 
+/** @param {any} batchSubmits */
 export async function run(batchSubmits){
     const adapter = await navigator.gpu.requestAdapter();
     const gpu = await adapter.requestDevice({ requiredLimits: gpuLimitsOf(adapter) });
     const module = await WebAssembly.compile(await (await fetch('/d3d9.wasm')).arrayBuffer());
+    /** @type {any[]} */
     const errors = [];
-    gpu.onuncapturederror = e=>errors.push(e.error.message);
+    gpu.onuncapturederror = (/** @type {any} */ e)=>errors.push(e.error.message);
     gpu.pushErrorScope('validation');
     const base = 0x40000000;
     let cursor = base;
@@ -45,29 +53,37 @@ export async function run(batchSubmits){
     const services = { ...deviceRooms(), guest, gpuDevice: gpu,
         backend: createBackend({ device: gpu, queue: gpu.queue, scratches: testScratch,
             now: ()=>performance.now(), presentTo: ()=>{} }),
+        /** @param {number} length */
         allocate(length){
             const at = cursor;
             cursor += length + 256;
-            if (cursor > base + ram.length) throw new Error('D3D9 fixture ran out of memory');
+            if (cursor > base + ram.length)
+            {
+                throw new Error('D3D9 fixture ran out of memory');
+            }
             return at;
         } };
-    const factory = rustFactory(services, (device, w, h, settings)=>
+    const factory = rustFactory(services, (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ settings)=>
         createProbeSync(device, module, w, h, { ...settings, batchSubmits }), ()=>{});
+    /** @type {any} */
     const made = {};
     ok(factory.make(services).CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD,
         backBufferCount: 1, lockableBackBuffer: true,
         backBufferWidth: 64, backBufferHeight: 64, backBufferFormat: 21,
         enableAutoDepthStencil: false }, made));
     const { device } = made;
+    /** @type {any[]} */
     const results = [];
+    /** @param {any} surface @param {number} x @param {number} y */
     const read = async(surface, x, y)=>{
+        /** @type {any} */
         const lock = {};
         ok(await surface.LockRect(lock, rect(x, y, x + 1, y + 1), 0x10));
         const color = new DataView(ram.buffer, lock.pBits - base, 4).getUint32(0, true);
         ok(surface.UnlockRect());
         return color;
     };
-    const render = {}, flat = {}, volume = {}, cube = {}, lock = {};
+    const /** @type {any} */ render = {}, /** @type {any} */ flat = {}, /** @type {any} */ volume = {}, cube = {}, /** @type {any} */ lock = {};
     ok(device.GetRenderTarget(0, render));
     ok(device.CreateTexture(2, 2, 1, 0, 21, 1, flat));
     ok(device.CreateVolumeTexture(2, 2, 2, 1, 0, 21, 1, volume));
@@ -80,7 +96,7 @@ export async function run(batchSubmits){
     ram.fill(0x20, at, at + lock.SlicePitch);
     ram.fill(0x40, at + lock.SlicePitch, at + 2 * lock.SlicePitch);
     ok(volume.texture.UnlockBox(0));
-    const decl = {}, vs = {}, ps2 = {}, ps3 = {};
+    const /** @type {any} */ decl = {}, /** @type {any} */ vs = {}, ps2 = {}, ps3 = {};
     ok(device.SetRenderState(7, 0));
     ok(device.SetRenderState(22, 1));
     ok(device.CreateVertexDeclaration([0, 5].map((Usage, i)=>({
@@ -91,9 +107,12 @@ export async function run(batchSubmits){
     ok(device.CreatePixelShader(pixel(false), ps2));
     ok(device.CreatePixelShader(pixel(true), ps3));
     ok(device.SetSamplerState(0, 5, 2));
+    /** @param {any} n */
     const word = n=>new Uint32Array(Float32Array.of(n).buffer)[0];
+    /** @param {string} name @param {...any} args */
     const record = (name, ...args)=>[commandSlot(name), 8 + args.length * 4, ...args];
-    const check = async(name, source, shader, expected, z = null)=>{
+    /** @param {string} name @param {any} source @param {any} shader @param {number} expected */
+    const check = async(name, source, shader, expected, /** @type {number | null} */ z = null)=>{
         const vertices = [-1, 1].flatMap(x=>[-1, 1].flatMap(y=>
             [x, y, 0.1, (x + 1)/2, (y + 1)/2, z ?? ((x + y + 2)/4)].map(word)));
         const commands = [record('BeginScene'), record('DrawPrimitiveUP', 5, 2, 1, 24, ...vertices),
@@ -102,7 +121,10 @@ export async function run(batchSubmits){
         ok(device.SetTexture(0, source?.texture ?? null));
         ok(device.SetPixelShader(shader.shader));
         const packet = new Uint8Array(Uint32Array.from(commands.flat()).buffer);
-        if (device.commands(packet, []) !== commands.length) throw new Error('Rejected D3D9 packet');
+        if (device.commands(packet, []) !== commands.length)
+        {
+            throw new Error('Rejected D3D9 packet');
+        }
         const value = (await read(render.surface, 32, 32)) & 0xffffff;
         results.push({ name, actual: value.toString(16), expected: expected.toString(16),
             different: Number(value !== expected) });
@@ -121,7 +143,10 @@ export async function run(batchSubmits){
     await check('volume-cross-again', volume, ps2, 0x303030);
     await device.idle();
     const error = await gpu.popErrorScope();
-    if (error || errors.length) throw new Error(error?.message ?? errors[0]);
+    if (error || errors.length)
+    {
+        throw new Error(error?.message ?? errors[0]);
+    }
     const stats = device.diagnostics();
     factory.closeAll();
     gpu.destroy();

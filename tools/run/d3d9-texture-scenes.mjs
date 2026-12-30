@@ -7,6 +7,7 @@
 import { D3DFMT } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { edge, frame, record, word } from './d3d9-scenes.mjs';
 
+/** @param {any} hr */
 function ok(hr){
     if (hr !== 0)
     {
@@ -14,8 +15,10 @@ function ok(hr){
     }
 }
 
+/** @param {any} device @param {Uint8Array} ram @param {number} base @param {any} rust */
 export function textureScenes(device, ram, base, rust){
-    const luma = {}, cube = {}, volume = {}, decl = {}, lock = {};
+    const /** @type {any} */ luma = {}, /** @type {any} */ cube = {},
+        /** @type {any} */ volume = {}, /** @type {any} */ decl = {}, /** @type {any} */ lock = {};
     ok(device.CreateTexture(33, 33, 1, 0, D3DFMT.L8, 1, luma));
     ok(device.CreateCubeTexture(4, 1, 0, D3DFMT.A8R8G8B8, 1, cube));
     ok(device.CreateVolumeTexture(4, 4, 4, 1, 0, D3DFMT.A8R8G8B8, 1, volume));
@@ -63,6 +66,7 @@ export function textureScenes(device, ram, base, rust){
     ok(volume.texture.UnlockBox(0));
     rust.uploadTexture(933, 0, box, lock.RowPitch, 0, lock.SlicePitch);
     const points = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+    /** @param {string} name @param {number} id @param {any} texture @param {any} coords */
     const sample = (name, id, texture, coords, explicit = false)=>{
         const data = points.flatMap(([x, y])=>[x, y, 0.5, ...coords(x, y)].map(word));
         const layout = explicit ? record('SetVertexDeclaration', 934)
@@ -78,7 +82,7 @@ export function textureScenes(device, ram, base, rust){
         ids: explicit ? [934, id, 0] : [id, 0],
         objects: explicit ? [decl.declaration, texture, null] : [texture, null] };
     };
-    const ps1 = {}, ps2 = {};
+    const /** @type {any} */ ps1 = {}, /** @type {any} */ ps2 = {};
     const mov = Uint32Array.of(0xffff0101, 1, 0x800f0000, 0x90e40000, 0xffff);
     const lookup = Uint32Array.of(0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000,
         0x0200001f, 0x90000000, 0xa00f0800,
@@ -98,23 +102,26 @@ export function textureScenes(device, ram, base, rust){
         record('SetTexture', 0, 0), record('SetPixelShader', 0)),
     ids: [936, 931, 0, 0], objects: [ps2.shader, luma.texture, null, null] };
     const inputs = [];
-    for (const [Type, channels] of [
+    for (const [Type, channels] of /** @type {any[][]} */ ([
         [4, [0xff112233]], [8, [0xff332211]],
         [12, [0x22221111, 0xffff3333]], [3, [word(1), word(0), word(0), word(1)]],
-    ])
+    ]))
     {
-        const made = {}, id = 950+Type;
+        const /** @type {any} */ made = {}, id = 950+Type;
         ok(device.CreateVertexDeclaration([0, 10].map((Usage, i)=>({ Stream: 0,
             Offset: i*12, Method: 0, Type: i ? Type : 2, Usage, UsageIndex: 0 })), made));
         rust.createVertexDeclaration(id, new Uint8Array(Uint32Array.of(
-            0, 2, 12 << 16, 0xa0000 | Type).buffer));
-        const data = points.flatMap(([x, y])=>[word(x), word(y), word(0.5), ...channels]);
+            0, 2, 12 << 16, 0xa0000 | /** @type {any} */ (Type)).buffer));
+        const data =
+            points.flatMap(
+                ([x, y])=>[word(x), word(y), word(0.5), .../** @type {any} */ (channels)]);
         inputs.push({ ...frame('fixed-color-' + Type, record('SetVertexDeclaration', id),
             record('DrawPrimitiveUP', 5, 2, 1, data.length, ...data)),
         ids: [id], objects: [made.declaration] });
     }
+    /** @param {number} id @param {number} format @param {any} pixel */
     const map = (id, format, pixel)=>{
-        const made = {}, rect = {};
+        const /** @type {any} */ made = {}, /** @type {any} */ rect = {};
         ok(device.CreateTexture(2, 2, 1, 0, format, 1, made));
         ok(made.texture.LockRect(0, rect));
         const values = new Uint8Array(rect.Pitch*2);
@@ -130,9 +137,11 @@ export function textureScenes(device, ram, base, rust){
     };
     const du = map(971, D3DFMT.V8U8, ()=>[64, 0]);
     const lum = map(972, D3DFMT.L6V5U5, ()=>[0, 0x40]);
-    const rgb = map(973, D3DFMT.A8R8G8B8, i=>[40, 100+i*30, 200-i*30, 255]);
+    const rgb = map(973, D3DFMT.A8R8G8B8, (/** @type {any} */ i)=>[40, 100+i*30, 200-i*30, 255]);
     const pair = points.flatMap(([x, y])=>[x, y, 0.5, 0.125, 0.25, 0.625, 0.375].map(word));
+    /** @param {number} i @param {number} k @param {number} v */
     const stage = (i, k, v)=>record('SetTextureStageState', i, k, v);
+    /** @param {any} op @param {any} texture @param {number} id */
     function bump(op, texture, id){
         return { ...frame('bump-'+op, record('SetFVF', 0x202),
             record('SetTexture', 0, id), record('SetTexture', 1, 973),
@@ -143,13 +152,16 @@ export function textureScenes(device, ram, base, rust){
             stage(1, 1, 1), stage(0, 1, 4), record('SetTexture', 0, 0), record('SetTexture', 1, 0)),
         ids: [id, 973, 0, 0], objects: [texture, rgb, null, null] };
     }
+    /** @param {any} slot */
     const lone = slot=>({ ...frame('fixed-only-slot-'+slot, record('SetFVF', 0x202),
         record('SetTexture', slot, 973), stage(0, 1, 2), stage(1, 1, 4),
         stage(1-slot, 2, 6), stage(1-slot, 32, 0xffc08060), stage(1, 11, 1),
         record('DrawPrimitiveUP', 5, 2, 1, 28, ...pair),
         stage(1-slot, 2, 2), stage(1-slot, 32, 0), stage(1, 1, 1), stage(0, 1, 4),
         record('SetTexture', slot, 0)), ids: [973, 0], objects: [rgb, null] });
+    /** @param {number} key @param {number} value */
     const rs = (key, value)=>record('SetRenderState', key, value);
+    /** @param {any} size */
     const point = size=>record('DrawPrimitiveUP', 1, 1, 1, 16, 0, 0, word(0.5), word(size));
     const perVertex = frame('point-psize', record('SetFVF', 0x22), point(23));
     const scaled = frame('point-scaled', record('SetFVF', 0x22),
@@ -162,9 +174,11 @@ export function textureScenes(device, ram, base, rust){
     const vs = Uint32Array.of(0xfffe0101, 0x1f, 0x80000000, 0x900f0000,
         0x1f, 0x80000005, 0x900f0001, 1, 0xc00f0000, 0x90e40000,
         1, 0xe00f0000, 0x90e40001, 0xffff);
+    /** @type {any} */
     const shader = {};
     ok(device.CreateVertexShader(vs, shader));
     rust.createVertexShader(974, vs);
+    /** @param {any} useSprite */
     function reverse(useSprite){
         const draw = useSprite
             ? record('DrawPrimitiveUP', 1, 1, 1, 20, 0, 0, word(0.5), 0, 0)
@@ -185,7 +199,7 @@ export function textureScenes(device, ram, base, rust){
         0x03000002, 0x800f0000, 0x80e40000, 0xa0e40001, 39,
         42, 0x02000001, 0x800f0000, 0xa0e40002, 43,
         0x02000001, 0x800f0800, 0x80e40000, 0xffff);
-    const loop = {}, branch = {};
+    const /** @type {any} */ loop = {}, /** @type {any} */ branch = {};
     ok(device.CreateVertexShader(loopVS, loop));
     ok(device.CreatePixelShader(branchPS, branch));
     rust.createVertexShader(975, loopVS);
@@ -198,13 +212,14 @@ export function textureScenes(device, ram, base, rust){
         record('SetVertexShaderConstantF', 8, 1, 1, word(0.75), 0, 0, 0),
         record('SetVertexShaderConstantF', 11, 1, 1, 0, word(0.25), 0, 0), draw,
         record('SetVertexShader', 0)), ids: [975, 0], objects: [loop.shader, null] };
+    /** @param {any} b */
     const branchFrame = b=>({ ...frame('ps-if-rep-' + b, record('SetFVF', 2),
         record('SetPixelShader', 976), record('SetPixelShaderConstantI', 15, 1, 1, 3, 0, 0, 0),
         record('SetPixelShaderConstantB', 15, 1, 1, b),
         record('SetPixelShaderConstantF', 0, 1, 3,
             0, 0, 0, word(1), word(0.25), 0, 0, 0, 0, word(1), 0, word(1)),
         draw, record('SetPixelShader', 0)), ids: [976, 0], objects: [branch.shader, null] });
-    const sign = {}, gradients = {};
+    const /** @type {any} */ sign = {}, /** @type {any} */ gradients = {};
     const sgnVS = Uint32Array.of(0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000,
         0x05000051, 0xa00f0000, word(-0.5), 0, word(0.5), word(12),
         0x05000051, 0xa00f0001, word(1.5), 0, 0, 0,
@@ -226,12 +241,14 @@ export function textureScenes(device, ram, base, rust){
         record('DrawPrimitiveUP', 5, 2, 1, 20, ...uv),
         record('SetTexture', 0, 0), record('SetPixelShader', 0)),
     ids: [978, 973, 0, 0], objects: [gradients.shader, rgb, null, null] };
+    /** @param {boolean} twice */
     function legacyBump(twice){
         const id = twice ? 980 : 979;
         const code = Uint32Array.of(twice ? 0xffff0103 : 0xffff0101, 66, 0xb00f0000,
             67, 0xb00f0001, 0xb0e40000,
             ...twice ? [66, 0xb00f0002, 67, 0xb00f0003, 0xb0e40002,
                 2, 0x800f0000, 0xb0e40001, 0xb0e40003] : [1, 0x800f0000, 0xb0e40001], 65535);
+        /** @type {any} */
         const made = {};
         ok(device.CreatePixelShader(code, made));
         rust.createPixelShader(id, code);
@@ -251,36 +268,38 @@ export function textureScenes(device, ram, base, rust){
     }
     // Legacy dependent reads. Keep UV0 inside the top-left texel so the
     // signed expansion and the matrix must move the read to another texel.
-    function matrixRead([op, center]){
+    function matrixRead(/** @type {any} */ [op, center]){
         const id = 1100 + op;
         const wide = op !== 72;
-        const stage = wide ? 3 : 2;
+        const which = wide ? 3 : 2;
         const src = wide ? 0xb0e40000 : 0xb4e40000;
         const code = Uint32Array.of(wide ? 0xffff0102 : 0xffff0101, 66, 0xb00f0000,
             wide ? 73 : 71, 0xb00f0001, src, ...wide ? [73, 0xb00f0002, src] : [],
-            op, 0xb00f0000 + stage, src, ...op === 76 ? [0xa0e40002] : [],
-            1, 0x800f0000, 0xb0e40000 + stage, 65535);
+            op, 0xb00f0000 + which, src, ...op === 76 ? [0xa0e40002] : [],
+            1, 0x800f0000, 0xb0e40000 + which, 65535);
+        /** @type {any} */
         const made = {};
         ok(device.CreatePixelShader(code, made));
         rust.createPixelShader(id, code);
         const rows = wide ? [0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1] : [1.25, 0, 0, -1];
         const data = points.flatMap(([x, y])=>[x, y, 0.1, 0.25, 0.25, ...rows].map(word));
-        const sampled = op !== 86;
+        const held = op !== 86;
         return { ...frame('ps1-matrix-' + op, record('SetFVF', wide ? 0xa80402 : 0x302),
             record('SetPixelShader', id), record('SetTexture', 0, 973),
-            ...sampled ? [record('SetTexture', stage, 973)] : [],
+            ...held ? [record('SetTexture', which, 973)] : [],
             ...op === 76 ? [record('SetPixelShaderConstantF', 2, 1, 1, 0, word(1), 0, 0)] : [],
             record('DrawPrimitiveUP', 5, 2, 1, data.length, ...data),
-            ...sampled ? [record('SetTexture', stage, 0)] : [],
+            ...held ? [record('SetTexture', which, 0)] : [],
             record('SetTexture', 0, 0), record('SetPixelShader', 0)),
-        center, ids: [id, 973, ...sampled ? [973, 0] : [], 0, 0],
-        objects: [made.shader, rgb, ...sampled ? [rgb, null] : [], null, null] };
+        center, ids: [id, 973, ...held ? [973, 0] : [], 0, 0],
+        objects: [made.shader, rgb, ...held ? [rgb, null] : [], null, null] };
     }
     // Scale and bias after a swizzle so negative values survive UNORM conversion.
     const modifiers = [2, 3, 4, 5, 6, 7, 8].map(mode=>{
         const id = 1200 + mode;
         const code = Uint32Array.of(0xffff0103, 66, 0xb00f0000,
             4, 0x800f0000, 0xb0c60000 + mode * 0x1000000, 0xa0e40000, 0xa0e40001, 65535);
+        /** @type {any} */
         const made = {};
         ok(device.CreatePixelShader(code, made));
         rust.createPixelShader(id, code);
@@ -293,14 +312,19 @@ export function textureScenes(device, ram, base, rust){
             record('SetTexture', 0, 0), record('SetPixelShader', 0)),
         ids: [id, 973, 0, 0], objects: [made.shader, rgb, null, null] };
     });
-    // One negative component in each viewport, from x at top left to w
-    // at bottom right. Green means a surviving fragment, blue a discard.
+    /**
+     * One negative component in each viewport, from x at top left to w
+     * at bottom right. Green means a surviving fragment, blue a discard.
+     *
+     * @param {any} major @param {any} mask
+     */
     function killMask(major, mask){
         const id = 1300 + major * 16 + mask;
         const code = Uint32Array.of(0xffff0000 + (major << 8),
             0x02000001, 0x800f0000, 0xa0e40000,
             0x01000041, 0x80000000 + (mask << 16),
             0x02000001, 0x800f0800, 0xa0e40001, 65535);
+        /** @type {any} */
         const made = {};
         ok(device.CreatePixelShader(code, made));
         rust.createPixelShader(id, code);
@@ -311,7 +335,8 @@ export function textureScenes(device, ram, base, rust){
             values[i] = -1;
             return { x, y, commands: [
                 record('SetViewport', 1, x, y, half, half, 0, word(1)),
-                record('SetPixelShaderConstantF', 0, 1, 2, ...values.map(word), 0, word(1), 0, word(1)),
+                record('SetPixelShaderConstantF', 0, 1, 2, ...values.map(word), 0, word(1), 0,
+                    word(1)),
                 draw,
             ], rgba: mask & (1 << i) ? [0, 0, 255, 255] : [0, 255, 0, 255] };
         });
@@ -323,12 +348,14 @@ export function textureScenes(device, ram, base, rust){
     }
     // Two rows use only the red channel of the same sampled texel.
     // The second draw at z=0.5 must pass only for a far depth, including w=0.
+    /** @type {any} */
     const zPair = {};
     const zCode = Uint32Array.of(0xffff0103, 66, 0xb00f0000,
         71, 0xb00f0001, 0xb0e40000, 84, 0xb00f0002, 0xb0e40000,
         1, 0x800f0000, 0xa0e40000, 65535);
     ok(device.CreatePixelShader(zCode, zPair));
     rust.createPixelShader(1400, zCode);
+    /** @param {any} z @param {any} w */
     function matrixDepth(z, w){
         const data = points.flatMap(([x, y])=>[x, y, 0.1, 0.25, 0.25, z, 0, w, 0].map(word));
         return { ...frame('ps13-matrix-depth-' + z + '-' + w,
@@ -343,11 +370,13 @@ export function textureScenes(device, ram, base, rust){
     // mixed draw reads a different s0 in the fragment stage.
     const yellow = map(1500, D3DFMT.A8R8G8B8, ()=>[0, 255, 255, 0]);
     const cyan = map(1501, D3DFMT.A8R8G8B8, ()=>[255, 255, 0, 255]);
+    /** @type {any} */
     const vtfDecl = {};
     ok(device.CreateVertexDeclaration([{ Stream: 0, Offset: 0, Method: 0, Type: 2,
         Usage: 0, UsageIndex: 0 }], vtfDecl));
     rust.createVertexDeclaration(1502, new Uint8Array(Uint32Array.of(0, 2).buffer));
     const vtfVertex = [0, 1, 2, 3].map(n=>{
+        /** @type {any} */
         const made = {};
         const code = Uint32Array.of(0xfffe0300, 0x05000051, 0xa00f0000, 0, 0, 0, 0,
             0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x90000000, 0xa00f0800 + n,
@@ -359,6 +388,7 @@ export function textureScenes(device, ram, base, rust){
         return made.shader;
     });
     const vtfPixel = [0, 1].map(mixed=>{
+        /** @type {any} */
         const made = {};
         const code = Uint32Array.of(0xffff0300, 0x0200001f, 0x8000000a, 0x900f0000,
             ...mixed ? [0x0200001f, 0x90000000, 0xa00f0800,
@@ -370,6 +400,7 @@ export function textureScenes(device, ram, base, rust){
         rust.createPixelShader(1520 + mixed, code);
         return made.shader;
     });
+    /** @param {any} n @param {any} second @param {any} mixed */
     function vertexFetch(n, second, mixed){
         const id = 1500 + second;
         return { ...frame('vs-texldl-' + n + '-' + second + '-' + mixed,
@@ -383,7 +414,7 @@ export function textureScenes(device, ram, base, rust){
             ...mixed ? [rgb, null] : [], null, null, null],
         center: mixed ? [0, 100, 40, 255] : second ? [0, 255, 255, 255] : [255, 255, 0, 0] };
     }
-    const depth = {}, depthPS = Uint32Array.of(0xffff0104,
+    const /** @type {any} */ depth = {}, depthPS = Uint32Array.of(0xffff0104,
         81, 0xa00f0001, 0, 0, word(1), word(1), 1, 0x800f0005, 0xa0e40000, 0xfffd,
         87, 0x800f0005, 1, 0x800f0000, 0xa0e40001, 0xffff);
     ok(device.CreatePixelShader(depthPS, depth));
@@ -393,6 +424,7 @@ export function textureScenes(device, ram, base, rust){
         record('SetPixelShaderConstantF', 0, 1, 1, word(0.25), word(1), 0, 0),
         draw, record('SetPixelShader', 0), draw),
     ids: [981, 0], objects: [depth.shader, null] };
+    /** @type {any} */
     const pre = {};
     ok(device.CreateVertexDeclaration([9, 1, 12].map((Usage, i)=>({ Stream: 0,
         Offset: i*16, Method: 0, Type: 3, Usage, UsageIndex: 0 })), pre));
@@ -401,7 +433,7 @@ export function textureScenes(device, ram, base, rust){
     const preData = points.flatMap(([x, y])=>[64+x*48, 64+y*48, 0.5, 1,
         0.25, 0.5, 0.75, 1, 0.5, 0.25, 0.75, 1].map(word));
     const preFrames = [1, 12, 6].map((usage, i)=>{
-        const id = 983+i, made = {};
+        const id = 983+i, /** @type {any} */ made = {};
         const code = Uint32Array.of(0xffff0300, 0x0200001f, 0x80000000 | usage,
             0x900f0000, 0x02000001, 0x800f0800, 0x90e40000, 0xffff);
         ok(device.CreatePixelShader(code, made));
@@ -411,6 +443,7 @@ export function textureScenes(device, ram, base, rust){
             record('SetPixelShader', 0)),
         ids: [982, id, 0], objects: [pre.declaration, made.shader, null] };
     });
+    /** @type {any} */
     const nonFinite = {};
     const defPS = Uint32Array.of(0xffff0300,
         0x05000051, 0xa00f0000, 0x7fc00000, 0xff800000, 0x7f800000, word(0.75),
@@ -420,6 +453,7 @@ export function textureScenes(device, ram, base, rust){
     const defFrame = { ...frame('nonfinite-def', record('SetFVF', 2),
         record('SetPixelShader', 986), draw, record('SetPixelShader', 0)),
     ids: [986, 0], objects: [nonFinite.shader, null] };
+    /** @type {any} */
     const pred = {};
     const predPS = Uint32Array.of(0xffff0300,
         0x05000030, 0xf00f0000, 3, 0, 0, 0,
@@ -438,7 +472,8 @@ export function textureScenes(device, ram, base, rust){
     ids: [987, 0], objects: [pred.shader, null] };
     const comparisons = [false, true].map((same, i)=>{
         const id = 988 + i;
-        const shader = {};
+        /** @type {any} */
+        const made = {};
         // IFC compares c0.z and c1.y. BREAKC uses r0.r and c1.w after an add.
         const words = Uint32Array.of(0xffff0300,
             0x05000030, 0xf00f0000, 3, 0, 0, 0,
@@ -449,26 +484,27 @@ export function textureScenes(device, ram, base, rust){
             0x03000002, 0x800f0000, 0x80e40000, 0xa0e40004,
             0x0203002d, 0x80000000, 0xa0ff0001, 39,
             0x02000001, 0x800f0800, 0x80e40000, 0xffff);
-        ok(device.CreatePixelShader(words, shader));
+        ok(device.CreatePixelShader(words, made));
         rust.createPixelShader(id, words);
         return { ...frame('ifc-ne-breakc-ge-' + (same ? 'equal' : 'different'), record('SetFVF', 2),
             record('SetPixelShader', id), record('SetPixelShaderConstantF', 0, 1, 5,
                 ...[0, 1, same ? 1 : 0, 0, 0, 1, 0, 0.5,
                     0.25, 0.25, 0, 1, 0, 0, 0.5, 1, 0.25, 0.125, 0, 0].map(word)),
             draw, record('SetPixelShader', 0)),
-        ids: [id, 0], objects: [shader.shader, null] };
+        ids: [id, 0], objects: [made.shader, null] };
     });
     // Read back RT1, including a draw that must leave the entire attachment alone.
-    const extra = {}, back = {};
+    const /** @type {any} */ extra = {}, /** @type {any} */ back = {};
     ok(device.GetRenderTarget(0, back));
     ok(device.CreateRenderTarget(edge, edge, D3DFMT.A8R8G8B8, false, extra));
     rust.createRenderTarget(990, edge, edge, D3DFMT.A8R8G8B8);
     const mrt = [[0], [1], [0, 1], [1]].map((outputs, i)=>{
         const id = 991 + i;
-        const shader = {};
+        /** @type {any} */
+        const made = {};
         const words = Uint32Array.of(0xffff0300,
             ...outputs.flatMap(n=>[0x02000001, 0x800f0800 + n, 0xa0e40000 + n]), 0xffff);
-        ok(device.CreatePixelShader(words, shader));
+        ok(device.CreatePixelShader(words, made));
         rust.createPixelShader(id, words);
         return { ...frame('mrt-read-1-shader-' + outputs.join('-') + (i === 3 ? '-default' : ''),
             record('SetFVF', 2),
@@ -479,49 +515,57 @@ export function textureScenes(device, ram, base, rust){
             record('StretchRect', 990, 1, 701, 1, 1, 0, 0, edge, edge, 0, 0, edge, edge)),
         center: outputs.includes(1) ? [0, 255, 0, 255] : [0, 0, 255, 255],
         ids: [990, id, 0, 0, 990, 701],
-        objects: [extra.surface, shader.shader, null, null, extra.surface, back.surface],
+        objects: [extra.surface, made.shader, null, null, extra.surface, back.surface],
         prepare: ()=>{
             ok(device.ColorFill(extra.surface, null, 0xff0000ff));
             rust.colorFill(990, null, 0xff0000ff);
         } };
     });
-    const atiCube={}, atiVolume={}, atiFlat={};
-    const data=Uint8Array.of(17,17,0,0,0,0,0,0,1,243,36,73,146,36,73,146);
+    const /** @type {any} */ atiCube={}, /** @type {any} */ atiVolume={},
+        /** @type {any} */ atiFlat={};
+    const data=Uint8Array.of(17, 17, 0, 0, 0, 0, 0, 0, 1, 243, 36, 73, 146, 36, 73, 146);
     const atiScenes=[];
-    ok(device.CreateTexture(4,4,1,0,D3DFMT.ATI2,1,atiFlat));
-    rust.createTexture(8354,4,4,1,0,D3DFMT.ATI2,1);
-    ok(atiFlat.texture.LockRect(0,lock));
-    ram.set(data,lock.pBits-base);
+    ok(device.CreateTexture(4, 4, 1, 0, D3DFMT.ATI2, 1, atiFlat));
+    rust.createTexture(8354, 4, 4, 1, 0, D3DFMT.ATI2, 1);
+    ok(atiFlat.texture.LockRect(0, lock));
+    ram.set(data, lock.pBits-base);
     ok(atiFlat.texture.UnlockRect(0));
-    rust.uploadTexture(8354,0,data,16);
-    atiScenes.push(sample('fixed-ati2-2d',8354,atiFlat.texture,()=>[.5,.5]));
-    if(device.CreateCubeTexture(4,1,0,D3DFMT.ATI2,1,atiCube)===0){
-        rust.createCubeTexture(8355,4,1,0,D3DFMT.ATI2,1);
-        for(let face=0;face<6;face++){
-            ok(atiCube.texture.LockCubeRect(face,0,lock));
-            ram.set(data,lock.pBits-base);
-            ok(atiCube.texture.UnlockCubeRect(face,0));
-            rust.uploadTexture(8355,0,data,16,face);
+    rust.uploadTexture(8354, 0, data, 16);
+    atiScenes.push(sample('fixed-ati2-2d', 8354, atiFlat.texture, ()=>[.5, .5]));
+    if (device.CreateCubeTexture(4, 1, 0, D3DFMT.ATI2, 1, atiCube)===0)
+    {
+        rust.createCubeTexture(8355, 4, 1, 0, D3DFMT.ATI2, 1);
+        for (let face=0;face<6;face++)
+        {
+            ok(atiCube.texture.LockCubeRect(face, 0, lock));
+            ram.set(data, lock.pBits-base);
+            ok(atiCube.texture.UnlockCubeRect(face, 0));
+            rust.uploadTexture(8355, 0, data, 16, face);
         }
-        atiScenes.push(sample('fixed-ati2-cube',8355,atiCube.texture,()=>[.1,-1,.4],true));
+        atiScenes.push(sample('fixed-ati2-cube', 8355, atiCube.texture, ()=>[.1, -1, .4], true));
     }
-    if(device.CreateVolumeTexture(4,4,4,1,0,D3DFMT.ATI2,1,atiVolume)===0){
-        rust.createVolumeTexture(8356,4,4,4,1,0,D3DFMT.ATI2,1);
-        ok(atiVolume.texture.LockBox(0,lock));
+    if (device.CreateVolumeTexture(4, 4, 4, 1, 0, D3DFMT.ATI2, 1, atiVolume)===0)
+    {
+        rust.createVolumeTexture(8356, 4, 4, 4, 1, 0, D3DFMT.ATI2, 1);
+        ok(atiVolume.texture.LockBox(0, lock));
         const values=new Uint8Array(64);
-        for(let i=0;i<4;i++)values.set(data,16*i);
-        ram.set(values,lock.pBits-base);
+        for (let i=0;i<4;i++)values.set(data, 16*i);
+        ram.set(values, lock.pBits-base);
         ok(atiVolume.texture.UnlockBox(0));
-        rust.uploadTexture(8356,0,values,16,0,16);
-        atiScenes.push(sample('fixed-ati2-volume',8356,atiVolume.texture,()=>[.125,.375,.625]));
+        rust.uploadTexture(8356, 0, values, 16, 0, 16);
+        atiScenes.push(
+            sample('fixed-ati2-volume', 8356, atiVolume.texture, ()=>[.125, .375, .625]));
     }
-    return [...atiScenes,sample('fixed-33x33-L8', 931, luma.texture, (x, y)=>[(x+1)*0.5, (y+1)*0.5]),
+    return [...atiScenes,
+        sample('fixed-33x33-L8', 931, luma.texture,
+            (/** @type {number} */ x, /** @type {number} */ y)=>[(x+1)*0.5, (y+1)*0.5]),
         sample('fixed-cube-float3', 932, cube.texture, ()=>[0.1, -1, 0.4], true),
         sample('fixed-volume-slice2', 933, volume.texture, ()=>[0.125, 0.375, 0.625]),
         color, sampled, ...inputs, lone(0), lone(1), bump(22, du, 971), bump(23, lum, 972),
         perVertex, scaled, sprite, reverse(false), reverse(true),
         signedStep, branchFrame(0), branchFrame(1), signed, grad,
-        legacyBump(false), legacyBump(true), depthFrame, ...preFrames, defFrame, predFrame, ...comparisons, ...mrt,
+        legacyBump(false), legacyBump(true), depthFrame, ...preFrames, defFrame, predFrame,
+        ...comparisons, ...mrt,
         ...[[72, [170, 130, 40, 255]], [74, [140, 160, 40, 255]],
             [76, [110, 190, 40, 255]], [77, [200, 100, 40, 255]],
             [86, [100, 200, 40, 255]]].map(matrixRead), ...modifiers,

@@ -2009,7 +2009,10 @@ export function createShadow(deps){
             if (address !== 0)
             {
                 guest.fill(address, 0, SHADOW.SIZE);
-                if (hostDraws) guest.set32(address + SHADOW.FLAGS, FLAG_DRAW_STALE);
+                if (hostDraws)
+                {
+                    guest.set32(address + SHADOW.FLAGS, FLAG_DRAW_STALE);
+                }
                 mirrorCreation();
                 mirror();
                 // Pages of its own, as the block's are: the routines write it

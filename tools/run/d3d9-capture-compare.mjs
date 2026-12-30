@@ -25,11 +25,16 @@ if (!capture || !(frame > 0) || !Number.isSafeInteger(frame))
 {
     throw new Error('Expected file.gz and a positive Present number');
 }
+/** @param {any} path */
 const here = path=>fileURLToPath(new URL(path, import.meta.url));
 const core = '../../modules/core/src/layers/graphics/d3d9-core/';
-// A recorded batch runs on the keeper's own thread. Give each played root
-// an owner on that run's Cellar, just as a live root owns its texel space.
-// Without a cache, replay substitutes zeros for every ordered mip upload.
+/**
+ * A recorded batch runs on the keeper's own thread. Give each played root
+ * an owner on that run's Cellar, just as a live root owns its texel space.
+ * Without a cache, replay substitutes zeros for every ordered mip upload.
+ *
+ * @param {string} contents @param {string} before @param {string} after
+ */
 function replaceHook(contents, before, after){
     if (!contents.includes(before))
     {
@@ -38,9 +43,10 @@ function replaceHook(contents, before, after){
     return contents.replace(before, after);
 }
 
+/** @param {boolean} rust */
 async function bundle(rust){
-    const hooks = { name: 'capture', setup(builder){
-        builder.onLoad({ filter: /\/(graphics-play\.mjs|layers\/graphics\/.*\.m?js)$/ }, ({ path })=>{
+    const hooks = { name: 'capture', setup(/** @type {any} */ builder){
+        builder.onLoad({ filter: /\/(graphics-play\.mjs|layers\/graphics\/.*\.m?js)$/ }, (/** @type {any} */ { path })=>{
             let contents = readFileSync(path, 'utf8');
             if (path.endsWith('/graphics-play.mjs'))
             {
@@ -102,14 +108,17 @@ async function bundle(rust){
     return built.outputFiles[0].contents;
 }
 const source = '/' + crypto.randomUUID();
-const files = new Map([
+/** @type {Map<string, any[]>} */
+const files = new Map(/** @type {[string, any[]][]} */ ([
     ['/', ['text/html', '<!doctype html><title>D3D9 capture</title><body>']],
     ['/js.js', ['text/javascript', await bundle(false)]],
     ['/rust.js', ['text/javascript', await bundle(true)]],
     ...['d3d9.wasm', 'bytecode-probe.wasm'].map(name=>[
         '/' + name, ['application/wasm', readFileSync(here(core + name))]]),
-]);
-const server = createServer((request, response)=>{
+]));
+/** @type {any} */
+const server = createServer((/** @type {any} */ request, response)=>{
+    /** @type {any} */
     const file = files.get(request.url);
     const stream = request.url === source && request.headers['sec-fetch-site'] === 'same-origin';
     if (!file && !stream)
@@ -131,7 +140,9 @@ const server = createServer((request, response)=>{
         response.end(file[1]);
     }
 });
+/** @param {any} args */
 async function compare(args){
+    /** @param {string} name */
     function play(name){
         const thread = new Worker('/'+name+'.js', { type: 'module' });
         return new Promise((resolve, reject)=>{
@@ -144,6 +155,7 @@ async function compare(args){
     if (!args.reference)
     {
         const { pixels, ...js } = await play('js');
+        /** @type {any} */
         const reader = new FileReader();
         const raw = await new Promise((resolve, reject)=>{
             reader.onload = ()=>resolve(reader.result.split(',')[1]);
@@ -176,6 +188,7 @@ async function compare(args){
         a[i+3] = b[i+3] = 255;
     }
     const canvas = new OffscreenCanvas(width*2, height);
+    /** @type {any} */
     const ctx = canvas.getContext('2d');
     for (const [i, pixels] of [a, b].entries())
     {
@@ -183,6 +196,7 @@ async function compare(args){
         ctx.putImageData(new ImageData(data, width, height), width*i, 0);
     }
     const image = await canvas.convertToBlob();
+    /** @type {any} */
     const reader = new FileReader();
     const preview = await new Promise(resolve=>{
         reader.onload = ()=>resolve(reader.result.split(',')[1]);
@@ -191,8 +205,12 @@ async function compare(args){
     return { rust, pixels: width*height, different, rgb, max,
         mae: sum/(3*width*height), histogram: [...histogram.subarray(0, max+1)], preview };
 }
-// Each replay maps large guest windows. Terminating a worker does not
-// guarantee Chrome has reclaimed them before the next allocation.
+/**
+ * Each replay maps large guest windows. Terminating a worker does not
+ * guarantee Chrome has reclaimed them before the next allocation.
+ *
+ * @param {string} url @param {any} [extra]
+ */
 async function replay(url, extra){
     const browser = await launchWithGpu({ headed: false, hardware: true });
     const cdp = new CdpEndpoint(browser.browserWs);

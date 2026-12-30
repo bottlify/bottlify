@@ -11,25 +11,31 @@ import { record, word } from './d3d9-scenes.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
+/** @param {number} stage @param {number} key @param {number} value */
 const state = (stage, key, value)=>record('SetTextureStageState', stage, key, value);
+/** @param {number} stage @param {number} id */
 const texture = (stage, id)=>record('SetTexture', stage, id);
 const draw = record('DrawPrimitiveUP', 5, 2, 1, 16, ...[-1, 1].flatMap(x=>
     [-1, 1].flatMap(y=>[word(x), word(y), word(0.1), 0x80ffff02])));
+/** @param {number} i @param {number} color */
 const constant = (i, color)=>[state(i, 1, 2), state(i, 2, 6), state(i, 32, color)];
 const header = [record('SetFVF', 0x42), record('SetRenderState', 137, 0), record('BeginScene')];
 const start = 128 + 8*4 + 8*16;
 
+/** @param {...any} calls */
 function run(...calls){
     const records = [...header, ...calls, record('EndScene')];
+    /** @type {any[]} */
     const draws = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>{}]));
-    gpu.draw = (...args)=>{
+    gpu.draw = (/** @type {any[]} */ ...args)=>{
         const buffer = core.memory.buffer;
         const values = new Uint32Array(buffer, core.input() + args[6], start+56);
         const bindings = new Uint32Array(buffer, args[19], 112);
-        draws.push({ bank: values.slice(), ids: bindings.slice(5, 13), bits: bindings.slice(25, 33) });
+        draws.push(
+            { bank: values.slice(), ids: bindings.slice(5, 13), bits: bindings.slice(25, 33) });
     };
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(64, 64), 0);
     for (const [id, format] of [[11, 60], [12, 21], [13, 21]])
     {
@@ -66,10 +72,10 @@ test('the eighth constant is dynamic and the first disabled stage ends a chain',
 
 test('late texture and sampler updates remap per draw without changing the saved stage', ()=>{
     const calls = Array.from({ length: 5 }, (_, i)=>constant(i, 0)).flat();
-    const [a,b,c,d] = run(...calls, texture(4, 12), state(4, 2, 2), draw,
+    const [a, b, c, d] = run(...calls, texture(4, 12), state(4, 2, 2), draw,
         texture(4, 13), draw, record('SetSamplerState', 4, 1, 3), draw,
         texture(1, 11), draw);
-    assert.deepEqual([a,b,c,d].map(item=>item.ids[0]), [12, 13, 13, 11]);
+    assert.deepEqual([a, b, c, d].map(item=>item.ids[0]), [12, 13, 13, 11]);
     assert.equal(c.bits[0] & 3, 3);
     assert.equal(d.ids[1], 13);
     assert.equal(d.bits[1] & 3, 3);

@@ -56,8 +56,9 @@ function context(){
     const writes = [];
     const draws = [];
     const wasm = new WebAssembly.Instance(module, { env: {
-        memory, __indirect_function_table: new WebAssembly.Table({initial:16, element:'anyfunc'}),
-            __memory_base: base, __table_base: 0,
+        memory, __indirect_function_table: new WebAssembly.Table(
+            { initial: 16, element: 'anyfunc' }),
+        __memory_base: base, __table_base: 0,
         __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, state),
         emit(op, address, count, size){
             events.push(op);
@@ -235,8 +236,9 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
     const keep = playedKeep({}, ()=>false);
     const packets = new Uint32Array(memory.buffer);
     const wasm = new WebAssembly.Instance(module, { env: {
-        memory, __indirect_function_table: new WebAssembly.Table({initial:16, element:'anyfunc'}),
-            __memory_base: 0, __table_base: 0,
+        memory, __indirect_function_table: new WebAssembly.Table(
+            { initial: 16, element: 'anyfunc' }),
+        __memory_base: 0, __table_base: 0,
         __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, 65536),
         emit(op, address, length, mode){
             return target.issue(op, packets, address >>> 2, length, mode);
@@ -402,29 +404,31 @@ test('GPU arenas replay retained index bytes after growth and reuse storage on w
 });
 
 test('GPU arenas reclaim a private u16 suffix after submit and overwrite stale draws', ()=>{
-    for(const inThread of [false,true]){
+    for (const inThread of [false, true])
+    {
         const { play, target, fake, state } = sink(undefined, true, inThread);
         const count = 24576;
         const pack = offset=>{
             const values = new Uint16Array(count);
-            for(let i=0;i<values.length;i++)values[i]=(i+offset)%3;
+            for (let i = 0;i<values.length;i++)values[i] = (i+offset)%3;
             return record('glDrawElements', GL.TRIANGLES, count, GL.UNSIGNED_SHORT, 0,
                 ...new Uint32Array(values.buffer));
         };
-        const passes = [0,1,2].map(pack);
-        for(let i=0;i<24;i++)assert.equal(play(0, passes[i%3], record(1005)), 2);
+        const passes = [0, 1, 2].map(pack);
+        for (let i = 0;i<24;i++)assert.equal(play(0, passes[i%3], record(1005)), 2);
         const buffers = uploadedArenas(fake, 24);
         assert.deepEqual(buffers.map(b=>b.size), [128 << 10]);
         assert.equal(state[5051], 0);
         const writes = fake.of('writeBuffer').filter(c=>c.buffer === buffers[0]);
         assert.equal(writes.length, 24);
         assert.equal(fake.count('submit'), 24);
-        for(let i=0;i<writes.length;i++){
-            const item=writes[i];
+        for (let i = 0;i<writes.length;i++)
+        {
+            const item = writes[i];
             assert.equal(item.bufferOffset, 0);
             assert.equal(item.size, count*4);
-            const ids = new Uint32Array(item.bytes.buffer,item.bytes.byteOffset,3);
-            assert.deepEqual([...ids], [i%3,(i+1)%3,(i+2)%3]);
+            const ids = new Uint32Array(item.bytes.buffer, item.bytes.byteOffset, 3);
+            assert.deepEqual([...ids], [i%3, (i+1)%3, (i+2)%3]);
         }
         assert.deepEqual(fake.errors, []);
         target.close();
@@ -433,9 +437,9 @@ test('GPU arenas reclaim a private u16 suffix after submit and overwrite stale d
 
 test('GPU arenas preserve a retained prefix when recycling private index data', ()=>{
     const { play, target, fake, state } = sink(undefined, true, true);
-    const kept = record('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_INT, 4000, 0,1,2);
+    const kept = record('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_INT, 4000, 0, 1, 2);
     const hit = record('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_INT, 4000);
-    const many = Array.from({length: 2049}, (_,i)=>((2*i)%3)|((2*i+1)%3)<<16);
+    const many = Array.from({ length: 2049 }, (_, i)=>((2*i)%3)|((2*i+1)%3)<<16);
     const stream = record('glDrawElements', GL.TRIANGLES, 4098, GL.UNSIGNED_SHORT, 0, ...many);
     assert.equal(play(2, kept), 1);
     assert.equal(play(0, stream, record(1005)), 2);
@@ -447,7 +451,7 @@ test('GPU arenas preserve a retained prefix when recycling private index data', 
     const writes = fake.of('writeBuffer').filter(c=>buffers.includes(c.buffer));
     // The first growth sends the retained prefix to the replacement buffer.
     // Once that buffer is stable only the next private suffix is uploaded.
-    assert.deepEqual(writes.map(c=>[c.bufferOffset,c.size]), [[0,12],[0,4101*4],[12,4098*4]]);
+    assert.deepEqual(writes.map(c=>[c.bufferOffset, c.size]), [[0, 12], [0, 4101*4], [12, 4098*4]]);
     assert.deepEqual(fake.errors, []);
     target.close();
 });
@@ -455,10 +459,10 @@ test('GPU arenas preserve a retained prefix when recycling private index data', 
 test('GPU arenas reload evicted worker indices and keep hot references resident', ()=>{
     const { play, target, fake, state, indices } = sink(undefined, true);
     const count = 4098;
-    const many = Array.from({length: count}, (_,i)=>i%3);
+    const many = Array.from({ length: count }, (_, i)=>i%3);
     const kept = address=>record('glDrawElements', GL.TRIANGLES, count, GL.UNSIGNED_INT,
         address, ...many);
-    const hit = address=>record('glDrawElements', GL.TRIANGLES, count, GL.UNSIGNED_INT,address);
+    const hit = address=>record('glDrawElements', GL.TRIANGLES, count, GL.UNSIGNED_INT, address);
     const end = record(1005);
     assert.equal(play(2, kept(4000)), 1);
     assert.equal(play(0, end), 1);
@@ -474,7 +478,7 @@ test('GPU arenas reload evicted worker indices and keep hot references resident'
     assert.equal(play(1, hit(4000)), 1);
     assert.equal(play(0, end), 1);
     assert.equal(state[5051], count);
-    assert.deepEqual([...indices.slice(0,3)], [0,1,2]);
+    assert.deepEqual([...indices.slice(0, 3)], [0, 1, 2]);
     assert.deepEqual(fake.errors, []);
     target.close();
 });
@@ -758,8 +762,9 @@ test('Rust links fixed and ARB stages and rejects an unknown instruction', ()=>{
     };
     assert.ok(link('', '') > 0);
     assert.equal(slots[648], 6);
-    const n = link('!!ARBvp1.0\nOPTION ARB_position_invariant; MOV result.color, vertex.color; END',
-        '!!ARBfp1.0\nTEMP a; TEX a, fragment.texcoord[0], texture[1], 2D;'
+    const n = link('!!ARBvp1.0\nOPTION ARB_position_invariant; MOV result.color,'
+        + ' vertex.color; END',
+    '!!ARBfp1.0\nTEMP a; TEX a, fragment.texcoord[0], texture[1], 2D;'
         + ' MUL result.color, a, program.env[0]; END');
     assert.ok(n > 0);
     assert.equal(slots[641], 1);
@@ -1065,10 +1070,10 @@ function library(t, directRoot, free, shared, attributes, deviceOptions, callGue
         if (receive)
         {
             const create = root.CreateContext;
-            root.CreateContext = options=>{
-                const context = create(options);
-                receive(context);
-                return context;
+            root.CreateContext = given=>{
+                const played = create(given);
+                receive(played);
+                return played;
             };
         }
         return root;
@@ -1162,135 +1167,136 @@ function library(t, directRoot, free, shared, attributes, deviceOptions, callGue
         worker: !!shared && !!directRoot };
 }
 
-test('wglCopyContext applies groups without touching either stack, in JS, Rust and replay', async t=>{
-    const played = [];
-    const clients = await libraries(t, undefined, [], { contextCount: 2,
-        onPlayedContext(context){ played.push(context); } });
-    const hdc = 0x900d;
-    for (const { call, bytes, worker } of clients)
-    {
-        const source = call('wglGetCurrentContext');
-        const target = call('wglCreateContext', hdc);
-        const make = handle=>assert.equal(call('wglMakeCurrent', handle ? hdc : 0, handle), 1);
-        const copy = mask=>assert.equal(call('wglCopyContext', source, target, mask), 1);
-        const get = (key, n = 1)=>{
-            call('glGetIntegerv', key, 512);
-            return [...new Int32Array(bytes.buffer, bytes.byteOffset+512, n)];
-        };
-        assert.ok(source && target && target !== source);
-        assert.equal(call('wglCopyContext', 0, target, GL.ALL_ATTRIB_BITS), 0);
-        assert.equal(call('wglCopyContext', source, 0, GL.ALL_ATTRIB_BITS), 0);
-        assert.equal(call('wglCopyContext', target, source, GL.ALL_ATTRIB_BITS), 0);
-        assert.equal(call('wglCopyContext', source, source, 0), 0);
+test('wglCopyContext applies groups without touching either stack, in JS, Rust and replay',
+    async t=>{
+        const played = [];
+        const clients = await libraries(t, undefined, [], { contextCount: 2,
+            onPlayedContext(contextHere){ played.push(contextHere); } });
+        const hdc = 0x900d;
+        for (const { call, bytes, worker } of clients)
+        {
+            const source = call('wglGetCurrentContext');
+            const target = call('wglCreateContext', hdc);
+            const make = handle=>assert.equal(call('wglMakeCurrent', handle ? hdc : 0, handle), 1);
+            const copy = mask=>assert.equal(call('wglCopyContext', source, target, mask), 1);
+            const get = (key, n = 1)=>{
+                call('glGetIntegerv', key, 512);
+                return [...new Int32Array(bytes.buffer, bytes.byteOffset+512, n)];
+            };
+            assert.ok(source && target && target !== source);
+            assert.equal(call('wglCopyContext', 0, target, GL.ALL_ATTRIB_BITS), 0);
+            assert.equal(call('wglCopyContext', source, 0, GL.ALL_ATTRIB_BITS), 0);
+            assert.equal(call('wglCopyContext', target, source, GL.ALL_ATTRIB_BITS), 0);
+            assert.equal(call('wglCopyContext', source, source, 0), 0);
 
-        // Wine opengl32 test_copy_context. No drawable is attached to target yet.
-        call('glPushAttrib', GL.ENABLE_BIT);
-        call('glEnable', GL.DEPTH_TEST);
-        call('glDepthFunc', GL.GREATER);
-        call('glViewport', 7, 9, 100, 120);
-        call('glScissor', 3, 5, 23, 45);
-        call('glVertexAttrib4s', 6, 12, 34, 56, 78);
-        copy(GL.ENABLE_BIT | GL.CURRENT_BIT | GL.VIEWPORT_BIT | GL.SCISSOR_BIT);
-        assert.deepEqual(get(GL.ATTRIB_STACK_DEPTH), [1]);
-        call('glVertexAttrib4s', 6, 0, 0, 0, 1);
-        call('glPopAttrib');
-        make(target);
-        assert.equal(call('glIsEnabled', GL.DEPTH_TEST), 1);
-        assert.deepEqual(get(GL.DEPTH_FUNC), [GL.LESS]);
-        assert.deepEqual(get(GL.VIEWPORT, 4), [0, 0, 640, 480]);
-        assert.deepEqual(get(GL.SCISSOR_BOX, 4), [0, 0, 640, 480]);
-        assert.deepEqual(get(GL.ATTRIB_STACK_DEPTH), [0]);
-        call('glGetVertexAttribiv', 6, 0x8626, 512);
-        assert.deepEqual([...new Int32Array(bytes.buffer, bytes.byteOffset+512, 4)],
-            [12, 34, 56, 78]);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
+            // Wine opengl32 test_copy_context. No drawable is attached to target yet.
+            call('glPushAttrib', GL.ENABLE_BIT);
+            call('glEnable', GL.DEPTH_TEST);
+            call('glDepthFunc', GL.GREATER);
+            call('glViewport', 7, 9, 100, 120);
+            call('glScissor', 3, 5, 23, 45);
+            call('glVertexAttrib4s', 6, 12, 34, 56, 78);
+            copy(GL.ENABLE_BIT | GL.CURRENT_BIT | GL.VIEWPORT_BIT | GL.SCISSOR_BIT);
+            assert.deepEqual(get(GL.ATTRIB_STACK_DEPTH), [1]);
+            call('glVertexAttrib4s', 6, 0, 0, 0, 1);
+            call('glPopAttrib');
+            make(target);
+            assert.equal(call('glIsEnabled', GL.DEPTH_TEST), 1);
+            assert.deepEqual(get(GL.DEPTH_FUNC), [GL.LESS]);
+            assert.deepEqual(get(GL.VIEWPORT, 4), [0, 0, 640, 480]);
+            assert.deepEqual(get(GL.SCISSOR_BOX, 4), [0, 0, 640, 480]);
+            assert.deepEqual(get(GL.ATTRIB_STACK_DEPTH), [0]);
+            call('glGetVertexAttribiv', 6, 0x8626, 512);
+            assert.deepEqual([...new Int32Array(bytes.buffer, bytes.byteOffset+512, 4)],
+                [12, 34, 56, 78]);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
 
-        call('glPixelStorei', GL.UNPACK_ALIGNMENT, 1);
-        call('glPushAttrib', GL.DEPTH_BUFFER_BIT);
-        call('glDepthFunc', GL.EQUAL);
-        call('glScissorIndexed', 2, 1, 2, 3, 4);
-        call('glEnablei', GL.SCISSOR_TEST, 2);
-        // Same names in two independent namespaces. Copy the binding, not
-        // the source's object or a renderer-private slot index.
-        const tex = GL.TEXTURE_2D;
-        const vp = GL.VERTEX_PROGRAM_ARB;
-        call('glBindTexture', tex, 7);
-        call('glTexParameteri', tex, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
-        call('glBindTexture', tex, 0);
-        call('glBindProgramARB', vp, 23);
-        call('glBindProgramARB', vp, 0);
-        make(source);
-        copy(0);
-        make(target);
-        assert.deepEqual(get(GL.DEPTH_FUNC), [GL.EQUAL]);
-        make(source);
-        call('glActiveTexture', GL.TEXTURE0 + 1);
-        call('glEnable', GL.TEXTURE_2D);
-        call('glBindTexture', tex, 7);
-        call('glTexParameteri', tex, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
-        call('glBindProgramARB', vp, 23);
-        call('glEnable', GL.LIGHTING);
-        call('glEnable', GL.BLEND);
-        call('glMatrixMode', GL.PROJECTION);
-        call('glEnable', 0xdead);
-        make(0);
-        copy(GL.ALL_ATTRIB_BITS);
-        make(target);
-        assert.deepEqual(get(GL.DEPTH_FUNC), [GL.GREATER]);
-        assert.equal(call('glIsEnabled', GL.DEPTH_TEST), 0);
-        assert.deepEqual(get(GL.MATRIX_MODE), [GL.PROJECTION]);
-        assert.deepEqual(get(GL.ACTIVE_TEXTURE), [GL.TEXTURE0 + 1]);
-        assert.deepEqual(get(GL.TEXTURE_BINDING_2D), [7]);
-        const out = new Int32Array(bytes.buffer, bytes.byteOffset+512, 1);
-        call('glGetTexParameteriv', tex, GL.TEXTURE_MIN_FILTER, 512);
-        assert.equal(out[0], GL.NEAREST);
-        call('glGetProgramivARB', vp, GL.PROGRAM_BINDING_ARB, 512);
-        assert.equal(out[0], 23);
-        for (const key of [GL.TEXTURE_2D, GL.LIGHTING, GL.BLEND])
-        {
-            assert.equal(call('glIsEnabled', key), 1);
-        }
-        assert.deepEqual(get(GL.VIEWPORT, 4), [7, 9, 100, 120]);
-        assert.deepEqual(get(GL.SCISSOR_BOX, 4), [3, 5, 23, 45]);
-        // Unlike glPopAttrib, WGL only changes the base record. Slots
-        // explicitly assigned by the destination remain independent.
-        for (const [index, box, enabled] of [[2, [1, 2, 3, 4], 1], [3, [3, 5, 23, 45], 0]])
-        {
-            call('glGetIntegeri_v', GL.SCISSOR_BOX, index, 512);
-            assert.deepEqual([...new Int32Array(bytes.buffer, bytes.byteOffset+512, 4)], box);
-            assert.equal(call('glIsEnabledi', GL.SCISSOR_TEST, index), enabled);
-        }
-        assert.deepEqual(get(GL.UNPACK_ALIGNMENT), [1]);
-        assert.deepEqual(get(GL.ATTRIB_STACK_DEPTH), [1]);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-        if (worker)
-        {
+            call('glPixelStorei', GL.UNPACK_ALIGNMENT, 1);
+            call('glPushAttrib', GL.DEPTH_BUFFER_BIT);
+            call('glDepthFunc', GL.EQUAL);
+            call('glScissorIndexed', 2, 1, 2, 3, 4);
+            call('glEnablei', GL.SCISSOR_TEST, 2);
+            // Same names in two independent namespaces. Copy the binding, not
+            // the source's object or a renderer-private slot index.
+            const tex = GL.TEXTURE_2D;
+            const vp = GL.VERTEX_PROGRAM_ARB;
+            call('glBindTexture', tex, 7);
+            call('glTexParameteri', tex, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+            call('glBindTexture', tex, 0);
+            call('glBindProgramARB', vp, 23);
+            call('glBindProgramARB', vp, 0);
+            make(source);
+            copy(0);
+            make(target);
+            assert.deepEqual(get(GL.DEPTH_FUNC), [GL.EQUAL]);
+            make(source);
+            call('glActiveTexture', GL.TEXTURE0 + 1);
+            call('glEnable', GL.TEXTURE_2D);
+            call('glBindTexture', tex, 7);
+            call('glTexParameteri', tex, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+            call('glBindProgramARB', vp, 23);
+            call('glEnable', GL.LIGHTING);
+            call('glEnable', GL.BLEND);
+            call('glMatrixMode', GL.PROJECTION);
+            call('glEnable', 0xdead);
+            make(0);
+            copy(GL.ALL_ATTRIB_BITS);
+            make(target);
+            assert.deepEqual(get(GL.DEPTH_FUNC), [GL.GREATER]);
+            assert.equal(call('glIsEnabled', GL.DEPTH_TEST), 0);
+            assert.deepEqual(get(GL.MATRIX_MODE), [GL.PROJECTION]);
+            assert.deepEqual(get(GL.ACTIVE_TEXTURE), [GL.TEXTURE0 + 1]);
+            assert.deepEqual(get(GL.TEXTURE_BINDING_2D), [7]);
+            const out = new Int32Array(bytes.buffer, bytes.byteOffset+512, 1);
+            call('glGetTexParameteriv', tex, GL.TEXTURE_MIN_FILTER, 512);
+            assert.equal(out[0], GL.NEAREST);
+            call('glGetProgramivARB', vp, GL.PROGRAM_BINDING_ARB, 512);
+            assert.equal(out[0], 23);
+            for (const key of [GL.TEXTURE_2D, GL.LIGHTING, GL.BLEND])
+            {
+                assert.equal(call('glIsEnabled', key), 1);
+            }
+            assert.deepEqual(get(GL.VIEWPORT, 4), [7, 9, 100, 120]);
+            assert.deepEqual(get(GL.SCISSOR_BOX, 4), [3, 5, 23, 45]);
+            // Unlike glPopAttrib, WGL only changes the base record. Slots
+            // explicitly assigned by the destination remain independent.
+            for (const [index, box, enabled] of [[2, [1, 2, 3, 4], 1], [3, [3, 5, 23, 45], 0]])
+            {
+                call('glGetIntegeri_v', GL.SCISSOR_BOX, index, 512);
+                assert.deepEqual([...new Int32Array(bytes.buffer, bytes.byteOffset+512, 4)], box);
+                assert.equal(call('glIsEnabledi', GL.SCISSOR_TEST, index), enabled);
+            }
+            assert.deepEqual(get(GL.UNPACK_ALIGNMENT), [1]);
+            assert.deepEqual(get(GL.ATTRIB_STACK_DEPTH), [1]);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            if (worker)
+            {
             // The guest got model answers. Also check the played Rust objects.
-            await call('wglSwapBuffers', hdc);
-            assert.equal(played.length, 2);
-            const [a, b] = played;
-            assert.equal(b.glGetIntegerv(GL.DEPTH_FUNC)[0], GL.GREATER);
-            assert.deepEqual([...b.glGetIntegerv(GL.SCISSOR_BOX)], [3, 5, 23, 45]);
-            assert.deepEqual([...b.glGetIntegeri_v(GL.SCISSOR_BOX, 2)], [1, 2, 3, 4]);
-            assert.equal(b.glGetIntegerv(GL.ACTIVE_TEXTURE)[0], GL.TEXTURE0 + 1);
-            assert.equal(b.glIsEnabled(GL.TEXTURE_2D), 1);
-            assert.equal(b.glGetIntegerv(GL.TEXTURE_BINDING_2D)[0], 7);
-            assert.equal(b.glGetTexParameteriv(tex, GL.TEXTURE_MIN_FILTER)[0], GL.NEAREST);
-            assert.equal(a.glGetTexParameteriv(tex, GL.TEXTURE_MIN_FILTER)[0], GL.LINEAR);
-            assert.equal(b.glIsEnabled(GL.LIGHTING), 1);
-            assert.equal(b.glGetIntegerv(GL.ATTRIB_STACK_DEPTH)[0], 1);
-            assert.equal(a.glGetIntegerv(GL.ATTRIB_STACK_DEPTH)[0], 0);
-            assert.equal(b.glGetError(), GL.NO_ERROR);
+                await call('wglSwapBuffers', hdc);
+                assert.equal(played.length, 2);
+                const [a, b] = played;
+                assert.equal(b.glGetIntegerv(GL.DEPTH_FUNC)[0], GL.GREATER);
+                assert.deepEqual([...b.glGetIntegerv(GL.SCISSOR_BOX)], [3, 5, 23, 45]);
+                assert.deepEqual([...b.glGetIntegeri_v(GL.SCISSOR_BOX, 2)], [1, 2, 3, 4]);
+                assert.equal(b.glGetIntegerv(GL.ACTIVE_TEXTURE)[0], GL.TEXTURE0 + 1);
+                assert.equal(b.glIsEnabled(GL.TEXTURE_2D), 1);
+                assert.equal(b.glGetIntegerv(GL.TEXTURE_BINDING_2D)[0], 7);
+                assert.equal(b.glGetTexParameteriv(tex, GL.TEXTURE_MIN_FILTER)[0], GL.NEAREST);
+                assert.equal(a.glGetTexParameteriv(tex, GL.TEXTURE_MIN_FILTER)[0], GL.LINEAR);
+                assert.equal(b.glIsEnabled(GL.LIGHTING), 1);
+                assert.equal(b.glGetIntegerv(GL.ATTRIB_STACK_DEPTH)[0], 1);
+                assert.equal(a.glGetIntegerv(GL.ATTRIB_STACK_DEPTH)[0], 0);
+                assert.equal(b.glGetError(), GL.NO_ERROR);
+            }
+            call('glPopAttrib');
+            assert.deepEqual(get(GL.DEPTH_FUNC), [GL.LESS]);
+            make(source);
+            assert.equal(call('glGetError'), GL.INVALID_ENUM);
+            assert.deepEqual(get(GL.DEPTH_FUNC), [GL.GREATER]);
+            assert.equal(call('wglDeleteContext', target), 1);
+            assert.equal(call('wglCopyContext', source, target, GL.ALL_ATTRIB_BITS), 0);
         }
-        call('glPopAttrib');
-        assert.deepEqual(get(GL.DEPTH_FUNC), [GL.LESS]);
-        make(source);
-        assert.equal(call('glGetError'), GL.INVALID_ENUM);
-        assert.deepEqual(get(GL.DEPTH_FUNC), [GL.GREATER]);
-        assert.equal(call('wglDeleteContext', target), 1);
-        assert.equal(call('wglCopyContext', source, target, GL.ALL_ATTRIB_BITS), 0);
-    }
-});
+    });
 
 test('wglCopyContext snapshots outlive scratch and unattached contexts return CPU storage', ()=>{
     const memory = new WebAssembly.Memory({ initial: 512, maximum: 32768, shared: true });
@@ -1340,7 +1346,7 @@ test('wglCopyContext snapshots outlive scratch and unattached contexts return CP
 test('wglCopyContext preserves names without creating missing textures or ARB programs', async t=>{
     const played = [];
     const clients = await libraries(t, undefined, [], { contextCount: 2,
-        onPlayedContext(context){ played.push(context); } });
+        onPlayedContext(contextHere){ played.push(contextHere); } });
     for (const { call, bytes, worker } of clients)
     {
         const hdc = 0x900d;
@@ -1383,73 +1389,76 @@ test('wglCopyContext preserves names without creating missing textures or ARB pr
     }
 });
 
-test('wglShareLists gives textures one namespace and independent bindings across contexts', async t=>{
-    const played = [];
-    const clients = await libraries(t, undefined, [], { contextCount: 2,
-        onPlayedContext(context){ played.push(context); } });
-    for (const { call, bytes, worker } of clients)
-    {
-        const hdc = 0x900d;
-        const source = call('wglGetCurrentContext');
-        const target = call('wglCreateContext', hdc);
-        const tex = GL.TEXTURE_2D;
-        const out = new Int32Array(bytes.buffer, bytes.byteOffset+512, 1);
-        const make = handle=>assert.equal(call('wglMakeCurrent', hdc, handle), 1);
-        const get = (name, ...args)=>{
-            out[0] = -1;
-            call(name, ...args, 512);
-            assert.equal(call('glGetError'), GL.NO_ERROR, name);
-            return out[0];
-        };
-        const filter = ()=>get('glGetTexParameteriv', tex, GL.TEXTURE_MIN_FILTER);
-        const width = ()=>get('glGetTexLevelParameteriv', tex, 0, GL.TEXTURE_WIDTH);
-        const name = get('glGenTextures', 1);
-        call('glBindTexture', tex, name);
-        call('glTexParameteri', tex, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
-        call('glTexParameteri', tex, GL.TEXTURE_MAX_LEVEL, 4);
-        call('glTexImage2D', tex, 0, GL.RGBA, 4, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, 1024);
-        assert.equal(width(), 4);
-        assert.equal(call('wglShareLists', source, source), 0);
-        assert.equal(call('wglShareLists', 0, target), 0);
-        assert.equal(call('wglShareLists', source, target), 1);
-        assert.equal(call('wglShareLists', target, source), 1);
-        make(target);
-        assert.equal(call('glIsTexture', name), 1);
-        assert.equal(get('glGetIntegerv', GL.TEXTURE_BINDING_2D), 0);
-        call('glBindTexture', tex, name);
-        assert.equal(filter(), GL.NEAREST);
-        assert.equal(get('glGetTexParameteriv', tex, GL.TEXTURE_MAX_LEVEL), 4);
-        assert.equal(width(), 4);
-        assert.notEqual(get('glGenTextures', 1), name);
-        call('glTexParameteri', tex, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
-        call('glTexImage2D', tex, 0, GL.RGBA, 2, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, 1024);
-        make(source);
-        assert.equal(filter(), GL.LINEAR);
-        assert.equal(width(), 2);
-        if (worker)
+test('wglShareLists gives textures one namespace and independent bindings across contexts',
+    async t=>{
+        const played = [];
+        const clients = await libraries(t, undefined, [], { contextCount: 2,
+            onPlayedContext(contextHere){ played.push(contextHere); } });
+        for (const { call, bytes, worker } of clients)
         {
-            await call('wglSwapBuffers', hdc);
-            assert.equal(played.length, 2);
-            for (const context of played)
+            const hdc = 0x900d;
+            const source = call('wglGetCurrentContext');
+            const target = call('wglCreateContext', hdc);
+            const tex = GL.TEXTURE_2D;
+            const out = new Int32Array(bytes.buffer, bytes.byteOffset+512, 1);
+            const make = handle=>assert.equal(call('wglMakeCurrent', hdc, handle), 1);
+            const get = (name, ...args)=>{
+                out[0] = -1;
+                call(name, ...args, 512);
+                assert.equal(call('glGetError'), GL.NO_ERROR, name);
+                return out[0];
+            };
+            const filter = ()=>get('glGetTexParameteriv', tex, GL.TEXTURE_MIN_FILTER);
+            const width = ()=>get('glGetTexLevelParameteriv', tex, 0, GL.TEXTURE_WIDTH);
+            const name = get('glGenTextures', 1);
+            call('glBindTexture', tex, name);
+            call('glTexParameteri', tex, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+            call('glTexParameteri', tex, GL.TEXTURE_MAX_LEVEL, 4);
+            call('glTexImage2D', tex, 0, GL.RGBA, 4, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, 1024);
+            assert.equal(width(), 4);
+            assert.equal(call('wglShareLists', source, source), 0);
+            assert.equal(call('wglShareLists', 0, target), 0);
+            assert.equal(call('wglShareLists', source, target), 1);
+            assert.equal(call('wglShareLists', target, source), 1);
+            make(target);
+            assert.equal(call('glIsTexture', name), 1);
+            assert.equal(get('glGetIntegerv', GL.TEXTURE_BINDING_2D), 0);
+            call('glBindTexture', tex, name);
+            assert.equal(filter(), GL.NEAREST);
+            assert.equal(get('glGetTexParameteriv', tex, GL.TEXTURE_MAX_LEVEL), 4);
+            assert.equal(width(), 4);
+            assert.notEqual(get('glGenTextures', 1), name);
+            call('glTexParameteri', tex, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+            call('glTexImage2D', tex, 0, GL.RGBA, 2, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, 1024);
+            make(source);
+            assert.equal(filter(), GL.LINEAR);
+            assert.equal(width(), 2);
+            if (worker)
             {
-                assert.equal(context.glIsTexture(name), 1);
-                assert.equal(context.glGetTexParameteriv(tex, GL.TEXTURE_MIN_FILTER)[0], GL.LINEAR);
-                assert.equal(context.glGetTexLevelParameteriv(tex, 0, GL.TEXTURE_WIDTH)[0], 2);
+                await call('wglSwapBuffers', hdc);
+                assert.equal(played.length, 2);
+                for (const contextHere of played)
+                {
+                    assert.equal(contextHere.glIsTexture(name), 1);
+                    assert.equal(contextHere.glGetTexParameteriv(tex, GL.TEXTURE_MIN_FILTER)[0],
+                        GL.LINEAR);
+                    assert.equal(contextHere.glGetTexLevelParameteriv(tex, 0, GL.TEXTURE_WIDTH)[0],
+                        2);
+                }
             }
+            // The helper owns the initial context. Delete the peer that last
+            // defined the image and verify its data still belongs to the group.
+            assert.equal(call('wglDeleteContext', target), 1);
+            assert.equal(call('glIsTexture', name), 1);
+            assert.equal(width(), 2);
+            out[0] = name;
+            call('glDeleteTextures', 1, 512);
+            assert.equal(call('glIsTexture', name), 0);
+            const empty = call('wglCreateContext', hdc);
+            assert.equal(call('wglShareLists', empty, source), 0);
+            assert.equal(call('wglDeleteContext', empty), 1);
         }
-        // The helper owns the initial context. Delete the peer that last
-        // defined the image and verify its data still belongs to the group.
-        assert.equal(call('wglDeleteContext', target), 1);
-        assert.equal(call('glIsTexture', name), 1);
-        assert.equal(width(), 2);
-        out[0] = name;
-        call('glDeleteTextures', 1, 512);
-        assert.equal(call('glIsTexture', name), 0);
-        const empty = call('wglCreateContext', hdc);
-        assert.equal(call('wglShareLists', empty, source), 0);
-        assert.equal(call('wglDeleteContext', empty), 1);
-    }
-});
+    });
 
 test('wglShareLists keeps texture pages alive until the last unattached member leaves', ()=>{
     const memory = new WebAssembly.Memory({ initial: 512, maximum: 32768, shared: true });
@@ -1486,79 +1495,80 @@ test('wglShareLists keeps texture pages alive until the last unattached member l
     assert.equal(blocks.size, 0);
 });
 
-test('wglShareLists publishes display lists at glEndList and retains them past creator deletion', async t=>{
-    const played = [];
-    const clients = await libraries(t, undefined, [], { contextCount: 2,
-        onPlayedContext(context){ played.push(context); } });
-    for (const { call, bytes, worker } of clients)
-    {
-        const hdc = 0x900d;
-        const target = call('wglGetCurrentContext');
-        const source = call('wglCreateContext', hdc);
-        const make = handle=>assert.equal(call('wglMakeCurrent', hdc, handle), 1);
-        const get = key=>{
-            call('glGetIntegerv', key, 512);
-            return new Int32Array(bytes.buffer, bytes.byteOffset+512, 1)[0];
-        };
-        call('glListBase', 37);
-        make(source);
-        call('glListBase', 42);
-        const id = call('glGenLists', 2);
-        assert.ok(id);
-        call('glNewList', id, GL.COMPILE);
-        call('glDepthFunc', GL.GREATER);
-        call('glEndList');
-        call('glNewList', id+1, GL.COMPILE);
-        call('glCallList', id);
-        call('glEndList');
-        assert.equal(get(GL.DEPTH_FUNC), GL.LESS);
-        assert.equal(call('wglShareLists', source, target), 1);
-        make(target);
-        assert.equal(call('glIsList', id), 1);
-        assert.equal(call('glIsList', id+1), 1);
-        assert.equal(get(GL.LIST_BASE), 37);
-        call('glCallList', id+1);
-        assert.equal(get(GL.DEPTH_FUNC), GL.GREATER);
-
-        // A compiling list is private until it replaces the previous body.
-        call('glNewList', id, GL.COMPILE);
-        call('glDepthFunc', GL.EQUAL);
-        make(source);
-        assert.equal(get(GL.LIST_INDEX), 0);
-        assert.equal(get(GL.LIST_BASE), 42);
-        call('glCallList', id+1);
-        assert.equal(get(GL.DEPTH_FUNC), GL.GREATER);
-        make(target);
-        assert.equal(get(GL.LIST_INDEX), id);
-        call('glEndList');
-        const reserved = call('glGenLists', 20);
-        assert.ok(reserved > id+1);
-        make(source);
-        assert.equal(call('glIsList', reserved+19), 1);
-        call('glCallList', id+1);
-        assert.equal(get(GL.DEPTH_FUNC), GL.EQUAL);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-        make(target);
-        assert.equal(call('wglDeleteContext', source), 1);
-        assert.equal(call('glIsList', id+1), 1);
-        call('glCallList', id+1);
-        assert.equal(get(GL.DEPTH_FUNC), GL.EQUAL);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-        if (worker)
+test('wglShareLists publishes display lists at glEndList and retains them past creator deletion',
+    async t=>{
+        const played = [];
+        const clients = await libraries(t, undefined, [], { contextCount: 2,
+            onPlayedContext(contextHere){ played.push(contextHere); } });
+        for (const { call, bytes, worker } of clients)
         {
-            await call('wglSwapBuffers', hdc);
-            assert.equal(played[0].glGetIntegerv(GL.DEPTH_FUNC)[0], GL.EQUAL);
-            assert.equal(played[0].glGetIntegerv(GL.LIST_BASE)[0], 37);
-            assert.ok(played[0].glIsList(id+1));
+            const hdc = 0x900d;
+            const target = call('wglGetCurrentContext');
+            const source = call('wglCreateContext', hdc);
+            const make = handle=>assert.equal(call('wglMakeCurrent', hdc, handle), 1);
+            const get = key=>{
+                call('glGetIntegerv', key, 512);
+                return new Int32Array(bytes.buffer, bytes.byteOffset+512, 1)[0];
+            };
+            call('glListBase', 37);
+            make(source);
+            call('glListBase', 42);
+            const id = call('glGenLists', 2);
+            assert.ok(id);
+            call('glNewList', id, GL.COMPILE);
+            call('glDepthFunc', GL.GREATER);
+            call('glEndList');
+            call('glNewList', id+1, GL.COMPILE);
+            call('glCallList', id);
+            call('glEndList');
+            assert.equal(get(GL.DEPTH_FUNC), GL.LESS);
+            assert.equal(call('wglShareLists', source, target), 1);
+            make(target);
+            assert.equal(call('glIsList', id), 1);
+            assert.equal(call('glIsList', id+1), 1);
+            assert.equal(get(GL.LIST_BASE), 37);
+            call('glCallList', id+1);
+            assert.equal(get(GL.DEPTH_FUNC), GL.GREATER);
+
+            // A compiling list is private until it replaces the previous body.
+            call('glNewList', id, GL.COMPILE);
+            call('glDepthFunc', GL.EQUAL);
+            make(source);
+            assert.equal(get(GL.LIST_INDEX), 0);
+            assert.equal(get(GL.LIST_BASE), 42);
+            call('glCallList', id+1);
+            assert.equal(get(GL.DEPTH_FUNC), GL.GREATER);
+            make(target);
+            assert.equal(get(GL.LIST_INDEX), id);
+            call('glEndList');
+            const reserved = call('glGenLists', 20);
+            assert.ok(reserved > id+1);
+            make(source);
+            assert.equal(call('glIsList', reserved+19), 1);
+            call('glCallList', id+1);
+            assert.equal(get(GL.DEPTH_FUNC), GL.EQUAL);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            make(target);
+            assert.equal(call('wglDeleteContext', source), 1);
+            assert.equal(call('glIsList', id+1), 1);
+            call('glCallList', id+1);
+            assert.equal(get(GL.DEPTH_FUNC), GL.EQUAL);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            if (worker)
+            {
+                await call('wglSwapBuffers', hdc);
+                assert.equal(played[0].glGetIntegerv(GL.DEPTH_FUNC)[0], GL.EQUAL);
+                assert.equal(played[0].glGetIntegerv(GL.LIST_BASE)[0], 37);
+                assert.ok(played[0].glIsList(id+1));
+            }
+            call('glDeleteLists', id, 2);
+            call('glDeleteLists', reserved, 20);
+            assert.equal(call('glIsList', id), 0);
+            const unused = call('wglCreateContext', hdc);
+            assert.equal(call('wglShareLists', unused, target), 0, 'previously held lists');
+            assert.equal(call('wglDeleteContext', unused), 1);
         }
-        call('glDeleteLists', id, 2);
-        call('glDeleteLists', reserved, 20);
-        assert.equal(call('glIsList', id), 0);
-        const unused = call('wglCreateContext', hdc);
-        assert.equal(call('wglShareLists', unused, target), 0, 'previously held lists');
-        assert.equal(call('wglDeleteContext', unused), 1);
-    }
-});
+    });
 
 test('wglShareLists releases published list packets with the last unbound context', ()=>{
     const memory = new WebAssembly.Memory({ initial: 512, maximum: 32768, shared: true });
@@ -1601,7 +1611,7 @@ test('wglShareLists releases published list packets with the last unbound contex
 test('wglShareLists buffers share bytes and names, not bindings, through owner deletion', async t=>{
     const played = [];
     const clients = await libraries(t, undefined, [], { contextCount: 2,
-        onPlayedContext(context){ played.push(context); } });
+        onPlayedContext(contextHere){ played.push(contextHere); } });
     for (const { call, bytes, worker } of clients)
     {
         const hdc = 0x900d;
@@ -1941,7 +1951,10 @@ function sharedShaderFixture({ call, bytes }){
         compile(fragment, 'uniform vec4 tint;void main(){gl_FragColor=tint;}');
         call('glAttachShader', program, vertex);
         call('glAttachShader', program, fragment);
-        if (separable) call('glProgramParameteri', program, 0x8258, 1);
+        if (separable)
+        {
+            call('glProgramParameteri', program, 0x8258, 1);
+        }
         link(program);
         return { program, vertex, fragment };
     };
@@ -1949,45 +1962,47 @@ function sharedShaderFixture({ call, bytes }){
     return { hdc, source, target, make, join, out, words, string, get, compile, link, create };
 }
 
-test('wglShareLists shared GLSL retains deleted shaders while another context uses the program', async t=>{
-    for (const client of await sharedBufferClients(t))
-    {
-        const { call } = client;
-        const { source, target, make, join, create, get, words, string } = sharedShaderFixture(client);
-        const { program, vertex, fragment } = create();
-        call('glUseProgram', program);
-        const tint = call('glGetUniformLocation', program, string('tint'));
-        call('glUniform4f', tint, 0x3f800000, 0, 0, 0x3f800000);
-        call('glDeleteShader', vertex);
-        join();
-        make(target);
-        assert.equal(call('glIsProgram', program), 1);
-        assert.equal(call('glIsShader', vertex), 1);
-        assert.equal(get('glGetShaderiv', vertex, GL.DELETE_STATUS), 1);
-        assert.equal(get('glGetProgramiv', program, GL.ATTACHED_SHADERS), 2);
-        assert.equal(get('glGetIntegerv', GL.CURRENT_PROGRAM), 0);
-        assert.equal(call('glGetUniformLocation', program, string('tint')), tint);
-        get('glGetUniformfv', program, tint);
-        assert.deepEqual([...words], [0x3f800000, 0, 0, 0x3f800000]);
-        call('glUseProgram', program);
-        call('glUniform4f', tint, 0, 0x3f800000, 0, 0x3f800000);
-        call('glDeleteShader', fragment);
-        call('glDeleteProgram', program);
-        call('glUseProgram', 0);
-        assert.equal(call('glIsProgram', program), 1);
-        assert.equal(get('glGetProgramiv', program, GL.DELETE_STATUS), 1);
-        make(source);
-        get('glGetUniformfv', program, tint);
-        assert.deepEqual([...words], [0, 0x3f800000, 0, 0x3f800000]);
-        make(target);
-        assert.equal(call('wglDeleteContext', source), 1);
-        assert.equal(call('glIsProgram', program), 0);
-        assert.equal(call('glIsShader', vertex), 0);
-        assert.equal(call('glIsShader', fragment), 0);
-        assert.equal(call('glCreateProgram'), program);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-    }
-});
+test('wglShareLists shared GLSL retains deleted shaders while another context uses the program',
+    async t=>{
+        for (const client of await sharedBufferClients(t))
+        {
+            const { call } = client;
+            const { source, target, make, join, create, get, words, string } =
+            sharedShaderFixture(client);
+            const { program, vertex, fragment } = create();
+            call('glUseProgram', program);
+            const tint = call('glGetUniformLocation', program, string('tint'));
+            call('glUniform4f', tint, 0x3f800000, 0, 0, 0x3f800000);
+            call('glDeleteShader', vertex);
+            join();
+            make(target);
+            assert.equal(call('glIsProgram', program), 1);
+            assert.equal(call('glIsShader', vertex), 1);
+            assert.equal(get('glGetShaderiv', vertex, GL.DELETE_STATUS), 1);
+            assert.equal(get('glGetProgramiv', program, GL.ATTACHED_SHADERS), 2);
+            assert.equal(get('glGetIntegerv', GL.CURRENT_PROGRAM), 0);
+            assert.equal(call('glGetUniformLocation', program, string('tint')), tint);
+            get('glGetUniformfv', program, tint);
+            assert.deepEqual([...words], [0x3f800000, 0, 0, 0x3f800000]);
+            call('glUseProgram', program);
+            call('glUniform4f', tint, 0, 0x3f800000, 0, 0x3f800000);
+            call('glDeleteShader', fragment);
+            call('glDeleteProgram', program);
+            call('glUseProgram', 0);
+            assert.equal(call('glIsProgram', program), 1);
+            assert.equal(get('glGetProgramiv', program, GL.DELETE_STATUS), 1);
+            make(source);
+            get('glGetUniformfv', program, tint);
+            assert.deepEqual([...words], [0, 0x3f800000, 0, 0x3f800000]);
+            make(target);
+            assert.equal(call('wglDeleteContext', source), 1);
+            assert.equal(call('glIsProgram', program), 0);
+            assert.equal(call('glIsShader', vertex), 0);
+            assert.equal(call('glIsShader', fragment), 0);
+            assert.equal(call('glCreateProgram'), program);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+        }
+    });
 
 test('wglShareLists shared GLSL recompiles in a peer and survives owner deletion', async t=>{
     for (const client of await sharedBufferClients(t))
@@ -2037,49 +2052,50 @@ test('wglShareLists shared GLSL creation marks a destination used even after del
 });
 
 
-test('wglShareLists shared GLSL pipeline stages retain a deleted executable across name reuse', async t=>{
-    for (const client of await sharedBufferClients(t))
-    {
-        const { call } = client;
-        const { source, target, make, join, create, get, out, link, compile } =
+test('wglShareLists shared GLSL pipeline stages retain a deleted executable across name reuse',
+    async t=>{
+        for (const client of await sharedBufferClients(t))
+        {
+            const { call } = client;
+            const { source, target, make, join, create, get, out, link, compile } =
             sharedShaderFixture(client);
-        const { program, vertex, fragment } = create(true);
-        call('glDeleteShader', vertex);
-        join();
-        make(target);
-        call('glCreateProgramPipelines', 1, out);
-        call('glBindProgramPipeline', 1);
-        call('glUseProgramStages', 1, 3, program);
-        call('glActiveShaderProgram', 1, program);
-        const stage = key=>get('glGetProgramPipelineiv', 1, key);
-        assert.equal(stage(GL.VERTEX_SHADER), program);
-        assert.equal(stage(GL.FRAGMENT_SHADER), program);
-        assert.equal(stage(GL.ACTIVE_PROGRAM), program);
-        make(source);
-        assert.equal(call('glIsProgramPipeline', 1), 0);
-        compile(fragment, 'void main(){gl_FragColor=vec4(0.,1.,0.,1.);}');
-        link(program);
-        call('glDeleteShader', fragment);
-        call('glDeleteProgram', program);
-        assert.equal(call('glIsProgram', program), 0);
-        assert.equal(call('glIsShader', vertex), 0);
-        assert.equal(call('glIsShader', fragment), 0);
-        assert.equal(call('glCreateProgram'), program);
-        make(target);
-        assert.equal(call('wglDeleteContext', source), 1);
-        assert.equal(stage(GL.VERTEX_SHADER), program);
-        assert.equal(stage(GL.FRAGMENT_SHADER), program);
-        assert.equal(stage(GL.ACTIVE_PROGRAM), program);
-        assert.equal(get('glGetProgramiv', program, GL.LINK_STATUS), 0);
-        call('glUseProgramStages', 1, 3, 0);
-        call('glActiveShaderProgram', 1, 0);
-        assert.equal(stage(GL.VERTEX_SHADER), 0);
-        assert.equal(stage(GL.FRAGMENT_SHADER), 0);
-        assert.equal(stage(GL.ACTIVE_PROGRAM), 0);
-        call('glDeleteProgram', program);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-    }
-});
+            const { program, vertex, fragment } = create(true);
+            call('glDeleteShader', vertex);
+            join();
+            make(target);
+            call('glCreateProgramPipelines', 1, out);
+            call('glBindProgramPipeline', 1);
+            call('glUseProgramStages', 1, 3, program);
+            call('glActiveShaderProgram', 1, program);
+            const stage = key=>get('glGetProgramPipelineiv', 1, key);
+            assert.equal(stage(GL.VERTEX_SHADER), program);
+            assert.equal(stage(GL.FRAGMENT_SHADER), program);
+            assert.equal(stage(GL.ACTIVE_PROGRAM), program);
+            make(source);
+            assert.equal(call('glIsProgramPipeline', 1), 0);
+            compile(fragment, 'void main(){gl_FragColor=vec4(0.,1.,0.,1.);}');
+            link(program);
+            call('glDeleteShader', fragment);
+            call('glDeleteProgram', program);
+            assert.equal(call('glIsProgram', program), 0);
+            assert.equal(call('glIsShader', vertex), 0);
+            assert.equal(call('glIsShader', fragment), 0);
+            assert.equal(call('glCreateProgram'), program);
+            make(target);
+            assert.equal(call('wglDeleteContext', source), 1);
+            assert.equal(stage(GL.VERTEX_SHADER), program);
+            assert.equal(stage(GL.FRAGMENT_SHADER), program);
+            assert.equal(stage(GL.ACTIVE_PROGRAM), program);
+            assert.equal(get('glGetProgramiv', program, GL.LINK_STATUS), 0);
+            call('glUseProgramStages', 1, 3, 0);
+            call('glActiveShaderProgram', 1, 0);
+            assert.equal(stage(GL.VERTEX_SHADER), 0);
+            assert.equal(stage(GL.FRAGMENT_SHADER), 0);
+            assert.equal(stage(GL.ACTIVE_PROGRAM), 0);
+            call('glDeleteProgram', program);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+        }
+    });
 
 test('wglShareLists shared GLSL detaches a shader only after both programs let go', async t=>{
     for (const client of await sharedBufferClients(t))
@@ -3348,42 +3364,43 @@ test('immutable storage permissions and named persistent maps match the JS guest
 });
 
 
-test('JS, direct and worker refresh unrelated persistent writes before buffer operations', async t=>{
-    const { check, write, out, source, rust } = await compareMaps(t);
-    const bits = GL.MAP_WRITE_BIT | GL.MAP_PERSISTENT_BIT;
-    const access = bits | GL.MAP_FLUSH_EXPLICIT_BIT;
-    check('glCreateBuffers', 4, out);
-    for (const id of [1, 2, 3])
-    {
-        check('glNamedBufferStorage', id, 16, source, bits);
-    }
-    check('glNamedBufferData', 4, 16, source, GL.DYNAMIC_DRAW);
-    const map = id=>check('glMapNamedBufferRange', id, 3, 8, access);
-    const a = map(1), b = map(2), c = map(3);
-    assert.ok(a && b && c);
-    write(a, [41]);
-    write(b, [42]);
-    write(c, [43]);
-    check('glGetNamedBufferSubData', 4, 0, 1, out);
-    // Explicit unmap discards writes after the last refresh.
-    const finish = (id, address, expected)=>{
-        write(address, [99]);
-        assert.equal(check('glUnmapNamedBuffer', id), 1);
-        check('glGetNamedBufferSubData', id, 2, 3, out);
-        assert.deepEqual([...rust.bytes.slice(out, out+3)], [3, expected, 5]);
-    };
-    finish(2, b, 42);
-    write(a, [51]);
-    check('glNamedBufferSubData', 4, 0, 1, source);
-    finish(1, a, 51);
-    write(c, [53]);
-    check('glCopyNamedBufferSubData', 4, 4, 0, 8, 1);
-    finish(3, c, 53);
-    const again = map(2);
-    write(again, [62]);
-    check('glClearNamedBufferData', 4, TEX.R8, GL.RED, GL.UNSIGNED_BYTE, 0);
-    finish(2, again, 62);
-});
+test('JS, direct and worker refresh unrelated persistent writes before buffer operations',
+    async t=>{
+        const { check, write, out, source, rust } = await compareMaps(t);
+        const bits = GL.MAP_WRITE_BIT | GL.MAP_PERSISTENT_BIT;
+        const access = bits | GL.MAP_FLUSH_EXPLICIT_BIT;
+        check('glCreateBuffers', 4, out);
+        for (const id of [1, 2, 3])
+        {
+            check('glNamedBufferStorage', id, 16, source, bits);
+        }
+        check('glNamedBufferData', 4, 16, source, GL.DYNAMIC_DRAW);
+        const map = id=>check('glMapNamedBufferRange', id, 3, 8, access);
+        const a = map(1), b = map(2), c = map(3);
+        assert.ok(a && b && c);
+        write(a, [41]);
+        write(b, [42]);
+        write(c, [43]);
+        check('glGetNamedBufferSubData', 4, 0, 1, out);
+        // Explicit unmap discards writes after the last refresh.
+        const finish = (id, address, expected)=>{
+            write(address, [99]);
+            assert.equal(check('glUnmapNamedBuffer', id), 1);
+            check('glGetNamedBufferSubData', id, 2, 3, out);
+            assert.deepEqual([...rust.bytes.slice(out, out+3)], [3, expected, 5]);
+        };
+        finish(2, b, 42);
+        write(a, [51]);
+        check('glNamedBufferSubData', 4, 0, 1, source);
+        finish(1, a, 51);
+        write(c, [53]);
+        check('glCopyNamedBufferSubData', 4, 4, 0, 8, 1);
+        finish(3, c, 53);
+        const again = map(2);
+        write(again, [62]);
+        check('glClearNamedBufferData', 4, TEX.R8, GL.RED, GL.UNSIGNED_BYTE, 0);
+        finish(2, again, 62);
+    });
 
 test('draws refresh persistent maps after deletion and skip ordinary explicit writes', async t=>{
     const { check, write, out, source, rust } = await compareMaps(t);
@@ -5270,8 +5287,11 @@ test('framebuffer and renderbuffer guest calls return the same bytes and errors 
         return actual;
     };
     const write = (...values)=>{
-        for (const { bytes } of [js, rust]) new Uint32Array(bytes.buffer, 704, values.length)
-            .set(values);
+        for (const { bytes } of [js, rust])
+        {
+            new Uint32Array(bytes.buffer, 704, values.length)
+                .set(values);
+        }
     };
     const ask = key=>call('glGetIntegerv', key, 616);
     const status = expected=>assert.equal(call('glCheckFramebufferStatus', fb), expected);
@@ -5615,7 +5635,8 @@ test('scalar point attenuation replaces all three coefficients on direct and wor
     // Conversion of undefined to NaN can produce a different payload on ARM64.
     // Compare all three typed values and check that the trailing bytes are intact.
     function scalarValues(value){
-        for (const [getter, Type] of [['glGetFloatv', Float32Array], ['glGetDoublev', Float64Array]])
+        for (const [getter, Type] of [['glGetFloatv', Float32Array],
+            ['glGetDoublev', Float64Array]])
         {
             for (const guest of guests)
             {
@@ -5682,12 +5703,12 @@ test('glClearAccum matches JS queries and the accumulation attribute group', asy
     assert.deepEqual(accum(), [1, 1, 0, 0]);
     call('glPopAttrib');
     call('glClear', GL.ACCUM_BUFFER_BIT);
-    for (const { call } of contexts)
+    for (const { call: ask } of contexts)
     {
-        call('glBegin', GL.TRIANGLES);
-        call('glClearAccum', ...floats(0, 0, 0, 0));
-        call('glEnd');
-        assert.equal(call('glGetError'), GL.INVALID_OPERATION);
+        ask('glBegin', GL.TRIANGLES);
+        ask('glClearAccum', ...floats(0, 0, 0, 0));
+        ask('glEnd');
+        assert.equal(ask('glGetError'), GL.INVALID_OPERATION);
     }
     assert.deepEqual(accum(), saved);
     call('glGetFloatv', GL.COLOR_CLEAR_VALUE, 512);
@@ -5699,7 +5720,10 @@ test('glClearAccum matches JS queries and the accumulation attribute group', asy
 test('glAccum matches JS errors and reports empty storage once on execution', async t=>{
     const messages = [];
     const options = { recordDraws: true, divergence(api, detail){
-        if (detail.includes('glAccum')) messages.push(detail);
+        if (detail.includes('glAccum'))
+        {
+            messages.push(detail);
+        }
     } };
     const shared = await sharedGuest({ ramBytes: 0x40000 });
     const js = library(t, playedOpengl, undefined, shared, undefined, options);
@@ -5708,8 +5732,11 @@ test('glAccum matches JS errors and reports empty storage once on execution', as
     {
         const { call, bytes } = lib;
         messages.length = 0;
-        const flush = async ()=>{
-            if (lib === direct) call('glFlush');
+        const flush = async()=>{
+            if (lib === direct)
+            {
+                call('glFlush');
+            }
             else
             {
                 assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -5728,13 +5755,15 @@ test('glAccum matches JS errors and reports empty storage once on execution', as
         assert.deepEqual(messages, []);
         call('glCallList', 1);
         await flush();
-        assert.deepEqual(messages, ['the accumulation buffer is accepted and empty: glAccum has no effect']);
+        assert.deepEqual(messages,
+            ['the accumulation buffer is accepted and empty: glAccum has no effect']);
         // JS does not validate the operation enum against an absent buffer.
         call('glAccum', 0xdead, ...floats(2));
         call('glAccum', 0x0102, ...floats(1));
         call('glGetFloatv', GL.ACCUM_CLEAR_VALUE, 512);
         assert.equal(call('glGetError'), GL.NO_ERROR);
-        assert.deepEqual([...new Float32Array(bytes.buffer, bytes.byteOffset+512, 4)], [0.25, 0.5, 0.75, 1]);
+        assert.deepEqual([...new Float32Array(bytes.buffer, bytes.byteOffset+512, 4)],
+            [0.25, 0.5, 0.75, 1]);
         await flush();
         assert.equal(messages.length, 1);
         assert.deepEqual(lib.fake.errors, []);
@@ -5776,10 +5805,16 @@ test('integer buffer clears preserve signedness, stencil and stored clear state'
     call('glClearBufferiv', GL.STENCIL, 0, 704);
     call('glGetFloatv', GL.COLOR_CLEAR_VALUE, 512);
     call('glGetIntegerv', GL.STENCIL_CLEAR_VALUE, 512);
-    for (const { call, fake, worker } of live)
+    for (const { call: ask, fake, worker } of live)
     {
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
+        if (worker)
+        {
+            await ask('wglSwapBuffers', 0x900d);
+        }
+        else
+        {
+            ask('glFlush');
+        }
         const passes = fake.of('beginRenderPass').map(p=>p.descriptor);
         assert.deepEqual(passes.map(p=>p.colorAttachments[0]).filter(a=>a?.loadOp === 'clear')
             .map(a=>a.clearValue.map(v=>v*255)), colours);
@@ -5793,7 +5828,10 @@ test('glRenderMode keeps custom restart draws and reports zero hits like JS', as
     const messages = [];
     const options = { recordDraws: true, onPlayedContext(gl){ played = gl; },
         divergence(api, detail){
-            if (detail.includes('selection and feedback')) messages.push(detail);
+            if (detail.includes('selection and feedback'))
+            {
+                messages.push(detail);
+            }
         } };
     const shared = await sharedGuest({ ramBytes: 0x40000 });
     const js = library(t, playedOpengl, undefined, shared, undefined, options);
@@ -5808,8 +5846,8 @@ test('glRenderMode keeps custom restart draws and reports zero hits like JS', as
             return new DataView(bytes.buffer, bytes.byteOffset).getUint32(512, true);
         };
         assert.equal(mode(), GL.RENDER);
-        new Float32Array(bytes.buffer, bytes.byteOffset+1024, 8).set([-1,-1, 1,-1, 1,1, -1,1]);
-        bytes.set([0,1,2,7,0,2,3], 2048);
+        new Float32Array(bytes.buffer, bytes.byteOffset+1024, 8).set([-1, -1, 1, -1, 1, 1, -1, 1]);
+        bytes.set([0, 1, 2, 7, 0, 2, 3], 2048);
         call('glVertexPointer', 2, GL.FLOAT, 0, 1024);
         call('glEnableClientState', GL.VERTEX_ARRAY);
         call('glEnable', GL.PRIMITIVE_RESTART);
@@ -5832,7 +5870,10 @@ test('glRenderMode keeps custom restart draws and reports zero hits like JS', as
         call('glEnd');
         assert.equal(call('glGetError'), GL.INVALID_OPERATION);
         assert.equal(mode(), GL.SELECT);
-        if (lib === direct) call('glFlush');
+        if (lib === direct)
+        {
+            call('glFlush');
+        }
         else
         {
             assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -5840,7 +5881,7 @@ test('glRenderMode keeps custom restart draws and reports zero hits like JS', as
         }
         assert.equal(messages.length, 1);
         assert.deepEqual(fake.errors, []);
-        assert.deepEqual(fake.of('drawIndexed').map(d=>d.args[0]), [3,3,3,3,3,3]);
+        assert.deepEqual(fake.of('drawIndexed').map(d=>d.args[0]), [3, 3, 3, 3, 3, 3]);
     }
     assert.equal(played.glGetIntegerv(GL.RENDER_MODE)[0], GL.SELECT);
 });
@@ -5875,12 +5916,12 @@ test('glLogicOp matches JS modes, errors and colour attribute restoration', asyn
     assert.equal(mode(), GL.XOR);
     call('glIsEnabled', GL.INDEX_LOGIC_OP);
     call('glIsEnabled', GL.COLOR_LOGIC_OP);
-    for (const { call } of contexts)
+    for (const { call: ask } of contexts)
     {
-        call('glBegin', GL.TRIANGLES);
-        call('glLogicOp', GL.COPY);
-        call('glEnd');
-        assert.equal(call('glGetError'), GL.INVALID_OPERATION);
+        ask('glBegin', GL.TRIANGLES);
+        ask('glLogicOp', GL.COPY);
+        ask('glEnd');
+        assert.equal(ask('glGetError'), GL.INVALID_OPERATION);
     }
     for (const kind of ['Boolean', 'Float', 'Double', 'Integer64'])
     {
@@ -5897,7 +5938,10 @@ test('glLogicOp matches JS modes, errors and colour attribute restoration', asyn
 test('WebGPU reports colour logic operations once on draw and keeps flat draws intact', async t=>{
     const messages = [];
     const options = { recordDraws: true, divergence(api, detail){
-        if (/colour logic operation/.test(detail)) messages.push(detail);
+        if (/colour logic operation/.test(detail))
+        {
+            messages.push(detail);
+        }
     } };
     const shared = await sharedGuest({ ramBytes: 0x40000 });
     const js = library(t, playedOpengl, undefined, shared, undefined, options);
@@ -5905,8 +5949,11 @@ test('WebGPU reports colour logic operations once on draw and keeps flat draws i
     const submit = async lib=>{
         messages.length = 0;
         const { call, fake } = lib;
-        const flush = async ()=>{
-            if (lib === direct) call('glFlush');
+        const flush = async()=>{
+            if (lib === direct)
+            {
+                call('glFlush');
+            }
             else
             {
                 assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -5980,12 +6027,12 @@ test('colour clamps and sample masks match JS queries, errors and attribute grou
     call('glClampColor', GL.SAMPLE_MASK, GL.TRUE);
     call('glClampColor', GL.CLAMP_FRAGMENT_COLOR, 2);
     call('glSampleMaski', 1, 0);
-    for (const { call } of contexts)
+    for (const { call: ask } of contexts)
     {
-        call('glBegin', GL.TRIANGLES);
-        call('glClampColor', GL.CLAMP_READ_COLOR, GL.FALSE);
-        call('glEnd');
-        assert.equal(call('glGetError'), GL.INVALID_OPERATION);
+        ask('glBegin', GL.TRIANGLES);
+        ask('glClampColor', GL.CLAMP_READ_COLOR, GL.FALSE);
+        ask('glEnd');
+        assert.equal(ask('glGetError'), GL.INVALID_OPERATION);
     }
     check();
     await contexts[2].call('wglSwapBuffers', 0x900d);
@@ -6000,7 +6047,10 @@ test('sample masks leave single-sample draws intact and report limitations once 
     let played;
     const options = { recordDraws: true, onPlayedContext(gl){ played = gl; },
         divergence(api, detail){
-            if (/glSampleMaski|glClampColor/.test(detail)) messages.push(detail);
+            if (/glSampleMaski|glClampColor/.test(detail))
+            {
+                messages.push(detail);
+            }
         } };
     const shared = await sharedGuest({ ramBytes: 0x40000 });
     const js = library(t, playedOpengl, undefined, shared, undefined, options);
@@ -6024,7 +6074,10 @@ test('sample masks leave single-sample draws intact and report limitations once 
             call('glVertex2f', ...floats(1, 1));
             call('glEnd');
         }
-        if (lib === direct) call('glFlush');
+        if (lib === direct)
+        {
+            call('glFlush');
+        }
         else
         {
             assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -6372,23 +6425,28 @@ test('GL command decoder accepts list vectors on JS, direct Rust and played Rust
         assert.deepEqual(results[2], results[0], name+' worker');
         return results[0].error;
     };
-    assert.equal(command('glClearColor', floats(.2,.3,.4,.5), GL.COLOR_CLEAR_VALUE), 0);
+    assert.equal(command('glClearColor', floats(.2, .3, .4, .5), GL.COLOR_CLEAR_VALUE), 0);
     assert.equal(command('glClearDepth', doubles(.75), GL.DEPTH_CLEAR_VALUE), 0);
-    assert.equal(command('glDepthRange', doubles(.2,.9), GL.DEPTH_RANGE), 0);
-    assert.equal(command('glAlphaFunc', [GL.LESS,...floats(.25)], GL.ALPHA_TEST_FUNC, GL.ALPHA_TEST_REF), 0);
+    assert.equal(command('glDepthRange', doubles(.2, .9), GL.DEPTH_RANGE), 0);
+    assert.equal(
+        command('glAlphaFunc', [GL.LESS, ...floats(.25)], GL.ALPHA_TEST_FUNC, GL.ALPHA_TEST_REF),
+        0);
     assert.equal(command('glLineWidth', floats(2), GL.LINE_WIDTH), 0);
     assert.equal(command('glPointSize', floats(3), GL.POINT_SIZE), 0);
-    assert.equal(command('glPolygonOffset', floats(2,-3), GL.POLYGON_OFFSET_FACTOR, GL.POLYGON_OFFSET_UNITS), 0);
-    assert.equal(command('glPolygonOffsetClamp', floats(-2,3,.125), GL.POLYGON_OFFSET_CLAMP), 0);
-    assert.equal(command('glBlendColor', floats(.5,.75,.875,1), GL.BLEND_COLOR), 0);
-    assert.equal(command('glTranslatef', floats(3,-2,1), GL.MODELVIEW_MATRIX), 0);
-    assert.equal(command('glScalef', floats(2,.5,1), GL.MODELVIEW_MATRIX), 0);
-    assert.equal(command('glRotatef', floats(90,0,1,0), GL.MODELVIEW_MATRIX), 0);
-    assert.equal(command('glFrustum', doubles(-1,1,-1,1,1,9), GL.MODELVIEW_MATRIX), 0);
-    assert.equal(command('glOrtho', doubles(-4,4,-3,3,1,9), GL.MODELVIEW_MATRIX), 0);
+    assert.equal(
+        command('glPolygonOffset', floats(2, -3), GL.POLYGON_OFFSET_FACTOR,
+            GL.POLYGON_OFFSET_UNITS), 0);
+    assert.equal(command('glPolygonOffsetClamp', floats(-2, 3, .125), GL.POLYGON_OFFSET_CLAMP), 0);
+    assert.equal(command('glBlendColor', floats(.5, .75, .875, 1), GL.BLEND_COLOR), 0);
+    assert.equal(command('glTranslatef', floats(3, -2, 1), GL.MODELVIEW_MATRIX), 0);
+    assert.equal(command('glScalef', floats(2, .5, 1), GL.MODELVIEW_MATRIX), 0);
+    assert.equal(command('glRotatef', floats(90, 0, 1, 0), GL.MODELVIEW_MATRIX), 0);
+    assert.equal(command('glFrustum', doubles(-1, 1, -1, 1, 1, 9), GL.MODELVIEW_MATRIX), 0);
+    assert.equal(command('glOrtho', doubles(-4, 4, -3, 3, 1, 9), GL.MODELVIEW_MATRIX), 0);
     assert.equal(command('glPointSize', floats(0), GL.POINT_SIZE), GL.INVALID_VALUE);
-    assert.equal(command('glAlphaFunc', [0,...floats(.875)], GL.ALPHA_TEST_REF), GL.INVALID_ENUM);
-    assert.equal(command('glOrtho', doubles(1,1,-1,1,1,2), GL.MODELVIEW_MATRIX), GL.INVALID_VALUE);
+    assert.equal(command('glAlphaFunc', [0, ...floats(.875)], GL.ALPHA_TEST_REF), GL.INVALID_ENUM);
+    assert.equal(command('glOrtho', doubles(1, 1, -1, 1, 1, 2), GL.MODELVIEW_MATRIX),
+        GL.INVALID_VALUE);
 });
 
 async function glslPair(t, deviceOptions, twinCounts = false){
@@ -6448,7 +6506,8 @@ function glslProgram(gl, vs, fs){
         const shader = gl.glCreateShader(type);
         gl.glShaderSource(shader, [source.slice(0, 5), source.slice(5)]);
         gl.glCompileShader(shader);
-        assert.equal(gl.glGetShaderiv(shader, GL.COMPILE_STATUS)[0], 1, gl.glGetShaderInfoLog(shader));
+        assert.equal(gl.glGetShaderiv(shader, GL.COMPILE_STATUS)[0], 1,
+            gl.glGetShaderInfoLog(shader));
         gl.glAttachShader(id, shader);
     }
     gl.glLinkProgram(id);
@@ -6491,7 +6550,7 @@ test('GLSL 120 selects a modulated varying before conditional alpha discard', as
         assert.ok(loc >= 0, name);
         return loc;
     };
-    const identity = floats(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
+    const identity = floats(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
     play(record('glUniformMatrix4fv', at('lens'), 1, 0, 4112, ...identity),
         record('glUniformMatrix4fv', at('view'), 1, 0, 4112, ...identity),
         record('glUniform1i', at('surface'), 2),
@@ -6502,14 +6561,15 @@ test('GLSL 120 selects a modulated varying before conditional alpha discard', as
         record(1000, GL.TEXTURE_2D, 0, GL.RGBA8, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0),
         record('glBindBuffer', GL.ARRAY_BUFFER, 1),
         record('glBufferData', GL.ARRAY_BUFFER, 108, 1, GL.STATIC_DRAW,
-            ...floats(-1,-1,0, 1,1,1,1, 0,0, 1,-1,0, 1,1,1,1, 1,0, 0,1,0, 1,1,1,1, 0.5,1)));
-    for (const [name, size, offset] of [['point',3,0], ['pigment',4,12], ['coords',2,28]])
+            ...floats(-1, -1, 0, 1, 1, 1, 1, 0, 0, 1, -1, 0, 1, 1, 1, 1, 1, 0, 0, 1, 0, 1, 1, 1, 1,
+                0.5, 1)));
+    for (const [name, size, offset] of [['point', 3, 0], ['pigment', 4, 12], ['coords', 2, 28]])
     {
         const index = gl.glGetAttribLocation(id, name);
         play(record('glVertexAttribPointerARB', index, size, GL.FLOAT, 0, 36, offset),
             record('glEnableVertexAttribArrayARB', index));
     }
-    for (const [map, clip] of [[0,1], [1,0], [1,1]])
+    for (const [map, clip] of [[0, 1], [1, 0], [1, 1]])
     {
         play(record('glUniform1i', at('useMap'), map), record('glUniform1i', at('clipAlpha'), clip),
             record('glDrawArrays', GL.TRIANGLES, 0, 3), record(1005));
@@ -6518,7 +6578,7 @@ test('GLSL 120 selects a modulated varying before conditional alpha discard', as
     }
     assert.deepEqual(fake.errors, []);
     assert.equal(fake.count('draw'), 3);
-    assert.deepEqual([...fake.of('writeTexture')[0].bytes], [32,64,128,0]);
+    assert.deepEqual([...fake.of('writeTexture')[0].bytes], [32, 64, 128, 0]);
     const code = fake.of('createShaderModule')[0].descriptor.code;
     const fragment = code.split('@fragment')[1];
     const flags = [...fragment.matchAll(/let (g\d+)=bitcast<i32>\(u\[(\d+)\]\.x\)!=0i;/g)];
@@ -6527,7 +6587,7 @@ test('GLSL 120 selects a modulated varying before conditional alpha discard', as
     assert.deepEqual(uploads.map(({ bytes })=>{
         const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length/4);
         return flags.map(m=>words[4*m[2]]);
-    }), [[0,1], [1,0], [1,1]]);
+    }), [[0, 1], [1, 0], [1, 1]]);
     assert.ok(fragment.includes('let g1=v.t0;'));
     assert.ok(fragment.includes(`let g4=v.t1.xy;
 let g5=textureSample(t2,s2,g4);
@@ -6549,7 +6609,10 @@ test('all core and ARB program/uniform ring slots write linked storage like JS',
     let writes = 0;
     for (const name of Object.keys(GL_COMMANDS.COMMANDS))
     {
-        if (!name.startsWith('glUniform')) continue;
+        if (!name.startsWith('glUniform'))
+        {
+            continue;
+        }
         const matrix = /^glUniformMatrix([234])(?:x([234]))?fv/.exec(name);
         const vector = /^glUniform([1-4])([fi])(v?)/.exec(name);
         const cols = matrix ? +matrix[1] : 1;
@@ -6602,13 +6665,13 @@ test('uniform block draws follow base and range bindings without recompiling', a
     gl.glUseProgram(id);
     const target = GL.UNIFORM_BUFFER;
     const data = new Float32Array(80);
-    data.set([1,2,3,4], 8);
-    data.set([5,6,7,8], 72);
+    data.set([1, 2, 3, 4], 8);
+    data.set([5, 6, 7, 8], 72);
     play(record('glBindBuffer', target, 1),
         record('glBufferData', target, data.byteLength, 256, GL.STATIC_DRAW, ...floats(...data)));
     gl.glBindBufferBase(target, 0, 1);
     gl.glBindBufferRange(target, 5, 1, 256, 48);
-    for (const binding of [0,5,7])
+    for (const binding of [0, 5, 7])
     {
         gl.glUniformBlockBinding(id, 0, binding);
         play(record('glDrawArrays', GL.TRIANGLES, 0, 3), record(1005));
@@ -6621,7 +6684,7 @@ test('uniform block draws follow base and range bindings without recompiling', a
     const uploads = fake.of('writeBuffer').slice(-3);
     assert.deepEqual(uploads.map(({ bytes })=>
         [...new Float32Array(bytes.buffer, bytes.byteOffset+16*slot, 4)]),
-    [[1,2,3,4], [5,6,7,8], [0,0,0,0]]);
+    [[1, 2, 3, 4], [5, 6, 7, 8], [0, 0, 0, 0]]);
 });
 
 test('active uniform queries distinguish the last executable from link status', async t=>{
@@ -6633,8 +6696,8 @@ test('active uniform queries distinguish the last executable from link status', 
         const names = ['weights', 'weights[0]', 'weights[1]', 'scale', 'scale[0]', 'missing'];
         assert.deepEqual(ctx.glGetUniformIndices(id, names),
             [0, 0, GL.INVALID_INDEX, 1, GL.INVALID_INDEX, GL.INVALID_INDEX]);
-        assert.deepEqual(ctx.glGetActiveUniformsiv(id, [1,0,1], GL.UNIFORM_SIZE), [1,3,1]);
-        assert.deepEqual(ctx.glGetActiveUniformsiv(id, [0,1], GL.UNIFORM_OFFSET), [-1,-1]);
+        assert.deepEqual(ctx.glGetActiveUniformsiv(id, [1, 0, 1], GL.UNIFORM_SIZE), [1, 3, 1]);
+        assert.deepEqual(ctx.glGetActiveUniformsiv(id, [0, 1], GL.UNIFORM_OFFSET), [-1, -1]);
         assert.deepEqual(ctx.glGetUniformIndices(id, []), []);
         assert.deepEqual(ctx.glGetActiveUniformsiv(id, [], GL.UNIFORM_TYPE), []);
         assert.equal(ctx.glGetError(), 0);
@@ -6688,8 +6751,10 @@ test('active attributes follow the last executable and exclude fragment-only inp
 
 test('GLSL type checks, reflection, matrices, sampler and lifetime match the JS context', async t=>{
     const { gl, js, both, send } = await glslPair(t);
-    const vs = 'attribute vec4 position; uniform mat4 mvp; void main(){gl_Position=mvp*position;}';
-    const fs = 'uniform vec4 tint; uniform float weights[3]; uniform bool on; uniform ivec2 counts;'
+    const vs = 'attribute vec4 position; uniform mat4 mvp; void'
+        + ' main(){gl_Position=mvp*position;}';
+    const fs = 'uniform vec4 tint; uniform float weights[3]; uniform bool on; uniform ivec2'
+        + ' counts;'
         +'uniform sampler2D image; uniform mat2x3 skew; void main(){'
         +'gl_FragColor=tint*weights[2]*float(counts.y)+texture2D(image,vec2(0.5))'
         +'+vec4(skew*vec2(1.0),on?1.0:0.0);}';
@@ -6700,7 +6765,10 @@ test('GLSL type checks, reflection, matrices, sampler and lifetime match the JS 
     {
         assert.equal(gl.glGetProgramiv(id, key)[0], js.glGetProgramiv(id, key)[0]);
     }
-    for (let k=0; k<7; k++) assert.deepEqual(gl.glGetActiveUniform(id, k), js.glGetActiveUniform(id, k));
+    for (let k = 0; k < 7; k++)
+    {
+        assert.deepEqual(gl.glGetActiveUniform(id, k), js.glGetActiveUniform(id, k));
+    }
     assert.deepEqual(gl.glGetActiveAttrib(id, 0), js.glGetActiveAttrib(id, 0));
     for (const name of ['tint[0]', 'missing', 'weights', 'weights[0]', 'weights[2]', 'weights[3]'])
     {
@@ -6713,13 +6781,14 @@ test('GLSL type checks, reflection, matrices, sampler and lifetime match the JS 
     assert.equal(send('glUniform4i', at('tint'), 1, 2, 3, 4), GL.INVALID_OPERATION);
     assert.equal(send('glUniform1i', at('image'), 16), GL.INVALID_VALUE);
     assert.equal(send('glUniform1i', at('image'), 5), 0);
-    assert.equal(send('glUniform1fv', at('weights[1]'), 4, 0, ...floats(1,2,3,4)), 0);
+    assert.equal(send('glUniform1fv', at('weights[1]'), 4, 0, ...floats(1, 2, 3, 4)), 0);
     assert.equal(send('glUniform1f', at('on'), ...floats(-0.2)), 0);
-    assert.equal(send('glUniformMatrix3x2fv', at('skew'), 1, 0, 0, 1,2,3,4,5,6), GL.INVALID_OPERATION);
+    assert.equal(send('glUniformMatrix3x2fv', at('skew'), 1, 0, 0, 1, 2, 3, 4, 5, 6),
+        GL.INVALID_OPERATION);
     for (const ctx of both)
     {
-        ctx.uniformMatrix(at('skew'), 1, 1, [1,2,3,4,5,6], 2, 3);
-        ctx.uniform(at('tint'), 1, [1,2,3,4], 'f', 4);
+        ctx.uniformMatrix(at('skew'), 1, 1, [1, 2, 3, 4, 5, 6], 2, 3);
+        ctx.uniform(at('tint'), 1, [1, 2, 3, 4], 'f', 4);
         ctx.uniform(at('tint'), -1, [], 'f', 4);
         assert.equal(ctx.glGetError(), GL.INVALID_VALUE);
     }
@@ -6734,7 +6803,8 @@ test('GLSL type checks, reflection, matrices, sampler and lifetime match the JS 
         assert.equal(ctx.glGetAttribLocation(id, 'position'), 0);
         ctx.glLinkProgram(id);
         assert.equal(ctx.glGetAttribLocation(id, 'position'), 5);
-        assert.deepEqual([...ctx.getUniform(id, ctx.glGetUniformLocation(id,'tint')).values], [0,0,0,0]);
+        assert.deepEqual([...ctx.getUniform(id, ctx.glGetUniformLocation(id, 'tint')).values],
+            [0, 0, 0, 0]);
         const [v, f] = ctx.glGetAttachedShaders(id);
         assert.equal(ctx.glGetShaderSource(f), fs);
         ctx.glDeleteShader(v);
@@ -6750,7 +6820,8 @@ test('GLSL type checks, reflection, matrices, sampler and lifetime match the JS 
     }
 });
 
-test('GLSL rejects invalid source and mismatched stage types, leaving the installed program usable', async t=>{
+test('GLSL rejects invalid source and mismatched stage types, leaving the installed program'
+    + ' usable', async t=>{
     const { both, send } = await glslPair(t);
     const vs = 'varying vec3 rgb; void main(){gl_Position=gl_Vertex;rgb=vec3(1.0);}';
     const fs = 'varying vec3 rgb; uniform float a; void main(){gl_FragColor=vec4(rgb,a);}';
@@ -6779,7 +6850,8 @@ test('GLSL rejects invalid source and mismatched stage types, leaving the instal
     assert.equal(send('glUniform1f', 0, ...floats(0.7)), 0);
 });
 
-test('guest GLSL and ARB handles, multiple source strings, reflection and uniform replies match JS', async t=>{
+test('guest GLSL and ARB handles, multiple source strings, reflection and uniform replies'
+    + ' match JS', async t=>{
     const route = t.mock.method(globalThis, 'fetch', async()=>
         new Response(readFileSync(url), { headers: { 'Content-Type': 'application/wasm' } }));
     const { directRoot } = await import('../src/layers/graphics/opengl-core/live/direct.mjs');
@@ -6800,14 +6872,15 @@ test('guest GLSL and ARB handles, multiple source strings, reflection and unifor
         return at;
     }
     function write(at, words){
-        for (const ctx of [js, rust]) new Uint32Array(ctx.bytes.buffer, at, words.length).set(words);
+        for (const ctx of [js,
+            rust]) new Uint32Array(ctx.bytes.buffer, at, words.length).set(words);
     }
     const p = call('glCreateProgramObjectARB');
     for (const [type, body] of [[GL.VERTEX_SHADER, positionVS],
         [GL.FRAGMENT_SHADER, 'uniform vec4 tint;void main(){gl_FragColor=tint;}']])
     {
         const shader = call('glCreateShaderObjectARB', type);
-        write(4096, [string(4200, '/* joined */unused'),string(4312, body)]);
+        write(4096, [string(4200, '/* joined */unused'), string(4312, body)]);
         write(4112, [12, -1]);
         call('glShaderSource', shader, 2, 4096, 4112);
         call('glCompileShader', shader);
@@ -6828,52 +6901,54 @@ test('guest GLSL and ARB handles, multiple source strings, reflection and unifor
     assert.equal(call('glGetHandleARB', 0x8b40), p);
     const location = call('glGetUniformLocation', p, string(4320, 'tint'));
     assert.equal(location, 0);
-    call('glUniform4fARB', location, ...floats(0.25,0.5,0.75,1));
+    call('glUniform4fARB', location, ...floats(0.25, 0.5, 0.75, 1));
     call('glGetUniformfv', p, location, 804);
-    write(4400, floats(1,0,1,1));
+    write(4400, floats(1, 0, 1, 1));
     call('glProgramUniform4fv', p, location, 1, 4400);
     call('glGetUniformiv', p, location, 820);
-    assert.deepEqual([...new Int32Array(rust.bytes.buffer,820,4)], [1,0,1,1]);
+    assert.deepEqual([...new Int32Array(rust.bytes.buffer, 820, 4)], [1, 0, 1, 1]);
     call('glDeleteProgram', p);
     call('glUseProgram', 0);
     assert.equal(call('glIsProgram', p), 0);
 });
 
-test('GLSL single stage, validation of conflicting sampler types, object errors and name reuse', async t=>{
-    const { both } = await glslPair(t);
-    for (const gl of both)
-    {
-        const fs = gl.glCreateShader(GL.FRAGMENT_SHADER);
-        const p = gl.glCreateProgram();
-        assert.equal(gl.glCreateShader(1234), 0);
-        assert.equal(gl.glGetError(), GL.INVALID_ENUM);
-        gl.glCompileShader(p);
-        assert.equal(gl.glGetError(), GL.INVALID_OPERATION);
-        gl.glLinkProgram(99);
-        assert.equal(gl.glGetError(), GL.INVALID_VALUE);
-        gl.glShaderSource(fs, ['uniform sampler2D a; uniform samplerCube b; void main(){'
+test('GLSL single stage, validation of conflicting sampler types, object errors and name reuse',
+    async t=>{
+        const { both } = await glslPair(t);
+        for (const gl of both)
+        {
+            const fs = gl.glCreateShader(GL.FRAGMENT_SHADER);
+            const p = gl.glCreateProgram();
+            assert.equal(gl.glCreateShader(1234), 0);
+            assert.equal(gl.glGetError(), GL.INVALID_ENUM);
+            gl.glCompileShader(p);
+            assert.equal(gl.glGetError(), GL.INVALID_OPERATION);
+            gl.glLinkProgram(99);
+            assert.equal(gl.glGetError(), GL.INVALID_VALUE);
+            gl.glShaderSource(fs, ['uniform sampler2D a; uniform samplerCube b; void main(){'
             +'gl_FragColor=texture2D(a,vec2(0.0))+textureCube(b,vec3(1.0));}']);
-        gl.glCompileShader(fs);
-        gl.glAttachShader(p, fs);
-        gl.glAttachShader(p, fs);
-        assert.equal(gl.glGetError(), GL.INVALID_OPERATION);
-        gl.glLinkProgram(p);
-        assert.equal(gl.glGetProgramiv(p, GL.LINK_STATUS)[0], 1);
-        gl.glValidateProgram(p);
-        assert.equal(gl.glGetProgramiv(p, GL.VALIDATE_STATUS)[0], 0);
-        gl.glUseProgram(p);
-        gl.uniform(gl.glGetUniformLocation(p,'b'), 1, [1], 'i', 1);
-        gl.glValidateProgram(p);
-        assert.equal(gl.glGetProgramiv(p, GL.VALIDATE_STATUS)[0], 1);
-        gl.glDeleteShader(fs);
-        gl.glDetachShader(p, fs);
-        assert.equal(gl.glIsShader(fs), 0);
-        assert.equal(gl.glCreateShader(GL.VERTEX_SHADER), fs);
-        assert.equal(gl.glGetError(), 0);
-    }
-});
+            gl.glCompileShader(fs);
+            gl.glAttachShader(p, fs);
+            gl.glAttachShader(p, fs);
+            assert.equal(gl.glGetError(), GL.INVALID_OPERATION);
+            gl.glLinkProgram(p);
+            assert.equal(gl.glGetProgramiv(p, GL.LINK_STATUS)[0], 1);
+            gl.glValidateProgram(p);
+            assert.equal(gl.glGetProgramiv(p, GL.VALIDATE_STATUS)[0], 0);
+            gl.glUseProgram(p);
+            gl.uniform(gl.glGetUniformLocation(p, 'b'), 1, [1], 'i', 1);
+            gl.glValidateProgram(p);
+            assert.equal(gl.glGetProgramiv(p, GL.VALIDATE_STATUS)[0], 1);
+            gl.glDeleteShader(fs);
+            gl.glDetachShader(p, fs);
+            assert.equal(gl.glIsShader(fs), 0);
+            assert.equal(gl.glCreateShader(GL.VERTEX_SHADER), fs);
+            assert.equal(gl.glGetError(), 0);
+        }
+    });
 
-test('GLSL limits and invalid expressions give a compile error without changing the last executable', async t=>{
+test('GLSL limits and invalid expressions give a compile error without changing the last'
+    + ' executable', async t=>{
     const { gl } = await glslPair(t);
     const id = glslProgram(gl, positionVS, 'void main(){gl_FragColor=vec4(0.5);}');
     gl.glUseProgram(id);
@@ -6890,7 +6965,7 @@ test('GLSL limits and invalid expressions give a compile error without changing 
         'void main(){gl_FragColor=texture2D(vec4(1.),vec2(0.));}'];
     for (const source of bad)
     {
-        gl.glShaderSource(shader,[source]);
+        gl.glShaderSource(shader, [source]);
         gl.glCompileShader(shader);
         assert.equal(gl.glGetShaderiv(shader, GL.COMPILE_STATUS)[0], 0);
         gl.glLinkProgram(id);
@@ -6904,7 +6979,8 @@ test('GLSL limits and invalid expressions give a compile error without changing 
     assert.ok(c.play(record('glUniform3fvARB', 0, 0x7fffffff, 4, 1)) < 0);
 });
 
-test('GLSL initial values survive staging and return on relink, and the host mirror follows selection', async t=>{
+test('GLSL initial values survive staging and return on relink, and the host mirror follows'
+    + ' selection', async t=>{
     const { both, gl } = await glslPair(t);
     const fs = '#version 120\nuniform vec2 scale=vec2(0.5,-2.0); uniform int steps=7;'
         +'void main(){gl_FragColor=vec4(scale,float(steps),1.0);}';
@@ -6912,10 +6988,10 @@ test('GLSL initial values survive staging and return on relink, and the host mir
     {
         const p = glslProgram(ctx, positionVS, fs);
         ctx.glUseProgram(p);
-        const scale = ctx.glGetUniformLocation(p,'scale');
-        const steps = ctx.glGetUniformLocation(p,'steps');
-        assert.deepEqual([...ctx.getUniform(p,scale).values], [0.5,-2]);
-        assert.deepEqual([...ctx.getUniform(p,steps).values], [7]);
+        const scale = ctx.glGetUniformLocation(p, 'scale');
+        const steps = ctx.glGetUniformLocation(p, 'steps');
+        assert.deepEqual([...ctx.getUniform(p, scale).values], [0.5, -2]);
+        assert.deepEqual([...ctx.getUniform(p, steps).values], [7]);
         ctx.uniform(steps, 1, [9], 'i', 1);
         assert.equal(ctx.getUniform(p, steps).values[0], 9);
         ctx.glLinkProgram(p);
@@ -6930,7 +7006,7 @@ test('GLSL initial values survive staging and return on relink, and the host mir
 });
 
 function vertexPair(both){
-    return (method,...args)=>{
+    return (method, ...args)=>{
         const result = both.map(ctx=>{
             const v = ctx[method](...args);
             return [ArrayBuffer.isView(v) ? Array.from(v) : v, ctx.glGetError()];
@@ -6964,7 +7040,7 @@ test('VAO switching, deletion, reservation and named calls preserve the bound st
     call('glVertexArrayElementBuffer', 2, 1);
     call('getVertexArray', 3, GL.ELEMENT_ARRAY_BUFFER_BINDING);
     call('getVertexArray', 3, GL.ARRAY_BUFFER_BINDING);
-    for (const id of [3,0,1])
+    for (const id of [3, 0, 1])
     {
         call('glBindVertexArray', id);
         for (const key of [0x85b5, 0x8074, 0x807a, 0x807c, 0x8896, 0x8894, 0x8895, 0x84e1])
@@ -6975,12 +7051,12 @@ test('VAO switching, deletion, reservation and named calls preserve the bound st
     }
     const before = [...owned];
     const cursor = allocated();
-    for (let k=0; k<1000; k++) gl.glBindVertexArray(k%2 ? 1 : 3);
+    for (let k = 0; k<1000; k++) gl.glBindVertexArray(k%2 ? 1 : 3);
     assert.equal(allocated(), cursor);
     assert.deepEqual([...owned], before);
     assert.throws(()=>gl.namedVertexArray('notACall', 3, []), TypeError);
-    assert.deepEqual(call('glGetIntegerv', 0x85b5), [[1],0]);
-    call('glDeleteVertexArrays', [1,0,7,1]);
+    assert.deepEqual(call('glGetIntegerv', 0x85b5), [[1], 0]);
+    call('glDeleteVertexArrays', [1, 0, 7, 1]);
     call('glIsVertexArray', 1);
     call('glGetIntegerv', 0x85b5);
     call('glBindVertexArray', 1);
@@ -6991,18 +7067,18 @@ test('generic and fixed arrays share the latest pointer, format and enable', asy
     const { both, send } = await glslPair(t);
     const call = vertexPair(both);
     const check = i=>{
-        for (const key of [0x8622,0x8623,0x8624,0x8625,0x886a,0x889f,0x88fe,0x88fd,
-            0x874e,0x82d4,0x82d5,0x8626]) call('glGetVertexAttribfvARB', i, key);
+        for (const key of [0x8622, 0x8623, 0x8624, 0x8625, 0x886a, 0x889f, 0x88fe, 0x88fd,
+            0x874e, 0x82d4, 0x82d5, 0x8626]) call('glGetVertexAttribfvARB', i, key);
         call('glGetVertexAttribPointervARB', i, 0x8645);
-        for (const key of [0x8f4f,0x82d7,0x82d8,0x82d6]) call('glGetIntegeri_v', key, i);
+        for (const key of [0x8f4f, 0x82d7, 0x82d8, 0x82d6]) call('glGetIntegeri_v', key, i);
     };
-    for (let i=0; i<16; i++) check(i);
+    for (let i = 0; i<16; i++) check(i);
     send('glColorPointer', 3, GL.UNSIGNED_BYTE, 0, 80);
     send('glEnableClientState', GL.COLOR_ARRAY);
     check(3);
     send('glVertexAttribPointer', 3, 4, GL.FLOAT, 0, 24, 32);
     send('glDisableVertexAttribArray', 3);
-    for (const key of [0x8076,0x8081,0x8082,0x8083]) call('glGetIntegerv', key);
+    for (const key of [0x8076, 0x8081, 0x8082, 0x8083]) call('glGetIntegerv', key);
     call('glGetPointerv', 0x8090);
     check(3);
     send('glNormalPointer', GL.SHORT, 6, 18);
@@ -7027,33 +7103,33 @@ test('separated formats share binding updates and keep per-VAO divisors and offs
     call('glCreateVertexArrays', 2);
     call('glGenBuffersARB', 3);
     call('glBindVertexArray', 1);
-    call('glBindVertexBuffers', 2, 3, [1, 200, 3], [40,0,16], [20,4,0]);
-    for (const i of [2,3,4])
+    call('glBindVertexBuffers', 2, 3, [1, 200, 3], [40, 0, 16], [20, 4, 0]);
+    for (const i of [2, 3, 4])
     {
-        for (const key of [0x8f4f,0x82d7,0x82d8,0x82d6]) call('glGetIntegeri_v',key,i);
-        call('glGetBooleani_v',0x82d8,i);
+        for (const key of [0x8f4f, 0x82d7, 0x82d8, 0x82d6]) call('glGetIntegeri_v', key, i);
+        call('glGetBooleani_v', 0x82d8, i);
     }
     call('glVertexAttribBinding', 5, 2);
     call('glVertexAttribBinding', 6, 2);
     call('vertexAttribFormat', 5, 2, GL.FLOAT, 0, 4, 'float');
     call('vertexAttribFormat', 6, 2, GL.SHORT, 0, 12, 'int');
     call('glVertexBindingDivisor', 2, 4);
-    call('namedVertexArray', 'glBindVertexBuffer', 2, [1,1,16,24]);
-    call('namedVertexArray', 'vertexAttribFormat', 2, [6,2,GL.DOUBLE,0,8,'long']);
-    call('namedVertexArray', 'glVertexAttribBinding', 2, [6,1]);
+    call('namedVertexArray', 'glBindVertexBuffer', 2, [1, 1, 16, 24]);
+    call('namedVertexArray', 'vertexAttribFormat', 2, [6, 2, GL.DOUBLE, 0, 8, 'long']);
+    call('namedVertexArray', 'glVertexAttribBinding', 2, [6, 1]);
     call('namedVertexArray', 'glEnableVertexAttribArrayARB', 2, [6]);
     call('getVertexArrayIndexed', 2, 1, 0x82d7, true);
-    for (const id of [1,2])
+    for (const id of [1, 2])
     {
-        for (const key of [0x8622,0x8623,0x8624,0x8625,0x886a,0x88fe,0x88fd,
-            0x874e,0x82d5,0x889f]) call('getVertexArrayIndexed',id,6,key,false);
+        for (const key of [0x8622, 0x8623, 0x8624, 0x8625, 0x886a, 0x88fe, 0x88fd,
+            0x874e, 0x82d5, 0x889f]) call('getVertexArrayIndexed', id, 6, key, false);
     }
     const check = ()=>{
-        for (const i of [2,5,6])
+        for (const i of [2, 5, 6])
         {
             call('glGetVertexAttribPointervARB', i, 0x8645);
-            for (const key of [0x88fe,0x889f,0x82d4,0x82d5,0x88fd,0x874e])
-                call('glGetVertexAttribfvARB',i,key);
+            for (const key of [0x88fe, 0x889f, 0x82d4, 0x82d5, 0x88fd, 0x874e])
+                call('glGetVertexAttribfvARB', i, key);
         }
     };
     check();
@@ -7154,38 +7230,39 @@ test('core profiles reject edge flags and legacy array state before argument val
     }
 });
 
-test('client stack selectively restores pointers, enables, lock range and transfer state', async t=>{
-    const { both, send } = await glslPair(t);
-    const call = vertexPair(both);
-    call('glPopClientAttrib');
-    call('glEdgeFlagPointer', 8, 32);
-    call('glIndexPointer', GL.SHORT, 8, 34);
-    call('glLockArraysEXT', 5, 12);
-    call('glLockArraysEXT', 1, 2);
-    send('glEnableClientState', GL.EDGE_FLAG_ARRAY);
-    send('glEnableClientState', GL.INDEX_ARRAY);
-    call('glPushClientAttrib', 2);
-    call('glEdgeFlagPointer', 10, 64);
-    call('glIndexPointer', GL.INT, 12, 48);
-    send('glDisableClientState', GL.INDEX_ARRAY);
-    call('glPixelStorei', 0xcf5, 1);
-    call('glPopClientAttrib');
-    for (const key of [0x8079,0x8077,0x808c,0x8085,0x8086,0x81a8,0x81a9,0xcf5])
-        call('glGetIntegerv', key);
-    call('glGetPointerv', 0x8093);
-    call('glGetPointerv', 0x8091);
-    call('glUnlockArraysEXT');
-    call('glUnlockArraysEXT');
-    call('glPushClientAttrib', 1);
-    call('glPixelStorei', 0xcf5, 8);
-    call('glEdgeFlagPointer', 16, 80);
-    call('glPopClientAttrib');
-    call('glGetIntegerv', 0xcf5);
-    call('glGetPointerv', 0x8093);
-    for (let i=0; i<17; i++) call('glPushClientAttrib', 2);
-    call('glGetIntegerv', 0xbb1);
-    for (let i=0; i<17; i++) call('glPopClientAttrib');
-});
+test('client stack selectively restores pointers, enables, lock range and transfer state',
+    async t=>{
+        const { both, send } = await glslPair(t);
+        const call = vertexPair(both);
+        call('glPopClientAttrib');
+        call('glEdgeFlagPointer', 8, 32);
+        call('glIndexPointer', GL.SHORT, 8, 34);
+        call('glLockArraysEXT', 5, 12);
+        call('glLockArraysEXT', 1, 2);
+        send('glEnableClientState', GL.EDGE_FLAG_ARRAY);
+        send('glEnableClientState', GL.INDEX_ARRAY);
+        call('glPushClientAttrib', 2);
+        call('glEdgeFlagPointer', 10, 64);
+        call('glIndexPointer', GL.INT, 12, 48);
+        send('glDisableClientState', GL.INDEX_ARRAY);
+        call('glPixelStorei', 0xcf5, 1);
+        call('glPopClientAttrib');
+        for (const key of [0x8079, 0x8077, 0x808c, 0x8085, 0x8086, 0x81a8, 0x81a9, 0xcf5])
+            call('glGetIntegerv', key);
+        call('glGetPointerv', 0x8093);
+        call('glGetPointerv', 0x8091);
+        call('glUnlockArraysEXT');
+        call('glUnlockArraysEXT');
+        call('glPushClientAttrib', 1);
+        call('glPixelStorei', 0xcf5, 8);
+        call('glEdgeFlagPointer', 16, 80);
+        call('glPopClientAttrib');
+        call('glGetIntegerv', 0xcf5);
+        call('glGetPointerv', 0x8093);
+        for (let i = 0; i<17; i++) call('glPushClientAttrib', 2);
+        call('glGetIntegerv', 0xbb1);
+        for (let i = 0; i<17; i++) call('glPopClientAttrib');
+    });
 
 
 test('guest VAO entry points write matching names, offsets, flags and current values', async t=>{
@@ -7207,7 +7284,7 @@ test('guest VAO entry points write matching names, offsets, flags and current va
     call('glBindVertexArray', 1);
     call('glIsVertexArray', 1);
     call('glGenBuffers', 2, 520);
-    for (const ctx of [js,rust]) new Uint32Array(ctx.bytes.buffer, 528, 4).set([64,40,20,16]);
+    for (const ctx of [js, rust]) new Uint32Array(ctx.bytes.buffer, 528, 4).set([64, 40, 20, 16]);
     call('glVertexArrayVertexBuffers', 2, 0, 2, 520, 528, 536);
     call('glVertexArrayAttribFormat', 2, 6, 4, GL.UNSIGNED_BYTE, 1, 4);
     call('glVertexArrayAttribBinding', 2, 6, 1);
@@ -7227,88 +7304,96 @@ test('guest VAO entry points write matching names, offsets, flags and current va
     call('glGetVertexAttribIiv', 6, 0x8626, 592);
     call('glGetVertexAttribLdv', 6, 0x8626, 608);
     assert.deepEqual([...new Uint32Array(rust.bytes.buffer, 544, 12)],
-        [1,1,40,0,1,44,7,2,0xffffffff,2,3,0x80000000]);
+        [1, 1, 40, 0, 1, 44, 7, 2, 0xffffffff, 2, 3, 0x80000000]);
     call('glDeleteVertexArrays', 2, 512);
     call('glGetIntegerv', 0x85b5, 640);
     assert.equal(new Uint32Array(rust.bytes.buffer, 640, 1)[0], 0);
 });
 
-test('all 38 packed guest attribute calls use the same signed and unsigned conversion as JS', async t=>{
-    const route = t.mock.method(globalThis, 'fetch', async()=>
-        new Response(readFileSync(url), { headers: { 'Content-Type': 'application/wasm' } }));
-    const { directRoot } = await import('../src/layers/graphics/opengl-core/live/direct.mjs');
-    route.mock.restore();
-    const js = library(t);
-    const rust = library(t, directRoot);
-    const word = 0xa07803fe;
-    for (const ctx of [js,rust]) new Uint32Array(ctx.bytes.buffer, 512, 1)[0] = word;
-    function same(name, ...args){
-        const result = js.call(name, ...args);
-        assert.equal(rust.call(name, ...args), result, name);
-        assert.equal(js.call('glGetError'), 0, name);
-        assert.equal(rust.call('glGetError'), 0, name);
-        assert.deepEqual(rust.bytes.slice(544, 576), js.bytes.slice(544, 576), name);
-    }
-    const forms = new Set();
-    for (const type of [0x8368,0x8d9f])
-    {
-        for (const suffix of ['ui','uiv'])
+test('all 38 packed guest attribute calls use the same signed and unsigned conversion as JS',
+    async t=>{
+        const route = t.mock.method(globalThis, 'fetch', async()=>
+            new Response(readFileSync(url), { headers: { 'Content-Type': 'application/wasm' } }));
+        const { directRoot } = await import('../src/layers/graphics/opengl-core/live/direct.mjs');
+        route.mock.restore();
+        const js = library(t);
+        const rust = library(t, directRoot);
+        const word = 0xa07803fe;
+        for (const ctx of [js, rust]) new Uint32Array(ctx.bytes.buffer, 512, 1)[0] = word;
+        function same(name, ...args){
+            const result = js.call(name, ...args);
+            assert.equal(rust.call(name, ...args), result, name);
+            assert.equal(js.call('glGetError'), 0, name);
+            assert.equal(rust.call('glGetError'), 0, name);
+            assert.deepEqual(rust.bytes.slice(544, 576), js.bytes.slice(544, 576), name);
+        }
+        const forms = new Set();
+        for (const type of [0x8368, 0x8d9f])
         {
-            const packed = (name, ...args)=>{
-                forms.add(name+suffix);
-                same(name+suffix, ...args, suffix==='ui' ? word : 512);
-            };
-            for (let n=1; n<=4; n++)
+            for (const suffix of ['ui', 'uiv'])
             {
-                packed('glVertexAttribP'+n, 6, type, 1);
-                same('glGetVertexAttribdv', 6, 0x8626, 544);
-                packed('glTexCoordP'+n, type);
-                same('glGetDoublev', 0xb03, 544);
-                packed('glMultiTexCoordP'+n, GL.TEXTURE0, type);
-                same('glGetDoublev', 0xb03, 544);
-                if (n>1) packed('glVertexP'+n, type);
-            }
-            for (const [name,key] of [['glNormalP3',0xb02],['glColorP3',0xb00],
-                ['glColorP4',0xb00],['glSecondaryColorP3',0x8459]])
-            {
-                packed(name,type);
-                same('glGetDoublev', key, 544);
+                const packed = (name, ...args)=>{
+                    forms.add(name+suffix);
+                    same(name+suffix, ...args, suffix==='ui' ? word : 512);
+                };
+                for (let n = 1; n<=4; n++)
+                {
+                    packed('glVertexAttribP'+n, 6, type, 1);
+                    same('glGetVertexAttribdv', 6, 0x8626, 544);
+                    packed('glTexCoordP'+n, type);
+                    same('glGetDoublev', 0xb03, 544);
+                    packed('glMultiTexCoordP'+n, GL.TEXTURE0, type);
+                    same('glGetDoublev', 0xb03, 544);
+                    if (n>1)
+                    {
+                        packed('glVertexP'+n, type);
+                    }
+                }
+                for (const [name, key] of [['glNormalP3', 0xb02], ['glColorP3', 0xb00],
+                    ['glColorP4', 0xb00], ['glSecondaryColorP3', 0x8459]])
+                {
+                    packed(name, type);
+                    same('glGetDoublev', key, 544);
+                }
             }
         }
-    }
-    assert.equal(forms.size, 38);
-});
+        assert.equal(forms.size, 38);
+    });
 
-test('VAO storage is lazy, grows by one image per visited object and detaches recycled names', async t=>{
-    const { gl, allocated } = await glslPair(t);
-    const start = allocated();
-    const [a,b] = gl.glGenVertexArrays(2);
-    assert.equal(allocated()-start, 16384);
-    gl.glBindVertexArray(a);
-    assert.equal(allocated()-start, 16384+2*1072);
-    gl.glBindVertexArray(b);
-    assert.equal(allocated()-start, 16384+3*1072);
-    gl.glBindVertexArray(0);
-    const [buffer] = gl.glGenBuffersARB(1);
-    gl.glBindVertexArray(a);
-    gl.glBindVertexBuffer(0, buffer, 32, 16);
-    gl.glVertexArrayElementBuffer(a, buffer);
-    gl.glPushClientAttrib(2);
-    gl.glBindVertexArray(b);
-    gl.glDeleteBuffersARB([buffer]);
-    assert.deepEqual([...gl.glGenBuffersARB(1)], [buffer]);
-    gl.glBindBufferARB(GL.ARRAY_BUFFER, buffer);
-    gl.glBindVertexArray(a);
-    for (let k=0; k<2; k++)
-    {
-        if (k) gl.glPopClientAttrib();
-        assert.equal(gl.glGetIntegerv(0x8895)[0], 0);
-        assert.equal(gl.glGetIntegeri_v(0x8f4f, 0)[0], 0);
-        assert.equal(gl.glGetVertexAttribfvARB(0, 0x889f)[0], 0);
-        assert.equal(gl.glGetVertexAttribPointervARB(0, 0x8645)[0], 0);
-    }
-    assert.equal(gl.glGetError(), 0);
-});
+test('VAO storage is lazy, grows by one image per visited object and detaches recycled names',
+    async t=>{
+        const { gl, allocated } = await glslPair(t);
+        const start = allocated();
+        const [a, b] = gl.glGenVertexArrays(2);
+        assert.equal(allocated()-start, 16384);
+        gl.glBindVertexArray(a);
+        assert.equal(allocated()-start, 16384+2*1072);
+        gl.glBindVertexArray(b);
+        assert.equal(allocated()-start, 16384+3*1072);
+        gl.glBindVertexArray(0);
+        const [buffer] = gl.glGenBuffersARB(1);
+        gl.glBindVertexArray(a);
+        gl.glBindVertexBuffer(0, buffer, 32, 16);
+        gl.glVertexArrayElementBuffer(a, buffer);
+        gl.glPushClientAttrib(2);
+        gl.glBindVertexArray(b);
+        gl.glDeleteBuffersARB([buffer]);
+        assert.deepEqual([...gl.glGenBuffersARB(1)], [buffer]);
+        gl.glBindBufferARB(GL.ARRAY_BUFFER, buffer);
+        gl.glBindVertexArray(a);
+        for (let k = 0; k<2; k++)
+        {
+            if (k)
+            {
+                gl.glPopClientAttrib();
+            }
+            assert.equal(gl.glGetIntegerv(0x8895)[0], 0);
+            assert.equal(gl.glGetIntegeri_v(0x8f4f, 0)[0], 0);
+            assert.equal(gl.glGetVertexAttribfvARB(0, 0x889f)[0], 0);
+            assert.equal(gl.glGetVertexAttribPointervARB(0, 0x8645)[0], 0);
+        }
+        assert.equal(gl.glGetError(), 0);
+    });
 
 test('guest generic attribute aliases and separated formats agree with JS', async t=>{
     const route = t.mock.method(globalThis, 'fetch', async()=>
@@ -7320,7 +7405,7 @@ test('guest generic attribute aliases and separated formats agree with JS', asyn
     const kinds = { b: Int8Array, ub: Uint8Array, s: Int16Array, us: Uint16Array,
         i: Int32Array, ui: Uint32Array, f: Float32Array, d: Float64Array };
     function same(name, ...args){
-        for (const ctx of [js,rust]) ctx.bytes.fill(0xcc, 544, 588);
+        for (const ctx of [js, rust]) ctx.bytes.fill(0xcc, 544, 588);
         const result = js.call(name, ...args);
         assert.equal(rust.call(name, ...args), result, name);
         assert.equal(js.call('glGetError'), 0, name);
@@ -7330,13 +7415,14 @@ test('guest generic attribute aliases and separated formats agree with JS', asyn
     const names = js.names.filter(name=>/^glVertexAttrib[IL]?[1-4]/.test(name));
     for (const name of names)
     {
-        const [,n,type,vector] = /^glVertexAttrib[IL]?([1-4])N?(u?[bsifd])(v?)(?:ARB)?$/.exec(name);
-        const src = [-71,23,41,5].slice(0,+n).map(v=>type==='f'||type==='d' ? v/123 : v);
+        const [, n, type, vector] =
+            /^glVertexAttrib[IL]?([1-4])N?(u?[bsifd])(v?)(?:ARB)?$/.exec(name);
+        const src = [-71, 23, 41, 5].slice(0, +n).map(v=>type==='f'||type==='d' ? v/123 : v);
         const data = new kinds[type](src);
         const scalars = type==='f'||type==='d' ? new Uint32Array(data.buffer) : data;
-        for (const ctx of [js,rust]) ctx.bytes.set(new Uint8Array(data.buffer),4093);
+        for (const ctx of [js, rust]) ctx.bytes.set(new Uint8Array(data.buffer), 4093);
         same(name, 6, ...vector ? [4093] : scalars);
-        for (const getter of ['dv','dvARB','fv','fvARB','iv','ivARB','Iiv','Iuiv','Ldv'])
+        for (const getter of ['dv', 'dvARB', 'fv', 'fvARB', 'iv', 'ivARB', 'Iiv', 'Iuiv', 'Ldv'])
             same('glGetVertexAttrib'+getter, 6, 0x8626, 544);
     }
     t.diagnostic(names.length+' generic attribute setters, nine current-value queries each');
@@ -7344,11 +7430,12 @@ test('guest generic attribute aliases and separated formats agree with JS', asyn
     same('glBindVertexArray', 1);
     same('glGenBuffers', 1, 516);
     same('glBindBuffer', GL.ARRAY_BUFFER, 1);
-    for (const ctx of [js,rust]) new Uint32Array(ctx.bytes.buffer,520,2).set([12,32]);
+    for (const ctx of [js, rust]) new Uint32Array(ctx.bytes.buffer, 520, 2).set([12, 32]);
     same('glPushClientAttrib', 2);
     const check = ()=>{
         same('glGetVertexAttribPointervARB', 6, 0x8645, 544);
-        for (const key of [0x8622,0x8623,0x8624,0x8625,0x886a,0x88fe,0x88fd,0x874e,0x82d4,0x82d5])
+        for (const key of [0x8622, 0x8623, 0x8624, 0x8625, 0x886a, 0x88fe, 0x88fd, 0x874e, 0x82d4,
+            0x82d5])
             same('glGetVertexAttribiv', 6, key, 544);
     };
     for (const suffix of ['', 'ARB'])
@@ -7385,94 +7472,110 @@ test('guest generic attribute aliases and separated formats agree with JS', asyn
     check();
 });
 
-test('guest instanced, base vertex and indirect entry points match JS returns and errors', async t=>{
-    const route = t.mock.method(globalThis, 'fetch', async()=>
-        new Response(readFileSync(url), { headers: { 'Content-Type': 'application/wasm' } }));
-    const { directRoot } = await import('../src/layers/graphics/opengl-core/live/direct.mjs');
-    route.mock.restore();
-    const js = library(t), rust = library(t, directRoot);
-    const ui = GL.UNSIGNED_INT;
-    const indirect = 0x8f3f, parameter = 0x80ee;
-    function write(at, words){
-        for (const ctx of [js,rust]) new Uint32Array(ctx.bytes.buffer,at,words.length).set(words);
-    }
-    const seen = new Set();
-    function check(name, ...args){
-        const result = js.call(name, ...args);
-        assert.equal(rust.call(name, ...args), result, name);
-        const err = js.call('glGetError');
-        assert.equal(rust.call('glGetError'), err, name+' '+args);
-        assert.deepEqual(rust.bytes.slice(512, 584), js.bytes.slice(512, 584), name);
-        if (!err) seen.add(name);
-        return err;
-    }
-    function ok(name,...args){ assert.equal(check(name,...args),0,name); }
-    write(1024, floats(-1,-1,1,-1,0,1,-1,1,1,1,0,-1));
-    write(2048, [0,1,2,3,4,5]);
-    write(3072, [3,3,0,3,2048,2060,0,3,0,0]);
-    write(4096, [3,2,0,0,3,1,3,1]);
-    write(4160, [3,2,0,3,0,77,3,1,3,-3,1]);
-    write(4224, [2,0]);
-    ok('glVertexPointer',2,GL.FLOAT,0,1024);
-    ok('glEnableClientState',GL.VERTEX_ARRAY);
-    ok('glMultiDrawArrays',4,3080,3072,2);
-    ok('glMultiDrawElements',4,3072,ui,3088,2);
-    ok('glMultiDrawElementsBaseVertex',4,3072,ui,3088,2,3104);
-    for (const suffix of ['', 'ARB'])
-    {
-        ok('glDrawArraysInstanced'+suffix,4,0,3,2);
-        ok('glDrawElementsInstanced'+suffix,4,3,ui,2048,2);
-    }
-    ok('glDrawArraysInstancedBaseInstance',4,0,3,2,1);
-    ok('glDrawElementsBaseVertex',4,3,ui,2060,-3);
-    ok('glDrawRangeElementsBaseVertex',4,0,2,3,ui,2048,3);
-    ok('glDrawElementsInstancedBaseVertex',4,3,ui,2048,2,3);
-    ok('glDrawElementsInstancedBaseInstance',4,3,ui,2048,2,1);
-    ok('glDrawElementsInstancedBaseVertexBaseInstance',4,3,ui,2060,2,-3,1);
-    ok('glDrawArraysIndirect',4,4096);
-    ok('glMultiDrawArraysIndirect',4,4096,2,0);
-    assert.equal(check('glDrawArraysInstanced',4,-1,3,2), GL.INVALID_VALUE);
-    assert.equal(check('glDrawElementsInstanced',4,3,ui,2048,-1), GL.INVALID_VALUE);
-    assert.equal(check('glDrawElementsInstanced',4,3,GL.FLOAT,2048,0), GL.INVALID_ENUM);
-    assert.equal(check('glMultiDrawElementsBaseVertex',4,3072,ui,3088,-1,3104), GL.INVALID_VALUE);
-    assert.equal(check('glDrawRangeElementsBaseVertex',4,3,2,3,ui,2048,0), GL.INVALID_VALUE);
-    assert.equal(check('glDrawElementsIndirect',4,ui,4160), GL.INVALID_OPERATION);
-    assert.equal(check('glMultiDrawArraysIndirectCount',4,4096,0,2,0), GL.INVALID_OPERATION);
-    ok('glGenBuffers',3,512);
-    ok('glBindBuffer',GL.ELEMENT_ARRAY_BUFFER,1);
-    ok('glBufferData',GL.ELEMENT_ARRAY_BUFFER,24,2048,GL.STATIC_DRAW);
-    ok('glBindBuffer',parameter,2);
-    ok('glBufferData',parameter,8,4224,GL.STATIC_DRAW);
-    for (const suffix of ['', 'ARB'])
-        ok('glMultiDrawArraysIndirectCount'+suffix,4,4096,0,2,0);
-    ok('glBindBuffer',indirect,3);
-    ok('glBufferData',indirect,44,4160,GL.STATIC_DRAW);
-    ok('glDrawElementsIndirect',4,ui,24);
-    ok('glMultiDrawElementsIndirect',4,ui,0,2,24);
-    for (const suffix of ['', 'ARB'])
-        ok('glMultiDrawElementsIndirectCount'+suffix,4,ui,0,0,2,24);
-    assert.equal(check('glMultiDrawElementsIndirect',4,ui,0,2,6),GL.INVALID_VALUE);
-    assert.equal(check('glMultiDrawElementsIndirect',4,ui,0,-1,0),GL.INVALID_VALUE);
-    assert.equal(check('glMultiDrawElementsIndirect',4,ui,0,3,24),GL.INVALID_OPERATION);
-    assert.equal(check('glMultiDrawElementsIndirectCount',4,ui,0,2,1,0),GL.INVALID_VALUE);
-    assert.equal(check('glMultiDrawElementsIndirectCount',4,ui,0,8,1,0),GL.INVALID_OPERATION);
-    assert.equal(check('glDrawArraysIndirect',4,2),GL.INVALID_VALUE);
-    assert.equal(check('glDrawArraysIndirect',4,32),GL.INVALID_OPERATION);
-    ok('glPrimitiveRestartIndex',3);
-    ok('glGetIntegerv',0x8f9e,544);
-    ok('glEnable',0x8f9d);
-    ok('glIsEnabled',0x8f9d);
-    ok('glDrawElements',5,6,ui,0);
-    ok('glDisable',0x8f9d);
-    const group = js.names.filter(n=>/^gl(Multi)?Draw(Arrays|Elements|RangeElements)/.test(n));
-    for (const n of ['glDrawArrays','glDrawRangeElements','glDrawRangeElementsEXT'])
-    {
-        if (n==='glDrawArrays') ok(n,4,0,3);
-        else ok(n,4,0,2,3,ui,0);
-    }
-    assert.deepEqual(group.filter(n=>!seen.has(n)),[]);
-    t.diagnostic(group.length+' array and element draw entry points');
-});
+test('guest instanced, base vertex and indirect entry points match JS returns and errors',
+    async t=>{
+        const route = t.mock.method(globalThis, 'fetch', async()=>
+            new Response(readFileSync(url), { headers: { 'Content-Type': 'application/wasm' } }));
+        const { directRoot } = await import('../src/layers/graphics/opengl-core/live/direct.mjs');
+        route.mock.restore();
+        const js = library(t), rust = library(t, directRoot);
+        const ui = GL.UNSIGNED_INT;
+        const indirect = 0x8f3f, parameter = 0x80ee;
+        function write(at, words){
+            for (const ctx of [js,
+                rust]) new Uint32Array(ctx.bytes.buffer, at, words.length).set(words);
+        }
+        const seen = new Set();
+        function check(name, ...args){
+            const result = js.call(name, ...args);
+            assert.equal(rust.call(name, ...args), result, name);
+            const err = js.call('glGetError');
+            assert.equal(rust.call('glGetError'), err, name+' '+args);
+            assert.deepEqual(rust.bytes.slice(512, 584), js.bytes.slice(512, 584), name);
+            if (!err)
+            {
+                seen.add(name);
+            }
+            return err;
+        }
+        function ok(name, ...args){ assert.equal(check(name, ...args), 0, name); }
+        write(1024, floats(-1, -1, 1, -1, 0, 1, -1, 1, 1, 1, 0, -1));
+        write(2048, [0, 1, 2, 3, 4, 5]);
+        write(3072, [3, 3, 0, 3, 2048, 2060, 0, 3, 0, 0]);
+        write(4096, [3, 2, 0, 0, 3, 1, 3, 1]);
+        write(4160, [3, 2, 0, 3, 0, 77, 3, 1, 3, -3, 1]);
+        write(4224, [2, 0]);
+        ok('glVertexPointer', 2, GL.FLOAT, 0, 1024);
+        ok('glEnableClientState', GL.VERTEX_ARRAY);
+        ok('glMultiDrawArrays', 4, 3080, 3072, 2);
+        ok('glMultiDrawElements', 4, 3072, ui, 3088, 2);
+        ok('glMultiDrawElementsBaseVertex', 4, 3072, ui, 3088, 2, 3104);
+        for (const suffix of ['', 'ARB'])
+        {
+            ok('glDrawArraysInstanced'+suffix, 4, 0, 3, 2);
+            ok('glDrawElementsInstanced'+suffix, 4, 3, ui, 2048, 2);
+        }
+        ok('glDrawArraysInstancedBaseInstance', 4, 0, 3, 2, 1);
+        ok('glDrawElementsBaseVertex', 4, 3, ui, 2060, -3);
+        ok('glDrawRangeElementsBaseVertex', 4, 0, 2, 3, ui, 2048, 3);
+        ok('glDrawElementsInstancedBaseVertex', 4, 3, ui, 2048, 2, 3);
+        ok('glDrawElementsInstancedBaseInstance', 4, 3, ui, 2048, 2, 1);
+        ok('glDrawElementsInstancedBaseVertexBaseInstance', 4, 3, ui, 2060, 2, -3, 1);
+        ok('glDrawArraysIndirect', 4, 4096);
+        ok('glMultiDrawArraysIndirect', 4, 4096, 2, 0);
+        assert.equal(check('glDrawArraysInstanced', 4, -1, 3, 2), GL.INVALID_VALUE);
+        assert.equal(check('glDrawElementsInstanced', 4, 3, ui, 2048, -1), GL.INVALID_VALUE);
+        assert.equal(check('glDrawElementsInstanced', 4, 3, GL.FLOAT, 2048, 0), GL.INVALID_ENUM);
+        assert.equal(check('glMultiDrawElementsBaseVertex', 4, 3072, ui, 3088, -1, 3104),
+            GL.INVALID_VALUE);
+        assert.equal(check('glDrawRangeElementsBaseVertex', 4, 3, 2, 3, ui, 2048, 0),
+            GL.INVALID_VALUE);
+        assert.equal(check('glDrawElementsIndirect', 4, ui, 4160), GL.INVALID_OPERATION);
+        assert.equal(check('glMultiDrawArraysIndirectCount', 4, 4096, 0, 2, 0),
+            GL.INVALID_OPERATION);
+        ok('glGenBuffers', 3, 512);
+        ok('glBindBuffer', GL.ELEMENT_ARRAY_BUFFER, 1);
+        ok('glBufferData', GL.ELEMENT_ARRAY_BUFFER, 24, 2048, GL.STATIC_DRAW);
+        ok('glBindBuffer', parameter, 2);
+        ok('glBufferData', parameter, 8, 4224, GL.STATIC_DRAW);
+        for (const suffix of ['', 'ARB'])
+            ok('glMultiDrawArraysIndirectCount'+suffix, 4, 4096, 0, 2, 0);
+        ok('glBindBuffer', indirect, 3);
+        ok('glBufferData', indirect, 44, 4160, GL.STATIC_DRAW);
+        ok('glDrawElementsIndirect', 4, ui, 24);
+        ok('glMultiDrawElementsIndirect', 4, ui, 0, 2, 24);
+        for (const suffix of ['', 'ARB'])
+            ok('glMultiDrawElementsIndirectCount'+suffix, 4, ui, 0, 0, 2, 24);
+        assert.equal(check('glMultiDrawElementsIndirect', 4, ui, 0, 2, 6), GL.INVALID_VALUE);
+        assert.equal(check('glMultiDrawElementsIndirect', 4, ui, 0, -1, 0), GL.INVALID_VALUE);
+        assert.equal(check('glMultiDrawElementsIndirect', 4, ui, 0, 3, 24), GL.INVALID_OPERATION);
+        assert.equal(check('glMultiDrawElementsIndirectCount', 4, ui, 0, 2, 1, 0),
+            GL.INVALID_VALUE);
+        assert.equal(check('glMultiDrawElementsIndirectCount', 4, ui, 0, 8, 1, 0),
+            GL.INVALID_OPERATION);
+        assert.equal(check('glDrawArraysIndirect', 4, 2), GL.INVALID_VALUE);
+        assert.equal(check('glDrawArraysIndirect', 4, 32), GL.INVALID_OPERATION);
+        ok('glPrimitiveRestartIndex', 3);
+        ok('glGetIntegerv', 0x8f9e, 544);
+        ok('glEnable', 0x8f9d);
+        ok('glIsEnabled', 0x8f9d);
+        ok('glDrawElements', 5, 6, ui, 0);
+        ok('glDisable', 0x8f9d);
+        const group = js.names.filter(n=>/^gl(Multi)?Draw(Arrays|Elements|RangeElements)/.test(n));
+        for (const n of ['glDrawArrays', 'glDrawRangeElements', 'glDrawRangeElementsEXT'])
+        {
+            if (n==='glDrawArrays')
+            {
+                ok(n, 4, 0, 3);
+            }
+            else
+            {
+                ok(n, 4, 0, 2, 3, ui, 0);
+            }
+        }
+        assert.deepEqual(group.filter(n=>!seen.has(n)), []);
+        t.diagnostic(group.length+' array and element draw entry points');
+    });
 
 // The normal worker asks its JS model first and serialises the same call for
 // the played context. Run that transport in-process so a missing method on
@@ -7487,8 +7590,8 @@ async function libraries(t, attributes, free = [], deviceOptions){
     const shared = await sharedGuest({ ramBytes: 0x40000 });
     return [library(t, undefined, free[0], undefined, attributes,
         { onContext: deviceOptions?.onContext }),
-        library(t, directRoot, free[1], undefined, attributes, deviceOptions),
-        library(t, rustPlayer, free[2], shared, attributes, deviceOptions)];
+    library(t, directRoot, free[1], undefined, attributes, deviceOptions),
+    library(t, rustPlayer, free[2], shared, attributes, deviceOptions)];
 }
 
 test('JS, direct and worker GL answer context version, extension names and reset status', async t=>{
@@ -7697,14 +7800,14 @@ test('JS, direct and worker GL specialize shared SPIR-V entries and draw', async
     for (const { bytes } of contexts)
     {
         bytes.set(new TextEncoder().encode('vs\0fs\0main\0_l3\0'), 4200);
-        new Uint32Array(bytes.buffer, bytes.byteOffset+4300, 5).set([10,9,9,...floats(.5,.75)]);
+        new Uint32Array(bytes.buffer, bytes.byteOffset+4300, 5).set([10, 9, 9, ...floats(.5, .75)]);
     }
     const specialize = (id, name, count = 0, at = 4304, method = 'glSpecializeShader')=>
         call(method, id, name, count, at, 4312);
     specialize(99, 4200);
     specialize(p, 4200);
     specialize(vs, 4200);
-    upload([vs,fs], spirvFixture('twoEntries'), true);
+    upload([vs, fs], spirvFixture('twoEntries'), true);
     specialize(vs, 4206);
     specialize(vs, 4203);
     specialize(vs, 4200, 1, 4300);
@@ -7712,7 +7815,7 @@ test('JS, direct and worker GL specialize shared SPIR-V entries and draw', async
     specialize(vs, 4200);
     specialize(vs, 4200);
     specialize(fs, 4203, 2, 4304, 'glSpecializeShaderARB');
-    for (const id of [vs,fs])
+    for (const id of [vs, fs])
     {
         assert.equal(compiled(id), 1);
         assert.equal(query('glGetShaderiv', id, GL.SHADER_SOURCE_LENGTH, out), 0);
@@ -7740,12 +7843,12 @@ test('JS, direct and worker GL specialize shared SPIR-V entries and draw', async
         call('glGetShaderInfoLog', fs, 100, out, out+4);
     }
     // Fragment output at location zero receives a vec4 default uniform at location 3.
-    const words = new Uint32Array([0x07230203,0x10000,0,12,0,
-        0x20011,1, 0x3000e,0,1, 0x6000f,4,9,0x6e69616d,0,8, 0x30010,9,8,
-        0x40047,7,30,3, 0x40047,8,30,0,
-        0x20013,1, 0x30021,2,1, 0x30016,3,32, 0x40017,4,3,4,
-        0x40020,5,0,4, 0x40020,6,3,4, 0x4003b,5,7,0, 0x4003b,6,8,3,
-        0x50036,1,9,0,2, 0x200f8,10, 0x4003d,4,11,7, 0x3003e,8,11, 0x100fd, 0x10038]);
+    const words = new Uint32Array([0x07230203, 0x10000, 0, 12, 0,
+        0x20011, 1, 0x3000e, 0, 1, 0x6000f, 4, 9, 0x6e69616d, 0, 8, 0x30010, 9, 8,
+        0x40047, 7, 30, 3, 0x40047, 8, 30, 0,
+        0x20013, 1, 0x30021, 2, 1, 0x30016, 3, 32, 0x40017, 4, 3, 4,
+        0x40020, 5, 0, 4, 0x40020, 6, 3, 4, 0x4003b, 5, 7, 0, 0x4003b, 6, 8, 3,
+        0x50036, 1, 9, 0, 2, 0x200f8, 10, 0x4003d, 4, 11, 7, 0x3003e, 8, 11, 0x100fd, 0x10038]);
     upload([fs], new Uint8Array(words.buffer));
     specialize(fs, 4206);
     assert.equal(compiled(fs), 1);
@@ -7755,14 +7858,14 @@ test('JS, direct and worker GL specialize shared SPIR-V entries and draw', async
     assert.ok(location >= 0);
     for (const { bytes } of contexts)
     {
-        new Float32Array(bytes.buffer, bytes.byteOffset+4400, 4).set([.125,.25,.5,1]);
+        new Float32Array(bytes.buffer, bytes.byteOffset+4400, 4).set([.125, .25, .5, 1]);
     }
     call('glProgramUniform4fv', p, location, 1, 4400);
     call('glGetUniformfv', p, location, out);
     for (const { bytes } of contexts)
     {
         assert.deepEqual([...new Float32Array(bytes.buffer, bytes.byteOffset+out, 4)],
-            [.125,.25,.5,1]);
+            [.125, .25, .5, 1]);
     }
 });
 
@@ -7858,7 +7961,8 @@ test('uniform block members and binding points match JS in direct and worker GL'
     const index = name=>call('glGetUniformBlockIndex', p, string(name));
     assert.equal(info(GL.ACTIVE_UNIFORM_BLOCKS), 0);
     assert.equal(ask(0, GL.UNIFORM_BLOCK_BINDING), 0xcccccccc);
-    const common = 'layout(std140, binding=3) uniform Lights { vec4 colors[2]; int count; } lamps[2];';
+    const common =
+        'layout(std140, binding=3) uniform Lights { vec4 colors[2]; int count; } lamps[2];';
     for (const [type, source] of [
         [GL.VERTEX_SHADER, `#version 420
             ${common}
@@ -7900,7 +8004,8 @@ test('uniform block members and binding points match JS in direct and worker GL'
         query('glGetActiveUniformBlockName', p, k, 4, out, out+4);
         for (const key of [GL.UNIFORM_BLOCK_NAME_LENGTH, GL.UNIFORM_BLOCK_ACTIVE_UNIFORMS,
             GL.UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES, GL.UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER,
-            GL.UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER, GL.UNIFORM_BLOCK_REFERENCED_BY_GEOMETRY_SHADER,
+            GL.UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER,
+            GL.UNIFORM_BLOCK_REFERENCED_BY_GEOMETRY_SHADER,
             GL.UNIFORM_BLOCK_REFERENCED_BY_COMPUTE_SHADER, 0x84f0, 0x84f1])
         {
             ask(k, key);
@@ -7916,10 +8021,10 @@ test('uniform block members and binding points match JS in direct and worker GL'
     assert.equal(ask(lights, GL.UNIFORM_BLOCK_BINDING), 3);
     assert.equal(ask(frame, GL.UNIFORM_BLOCK_INDEX), 0xcccccccc);
     assert.equal(ask(3, 0), 0xcccccccc);
-    for (let i=0; i<6; i++) query('glGetActiveUniform', p, i, 48, out, out+4, out+8, out+12);
+    for (let i = 0; i<6; i++) query('glGetActiveUniform', p, i, 48, out, out+4, out+8, out+12);
     for (const { bytes } of contexts)
     {
-        new Uint32Array(bytes.buffer, bytes.byteOffset+4096, 6).set([0,1,2,3,4,5]);
+        new Uint32Array(bytes.buffer, bytes.byteOffset+4096, 6).set([0, 1, 2, 3, 4, 5]);
     }
     for (const key of [GL.UNIFORM_BLOCK_INDEX, GL.UNIFORM_OFFSET, GL.UNIFORM_ARRAY_STRIDE,
         GL.UNIFORM_MATRIX_STRIDE, GL.UNIFORM_IS_ROW_MAJOR])
@@ -7947,14 +8052,16 @@ test('active attributes include conventional vertex inputs in JS, direct and wor
     const p = call('glCreateProgram');
     const shader = call('glCreateShader', GL.VERTEX_SHADER);
     const info = key=>query('glGetProgramiv', p, key, out);
-    const active = (index, size)=>query('glGetActiveAttrib', p, index, size, out, out+4, out+8, out+12);
+    const active =
+        (index, size)=>query('glGetActiveAttrib', p, index, size, out, out+4, out+8, out+12);
     assert.equal(info(GL.ACTIVE_ATTRIBUTES), 0);
     assert.equal(info(GL.ACTIVE_ATTRIBUTE_MAX_LENGTH), 0);
     assert.equal(active(0, 32), 0xcccccccc);
     for (const { bytes } of contexts)
     {
         new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
-        bytes.set(new TextEncoder().encode('attribute vec4 offset, unused; attribute float scale;'
+        bytes.set(new TextEncoder().encode('attribute vec4 offset, unused; attribute float'
+            + ' scale;'
             +'void main(){gl_Position=gl_MultiTexCoord7+offset+gl_Color*scale+gl_Vertex'
             +'+gl_MultiTexCoord0+gl_Color;}\0'), 4200);
         bytes.set(new TextEncoder().encode('scale\0'), 4500);
@@ -7966,7 +8073,8 @@ test('active attributes include conventional vertex inputs in JS, direct and wor
     call('glBindAttribLocation', p, 5, 4500);
     call('glLinkProgram', p);
     assert.equal(info(GL.LINK_STATUS), 1);
-    const names = ['scale', 'offset', 'gl_Vertex', 'gl_Color', 'gl_MultiTexCoord0', 'gl_MultiTexCoord7'];
+    const names =
+        ['scale', 'offset', 'gl_Vertex', 'gl_Color', 'gl_MultiTexCoord0', 'gl_MultiTexCoord7'];
     assert.equal(info(GL.ACTIVE_ATTRIBUTES), names.length);
     assert.equal(info(GL.ACTIVE_ATTRIBUTE_MAX_LENGTH), names.at(-1).length+1);
     for (const [k, name] of names.entries()) assert.equal(active(k, 32), name.length);
@@ -7984,7 +8092,8 @@ test('active attributes include conventional vertex inputs in JS, direct and wor
     assert.equal(played.glGetError(), GL.NO_ERROR);
 });
 
-test('glCreateShaderProgramv compiles source strings and releases its shader in JS, direct and worker GL', async t=>{
+test('glCreateShaderProgramv compiles source strings and releases its shader in JS, direct'
+    + ' and worker GL', async t=>{
     let played;
     const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
     const out = 0x3000;
@@ -8030,10 +8139,10 @@ test('glCreateShaderProgramv compiles source strings and releases its shader in 
     call('glCompileShader', reused);
     await contexts[2].call('wglSwapBuffers', 0x900d);
     // Diagnostic wording varies by compiler. Each program must retain its full shader log.
-    for (const { call, bytes } of contexts)
+    for (const { call: ask, bytes } of contexts)
     {
         const log = (name, id)=>{
-            call(name, id, 512, out, out+4);
+            ask(name, id, 512, out, out+4);
             const size = new DataView(bytes.buffer, bytes.byteOffset).getUint32(out, true);
             assert.ok(size > 5 && size < 511);
             return bytes.slice(out+4, out+5+size);
@@ -8171,11 +8280,12 @@ test('glUseProgramStages selects separable stages for JS, direct and worker draw
     {
         new Uint32Array(bytes.buffer, bytes.byteOffset+4096, 3).set([4200, 4400, 1]);
         bytes.set(new TextEncoder().encode(
-            'attribute vec4 pos; uniform float scale; void main(){gl_Position=pos*scale;}\0'), 4200);
+            'attribute vec4 pos; uniform float scale; void main(){gl_Position=pos*scale;}\0'),
+        4200);
         bytes.set(new TextEncoder().encode(
             'uniform float tint; void main(){gl_FragColor=vec4(tint);}\0'), 4400);
         new Float32Array(bytes.buffer, bytes.byteOffset+9000, 12).set([
-            -1,-1,0,1, 1,-1,0,1, 0,1,0,1]);
+            -1, -1, 0, 1, 1, -1, 0, 1, 0, 1, 0, 1]);
     }
     const v = call('glCreateShaderProgramv', GL.VERTEX_SHADER, 1, 4096);
     const f = call('glCreateShaderProgramv', GL.FRAGMENT_SHADER, 1, 4100);
@@ -8228,9 +8338,9 @@ test('glUseProgramStages selects separable stages for JS, direct and worker draw
         assert.equal(path, '/rust-status');
         return new Response();
     });
-    for (const { call, fake } of contexts.slice(1))
+    for (const { call: ask, fake } of contexts.slice(1))
     {
-        await call('wglSwapBuffers', 0x900d);
+        await ask('wglSwapBuffers', 0x900d);
         assert.deepEqual(fake.errors, []);
         assert.equal(fake.count('draw'), 2);
         const uploads = fake.of('writeBuffer').map(({ bytes })=>
@@ -8364,54 +8474,59 @@ test('exhausted pipeline names leave the remaining reservations available', asyn
     assert.equal(gl.glGetError(), GL.NO_ERROR);
 });
 
-test('guest uniform indices, properties and truncated names match JS in direct and worker GL', async t=>{
-    let played;
-    const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
-    const out = 0x3000;
-    const call = compareGuests(contexts, out, true);
-    const query = compareGuests(contexts, out);
-    const program = call('glCreateProgram');
-    const shader = call('glCreateShader', GL.FRAGMENT_SHADER);
-    const names = ['tint', 'a', 'a[0]', 'a[2]', 'unknown', 'tint[0]'];
-    for (const { bytes } of contexts)
-    {
-        const put = (at, text)=>{
-            bytes.set(new TextEncoder().encode(text+'\0'), at);
-            return at;
-        };
-        const words = new Uint32Array(bytes.buffer, bytes.byteOffset, 2048);
-        words[4096/4] = put(4200, 'uniform float a[3]; uniform vec4 tint;'
+test('guest uniform indices, properties and truncated names match JS in direct and worker GL',
+    async t=>{
+        let played;
+        const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
+        const out = 0x3000;
+        const call = compareGuests(contexts, out, true);
+        const query = compareGuests(contexts, out);
+        const program = call('glCreateProgram');
+        const shader = call('glCreateShader', GL.FRAGMENT_SHADER);
+        const names = ['tint', 'a', 'a[0]', 'a[2]', 'unknown', 'tint[0]'];
+        for (const { bytes } of contexts)
+        {
+            const put = (at, text)=>{
+                bytes.set(new TextEncoder().encode(text+'\0'), at);
+                return at;
+            };
+            const words = new Uint32Array(bytes.buffer, bytes.byteOffset, 2048);
+            words[4096/4] = put(4200, 'uniform float a[3]; uniform vec4 tint;'
             +'void main(){gl_FragColor=tint*a[2];}');
-        words.set(names.map((name, i)=>put(4600+i*32, name)), 4400/4);
-        words.set([1,0,1,GL.INVALID_INDEX], 4500/4);
-    }
-    assert.equal(query('glGetUniformIndices', program, names.length, 4400, out), GL.INVALID_INDEX);
-    call('glGetActiveUniformName', program, 0, 16, out, out+4);
-    call('glShaderSource', shader, 1, 4096, 0);
-    call('glCompileShader', shader);
-    call('glAttachShader', program, shader);
-    call('glLinkProgram', program);
-    assert.equal(query('glGetProgramiv', program, GL.LINK_STATUS, out), 1);
-    assert.equal(query('glGetUniformIndices', program, names.length, 4400, out), 1);
-    // Recorded queries can be answered by the JS model. Check the Rust player too.
-    await contexts[2].call('wglSwapBuffers', 0x900d);
-    assert.deepEqual(played.glGetUniformIndices(program, names),
-        [1, 0, 0, GL.INVALID_INDEX, GL.INVALID_INDEX, GL.INVALID_INDEX]);
-    assert.deepEqual(played.glGetActiveUniformsiv(program, [1,0,1], GL.UNIFORM_SIZE), [1,3,1]);
-    assert.equal(played.glGetActiveUniformName(program, 0), 'a[0]');
-    assert.equal(played.glGetError(), GL.NO_ERROR);
-    for (const key of [GL.UNIFORM_TYPE, GL.UNIFORM_SIZE, GL.UNIFORM_NAME_LENGTH,
-        GL.UNIFORM_BLOCK_INDEX, GL.UNIFORM_OFFSET, GL.UNIFORM_ARRAY_STRIDE,
-        GL.UNIFORM_MATRIX_STRIDE, GL.UNIFORM_IS_ROW_MAJOR, GL.UNIFORM_ATOMIC_COUNTER_BUFFER_INDEX])
-    {
-        call('glGetActiveUniformsiv', program, 3, 4500, key, out);
-    }
-    for (const size of [0, 3, 32]) call('glGetActiveUniformName', program, 0, size, out, out+4);
-    call('glGetActiveUniformName', program, 2, 32, out, out+4);
-    call('glGetUniformIndices', 0, 1, 4400, out);
-    call('glGetActiveUniformsiv', program, 3, 4500, 0, out);
-    assert.equal(query('glGetActiveUniformsiv', program, 4, 4500, GL.UNIFORM_TYPE, out), 0xcccccccc);
-});
+            words.set(names.map((name, i)=>put(4600+i*32, name)), 4400/4);
+            words.set([1, 0, 1, GL.INVALID_INDEX], 4500/4);
+        }
+        assert.equal(query('glGetUniformIndices', program, names.length, 4400, out),
+            GL.INVALID_INDEX);
+        call('glGetActiveUniformName', program, 0, 16, out, out+4);
+        call('glShaderSource', shader, 1, 4096, 0);
+        call('glCompileShader', shader);
+        call('glAttachShader', program, shader);
+        call('glLinkProgram', program);
+        assert.equal(query('glGetProgramiv', program, GL.LINK_STATUS, out), 1);
+        assert.equal(query('glGetUniformIndices', program, names.length, 4400, out), 1);
+        // Recorded queries can be answered by the JS model. Check the Rust player too.
+        await contexts[2].call('wglSwapBuffers', 0x900d);
+        assert.deepEqual(played.glGetUniformIndices(program, names),
+            [1, 0, 0, GL.INVALID_INDEX, GL.INVALID_INDEX, GL.INVALID_INDEX]);
+        assert.deepEqual(played.glGetActiveUniformsiv(program, [1, 0, 1], GL.UNIFORM_SIZE),
+            [1, 3, 1]);
+        assert.equal(played.glGetActiveUniformName(program, 0), 'a[0]');
+        assert.equal(played.glGetError(), GL.NO_ERROR);
+        for (const key of [GL.UNIFORM_TYPE, GL.UNIFORM_SIZE, GL.UNIFORM_NAME_LENGTH,
+            GL.UNIFORM_BLOCK_INDEX, GL.UNIFORM_OFFSET, GL.UNIFORM_ARRAY_STRIDE,
+            GL.UNIFORM_MATRIX_STRIDE, GL.UNIFORM_IS_ROW_MAJOR,
+            GL.UNIFORM_ATOMIC_COUNTER_BUFFER_INDEX])
+        {
+            call('glGetActiveUniformsiv', program, 3, 4500, key, out);
+        }
+        for (const size of [0, 3, 32]) call('glGetActiveUniformName', program, 0, size, out, out+4);
+        call('glGetActiveUniformName', program, 2, 32, out, out+4);
+        call('glGetUniformIndices', 0, 1, 4400, out);
+        call('glGetActiveUniformsiv', program, 3, 4500, 0, out);
+        assert.equal(query('glGetActiveUniformsiv', program, 4, 4500, GL.UNIFORM_TYPE, out),
+            0xcccccccc);
+    });
 
 function texturedProgram(contexts, tint = false){
     const out = 0x3000;
@@ -8451,13 +8566,13 @@ test('Win64 GLSL texture swizzles compile like JS and reach a textured worker dr
     const worker = library(t, rustPlayer, undefined, await guest());
     const contexts = [js, worker];
     const { call, program, out } = texturedProgram(contexts);
-    const matrix = [0.5,0,0,0, 0,1,0,0, 0,0,1,0, 0.25,0,0,1];
+    const matrix = [0.5, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.25, 0, 0, 1];
     for (const { bytes } of contexts)
     {
         bytes.set(new TextEncoder().encode('mvp\0'), 4200);
         new Float32Array(bytes.buffer, bytes.byteOffset+8192, 16).set(matrix);
         new Float32Array(bytes.buffer, bytes.byteOffset+9000, 12).set([
-            -1,-1,0,0, 1,-1,1,0, 0,1,0.5,1]);
+            -1, -1, 0, 0, 1, -1, 1, 0, 0, 1, 0.5, 1]);
         bytes.fill(255, 9100, 9104);
     }
     const loc = call('glGetUniformLocation', program, 4200);
@@ -8477,7 +8592,8 @@ test('Win64 GLSL texture swizzles compile like JS and reach a textured worker dr
     assert.equal(fake.count('draw'), 1);
     assert.equal(fake.count('submit'), 1);
     const upload = fake.of('writeBuffer').find(write=>write.size >= 64);
-    assert.deepEqual([...new Float32Array(upload.bytes.buffer, upload.bytes.byteOffset, 16)], matrix);
+    assert.deepEqual([...new Float32Array(upload.bytes.buffer, upload.bytes.byteOffset, 16)],
+        matrix);
     const code = fake.of('createShaderModule')[0].descriptor.code;
     assert.match(code, /g\d+\.zw;/);
     assert.match(code, /let (g\d+)=g\d+\.xy;\s*let g\d+=textureSample\(t0,s0,\1\)/);
@@ -8490,16 +8606,16 @@ test('JS and Rust workers preserve the mip chain when refreshing a textured quad
     const worker = library(t, rustPlayer, undefined, await guest(), undefined, options);
     const contexts = [js, worker];
     const { call, program } = texturedProgram(contexts, true);
-    const matrix = Float32Array.of(2/800,0,0,0, 0,-2/600,0,0, 0,0,1,0, -1,1,0,1);
+    const matrix = Float32Array.of(2/800, 0, 0, 0, 0, -2/600, 0, 0, 0, 0, 1, 0, -1, 1, 0, 1);
     const tint = [1, 0.5, 1, 0.75];
     for (const { bytes } of contexts)
     {
         bytes.set(new TextEncoder().encode('mvp\0tint\0'), 4200);
         new Float32Array(bytes.buffer, bytes.byteOffset+8192, 16).set(matrix);
         new Float32Array(bytes.buffer, bytes.byteOffset+9000, 16).set([
-            0,0,0,0, 800,0,1,0, 800,600,1,1, 0,600,0,1]);
+            0, 0, 0, 0, 800, 0, 1, 0, 800, 600, 1, 1, 0, 600, 0, 1]);
         bytes.fill(255, 9100, 9116);
-        bytes.set([255,64,32,255, 0,128,255,255, 32,64,128,255, 255,255,0,255], 9120);
+        bytes.set([255, 64, 32, 255, 0, 128, 255, 255, 32, 64, 128, 255, 255, 255, 0, 255], 9120);
     }
     call('glUniformMatrix4fv', call('glGetUniformLocation', program, 4200), 1, 0, 8192);
     call('glUniform4f', call('glGetUniformLocation', program, 4204), ...floats(...tint));
@@ -8916,7 +9032,8 @@ test('JS, direct and worker GL preserve all scalar and vector colour indices', a
     call('glPopAttrib');
     current(-123);
     call('glGetVertexAttribIiv', 6, GL.CURRENT_VERTEX_ATTRIB_ARB, out);
-    assert.deepEqual([...new Int32Array(contexts[0].bytes.buffer, contexts[0].bytes.byteOffset + out, 4)],
+    assert.deepEqual(
+        [...new Int32Array(contexts[0].bytes.buffer, contexts[0].bytes.byteOffset + out, 4)],
         [-1, -2147483647, 3, 4]);
     call('glPopAttrib');
     current(1 + 2**-40);
@@ -9042,7 +9159,8 @@ test('JS, direct and worker GL bind image textures and query independent image u
     call('glBindImageTexture', 3, ...single);
     call('glBindImageTexture', 6, ...single);
     assert.deepEqual(read(7), single);
-    for (const getter of ['glGetBooleani_v', 'glGetInteger64i_v', 'glGetFloati_v', 'glGetDoublei_v'])
+    for (const getter of ['glGetBooleani_v', 'glGetInteger64i_v', 'glGetFloati_v',
+        'glGetDoublei_v'])
     {
         for (const key of keys) call(getter, key, 7, out);
     }
@@ -9616,7 +9734,7 @@ test('sampler storage grows, keeps bindings and reuses Cellar space for new obje
     assert.equal(gl.glGetIntegerv(0x8919)[0], 1);
     assert.equal(gl.getSamplerParameter(1, GL.TEXTURE_WRAP_S)[0], GL.CLAMP_TO_EDGE);
     const before = allocated();
-    for (let i=0; i<128; i++)
+    for (let i = 0; i<128; i++)
     {
         gl.glDeleteSamplers([1]);
         assert.equal(gl.glGetIntegerv(0x8919)[0], 0);
@@ -9639,7 +9757,8 @@ test('integer texture queries read command stream state on the active unit', asy
         assert.deepEqual([...gl.glGetTexEnviv(env, mode)], js.glGetTexEnviv(env, mode));
         for (const key of [TEX.TEXTURE_COMPARE_FUNC, GL.TEXTURE_SWIZZLE_RGBA, GL.GENERATE_MIPMAP])
         {
-            assert.deepEqual([...gl.glGetTexParameteriv(tex, key)], js.glGetTexParameteriv(tex, key));
+            assert.deepEqual([...gl.glGetTexParameteriv(tex, key)],
+                js.glGetTexParameteriv(tex, key));
         }
         assert.equal(gl.glGetError(), GL.NO_ERROR);
     };
@@ -9899,72 +10018,75 @@ test('JS, direct and worker GL validate cube faces at the selected mip base', as
     }
 });
 
-test('sample channel maps specialize GLSL for the referenced high unit, not other bindings', async t=>{
-    const { gl, fake, play } = await glslPair(t);
-    fake.device.createSampler = descriptor=>({ descriptor });
-    const target = GL.TEXTURE_2D;
-    const id = glslProgram(gl, positionVS,
-        'uniform sampler2D a; void main(){gl_FragColor=texture2D(a,vec2(0.5));}');
-    gl.glUseProgram(id);
-    gl.uniform(gl.glGetUniformLocation(id, 'a'), 1, [12], 'i', 1);
-    const draw = record('glDrawArrays', GL.TRIANGLES, 0, 3);
-    const swap = record(1005);
-    const red = source=>record('glTexParameteri', target, GL.TEXTURE_SWIZZLE_R, source);
-    play(record('glBindBuffer', GL.ARRAY_BUFFER, 1),
-        record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
-        record('glVertexAttribPointerARB', 0, 3, GL.FLOAT, 0, 12, 0),
-        record('glEnableVertexAttribArrayARB', 0),
-        record('glActiveTexture', GL.TEXTURE0+12),
-        record('glBindTexture', target, 1),
-        record(1000, target, 0, GL.RGBA8, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0), draw, swap);
-    const modules = ()=>fake.of('createShaderModule').map(call=>call.descriptor.code);
-    assert.equal(modules().length, 1);
-    play(red(GL.ALPHA), draw, swap);
-    assert.equal(modules().length, 2);
-    assert.match(modules()[1], /channels0\(textureSample\(t0,/);
-    assert.match(modules()[1], /vec4f\(c\.a,c\.g,c\.b,c\.a\)/);
-    play(record('glActiveTexture', GL.TEXTURE0),
-        record('glBindTexture', target, 2), red(GL.ONE), draw, swap,
-        record('glActiveTexture', GL.TEXTURE0+12), red(GL.RED), draw, swap,
-        red(GL.ALPHA), draw, swap);
-    assert.equal(modules().length, 2);
-    assert.equal(fake.count('draw'), 5);
-    assert.deepEqual(fake.errors, []);
-});
-
-test('sample channel maps restore RGB DXT1 alpha before swizzling on direct and worker GL', async t=>{
-    const contexts = await libraries(t, undefined, [], { features: ['texture-compression-bc'] });
-    const target = GL.TEXTURE_2D;
-    for (const { call, bytes, fake } of contexts.slice(1))
-    {
-        const draw = ()=>{
-            call('glBegin', GL.TRIANGLES);
-            for (const [x, y] of [[-1, -1], [1, -1], [0, 1]])
-            {
-                call('glVertex2f', ...floats(x, y));
-            }
-            call('glEnd');
-            call('glFlush');
-            assert.equal(call('glGetError'), GL.NO_ERROR);
-        };
-        call('glBindTexture', target, 1);
-        call('glEnable', target);
-        call('glTexParameteri', target, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
-        bytes.set([0, 0, 255, 255, 255, 255, 255, 255], 4096);
-        call('glCompressedTexImage2DARB', target, 0, 0x83f0, 4, 4, 0, 8, 4096);
-        draw();
-        call('glTexParameteri', target, GL.TEXTURE_SWIZZLE_R, GL.ALPHA);
-        draw();
-        call('glCompressedTexImage2DARB', target, 0, 0x83f1, 4, 4, 0, 8, 4096);
-        draw();
-        const code = fake.of('createShaderModule').map(c=>c.descriptor.code);
-        assert.equal(code.length, 3);
-        assert.match(code[0], /vec4f\(c\.r,c\.g,c\.b,1\.\)/);
-        assert.match(code[1], /vec4f\(1\.,c\.g,c\.b,1\.\)/);
-        assert.match(code[2], /vec4f\(c\.a,c\.g,c\.b,c\.a\)/);
+test('sample channel maps specialize GLSL for the referenced high unit, not other bindings',
+    async t=>{
+        const { gl, fake, play } = await glslPair(t);
+        fake.device.createSampler = descriptor=>({ descriptor });
+        const target = GL.TEXTURE_2D;
+        const id = glslProgram(gl, positionVS,
+            'uniform sampler2D a; void main(){gl_FragColor=texture2D(a,vec2(0.5));}');
+        gl.glUseProgram(id);
+        gl.uniform(gl.glGetUniformLocation(id, 'a'), 1, [12], 'i', 1);
+        const draw = record('glDrawArrays', GL.TRIANGLES, 0, 3);
+        const swap = record(1005);
+        const red = source=>record('glTexParameteri', target, GL.TEXTURE_SWIZZLE_R, source);
+        play(record('glBindBuffer', GL.ARRAY_BUFFER, 1),
+            record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
+            record('glVertexAttribPointerARB', 0, 3, GL.FLOAT, 0, 12, 0),
+            record('glEnableVertexAttribArrayARB', 0),
+            record('glActiveTexture', GL.TEXTURE0+12),
+            record('glBindTexture', target, 1),
+            record(1000, target, 0, GL.RGBA8, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0), draw, swap);
+        const modules = ()=>fake.of('createShaderModule').map(call=>call.descriptor.code);
+        assert.equal(modules().length, 1);
+        play(red(GL.ALPHA), draw, swap);
+        assert.equal(modules().length, 2);
+        assert.match(modules()[1], /channels0\(textureSample\(t0,/);
+        assert.match(modules()[1], /vec4f\(c\.a,c\.g,c\.b,c\.a\)/);
+        play(record('glActiveTexture', GL.TEXTURE0),
+            record('glBindTexture', target, 2), red(GL.ONE), draw, swap,
+            record('glActiveTexture', GL.TEXTURE0+12), red(GL.RED), draw, swap,
+            red(GL.ALPHA), draw, swap);
+        assert.equal(modules().length, 2);
+        assert.equal(fake.count('draw'), 5);
         assert.deepEqual(fake.errors, []);
-    }
-});
+    });
+
+test('sample channel maps restore RGB DXT1 alpha before swizzling on direct and worker GL',
+    async t=>{
+        const contexts =
+            await libraries(t, undefined, [], { features: ['texture-compression-bc'] });
+        const target = GL.TEXTURE_2D;
+        for (const { call, bytes, fake } of contexts.slice(1))
+        {
+            const draw = ()=>{
+                call('glBegin', GL.TRIANGLES);
+                for (const [x, y] of [[-1, -1], [1, -1], [0, 1]])
+                {
+                    call('glVertex2f', ...floats(x, y));
+                }
+                call('glEnd');
+                call('glFlush');
+                assert.equal(call('glGetError'), GL.NO_ERROR);
+            };
+            call('glBindTexture', target, 1);
+            call('glEnable', target);
+            call('glTexParameteri', target, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+            bytes.set([0, 0, 255, 255, 255, 255, 255, 255], 4096);
+            call('glCompressedTexImage2DARB', target, 0, 0x83f0, 4, 4, 0, 8, 4096);
+            draw();
+            call('glTexParameteri', target, GL.TEXTURE_SWIZZLE_R, GL.ALPHA);
+            draw();
+            call('glCompressedTexImage2DARB', target, 0, 0x83f1, 4, 4, 0, 8, 4096);
+            draw();
+            const code = fake.of('createShaderModule').map(c=>c.descriptor.code);
+            assert.equal(code.length, 3);
+            assert.match(code[0], /vec4f\(c\.r,c\.g,c\.b,1\.\)/);
+            assert.match(code[1], /vec4f\(1\.,c\.g,c\.b,1\.\)/);
+            assert.match(code[2], /vec4f\(c\.a,c\.g,c\.b,c\.a\)/);
+            assert.deepEqual(fake.errors, []);
+        }
+    });
 
 test('GLSL uses opaque black for missing images and fixed draws skip incomplete units', async t=>{
     const { gl, fake, play } = await glslPair(t);
@@ -10099,7 +10221,7 @@ test('JS, direct and worker GL keep 1D image uploads and bindings independent', 
     const out = 0x3000, input = 0x2000;
     const call = compareGuests(contexts, out);
     const tex = GL.TEXTURE_1D;
-    const bytes = [1,2,3,4, 5,6,7,8, 9,10,11,12, 13,14,15,16];
+    const bytes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
     for (const lib of contexts) lib.bytes.set(bytes, input);
     const image = (target, width, address)=>call('glTexImage1D', target, 0, GL.RGBA8, width,
         0, GL.RGBA, GL.UNSIGNED_BYTE, address);
@@ -10115,24 +10237,25 @@ test('JS, direct and worker GL keep 1D image uploads and bindings independent', 
     assert.equal(width(tex), 4);
     assert.equal(width(GL.TEXTURE_2D), 0);
     assert.equal(call('glGetTexLevelParameteriv', tex, 0, GL.TEXTURE_HEIGHT, out), 1);
-    for (const [target, level, x, w] of [[tex,0,1,2], [tex,0,-1,1], [tex,0,4,1], [tex,1,0,1],
-        [tex,0,4,0], [GL.PROXY_TEXTURE_1D,0,0,1], [GL.TEXTURE_2D,0,0,1]])
+    for (const [target, level, x, w] of [[tex, 0, 1, 2], [tex, 0, -1, 1], [tex, 0, 4, 1],
+        [tex, 1, 0, 1],
+        [tex, 0, 4, 0], [GL.PROXY_TEXTURE_1D, 0, 0, 1], [GL.TEXTURE_2D, 0, 0, 1]])
         call('glTexSubImage1D', target, level, x, w, GL.BGRA, GL.UNSIGNED_BYTE, input+4);
     call('glActiveTexture', GL.TEXTURE0+12);
     assert.equal(width(tex), 7);
     call('glBindTextureUnit', 12, 7);
     assert.equal(width(tex), 4);
-    for (const { fake, bytes } of contexts.slice(1))
+    for (const { fake, bytes: data } of contexts.slice(1))
     {
         const [full, patch] = fake.of('writeTexture');
         assert.equal(fake.count('writeTexture'), 2);
-        assert.deepEqual([...full.bytes], [...bytes.slice(input, input+16)]);
-        assert.deepEqual([...patch.bytes], [7,6,5,8, 11,10,9,12]);
+        assert.deepEqual([...full.bytes], [...data.slice(input, input+16)]);
+        assert.deepEqual([...patch.bytes], [7, 6, 5, 8, 11, 10, 9, 12]);
         assert.equal(full.destination.texture, patch.destination.texture);
-        assert.deepEqual(patch.destination.origin, [1,0,0]);
+        assert.deepEqual(patch.destination.origin, [1, 0, 0]);
         assert.deepEqual(fake.errors, []);
     }
-    for (const lib of contexts) lib.bytes.set([7,0,0,0], input);
+    for (const lib of contexts) lib.bytes.set([7, 0, 0, 0], input);
     call('glDeleteTextures', 1, input);
     assert.equal(width(tex), 7);
     call('glActiveTexture', GL.TEXTURE0);
@@ -10148,11 +10271,12 @@ test('JS, direct and worker GL retain independent mutable 1D levels', async t=>{
         fmt, width, border, GL.RGBA, GL.UNSIGNED_BYTE, input);
     const get = key=>call('glGetTexLevelParameteriv', tex, 3, key, out);
     call('glBindTexture', tex, 5);
-    for (const lib of contexts) lib.bytes.set([11,22,33,44,55,66,77,88], input);
+    for (const lib of contexts) lib.bytes.set([11, 22, 33, 44, 55, 66, 77, 88], input);
     call('glPixelStorei', GL.UNPACK_SKIP_PIXELS, 1);
     image(3, 3, 1);
     image(0, 4, 0, GL.RGBA8);
-    for (const args of [[3,-1,0], [3,8193,0], [3,1,2], [3,1,0,0xdead], [14,1,0], [-1,1,0]])
+    for (const args of [[3, -1, 0], [3, 8193, 0], [3, 1, 2], [3, 1, 0, 0xdead], [14, 1, 0],
+        [-1, 1, 0]])
         image(...args);
     assert.equal(get(GL.TEXTURE_WIDTH), 3);
     assert.equal(get(GL.TEXTURE_BORDER), 1);
@@ -10164,8 +10288,8 @@ test('JS, direct and worker GL retain independent mutable 1D levels', async t=>{
         assert.equal(fake.count('writeTexture'), 3);
         assert.notEqual(mip.destination.texture, base.destination.texture);
         assert.equal(mip.destination.texture, patch.destination.texture);
-        assert.deepEqual([...patch.bytes], [55,66,77,88]);
-        assert.deepEqual(patch.destination.origin, [2,0,0]);
+        assert.deepEqual([...patch.bytes], [55, 66, 77, 88]);
+        assert.deepEqual(patch.destination.origin, [2, 0, 0]);
         assert.deepEqual(fake.errors, []);
     }
     image(3, 0, 0);
@@ -10179,7 +10303,7 @@ test('JS, direct and worker GL upload 1D images from unpack buffer offsets', asy
     const contexts = await libraries(t);
     const call = compareGuests(contexts, 0x3000);
     const tex = GL.TEXTURE_1D, unpack = GL.PIXEL_UNPACK_BUFFER;
-    const bytes = [15,25,35,45, 50,60,70,80];
+    const bytes = [15, 25, 35, 45, 50, 60, 70, 80];
     for (const lib of contexts) lib.bytes.set(bytes, 0x2004);
     call('glBindBuffer', unpack, 1);
     call('glBufferData', unpack, 12, 0x2000, GL.STATIC_DRAW);
@@ -10205,13 +10329,14 @@ test('JS, direct and worker GL validate immutable 1D chains and independent prox
     call('glTexStorage1D', tex, 1, GL.RGBA8, 8);
     call('glCreateTextures', tex, 1, out);
     call('glBindTexture', tex, 1);
-    for (const [target, levels, fmt, w] of [[GL.TEXTURE_2D,1,GL.RGBA8,4], [tex,1,GL.RGBA,4],
-        [tex,0,GL.RGBA8,4], [tex,4,GL.RGBA8,4], [tex,1,GL.RGBA8,0], [tex,1,GL.RGBA8,8193]])
+    for (const [target, levels, fmt, w] of [[GL.TEXTURE_2D, 1, GL.RGBA8, 4], [tex, 1, GL.RGBA, 4],
+        [tex, 0, GL.RGBA8, 4], [tex, 4, GL.RGBA8, 4], [tex, 1, GL.RGBA8, 0],
+        [tex, 1, GL.RGBA8, 8193]])
         call('glTexStorage1D', target, levels, fmt, w);
     call('glTexStorage1D', tex, 3, GL.RGBA8, 7);
     assert.equal(call('glGetTexParameteriv', tex, 0x912f, out), 1);
     assert.equal(call('glGetTextureParameteriv', 1, 0x82df, out), 3);
-    assert.deepEqual([0,1,2,3].map(level=>width(tex, level)), [7,3,1,0]);
+    assert.deepEqual([0, 1, 2, 3].map(level=>width(tex, level)), [7, 3, 1, 0]);
     call('glTexStorage1D', tex, 1, GL.RGBA8, 2);
     call('glTexImage1D', tex, 0, GL.RGBA, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
     call('glTexSubImage1D', tex, 1, 2, 1, GL.RGBA, GL.UNSIGNED_BYTE, 0x2000);
@@ -10229,7 +10354,7 @@ test('JS, direct and worker GL validate immutable 1D chains and independent prox
         assert.equal(fake.count('writeTexture'), 1);
         const [patch] = fake.of('writeTexture');
         assert.equal(patch.destination.mipLevel, 1);
-        assert.deepEqual(patch.destination.origin, [2,0,0]);
+        assert.deepEqual(patch.destination.origin, [2, 0, 0]);
         assert.deepEqual(fake.errors, []);
     }
 });
@@ -10275,7 +10400,7 @@ test('JS, direct and worker GL allocate immutable mip chains and reject redefini
     call('glTextureStorage2D', 3, 2, TEX.R8, 4, 4);
     assert.equal(call('glGetIntegerv', GL.TEXTURE_BINDING_2D, out), 1);
     assert.equal(call('glGetTextureLevelParameteriv', 2, 1, GL.TEXTURE_WIDTH, out), 2);
-    for (let face=0; face<6; face++)
+    for (let face = 0; face<6; face++)
     {
         assert.equal(call('glGetTexLevelParameteriv', GL.TEXTURE_CUBE_MAP_POSITIVE_X+face,
             1, GL.TEXTURE_WIDTH, out), 2);
@@ -10340,7 +10465,7 @@ test('named block uploads preserve face offsets, row alignment and mip destinati
     wasm.named_sub_image(at, 2, 1, 1, 1, 0, 0, 1, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 128, false);
     wasm.pixel_store(at, GL.UNPACK_ALIGNMENT, 8);
     wasm.pixel_store(at, 0x806e, 3);
-    for (let i=0; i<3; i++) memory.fill(i+10, 256+24*i, 260+24*i);
+    for (let i = 0; i<3; i++) memory.fill(i+10, 256+24*i, 260+24*i);
     wasm.named_sub_image(at, 3, 2, 0, 0, 1, 2, 1, 1, 3, GL.RGBA, GL.UNSIGNED_BYTE, 256, false);
     const [image, ...faces] = fake.of('writeTexture');
     assert.equal(image.destination.mipLevel, 1);
@@ -10433,8 +10558,14 @@ test('direct GL and JS fences follow command replay on poll, wait, flush and swa
         assert.equal(status(third), SYNC.SIGNALED);
         clear();
         const fourth = fence();
-        if (ctx === js) renderer.present(js);
-        else play(record(1005));
+        if (ctx === js)
+        {
+            renderer.present(js);
+        }
+        else
+        {
+            play(record(1005));
+        }
         await renderer.settled();
         assert.equal(status(fourth), SYNC.SIGNALED);
         clear();
@@ -10464,7 +10595,7 @@ test('sync storage releases deleted names, never aliases a pending wait and reus
         }
         const cursor = allocated();
         for (const id of ids) assert.equal(gl.glIsSync(id), 1-id%2);
-        for (let k=0; k<128; k++) assert.equal(make(), 257+k);
+        for (let k = 0; k<128; k++) assert.equal(make(), 257+k);
         assert.equal(allocated(), cursor);
         await Promise.resolve();
         assert.equal(gl.glClientWaitSync(384, 0, 0), SYNC.ALREADY_SIGNALED);
@@ -10513,12 +10644,21 @@ test('glGetTexImage packs colour words like JS in direct and worker GL', async t
             const label = [target, format, type].map(n=>n.toString(16)).join('/');
             assert.equal(call('glGetError'), error, label);
             const result = bytes.slice(out, end);
-            if (expected) assert.deepEqual(result, expected, label);
-            else expected = result;
+            if (expected)
+            {
+                assert.deepEqual(result, expected, label);
+            }
+            else
+            {
+                expected = result;
+            }
         }
         assert.equal(expected[0], error ? 0xcc : 0);
         assert.equal(expected.at(-1), 0xcc);
-        if (error) assert.ok(expected.every(n=>n === 0xcc));
+        if (error)
+        {
+            assert.ok(expected.every(n=>n === 0xcc));
+        }
         return expected;
     };
     for (const target of [tex, array])
@@ -10588,7 +10728,10 @@ test('bounded packed texture reads obey byte limits, swaps and image skips on an
                 {
                     const ok = size >= image.length;
                     const expected = new Uint8Array(guard*2+image.length).fill(0xcc);
-                    if (ok) expected.set(image, guard);
+                    if (ok)
+                    {
+                        expected.set(image, guard);
+                    }
                     const start = out-guard;
                     bytes.fill(0xcc, start, start+expected.length);
                     await call(name, ...args, GL.RGB, GL.UNSIGNED_SHORT_5_6_5, size, out);
@@ -10665,8 +10808,14 @@ test('bounded packed colour words in array layers agree across JS, direct and wo
                     assert.equal(bytes[out-1], 0xcc);
                     assert.equal(bytes[out+size], 0xcc);
                     const result = bytes.slice(out, out+size);
-                    if (reference) assert.deepEqual(result, reference, name+' '+type);
-                    else reference = result;
+                    if (reference)
+                    {
+                        assert.deepEqual(result, reference, name+' '+type);
+                    }
+                    else
+                    {
+                        reference = result;
+                    }
                     assert.ok(result.subarray(0, 4*stride+unit).every(x=>x === 0));
                     assert.ok(result.subarray(7*stride+unit).some(x=>x !== 0));
                 }
@@ -11227,7 +11376,7 @@ test('guest GL invalidation hints check names, signs and begin/end without disca
         for (const { bytes } of contexts) bytes.set([21, 32, 54, 76], input);
         call('glTexImage2D', tex, 0, GL.RGBA8, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, input);
         call('glInvalidateTexImage', 1, 0);
-        for (let i=-1; i<6; i++)
+        for (let i = -1; i<6; i++)
         {
             // The reference checks negative arguments, not upper image bounds.
             const args = [2, 2, 2, 3, 3, 3];
@@ -11499,32 +11648,34 @@ test('device query counts agree with the JS renderer for triangles and occlusion
     assert.deepEqual(fake.errors, []);
 });
 
-test('direct GL ignores retired measurements and gates draws and clears on known results', async t=>{
-    const { gl, fake } = await glslPair(t, { occlusionSamples: ()=>9 });
-    const [id] = gl.glGenQueries(1);
-    gl.glBeginQuery(Q.SAMPLES_PASSED, id);
-    gl.glBegin(GL.POINTS);
-    gl.glVertex2f(0, 0);
-    gl.glEnd();
-    gl.glEndQuery(Q.SAMPLES_PASSED);
-    const pending = gl.glGetQueryObject(id, Q.QUERY_RESULT);
-    gl.glDeleteQueries([id]);
-    assert.equal(gl.glCreateQueries(Q.SAMPLES_PASSED, 1)[0], id);
-    assert.deepEqual(await pending, [9]);
-    assert.deepEqual(gl.glGetQueryObject(id, Q.QUERY_RESULT), [0]);
-    for (const mode of [Q.QUERY_WAIT, Q.QUERY_BY_REGION_NO_WAIT_INVERTED])
-    {
-        const n = fake.count('beginRenderPass');
-        gl.glBeginConditionalRender(id, mode);
-        gl.glClear(GL.COLOR_BUFFER_BIT);
+test('direct GL ignores retired measurements and gates draws and clears on known results',
+    async t=>{
+        const { gl, fake } = await glslPair(t, { occlusionSamples: ()=>9 });
+        const [id] = gl.glGenQueries(1);
+        gl.glBeginQuery(Q.SAMPLES_PASSED, id);
         gl.glBegin(GL.POINTS);
         gl.glVertex2f(0, 0);
         gl.glEnd();
-        gl.glEndConditionalRender();
-        gl.glFlush();
-        assert.equal(fake.count('beginRenderPass') > n, mode === Q.QUERY_BY_REGION_NO_WAIT_INVERTED);
-    }
-});
+        gl.glEndQuery(Q.SAMPLES_PASSED);
+        const pending = gl.glGetQueryObject(id, Q.QUERY_RESULT);
+        gl.glDeleteQueries([id]);
+        assert.equal(gl.glCreateQueries(Q.SAMPLES_PASSED, 1)[0], id);
+        assert.deepEqual(await pending, [9]);
+        assert.deepEqual(gl.glGetQueryObject(id, Q.QUERY_RESULT), [0]);
+        for (const mode of [Q.QUERY_WAIT, Q.QUERY_BY_REGION_NO_WAIT_INVERTED])
+        {
+            const n = fake.count('beginRenderPass');
+            gl.glBeginConditionalRender(id, mode);
+            gl.glClear(GL.COLOR_BUFFER_BIT);
+            gl.glBegin(GL.POINTS);
+            gl.glVertex2f(0, 0);
+            gl.glEnd();
+            gl.glEndConditionalRender();
+            gl.glFlush();
+            assert.equal(fake.count('beginRenderPass') > n,
+                mode === Q.QUERY_BY_REGION_NO_WAIT_INVERTED);
+        }
+    });
 
 test('JS and live twin queries wait by measurement across reuse and deletion', async t=>{
     const { both, js, gl, play } = await glslPair(t, {}, true);
@@ -11604,7 +11755,8 @@ test('worker delivers wide query results to a Rust recording context', async t=>
     call('glEndQuery', Q.SAMPLES_PASSED);
     assert.equal(model.countWaited(1).ended, 1);
     await call('glGetQueryObjectui64v', 1, Q.QUERY_RESULT, out);
-    assert.equal(new DataView(bytes.buffer, bytes.byteOffset).getBigUint64(out, true), 0x100000002n);
+    assert.equal(new DataView(bytes.buffer, bytes.byteOffset).getBigUint64(out, true),
+        0x100000002n);
     assert.equal(model.countWaited(1), null);
     assert.deepEqual(model.glGetQueryObject(1, Q.QUERY_RESULT), [0x100000002]);
     assert.equal(call('glGetError'), GL.NO_ERROR);
@@ -11894,7 +12046,7 @@ test('debug callbacks deliver guest text and pointers through JS and rustPlayer'
         const shared = worker ? await sharedGuest({ ramBytes: 0x40000 }) : undefined;
         const shown = [];
         const { call, bytes } = library(t, worker ? rustPlayer : undefined, undefined, shared,
-            undefined, undefined, async ({ entry, args })=>{
+            undefined, undefined, async({ entry, args })=>{
                 const [source, type, id, severity, length, address, parameter] = args;
                 shown.push([entry, source, type, id, severity, parameter,
                     ...bytes.slice(address, address+length+1)]);
@@ -11946,7 +12098,10 @@ test('debug labels follow live objects, name reuse and sync pointers', async t=>
         assert.equal(read(8), 3);
         for (const { bytes } of contexts) bytes.set([name, 0, 0, 0], 1032);
         call(del, 1, 1032);
-        if (kind === GL.FRAMEBUFFER) assert.equal(call('glGenFramebuffers', 1, out), name);
+        if (kind === GL.FRAMEBUFFER)
+        {
+            assert.equal(call('glGenFramebuffers', 1, out), name);
+        }
         call(bind, target, name);
         assert.equal(read(8), 0);
     }
@@ -12154,7 +12309,10 @@ test('indexed blend factors follow draw slots and distinguish cached pipelines',
         slots.set([color+1, 0, 0, color]);
         call('glDrawBuffers', 4, 704);
         draw();
-        if (lib === direct) call('glFlush');
+        if (lib === direct)
+        {
+            call('glFlush');
+        }
         else
         {
             assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -12263,7 +12421,10 @@ test('indexed equations follow compacted framebuffer slots and pipeline reuse', 
         draw();
         call('glBlendEquationSeparatei', 3, GL.MIN, GL.FUNC_REVERSE_SUBTRACT);
         draw();
-        if (lib === direct) call('glFlush');
+        if (lib === direct)
+        {
+            call('glFlush');
+        }
         else
         {
             assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -12283,87 +12444,91 @@ test('indexed equations follow compacted framebuffer slots and pipeline reuse', 
     }
 });
 
-test('indexed draw-buffer state reaches cached pipelines and masked clears on both paths', async t=>{
-    const shared = await sharedGuest({ ramBytes: 0x40000 });
-    const js = library(t, playedOpengl, undefined, shared, undefined, { recordDraws: true });
-    const [, direct, worker] = await libraries(t);
-    for (const lib of [js, direct, worker])
-    {
-        const { call, bytes, fake } = lib;
-        const fb = GL.FRAMEBUFFER;
-        const tex = GL.TEXTURE_2D;
-        const color = GL.COLOR_ATTACHMENT0;
-        call('glGenFramebuffers', 1, 512);
-        call('glBindFramebuffer', fb, 1);
-        call('glGenTextures', 2, 544);
-        for (const id of [1, 2])
+test('indexed draw-buffer state reaches cached pipelines and masked clears on both paths',
+    async t=>{
+        const shared = await sharedGuest({ ramBytes: 0x40000 });
+        const js = library(t, playedOpengl, undefined, shared, undefined, { recordDraws: true });
+        const [, direct, worker] = await libraries(t);
+        for (const lib of [js, direct, worker])
         {
-            call('glBindTexture', tex, id);
-            call('glTexImage2D', tex, 0, GL.RGBA8, 8, 8, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
-            call('glFramebufferTexture2D', fb, color+id-1, tex, id, 0);
-        }
-        new Uint32Array(bytes.buffer, bytes.byteOffset+704, 2).set([color+1, color]);
-        call('glDrawBuffers', 2, 704);
-        call('glViewport', 0, 0, 8, 8);
-        const draw = ()=>{
-            call('glBegin', GL.TRIANGLES);
-            call('glVertex2f', ...floats(-1, -1));
-            call('glVertex2f', ...floats(1, -1));
-            call('glVertex2f', ...floats(0, 1));
-            call('glEnd');
-        };
-        call('glBlendFunc', GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA);
-        call('glEnablei', GL.BLEND, 1);
-        call('glColorMaski', 0, 0, 0, 0, 0);
-        call('glColorMaski', 1, 1, 0, 0, 1);
-        call('glClear', GL.COLOR_BUFFER_BIT);
-        call('glColorMaski', 0, 1, 1, 1, 1);
-        call('glColorMaski', 1, 0, 1, 1, 0);
-        call('glClearBufferfv', GL.COLOR, 1, 800);
-        call('glScissor', 1, 2, 3, 4);
-        call('glEnablei', GL.SCISSOR_TEST, 0);
-        draw();
-        call('glDisablei', GL.SCISSOR_TEST, 0);
-        call('glEnablei', GL.BLEND, 0);
-        call('glDisablei', GL.BLEND, 1);
-        draw();
-        call('glColorMaski', 1, 1, 0, 0, 0);
-        draw();
-        call('glColorMaski', 1, 0, 1, 1, 0);
-        draw();
-        // The live pass compacts missing attachments. State still belongs to slot 3.
-        new Uint32Array(bytes.buffer, bytes.byteOffset+720, 4).set([0, 0, 0, color]);
-        call('glDrawBuffers', 4, 720);
-        call('glColorMaski', 3, 0, 1, 0, 1);
-        call('glEnablei', GL.BLEND, 3);
-        call('glClear', GL.COLOR_BUFFER_BIT);
-        draw();
-        if (lib === direct) call('glFlush');
-        else
-        {
-            assert.equal(await call('wglSwapBuffers', 0x900d), 1);
-            await lib.settled();
-        }
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-        assert.deepEqual(fake.errors, []);
-        const scissors = fake.of('setScissorRect').map(e=>e.rect).filter(rect=>rect[0] === 1);
-        assert.deepEqual(scissors, [[1, 2, 3, 4]]);
-        const targets = fake.of('createRenderPipeline')
-            .map(e=>e.descriptor.fragment.targets.filter(Boolean));
-        const draws = targets.filter(list=>list.some(target=>target.blend));
-        assert.deepEqual(draws.map(list=>list.map(target=>
-            [target.writeMask, target.blend?.color.srcFactor])), [
-            [[15, undefined], [6, 'src-alpha']],
-            [[15, 'src-alpha'], [6, undefined]],
-            [[15, 'src-alpha'], [1, undefined]],
-            [[10, 'src-alpha']],
-        ]);
-        const clears = targets.filter(list=>!list.some(target=>target.blend)
+            const { call, bytes, fake } = lib;
+            const fb = GL.FRAMEBUFFER;
+            const tex = GL.TEXTURE_2D;
+            const color = GL.COLOR_ATTACHMENT0;
+            call('glGenFramebuffers', 1, 512);
+            call('glBindFramebuffer', fb, 1);
+            call('glGenTextures', 2, 544);
+            for (const id of [1, 2])
+            {
+                call('glBindTexture', tex, id);
+                call('glTexImage2D', tex, 0, GL.RGBA8, 8, 8, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+                call('glFramebufferTexture2D', fb, color+id-1, tex, id, 0);
+            }
+            new Uint32Array(bytes.buffer, bytes.byteOffset+704, 2).set([color+1, color]);
+            call('glDrawBuffers', 2, 704);
+            call('glViewport', 0, 0, 8, 8);
+            const draw = ()=>{
+                call('glBegin', GL.TRIANGLES);
+                call('glVertex2f', ...floats(-1, -1));
+                call('glVertex2f', ...floats(1, -1));
+                call('glVertex2f', ...floats(0, 1));
+                call('glEnd');
+            };
+            call('glBlendFunc', GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA);
+            call('glEnablei', GL.BLEND, 1);
+            call('glColorMaski', 0, 0, 0, 0, 0);
+            call('glColorMaski', 1, 1, 0, 0, 1);
+            call('glClear', GL.COLOR_BUFFER_BIT);
+            call('glColorMaski', 0, 1, 1, 1, 1);
+            call('glColorMaski', 1, 0, 1, 1, 0);
+            call('glClearBufferfv', GL.COLOR, 1, 800);
+            call('glScissor', 1, 2, 3, 4);
+            call('glEnablei', GL.SCISSOR_TEST, 0);
+            draw();
+            call('glDisablei', GL.SCISSOR_TEST, 0);
+            call('glEnablei', GL.BLEND, 0);
+            call('glDisablei', GL.BLEND, 1);
+            draw();
+            call('glColorMaski', 1, 1, 0, 0, 0);
+            draw();
+            call('glColorMaski', 1, 0, 1, 1, 0);
+            draw();
+            // The live pass compacts missing attachments. State still belongs to slot 3.
+            new Uint32Array(bytes.buffer, bytes.byteOffset+720, 4).set([0, 0, 0, color]);
+            call('glDrawBuffers', 4, 720);
+            call('glColorMaski', 3, 0, 1, 0, 1);
+            call('glEnablei', GL.BLEND, 3);
+            call('glClear', GL.COLOR_BUFFER_BIT);
+            draw();
+            if (lib === direct)
+            {
+                call('glFlush');
+            }
+            else
+            {
+                assert.equal(await call('wglSwapBuffers', 0x900d), 1);
+                await lib.settled();
+            }
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(fake.errors, []);
+            const scissors = fake.of('setScissorRect').map(e=>e.rect).filter(rect=>rect[0] === 1);
+            assert.deepEqual(scissors, [[1, 2, 3, 4]]);
+            const targets = fake.of('createRenderPipeline')
+                .map(e=>e.descriptor.fragment.targets.filter(Boolean));
+            const draws = targets.filter(list=>list.some(target=>target.blend));
+            assert.deepEqual(draws.map(list=>list.map(target=>
+                [target.writeMask, target.blend?.color.srcFactor])), [
+                [[15, undefined], [6, 'src-alpha']],
+                [[15, 'src-alpha'], [6, undefined]],
+                [[15, 'src-alpha'], [1, undefined]],
+                [[10, 'src-alpha']],
+            ]);
+            const clears = targets.filter(list=>!list.some(target=>target.blend)
             && list.some(target=>target.writeMask !== 15));
-        assert.deepEqual(clears.map(list=>list.map(target=>target.writeMask).filter(Boolean)),
-            [[9], [6], [10]]);
-    }
-});
+            assert.deepEqual(clears.map(list=>list.map(target=>target.writeMask).filter(Boolean)),
+                [[9], [6], [10]]);
+        }
+    });
 
 test('JS, direct and worker GL snapshot raster attributes and clip only on W and Z', async t=>{
     let played;
@@ -12392,7 +12557,8 @@ test('JS, direct and worker GL snapshot raster attributes and clip only on W and
         await contexts[2].call('wglSwapBuffers', 0x900d);
         assert.deepEqual([...played.glGetFloatv(GL.CURRENT_RASTER_POSITION)], expected.position);
         assert.deepEqual([...played.glGetFloatv(GL.CURRENT_RASTER_COLOR)], expected.color);
-        assert.deepEqual([...played.glGetFloatv(GL.CURRENT_RASTER_TEXTURE_COORDS)], expected.coords);
+        assert.deepEqual([...played.glGetFloatv(GL.CURRENT_RASTER_TEXTURE_COORDS)],
+            expected.coords);
         assert.equal(played.glGetFloatv(GL.CURRENT_RASTER_DISTANCE)[0], expected.distance);
         assert.equal(played.glIsEnabled(GL.CURRENT_RASTER_POSITION_VALID), expected.valid);
         assert.equal(played.glGetError(), GL.NO_ERROR);
@@ -12432,8 +12598,9 @@ test('JS, direct and worker GL snapshot raster attributes and clip only on W and
     for (const z of [-1, 0.25, 2])
     {
         call('glWindowPos3f', ...floats(-25.5, 800, z));
-        assert.deepEqual(snapshot(), { position: [-25.5, 800, 0.9-0.8*Math.min(1, Math.max(0, z)), 1],
-            valid: 1, color: [1, 0, 0, 1], coords: [-1, -2, 0, 1], distance: -3.5, index: 1 });
+        assert.deepEqual(snapshot(),
+            { position: [-25.5, 800, 0.9-0.8*Math.min(1, Math.max(0, z)), 1],
+                valid: 1, color: [1, 0, 0, 1], coords: [-1, -2, 0, 1], distance: -3.5, index: 1 });
     }
     await checkPlayed(snapshot());
     call('glPopAttrib');
@@ -12474,7 +12641,8 @@ test('JS, direct and worker GL snapshot raster attributes and clip only on W and
 test('raster and window positions reject immediate mode and core contexts', async t=>{
     for (const core of [false, true])
     {
-        const contexts = await libraries(t, core ? [0x2091, 4, 0x2092, 6, 0x9126, 1, 0] : undefined);
+        const contexts =
+            await libraries(t, core ? [0x2091, 4, 0x2092, 6, 0x9126, 1, 0] : undefined);
         for (const { call, bytes } of contexts)
         {
             for (const name of ['glRasterPos2f', 'glRasterPos3f', 'glRasterPos4f', 'glWindowPos3f'])
@@ -12536,7 +12704,10 @@ test('pixel zoom and transfer state match JS getters, attribute restores and rep
 test('stencil and index transfers report the same limitations once per context as JS', async t=>{
     const messages = [];
     const options = { divergence(api, detail){
-        if (/pixel transfer of indices|glDrawPixels|glCopyPixels/.test(detail)) messages.push(detail);
+        if (/pixel transfer of indices|glDrawPixels|glCopyPixels/.test(detail))
+        {
+            messages.push(detail);
+        }
     } };
     const shared = await sharedGuest({ ramBytes: 0x40000 });
     const js = library(t, playedOpengl, undefined, shared, undefined, options);
@@ -12545,8 +12716,14 @@ test('stencil and index transfers report the same limitations once per context a
     {
         messages.length = 0;
         const flush = async()=>{
-            if (remote) await call('wglSwapBuffers', 0x900d);
-            else call('glFlush');
+            if (remote)
+            {
+                await call('wglSwapBuffers', 0x900d);
+            }
+            else
+            {
+                call('glFlush');
+            }
         };
         call('glBegin', GL.POINTS);
         call('glPixelTransferi', LEGACY.MAP_STENCIL, 1);
@@ -12651,7 +12828,8 @@ test('pixel transfers scale and bias actual uploads, subimages and reads on both
 test('pixel mode setters reject immediate mode and core contexts', async t=>{
     for (const core of [false, true])
     {
-        const contexts = await libraries(t, core ? [0x2091, 4, 0x2092, 6, 0x9126, 1, 0] : undefined);
+        const contexts =
+            await libraries(t, core ? [0x2091, 4, 0x2092, 6, 0x9126, 1, 0] : undefined);
         for (const { call } of contexts)
         {
             for (const [name, ...args] of [['glPixelZoom', ...floats(3, -1)],
@@ -12659,9 +12837,15 @@ test('pixel mode setters reject immediate mode and core contexts', async t=>{
                 ['glPixelMapfv', LEGACY.PIXEL_MAP_R_TO_R, 1, 4096],
                 ['glGetPixelMapfv', LEGACY.PIXEL_MAP_R_TO_R, 4096]])
             {
-                if (!core) call('glBegin', GL.POINTS);
+                if (!core)
+                {
+                    call('glBegin', GL.POINTS);
+                }
                 call(name, ...args);
-                if (!core) call('glEnd');
+                if (!core)
+                {
+                    call('glEnd');
+                }
                 assert.equal(call('glGetError'), GL.INVALID_OPERATION, name+' core='+core);
             }
         }
@@ -12721,12 +12905,12 @@ test('clip control validates both enums and belongs to the transform attribute g
     call('glPushAttrib', GL.VIEWPORT_BIT);
     call('glClipControl', GL.LOWER_LEFT, GL.ZERO_TO_ONE);
     call('glPopAttrib');
-    for (const { call } of contexts)
+    for (const { call: ask } of contexts)
     {
-        call('glBegin', GL.TRIANGLES);
-        call('glClipControl', GL.UPPER_LEFT, GL.NEGATIVE_ONE_TO_ONE);
-        call('glEnd');
-        assert.equal(call('glGetError'), GL.INVALID_OPERATION);
+        ask('glBegin', GL.TRIANGLES);
+        ask('glClipControl', GL.UPPER_LEFT, GL.NEGATIVE_ONE_TO_ONE);
+        ask('glEnd');
+        assert.equal(ask('glGetError'), GL.INVALID_OPERATION);
     }
     check(GL.LOWER_LEFT, GL.ZERO_TO_ONE);
     await contexts[2].call('wglSwapBuffers', 0x900d);
@@ -12776,7 +12960,10 @@ test('clip conversion matches JS uniforms and ordered WebGPU viewports on both p
         draw();
         call('glDepthRange', ...doubles(0.5, 0.5));
         draw();
-        if (lib === direct) call('glFlush');
+        if (lib === direct)
+        {
+            call('glFlush');
+        }
         else
         {
             assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -12785,7 +12972,8 @@ test('clip conversion matches JS uniforms and ordered WebGPU viewports on both p
         assert.equal(call('glGetError'), GL.NO_ERROR);
         assert.deepEqual(fake.errors, []);
         const index = lib === js ? UNIFORM.clipControl
-            : 4 * Number(fake.of('createShaderModule')[0].descriptor.code.match(/let ctl=u\[(\d+)\]/)[1]);
+            : 4 * Number(
+                fake.of('createShaderModule')[0].descriptor.code.match(/let ctl=u\[(\d+)\]/)[1]);
         const factors = fake.of('setBindGroup').flatMap(c=>c.resolved)
             .filter(b=>b.binding === 0 && (b.buffer.descriptor.usage & 64))
             .map(({ range })=>[...new Float32Array(range.buffer, range.byteOffset+index*4, 3)]);
@@ -12823,157 +13011,172 @@ test('clip control applies before polygon boundary extraction and point expansio
     target.close();
 });
 
-test('fragment output bindings and reflection follow the last link on JS, direct and worker', async t=>{
-    const contexts = await libraries(t);
-    const out = 0x3000;
-    const call = compareGuests(contexts, out, true);
-    const query = compareGuests(contexts, out);
-    const string = text=>{
-        for (const { bytes } of contexts) bytes.set(new TextEncoder().encode(text+'\0'), 4200);
-        return 4200;
-    };
-    const p = call('glCreateProgram');
-    const bind = (location, name)=>call('glBindFragDataLocation', p, location, string(name));
-    const get = name=>call('glGetFragDataLocation', p, string(name));
-    const link = expected=>{
-        call('glLinkProgram', p);
-        assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), expected);
-    };
-    assert.equal(get('pair'), -1);
-    for (const { bytes } of contexts) new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
-    for (const [type, source] of [
-        [GL.VERTEX_SHADER, '#version 330\nin vec4 pos; void main(){gl_Position=pos;}'],
-        [GL.FRAGMENT_SHADER, '#version 330\nout vec4 pair[2]; out vec2 base; out vec4 unused;'
-            +'layout(location=1) out vec4 fixedColor; void main(){pair[0]=vec4(0.25);'
-            +'pair[1]=vec4(0.75);base=pair[1].xy;}'],
-    ])
-    {
-        const shader = call('glCreateShader', type);
-        string(source);
-        call('glShaderSource', shader, 1, 4096, 0);
-        call('glCompileShader', shader);
-        assert.equal(query('glGetShaderiv', shader, GL.COMPILE_STATUS, out), 1);
-        call('glAttachShader', p, shader);
-        assert.equal(call('glGetFragDataLocation', shader, string('base')), -1);
-    }
-    bind(0, 'unused');
-    bind(0, 'fixedColor');
-    bind(0, 'base');
-    bind(4, 'base');
-    bind(0, 'gl_FragColor');
-    link(1);
-    const names = ['base', 'fixedColor', 'pair', 'pair[0]', 'pair[1]', 'pair[2]', 'pair[-1]',
-        'base[0]', 'unused', 'missing', 'gl_FragColor'];
-    assert.deepEqual(names.map(get), [0,1,2,2,3,-1,-1,-1,-1,-1,-1]);
-    bind(1, 'base');
-    assert.equal(get('base'), 0);
-    link(0);
-    assert.equal(get('base'), -1);
-    bind(0, 'base');
-    bind(3, 'pair');
-    link(0);
-    bind(2, 'pair');
-    link(1);
-    assert.equal(get('pair[1]'), 3);
-});
-
-test('linked fragment colors reach compacted draw buffers and pipeline keys on direct and worker', async t=>{
-    const [, direct, worker] = await libraries(t);
-    for (const lib of [direct, worker])
-    {
-        const { call, bytes, fake } = lib;
-        const p = call('glCreateProgram');
-        const words = new Uint32Array(bytes.buffer, bytes.byteOffset, 2048);
-        words[1024] = 4200;
+test('fragment output bindings and reflection follow the last link on JS, direct and worker',
+    async t=>{
+        const contexts = await libraries(t);
+        const out = 0x3000;
+        const call = compareGuests(contexts, out, true);
+        const query = compareGuests(contexts, out);
         const string = text=>{
-            bytes.set(new TextEncoder().encode(text+'\0'), 4200);
+            for (const { bytes } of contexts) bytes.set(new TextEncoder().encode(text+'\0'), 4200);
             return 4200;
         };
-        for (const [type, source] of [[GL.VERTEX_SHADER, positionVS],
-            [GL.FRAGMENT_SHADER, '#version 330\nout vec4 pair[2];out vec2 base;'
-                +'void main(){pair[0]=vec4(0.25);pair[1]=vec4(0.75);base=pair[1].xy;}']])
+        const p = call('glCreateProgram');
+        const bind = (location, name)=>call('glBindFragDataLocation', p, location, string(name));
+        const get = name=>call('glGetFragDataLocation', p, string(name));
+        const link = expected=>{
+            call('glLinkProgram', p);
+            assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), expected);
+        };
+        assert.equal(get('pair'), -1);
+        for (const { bytes } of contexts)
+        {
+            new DataView(bytes.buffer, bytes.byteOffset).setUint32(
+                4096,
+                4200, true);
+        }
+        for (const [type, source] of [
+            [GL.VERTEX_SHADER, '#version 330\nin vec4 pos; void main(){gl_Position=pos;}'],
+            [GL.FRAGMENT_SHADER, '#version 330\nout vec4 pair[2]; out vec2 base; out vec4'
+                + ' unused;'
+            +'layout(location=1) out vec4 fixedColor; void main(){pair[0]=vec4(0.25);'
+            +'pair[1]=vec4(0.75);base=pair[1].xy;}'],
+        ])
         {
             const shader = call('glCreateShader', type);
             string(source);
             call('glShaderSource', shader, 1, 4096, 0);
             call('glCompileShader', shader);
+            assert.equal(query('glGetShaderiv', shader, GL.COMPILE_STATUS, out), 1);
             call('glAttachShader', p, shader);
+            assert.equal(call('glGetFragDataLocation', shader, string('base')), -1);
         }
-        call('glBindFragDataLocation', p, 2, string('pair'));
-        call('glLinkProgram', p);
-        call('glUseProgram', p);
-        call('glGenFramebuffers', 1, 512);
-        call('glBindFramebuffer', GL.FRAMEBUFFER, 1);
-        const color = GL.COLOR_ATTACHMENT0;
-        call('glGenTextures', 2, 544);
-        for (const id of [1,2])
-        {
-            call('glBindTexture', GL.TEXTURE_2D, id);
-            call('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA8, 8, 8, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
-            call('glFramebufferTexture2D', GL.FRAMEBUFFER, color+id-1, GL.TEXTURE_2D, id, 0);
-        }
-        call('glViewport', 0, 0, 8, 8);
-        call('glBindBuffer', GL.ARRAY_BUFFER, 1);
-        words.set(floats(-1,-1,0,1, 1,-1,0,1, 0,1,0,1), 1500);
-        call('glBufferData', GL.ARRAY_BUFFER, 48, 6000, GL.STATIC_DRAW);
-        call('glVertexAttribPointer', 0, 4, GL.FLOAT, 0, 16, 0);
-        call('glEnableVertexAttribArray', 0);
-        const draw = slots=>{
-            words.set(slots, 176);
-            call('glDrawBuffers', slots.length, 704);
-            call('glDrawArrays', GL.TRIANGLES, 0, 3);
-        };
-        draw([color+1, 0, 0, color]);
-        draw([0, color+1, color]);
-        draw([0, 0, 0, color]);
-        call('glBindFragDataLocation', p, 0, string('pair'));
-        call('glLinkProgram', p);
-        draw([color, color+1]);
-        if (lib === direct) call('glFlush');
-        else
-        {
-            assert.equal(await call('wglSwapBuffers', 0x900d), 1);
-            await lib.settled();
-        }
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-        assert.deepEqual(fake.errors, []);
-        assert.equal(fake.count('draw'), 4);
-        const fragments = fake.of('createShaderModule').map(e=>e.descriptor.code.split('@fragment')[1]);
-        assert.match(fragments[0], /col=vec4f\(g5,0\.,1\.\);return Colors\(col,g4\);/);
-        assert.match(fragments[1], /return Colors\(vec4f\(0\.\),g2\);/);
-        assert.match(fragments[2], /return g4;/);
-        assert.match(fragments[3], /col=g2;return Colors\(col,g4\);/);
-    }
-});
+        bind(0, 'unused');
+        bind(0, 'fixedColor');
+        bind(0, 'base');
+        bind(4, 'base');
+        bind(0, 'gl_FragColor');
+        link(1);
+        const names = ['base', 'fixedColor', 'pair', 'pair[0]', 'pair[1]', 'pair[2]', 'pair[-1]',
+            'base[0]', 'unused', 'missing', 'gl_FragColor'];
+        assert.deepEqual(names.map(get), [0, 1, 2, 2, 3, -1, -1, -1, -1, -1, -1]);
+        bind(1, 'base');
+        assert.equal(get('base'), 0);
+        link(0);
+        assert.equal(get('base'), -1);
+        bind(0, 'base');
+        bind(3, 'pair');
+        link(0);
+        bind(2, 'pair');
+        link(1);
+        assert.equal(get('pair[1]'), 3);
+    });
 
-test('unused fragment outputs leave no color expression and fixed output ranges reserve slots', async t=>{
-    const { both, play, fake } = await glslPair(t);
-    const vs = '#version 330\nin vec4 pos;void main(){gl_Position=pos;}';
-    for (const gl of both)
-    {
-        const p = glslProgram(gl, vs, '#version 330\nout vec4 pair[2];layout(location=1) out vec4 one;'
+test('linked fragment colors reach compacted draw buffers and pipeline keys on direct and worker',
+    async t=>{
+        const [, direct, worker] = await libraries(t);
+        for (const lib of [direct, worker])
+        {
+            const { call, bytes, fake } = lib;
+            const p = call('glCreateProgram');
+            const words = new Uint32Array(bytes.buffer, bytes.byteOffset, 2048);
+            words[1024] = 4200;
+            const string = text=>{
+                bytes.set(new TextEncoder().encode(text+'\0'), 4200);
+                return 4200;
+            };
+            for (const [type, source] of [[GL.VERTEX_SHADER, positionVS],
+                [GL.FRAGMENT_SHADER, '#version 330\nout vec4 pair[2];out vec2 base;'
+                +'void main(){pair[0]=vec4(0.25);pair[1]=vec4(0.75);base=pair[1].xy;}']])
+            {
+                const shader = call('glCreateShader', type);
+                string(source);
+                call('glShaderSource', shader, 1, 4096, 0);
+                call('glCompileShader', shader);
+                call('glAttachShader', p, shader);
+            }
+            call('glBindFragDataLocation', p, 2, string('pair'));
+            call('glLinkProgram', p);
+            call('glUseProgram', p);
+            call('glGenFramebuffers', 1, 512);
+            call('glBindFramebuffer', GL.FRAMEBUFFER, 1);
+            const color = GL.COLOR_ATTACHMENT0;
+            call('glGenTextures', 2, 544);
+            for (const id of [1, 2])
+            {
+                call('glBindTexture', GL.TEXTURE_2D, id);
+                call('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA8, 8, 8, 0, GL.RGBA,
+                    GL.UNSIGNED_BYTE, 0);
+                call('glFramebufferTexture2D', GL.FRAMEBUFFER, color+id-1, GL.TEXTURE_2D, id, 0);
+            }
+            call('glViewport', 0, 0, 8, 8);
+            call('glBindBuffer', GL.ARRAY_BUFFER, 1);
+            words.set(floats(-1, -1, 0, 1, 1, -1, 0, 1, 0, 1, 0, 1), 1500);
+            call('glBufferData', GL.ARRAY_BUFFER, 48, 6000, GL.STATIC_DRAW);
+            call('glVertexAttribPointer', 0, 4, GL.FLOAT, 0, 16, 0);
+            call('glEnableVertexAttribArray', 0);
+            const draw = slots=>{
+                words.set(slots, 176);
+                call('glDrawBuffers', slots.length, 704);
+                call('glDrawArrays', GL.TRIANGLES, 0, 3);
+            };
+            draw([color+1, 0, 0, color]);
+            draw([0, color+1, color]);
+            draw([0, 0, 0, color]);
+            call('glBindFragDataLocation', p, 0, string('pair'));
+            call('glLinkProgram', p);
+            draw([color, color+1]);
+            if (lib === direct)
+            {
+                call('glFlush');
+            }
+            else
+            {
+                assert.equal(await call('wglSwapBuffers', 0x900d), 1);
+                await lib.settled();
+            }
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(fake.errors, []);
+            assert.equal(fake.count('draw'), 4);
+            const fragments =
+            fake.of('createShaderModule').map(e=>e.descriptor.code.split('@fragment')[1]);
+            assert.match(fragments[0], /col=vec4f\(g5,0\.,1\.\);return Colors\(col,g4\);/);
+            assert.match(fragments[1], /return Colors\(vec4f\(0\.\),g2\);/);
+            assert.match(fragments[2], /return g4;/);
+            assert.match(fragments[3], /col=g2;return Colors\(col,g4\);/);
+        }
+    });
+
+test('unused fragment outputs leave no color expression and fixed output ranges reserve slots',
+    async t=>{
+        const { both, play, fake } = await glslPair(t);
+        const vs = '#version 330\nin vec4 pos;void main(){gl_Position=pos;}';
+        for (const gl of both)
+        {
+            const p =
+            glslProgram(gl, vs, '#version 330\nout vec4 pair[2];layout(location=1) out vec4 one;'
             +'out vec4 extra;void main(){pair[0]=vec4(0.5);extra=pair[0];}');
-        assert.equal(gl.fragData(p, 'pair', 'location'), 2);
-        assert.equal(gl.fragData(p, 'extra', 'location'), 0);
-        gl.bindFragData(p, 0, 1, 'extra');
-        gl.glLinkProgram(p);
-        assert.equal(gl.fragData(p, 'extra', 'index'), 1);
-        assert.equal(gl.fragData(p, 'pair[1]', 'location'), 3);
-        gl.bindFragData(p, 1, 1, 'extra');
-        assert.equal(gl.glGetError(), GL.INVALID_VALUE);
-        const empty = glslProgram(gl, vs, '#version 330\nout vec4 unused;void main(){}');
-        assert.equal(gl.fragData(empty, 'unused', 'location'), -1);
-        gl.glUseProgram(empty);
-        assert.equal(gl.glGetError(), 0);
-    }
-    play(record('glBindBuffer', GL.ARRAY_BUFFER, 1),
-        record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
-        record('glVertexAttribPointerARB', 0, 3, GL.FLOAT, 0, 12, 0),
-        record('glEnableVertexAttribArrayARB', 0),
-        record('glDrawArrays', GL.TRIANGLES, 0, 3));
-    const code = fake.of('createShaderModule')[0].descriptor.code;
-    assert.match(code, /col=vec4f\(0\.\);return col;/);
-});
+            assert.equal(gl.fragData(p, 'pair', 'location'), 2);
+            assert.equal(gl.fragData(p, 'extra', 'location'), 0);
+            gl.bindFragData(p, 0, 1, 'extra');
+            gl.glLinkProgram(p);
+            assert.equal(gl.fragData(p, 'extra', 'index'), 1);
+            assert.equal(gl.fragData(p, 'pair[1]', 'location'), 3);
+            gl.bindFragData(p, 1, 1, 'extra');
+            assert.equal(gl.glGetError(), GL.INVALID_VALUE);
+            const empty = glslProgram(gl, vs, '#version 330\nout vec4 unused;void main(){}');
+            assert.equal(gl.fragData(empty, 'unused', 'location'), -1);
+            gl.glUseProgram(empty);
+            assert.equal(gl.glGetError(), 0);
+        }
+        play(record('glBindBuffer', GL.ARRAY_BUFFER, 1),
+            record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
+            record('glVertexAttribPointerARB', 0, 3, GL.FLOAT, 0, 12, 0),
+            record('glEnableVertexAttribArrayARB', 0),
+            record('glDrawArrays', GL.TRIANGLES, 0, 3));
+        const code = fake.of('createShaderModule')[0].descriptor.code;
+        assert.match(code, /col=vec4f\(0\.\);return col;/);
+    });
 
 test('pixel maps match JS sizes, typed conversion, bounds and pixel buffers', async t=>{
     let played;
@@ -13105,82 +13308,83 @@ test('indexed work group limits match JS for each axis and query type', async t=
     }
 });
 
-test('viewport arrays match JS validation, indexed queries, broadcasts and attribute groups', async t=>{
-    const contexts = await libraries(t);
-    const out = 0x3000;
-    const input = 0x2000;
-    const call = compareGuests(contexts, out);
-    const put = words=>{
-        for (const { bytes } of contexts)
-        {
-            new Uint32Array(bytes.buffer, bytes.byteOffset+input, words.length).set(words);
-        }
-        return input;
-    };
-    const queries = ()=>{
-        for (const key of [GL.VIEWPORT, GL.SCISSOR_BOX, GL.DEPTH_RANGE])
-        {
-            call('glGetDoublev', key, out);
-            for (const i of [0, 1, 2, 15, 16, -1])
+test('viewport arrays match JS validation, indexed queries, broadcasts and attribute groups',
+    async t=>{
+        const contexts = await libraries(t);
+        const out = 0x3000;
+        const input = 0x2000;
+        const call = compareGuests(contexts, out);
+        const put = words=>{
+            for (const { bytes } of contexts)
             {
-                for (const name of ['glGetIntegeri_v', 'glGetFloati_v', 'glGetDoublei_v',
-                    'glGetBooleani_v', 'glGetInteger64i_v'])
+                new Uint32Array(bytes.buffer, bytes.byteOffset+input, words.length).set(words);
+            }
+            return input;
+        };
+        const queries = ()=>{
+            for (const key of [GL.VIEWPORT, GL.SCISSOR_BOX, GL.DEPTH_RANGE])
+            {
+                call('glGetDoublev', key, out);
+                for (const i of [0, 1, 2, 15, 16, -1])
                 {
-                    call(name, key, i, out);
+                    for (const name of ['glGetIntegeri_v', 'glGetFloati_v', 'glGetDoublei_v',
+                        'glGetBooleani_v', 'glGetInteger64i_v'])
+                    {
+                        call(name, key, i, out);
+                    }
                 }
             }
+        };
+        for (const key of [GL.MAX_VIEWPORTS, GL.MAX_VIEWPORT_DIMS, GL.VIEWPORT_BOUNDS_RANGE,
+            GL.VIEWPORT_SUBPIXEL_BITS]) call('glGetIntegerv', key, out);
+        queries();
+        call('glPushAttrib', GL.VIEWPORT_BIT | GL.SCISSOR_BIT);
+        const all = Array.from({ length: 16 }, (_, i)=>i);
+        call('glViewportArrayv', 0, 16, put(floats(...all.flatMap(i=>[i, -i, i+1, 2]))));
+        call('glScissorArrayv', 0, 16, put(all.flatMap(i=>[-i, i, 3, 4])));
+        call('glDepthRangeArrayv', 0, 16, put(doubles(...all.flatMap(i=>[-i/16, i/16]))));
+        queries();
+        call('glPopAttrib');
+        call('glViewportArrayv', 0, 2, put(floats(-2.5, 1.5, 9.5, 4, -1e6, 1e6, 1e6, 1)));
+        call('glScissorArrayv', 0, 2, put([-5, 1, 5, 4, 16777217, -2, 3, 0]));
+        call('glDepthRangeArrayv', 0, 2, put(doubles(0.75, 0.125, -1, 2)));
+        call('glViewportIndexedf', 15, ...floats(1.5, -0.5, 2, 3));
+        call('glScissorIndexed', 15, 1, -3, 3, 4);
+        call('glDepthRangeIndexed', 15, ...doubles(0.5+Number.EPSILON, 0.5));
+        queries();
+        call('glViewportArrayv', 0, 2, put(floats(1, 2, 3, 4, 5, 6, -0.1, 8)));
+        call('glScissorArrayv', 0, 2, put([1, 2, 3, 4, 5, 6, 7, -1]));
+        for (const name of ['glViewportArrayv', 'glScissorArrayv', 'glDepthRangeArrayv'])
+        {
+            call(name, 16, 0, input);
+            call(name, 17, 0, input);
+            call(name, 15, 2, input);
+            call(name, -1, 1, input);
+            call(name, 1, -1, input);
+            call('glBegin', GL.POINTS);
+            call(name, 0, 1, input);
+            call('glEnd');
         }
-    };
-    for (const key of [GL.MAX_VIEWPORTS, GL.MAX_VIEWPORT_DIMS, GL.VIEWPORT_BOUNDS_RANGE,
-        GL.VIEWPORT_SUBPIXEL_BITS]) call('glGetIntegerv', key, out);
-    queries();
-    call('glPushAttrib', GL.VIEWPORT_BIT | GL.SCISSOR_BIT);
-    const all = Array.from({ length: 16 }, (_, i)=>i);
-    call('glViewportArrayv', 0, 16, put(floats(...all.flatMap(i=>[i, -i, i+1, 2]))));
-    call('glScissorArrayv', 0, 16, put(all.flatMap(i=>[-i, i, 3, 4])));
-    call('glDepthRangeArrayv', 0, 16, put(doubles(...all.flatMap(i=>[-i/16, i/16]))));
-    queries();
-    call('glPopAttrib');
-    call('glViewportArrayv', 0, 2, put(floats(-2.5, 1.5, 9.5, 4, -1e6, 1e6, 1e6, 1)));
-    call('glScissorArrayv', 0, 2, put([-5, 1, 5, 4, 16777217, -2, 3, 0]));
-    call('glDepthRangeArrayv', 0, 2, put(doubles(0.75, 0.125, -1, 2)));
-    call('glViewportIndexedf', 15, ...floats(1.5, -0.5, 2, 3));
-    call('glScissorIndexed', 15, 1, -3, 3, 4);
-    call('glDepthRangeIndexed', 15, ...doubles(0.5+Number.EPSILON, 0.5));
-    queries();
-    call('glViewportArrayv', 0, 2, put(floats(1, 2, 3, 4, 5, 6, -0.1, 8)));
-    call('glScissorArrayv', 0, 2, put([1, 2, 3, 4, 5, 6, 7, -1]));
-    for (const name of ['glViewportArrayv', 'glScissorArrayv', 'glDepthRangeArrayv'])
-    {
-        call(name, 16, 0, input);
-        call(name, 17, 0, input);
-        call(name, 15, 2, input);
-        call(name, -1, 1, input);
-        call(name, 1, -1, input);
-        call('glBegin', GL.POINTS);
-        call(name, 0, 1, input);
-        call('glEnd');
-    }
-    call('glViewport', 1, 1, -1, 1);
-    call('glScissor', 1, 1, 1, -1);
-    queries();
-    call('glPushAttrib', GL.VIEWPORT_BIT);
-    call('glPushAttrib', GL.SCISSOR_BIT);
-    call('glViewport', 2, 3, 4, 5);
-    call('glScissor', 6, 7, 8, 9);
-    call('glDepthRange', ...doubles(0, 0.25));
-    call('glViewportIndexedfv', 0, put(floats(1, 2, 3, 4)));
-    call('glScissorIndexedv', 0, put([2, 3, 6, 7]));
-    call('glDepthRangeIndexed', 0, ...doubles(1, 0));
-    queries();
-    call('glPopAttrib');
-    queries();
-    call('glPopAttrib');
-    queries();
-    call('glRasterPos3f', ...floats(0, 0, 0.5));
-    call('glGetDoublev', GL.CURRENT_RASTER_POSITION, out);
-    assert.ok(context().play(record(1059, 0, 2, ...floats(0, 1, 2, 3))) < 0);
-});
+        call('glViewport', 1, 1, -1, 1);
+        call('glScissor', 1, 1, 1, -1);
+        queries();
+        call('glPushAttrib', GL.VIEWPORT_BIT);
+        call('glPushAttrib', GL.SCISSOR_BIT);
+        call('glViewport', 2, 3, 4, 5);
+        call('glScissor', 6, 7, 8, 9);
+        call('glDepthRange', ...doubles(0, 0.25));
+        call('glViewportIndexedfv', 0, put(floats(1, 2, 3, 4)));
+        call('glScissorIndexedv', 0, put([2, 3, 6, 7]));
+        call('glDepthRangeIndexed', 0, ...doubles(1, 0));
+        queries();
+        call('glPopAttrib');
+        queries();
+        call('glPopAttrib');
+        queries();
+        call('glRasterPos3f', ...floats(0, 0, 0.5));
+        call('glGetDoublev', GL.CURRENT_RASTER_POSITION, out);
+        assert.ok(context().play(record(1059, 0, 2, ...floats(0, 1, 2, 3))) < 0);
+    });
 
 test('viewport arrays apply slot zero to draws and scissored clears on both paths', async t=>{
     const shared = await sharedGuest({ ramBytes: 0x40000 });
@@ -13215,7 +13419,10 @@ test('viewport arrays apply slot zero to draws and scissored clears on both path
         call('glDepthRangeIndexed', 0, ...doubles(0.25, 0.75));
         call('glScissorIndexed', 0, 2, 1, 4, 2);
         draw();
-        if (lib === direct) call('glFlush');
+        if (lib === direct)
+        {
+            call('glFlush');
+        }
         else
         {
             assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -13232,8 +13439,14 @@ test('viewport arrays apply slot zero to draws and scissored clears on both path
             let rect;
             for (const event of fake.calls)
             {
-                if (settings.has(event)) rect = event.rect;
-                if (draws.has(event) && rect && rect[2] <= 6) rects.push(rect);
+                if (settings.has(event))
+                {
+                    rect = event.rect;
+                }
+                if (draws.has(event) && rect && rect[2] <= 6)
+                {
+                    rects.push(rect);
+                }
             }
             return rects;
         };
@@ -13272,18 +13485,18 @@ test('JS, direct and worker GL preserve layered image bytes across box and mip u
         expected.set([p+2, p+1, p, p+3, p+6, p+5, p+4, p+7], layer*24+16);
     }
     call('glTexSubImage3D', target, 0, 0, 0, 2, 1, 1, 2, GL.RGBA, GL.UNSIGNED_BYTE, input);
-    for (const { call, bytes, worker } of contexts)
+    for (const { call: ask, bytes, worker } of contexts)
     {
         bytes.fill(0, input, input+256);
         for (const [level, data] of [[0, expected], [1, source.slice(100, 104)]])
         {
-            await call('glGetTexImage', target, level, GL.RGBA, GL.UNSIGNED_BYTE, out);
-            assert.equal(call('glGetError'), GL.NO_ERROR);
+            await ask('glGetTexImage', target, level, GL.RGBA, GL.UNSIGNED_BYTE, out);
+            assert.equal(ask('glGetError'), GL.NO_ERROR);
             assert.deepEqual(bytes.slice(out, out+data.length), data, 'worker='+worker);
         }
-        await call('glGetTextureSubImage', 11, 0, 1, 1, 1, 2, 1, 2, GL.RGBA,
+        await ask('glGetTextureSubImage', 11, 0, 1, 1, 1, 2, 1, 2, GL.RGBA,
             GL.UNSIGNED_BYTE, 16, out);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
+        assert.equal(ask('glGetError'), GL.NO_ERROR);
         assert.deepEqual([...bytes.slice(out, out+16)], [...expected.slice(40, 48),
             ...expected.slice(64, 72)]);
     }
@@ -13466,8 +13679,10 @@ test('JS, direct and worker GL clip window copies into distinct volume slices', 
             await call('glGetTexImage', solid, 1, GL.RGBA, GL.UNSIGNED_BYTE, 8192);
             const expected = new Uint8Array(4*4*4*4);
             for (const z of [1, 3])
+            {
                 for (const y of [2, 3])
                     expected.set([255, 0, 0, 255, 255, 0, 0, 255], z*64+y*16+8);
+            }
             assert.deepEqual(bytes.slice(8192, 8192+expected.length), expected);
             continue;
         }
@@ -13498,7 +13713,8 @@ test('direct and worker GL copy read framebuffer texels into one bound layer', a
         call('glBindFramebuffer', GL.READ_FRAMEBUFFER, 1);
         call('glFramebufferTexture2D', GL.READ_FRAMEBUFFER, GL.COLOR_ATTACHMENT0,
             GL.TEXTURE_2D, 1, 0);
-        assert.equal(call('glCheckFramebufferStatus', GL.READ_FRAMEBUFFER), GL.FRAMEBUFFER_COMPLETE);
+        assert.equal(call('glCheckFramebufferStatus', GL.READ_FRAMEBUFFER),
+            GL.FRAMEBUFFER_COMPLETE);
         for (const [target, id] of [[GL.TEXTURE_3D, 2], [TEX.TEXTURE_2D_ARRAY, 3]])
         {
             call('glBindTexture', target, id);
@@ -13546,12 +13762,12 @@ test('JS, direct and worker GL allocate named 3D storage without changing unit b
     assert.equal(call('glGetIntegerv', 0x8c1d, out), 7);
     call('glActiveTexture', GL.TEXTURE0+12);
     assert.equal(call('glGetIntegerv', 0x8c1d, out), 2);
-    for (const { call, bytes } of contexts)
+    for (const { call: ask, bytes } of contexts)
     {
         bytes.set([21, 43, 65, 87], 8192);
-        call('glTexSubImage3D', array, 2, 0, 0, 4, 1, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 8192);
-        await call('glGetTextureImage', 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, 20, out);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
+        ask('glTexSubImage3D', array, 2, 0, 0, 4, 1, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 8192);
+        await ask('glGetTextureImage', 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, 20, out);
+        assert.equal(ask('glGetError'), GL.NO_ERROR);
         assert.deepEqual(bytes.slice(out+16, out+20), bytes.slice(8192, 8196));
     }
 });
@@ -13571,7 +13787,10 @@ test('JS, direct and worker GL validate layered storage, proxies and immutable d
         call('glBindTexture', target, id);
         storage(target, 6, d);
         storage(target, 1, 0);
-        if (target === cube) storage(target, 1, 7);
+        if (target === cube)
+        {
+            storage(target, 1, 7);
+        }
         storage(target, 3, d);
         assert.equal(call('glGetTexParameteriv', target, 0x82df, out), 3);
         storage(target, 1, d);
@@ -13583,12 +13802,12 @@ test('JS, direct and worker GL validate layered storage, proxies and immutable d
     assert.equal(depth(0x8070, 1), 4);
     storage(0x8070, 2, 2049);
     assert.equal(depth(0x8070, 1), 0);
-    for (const { call, bytes } of contexts)
+    for (const { call: ask, bytes } of contexts)
     {
         bytes.set([40, 50, 60, 70], 8192);
-        call('glTexSubImage3D', array, 2, 0, 0, 4, 1, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 8192);
-        await call('glGetTextureImage', 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, 20, out);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
+        ask('glTexSubImage3D', array, 2, 0, 0, 4, 1, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 8192);
+        await ask('glGetTextureImage', 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, 20, out);
+        assert.equal(ask('glGetError'), GL.NO_ERROR);
         assert.deepEqual([...bytes.slice(out, out+20)], [...Array(16).fill(0), 40, 50, 60, 70]);
     }
 });
@@ -13610,12 +13829,15 @@ test('layered PBO uploads, name reuse and default bindings match JS on both path
     const expected = source.slice(4);
     expected.set(source.slice(4, 8), 12);
     expected.set(source.slice(8, 12), 20);
-    for (const { call, bytes, fake } of contexts)
+    for (const { call: ask, bytes, fake } of contexts)
     {
-        await call('glGetTexImage', target, 0, GL.RGBA, GL.UNSIGNED_BYTE, out);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
+        await ask('glGetTexImage', target, 0, GL.RGBA, GL.UNSIGNED_BYTE, out);
+        assert.equal(ask('glGetError'), GL.NO_ERROR);
         assert.deepEqual(bytes.slice(out, out+24), expected);
-        if (fake) assert.deepEqual(fake.errors, []);
+        if (fake)
+        {
+            assert.deepEqual(fake.errors, []);
+        }
         new DataView(bytes.buffer, bytes.byteOffset).setUint32(input, 8, true);
     }
     call('glDeleteTextures', 1, input);
@@ -13648,39 +13870,55 @@ test('glBitmap moves only valid raster positions and glDrawPixels leaves them in
     call('glPixelZoom', ...floats(0, 2));
     call('glDrawPixels', 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 1024);
     position([0, 1, 0, 1]);
-    for (const { call, fake, worker } of contexts.slice(1))
+    for (const { call: ask, fake, worker } of contexts.slice(1))
     {
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
+        if (worker)
+        {
+            await ask('wglSwapBuffers', 0x900d);
+        }
+        else
+        {
+            ask('glFlush');
+        }
         assert.equal(fake.count('draw'), 0);
     }
 });
 
-test('depth glDrawPixels validates dimensions and reports skipped images even when clipped', async t=>{
-    const messages = [];
-    const options = { divergence(api, detail){
-        if (detail.includes('glDrawPixels')) messages.push(detail);
-    } };
-    const shared = await sharedGuest({ ramBytes: 0x40000 });
-    const js = library(t, playedOpengl, undefined, shared, undefined, options);
-    const [, direct, worker] = await libraries(t, undefined, [], options);
-    for (const { call, fake, worker: remote } of [js, direct, worker])
-    {
-        messages.length = 0;
-        call('glRasterPos3f', ...floats(0, 0, 2));
-        call('glDrawPixels', -1, 1, GL.DEPTH_COMPONENT, GL.FLOAT, 0);
-        assert.equal(call('glGetError'), GL.INVALID_VALUE);
-        assert.deepEqual(messages, []);
-        call('glDrawPixels', 1, 1, GL.DEPTH_COMPONENT, GL.FLOAT, 1024);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-        if (remote) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
-        assert.deepEqual(messages, [
-            `glDrawPixels with format ${GL.DEPTH_COMPONENT} was accepted and drew nothing`,
-        ]);
-        assert.equal(fake.count('draw'), 0);
-    }
-});
+test('depth glDrawPixels validates dimensions and reports skipped images even when clipped',
+    async t=>{
+        const messages = [];
+        const options = { divergence(api, detail){
+            if (detail.includes('glDrawPixels'))
+            {
+                messages.push(detail);
+            }
+        } };
+        const shared = await sharedGuest({ ramBytes: 0x40000 });
+        const js = library(t, playedOpengl, undefined, shared, undefined, options);
+        const [, direct, worker] = await libraries(t, undefined, [], options);
+        for (const { call, fake, worker: remote } of [js, direct, worker])
+        {
+            messages.length = 0;
+            call('glRasterPos3f', ...floats(0, 0, 2));
+            call('glDrawPixels', -1, 1, GL.DEPTH_COMPONENT, GL.FLOAT, 0);
+            assert.equal(call('glGetError'), GL.INVALID_VALUE);
+            assert.deepEqual(messages, []);
+            call('glDrawPixels', 1, 1, GL.DEPTH_COMPONENT, GL.FLOAT, 1024);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            if (remote)
+            {
+                await call('wglSwapBuffers', 0x900d);
+            }
+            else
+            {
+                call('glFlush');
+            }
+            assert.deepEqual(messages, [
+                `glDrawPixels with format ${GL.DEPTH_COMPONENT} was accepted and drew nothing`,
+            ]);
+            assert.equal(fake.count('draw'), 0);
+        }
+    });
 
 test('bounded imaging getters reject unavailable targets without writing guest memory', async t=>{
     let played;
@@ -13725,56 +13963,65 @@ test('bounded imaging getters reject unavailable targets without writing guest m
     }
 });
 
-test('glDrawPixels submits zoomed, transferred RGBA at raster depth in direct and worker GL', async t=>{
-    const contexts = await libraries(t, undefined, [], { screen: { width: 8, height: 8 } });
-    const call = compareGuests(contexts, 4096);
-    for (const { bytes } of contexts)
-    {
-        bytes.set([0,0,0,0, 30,20,10,128, 60,50,40,255, 0,0,0,0, 90,80,70,0, 120,110,100,255], 1024);
-    }
-    call('glViewport', 0, 0, 1, 1);
-    call('glWindowPos3f', ...floats(4.5, 2.25, 0.375));
-    call('glBitmap', 0, 0, ...floats(0, 0, 1, 0), 0);
-    call('glPixelZoom', ...floats(-1.5, 2));
-    call('glPixelStorei', GL.UNPACK_ROW_LENGTH, 3);
-    call('glPixelStorei', GL.UNPACK_SKIP_PIXELS, 1);
-    call('glPixelTransferf', LEGACY.RED_SCALE, ...floats(2));
-    call('glEnable', GL.ALPHA_TEST);
-    call('glAlphaFunc', GL.GREATER, ...floats(0.25));
-    call('glEnable', GL.SCISSOR_TEST);
-    call('glScissor', 1, 1, 6, 5);
-    call('glDrawPixels', 2, 2, GL.BGRA, GL.UNSIGNED_BYTE, 1024);
-    call('glGetFloatv', GL.CURRENT_RASTER_POSITION, 4096);
-    call('glPixelTransferf', LEGACY.RED_SCALE, ...floats(1));
-    const [js, ...paths] = contexts;
-    await js.call('glReadPixels', 0, 0, 8, 8, GL.RGBA, GL.UNSIGNED_BYTE, 8192);
-    const pixel = (x, y)=>[...js.bytes.slice(8192+(y*8+x)*4, 8196+(y*8+x)*4)];
-    assert.deepEqual(pixel(4, 2), [20, 20, 30, 128]);
-    assert.deepEqual(pixel(3, 3), [80, 50, 60, 255]);
-    assert.deepEqual(pixel(4, 4), [0, 0, 0, 0]);
-    assert.deepEqual(pixel(2, 5), [200, 110, 120, 255]);
-    for (const { call, fake, worker } of paths)
-    {
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
-        assert.deepEqual(fake.errors, []);
-        assert.deepEqual(fake.of('draw').map(d=>d.args), [[6, 3, 0, 0]]);
-        assert.deepEqual(fake.of('setViewport')[0].rect, [0, 0, 8, 8, 0, 1]);
-        assert.deepEqual(fake.of('setScissorRect')[0].rect, [1, 2, 6, 5]);
-        const upload = fake.of('writeBuffer').find(w=>w.size === 60).bytes;
-        const rect = i=>[...new Float32Array(upload.buffer, upload.byteOffset+20*i, 4)]
-            .map(v=>(v+1)*4);
-        assert.deepEqual(rect(0), [5, 2, 4, 4]);
-        assert.deepEqual(rect(1), [4, 2, 2, 4]);
-        assert.deepEqual(rect(2), [4, 4, 2, 6]);
-        for (const [i, x, y] of [[0, 4, 2], [1, 3, 3], [2, 2, 5]])
+test('glDrawPixels submits zoomed, transferred RGBA at raster depth in direct and worker GL',
+    async t=>{
+        const contexts = await libraries(t, undefined, [], { screen: { width: 8, height: 8 } });
+        const call = compareGuests(contexts, 4096);
+        for (const { bytes } of contexts)
         {
-            assert.deepEqual([...upload.slice(i*20+16, i*20+20)], pixel(x, y));
+            bytes.set(
+                [0, 0, 0, 0, 30, 20, 10, 128, 60, 50, 40, 255, 0, 0, 0, 0, 90, 80, 70, 0, 120, 110,
+                    100, 255], 1024);
         }
-        const params = fake.of('writeBuffer').find(w=>w.size === 16).bytes;
-        assert.equal(new DataView(params.buffer, params.byteOffset).getFloat32(0, true), 0.375);
-    }
-});
+        call('glViewport', 0, 0, 1, 1);
+        call('glWindowPos3f', ...floats(4.5, 2.25, 0.375));
+        call('glBitmap', 0, 0, ...floats(0, 0, 1, 0), 0);
+        call('glPixelZoom', ...floats(-1.5, 2));
+        call('glPixelStorei', GL.UNPACK_ROW_LENGTH, 3);
+        call('glPixelStorei', GL.UNPACK_SKIP_PIXELS, 1);
+        call('glPixelTransferf', LEGACY.RED_SCALE, ...floats(2));
+        call('glEnable', GL.ALPHA_TEST);
+        call('glAlphaFunc', GL.GREATER, ...floats(0.25));
+        call('glEnable', GL.SCISSOR_TEST);
+        call('glScissor', 1, 1, 6, 5);
+        call('glDrawPixels', 2, 2, GL.BGRA, GL.UNSIGNED_BYTE, 1024);
+        call('glGetFloatv', GL.CURRENT_RASTER_POSITION, 4096);
+        call('glPixelTransferf', LEGACY.RED_SCALE, ...floats(1));
+        const [js, ...paths] = contexts;
+        await js.call('glReadPixels', 0, 0, 8, 8, GL.RGBA, GL.UNSIGNED_BYTE, 8192);
+        const pixel = (x, y)=>[...js.bytes.slice(8192+(y*8+x)*4, 8196+(y*8+x)*4)];
+        assert.deepEqual(pixel(4, 2), [20, 20, 30, 128]);
+        assert.deepEqual(pixel(3, 3), [80, 50, 60, 255]);
+        assert.deepEqual(pixel(4, 4), [0, 0, 0, 0]);
+        assert.deepEqual(pixel(2, 5), [200, 110, 120, 255]);
+        for (const { call: ask, fake, worker } of paths)
+        {
+            if (worker)
+            {
+                await ask('wglSwapBuffers', 0x900d);
+            }
+            else
+            {
+                ask('glFlush');
+            }
+            assert.deepEqual(fake.errors, []);
+            assert.deepEqual(fake.of('draw').map(d=>d.args), [[6, 3, 0, 0]]);
+            assert.deepEqual(fake.of('setViewport')[0].rect, [0, 0, 8, 8, 0, 1]);
+            assert.deepEqual(fake.of('setScissorRect')[0].rect, [1, 2, 6, 5]);
+            const upload = fake.of('writeBuffer').find(w=>w.size === 60).bytes;
+            const rect = i=>[...new Float32Array(upload.buffer, upload.byteOffset+20*i, 4)]
+                .map(v=>(v+1)*4);
+            assert.deepEqual(rect(0), [5, 2, 4, 4]);
+            assert.deepEqual(rect(1), [4, 2, 2, 4]);
+            assert.deepEqual(rect(2), [4, 4, 2, 6]);
+            for (const [i, x, y] of [[0, 4, 2], [1, 3, 3], [2, 2, 5]])
+            {
+                assert.deepEqual([...upload.slice(i*20+16, i*20+20)], pixel(x, y));
+            }
+            const params = fake.of('writeBuffer').find(w=>w.size === 16).bytes;
+            assert.equal(new DataView(params.buffer, params.byteOffset).getFloat32(0, true), 0.375);
+        }
+    });
 
 test('glBitmap and glDrawPixels validate dimensions and legacy call restrictions', async t=>{
     for (const core of [false, true])
@@ -13802,49 +14049,63 @@ test('glBitmap and glDrawPixels validate dimensions and legacy call restrictions
                     call(name, -1, 2, ...args);
                     assert.equal(call('glGetError'), GL.INVALID_VALUE, name);
                     // The JS guest adapter dereferences a null unpack query inside glBegin.
-                    if (name === 'glDrawPixels') continue;
+                    if (name === 'glDrawPixels')
+                    {
+                        continue;
+                    }
                     call('glBegin', GL.POINTS);
                 }
                 call(name, 1, 1, ...args);
-                if (!core) call('glEnd');
+                if (!core)
+                {
+                    call('glEnd');
+                }
                 assert.equal(call('glGetError'), GL.INVALID_OPERATION, name);
             }
         }
     }
 });
 
-test('glDrawPixels uses saved fog distance and leaves the next primitive viewport intact', async t=>{
-    const contexts = await libraries(t, undefined, [], { screen: { width: 8, height: 8 } });
-    for (const { call, fake, worker, bytes } of contexts.slice(1))
-    {
-        bytes.fill(255, 1024, 1028);
-        call('glViewport', 1, 2, 4, 4);
-        call('glEnable', GL.FOG);
-        call('glEnable', GL.DEPTH_TEST);
-        call('glEnable', GL.CULL_FACE);
-        call('glCullFace', GL.FRONT_AND_BACK);
-        call('glFogCoordf', ...floats(0.75));
-        call('glWindowPos3f', ...floats(2, 2, 0.25));
-        call('glFogCoordf', ...floats(1));
-        call('glDrawPixels', 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 1024);
-        call('glBegin', GL.POINTS);
-        call('glVertex2f', ...floats(0, 0));
-        call('glEnd');
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-        assert.deepEqual(fake.errors, []);
-        const pipeline = fake.of('createRenderPipeline')[0].descriptor;
-        assert.equal(pipeline.primitive.cullMode, 'none');
-        assert.equal(pipeline.depthStencil.depthCompare, 'less');
-        assert.equal(pipeline.depthStencil.depthWriteEnabled, true);
-        assert.match(fake.of('createShaderModule')[0].descriptor.code, /let cFog=u\[0\]\.y/);
-        const params = fake.of('writeBuffer').find(w=>w.size >= 256).bytes;
-        assert.deepEqual([...new Float32Array(params.buffer, params.byteOffset, 2)], [0.25, 0.75]);
-        assert.deepEqual(fake.of('setViewport').map(e=>e.rect.slice(0, 4)),
-            [[0, 0, 8, 8], [1, 2, 4, 4]]);
-    }
-});
+test('glDrawPixels uses saved fog distance and leaves the next primitive viewport intact',
+    async t=>{
+        const contexts = await libraries(t, undefined, [], { screen: { width: 8, height: 8 } });
+        for (const { call, fake, worker, bytes } of contexts.slice(1))
+        {
+            bytes.fill(255, 1024, 1028);
+            call('glViewport', 1, 2, 4, 4);
+            call('glEnable', GL.FOG);
+            call('glEnable', GL.DEPTH_TEST);
+            call('glEnable', GL.CULL_FACE);
+            call('glCullFace', GL.FRONT_AND_BACK);
+            call('glFogCoordf', ...floats(0.75));
+            call('glWindowPos3f', ...floats(2, 2, 0.25));
+            call('glFogCoordf', ...floats(1));
+            call('glDrawPixels', 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 1024);
+            call('glBegin', GL.POINTS);
+            call('glVertex2f', ...floats(0, 0));
+            call('glEnd');
+            if (worker)
+            {
+                await call('wglSwapBuffers', 0x900d);
+            }
+            else
+            {
+                call('glFlush');
+            }
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(fake.errors, []);
+            const pipeline = fake.of('createRenderPipeline')[0].descriptor;
+            assert.equal(pipeline.primitive.cullMode, 'none');
+            assert.equal(pipeline.depthStencil.depthCompare, 'less');
+            assert.equal(pipeline.depthStencil.depthWriteEnabled, true);
+            assert.match(fake.of('createShaderModule')[0].descriptor.code, /let cFog=u\[0\]\.y/);
+            const params = fake.of('writeBuffer').find(w=>w.size >= 256).bytes;
+            assert.deepEqual([...new Float32Array(params.buffer, params.byteOffset, 2)],
+                [0.25, 0.75]);
+            assert.deepEqual(fake.of('setViewport').map(e=>e.rect.slice(0, 4)),
+                [[0, 0, 8, 8], [1, 2, 4, 4]]);
+        }
+    });
 
 test('display list definitions, ranges, errors and queries match JS on both paths', async t=>{
     let played;
@@ -13951,11 +14212,20 @@ test('display list vertices draw only at execution and can run inside glBegin', 
         call('glEndList');
         call('glFlush');
         assert.equal(call('glGetError'), GL.NO_ERROR);
-        if (fake) assert.equal(fake.count('draw') + fake.count('drawIndexed'), 0);
+        if (fake)
+        {
+            assert.equal(fake.count('draw') + fake.count('drawIndexed'), 0);
+        }
         call('glCallList', 2);
         call('glDeleteLists', 1, 2);
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
+        if (worker)
+        {
+            await call('wglSwapBuffers', 0x900d);
+        }
+        else
+        {
+            call('glFlush');
+        }
         assert.equal(call('glGetError'), GL.NO_ERROR);
         if (fake)
         {
@@ -13970,7 +14240,8 @@ test('display list vertices draw only at execution and can run inside glBegin', 
 test('display list calls reject core contexts and invalid primitive nesting', async t=>{
     for (const core of [false, true])
     {
-        const contexts = await libraries(t, core ? [0x2091, 4, 0x2092, 6, 0x9126, 1, 0] : undefined);
+        const contexts =
+            await libraries(t, core ? [0x2091, 4, 0x2092, 6, 0x9126, 1, 0] : undefined);
         for (const { call } of contexts)
         {
             for (const [name, ...args] of [
@@ -13978,9 +14249,15 @@ test('display list calls reject core contexts and invalid primitive nesting', as
                 ['glEndList'], ['glListBase', 1], ['glDeleteLists', 1, 1],
             ])
             {
-                if (!core) call('glBegin', GL.POINTS);
+                if (!core)
+                {
+                    call('glBegin', GL.POINTS);
+                }
                 call(name, ...args);
-                if (!core) call('glEnd');
+                if (!core)
+                {
+                    call('glEnd');
+                }
                 assert.equal(call('glGetError'), GL.INVALID_OPERATION, name);
             }
         }
@@ -14133,7 +14410,10 @@ async function evaluatorVertices(t, draw, { secondary = false, count = 6, checkD
     const submitted = async lib=>{
         const { call, bytes, fake } = lib;
         draw(call, bytes);
-        if (lib === direct) call('glFlush');
+        if (lib === direct)
+        {
+            call('glFlush');
+        }
         else
         {
             assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -14151,7 +14431,10 @@ async function evaluatorVertices(t, draw, { secondary = false, count = 6, checkD
             const at = index*stride;
             const attr = (offset, n = 4)=>[...v.slice(at+offset, at+offset+n)];
             const vertex = [attr(0), attr(color), attr(normal, 3), attr(uv)];
-            if (secondary) vertex.push(attr(lib === js ? 8 : 44));
+            if (secondary)
+            {
+                vertex.push(attr(lib === js ? 8 : 44));
+            }
             return vertex;
         });
     };
@@ -14161,47 +14444,48 @@ async function evaluatorVertices(t, draw, { secondary = false, count = 6, checkD
     return expected;
 }
 
-test('surface grids and current secondary colour match JS through lists and attribute saves', async t=>{
-    const contexts = await libraries(t);
-    const out = 0x3000;
-    const call = compareGuests(contexts, out);
-    const query = ()=>{
-        for (const key of [LEGACY.MAP2_GRID_DOMAIN, LEGACY.MAP2_GRID_SEGMENTS,
-            GL.CURRENT_SECONDARY_COLOR])
-        {
-            for (const getter of ['glGetBooleanv', 'glGetIntegerv', 'glGetInteger64v',
-                'glGetFloatv', 'glGetDoublev'])
+test('surface grids and current secondary colour match JS through lists and attribute saves',
+    async t=>{
+        const contexts = await libraries(t);
+        const out = 0x3000;
+        const call = compareGuests(contexts, out);
+        const query = ()=>{
+            for (const key of [LEGACY.MAP2_GRID_DOMAIN, LEGACY.MAP2_GRID_SEGMENTS,
+                GL.CURRENT_SECONDARY_COLOR])
             {
-                call(getter, key, out);
+                for (const getter of ['glGetBooleanv', 'glGetIntegerv', 'glGetInteger64v',
+                    'glGetFloatv', 'glGetDoublev'])
+                {
+                    call(getter, key, out);
+                }
             }
-        }
-    };
-    query();
-    call('glNewList', 7, GL.COMPILE);
-    call('glMapGrid2d', 3, ...doubles(2 + 2 ** -30, -1), 5, ...doubles(-0.25, 4));
-    call('glSecondaryColor3f', ...floats(-0.25, 0.5, 1.25));
-    call('glEndList');
-    query();
-    call('glCallList', 7);
-    query();
-    call('glPushAttrib', GL.EVAL_BIT | GL.CURRENT_BIT);
-    call('glMapGrid2f', 8, ...floats(3, 3), 9, ...floats(1, -2));
-    call('glSecondaryColor3fEXT', ...floats(1, 0, 0));
-    query();
-    call('glPopAttrib');
-    query();
-    for (const [u, v] of [[0, 4], [2, -1]])
-    {
-        call('glMapGrid2f', u, ...floats(0, 1), v, ...floats(0, 1));
+        };
         query();
-    }
-    call('glEnable', LEGACY.MAP2_VERTEX_3);
-    call('glEvalPoint2', 0, 0);
-    call('glBegin', GL.POINTS);
-    call('glMapGrid2f', 1, ...floats(0, 1), 1, ...floats(0, 1));
-    call('glEnd');
-    query();
-});
+        call('glNewList', 7, GL.COMPILE);
+        call('glMapGrid2d', 3, ...doubles(2 + 2 ** -30, -1), 5, ...doubles(-0.25, 4));
+        call('glSecondaryColor3f', ...floats(-0.25, 0.5, 1.25));
+        call('glEndList');
+        query();
+        call('glCallList', 7);
+        query();
+        call('glPushAttrib', GL.EVAL_BIT | GL.CURRENT_BIT);
+        call('glMapGrid2f', 8, ...floats(3, 3), 9, ...floats(1, -2));
+        call('glSecondaryColor3fEXT', ...floats(1, 0, 0));
+        query();
+        call('glPopAttrib');
+        query();
+        for (const [u, v] of [[0, 4], [2, -1]])
+        {
+            call('glMapGrid2f', u, ...floats(0, 1), v, ...floats(0, 1));
+            query();
+        }
+        call('glEnable', LEGACY.MAP2_VERTEX_3);
+        call('glEvalPoint2', 0, 0);
+        call('glBegin', GL.POINTS);
+        call('glMapGrid2f', 1, ...floats(0, 1), 1, ...floats(0, 1));
+        call('glEnd');
+        query();
+    });
 
 test('EvalPoint2 samples both grid axes and snapshots secondary colour like JS', async t=>{
     const expected = await evaluatorVertices(t, (call, bytes)=>{
@@ -14282,52 +14566,58 @@ test('EvalPoint1 prefers the enabled four-component curve and supports order eig
 
 for (const auto of [false, true])
 {
-    test(`EvalCoord2 scalar and vector forms match JS surface uploads (auto normal ${auto})`, async t=>{
-        const exact = 2 + 2 ** -30;
-        const expected = await evaluatorVertices(t, (call, bytes)=>{
-            const map = (target, width, points)=>{
-                new Float32Array(bytes.buffer, bytes.byteOffset+4096, points.length).set(points);
-                call('glMap2f', target, ...floats(2, 4), 2*width, 2, ...floats(1, -1), width, 2, 4096);
-                call('glEnable', target);
-                assert.equal(call('glIsEnabled', target), 1);
-            };
-            call('glMultiTexCoord4d', GL.TEXTURE0, ...doubles(8, 7, 6, 5));
-            call('glEnable', LEGACY.MAP1_VERTEX_3);
-            call('glBegin', GL.POINTS);
-            call('glEvalCoord2f', ...floats(3, 0)); // No surface position enabled yet.
-            call('glEnd');
-            map(LEGACY.MAP2_VERTEX_3, 3, [0, 0, 0, 0, 1, 1, 1, 0, 2, 2, 2, 0]);
-            if (auto)
+    test(`EvalCoord2 scalar and vector forms match JS surface uploads (auto normal ${auto})`,
+        async t=>{
+            const exact = 2 + 2 ** -30;
+            const expected = await evaluatorVertices(t, (call, bytes)=>{
+                const map = (target, width, points)=>{
+                    new Float32Array(bytes.buffer, bytes.byteOffset+4096, points.length).set(
+                        points);
+                    call('glMap2f', target, ...floats(2, 4), 2*width, 2, ...floats(1, -1), width, 2,
+                        4096);
+                    call('glEnable', target);
+                    assert.equal(call('glIsEnabled', target), 1);
+                };
+                call('glMultiTexCoord4d', GL.TEXTURE0, ...doubles(8, 7, 6, 5));
+                call('glEnable', LEGACY.MAP1_VERTEX_3);
+                call('glBegin', GL.POINTS);
+                call('glEvalCoord2f', ...floats(3, 0)); // No surface position enabled yet.
+                call('glEnd');
+                map(LEGACY.MAP2_VERTEX_3, 3, [0, 0, 0, 0, 1, 1, 1, 0, 2, 2, 2, 0]);
+                if (auto)
+                {
+                    map(LEGACY.MAP2_VERTEX_4, 4, [0, 0, 0, 1, 0, 1, 1, 2, 1, 0, 2, 1, 2, 2, 0, 3]);
+                    call('glEnable', GL.AUTO_NORMAL);
+                }
+                map(LEGACY.MAP2_NORMAL, 3, [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0]);
+                map(LEGACY.MAP2_COLOR_4, 4, [1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 1]);
+                call('glEnable', LEGACY.MAP2_TEXTURE_COORD_1);
+                map(LEGACY.MAP2_TEXTURE_COORD_2, 2, [0, 0, 0, 2, 4, 0, 4, 2]);
+                bytes.set(new Uint8Array(new Float64Array([exact, 1]).buffer), 4093);
+                call('glNewList', 9, GL.COMPILE);
+                call('glEvalCoord2dv', 4093);
+                call('glEndList');
+                bytes.set(new Uint8Array(new Float32Array([5, -2]).buffer), 4093);
+                call('glBegin', GL.TRIANGLES);
+                call('glEvalCoord2f', ...floats(3, 0));
+                call('glEvalCoord2d', ...doubles(exact, 1));
+                call('glCallList', 9);
+                call('glEvalCoord2fv', 4093);
+                call('glEvalCoord2f', ...floats(4, -1));
+                call('glVertex3f', ...floats(1, 2, 3));
+                call('glEnd');
+            });
+            assert.deepEqual(expected[0][0], [0.75, 0.75, 0.75, auto ? 1.75 : 1]);
+            if (!auto)
             {
-                map(LEGACY.MAP2_VERTEX_4, 4, [0, 0, 0, 1, 0, 1, 1, 2, 1, 0, 2, 1, 2, 2, 0, 3]);
-                call('glEnable', GL.AUTO_NORMAL);
+                assert.deepEqual(expected[0][2], [0.5, 0.5, 0.25]);
             }
-            map(LEGACY.MAP2_NORMAL, 3, [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0]);
-            map(LEGACY.MAP2_COLOR_4, 4, [1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 1]);
-            call('glEnable', LEGACY.MAP2_TEXTURE_COORD_1);
-            map(LEGACY.MAP2_TEXTURE_COORD_2, 2, [0, 0, 0, 2, 4, 0, 4, 2]);
-            bytes.set(new Uint8Array(new Float64Array([exact, 1]).buffer), 4093);
-            call('glNewList', 9, GL.COMPILE);
-            call('glEvalCoord2dv', 4093);
-            call('glEndList');
-            bytes.set(new Uint8Array(new Float32Array([5, -2]).buffer), 4093);
-            call('glBegin', GL.TRIANGLES);
-            call('glEvalCoord2f', ...floats(3, 0));
-            call('glEvalCoord2d', ...doubles(exact, 1));
-            call('glCallList', 9);
-            call('glEvalCoord2fv', 4093);
-            call('glEvalCoord2f', ...floats(4, -1));
-            call('glVertex3f', ...floats(1, 2, 3));
-            call('glEnd');
+            assert.deepEqual(expected[0][3], [2, 1, 0, 1]);
+            assert.equal(expected[1][0][0], 2 ** -31);
+            assert.deepEqual(expected[2], expected[1]);
+            assert.deepEqual(expected[3][3], [6, 3, 0, 1]);
+            assert.deepEqual(expected[5][3], [8, 7, 6, 5]);
         });
-        assert.deepEqual(expected[0][0], [0.75, 0.75, 0.75, auto ? 1.75 : 1]);
-        if (!auto) assert.deepEqual(expected[0][2], [0.5, 0.5, 0.25]);
-        assert.deepEqual(expected[0][3], [2, 1, 0, 1]);
-        assert.equal(expected[1][0][0], 2 ** -31);
-        assert.deepEqual(expected[2], expected[1]);
-        assert.deepEqual(expected[3][3], [6, 3, 0, 1]);
-        assert.deepEqual(expected[5][3], [8, 7, 6, 5]);
-    });
 }
 
 test('EvalMesh2 rejects short packets and oversized grids before emitting strips', ()=>{
@@ -14367,7 +14657,8 @@ for (const [mode, description, count, draws] of [
             call('glEndList');
             new Float32Array(bytes.buffer, bytes.byteOffset+4096, 12)
                 .set([0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0]);
-            call('glMap2f', LEGACY.MAP2_VERTEX_3, ...floats(0, 1), 6, 2, ...floats(0, 1), 3, 2, 4096);
+            call('glMap2f', LEGACY.MAP2_VERTEX_3, ...floats(0, 1), 6, 2, ...floats(0, 1), 3, 2,
+                4096);
             call('glEnable', LEGACY.MAP2_VERTEX_3);
             call('glEnable', GL.AUTO_NORMAL);
             call('glMapGrid2d', 2, ...doubles(0, 1), 2, ...doubles(1, 0));
@@ -14421,7 +14712,10 @@ for (const [mode, source, description] of [
             call('glFogi', GL.FOG_COORDINATE_SOURCE, source);
             call('glFogCoordf', ...floats(0.375));
             call('glCallList', 9);
-            if (lib === direct) call('glFlush');
+            if (lib === direct)
+            {
+                call('glFlush');
+            }
             else
             {
                 assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -14463,14 +14757,20 @@ for (const [mode, source, description] of [
             return Array.from({ length: 4 }, (_, i)=>{
                 const at = i*stride;
                 const position = [...v.slice(at, at+4)];
-                if (explicit) position.push(v[at+(lib === js ? 15 : 44)]);
+                if (explicit)
+                {
+                    position.push(v[at+(lib === js ? 15 : 44)]);
+                }
                 return position;
             });
         };
         const expected = await submitted(js);
         assert.deepEqual(expected.map(v=>v.slice(0, 4)), [
             [-1, 0, 0.25, 0.5], [-0.5, 0, -0.25, 1], [0, 0, -0.75, 1.5], [0.5, 0, -1.25, 2]]);
-        if (source === GL.FOG_COORDINATE) assert.ok(expected.every(v=>v[4] === 0.375));
+        if (source === GL.FOG_COORDINATE)
+        {
+            assert.ok(expected.every(v=>v[4] === 0.375));
+        }
         assert.deepEqual(await submitted(direct), expected);
         assert.deepEqual(await submitted(worker), expected);
     });
@@ -14518,7 +14818,8 @@ test('program interfaces reflect linked stages, built-ins and failed relinks lik
             const shader = ctx.glCreateShader(type);
             ctx.glShaderSource(shader, [source]);
             ctx.glCompileShader(shader);
-            assert.equal(ctx.glGetShaderiv(shader, GL.COMPILE_STATUS)[0], 1, ctx.glGetShaderInfoLog(shader));
+            assert.equal(ctx.glGetShaderiv(shader, GL.COMPILE_STATUS)[0], 1,
+                ctx.glGetShaderInfoLog(shader));
             ctx.glAttachShader(id, shader);
             return shader;
         };
@@ -14582,7 +14883,11 @@ test('program resource guest queries and worker playback match JS', async t=>{
     const p = call('glCreateProgram');
     const info = (iface, key)=>query('glGetProgramInterfaceiv', p, iface, key, out);
     assert.equal(info(I.UNIFORM, I.ACTIVE_RESOURCES), 0);
-    for (const { bytes } of contexts) new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
+    for (const { bytes } of contexts)
+    {
+        new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096,
+            4200, true);
+    }
     for (const [type, source] of [
         [GL.VERTEX_SHADER, '#version 330\nin vec4 pos;layout(location=3) in vec4 offset;'
             +'void main(){gl_Position=pos+offset;}'],
@@ -14602,9 +14907,13 @@ test('program resource guest queries and worker playback match JS', async t=>{
     call('glLinkProgram', p);
     assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 1);
     const properties = (iface, index, props, size)=>{
-        for (const { bytes } of contexts) new Uint32Array(bytes.buffer, bytes.byteOffset+4600,
-            props.length).set(props);
-        return query('glGetProgramResourceiv', p, iface, index, props.length, 4600, size, out, out+4);
+        for (const { bytes } of contexts)
+        {
+            new Uint32Array(bytes.buffer, bytes.byteOffset+4600,
+                props.length).set(props);
+        }
+        return query('glGetProgramResourceiv', p, iface, index, props.length, 4600, size, out,
+            out+4);
     };
     for (const [iface, names] of [[I.UNIFORM, ['tint', 'tint[0]', 'tint[1]', 'tint[2]']],
         [I.PROGRAM_INPUT, ['pos', 'offset']], [I.PROGRAM_OUTPUT, ['secondary', 'pair', 'pair[1]']]])
@@ -14613,9 +14922,13 @@ test('program resource guest queries and worker playback match JS', async t=>{
         info(iface, I.MAX_NAME_LENGTH);
         for (let k = 0; k < count; k++)
         {
-            for (const size of [0, 1, 4, 64]) call('glGetProgramResourceName', p, iface, k, size, out, out+4);
-            for (const size of [0, 2, 8]) assert.equal(properties(iface, k,
-                [I.LOCATION, I.TYPE, I.ARRAY_SIZE, I.LOCATION], size), Math.min(4, size));
+            for (const size of [0, 1, 4,
+                64]) call('glGetProgramResourceName', p, iface, k, size, out, out+4);
+            for (const size of [0, 2, 8])
+            {
+                assert.equal(properties(iface, k,
+                    [I.LOCATION, I.TYPE, I.ARRAY_SIZE, I.LOCATION], size), Math.min(4, size));
+            }
         }
         for (const name of names)
         {
@@ -14701,7 +15014,7 @@ test('texture views share array slices and mips after deletion and name reuse', 
     const input = 0x2000, out = 0x3000, fmt = GL.RGBA, ty = GL.UNSIGNED_BYTE;
     for (const { call, bytes, fake } of await libraries(t))
     {
-        const read = async (id, level, z, expected)=>{
+        const read = async(id, level, z, expected)=>{
             bytes.fill(0xcc, out, out+4);
             await call('glGetTextureSubImage', id, level, 0, 0, z, 1, 1, 1, fmt, ty, 4, out);
             assert.equal(call('glGetError'), GL.NO_ERROR);
@@ -14744,7 +15057,10 @@ test('texture views share array slices and mips after deletion and name reuse', 
         await read(1, 1, 0, first);
         call('glDeleteTextures', 2, 520);
         assert.equal(call('glGetError'), GL.NO_ERROR);
-        if (fake) assert.deepEqual(fake.errors, []);
+        if (fake)
+        {
+            assert.deepEqual(fake.errors, []);
+        }
     }
 });
 
@@ -14763,14 +15079,18 @@ test('texture views map cube faces to array layers in both directions', async t=
         call('glTexSubImage2D', 0x8515+4, 0, 0, 0, 1, 1, fmt, ty, input);
         await call('glGetTexImage', array, 1, fmt, ty, out);
         assert.equal(call('glGetError'), GL.NO_ERROR);
-        assert.deepEqual([...bytes.slice(out, out+48)], [...Array(40).fill(0), ...texel, 0, 0, 0, 0]);
+        assert.deepEqual([...bytes.slice(out, out+48)],
+            [...Array(40).fill(0), ...texel, 0, 0, 0, 0]);
         call('glTextureView', 3, GL.TEXTURE_2D, 2, GL.RGBA8, 0, 1, 4, 1);
         bytes.set([21, 22, 23, 24], input);
         call('glTexSubImage3D', array, 1, 0, 0, 10, 1, 1, 1, fmt, ty, input);
         await call('glGetTextureImage', 3, 0, fmt, ty, 4, out);
         assert.equal(call('glGetError'), GL.NO_ERROR);
         assert.deepEqual([...bytes.slice(out, out+4)], [21, 22, 23, 24]);
-        if (fake) assert.deepEqual(fake.errors, []);
+        if (fake)
+        {
+            assert.deepEqual(fake.errors, []);
+        }
     }
 });
 
@@ -14784,7 +15104,8 @@ test('gl_FragData has four fixed slots and excludes other fragment outputs like 
         for (const prefix of ['', '#version 120\n'])
         {
             const shader = gl.glCreateShader(GL.FRAGMENT_SHADER);
-            gl.glShaderSource(shader, [prefix+'void main(){gl_FragColor=vec4(1.0);gl_FragData[0]=vec4(0.0);}']);
+            gl.glShaderSource(shader,
+                [prefix+'void main(){gl_FragColor=vec4(1.0);gl_FragData[0]=vec4(0.0);}']);
             gl.glCompileShader(shader);
             assert.equal(gl.glGetShaderiv(shader, GL.COMPILE_STATUS)[0], 1);
             const mixed = gl.glCreateProgram();
@@ -14848,7 +15169,10 @@ test('glDrawBuffers routes gl_FragData by GL slot on JS, direct and worker', asy
             call('glVertex2f', ...floats(0, 1));
             call('glEnd');
         }
-        if (lib === direct) call('glFlush');
+        if (lib === direct)
+        {
+            call('glFlush');
+        }
         else
         {
             assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -15007,8 +15331,10 @@ test('transform feedback sessions guard indexed buffers and follow paused object
     call('glTransformFeedbackBufferBase', 2, 1, 0);
     assert.equal(query('glGetIntegerv', GL.CURRENT_PROGRAM, out), program);
     for (const index of [0, 1])
+    {
         assert.equal(query('glGetIntegeri_v', GL.TRANSFORM_FEEDBACK_BUFFER_BINDING, index, out),
             index+1);
+    }
     call('glDrawArrays', GL.LINE_STRIP, 0, 0);
     call('glDrawArrays', GL.TRIANGLES, 0, 0);
     call('glDrawElementsInstanced', GL.POINTS, 0, GL.UNSIGNED_BYTE, 0, 1);
@@ -15113,7 +15439,10 @@ test('feedback draws reuse completed range counts on JS, direct and worker devic
         call('glCreateTransformFeedbacks', 1, 512);
         call('glDrawTransformFeedback', GL.TRIANGLES, 1);
         assert.equal(call('glGetError'), GL.INVALID_OPERATION);
-        if (lib === direct) call('glFlush');
+        if (lib === direct)
+        {
+            call('glFlush');
+        }
         else
         {
             assert.equal(await call('wglSwapBuffers', 0x900d), 1);
@@ -15232,427 +15561,462 @@ test('transform feedback validates object, range and query type before mutation'
     assert.equal(check('glGetTransformFeedbacki_v', 1, binding, 0, out), 0);
 });
 
-test('transform feedback varying layouts for instanced shaders match JS, direct and worker', async t=>{
-    let played;
-    const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
-    const out = 0x3000;
-    const call = compareGuests(contexts, out, true);
-    const query = compareGuests(contexts, out);
-    const p = call('glCreateProgram');
-    const vs = call('glCreateShader', GL.VERTEX_SHADER);
-    const strings = names=>{
-        for (const { bytes } of contexts)
-        {
-            const pointers = new Uint32Array(bytes.buffer, bytes.byteOffset+4096, names.length);
-            let pos = 4400;
-            for (const [k, name] of names.entries())
+test('transform feedback varying layouts for instanced shaders match JS, direct and worker',
+    async t=>{
+        let played;
+        const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
+        const out = 0x3000;
+        const call = compareGuests(contexts, out, true);
+        const query = compareGuests(contexts, out);
+        const p = call('glCreateProgram');
+        const vs = call('glCreateShader', GL.VERTEX_SHADER);
+        const strings = names=>{
+            for (const { bytes } of contexts)
             {
-                pointers[k] = pos;
-                const text = new TextEncoder().encode(name+'\0');
-                bytes.set(text, pos);
-                pos += text.length;
+                const pointers = new Uint32Array(bytes.buffer, bytes.byteOffset+4096, names.length);
+                let pos = 4400;
+                for (const [k, name] of names.entries())
+                {
+                    pointers[k] = pos;
+                    const text = new TextEncoder().encode(name+'\0');
+                    bytes.set(text, pos);
+                    pos += text.length;
+                }
             }
-        }
-        return 4096;
-    };
-    const set = (names, mode = GL.INTERLEAVED_ATTRIBS, program = p)=>
-        call('glTransformFeedbackVaryings', program, names.length, strings(names), mode);
-    const info = key=>query('glGetProgramiv', p, key, out);
-    const varying = (i, n = 64)=>query('glGetTransformFeedbackVarying', p, i, n,
-        out, out+4, out+8, out+12);
-    const link = status=>{
-        call('glLinkProgram', p);
-        assert.equal(info(GL.LINK_STATUS), status);
-    };
-    const v = I.TRANSFORM_FEEDBACK_VARYING;
-    const b = I.TRANSFORM_FEEDBACK_BUFFER;
-    const properties = (iface, index, props, size = 16)=>{
-        for (const { bytes } of contexts)
-            new Uint32Array(bytes.buffer, bytes.byteOffset+4096, props.length).set(props);
-        return query('glGetProgramResourceiv', p, iface, index, props.length, 4096, size, out, out+4);
-    };
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.INTERLEAVED_ATTRIBS);
-    varying(0);
-    strings(['#version 330\nin vec4 pos; out vec4 pair; out float instance;'
-        +'void main(){gl_Position=pos;pair=pos;instance=float(gl_InstanceID);}']);
-    call('glShaderSource', vs, 1, 4096, 0);
-    call('glCompileShader', vs);
-    assert.equal(query('glGetShaderiv', vs, GL.COMPILE_STATUS, out), 1);
-    call('glAttachShader', p, vs);
-    const names = ['instance', 'gl_SkipComponents2', 'pair', 'gl_NextBuffer', 'gl_Position'];
-    set(names);
-    set(['missing'], 0);
-    set(names, GL.SEPARATE_ATTRIBS);
-    set([], GL.INTERLEAVED_ATTRIBS, vs);
-    set([], 0, 999);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), 0);
-    link(1);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), names.length);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH), names[1].length+1);
-    for (const [k, name] of names.entries())
-    {
-        strings([name]);
-        assert.equal(call('glGetProgramResourceIndex', p, v, 4400), k);
-        assert.equal(varying(k), name.length);
-        varying(k, 4);
-        call('glGetProgramResourceName', p, v, k, 32, out, out+4);
-        assert.equal(properties(v, k, [I.TYPE, I.ARRAY_SIZE, I.NAME_LENGTH,
-            I.OFFSET, I.TRANSFORM_FEEDBACK_BUFFER_INDEX]), 5);
-    }
-    varying(names.length);
-    assert.equal(query('glGetProgramInterfaceiv', p, b, I.ACTIVE_RESOURCES, out), 2);
-    assert.equal(query('glGetProgramInterfaceiv', p, b, I.MAX_NUM_ACTIVE_VARIABLES, out), 2);
-    const props = [I.BUFFER_BINDING, I.NUM_ACTIVE_VARIABLES, I.ACTIVE_VARIABLES,
-        I.TRANSFORM_FEEDBACK_BUFFER_STRIDE];
-    assert.equal(properties(b, 0, props), 5);
-    properties(b, 0, props, 3);
-    properties(b, 1, props);
-    properties(b, 0, [I.NAME_LENGTH]);
-    properties(v, 0, [I.LOCATION]);
-    await contexts[2].call('wglSwapBuffers', 0x900d);
-    assert.deepEqual(played.glGetTransformFeedbackVarying(p, 0),
-        { name: 'instance', size: 1, type: GL.FLOAT });
-    assert.deepEqual(played.glGetProgramResourceiv(p, b, 0, props, 8), [0, 2, 0, 2, 28]);
-    assert.equal(played.glGetError(), 0);
-    for (const invalid of [['instance', 'instance'], ['missing'], ['pair[2]'],
-        Array(4).fill('gl_NextBuffer'), Array(17).fill('gl_SkipComponents4')])
-    {
-        set(invalid);
-        link(0);
+            return 4096;
+        };
+        const set = (names, mode = GL.INTERLEAVED_ATTRIBS, program = p)=>
+            call('glTransformFeedbackVaryings', program, names.length, strings(names), mode);
+        const info = key=>query('glGetProgramiv', p, key, out);
+        const varying = (i, n = 64)=>query('glGetTransformFeedbackVarying', p, i, n,
+            out, out+4, out+8, out+12);
+        const link = status=>{
+            call('glLinkProgram', p);
+            assert.equal(info(GL.LINK_STATUS), status);
+        };
+        const v = I.TRANSFORM_FEEDBACK_VARYING;
+        const b = I.TRANSFORM_FEEDBACK_BUFFER;
+        const properties = (iface, index, props, size = 16)=>{
+            for (const { bytes } of contexts)
+                new Uint32Array(bytes.buffer, bytes.byteOffset+4096, props.length).set(props);
+            return query('glGetProgramResourceiv', p, iface, index, props.length, 4096, size, out,
+                out+4);
+        };
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.INTERLEAVED_ATTRIBS);
         varying(0);
-        assert.equal(query('glGetProgramInterfaceiv', p, v, I.ACTIVE_RESOURCES, out), 0);
-    }
-    set(['gl_SkipComponents1'], GL.SEPARATE_ATTRIBS);
-    link(0);
-    set(Array(16).fill('gl_SkipComponents4'));
-    link(1);
-    assert.equal(properties(b, 0, props), 3);
-    set(['gl_PointSize']);
-    link(0);
-    set(['pair', 'instance', 'gl_Position'], GL.SEPARATE_ATTRIBS);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.INTERLEAVED_ATTRIBS);
-    link(1);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.SEPARATE_ATTRIBS);
-    varying(0);
-    properties(b, 1, props);
-    varying(2);
-    set(['pos']);
-    link(0);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), 3);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.SEPARATE_ATTRIBS);
-    varying(2);
-    set([]);
-    link(1);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), 0);
-    varying(0);
-    call('glDeleteProgram', p);
-    call('glDeleteShader', vs);
-});
-
-test('shader-declared transform feedback overrides API names in JS, direct and worker GL', async t=>{
-    let played;
-    const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
-    const out = 0x3000;
-    const call = compareGuests(contexts, out, true);
-    const query = compareGuests(contexts, out);
-    const p = call('glCreateProgram');
-    const vs = call('glCreateShader', GL.VERTEX_SHADER);
-    call('glAttachShader', p, vs);
-    call('glProgramParameteri', p, GL.PROGRAM_SEPARABLE, 1);
-    const string = text=>{
-        for (const { bytes } of contexts)
+        strings(['#version 330\nin vec4 pos; out vec4 pair; out float instance;'
+        +'void main(){gl_Position=pos;pair=pos;instance=float(gl_InstanceID);}']);
+        call('glShaderSource', vs, 1, 4096, 0);
+        call('glCompileShader', vs);
+        assert.equal(query('glGetShaderiv', vs, GL.COMPILE_STATUS, out), 1);
+        call('glAttachShader', p, vs);
+        const names = ['instance', 'gl_SkipComponents2', 'pair', 'gl_NextBuffer', 'gl_Position'];
+        set(names);
+        set(['missing'], 0);
+        set(names, GL.SEPARATE_ATTRIBS);
+        set([], GL.INTERLEAVED_ATTRIBS, vs);
+        set([], 0, 999);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), 0);
+        link(1);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), names.length);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH), names[1].length+1);
+        for (const [k, name] of names.entries())
         {
-            new Uint32Array(bytes.buffer, bytes.byteOffset+4096, 1)[0] = 4200;
-            bytes.set(new TextEncoder().encode(text+'\0'), 4200);
+            strings([name]);
+            assert.equal(call('glGetProgramResourceIndex', p, v, 4400), k);
+            assert.equal(varying(k), name.length);
+            varying(k, 4);
+            call('glGetProgramResourceName', p, v, k, 32, out, out+4);
+            assert.equal(properties(v, k, [I.TYPE, I.ARRAY_SIZE, I.NAME_LENGTH,
+                I.OFFSET, I.TRANSFORM_FEEDBACK_BUFFER_INDEX]), 5);
         }
-        return 4096;
-    };
-    const info = key=>query('glGetProgramiv', p, key, out);
-    const link = (layout, status, version = 440, compiled = 1)=>{
-        call('glShaderSource', vs, 1, string('#version '+version+'\nin vec4 pos; '+layout
+        varying(names.length);
+        assert.equal(query('glGetProgramInterfaceiv', p, b, I.ACTIVE_RESOURCES, out), 2);
+        assert.equal(query('glGetProgramInterfaceiv', p, b, I.MAX_NUM_ACTIVE_VARIABLES, out), 2);
+        const props = [I.BUFFER_BINDING, I.NUM_ACTIVE_VARIABLES, I.ACTIVE_VARIABLES,
+            I.TRANSFORM_FEEDBACK_BUFFER_STRIDE];
+        assert.equal(properties(b, 0, props), 5);
+        properties(b, 0, props, 3);
+        properties(b, 1, props);
+        properties(b, 0, [I.NAME_LENGTH]);
+        properties(v, 0, [I.LOCATION]);
+        await contexts[2].call('wglSwapBuffers', 0x900d);
+        assert.deepEqual(played.glGetTransformFeedbackVarying(p, 0),
+            { name: 'instance', size: 1, type: GL.FLOAT });
+        assert.deepEqual(played.glGetProgramResourceiv(p, b, 0, props, 8), [0, 2, 0, 2, 28]);
+        assert.equal(played.glGetError(), 0);
+        for (const invalid of [['instance', 'instance'], ['missing'], ['pair[2]'],
+            Array(4).fill('gl_NextBuffer'), Array(17).fill('gl_SkipComponents4')])
+        {
+            set(invalid);
+            link(0);
+            varying(0);
+            assert.equal(query('glGetProgramInterfaceiv', p, v, I.ACTIVE_RESOURCES, out), 0);
+        }
+        set(['gl_SkipComponents1'], GL.SEPARATE_ATTRIBS);
+        link(0);
+        set(Array(16).fill('gl_SkipComponents4'));
+        link(1);
+        assert.equal(properties(b, 0, props), 3);
+        set(['gl_PointSize']);
+        link(0);
+        set(['pair', 'instance', 'gl_Position'], GL.SEPARATE_ATTRIBS);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.INTERLEAVED_ATTRIBS);
+        link(1);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.SEPARATE_ATTRIBS);
+        varying(0);
+        properties(b, 1, props);
+        varying(2);
+        set(['pos']);
+        link(0);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), 3);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.SEPARATE_ATTRIBS);
+        varying(2);
+        set([]);
+        link(1);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), 0);
+        varying(0);
+        call('glDeleteProgram', p);
+        call('glDeleteShader', vs);
+    });
+
+test('shader-declared transform feedback overrides API names in JS, direct and worker GL',
+    async t=>{
+        let played;
+        const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
+        const out = 0x3000;
+        const call = compareGuests(contexts, out, true);
+        const query = compareGuests(contexts, out);
+        const p = call('glCreateProgram');
+        const vs = call('glCreateShader', GL.VERTEX_SHADER);
+        call('glAttachShader', p, vs);
+        call('glProgramParameteri', p, GL.PROGRAM_SEPARABLE, 1);
+        const string = text=>{
+            for (const { bytes } of contexts)
+            {
+                new Uint32Array(bytes.buffer, bytes.byteOffset+4096, 1)[0] = 4200;
+                bytes.set(new TextEncoder().encode(text+'\0'), 4200);
+            }
+            return 4096;
+        };
+        const info = key=>query('glGetProgramiv', p, key, out);
+        const link = (layout, status, version = 440, compiled = 1)=>{
+            call('glShaderSource', vs, 1, string('#version '+version+'\nin vec4 pos; '+layout
             +' out float other; void main(){gl_Position=pos; other=pos.z;'
             +' colour=pos; weight=pos.x; uv=pos.xy;}'), 0);
-        call('glCompileShader', vs);
-        assert.equal(query('glGetShaderiv', vs, GL.COMPILE_STATUS, out), compiled);
-        call('glLinkProgram', p);
-        assert.equal(info(GL.LINK_STATUS), status);
-    };
-    const varying = (i, n = 64)=>query('glGetTransformFeedbackVarying', p, i, n,
-        out, out+4, out+8, out+12);
-    const v = I.TRANSFORM_FEEDBACK_VARYING;
-    const b = I.TRANSFORM_FEEDBACK_BUFFER;
-    const properties = (iface, index, props)=>{
-        for (const { bytes } of contexts)
-            new Uint32Array(bytes.buffer, bytes.byteOffset+4096, props.length).set(props);
-        return query('glGetProgramResourceiv', p, iface, index, props.length, 4096, 16, out, out+4);
-    };
-    call('glTransformFeedbackVaryings', p, 1, string('other'), GL.SEPARATE_ATTRIBS);
-    const layout = 'layout(xfb_buffer=2, xfb_stride=32) out;'
+            call('glCompileShader', vs);
+            assert.equal(query('glGetShaderiv', vs, GL.COMPILE_STATUS, out), compiled);
+            call('glLinkProgram', p);
+            assert.equal(info(GL.LINK_STATUS), status);
+        };
+        const varying = (i, n = 64)=>query('glGetTransformFeedbackVarying', p, i, n,
+            out, out+4, out+8, out+12);
+        const v = I.TRANSFORM_FEEDBACK_VARYING;
+        const b = I.TRANSFORM_FEEDBACK_BUFFER;
+        const properties = (iface, index, props)=>{
+            for (const { bytes } of contexts)
+                new Uint32Array(bytes.buffer, bytes.byteOffset+4096, props.length).set(props);
+            return query('glGetProgramResourceiv', p, iface, index, props.length, 4096, 16, out,
+                out+4);
+        };
+        call('glTransformFeedbackVaryings', p, 1, string('other'), GL.SEPARATE_ATTRIBS);
+        const layout = 'layout(xfb_buffer=2, xfb_stride=32) out;'
         +'layout(xfb_offset=12) out float weight;'
         +'layout(xfb_buffer=0, xfb_offset=16) out vec4 colour;'
         +'layout(xfb_offset=0) out vec2 uv;';
-    link(layout, 1);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.INTERLEAVED_ATTRIBS);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), 3);
-    for (const [k, name] of ['colour', 'uv', 'weight'].entries())
-    {
-        string(name);
-        assert.equal(call('glGetProgramResourceIndex', p, v, 4200), k);
-        assert.equal(varying(k), name.length);
-        varying(k, 3);
-        assert.equal(properties(v, k, [I.TYPE, I.ARRAY_SIZE, I.OFFSET,
-            I.TRANSFORM_FEEDBACK_BUFFER_INDEX]), 4);
-    }
-    assert.equal(query('glGetProgramInterfaceiv', p, b, I.ACTIVE_RESOURCES, out), 3);
-    for (const k of [0, 1, 2])
-        properties(b, k, [I.BUFFER_BINDING, I.TRANSFORM_FEEDBACK_BUFFER_STRIDE,
-            I.NUM_ACTIVE_VARIABLES, I.ACTIVE_VARIABLES]);
-    await contexts[2].call('wglSwapBuffers', 0x900d);
-    assert.deepEqual(played.glGetTransformFeedbackVarying(p, 1),
-        { name: 'uv', size: 1, type: GL.FLOAT_VEC2 });
-    assert.deepEqual(played.glGetProgramResourceiv(p, b, 2,
-        [I.TRANSFORM_FEEDBACK_BUFFER_STRIDE, I.ACTIVE_VARIABLES], 4), [32, 1, 2]);
+        link(layout, 1);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.INTERLEAVED_ATTRIBS);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), 3);
+        for (const [k, name] of ['colour', 'uv', 'weight'].entries())
+        {
+            string(name);
+            assert.equal(call('glGetProgramResourceIndex', p, v, 4200), k);
+            assert.equal(varying(k), name.length);
+            varying(k, 3);
+            assert.equal(properties(v, k, [I.TYPE, I.ARRAY_SIZE, I.OFFSET,
+                I.TRANSFORM_FEEDBACK_BUFFER_INDEX]), 4);
+        }
+        assert.equal(query('glGetProgramInterfaceiv', p, b, I.ACTIVE_RESOURCES, out), 3);
+        for (const k of [0, 1, 2])
+        {
+            properties(b, k, [I.BUFFER_BINDING, I.TRANSFORM_FEEDBACK_BUFFER_STRIDE,
+                I.NUM_ACTIVE_VARIABLES, I.ACTIVE_VARIABLES]);
+        }
+        await contexts[2].call('wglSwapBuffers', 0x900d);
+        assert.deepEqual(played.glGetTransformFeedbackVarying(p, 1),
+            { name: 'uv', size: 1, type: GL.FLOAT_VEC2 });
+        assert.deepEqual(played.glGetProgramResourceiv(p, b, 2,
+            [I.TRANSFORM_FEEDBACK_BUFFER_STRIDE, I.ACTIVE_VARIABLES], 4), [32, 1, 2]);
 
-    call('glUseProgram', p);
-    call('glGenBuffers', 2, out);
-    for (const slot of [0, 2])
-    {
-        const name = slot === 0 ? 1 : 2;
-        call('glBindBuffer', GL.ARRAY_BUFFER, name);
-        call('glBufferData', GL.ARRAY_BUFFER, 128, 0, GL.STATIC_DRAW);
-        call('glBindBufferBase', GL.TRANSFORM_FEEDBACK_BUFFER, slot, name);
+        call('glUseProgram', p);
+        call('glGenBuffers', 2, out);
+        for (const slot of [0, 2])
+        {
+            const name = slot === 0 ? 1 : 2;
+            call('glBindBuffer', GL.ARRAY_BUFFER, name);
+            call('glBufferData', GL.ARRAY_BUFFER, 128, 0, GL.STATIC_DRAW);
+            call('glBindBufferBase', GL.TRANSFORM_FEEDBACK_BUFFER, slot, name);
+            call('glBeginTransformFeedback', GL.POINTS);
+            assert.equal(query('glGetIntegerv', GL.TRANSFORM_FEEDBACK_ACTIVE, out),
+                slot === 2 ? 1 : 0);
+        }
+        call('glEndTransformFeedback');
+        call('glUseProgram', 0);
+        assert.equal(query('glGenProgramPipelines', 1, out), 1);
+        call('glBindProgramPipeline', 1);
+        call('glUseProgramStages', 1, 1, p);
         call('glBeginTransformFeedback', GL.POINTS);
-        assert.equal(query('glGetIntegerv', GL.TRANSFORM_FEEDBACK_ACTIVE, out), slot === 2 ? 1 : 0);
-    }
-    call('glEndTransformFeedback');
-    call('glUseProgram', 0);
-    assert.equal(query('glGenProgramPipelines', 1, out), 1);
-    call('glBindProgramPipeline', 1);
-    call('glUseProgramStages', 1, 1, p);
-    call('glBeginTransformFeedback', GL.POINTS);
-    assert.equal(query('glGetIntegerv', GL.TRANSFORM_FEEDBACK_ACTIVE, out), 1);
-    call('glEndTransformFeedback');
-    call('glBindProgramPipeline', 0);
-    call('glUseProgramStages', 1, 1, 0);
+        assert.equal(query('glGetIntegerv', GL.TRANSFORM_FEEDBACK_ACTIVE, out), 1);
+        call('glEndTransformFeedback');
+        call('glBindProgramPipeline', 0);
+        call('glUseProgramStages', 1, 1, 0);
 
-    for (const invalid of [layout.replace('offset=12', 'offset=4'),
-        layout.replace('offset=12', 'offset=10'), layout.replace('buffer=2', 'buffer=4'),
-        layout.replace('stride=32', 'stride=12'), layout.replace('stride=32', 'stride=19')])
-    {
-        link(invalid, 0);
-        assert.equal(varying(1), 2);
-    }
-    link(layout, 0, 430, 0);
-    link('layout(xfb_buffer=1) out;'+layout, 0, 440, 0);
-    link(layout.replace('offset=12', 'offset=12, xfb_stride=48'), 1);
-    properties(b, 2, [I.TRANSFORM_FEEDBACK_BUFFER_STRIDE]);
-    link('layout(xfb_buffer=1, xfb_stride=32) out vec4 colour; out float weight; out vec2 uv;', 1);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.SEPARATE_ATTRIBS);
-    assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), 1);
-    assert.equal(varying(0), 'other'.length);
-});
-
-test('compressed array definitions and edge block updates match JS in direct and worker GL', async t=>{
-    const contexts = await libraries(t, undefined, [], { features: ['texture-compression-bc'] });
-    const target = TEX.TEXTURE_2D_ARRAY, input = 0x2000, out = 0x3000;
-    const call = compareGuests(contexts, out);
-    const data = Uint8Array.from({ length: 256 }, (_, k)=>k+1);
-    for (const { bytes } of contexts) bytes.set(data, input);
-    const read = async(name, ...args)=>{
-        const results = [];
-        for (const { call, bytes } of contexts)
+        for (const invalid of [layout.replace('offset=12', 'offset=4'),
+            layout.replace('offset=12', 'offset=10'), layout.replace('buffer=2', 'buffer=4'),
+            layout.replace('stride=32', 'stride=12'), layout.replace('stride=32', 'stride=19')])
         {
-            bytes.fill(0xcc, out, out+208);
-            await call(name, ...args, out);
-            results.push([call('glGetError'), bytes.slice(out, out+208)]);
+            link(invalid, 0);
+            assert.equal(varying(1), 2);
         }
-        assert.deepEqual(results[1], results[0], 'direct '+name+' '+args);
-        assert.deepEqual(results[2], results[0], 'worker '+name+' '+args);
-        return results[0];
-    };
-    call('glBindTexture', target, 1);
-    for (const [fmt, block] of [[0x8dbb, 8], [0x8dbe, 16], [0x8c4c, 8], [0x8e8c, 16]])
-    {
-        const size = block*12;
-        call('glCompressedTexImage3DARB', target, 1, fmt, 7, 5, 3, 0, size, input);
-        assert.equal(call('glGetTexLevelParameteriv', target, 1, GL.TEXTURE_COMPRESSED, out), 1);
-        assert.equal(call('glGetTextureLevelParameteriv', 1, 1, TEX.TEXTURE_DEPTH, out), 3);
-        const update = (x, y, z, w, h, d, format, bytes)=>
-            call('glCompressedTexSubImage3D', target, 1, x, y, z, w, h, d, format, bytes, input+192);
-        update(4, 4, 1, 3, 1, 2, fmt, 2*block);
-        update(1, 0, 0, 4, 4, 1, fmt, block);
-        update(0, 0, 0, 3, 4, 1, fmt, block);
-        update(0, 0, 3, 4, 4, 1, fmt, block);
-        update(0, 0, 0, 4, 4, 1, fmt, block-1);
-        update(0, 0, 0, 4, 4, 1, GL.RGBA, block);
-        call('glClearTexImage', 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, input);
-        const expected = data.slice(0, size);
-        expected.set(data.slice(192, 192+block), 7*block);
-        expected.set(data.slice(192+block, 192+2*block), 11*block);
-        const [error, all] = await read('glGetCompressedTexImageARB', target, 1);
-        assert.equal(error, GL.NO_ERROR);
-        assert.deepEqual(all.slice(0, size), expected);
-        const [, box] = await read('glGetCompressedTextureSubImage', 1, 1, 4, 4, 1,
-            3, 1, 2, 2*block);
-        assert.deepEqual(box.slice(0, 2*block), data.slice(192, 192+2*block));
-        for (const { fake } of contexts.slice(1))
-        {
-            const last = fake.of('writeTexture').at(-1);
-            assert.deepEqual(last.destination.origin, [4, 4, 2]);
-            assert.deepEqual([...last.bytes], [...data.slice(192+block, 192+2*block)]);
-        }
-        await read('glGetCompressedTextureImage', 1, 1, size-1);
-    }
-    for (const [tgt, fmt, size] of [[GL.TEXTURE_3D, 0x8dbb, 8], [GL.TEXTURE_2D, 0x8dbb, 8],
-        [target, 0x83f1, 8], [target, 0x8dbb, 9]])
-        call('glCompressedTexImage3D', tgt, 1, fmt, 4, 4, 1, 0, size, input);
-    for (const { bytes } of contexts) bytes.set([1, 0, 0, 0], input);
-    call('glDeleteTextures', 1, input);
-});
+        link(layout, 0, 430, 0);
+        link('layout(xfb_buffer=1) out;'+layout, 0, 440, 0);
+        link(layout.replace('offset=12', 'offset=12, xfb_stride=48'), 1);
+        properties(b, 2, [I.TRANSFORM_FEEDBACK_BUFFER_STRIDE]);
+        link('layout(xfb_buffer=1, xfb_stride=32) out vec4 colour; out float weight; out'
+            + ' vec2 uv;',
+        1);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_BUFFER_MODE), GL.SEPARATE_ATTRIBS);
+        assert.equal(info(GL.TRANSFORM_FEEDBACK_VARYINGS), 1);
+        assert.equal(varying(0), 'other'.length);
+    });
 
-test('compressed cube arrays retain blank layers and unpack buffer updates without native BC', async t=>{
-    const contexts = await libraries(t);
-    const target = TEX.TEXTURE_CUBE_MAP_ARRAY, fmt = 0x8dbb;
-    const input = 0x2000, out = 0x3000;
-    const call = compareGuests(contexts, out);
-    const data = Uint8Array.from({ length: 32 }, (_, i)=>i+1);
-    for (const { bytes } of contexts) bytes.set(data, input);
-    call('glBindTexture', target, 1);
-    call('glCompressedTexImage3D', target, 0, fmt, 4, 4, 6, 0, 48, 0);
-    call('glGenBuffers', 1, out);
-    call('glBindBuffer', GL.PIXEL_UNPACK_BUFFER, 1);
-    call('glBufferData', GL.PIXEL_UNPACK_BUFFER, data.length, input, GL.STATIC_DRAW);
-    call('glCompressedTexSubImage3DARB', target, 0, 0, 0, 2, 4, 4, 2, fmt, 16, 5);
-    call('glBindBuffer', GL.PIXEL_UNPACK_BUFFER, 0);
-    const expected = new Uint8Array(48);
-    expected.set(data.slice(5, 21), 16);
-    for (const { call, bytes } of contexts)
-    {
-        bytes.fill(0xcc, out, out+48);
-        await call('glGetCompressedTextureImage', 1, 0, 48, out);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-        assert.deepEqual(bytes.slice(out, out+48), expected);
-    }
-    call('glTexStorage3D', target, 1, fmt, 4, 4, 6);
-    call('glCompressedTexImage3D', target, 0, fmt, 4, 4, 6, 0, 48, input);
-    call('glCompressedTexSubImage3DARB', target, 0, 0, 0, 5, 4, 4, 1, fmt, 8, input);
-    for (const { call, bytes } of contexts)
-    {
-        await call('glGetCompressedTextureSubImage', 1, 0, 0, 0, 5, 4, 4, 1, 8, out);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-        assert.deepEqual(bytes.slice(out, out+8), data.slice(0, 8));
-    }
-});
-
-test('glCopyPixels snapshots overlapping colour and maps clipped, zoomed rows in both paths', async t=>{
-    const contexts = await libraries(t, undefined, [], { screen: { width: 8, height: 8 } });
-    const call = compareGuests(contexts, 4096);
-    for (const { bytes } of contexts)
-    {
-        bytes.set([10,20,30,255, 40,50,60,255, 70,80,90,255, 100,110,120,128], 1024);
-    }
-    call('glWindowPos3f', ...floats(0, 0, 0));
-    call('glDrawPixels', 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, 1024);
-    call('glWindowPos3f', ...floats(4, 1, 0.375));
-    call('glPixelZoom', ...floats(-1, 1));
-    call('glPixelTransferf', LEGACY.RED_SCALE, ...floats(2));
-    call('glEnable', GL.ALPHA_TEST);
-    call('glAlphaFunc', GL.GREATER, ...floats(0.25));
-    call('glCopyPixels', -1, 0, 3, 2, GL.COLOR);
-    call('glGetFloatv', GL.CURRENT_RASTER_POSITION, 4096);
-    call('glPixelTransferf', LEGACY.RED_SCALE, ...floats(1));
-    const [js, ...paths] = contexts;
-    await js.call('glReadPixels', 0, 0, 8, 8, GL.RGBA, GL.UNSIGNED_BYTE, 8192);
-    const pixel = (x, y)=>[...js.bytes.slice(8192+(y*8+x)*4, 8196+(y*8+x)*4)];
-    assert.deepEqual(pixel(1, 1), [80, 50, 60, 255]);
-    assert.deepEqual(pixel(1, 2), [200, 110, 120, 128]);
-    for (const { call, fake, worker } of paths)
-    {
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
-        assert.deepEqual(fake.errors, []);
-        const copies = fake.of('copyTextureToTexture');
-        assert.equal(copies.length, 1);
-        assert.deepEqual(copies[0].size, [2, 2, 1]);
-        assert.deepEqual(Object.values(copies[0].source.origin), [0, 6]);
-        assert.notEqual(copies[0].source.texture, copies[0].destination.texture);
-        assert.deepEqual(fake.of('draw').map(d=>d.args), [[6, 4, 0, 0], [6, 1, 0, 0]]);
-        assert.equal(fake.of('setBindGroup').filter(c=>c.index === 1).length, 1);
-        const upload = fake.of('writeBuffer').find(w=>w.size === 1032*4).bytes;
-        const table = new Uint32Array(upload.buffer, upload.byteOffset, 1032);
-        assert.deepEqual([...table.slice(0, 3)], [1, 5, 3]);
-        assert.deepEqual([...table.slice(1027)], [1, 0, 0xffffffff, 0, 1]);
-        assert.equal(table[3+40], pixel(1, 1)[0]);
-        assert.equal(table[3+100], pixel(1, 2)[0]);
-        assert.equal(table[771], 256);
-        assert.equal(table[771+128], pixel(1, 2)[3]);
-        const code = fake.of('createShaderModule').find(c=>c.descriptor.code.includes('snapshot'));
-        assert.match(code.descriptor.code, /textureLoad\(snapshot/);
-    }
-});
-
-test('glCopyPixels validates before raster validity and skips empty or non-colour copies', async t=>{
-    for (const core of [false, true])
-    {
-        const contexts = await libraries(t, core ? [0x2091, 4, 0x2092, 6, 0x9126, 1, 0] : undefined);
-        for (const { call, fake, worker } of contexts)
-        {
-            const copy = (w, h, kind, error = GL.NO_ERROR)=>{
-                call('glCopyPixels', 0, 0, w, h, kind);
-                assert.equal(call('glGetError'), error);
-            };
-            if (core)
+test('compressed array definitions and edge block updates match JS in direct and worker GL',
+    async t=>{
+        const contexts =
+            await libraries(t, undefined, [], { features: ['texture-compression-bc'] });
+        const target = TEX.TEXTURE_2D_ARRAY, input = 0x2000, out = 0x3000;
+        const call = compareGuests(contexts, out);
+        const data = Uint8Array.from({ length: 256 }, (_, k)=>k+1);
+        for (const { bytes } of contexts) bytes.set(data, input);
+        const read = async(name, ...args)=>{
+            const results = [];
+            for (const { call: ask, bytes } of contexts)
             {
-                copy(1, 1, GL.COLOR, GL.INVALID_OPERATION);
-                continue;
+                bytes.fill(0xcc, out, out+208);
+                await ask(name, ...args, out);
+                results.push([ask('glGetError'), bytes.slice(out, out+208)]);
             }
-            call('glBegin', GL.POINTS);
-            call('glCopyPixels', 0, 0, 1, 1, GL.COLOR);
-            call('glEnd');
-            assert.equal(call('glGetError'), GL.INVALID_OPERATION);
-            copy(0, 1, GL.COLOR);
-            copy(1, 1, GL.DEPTH);
-            copy(1, 1, GL.STENCIL);
-            call('glRasterPos3f', ...floats(0, 0, 3));
-            copy(-1, 1, 0, GL.INVALID_VALUE);
-            copy(1, -1, GL.COLOR, GL.INVALID_VALUE);
-            copy(1, 1, GL.RGBA, GL.INVALID_ENUM);
-            copy(1, 1, GL.COLOR);
-            if (worker) await call('wglSwapBuffers', 0x900d);
-            if (fake)
+            assert.deepEqual(results[1], results[0], 'direct '+name+' '+args);
+            assert.deepEqual(results[2], results[0], 'worker '+name+' '+args);
+            return results[0];
+        };
+        call('glBindTexture', target, 1);
+        for (const [fmt, block] of [[0x8dbb, 8], [0x8dbe, 16], [0x8c4c, 8], [0x8e8c, 16]])
+        {
+            const size = block*12;
+            call('glCompressedTexImage3DARB', target, 1, fmt, 7, 5, 3, 0, size, input);
+            assert.equal(call('glGetTexLevelParameteriv', target, 1, GL.TEXTURE_COMPRESSED, out),
+                1);
+            assert.equal(call('glGetTextureLevelParameteriv', 1, 1, TEX.TEXTURE_DEPTH, out), 3);
+            const update = (x, y, z, w, h, d, format, bytes)=>
+                call('glCompressedTexSubImage3D', target, 1, x, y, z, w, h, d, format, bytes,
+                    input+192);
+            update(4, 4, 1, 3, 1, 2, fmt, 2*block);
+            update(1, 0, 0, 4, 4, 1, fmt, block);
+            update(0, 0, 0, 3, 4, 1, fmt, block);
+            update(0, 0, 3, 4, 4, 1, fmt, block);
+            update(0, 0, 0, 4, 4, 1, fmt, block-1);
+            update(0, 0, 0, 4, 4, 1, GL.RGBA, block);
+            call('glClearTexImage', 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, input);
+            const expected = data.slice(0, size);
+            expected.set(data.slice(192, 192+block), 7*block);
+            expected.set(data.slice(192+block, 192+2*block), 11*block);
+            const [error, all] = await read('glGetCompressedTexImageARB', target, 1);
+            assert.equal(error, GL.NO_ERROR);
+            assert.deepEqual(all.slice(0, size), expected);
+            const [, box] = await read('glGetCompressedTextureSubImage', 1, 1, 4, 4, 1,
+                3, 1, 2, 2*block);
+            assert.deepEqual(box.slice(0, 2*block), data.slice(192, 192+2*block));
+            for (const { fake } of contexts.slice(1))
             {
-                assert.equal(fake.count('copyTextureToTexture'), 0);
-                assert.equal(fake.count('draw'), 0);
+                const last = fake.of('writeTexture').at(-1);
+                assert.deepEqual(last.destination.origin, [4, 4, 2]);
+                assert.deepEqual([...last.bytes], [...data.slice(192+block, 192+2*block)]);
+            }
+            await read('glGetCompressedTextureImage', 1, 1, size-1);
+        }
+        for (const [tgt, fmt, size] of [[GL.TEXTURE_3D, 0x8dbb, 8], [GL.TEXTURE_2D, 0x8dbb, 8],
+            [target, 0x83f1, 8], [target, 0x8dbb, 9]])
+            call('glCompressedTexImage3D', tgt, 1, fmt, 4, 4, 1, 0, size, input);
+        for (const { bytes } of contexts) bytes.set([1, 0, 0, 0], input);
+        call('glDeleteTextures', 1, input);
+    });
+
+test('compressed cube arrays retain blank layers and unpack buffer updates without native BC',
+    async t=>{
+        const contexts = await libraries(t);
+        const target = TEX.TEXTURE_CUBE_MAP_ARRAY, fmt = 0x8dbb;
+        const input = 0x2000, out = 0x3000;
+        const call = compareGuests(contexts, out);
+        const data = Uint8Array.from({ length: 32 }, (_, i)=>i+1);
+        for (const { bytes } of contexts) bytes.set(data, input);
+        call('glBindTexture', target, 1);
+        call('glCompressedTexImage3D', target, 0, fmt, 4, 4, 6, 0, 48, 0);
+        call('glGenBuffers', 1, out);
+        call('glBindBuffer', GL.PIXEL_UNPACK_BUFFER, 1);
+        call('glBufferData', GL.PIXEL_UNPACK_BUFFER, data.length, input, GL.STATIC_DRAW);
+        call('glCompressedTexSubImage3DARB', target, 0, 0, 0, 2, 4, 4, 2, fmt, 16, 5);
+        call('glBindBuffer', GL.PIXEL_UNPACK_BUFFER, 0);
+        const expected = new Uint8Array(48);
+        expected.set(data.slice(5, 21), 16);
+        for (const { call: callHere, bytes } of contexts)
+        {
+            bytes.fill(0xcc, out, out+48);
+            await callHere('glGetCompressedTextureImage', 1, 0, 48, out);
+            assert.equal(callHere('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(bytes.slice(out, out+48), expected);
+        }
+        call('glTexStorage3D', target, 1, fmt, 4, 4, 6);
+        call('glCompressedTexImage3D', target, 0, fmt, 4, 4, 6, 0, 48, input);
+        call('glCompressedTexSubImage3DARB', target, 0, 0, 0, 5, 4, 4, 1, fmt, 8, input);
+        for (const { call: ask, bytes } of contexts)
+        {
+            await ask('glGetCompressedTextureSubImage', 1, 0, 0, 0, 5, 4, 4, 1, 8, out);
+            assert.equal(ask('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(bytes.slice(out, out+8), data.slice(0, 8));
+        }
+    });
+
+test('glCopyPixels snapshots overlapping colour and maps clipped, zoomed rows in both paths',
+    async t=>{
+        const contexts = await libraries(t, undefined, [], { screen: { width: 8, height: 8 } });
+        const call = compareGuests(contexts, 4096);
+        for (const { bytes } of contexts)
+        {
+            bytes.set([10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 128],
+                1024);
+        }
+        call('glWindowPos3f', ...floats(0, 0, 0));
+        call('glDrawPixels', 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, 1024);
+        call('glWindowPos3f', ...floats(4, 1, 0.375));
+        call('glPixelZoom', ...floats(-1, 1));
+        call('glPixelTransferf', LEGACY.RED_SCALE, ...floats(2));
+        call('glEnable', GL.ALPHA_TEST);
+        call('glAlphaFunc', GL.GREATER, ...floats(0.25));
+        call('glCopyPixels', -1, 0, 3, 2, GL.COLOR);
+        call('glGetFloatv', GL.CURRENT_RASTER_POSITION, 4096);
+        call('glPixelTransferf', LEGACY.RED_SCALE, ...floats(1));
+        const [js, ...paths] = contexts;
+        await js.call('glReadPixels', 0, 0, 8, 8, GL.RGBA, GL.UNSIGNED_BYTE, 8192);
+        const pixel = (x, y)=>[...js.bytes.slice(8192+(y*8+x)*4, 8196+(y*8+x)*4)];
+        assert.deepEqual(pixel(1, 1), [80, 50, 60, 255]);
+        assert.deepEqual(pixel(1, 2), [200, 110, 120, 128]);
+        for (const { call: ask, fake, worker } of paths)
+        {
+            if (worker)
+            {
+                await ask('wglSwapBuffers', 0x900d);
+            }
+            else
+            {
+                ask('glFlush');
+            }
+            assert.deepEqual(fake.errors, []);
+            const copies = fake.of('copyTextureToTexture');
+            assert.equal(copies.length, 1);
+            assert.deepEqual(copies[0].size, [2, 2, 1]);
+            assert.deepEqual(Object.values(copies[0].source.origin), [0, 6]);
+            assert.notEqual(copies[0].source.texture, copies[0].destination.texture);
+            assert.deepEqual(fake.of('draw').map(d=>d.args), [[6, 4, 0, 0], [6, 1, 0, 0]]);
+            assert.equal(fake.of('setBindGroup').filter(c=>c.index === 1).length, 1);
+            const upload = fake.of('writeBuffer').find(w=>w.size === 1032*4).bytes;
+            const table = new Uint32Array(upload.buffer, upload.byteOffset, 1032);
+            assert.deepEqual([...table.slice(0, 3)], [1, 5, 3]);
+            assert.deepEqual([...table.slice(1027)], [1, 0, 0xffffffff, 0, 1]);
+            assert.equal(table[3+40], pixel(1, 1)[0]);
+            assert.equal(table[3+100], pixel(1, 2)[0]);
+            assert.equal(table[771], 256);
+            assert.equal(table[771+128], pixel(1, 2)[3]);
+            const code =
+                fake.of('createShaderModule').find(c=>c.descriptor.code.includes('snapshot'));
+            assert.match(code.descriptor.code, /textureLoad\(snapshot/);
+        }
+    });
+
+test('glCopyPixels validates before raster validity and skips empty or non-colour copies',
+    async t=>{
+        for (const core of [false, true])
+        {
+            const contexts =
+            await libraries(t, core ? [0x2091, 4, 0x2092, 6, 0x9126, 1, 0] : undefined);
+            for (const { call, fake, worker } of contexts)
+            {
+                const copy = (w, h, kind, error = GL.NO_ERROR)=>{
+                    call('glCopyPixels', 0, 0, w, h, kind);
+                    assert.equal(call('glGetError'), error);
+                };
+                if (core)
+                {
+                    copy(1, 1, GL.COLOR, GL.INVALID_OPERATION);
+                    continue;
+                }
+                call('glBegin', GL.POINTS);
+                call('glCopyPixels', 0, 0, 1, 1, GL.COLOR);
+                call('glEnd');
+                assert.equal(call('glGetError'), GL.INVALID_OPERATION);
+                copy(0, 1, GL.COLOR);
+                copy(1, 1, GL.DEPTH);
+                copy(1, 1, GL.STENCIL);
+                call('glRasterPos3f', ...floats(0, 0, 3));
+                copy(-1, 1, 0, GL.INVALID_VALUE);
+                copy(1, -1, GL.COLOR, GL.INVALID_VALUE);
+                copy(1, 1, GL.RGBA, GL.INVALID_ENUM);
+                copy(1, 1, GL.COLOR);
+                if (worker)
+                {
+                    await call('wglSwapBuffers', 0x900d);
+                }
+                if (fake)
+                {
+                    assert.equal(fake.count('copyTextureToTexture'), 0);
+                    assert.equal(fake.count('draw'), 0);
+                }
             }
         }
-    }
-});
+    });
 
-test('successive glCopyPixels draws keep separate snapshots and fractional zoom mappings', async t=>{
-    const contexts = await libraries(t, undefined, [], { screen: { width: 8, height: 8 } });
-    const call = compareGuests(contexts, 4096);
-    call('glWindowPos3f', ...floats(2.25, 6.25, 0));
-    call('glPixelZoom', ...floats(0.5, -1.5));
-    call('glCopyPixels', 0, 0, 4, 2, GL.COLOR);
-    call('glPixelTransferf', LEGACY.RED_BIAS, ...floats(1));
-    call('glCopyPixels', 2, 3, 4, 2, GL.COLOR);
-    for (const { call, fake, worker } of contexts.slice(1))
-    {
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
-        assert.deepEqual(fake.errors, []);
-        const copies = fake.of('copyTextureToTexture');
-        assert.equal(copies.length, 2);
-        assert.notEqual(copies[0].destination.texture, copies[1].destination.texture);
-        assert.deepEqual(copies.map(c=>Object.values(c.source.origin)), [[0, 6], [2, 3]]);
-        const tables = fake.of('writeBuffer').filter(w=>w.size === 1032*4)
-            .map(({ bytes })=>new Uint32Array(bytes.buffer, bytes.byteOffset, 1032));
-        assert.deepEqual(tables.map(table=>table[3]), [0, 255]);
-        assert.deepEqual([...tables[0].slice(0, 3)], [2, 2, 2]);
-        assert.deepEqual([...tables[0].slice(1027)], [1, 3, 1, 1, 0]);
-        assert.equal(fake.count('draw'), 2);
-    }
-});
+test('successive glCopyPixels draws keep separate snapshots and fractional zoom mappings',
+    async t=>{
+        const contexts = await libraries(t, undefined, [], { screen: { width: 8, height: 8 } });
+        const call = compareGuests(contexts, 4096);
+        call('glWindowPos3f', ...floats(2.25, 6.25, 0));
+        call('glPixelZoom', ...floats(0.5, -1.5));
+        call('glCopyPixels', 0, 0, 4, 2, GL.COLOR);
+        call('glPixelTransferf', LEGACY.RED_BIAS, ...floats(1));
+        call('glCopyPixels', 2, 3, 4, 2, GL.COLOR);
+        for (const { call: ask, fake, worker } of contexts.slice(1))
+        {
+            if (worker)
+            {
+                await ask('wglSwapBuffers', 0x900d);
+            }
+            else
+            {
+                ask('glFlush');
+            }
+            assert.deepEqual(fake.errors, []);
+            const copies = fake.of('copyTextureToTexture');
+            assert.equal(copies.length, 2);
+            assert.notEqual(copies[0].destination.texture, copies[1].destination.texture);
+            assert.deepEqual(copies.map(c=>Object.values(c.source.origin)), [[0, 6], [2, 3]]);
+            const tables = fake.of('writeBuffer').filter(w=>w.size === 1032*4)
+                .map(({ bytes })=>new Uint32Array(bytes.buffer, bytes.byteOffset, 1032));
+            assert.deepEqual(tables.map(table=>table[3]), [0, 255]);
+            assert.deepEqual([...tables[0].slice(0, 3)], [2, 2, 2]);
+            assert.deepEqual([...tables[0].slice(1027)], [1, 3, 1, 1, 0]);
+            assert.equal(fake.count('draw'), 2);
+        }
+    });
 
 test('atomic counter buffer queries match JS on direct and worker paths', async t=>{
     let played;
@@ -15684,13 +16048,14 @@ test('atomic counter buffer queries match JS on direct and worker paths', async 
     assert.equal(link('layout(binding=0,offset=4) uniform atomic_uint unused;'
         + 'layout(binding=0) uniform atomic_uint hits;'
         + 'layout(binding=0) uniform atomic_uint more[2];',
-        'atomicCounterIncrement(hits);color=tint*float(atomicCounter(more[1]));'), 1);
+    'atomicCounterIncrement(hits);color=tint*float(atomicCounter(more[1]));'), 1);
     assert.equal(query('glGetProgramiv', p, GL.ACTIVE_ATOMIC_COUNTER_BUFFERS, out), 1);
     assert.equal(counter(size), 20);
     assert.equal(counter(GL.ATOMIC_COUNTER_BUFFER_BINDING), 0);
     assert.equal(counter(GL.ATOMIC_COUNTER_BUFFER_ACTIVE_ATOMIC_COUNTERS), 2);
     assert.equal(counter(GL.ATOMIC_COUNTER_BUFFER_ACTIVE_ATOMIC_COUNTER_INDICES), 1);
-    for (const stage of ['VERTEX', 'TESS_CONTROL', 'TESS_EVALUATION', 'GEOMETRY', 'FRAGMENT', 'COMPUTE'])
+    for (const stage of ['VERTEX', 'TESS_CONTROL', 'TESS_EVALUATION', 'GEOMETRY', 'FRAGMENT',
+        'COMPUTE'])
     {
         assert.equal(counter(GL['ATOMIC_COUNTER_BUFFER_REFERENCED_BY_'+stage+'_SHADER']),
             Number(stage === 'FRAGMENT'));
@@ -15703,12 +16068,16 @@ test('atomic counter buffer queries match JS on direct and worker paths', async 
     for (const { bytes } of contexts)
     {
         new Uint32Array(bytes.buffer, bytes.byteOffset+4600, 5).set([I.BUFFER_BINDING,
-            I.BUFFER_DATA_SIZE, I.NUM_ACTIVE_VARIABLES, I.ACTIVE_VARIABLES, I.REFERENCED_BY_FRAGMENT_SHADER]);
+            I.BUFFER_DATA_SIZE, I.NUM_ACTIVE_VARIABLES, I.ACTIVE_VARIABLES,
+            I.REFERENCED_BY_FRAGMENT_SHADER]);
         new Uint32Array(bytes.buffer, bytes.byteOffset+4700, 3).set([0, 1, 2]);
         bytes.set(new TextEncoder().encode('hits\0'), 4800);
     }
-    for (const n of [4, 8]) assert.equal(query('glGetProgramResourceiv', p, iface, 0,
-        5, 4600, n, out, out+4), Math.min(n, 6));
+    for (const n of [4, 8])
+    {
+        assert.equal(query('glGetProgramResourceiv', p, iface, 0,
+            5, 4600, n, out, out+4), Math.min(n, 6));
+    }
     for (const key of [GL.UNIFORM_OFFSET, GL.UNIFORM_ARRAY_STRIDE, GL.UNIFORM_TYPE,
         GL.UNIFORM_BLOCK_INDEX, GL.UNIFORM_ATOMIC_COUNTER_BUFFER_INDEX])
     {
@@ -15720,7 +16089,7 @@ test('atomic counter buffer queries match JS on direct and worker paths', async 
         GL.ATOMIC_COUNTER_BUFFER_ACTIVE_ATOMIC_COUNTER_INDICES), [1, 2]);
     assert.equal(link('layout(binding=0,offset=4) uniform atomic_uint a;'
         + 'layout(binding=0,offset=4) uniform atomic_uint b;',
-        'atomicCounterDecrement(a);color=tint*float(atomicCounter(b));'), 0);
+    'atomicCounterDecrement(a);color=tint*float(atomicCounter(b));'), 0);
     assert.equal(counter(size), 0xcccccccc);
     assert.equal(query('glGetProgramInterfaceiv', p, iface, I.ACTIVE_RESOURCES, out), 0);
     assert.equal(query('glGetProgramiv', p, GL.ACTIVE_ATOMIC_COUNTER_BUFFERS, out), 1);
@@ -15786,18 +16155,24 @@ test('glGetProgramStageiv reflects linked subroutines on direct and worker paths
     {
         assert.deepEqual(keys.map(k=>get(k, stage)), empty);
     }
-    for (const { call, worker, fake } of contexts.slice(1))
+    for (const { call: ask, worker, fake } of contexts.slice(1))
     {
-        call('glUseProgram', p);
-        call('glBegin', GL.TRIANGLES);
-        call('glVertex2f', ...floats(-1, -1));
-        call('glVertex2f', ...floats(1, -1));
-        call('glVertex2f', ...floats(0, 1));
-        call('glEnd');
-        call('glUseProgram', 0);
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
-        assert.equal(call('glGetError'), GL.NO_ERROR);
+        ask('glUseProgram', p);
+        ask('glBegin', GL.TRIANGLES);
+        ask('glVertex2f', ...floats(-1, -1));
+        ask('glVertex2f', ...floats(1, -1));
+        ask('glVertex2f', ...floats(0, 1));
+        ask('glEnd');
+        ask('glUseProgram', 0);
+        if (worker)
+        {
+            await ask('wglSwapBuffers', 0x900d);
+        }
+        else
+        {
+            ask('glFlush');
+        }
+        assert.equal(ask('glGetError'), GL.NO_ERROR);
         assert.deepEqual(fake.errors, []);
         assert.equal(fake.count('draw'), 1);
         const fragment = fake.of('createShaderModule')[0].descriptor.code.split('@fragment')[1];
@@ -15814,25 +16189,26 @@ test('glGetProgramStageiv reflects linked subroutines on direct and worker paths
     assert.deepEqual(keys.map(k=>get(k)), empty);
 });
 
-test('glGetSubroutineIndex resolves linked functions per stage on direct and worker paths', async t=>{
-    let played;
-    const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
-    const out = 0x3000;
-    const call = compareGuests(contexts, out, true);
-    const query = compareGuests(contexts, out);
-    const p = call('glCreateProgram');
-    const v = GL.VERTEX_SHADER, f = GL.FRAGMENT_SHADER;
-    const vs = call('glCreateShader', v), fs = call('glCreateShader', f);
-    const index = (name, stage = f, id = p)=>{
-        for (const { bytes } of contexts) bytes.set(new TextEncoder().encode(name+'\0'), 512);
-        return call('glGetSubroutineIndex', id, stage, 512) >>> 0;
-    };
-    for (const [id, stage] of [[p, f], [0, f], [fs, f], [p, 0], [0, 0]])
-    {
-        assert.equal(index('first', stage, id), GL.INVALID_INDEX);
-    }
-    const compile = (shader, slot)=>{
-        const source = `#version 430
+test('glGetSubroutineIndex resolves linked functions per stage on direct and worker paths',
+    async t=>{
+        let played;
+        const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
+        const out = 0x3000;
+        const call = compareGuests(contexts, out, true);
+        const query = compareGuests(contexts, out);
+        const p = call('glCreateProgram');
+        const v = GL.VERTEX_SHADER, f = GL.FRAGMENT_SHADER;
+        const vs = call('glCreateShader', v), fs = call('glCreateShader', f);
+        const index = (name, stage = f, id = p)=>{
+            for (const { bytes } of contexts) bytes.set(new TextEncoder().encode(name+'\0'), 512);
+            return call('glGetSubroutineIndex', id, stage, 512) >>> 0;
+        };
+        for (const [id, stage] of [[p, f], [0, f], [fs, f], [p, 0], [0, 0]])
+        {
+            assert.equal(index('first', stage, id), GL.INVALID_INDEX);
+        }
+        const compile = (shader, slot)=>{
+            const source = `#version 430
             subroutine float Scale();
             subroutine(Scale) float first() { return 1.0; }
             layout(index=${slot}) subroutine(Scale) float reservedFn() { return 0.5; }
@@ -15840,74 +16216,79 @@ test('glGetSubroutineIndex resolves linked functions per stage on direct and wor
             subroutine uniform Scale scale;
             ${shader === fs ? 'out vec4 c;' : ''}
             void main(){ ${shader === fs ? 'c' : 'gl_Position'} = vec4(scale()); }`;
-        for (const { bytes } of contexts)
+            for (const { bytes } of contexts)
+            {
+                new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
+                bytes.set(new TextEncoder().encode(source+'\0'), 4200);
+            }
+            call('glShaderSource', shader, 1, 4096, 0);
+            call('glCompileShader', shader);
+            assert.equal(query('glGetShaderiv', shader, GL.COMPILE_STATUS, out), 1);
+        };
+        const link = ()=>{
+            call('glLinkProgram', p);
+            return query('glGetProgramiv', p, GL.LINK_STATUS, out);
+        };
+        compile(fs, 0);
+        call('glAttachShader', p, fs);
+        assert.equal(link(), 1);
+        assert.equal(index('first', v), GL.INVALID_INDEX);
+        compile(vs, 255);
+        call('glAttachShader', p, vs);
+        assert.equal(link(), 1);
+        const names = ['first', 'reservedFn', 'lastFn'];
+        assert.deepEqual(names.map(name=>index(name)), [1, 0, 2]);
+        assert.deepEqual(names.map(name=>index(name, v)), [0, 255, 1]);
+        for (const name of ['', 'First', 'first[0]', 'Scale', 'scale', 'main'])
         {
-            new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
-            bytes.set(new TextEncoder().encode(source+'\0'), 4200);
+            assert.equal(index(name), GL.INVALID_INDEX);
         }
-        call('glShaderSource', shader, 1, 4096, 0);
-        call('glCompileShader', shader);
-        assert.equal(query('glGetShaderiv', shader, GL.COMPILE_STATUS, out), 1);
-    };
-    const link = ()=>{
-        call('glLinkProgram', p);
-        return query('glGetProgramiv', p, GL.LINK_STATUS, out);
-    };
-    compile(fs, 0);
-    call('glAttachShader', p, fs);
-    assert.equal(link(), 1);
-    assert.equal(index('first', v), GL.INVALID_INDEX);
-    compile(vs, 255);
-    call('glAttachShader', p, vs);
-    assert.equal(link(), 1);
-    const names = ['first', 'reservedFn', 'lastFn'];
-    assert.deepEqual(names.map(name=>index(name)), [1, 0, 2]);
-    assert.deepEqual(names.map(name=>index(name, v)), [0, 255, 1]);
-    for (const name of ['', 'First', 'first[0]', 'Scale', 'scale', 'main'])
-    {
-        assert.equal(index(name), GL.INVALID_INDEX);
-    }
-    assert.equal(index('first', GL.COMPUTE_SHADER), GL.INVALID_INDEX);
-    call('glBegin', GL.POINTS);
-    assert.equal(index('first'), GL.INVALID_INDEX);
-    call('glEnd');
-    for (const lib of contexts.filter(lib=>lib.worker)) await lib.call('wglSwapBuffers', 0x900d);
-    assert.deepEqual(names.map(name=>played.glGetSubroutineIndex(p, f, name)), [1, 0, 2]);
-    compile(fs, 1);
-    assert.equal(index('first'), 1);
-    assert.equal(link(), 1);
-    assert.equal(index('first'), 0);
-    compile(fs, 256);
-    assert.equal(link(), 0);
-    assert.equal(index('first'), GL.INVALID_INDEX);
-});
+        assert.equal(index('first', GL.COMPUTE_SHADER), GL.INVALID_INDEX);
+        call('glBegin', GL.POINTS);
+        assert.equal(index('first'), GL.INVALID_INDEX);
+        call('glEnd');
+        for (const lib of contexts.filter(
+            one=>one.worker)) await lib.call('wglSwapBuffers', 0x900d);
+        assert.deepEqual(names.map(name=>played.glGetSubroutineIndex(p, f, name)), [1, 0, 2]);
+        compile(fs, 1);
+        assert.equal(index('first'), 1);
+        assert.equal(link(), 1);
+        assert.equal(index('first'), 0);
+        compile(fs, 256);
+        assert.equal(link(), 0);
+        assert.equal(index('first'), GL.INVALID_INDEX);
+    });
 
-test('active subroutine names use function indices and uniform order on direct and worker paths', async t=>{
-    let played;
-    const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
-    const out = 0x3000;
-    const call = compareGuests(contexts, out, true);
-    const query = compareGuests(contexts, out);
-    const p = call('glCreateProgram');
-    const f = GL.FRAGMENT_SHADER;
-    const fs = call('glCreateShader', f);
-    const fn = 'glGetActiveSubroutineName', uniform = 'glGetActiveSubroutineUniformName';
-    const read = (method, index, size = 64, stage = f, id = p)=>{
-        const n = query(method, id, stage, index, size, out, out+4);
-        const bytes = contexts[0].bytes;
-        if (n === 0xcccccccc) return null;
-        assert.equal(bytes[out+4+n], size > 0 ? 0 : 0xcc);
-        return new TextDecoder().decode(bytes.subarray(out+4, out+4+n));
-    };
-    for (const method of [fn, uniform])
-    {
-        for (const [stage, id] of [[f, p], [f, fs], [f, 0], [0, p], [0, 0]])
+test('active subroutine names use function indices and uniform order on direct and worker paths',
+    async t=>{
+        let played;
+        const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
+        const out = 0x3000;
+        const call = compareGuests(contexts, out, true);
+        const query = compareGuests(contexts, out);
+        const p = call('glCreateProgram');
+        const f = GL.FRAGMENT_SHADER;
+        const fs = call('glCreateShader', f);
+        const fn = 'glGetActiveSubroutineName', uniform = 'glGetActiveSubroutineUniformName';
+        const read = (method, index, size = 64, stage = f, id = p)=>{
+            const n = query(method, id, stage, index, size, out, out+4);
+            const bytes = contexts[0].bytes;
+            if (n === 0xcccccccc)
+            {
+                return null;
+            }
+            assert.equal(bytes[out+4+n], size > 0 ? 0 : 0xcc);
+            return new TextDecoder().decode(bytes.subarray(out+4, out+4+n));
+        };
+        for (const method of [fn, uniform])
         {
-            assert.equal(read(method, 0, 64, stage, id), null);
+            for (const [stage, id] of [[f, p], [f, fs], [f, 0], [0, p], [0, 0]])
+            {
+                assert.equal(read(method, 0, 64, stage, id), null);
+            }
         }
-    }
-    const compile = slot=>{
-        const source = `#version 430
+        const compile = slot=>{
+            const source = `#version 430
             subroutine float Scale();
             layout(index=${slot}) subroutine(Scale) float fixedFn() { return 1.0; }
             subroutine(Scale) float autoFn() { return 0.5; }
@@ -15916,68 +16297,70 @@ test('active subroutine names use function indices and uniform order on direct a
             subroutine uniform Scale second;
             out vec4 c;
             void main(){ c = vec4(first(), second(), 0.0, 1.0); }`;
-        for (const { bytes } of contexts)
+            for (const { bytes } of contexts)
+            {
+                new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
+                bytes.set(new TextEncoder().encode(source+'\0'), 4200);
+            }
+            call('glShaderSource', fs, 1, 4096, 0);
+            call('glCompileShader', fs);
+            assert.equal(query('glGetShaderiv', fs, GL.COMPILE_STATUS, out), 1);
+        };
+        compile(5);
+        call('glAttachShader', p, fs);
+        call('glLinkProgram', p);
+        assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 1);
+        assert.deepEqual([0, 1, 5].map(i=>read(fn, i)), ['autoFn', null, 'fixedFn']);
+        assert.deepEqual([0, 1, 2, 7].map(i=>read(uniform, i)), ['first', 'second', null, null]);
+        for (const method of [fn, uniform])
         {
-            new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
-            bytes.set(new TextEncoder().encode(source+'\0'), 4200);
+            assert.equal(read(method, -1), null);
+            assert.equal(read(method, 0, 64, GL.VERTEX_SHADER), null);
+            assert.equal(read(method, 0, 64, GL.COMPUTE_SHADER), null);
+            assert.equal(read(method, 0, 0), '');
+            assert.equal(read(method, 0, 1), '');
+            assert.equal(read(method, 0, 4), method === fn ? 'aut' : 'fir');
+            call('glBegin', GL.POINTS);
+            assert.equal(read(method, 0), null);
+            call('glEnd');
         }
-        call('glShaderSource', fs, 1, 4096, 0);
-        call('glCompileShader', fs);
-        assert.equal(query('glGetShaderiv', fs, GL.COMPILE_STATUS, out), 1);
-    };
-    compile(5);
-    call('glAttachShader', p, fs);
-    call('glLinkProgram', p);
-    assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 1);
-    assert.deepEqual([0, 1, 5].map(i=>read(fn, i)), ['autoFn', null, 'fixedFn']);
-    assert.deepEqual([0, 1, 2, 7].map(i=>read(uniform, i)), ['first', 'second', null, null]);
-    for (const method of [fn, uniform])
-    {
-        assert.equal(read(method, -1), null);
-        assert.equal(read(method, 0, 64, GL.VERTEX_SHADER), null);
-        assert.equal(read(method, 0, 64, GL.COMPUTE_SHADER), null);
-        assert.equal(read(method, 0, 0), '');
-        assert.equal(read(method, 0, 1), '');
-        assert.equal(read(method, 0, 4), method === fn ? 'aut' : 'fir');
-        call('glBegin', GL.POINTS);
-        assert.equal(read(method, 0), null);
-        call('glEnd');
-    }
-    for (const lib of contexts.filter(lib=>lib.worker)) await lib.call('wglSwapBuffers', 0x900d);
-    assert.equal(played.glGetActiveSubroutineName(p, f, 5), 'fixedFn');
-    assert.equal(played.glGetActiveSubroutineUniformName(p, f, 1), 'second');
-    compile(0);
-    assert.equal(read(fn, 5), 'fixedFn');
-    call('glLinkProgram', p);
-    assert.equal(read(fn, 0), 'fixedFn');
-    assert.equal(read(fn, 5), null);
-    compile(256);
-    call('glLinkProgram', p);
-    assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 0);
-    assert.equal(read(fn, 0), null);
-    assert.equal(read(uniform, 0), null);
-});
+        for (const lib of contexts.filter(
+            one=>one.worker)) await lib.call('wglSwapBuffers', 0x900d);
+        assert.equal(played.glGetActiveSubroutineName(p, f, 5), 'fixedFn');
+        assert.equal(played.glGetActiveSubroutineUniformName(p, f, 1), 'second');
+        compile(0);
+        assert.equal(read(fn, 5), 'fixedFn');
+        call('glLinkProgram', p);
+        assert.equal(read(fn, 0), 'fixedFn');
+        assert.equal(read(fn, 5), null);
+        compile(256);
+        call('glLinkProgram', p);
+        assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 0);
+        assert.equal(read(fn, 0), null);
+        assert.equal(read(uniform, 0), null);
+    });
 
-test('glGetActiveSubroutineUniformiv reports compatible indices on direct and worker paths', async t=>{
-    let played;
-    const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
-    const out = 0x3000;
-    const call = compareGuests(contexts, out, true);
-    const query = compareGuests(contexts, out);
-    const p = call('glCreateProgram');
-    const f = GL.FRAGMENT_SHADER;
-    const fs = call('glCreateShader', f);
-    const count = 0x8e4a, indices = 0x8e4b, size = 0x8a38, length = 0x8a39;
-    const read = (index, key, stage = f, id = p)=>
-        query('glGetActiveSubroutineUniformiv', id, stage, index, key, out);
-    const untouched = 0xcccccccc;
-    for (const [stage, id] of [[f, p], [f, fs], [f, 0], [0, p], [0, 0]])
-    {
-        assert.equal(read(0, count, stage, id), untouched);
-    }
-    call('glAttachShader', p, fs);
-    const compile = slot=>{
-        const source = `#version 430
+test('glGetActiveSubroutineUniformiv reports compatible indices on direct and worker paths',
+    async t=>{
+        let played;
+        const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
+        const out = 0x3000;
+        const call = compareGuests(contexts, out, true);
+        const query = compareGuests(contexts, out);
+        const p = call('glCreateProgram');
+        const f = GL.FRAGMENT_SHADER;
+        const fs = call('glCreateShader', f);
+        const count = 0x8e4a, indices = 0x8e4b, size = 0x8a38, length = 0x8a39;
+        const read = (index, key, stage = f, id = p)=>
+            query('glGetActiveSubroutineUniformiv', id, stage, index, key, out);
+        const untouched = 0xcccccccc;
+        for (const [stage, id] of [[f, p], [f, fs], [f, 0], [0, p], [0, 0]])
+        {
+            assert.equal(read(0, count, stage, id), untouched);
+        }
+        call('glAttachShader', p, fs);
+        const compile = slot=>{
+            const source = `#version 430
             subroutine float Scale();
             subroutine float Bias();
             layout(index=${slot}) subroutine(Scale) float fixedFn() { return 1.0; }
@@ -15988,64 +16371,66 @@ test('glGetActiveSubroutineUniformiv reports compatible indices on direct and wo
             subroutine uniform Bias bias;
             out vec4 c;
             void main(){ c = vec4(factor(), bias(), 0.0, 1.0); }`;
-        for (const { bytes } of contexts)
-        {
-            new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
-            bytes.set(new TextEncoder().encode(source+'\0'), 4200);
-        }
-        call('glShaderSource', fs, 1, 4096, 0);
-        call('glCompileShader', fs);
-        assert.equal(query('glGetShaderiv', fs, GL.COMPILE_STATUS, out), 1);
-    };
-    compile(5);
-    call('glLinkProgram', p);
-    assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 1);
-    assert.deepEqual([count, size, length, indices].map(k=>read(0, k)), [2, 1, 7, 5]);
-    const { bytes } = contexts[0];
-    const words = new DataView(bytes.buffer, bytes.byteOffset + out);
-    assert.equal(words.getUint32(4, true), 1);
-    assert.equal(words.getUint32(8, true), untouched);
-    assert.deepEqual([count, size, length, indices].map(k=>read(1, k)), [1, 1, 5, 0]);
-    for (const i of [2, 7, -1]) assert.equal(read(i, count), untouched);
-    assert.equal(read(0, 0), untouched);
-    assert.equal(read(2, 0), untouched);
-    assert.equal(read(0, size, GL.VERTEX_SHADER), untouched);
-    assert.equal(read(0, size, GL.COMPUTE_SHADER), untouched);
-    call('glBegin', GL.POINTS);
-    assert.equal(read(0, count), untouched);
-    call('glEnd');
-    for (const lib of contexts.filter(lib=>lib.worker)) await lib.call('wglSwapBuffers', 0x900d);
-    assert.deepEqual(played.glGetActiveSubroutineUniformiv(p, f, 0, indices), [5, 1]);
-    compile(0);
-    assert.equal(read(0, indices), 5);
-    call('glLinkProgram', p);
-    assert.equal(read(0, indices), 0);
-    assert.equal(read(1, indices), 1);
-    compile(256);
-    call('glLinkProgram', p);
-    assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 0);
-    assert.equal(read(0, indices), untouched);
-});
+            for (const { bytes } of contexts)
+            {
+                new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
+                bytes.set(new TextEncoder().encode(source+'\0'), 4200);
+            }
+            call('glShaderSource', fs, 1, 4096, 0);
+            call('glCompileShader', fs);
+            assert.equal(query('glGetShaderiv', fs, GL.COMPILE_STATUS, out), 1);
+        };
+        compile(5);
+        call('glLinkProgram', p);
+        assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 1);
+        assert.deepEqual([count, size, length, indices].map(k=>read(0, k)), [2, 1, 7, 5]);
+        const { bytes } = contexts[0];
+        const words = new DataView(bytes.buffer, bytes.byteOffset + out);
+        assert.equal(words.getUint32(4, true), 1);
+        assert.equal(words.getUint32(8, true), untouched);
+        assert.deepEqual([count, size, length, indices].map(k=>read(1, k)), [1, 1, 5, 0]);
+        for (const i of [2, 7, -1]) assert.equal(read(i, count), untouched);
+        assert.equal(read(0, 0), untouched);
+        assert.equal(read(2, 0), untouched);
+        assert.equal(read(0, size, GL.VERTEX_SHADER), untouched);
+        assert.equal(read(0, size, GL.COMPUTE_SHADER), untouched);
+        call('glBegin', GL.POINTS);
+        assert.equal(read(0, count), untouched);
+        call('glEnd');
+        for (const lib of contexts.filter(
+            one=>one.worker)) await lib.call('wglSwapBuffers', 0x900d);
+        assert.deepEqual(played.glGetActiveSubroutineUniformiv(p, f, 0, indices), [5, 1]);
+        compile(0);
+        assert.equal(read(0, indices), 5);
+        call('glLinkProgram', p);
+        assert.equal(read(0, indices), 0);
+        assert.equal(read(1, indices), 1);
+        compile(256);
+        call('glLinkProgram', p);
+        assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 0);
+        assert.equal(read(0, indices), untouched);
+    });
 
-test('glGetSubroutineUniformLocation resolves active linked uniforms on direct and worker paths', async t=>{
-    let played;
-    const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
-    const out = 0x3000;
-    const call = compareGuests(contexts, out, true);
-    const query = compareGuests(contexts, out);
-    const p = call('glCreateProgram');
-    const v = GL.VERTEX_SHADER, f = GL.FRAGMENT_SHADER;
-    const vs = call('glCreateShader', v), fs = call('glCreateShader', f);
-    const location = (name, stage = f, id = p)=>{
-        for (const { bytes } of contexts) bytes.set(new TextEncoder().encode(name+'\0'), 512);
-        return call('glGetSubroutineUniformLocation', id, stage, 512);
-    };
-    for (const [id, stage] of [[p, f], [0, f], [fs, f], [p, 0], [0, 0]])
-    {
-        assert.equal(location('first', stage, id), -1);
-    }
-    const compile = (shader, slot)=>{
-        const source = `#version 430
+test('glGetSubroutineUniformLocation resolves active linked uniforms on direct and worker paths',
+    async t=>{
+        let played;
+        const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
+        const out = 0x3000;
+        const call = compareGuests(contexts, out, true);
+        const query = compareGuests(contexts, out);
+        const p = call('glCreateProgram');
+        const v = GL.VERTEX_SHADER, f = GL.FRAGMENT_SHADER;
+        const vs = call('glCreateShader', v), fs = call('glCreateShader', f);
+        const location = (name, stage = f, id = p)=>{
+            for (const { bytes } of contexts) bytes.set(new TextEncoder().encode(name+'\0'), 512);
+            return call('glGetSubroutineUniformLocation', id, stage, 512);
+        };
+        for (const [id, stage] of [[p, f], [0, f], [fs, f], [p, 0], [0, 0]])
+        {
+            assert.equal(location('first', stage, id), -1);
+        }
+        const compile = (shader, slot)=>{
+            const source = `#version 430
             subroutine float Scale();
             subroutine(Scale) float scaleFn() { return 1.0; }
             subroutine uniform Scale first;
@@ -16055,107 +16440,112 @@ test('glGetSubroutineUniformLocation resolves active linked uniforms on direct a
             ${shader === fs ? 'out vec4 c;' : ''}
             void main(){ ${shader === fs ? 'c' : 'gl_Position'} =
                 vec4(first(), fixedSlot(), lastSlot(), 1.0); }`;
-        for (const { bytes } of contexts)
-        {
-            new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
-            bytes.set(new TextEncoder().encode(source+'\0'), 4200);
-        }
-        call('glShaderSource', shader, 1, 4096, 0);
-        call('glCompileShader', shader);
-        assert.equal(query('glGetShaderiv', shader, GL.COMPILE_STATUS, out), 1);
-    };
-    const link = ()=>{
-        call('glLinkProgram', p);
-        return query('glGetProgramiv', p, GL.LINK_STATUS, out);
-    };
-    compile(fs, 0);
-    call('glAttachShader', p, fs);
-    assert.equal(link(), 1);
-    assert.equal(location('first', v), -1);
-    compile(vs, 1023);
-    call('glAttachShader', p, vs);
-    assert.equal(link(), 1);
-    const names = ['first', 'fixedSlot', 'lastSlot'];
-    assert.deepEqual(names.map(name=>location(name)), [1, 0, 2]);
-    assert.deepEqual(names.map(name=>location(name, v)), [0, 1023, 1]);
-    for (const name of ['', 'First', 'first[0]', 'unused', 'Scale', 'scaleFn', 'main'])
-    {
-        assert.equal(location(name), -1);
-    }
-    assert.equal(location('first', GL.COMPUTE_SHADER), -1);
-    call('glBegin', GL.POINTS);
-    assert.equal(location('first'), -1);
-    call('glEnd');
-    for (const lib of contexts.filter(lib=>lib.worker)) await lib.call('wglSwapBuffers', 0x900d);
-    assert.deepEqual(names.map(name=>played.glGetSubroutineUniformLocation(p, v, name)), [0, 1023, 1]);
-    compile(fs, 1);
-    assert.equal(location('first'), 1);
-    assert.equal(link(), 1);
-    assert.equal(location('first'), 0);
-    compile(fs, 1024);
-    assert.equal(link(), 0);
-    assert.equal(location('first'), -1);
-});
-
-test('clear list methods preserve colour and double depth across named clears on both paths', async t=>{
-    const contexts = [];
-    const guests = await libraries(t, undefined, [], { onContext(gl){ contexts.push(gl); } });
-    const depth = 0.5 + 2**-35;
-    for (const { call, bytes } of guests)
-    {
-        call('glClearColor', ...floats(0.125, 0.25, 0.5, 1));
-        call('glClearDepth', ...doubles(depth));
-        call('glGetDoublev', GL.DEPTH_CLEAR_VALUE, 512);
-        assert.equal(new DataView(bytes.buffer, bytes.byteOffset).getFloat64(512, true), depth);
-        call('glCreateFramebuffers', 1, 544);
-        call('glBindFramebuffer', GL.DRAW_FRAMEBUFFER, 1);
-        new Float32Array(bytes.buffer, bytes.byteOffset+704, 4).set([0.75, 0, 1, 1]);
-        call('glClearNamedFramebufferfv', 0, GL.DEPTH, 0, 704);
-        call('glClearNamedFramebufferfv', 0, GL.COLOR, 0, 704);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-    }
-    await guests[2].call('wglSwapBuffers', 0x900d);
-    assert.equal(contexts.length, 3);
-    const listedDepth = 0.25 + 2**-38;
-    const stream = new Uint8Array(new Uint32Array([
-        ...record('glClearColor', ...floats(-1, 0.25, 2, 0.5)),
-        ...record('glClearDepth', ...doubles(listedDepth)),
-    ]).buffer);
-    for (const gl of contexts)
-    {
-        const check = (colour, z)=>{
-            assert.deepEqual([...gl.glGetFloatv(GL.COLOR_CLEAR_VALUE)], colour);
-            assert.equal(gl.glGetFloatv(GL.DEPTH_CLEAR_VALUE)[0], z);
-            assert.equal(gl.glGetIntegerv(GL.FRAMEBUFFER_BINDING)[0], 1);
-            assert.equal(gl.glGetError(), GL.NO_ERROR);
+            for (const { bytes } of contexts)
+            {
+                new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
+                bytes.set(new TextEncoder().encode(source+'\0'), 4200);
+            }
+            call('glShaderSource', shader, 1, 4096, 0);
+            call('glCompileShader', shader);
+            assert.equal(query('glGetShaderiv', shader, GL.COMPILE_STATUS, out), 1);
         };
-        check([0.125, 0.25, 0.5, 1], depth);
-        assert.equal(GL_COMMANDS.runCommands(gl, stream, [], assert.fail), 2);
-        check([0, 0.25, 1, 0.5], listedDepth);
-        gl.glPushAttrib(GL.DEPTH_BUFFER_BIT | GL.COLOR_BUFFER_BIT);
-        gl.glClearColorv(new Float32Array([1, 0, 0, 1, 99]));
-        gl.glClearDepthv(new Float64Array([-2, 99]));
-        check([1, 0, 0, 1], 0);
-        gl.glPopAttrib();
-        check([0, 0.25, 1, 0.5], listedDepth);
-    }
-});
-
-test('glUniformSubroutinesuiv selects functions for mat2x3 draws on direct and worker paths', async t=>{
-    let played;
-    const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
-    const out = 0x3000, f = GL.FRAGMENT_SHADER, untouched = 0xcccccccc;
-    const call = compareGuests(contexts, out, true);
-    const query = compareGuests(contexts, out);
-    const read = (location, stage = f)=>query('glGetUniformSubroutineuiv', stage, location, out);
-    const choose = (indices, stage = f)=>{
-        for (const { bytes } of contexts)
+        const link = ()=>{
+            call('glLinkProgram', p);
+            return query('glGetProgramiv', p, GL.LINK_STATUS, out);
+        };
+        compile(fs, 0);
+        call('glAttachShader', p, fs);
+        assert.equal(link(), 1);
+        assert.equal(location('first', v), -1);
+        compile(vs, 1023);
+        call('glAttachShader', p, vs);
+        assert.equal(link(), 1);
+        const names = ['first', 'fixedSlot', 'lastSlot'];
+        assert.deepEqual(names.map(name=>location(name)), [1, 0, 2]);
+        assert.deepEqual(names.map(name=>location(name, v)), [0, 1023, 1]);
+        for (const name of ['', 'First', 'first[0]', 'unused', 'Scale', 'scaleFn', 'main'])
         {
-            new Uint32Array(bytes.buffer, bytes.byteOffset+6000, indices.length).set(indices);
+            assert.equal(location(name), -1);
         }
-        call('glUniformSubroutinesuiv', stage, indices.length, 6000);
-    };
-    const source = `#version 430
+        assert.equal(location('first', GL.COMPUTE_SHADER), -1);
+        call('glBegin', GL.POINTS);
+        assert.equal(location('first'), -1);
+        call('glEnd');
+        for (const lib of contexts.filter(
+            one=>one.worker)) await lib.call('wglSwapBuffers', 0x900d);
+        assert.deepEqual(names.map(name=>played.glGetSubroutineUniformLocation(p, v, name)),
+            [0, 1023, 1]);
+        compile(fs, 1);
+        assert.equal(location('first'), 1);
+        assert.equal(link(), 1);
+        assert.equal(location('first'), 0);
+        compile(fs, 1024);
+        assert.equal(link(), 0);
+        assert.equal(location('first'), -1);
+    });
+
+test('clear list methods preserve colour and double depth across named clears on both paths',
+    async t=>{
+        const contexts = [];
+        const guests = await libraries(t, undefined, [], { onContext(gl){ contexts.push(gl); } });
+        const depth = 0.5 + 2**-35;
+        for (const { call, bytes } of guests)
+        {
+            call('glClearColor', ...floats(0.125, 0.25, 0.5, 1));
+            call('glClearDepth', ...doubles(depth));
+            call('glGetDoublev', GL.DEPTH_CLEAR_VALUE, 512);
+            assert.equal(new DataView(bytes.buffer, bytes.byteOffset).getFloat64(512, true), depth);
+            call('glCreateFramebuffers', 1, 544);
+            call('glBindFramebuffer', GL.DRAW_FRAMEBUFFER, 1);
+            new Float32Array(bytes.buffer, bytes.byteOffset+704, 4).set([0.75, 0, 1, 1]);
+            call('glClearNamedFramebufferfv', 0, GL.DEPTH, 0, 704);
+            call('glClearNamedFramebufferfv', 0, GL.COLOR, 0, 704);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+        }
+        await guests[2].call('wglSwapBuffers', 0x900d);
+        assert.equal(contexts.length, 3);
+        const listedDepth = 0.25 + 2**-38;
+        const stream = new Uint8Array(new Uint32Array([
+            ...record('glClearColor', ...floats(-1, 0.25, 2, 0.5)),
+            ...record('glClearDepth', ...doubles(listedDepth)),
+        ]).buffer);
+        for (const gl of contexts)
+        {
+            const check = (colour, z)=>{
+                assert.deepEqual([...gl.glGetFloatv(GL.COLOR_CLEAR_VALUE)], colour);
+                assert.equal(gl.glGetFloatv(GL.DEPTH_CLEAR_VALUE)[0], z);
+                assert.equal(gl.glGetIntegerv(GL.FRAMEBUFFER_BINDING)[0], 1);
+                assert.equal(gl.glGetError(), GL.NO_ERROR);
+            };
+            check([0.125, 0.25, 0.5, 1], depth);
+            assert.equal(GL_COMMANDS.runCommands(gl, stream, [], assert.fail), 2);
+            check([0, 0.25, 1, 0.5], listedDepth);
+            gl.glPushAttrib(GL.DEPTH_BUFFER_BIT | GL.COLOR_BUFFER_BIT);
+            gl.glClearColorv(new Float32Array([1, 0, 0, 1, 99]));
+            gl.glClearDepthv(new Float64Array([-2, 99]));
+            check([1, 0, 0, 1], 0);
+            gl.glPopAttrib();
+            check([0, 0.25, 1, 0.5], listedDepth);
+        }
+    });
+
+test('glUniformSubroutinesuiv selects functions for mat2x3 draws on direct and worker paths',
+    async t=>{
+        let played;
+        const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
+        const out = 0x3000, f = GL.FRAGMENT_SHADER, untouched = 0xcccccccc;
+        const call = compareGuests(contexts, out, true);
+        const query = compareGuests(contexts, out);
+        const read =
+            (location, stage = f)=>query('glGetUniformSubroutineuiv', stage, location, out);
+        const choose = (indices, stage = f)=>{
+            for (const { bytes } of contexts)
+            {
+                new Uint32Array(bytes.buffer, bytes.byteOffset+6000, indices.length).set(indices);
+            }
+            call('glUniformSubroutinesuiv', stage, indices.length, 6000);
+        };
+        const source = `#version 430
         uniform mat2x3 skew;
         out vec4 c;
         subroutine vec3 Shade(vec3 x);
@@ -16166,83 +16556,91 @@ test('glUniformSubroutinesuiv selects functions for mat2x3 draws on direct and w
         subroutine uniform Shade shade;
         layout(location=3) subroutine uniform Scale scale;
         void main(){ c = vec4(shade(skew * vec2(1.0)) * scale(), 1.0); }`;
-    for (const { bytes } of contexts)
-    {
-        new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
-        bytes.set(new TextEncoder().encode(source+'\0'), 4200);
-        bytes.set(new TextEncoder().encode('skew\0'), 5100);
-        new Float32Array(bytes.buffer, bytes.byteOffset+5200, 6).set([1,2,3,4,5,6]);
-    }
-    const p = call('glCreateShaderProgramv', f, 1, 4096);
-    assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 1);
-    choose([]);
-    assert.equal(read(0), untouched);
-    call('glUseProgram', p);
-    const loc = call('glGetUniformLocation', p, 5100);
-    call('glUniformMatrix2x3fv', loc, 1, 1, 5200);
-    query('glGetUniformfv', p, loc, out);
-    const { bytes } = contexts[0];
-    assert.deepEqual([...new Float32Array(bytes.buffer, bytes.byteOffset+out, 6)], [1,3,5,2,4,6]);
-    const choices = ()=>[0,1,2,3].map(i=>read(i));
-    assert.deepEqual(choices(), [5,0,0,1]);
-    for (const stage of [0, GL.VERTEX_SHADER, GL.COMPUTE_SHADER])
-    {
-        choose([], stage);
-        assert.equal(read(0, stage), untouched);
-    }
-    for (const i of [-1, 4]) assert.equal(read(i), untouched);
-    const draw = ()=>{
-        for (const { call } of contexts.slice(1))
+        for (const { bytes } of contexts)
         {
-            call('glBegin', GL.TRIANGLES);
-            call('glVertex2f', ...floats(-1,-1));
-            call('glVertex2f', ...floats(1,-1));
-            call('glVertex2f', ...floats(0,1));
-            call('glEnd');
-            assert.equal(call('glGetError'), GL.NO_ERROR);
+            new DataView(bytes.buffer, bytes.byteOffset).setUint32(4096, 4200, true);
+            bytes.set(new TextEncoder().encode(source+'\0'), 4200);
+            bytes.set(new TextEncoder().encode('skew\0'), 5100);
+            new Float32Array(bytes.buffer, bytes.byteOffset+5200, 6).set([1, 2, 3, 4, 5, 6]);
         }
-    };
-    draw();
-    choose([0,5,0,1]);
-    for (const invalid of [[5,0,0], [5,256,0,1], [1,0,0,1], [5,0,0,0]])
-    {
-        choose(invalid);
-        assert.deepEqual(choices(), [0,5,0,1]);
-    }
-    call('glBegin', GL.POINTS);
-    choose([5,0,0,1]);
-    assert.equal(read(0), untouched);
-    call('glEnd');
-    draw();
-    // Revisit both shaders, including a different choice in an unused location.
-    choose([5,5,0,1]);
-    draw();
-    choose([0,5,0,1]);
-    draw();
-    for (const { call, worker, fake } of contexts.slice(1))
-    {
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
-        assert.deepEqual(fake.errors, []);
-        assert.equal(fake.count('draw'), 4);
-        const fragments = fake.of('createShaderModule').map(e=>e.descriptor.code.split('@fragment')[1]);
-        assert.equal(fragments.length, 2);
-        assert.doesNotMatch(fragments[0], /\.zyx/);
-        assert.match(fragments[1], /\.zyx/);
-        assert.match(fragments[1], /mat2x3f/);
-    }
-    assert.deepEqual(played.glGetUniformSubroutineuiv(f, 1), [5]);
-    call('glUseProgram', p);
-    assert.deepEqual(choices(), [5,0,0,1]);
-    call('glUseProgram', 0);
-    const pipeline = query('glGenProgramPipelines', 1, out);
-    call('glUseProgramStages', pipeline, 2, p);
-    call('glBindProgramPipeline', pipeline);
-    choose([0,5,0,1]);
-    assert.deepEqual(choices(), [0,5,0,1]);
-    call('glBindProgramPipeline', pipeline);
-    assert.deepEqual(choices(), [5,0,0,1]);
-});
+        const p = call('glCreateShaderProgramv', f, 1, 4096);
+        assert.equal(query('glGetProgramiv', p, GL.LINK_STATUS, out), 1);
+        choose([]);
+        assert.equal(read(0), untouched);
+        call('glUseProgram', p);
+        const loc = call('glGetUniformLocation', p, 5100);
+        call('glUniformMatrix2x3fv', loc, 1, 1, 5200);
+        query('glGetUniformfv', p, loc, out);
+        const { bytes } = contexts[0];
+        assert.deepEqual([...new Float32Array(bytes.buffer, bytes.byteOffset+out, 6)],
+            [1, 3, 5, 2, 4, 6]);
+        const choices = ()=>[0, 1, 2, 3].map(i=>read(i));
+        assert.deepEqual(choices(), [5, 0, 0, 1]);
+        for (const stage of [0, GL.VERTEX_SHADER, GL.COMPUTE_SHADER])
+        {
+            choose([], stage);
+            assert.equal(read(0, stage), untouched);
+        }
+        for (const i of [-1, 4]) assert.equal(read(i), untouched);
+        const draw = ()=>{
+            for (const { call: ask } of contexts.slice(1))
+            {
+                ask('glBegin', GL.TRIANGLES);
+                ask('glVertex2f', ...floats(-1, -1));
+                ask('glVertex2f', ...floats(1, -1));
+                ask('glVertex2f', ...floats(0, 1));
+                ask('glEnd');
+                assert.equal(ask('glGetError'), GL.NO_ERROR);
+            }
+        };
+        draw();
+        choose([0, 5, 0, 1]);
+        for (const invalid of [[5, 0, 0], [5, 256, 0, 1], [1, 0, 0, 1], [5, 0, 0, 0]])
+        {
+            choose(invalid);
+            assert.deepEqual(choices(), [0, 5, 0, 1]);
+        }
+        call('glBegin', GL.POINTS);
+        choose([5, 0, 0, 1]);
+        assert.equal(read(0), untouched);
+        call('glEnd');
+        draw();
+        // Revisit both shaders, including a different choice in an unused location.
+        choose([5, 5, 0, 1]);
+        draw();
+        choose([0, 5, 0, 1]);
+        draw();
+        for (const { call: ask, worker, fake } of contexts.slice(1))
+        {
+            if (worker)
+            {
+                await ask('wglSwapBuffers', 0x900d);
+            }
+            else
+            {
+                ask('glFlush');
+            }
+            assert.deepEqual(fake.errors, []);
+            assert.equal(fake.count('draw'), 4);
+            const fragments =
+            fake.of('createShaderModule').map(e=>e.descriptor.code.split('@fragment')[1]);
+            assert.equal(fragments.length, 2);
+            assert.doesNotMatch(fragments[0], /\.zyx/);
+            assert.match(fragments[1], /\.zyx/);
+            assert.match(fragments[1], /mat2x3f/);
+        }
+        assert.deepEqual(played.glGetUniformSubroutineuiv(f, 1), [5]);
+        call('glUseProgram', p);
+        assert.deepEqual(choices(), [5, 0, 0, 1]);
+        call('glUseProgram', 0);
+        const pipeline = query('glGenProgramPipelines', 1, out);
+        call('glUseProgramStages', pipeline, 2, p);
+        call('glBindProgramPipeline', pipeline);
+        choose([0, 5, 0, 1]);
+        assert.deepEqual(choices(), [0, 5, 0, 1]);
+        call('glBindProgramPipeline', pipeline);
+        assert.deepEqual(choices(), [5, 0, 0, 1]);
+    });
 
 function scalarUniformProgram(contexts, source){
     const out = 0x3000;
@@ -16298,31 +16696,34 @@ test('typed vertex and fragment uniform limits match JS on direct and worker GL'
     }
 });
 
-test('glUniform1ui preserves unsigned words and converts bool on direct and worker paths', async t=>{
-    const contexts = await libraries(t);
-    const { p, call, query, location, out } = scalarUniformProgram(contexts, `
+test('glUniform1ui preserves unsigned words and converts bool on direct and worker paths',
+    async t=>{
+        const contexts = await libraries(t);
+        const { p, call, query, location, out } = scalarUniformProgram(contexts, `
         uniform uint key;
         uniform bool enabled;
         out vec4 c;
         void main(){ c = enabled ? vec4(float(key)) : vec4(0.0); }`);
-    const key = location('key'), enabled = location('enabled');
-    const read = loc=>query('glGetUniformuiv', p, loc, out);
-    call('glUniform1ui', key, 7);
-    assert.equal(read(key), 0);
-    call('glUseProgram', p);
-    for (const word of [0x80000001, 0xffffffff, 0])
-    {
-        call('glUniform1ui', key, word);
-        call('glUniform1ui', enabled, word);
-        call('glUniform1i', key, -2);
-        call('glUniform1ui', -1, 42);
-        assert.equal(read(key), word);
-        assert.equal(read(enabled), Number(word !== 0));
-        query('glGetUniformfv', p, key, out);
-    }
-});
+        const key = location('key'), enabled = location('enabled');
+        const read = loc=>query('glGetUniformuiv', p, loc, out);
+        call('glUniform1ui', key, 7);
+        assert.equal(read(key), 0);
+        call('glUseProgram', p);
+        for (const word of [0x80000001, 0xffffffff, 0])
+        {
+            call('glUniform1ui', key, word);
+            call('glUniform1ui', enabled, word);
+            call('glUniform1i', key, -2);
+            call('glUniform1ui', -1, 42);
+            assert.equal(read(key), word);
+            assert.equal(read(enabled), Number(word !== 0));
+            query('glGetUniformfv', p, key, out);
+        }
+    });
 
-test('glUniform1d keeps scalar double reflection and JS precision through direct and worker draws', async t=>{
+test('glUniform1d keeps scalar double reflection and JS precision through direct and worker'
+    + ' draws',
+async t=>{
     const contexts = await libraries(t);
     const { p, call, query, location, out } = scalarUniformProgram(contexts, `
         uniform double scale[2];
@@ -16350,9 +16751,9 @@ test('glUniform1d keeps scalar double reflection and JS precision through direct
     call('glUniform1d', -1, ...doubles(10));
     assert.equal(read(b), Math.fround(-1/7));
     assert.equal(query('glGetnUniformdv', p, b, 7, out), 0xcccccccc);
-    for (const { bytes } of contexts)
+    for (const { bytes: bytesHere } of contexts)
     {
-        new Float64Array(bytes.buffer, bytes.byteOffset+5200, 2).set([0.625, -0.375]);
+        new Float64Array(bytesHere.buffer, bytesHere.byteOffset+5200, 2).set([0.625, -0.375]);
     }
     call('glProgramUniform1dv', p, a, 2, 5200);
     assert.equal(read(a), 0.625);
@@ -16361,22 +16762,29 @@ test('glUniform1d keeps scalar double reflection and JS precision through direct
     assert.equal(read(b), 0.625);
     call('glUniform1d', b, ...doubles(-0.375));
     assert.equal(read(b), -0.375);
-    for (const { call, worker, fake } of contexts.slice(1))
+    for (const { call: ask, worker, fake } of contexts.slice(1))
     {
-        call('glBegin', GL.TRIANGLES);
-        call('glVertex2f', ...floats(-1,-1));
-        call('glVertex2f', ...floats(1,-1));
-        call('glVertex2f', ...floats(0,1));
-        call('glEnd');
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
-        assert.equal(call('glGetError'), GL.NO_ERROR);
+        ask('glBegin', GL.TRIANGLES);
+        ask('glVertex2f', ...floats(-1, -1));
+        ask('glVertex2f', ...floats(1, -1));
+        ask('glVertex2f', ...floats(0, 1));
+        ask('glEnd');
+        if (worker)
+        {
+            await ask('wglSwapBuffers', 0x900d);
+        }
+        else
+        {
+            ask('glFlush');
+        }
+        assert.equal(ask('glGetError'), GL.NO_ERROR);
         assert.deepEqual(fake.errors, []);
         assert.equal(fake.count('draw'), 1);
         assert.match(fake.of('createShaderModule')[0].descriptor.code, /bitcast<u32>/);
-        const words = fake.of('writeBuffer').flatMap(({ bytes })=>
-            [...new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength/4)]);
-        for (const word of [...floats(0.625, -0.375), 0xfedcba98]) assert.ok(words.includes(word));
+        const words = fake.of('writeBuffer').flatMap(({ bytes: dataHere })=>
+            [...new Uint32Array(dataHere.buffer, dataHere.byteOffset, dataHere.byteLength/4)]);
+        for (const word of [...floats(0.625, -0.375),
+            0xfedcba98]) assert.ok(words.includes(word));
     }
 });
 
@@ -16410,7 +16818,8 @@ test('shader storage block bindings and variables match JS on direct and worker 
             properties(iface, index, iface === blocks
                 ? [I.BUFFER_BINDING, I.BUFFER_DATA_SIZE, I.NUM_ACTIVE_VARIABLES, I.ACTIVE_VARIABLES]
                 : [I.TYPE, I.ARRAY_SIZE, I.BLOCK_INDEX, I.OFFSET, I.ARRAY_STRIDE,
-                    I.TOP_LEVEL_ARRAY_SIZE, I.TOP_LEVEL_ARRAY_STRIDE, I.REFERENCED_BY_FRAGMENT_SHADER]);
+                    I.TOP_LEVEL_ARRAY_SIZE, I.TOP_LEVEL_ARRAY_STRIDE,
+                    I.REFERENCED_BY_FRAGMENT_SHADER]);
         }
     }
     const binding = i=>properties(blocks, i, [I.BUFFER_BINDING]);
@@ -16437,9 +16846,9 @@ test('shader storage block rebinding changes indirect draw inputs without recomp
     {
         const target = GL.SHADER_STORAGE_BUFFER;
         const data = new Float32Array(bytes.buffer, bytes.byteOffset+1024, 72);
-        data.set([1,2,3,4], 4);
-        data.set([5,6,7,8], 68);
-        new Uint32Array(bytes.buffer, bytes.byteOffset+2048, 4).set([3,1,0,0]);
+        data.set([1, 2, 3, 4], 4);
+        data.set([5, 6, 7, 8], 68);
+        new Uint32Array(bytes.buffer, bytes.byteOffset+2048, 4).set([3, 1, 0, 0]);
         call('glUseProgram', p);
         call('glBindBuffer', target, 1);
         call('glBufferData', target, data.byteLength, 1024, GL.STATIC_DRAW);
@@ -16447,12 +16856,18 @@ test('shader storage block rebinding changes indirect draw inputs without recomp
         call('glBindBufferRange', target, 5, 1, 256, 32);
         call('glBindBufferRange', target, 6, 1, 256, 16);
         const colors = [];
-        for (const point of [0,5,6,7])
+        for (const point of [0, 5, 6, 7])
         {
             call('glShaderStorageBlockBinding', p, 0, point);
             call('glMultiDrawArraysIndirect', GL.TRIANGLES, 2048, 1, 0);
-            if (worker) await call('wglSwapBuffers', 0x900d);
-            else call('glFlush');
+            if (worker)
+            {
+                await call('wglSwapBuffers', 0x900d);
+            }
+            else
+            {
+                call('glFlush');
+            }
             assert.equal(call('glGetError'), GL.NO_ERROR);
             assert.equal(fake.count('draw'), colors.length+1);
             const code = fake.of('createShaderModule')[0].descriptor.code.split('@fragment')[1];
@@ -16462,7 +16877,7 @@ test('shader storage block rebinding changes indirect draw inputs without recomp
         }
         assert.deepEqual(fake.errors, []);
         assert.equal(fake.count('createShaderModule'), 1);
-        assert.deepEqual(colors, [[1,2,3,4], [5,6,7,8], [0,0,0,0], [0,0,0,0]]);
+        assert.deepEqual(colors, [[1, 2, 3, 4], [5, 6, 7, 8], [0, 0, 0, 0], [0, 0, 0, 0]]);
     }
 });
 
@@ -16486,7 +16901,8 @@ test('named 3D uploads update a different two-layer array without rebinding',
             bytes.set(src, input);
             call('glTextureSubImage3D', a, 0, 0, 0, 0, 3, 1, 2, GL.RGBA, GL.UNSIGNED_BYTE, input);
             assert.equal(call('glGetError'), GL.NO_ERROR);
-            for (const [name, id, expected] of [['glGetTextureImage', a, src], ['glGetnTexImage', target, other]])
+            for (const [name, id, expected] of [['glGetTextureImage', a, src],
+                ['glGetnTexImage', target, other]])
             {
                 bytes.fill(0xcc, out-1, out+25);
                 await call(name, id, 0, GL.RGBA, GL.UNSIGNED_BYTE, 24, out);
@@ -16496,265 +16912,275 @@ test('named 3D uploads update a different two-layer array without rebinding',
         }
     });
 
-function computeHandles({call,bytes}){
-    const words=new Int32Array(bytes.buffer,bytes.byteOffset,bytes.byteLength/4);
-    const query=(name,id,key,count=1)=>{
-        words.fill(-1,768,768+count);
-        call(name,id,key,3072);
-        return [...words.slice(768,768+count)];
+function computeHandles({ call, bytes }){
+    const words = new Int32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength/4);
+    const query = (name, id, key, count = 1)=>{
+        words.fill(-1, 768, 768+count);
+        call(name, id, key, 3072);
+        return [...words.slice(768, 768+count)];
     };
-    const source=(shader,text)=>{
-        words[1024]=8192;
-        bytes.set(new TextEncoder().encode(text+'\0'),8192);
-        call('glShaderSource',shader,1,4096,0);
-        call('glCompileShader',shader);
+    const source = (shader, text)=>{
+        words[1024] = 8192;
+        bytes.set(new TextEncoder().encode(text+'\0'), 8192);
+        call('glShaderSource', shader, 1, 4096, 0);
+        call('glCompileShader', shader);
     };
-    const compile=(text,type=GL.COMPUTE_SHADER)=>{
-        const id=call('glCreateShader',type);
+    const compile = (text, type = GL.COMPUTE_SHADER)=>{
+        const id = call('glCreateShader', type);
         assert.ok(id);
-        source(id,text);
+        source(id, text);
         return id;
     };
-    const link=(...shaders)=>{
-        const id=call('glCreateProgram');
-        for (const shader of shaders) call('glAttachShader',id,shader);
-        call('glLinkProgram',id);
+    const link = (...shaders)=>{
+        const id = call('glCreateProgram');
+        for (const shader of shaders) call('glAttachShader', id, shader);
+        call('glLinkProgram', id);
         return id;
     };
-    return {words,query,compile,link,source};
+    return { words, query, compile, link, source };
 }
-const computeGLSL='#version 430\nlayout(local_size_x=8,local_size_y=2) in;\n'
+const computeGLSL = '#version 430\nlayout(local_size_x=8,local_size_y=2) in;\n'
     +'shared float cache[16]; uniform float scale;\n'
     +'void main(){cache[gl_LocalInvocationIndex]=scale*float(gl_GlobalInvocationID.x);'
     +'barrier(); memoryBarrierShared();}';
 
-test('compute dispatch links a real stage and follows JS validation before launch',async t=>{
-    for(const client of await libraries(t)){
-        const {call}=client;
-        const {query,compile,link,source}=computeHandles(client);
-        const err=code=>assert.equal(call('glGetError'),code);
-        const status=id=>query('glGetProgramiv',id,GL.LINK_STATUS)[0];
-        const cs=compile(computeGLSL);
-        assert.deepEqual(query('glGetShaderiv',cs,GL.COMPILE_STATUS),[1]);
-        const p=link(cs);
-        assert.equal(status(p),1);
-        assert.deepEqual(query('glGetProgramiv',p,GL.COMPUTE_WORK_GROUP_SIZE,3),[8,2,1]);
-        assert.equal(status(link(cs,compile('#version 430\nvoid main(){}',GL.VERTEX_SHADER))),0);
-        assert.equal(status(link(compile('#version 430\nvoid main(){}'))),0);
-        assert.equal(status(link(compile('#version 430\nlayout(local_size_x=64,local_size_y=8) in; void main(){}'))),0);
-        source(cs,'#version 430\nlayout(local_size_z=65) in; void main(){}');
-        assert.deepEqual(query('glGetShaderiv',cs,GL.COMPILE_STATUS),[0]);
+test('compute dispatch links a real stage and follows JS validation before launch', async t=>{
+    for (const client of await libraries(t))
+    {
+        const { call } = client;
+        const { query, compile, link, source } = computeHandles(client);
+        const err = code=>assert.equal(call('glGetError'), code);
+        const status = id=>query('glGetProgramiv', id, GL.LINK_STATUS)[0];
+        const cs = compile(computeGLSL);
+        assert.deepEqual(query('glGetShaderiv', cs, GL.COMPILE_STATUS), [1]);
+        const p = link(cs);
+        assert.equal(status(p), 1);
+        assert.deepEqual(query('glGetProgramiv', p, GL.COMPUTE_WORK_GROUP_SIZE, 3), [8, 2, 1]);
+        assert.equal(status(link(cs, compile('#version 430\nvoid main(){}', GL.VERTEX_SHADER))), 0);
+        assert.equal(status(link(compile('#version 430\nvoid main(){}'))), 0);
+        assert.equal(
+            status(link(
+                compile('#version 430\nlayout(local_size_x=64,local_size_y=8) in; void'
+                    + ' main(){}'))), 0);
+        source(cs, '#version 430\nlayout(local_size_z=65) in; void main(){}');
+        assert.deepEqual(query('glGetShaderiv', cs, GL.COMPILE_STATUS), [0]);
         err(0);
-        call('glDispatchCompute',1,1,1);err(GL.INVALID_OPERATION);
-        call('glDispatchComputeIndirect',-4);err(GL.INVALID_VALUE);
-        call('glUseProgram',p);
-        call('glDispatchCompute',0,1,1);err(0);
-        call('glDispatchCompute',0,1,65536);err(GL.INVALID_VALUE);
-        call('glDispatchComputeIndirect',0);err(GL.INVALID_OPERATION);
-        call('glDispatchComputeIndirect',2);err(GL.INVALID_VALUE);
-        call('glDeleteShader',cs);
-        call('glDeleteProgram',p);
-        call('glUseProgram',0);err(0);
+        call('glDispatchCompute', 1, 1, 1);err(GL.INVALID_OPERATION);
+        call('glDispatchComputeIndirect', -4);err(GL.INVALID_VALUE);
+        call('glUseProgram', p);
+        call('glDispatchCompute', 0, 1, 1);err(0);
+        call('glDispatchCompute', 0, 1, 65536);err(GL.INVALID_VALUE);
+        call('glDispatchComputeIndirect', 0);err(GL.INVALID_OPERATION);
+        call('glDispatchComputeIndirect', 2);err(GL.INVALID_VALUE);
+        call('glDeleteShader', cs);
+        call('glDeleteProgram', p);
+        call('glUseProgram', 0);err(0);
     }
 });
 
-test('compute dispatch preserves byte boundaries without downloading a newer SSBO',async t=>{
-    const clients=await libraries(t);
-    t.mock.method(globalThis,'fetch',async path=>{
+test('compute dispatch preserves byte boundaries without downloading a newer SSBO', async t=>{
+    const clients = await libraries(t);
+    t.mock.method(globalThis, 'fetch', async path=>{
         assert.equal(path, '/rust-status');
         return new Response();
     });
-    for(const client of clients.slice(1)){
-        const {words,query,compile,link}=computeHandles(client);
-        const {call,bytes,fake}=client;
-        const cs=compile('#version 430\nlayout(local_size_x=4) in;\n'
+    for (const client of clients.slice(1))
+    {
+        const { words, query, compile, link } = computeHandles(client);
+        const { call, bytes, fake } = client;
+        const cs = compile('#version 430\nlayout(local_size_x=4) in;\n'
             +'layout(std430,binding=1) buffer Data { uint ids[]; } d;\n'
             +'void main(){uint i=gl_GlobalInvocationID.x;d.ids[i]=i+1u;}');
-        const p=link(cs);
-        assert.deepEqual(query('glGetProgramiv',p,GL.LINK_STATUS),[1]);
-        call('glUseProgram',p);
-        const S=GL.SHADER_STORAGE_BUFFER, out=GL.COPY_WRITE_BUFFER;
-        call('glGenBuffers',2,4096);
-        call('glBindBuffer',S,words[1024]);
-        call('glBufferData',S,64,0,GL.DYNAMIC_DRAW);
-        call('glBindBufferBase',S,1,words[1024]);
-        call('glBindBuffer',out,words[1025]);
-        call('glBufferData',out,64,0,GL.DYNAMIC_DRAW);
-        bytes.fill(0x75,8192,8256);
-        call('glDispatchCompute',2,1,1);
-        call('glMemoryBarrier',0x200);
-        call('glCopyBufferSubData',S,S,2,7,10);
-        assert.equal(call('glGetError'),GL.INVALID_VALUE);
-        call('glCopyBufferSubData',S,out,4,0,16); // native aligned copy
-        call('glBufferSubData',out,7,2,8192); // GPU copy made out newer
-        call('glBufferSubData',S,3,7,8192);
-        call('glCopyBufferSubData',S,S,3,21,6);
-        call('glBufferSubData',S,0,64,8192); // complete overwrite restores CPU authority
-        call('glBufferSubData',S,3,1,8192);
-        await call('wglSwapBuffers',0x900d);
-        assert.equal(call('glGetError'),0);
-        const dispatched=fake.of('dispatchWorkgroups');
-        assert.equal(dispatched.length,4);
-        assert.deepEqual(dispatched[0].grid,[2,1,1]);
-        assert.equal(fake.of('createComputePipeline').length,2);
-        assert.deepEqual(fake.errors,[]);
+        const p = link(cs);
+        assert.deepEqual(query('glGetProgramiv', p, GL.LINK_STATUS), [1]);
+        call('glUseProgram', p);
+        const S = GL.SHADER_STORAGE_BUFFER, out = GL.COPY_WRITE_BUFFER;
+        call('glGenBuffers', 2, 4096);
+        call('glBindBuffer', S, words[1024]);
+        call('glBufferData', S, 64, 0, GL.DYNAMIC_DRAW);
+        call('glBindBufferBase', S, 1, words[1024]);
+        call('glBindBuffer', out, words[1025]);
+        call('glBufferData', out, 64, 0, GL.DYNAMIC_DRAW);
+        bytes.fill(0x75, 8192, 8256);
+        call('glDispatchCompute', 2, 1, 1);
+        call('glMemoryBarrier', 0x200);
+        call('glCopyBufferSubData', S, S, 2, 7, 10);
+        assert.equal(call('glGetError'), GL.INVALID_VALUE);
+        call('glCopyBufferSubData', S, out, 4, 0, 16); // native aligned copy
+        call('glBufferSubData', out, 7, 2, 8192); // GPU copy made out newer
+        call('glBufferSubData', S, 3, 7, 8192);
+        call('glCopyBufferSubData', S, S, 3, 21, 6);
+        call('glBufferSubData', S, 0, 64, 8192); // complete overwrite restores CPU authority
+        call('glBufferSubData', S, 3, 1, 8192);
+        await call('wglSwapBuffers', 0x900d);
+        assert.equal(call('glGetError'), 0);
+        const dispatched = fake.of('dispatchWorkgroups');
+        assert.equal(dispatched.length, 4);
+        assert.deepEqual(dispatched[0].grid, [2, 1, 1]);
+        assert.equal(fake.of('createComputePipeline').length, 2);
+        assert.deepEqual(fake.errors, []);
     }
 });
 
-test('compute dispatch submits both grids and preserves SSBO and indirect data',async t=>{
+test('compute dispatch submits both grids and preserves SSBO and indirect data', async t=>{
     const contexts = await libraries(t);
     t.mock.method(globalThis, 'fetch', async path=>{
         assert.equal(path, '/rust-status');
         return new Response();
     });
-    for(const client of contexts.slice(1)){
-        const {words,query,compile,link}=computeHandles(client);
-        const {call,bytes,fake}=client;
-        const cs=compile('#version 430\nlayout(local_size_x=4) in;\n'
+    for (const client of contexts.slice(1))
+    {
+        const { words, query, compile, link } = computeHandles(client);
+        const { call, bytes, fake } = client;
+        const cs = compile('#version 430\nlayout(local_size_x=4) in;\n'
             +'layout(std430,binding=1) buffer Data { uint ids[]; } d; uniform uint factor;\n'
             +'void main(){uint i=gl_GlobalInvocationID.x;d.ids[i]=factor*(i+1u);}');
-        const p=link(cs);
-        assert.deepEqual(query('glGetProgramiv',p,GL.LINK_STATUS),[1]);
-        call('glUseProgram',p);
-        bytes.set(new TextEncoder().encode('factor\0'),5120);
-        call('glUniform1ui',call('glGetUniformLocation',p,5120),7);
-        const S=GL.SHADER_STORAGE_BUFFER, I=GL.DISPATCH_INDIRECT_BUFFER;
-        call('glGenBuffers',2,4096);
-        call('glBindBuffer',S,words[1024]);
-        call('glBufferData',S,64,0,GL.DYNAMIC_DRAW);
-        call('glBindBufferBase',S,1,words[1024]);
-        call('glBindBuffer',I,words[1025]);
-        words.set([99,4,1,1],2048);
-        call('glBufferData',I,16,8192,GL.STATIC_DRAW);
-        call('glDispatchComputeIndirect',8);
-        assert.equal(call('glGetError'),GL.INVALID_OPERATION);
-        call('glDispatchCompute',2,1,1);
-        call('glDispatchComputeIndirect',4);
-        await call('wglSwapBuffers',0x900d);
-        assert.equal(call('glGetError'),0);
-        const dispatched=fake.of('dispatchWorkgroups');
-        assert.equal(dispatched.length,2);
-        assert.deepEqual(dispatched[0].grid,[2,1,1]);
-        assert.equal(dispatched[1].indirect.offset,4);
-        assert.equal(fake.of('createComputePipeline').length,1);
-        assert.deepEqual(fake.errors,[]);
+        const p = link(cs);
+        assert.deepEqual(query('glGetProgramiv', p, GL.LINK_STATUS), [1]);
+        call('glUseProgram', p);
+        bytes.set(new TextEncoder().encode('factor\0'), 5120);
+        call('glUniform1ui', call('glGetUniformLocation', p, 5120), 7);
+        const S = GL.SHADER_STORAGE_BUFFER, V = GL.DISPATCH_INDIRECT_BUFFER;
+        call('glGenBuffers', 2, 4096);
+        call('glBindBuffer', S, words[1024]);
+        call('glBufferData', S, 64, 0, GL.DYNAMIC_DRAW);
+        call('glBindBufferBase', S, 1, words[1024]);
+        call('glBindBuffer', V, words[1025]);
+        words.set([99, 4, 1, 1], 2048);
+        call('glBufferData', V, 16, 8192, GL.STATIC_DRAW);
+        call('glDispatchComputeIndirect', 8);
+        assert.equal(call('glGetError'), GL.INVALID_OPERATION);
+        call('glDispatchCompute', 2, 1, 1);
+        call('glDispatchComputeIndirect', 4);
+        await call('wglSwapBuffers', 0x900d);
+        assert.equal(call('glGetError'), 0);
+        const dispatched = fake.of('dispatchWorkgroups');
+        assert.equal(dispatched.length, 2);
+        assert.deepEqual(dispatched[0].grid, [2, 1, 1]);
+        assert.equal(dispatched[1].indirect.offset, 4);
+        assert.equal(fake.of('createComputePipeline').length, 1);
+        assert.deepEqual(fake.errors, []);
     }
 });
 
 
-test('compute dispatch reflects compute SSBO usage and validates mapped grids',async t=>{
+test('compute dispatch reflects compute SSBO usage and validates mapped grids', async t=>{
     const clients = await libraries(t);
-    for(const client of clients){
-        const {call,bytes} = client;
-        const {words,query,compile,link}=computeHandles(client);
-        const cs=compile('#version 430\nlayout(local_size_x=4) in;\n'
+    for (const client of clients)
+    {
+        const { call, bytes } = client;
+        const { words, query, compile, link } = computeHandles(client);
+        const cs = compile('#version 430\nlayout(local_size_x=4) in;\n'
             +'layout(std430,binding=1) buffer Data {float scale; uint count; vec4 v[];} d;\n'
-            +'void main(){uint i=gl_GlobalInvocationID.x;if(int(i)<d.v.length()){d.v[i]*=d.scale;}'
+            +'void main(){uint'
+                + ' i=gl_GlobalInvocationID.x;if(int(i)<d.v.length()){d.v[i]*=d.scale;}'
             +'atomicAdd(d.count,1u);}');
-        const p=link(cs);
-        assert.deepEqual(query('glGetShaderiv',cs,GL.COMPILE_STATUS),[1]);
-        assert.deepEqual(query('glGetProgramiv',p,GL.LINK_STATUS),[1]);
-        call('glUseProgram',p);
-        bytes.set(new TextEncoder().encode('Data\0'),5120);
-        const k=call('glGetProgramResourceIndex',p,GL.SHADER_STORAGE_BLOCK,5120);
-        assert.equal(k,0);
-        words.set([0x930b,0x930a],2048); // REFERENCED_BY_COMPUTE and FRAGMENT
-        call('glGetProgramResourceiv',p,GL.SHADER_STORAGE_BLOCK,k,2,8192,2,0,4096);
-        assert.deepEqual([...words.slice(1024,1026)],[1,0]);
-        call('glDeleteShader',cs);
-        call('glDeleteProgram',p);
-        const I=GL.DISPATCH_INDIRECT_BUFFER;
-        call('glGenBuffers',1,4096);
-        call('glBindBuffer',I,words[1024]);
-        words.set([1,1,1],2048);
-        call('glBufferData',I,12,8192,GL.DYNAMIC_DRAW);
-        assert.ok(call('glMapBufferRange',I,0,12,GL.MAP_WRITE_BIT));
-        assert.equal(call('glGetError'),0);
-        call('glDispatchComputeIndirect',0);
-        assert.equal(call('glGetError'),GL.INVALID_OPERATION);
-        call('glUnmapBuffer',I);
-        assert.equal(call('glGetError'),0);
-        call('glUseProgram',0);
+        const p = link(cs);
+        assert.deepEqual(query('glGetShaderiv', cs, GL.COMPILE_STATUS), [1]);
+        assert.deepEqual(query('glGetProgramiv', p, GL.LINK_STATUS), [1]);
+        call('glUseProgram', p);
+        bytes.set(new TextEncoder().encode('Data\0'), 5120);
+        const k = call('glGetProgramResourceIndex', p, GL.SHADER_STORAGE_BLOCK, 5120);
+        assert.equal(k, 0);
+        words.set([0x930b, 0x930a], 2048); // REFERENCED_BY_COMPUTE and FRAGMENT
+        call('glGetProgramResourceiv', p, GL.SHADER_STORAGE_BLOCK, k, 2, 8192, 2, 0, 4096);
+        assert.deepEqual([...words.slice(1024, 1026)], [1, 0]);
+        call('glDeleteShader', cs);
+        call('glDeleteProgram', p);
+        const V = GL.DISPATCH_INDIRECT_BUFFER;
+        call('glGenBuffers', 1, 4096);
+        call('glBindBuffer', V, words[1024]);
+        words.set([1, 1, 1], 2048);
+        call('glBufferData', V, 12, 8192, GL.DYNAMIC_DRAW);
+        assert.ok(call('glMapBufferRange', V, 0, 12, GL.MAP_WRITE_BIT));
+        assert.equal(call('glGetError'), 0);
+        call('glDispatchComputeIndirect', 0);
+        assert.equal(call('glGetError'), GL.INVALID_OPERATION);
+        call('glUnmapBuffer', V);
+        assert.equal(call('glGetError'), 0);
+        call('glUseProgram', 0);
     }
 });
 
-test('compute dispatch asks the worker once for each exact SSBO read and retries CPU writes',async t=>{
-    const contexts=await libraries(t);
-    const client=contexts[2];
-    const {words,query,compile,link}=computeHandles(client);
-    const {call,bytes,fake}=client;
-    const cs=compile('#version 430\nlayout(local_size_x=4) in;\n'
+test('compute dispatch asks the worker once for each exact SSBO read and retries CPU writes',
+    async t=>{
+        const contexts = await libraries(t);
+        const client = contexts[2];
+        const { words, query, compile, link } = computeHandles(client);
+        const { call, bytes, fake } = client;
+        const cs = compile('#version 430\nlayout(local_size_x=4) in;\n'
         +'layout(std430,binding=1) buffer Data { uint ids[]; } d;\n'
         +'void main(){uint i=gl_GlobalInvocationID.x;d.ids[i]=i+1u;}');
-    const p=link(cs);
-    assert.deepEqual(query('glGetProgramiv',p,GL.LINK_STATUS),[1]);
-    call('glUseProgram',p);
-    const S=GL.SHADER_STORAGE_BUFFER;
-    call('glGenBuffers',1,4096);
-    const id=words[1024];
-    call('glBindBuffer',S,id);
-    call('glBufferData',S,160000,0,GL.DYNAMIC_DRAW);
-    call('glBindBufferBase',S,1,id);
-    call('glDispatchCompute',2,1,1);
-    call('glMemoryBarrier',0x200);
-    const sizes=()=>fake.of('createBuffer').filter(c=>c.descriptor.usage===9)
-        .map(c=>c.descriptor.size);
-    await call('glGetBufferSubData',S,3,32,8192);
-    assert.deepEqual(sizes(),[36]);
-    await call('glGetNamedBufferSubData',id,159997,3,8192);
-    assert.deepEqual(sizes(),[36,4]);
-    await call('glGetBufferSubDataARB',S,160000,0,8192);
-    assert.equal(call('glGetError'),0);
-    await call('glGetBufferSubData',S,159999,2,8192);
-    assert.equal(call('glGetError'),GL.INVALID_VALUE);
-    assert.deepEqual(sizes(),[36,4]);
-    const pending=call('glGetBufferSubDataARB',S,7,5,8192);
-    bytes.fill(0x74,4096,4100);
-    call('glBufferSubData',S,8,4,4096);
-    await pending;
-    assert.equal(call('glGetError'),0);
-    assert.deepEqual(sizes(),[36,4,8,8]);
-    assert.deepEqual(fake.errors,[]);
-});
+        const p = link(cs);
+        assert.deepEqual(query('glGetProgramiv', p, GL.LINK_STATUS), [1]);
+        call('glUseProgram', p);
+        const S = GL.SHADER_STORAGE_BUFFER;
+        call('glGenBuffers', 1, 4096);
+        const id = words[1024];
+        call('glBindBuffer', S, id);
+        call('glBufferData', S, 160000, 0, GL.DYNAMIC_DRAW);
+        call('glBindBufferBase', S, 1, id);
+        call('glDispatchCompute', 2, 1, 1);
+        call('glMemoryBarrier', 0x200);
+        const sizes = ()=>fake.of('createBuffer').filter(c=>c.descriptor.usage===9)
+            .map(c=>c.descriptor.size);
+        await call('glGetBufferSubData', S, 3, 32, 8192);
+        assert.deepEqual(sizes(), [36]);
+        await call('glGetNamedBufferSubData', id, 159997, 3, 8192);
+        assert.deepEqual(sizes(), [36, 4]);
+        await call('glGetBufferSubDataARB', S, 160000, 0, 8192);
+        assert.equal(call('glGetError'), 0);
+        await call('glGetBufferSubData', S, 159999, 2, 8192);
+        assert.equal(call('glGetError'), GL.INVALID_VALUE);
+        assert.deepEqual(sizes(), [36, 4]);
+        const pending = call('glGetBufferSubDataARB', S, 7, 5, 8192);
+        bytes.fill(0x74, 4096, 4100);
+        call('glBufferSubData', S, 8, 4, 4096);
+        await pending;
+        assert.equal(call('glGetError'), 0);
+        assert.deepEqual(sizes(), [36, 4, 8, 8]);
+        assert.deepEqual(fake.errors, []);
+    });
 
 // Wine opengl32 test_pbuffers. A WGL image is private RGBA, not an unpack
 // pointer, and the pbuffer outlives the context that drew its contents.
 test('WGL pbuffer textures survive a context switch and release the bound level', async t=>{
-    const {WGL}=await import('../src/layers/graphics/opengl/constants.js');
-    const clients=await libraries(t,undefined,[],{contextCount:2});
-    const hdc=0x900d;
-    for(const {call,bytes,fake} of clients.slice(1)){
-        const words=new Int32Array(bytes.buffer,bytes.byteOffset,bytes.byteLength/4);
-        const first=call('wglGetCurrentContext');
-        words.set([WGL.TEXTURE_FORMAT_ARB,WGL.TEXTURE_RGBA_ARB,WGL.TEXTURE_TARGET_ARB,
-            WGL.TEXTURE_2D_ARB,0],1024);
-        const pb=call('wglCreatePbufferARB',hdc,1,16,8,4096);
-        const dc=call('wglGetPbufferDCARB',pb);
+    const { WGL } = await import('../src/layers/graphics/opengl/constants.js');
+    const clients = await libraries(t, undefined, [], { contextCount: 2 });
+    const hdc = 0x900d;
+    for (const { call, bytes, fake } of clients.slice(1))
+    {
+        const words = new Int32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength/4);
+        const first = call('wglGetCurrentContext');
+        words.set([WGL.TEXTURE_FORMAT_ARB, WGL.TEXTURE_RGBA_ARB, WGL.TEXTURE_TARGET_ARB,
+            WGL.TEXTURE_2D_ARB, 0], 1024);
+        const pb = call('wglCreatePbufferARB', hdc, 1, 16, 8, 4096);
+        const dc = call('wglGetPbufferDCARB', pb);
         assert.ok(pb && dc);
-        const peer=call('wglCreateContext',dc);
-        assert.equal(call('wglMakeCurrent',dc,peer),1);
-        call('glClear',GL.COLOR_BUFFER_BIT);
-        assert.equal(call('wglMakeCurrent',hdc,first),1);
-        assert.equal(call('wglDeleteContext',peer),1);
-        call('glGenTextures',1,5120);
-        call('glBindTexture',GL.TEXTURE_2D,words[1280]);
-        const level=()=>{
-            call('glGetTexLevelParameteriv',GL.TEXTURE_2D,0,GL.TEXTURE_WIDTH,6144);
-            call('glGetTexLevelParameteriv',GL.TEXTURE_2D,0,GL.TEXTURE_HEIGHT,6148);
-            return [...words.subarray(1536,1538)];
+        const peer = call('wglCreateContext', dc);
+        assert.equal(call('wglMakeCurrent', dc, peer), 1);
+        call('glClear', GL.COLOR_BUFFER_BIT);
+        assert.equal(call('wglMakeCurrent', hdc, first), 1);
+        assert.equal(call('wglDeleteContext', peer), 1);
+        call('glGenTextures', 1, 5120);
+        call('glBindTexture', GL.TEXTURE_2D, words[1280]);
+        const level = ()=>{
+            call('glGetTexLevelParameteriv', GL.TEXTURE_2D, 0, GL.TEXTURE_WIDTH, 6144);
+            call('glGetTexLevelParameteriv', GL.TEXTURE_2D, 0, GL.TEXTURE_HEIGHT, 6148);
+            return [...words.subarray(1536, 1538)];
         };
-        call('glPixelStorei',GL.UNPACK_SKIP_PIXELS,7);
-        const front=WGL.FRONT_LEFT_ARB;
-        assert.equal(await call('wglBindTexImageARB',pb,front),1);
-        assert.deepEqual(level(),[16,8]);
-        assert.equal(await call('wglBindTexImageARB',pb,front),0);
-        assert.equal(call('wglReleaseTexImageARB',pb,front),1);
-        assert.deepEqual(level(),[0,0]);
-        assert.equal(call('glGetError'),0);
-        assert.equal(call('wglReleasePbufferDCARB',pb,dc),1);
-        assert.equal(call('wglDestroyPbufferARB',pb),1);
-        assert.equal(fake.of('createBuffer').filter(c=>c.descriptor.usage===9).length,1);
-        assert.deepEqual(fake.errors,[]);
+        call('glPixelStorei', GL.UNPACK_SKIP_PIXELS, 7);
+        const front = WGL.FRONT_LEFT_ARB;
+        assert.equal(await call('wglBindTexImageARB', pb, front), 1);
+        assert.deepEqual(level(), [16, 8]);
+        assert.equal(await call('wglBindTexImageARB', pb, front), 0);
+        assert.equal(call('wglReleaseTexImageARB', pb, front), 1);
+        assert.deepEqual(level(), [0, 0]);
+        assert.equal(call('glGetError'), 0);
+        assert.equal(call('wglReleasePbufferDCARB', pb, dc), 1);
+        assert.equal(call('wglDestroyPbufferARB', pb), 1);
+        assert.equal(fake.of('createBuffer').filter(c=>c.descriptor.usage===9).length, 1);
+        assert.deepEqual(fake.errors, []);
     }
 });
 
@@ -16769,7 +17195,7 @@ test('WGL read DC selects source image and Y origin without reallocating on each
         assert.ok(pb && dc);
         const peer = call('wglCreateContext', dc);
         assert.ok(peer);
-        const read = async ()=>{
+        const read = async()=>{
             await call('glReadPixels', 1, 2, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 8192);
             assert.equal(call('glGetError'), GL.NO_ERROR);
             return fake.of('copyTextureToBuffer').at(-1).source;
@@ -16822,7 +17248,7 @@ test('scalar texture reads use the right pack state and bound for each entry poi
         call('glPixelStorei', TEX.PACK_SKIP_IMAGES, 1);
         assert.equal(call('glGetError'), GL.NO_ERROR);
     }
-    const compare = async (name, args, size, error)=>{
+    const compare = async(name, args, size, error)=>{
         let reference;
         for (const { call, bytes } of contexts)
         {
@@ -16831,12 +17257,21 @@ test('scalar texture reads use the right pack state and bound for each entry poi
             await call(name, ...args, out);
             const label = name+' '+args.join('/');
             assert.equal(call('glGetError'), error, label);
-            if (reference) assert.deepEqual(range, reference, label);
-            else reference = range.slice();
+            if (reference)
+            {
+                assert.deepEqual(range, reference, label);
+            }
+            else
+            {
+                reference = range.slice();
+            }
         }
         assert.ok(reference.subarray(0, guard).every(b=>b === 0x99));
         assert.ok(reference.subarray(guard+size).every(b=>b === 0x99));
-        if (size) assert.equal(reference[guard], 0);
+        if (size)
+        {
+            assert.equal(reference[guard], 0);
+        }
     };
     for (const [type, unit] of [[GL.BYTE, 1], [GL.SHORT, 2], [GL.INT, 4], [TEX.HALF_FLOAT, 2],
         [GL.UNSIGNED_BYTE, 1], [GL.UNSIGNED_SHORT, 2], [GL.UNSIGNED_INT, 4], [GL.FLOAT, 4]])
@@ -16857,37 +17292,44 @@ test('scalar texture reads use the right pack state and bound for each entry poi
     }
 });
 
-test('integer texture reads clamp signed bytes and reject invalid layouts before GPU work', async t=>{
-    const clients = await libraries(t);
-    const target = GL.TEXTURE_2D;
-    const input = 0x2000, out = 0x3001;
-    for (const { call, bytes, fake } of clients)
-    {
-        bytes.set([33, 99, 128, 255], input);
-        call('glBindTexture', target, 1);
-        call('glTexImage2D', target, 0, TEX.RGBA8UI, 1, 1, 0, TEX.RGBA_INTEGER,
-            GL.UNSIGNED_BYTE, input);
-        assert.equal(call('glGetError'), GL.NO_ERROR);
-        const read = async (format, type, expected)=>{
-            const copies = fake?.count('copyTextureToBuffer');
-            bytes.fill(0x99, out-1, out+17);
-            await call('glGetTextureImage', 1, 0, format, type, 16, out);
-            assert.equal(call('glGetError'), expected ? GL.NO_ERROR : GL.INVALID_OPERATION);
-            const image = new Uint8Array(18).fill(0x99);
-            if (expected) image.set(expected, 1);
-            else assert.equal(fake?.count('copyTextureToBuffer'), copies);
-            assert.deepEqual(bytes.slice(out-1, out+17), image);
-        };
-        await read(TEX.RGBA_INTEGER, GL.BYTE, [33, 99, 127, 127]);
-        call('glPixelStorei', GL.PACK_SWAP_BYTES, 1);
-        await read(TEX.RGBA_INTEGER, GL.SHORT, [0, 33, 0, 99, 0, 128, 0, 255]);
-        await read(TEX.RGBA_INTEGER, TEX.HALF_FLOAT, null);
-        await read(GL.RGBA, GL.BYTE, null);
-        call('glPixelStorei', TEX.PACK_SKIP_IMAGES, 1);
-        call('glPixelStorei', TEX.PACK_IMAGE_HEIGHT, 0x7fffffff);
-        await read(TEX.RGBA_INTEGER, GL.INT, null);
-    }
-});
+test('integer texture reads clamp signed bytes and reject invalid layouts before GPU work',
+    async t=>{
+        const clients = await libraries(t);
+        const target = GL.TEXTURE_2D;
+        const input = 0x2000, out = 0x3001;
+        for (const { call, bytes, fake } of clients)
+        {
+            bytes.set([33, 99, 128, 255], input);
+            call('glBindTexture', target, 1);
+            call('glTexImage2D', target, 0, TEX.RGBA8UI, 1, 1, 0, TEX.RGBA_INTEGER,
+                GL.UNSIGNED_BYTE, input);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            const read = async(format, type, expected)=>{
+                const copies = fake?.count('copyTextureToBuffer');
+                bytes.fill(0x99, out-1, out+17);
+                await call('glGetTextureImage', 1, 0, format, type, 16, out);
+                assert.equal(call('glGetError'), expected ? GL.NO_ERROR : GL.INVALID_OPERATION);
+                const image = new Uint8Array(18).fill(0x99);
+                if (expected)
+                {
+                    image.set(expected, 1);
+                }
+                else
+                {
+                    assert.equal(fake?.count('copyTextureToBuffer'), copies);
+                }
+                assert.deepEqual(bytes.slice(out-1, out+17), image);
+            };
+            await read(TEX.RGBA_INTEGER, GL.BYTE, [33, 99, 127, 127]);
+            call('glPixelStorei', GL.PACK_SWAP_BYTES, 1);
+            await read(TEX.RGBA_INTEGER, GL.SHORT, [0, 33, 0, 99, 0, 128, 0, 255]);
+            await read(TEX.RGBA_INTEGER, TEX.HALF_FLOAT, null);
+            await read(GL.RGBA, GL.BYTE, null);
+            call('glPixelStorei', TEX.PACK_SKIP_IMAGES, 1);
+            call('glPixelStorei', TEX.PACK_IMAGE_HEIGHT, 0x7fffffff);
+            await read(TEX.RGBA_INTEGER, GL.INT, null);
+        }
+    });
 
 test('half float texture uploads convert each component after row and image skips', async t=>{
     const contexts = await libraries(t);
@@ -16929,13 +17371,13 @@ test('half float texture uploads convert each component after row and image skip
 test('packed float texture uploads decode independent and shared exponents', async t=>{
     const contexts = await libraries(t);
     const input = 0x2001, out = 0x4000, target = GL.TEXTURE_2D;
-    const small = (r,g,b)=>r | g<<11 | b<<22;
-    const shared = (r,g,b,e)=>r | g<<9 | b<<18 | e<<27;
+    const small = (r, g, b)=>r | g<<11 | b<<22;
+    const shared = (r, g, b, e)=>r | g<<9 | b<<18 | e<<27;
     const layouts = [
-        [0x8c3b, [small(0x380,0x3c0,0x1a0), small(0x7c0,0x300,0x3f0),
-            small(0x3a0,0x380,0), small(0x400,1,0x1c0)]],
-        [0x8c3e, [shared(128,256,64,16), shared(511,16,0,17),
-            shared(384,256,0,15), shared(256,0,128,16)]],
+        [0x8c3b, [small(0x380, 0x3c0, 0x1a0), small(0x7c0, 0x300, 0x3f0),
+            small(0x3a0, 0x380, 0), small(0x400, 1, 0x1c0)]],
+        [0x8c3e, [shared(128, 256, 64, 16), shared(511, 16, 0, 17),
+            shared(384, 256, 0, 15), shared(256, 0, 128, 16)]],
     ];
     for (const { call, bytes } of contexts)
     {
@@ -16943,28 +17385,32 @@ test('packed float texture uploads decode independent and shared exponents', asy
         const setup = [[GL.UNPACK_ALIGNMENT, 8], [GL.UNPACK_ROW_LENGTH, 3],
             [GL.UNPACK_SKIP_PIXELS, 1], [GL.UNPACK_SKIP_ROWS, 1],
             [TEX.UNPACK_IMAGE_HEIGHT, 3], [TEX.UNPACK_SKIP_IMAGES, 1]];
-        for (const [p,v] of setup) call('glPixelStorei', p, v);
+        for (const [p, v] of setup) call('glPixelStorei', p, v);
         call('glBindTexture', target, 1);
-        for (const [type, source] of layouts) for (const swap of [0, 1])
+        for (const [type, source] of layouts)
         {
-            call('glPixelStorei', GL.UNPACK_SWAP_BYTES, swap);
-            bytes.fill(0, input, input+512);
-            const first = 4*16 + 4;
-            source.forEach((v,i)=>words.setUint32(first+(i>>1)*16+(i&1)*4, v, !swap));
-            call('glTexImage2D', target, 0, GL.RGBA, 2, 2, 0, GL.RGB, type, input);
-            assert.equal(call('glGetError'), GL.NO_ERROR);
-            const check = async expected=>{
-                bytes.fill(0x99, out-1, out+17);
-                await call('glGetTextureImage', 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, 16, out);
+            for (const swap of [0, 1])
+            {
+                call('glPixelStorei', GL.UNPACK_SWAP_BYTES, swap);
+                bytes.fill(0, input, input+512);
+                const first = 4*16 + 4;
+                source.forEach((v, i)=>words.setUint32(first+(i>>1)*16+(i&1)*4, v, !swap));
+                call('glTexImage2D', target, 0, GL.RGBA, 2, 2, 0, GL.RGB, type, input);
                 assert.equal(call('glGetError'), GL.NO_ERROR);
-                assert.deepEqual([...bytes.subarray(out-1, out+17)], [0x99, ...expected, 0x99]);
-            };
-            const expected = [128, 255, 64, 255, 255, 32, 0, 255, 191, 128, 0, 255, 255, 0, 128, 255];
-            await check(expected);
-            call('glTexSubImage2D', target, 0, 1, 1, 1, 1, GL.RGB, type, input);
-            assert.equal(call('glGetError'), GL.NO_ERROR);
-            expected.splice(12, 4, ...expected.slice(0, 4));
-            await check(expected);
+                const check = async expected=>{
+                    bytes.fill(0x99, out-1, out+17);
+                    await call('glGetTextureImage', 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, 16, out);
+                    assert.equal(call('glGetError'), GL.NO_ERROR);
+                    assert.deepEqual([...bytes.subarray(out-1, out+17)], [0x99, ...expected, 0x99]);
+                };
+                const expected =
+                [128, 255, 64, 255, 255, 32, 0, 255, 191, 128, 0, 255, 255, 0, 128, 255];
+                await check(expected);
+                call('glTexSubImage2D', target, 0, 1, 1, 1, 1, GL.RGB, type, input);
+                assert.equal(call('glGetError'), GL.NO_ERROR);
+                expected.splice(12, 4, ...expected.slice(0, 4));
+                await check(expected);
+            }
         }
     }
 });
@@ -16995,14 +17441,14 @@ test('guest GL command rings drain through a real TEB before host reads', async 
     };
     ram.set(commands, ring>>2);
     ram[(block+SHADOW.COMMAND_HEAD)>>2] = 4*commands.length;
-    assert.deepEqual(read(), [2,3,5,6,17]);
+    assert.deepEqual(read(), [2, 3, 5, 6, 17]);
     assert.equal(ctx.stats().calls, 2);
-    assert.deepEqual(read(), [2,3,5,6,17]);
+    assert.deepEqual(read(), [2, 3, 5, 6, 17]);
     assert.equal(ctx.stats().calls, 2);
     const raw = Uint32Array.from(record('glViewport', 7, 8, 9, 10));
     assert.equal(playRing(ctx, new Uint8Array(raw.buffer), 0,
         { kept: 0, handed: 0, written: 0 }), 1);
-    assert.deepEqual(read(), [7,8,9,10,17]);
+    assert.deepEqual(read(), [7, 8, 9, 10, 17]);
     assert.equal(ctx.stats().stagedBytes, 4*commands.length+raw.byteLength);
 });
 
@@ -17019,8 +17465,8 @@ test('guest GL command rings publish texture slots and stack depths in GL_BOUND 
     const block = ram[(teb + TEB_GL_CONTEXT) >> 2];
     assert.ok(block);
     const get = offset=>ram[(block+offset)>>2];
-    const slots = [[0,0xde1],[1,0x8513],[2,0x806f],[3,0xde0],[5,0x8c1a],
-        [7,0x9009],[8,0x8c2a],[9,0x9100],[10,0x9102]];
+    const slots = [[0, 0xde1], [1, 0x8513], [2, 0x806f], [3, 0xde0], [5, 0x8c1a],
+        [7, 0x9009], [8, 0x8c2a], [9, 0x9100], [10, 0x9102]];
     const unit = 15;
     call('glPushMatrix');
     call('glPushMatrix');
@@ -17034,10 +17480,10 @@ test('guest GL command rings publish texture slots and stack depths in GL_BOUND 
     assert.equal(get(GL_BOUND.PROJECTION_DEPTH), 1);
     assert.equal(get(GL_BOUND.TEXTURE_DEPTHS+unit*4), 1);
     call('glGenTextures', slots.length, 256);
-    slots.forEach(([,target],i)=>call('glBindTexture', target, ram[64+i]));
+    slots.forEach(([, target], i)=>call('glBindTexture', target, ram[64+i]));
     assert.equal(call('glGetError'), GL.NO_ERROR);
     const location = k=>get(GL_BOUND.TEXTURES+4*(GL_UNIT_WORDS*unit+k));
-    slots.forEach(([k],i)=>assert.equal(location(k), ram[64+i]));
+    slots.forEach(([k], i)=>assert.equal(location(k), ram[64+i]));
     call('glDeleteTextures', slots.length, 256);
     slots.forEach(([k])=>assert.equal(location(k), 0));
     call('glPopMatrix');
@@ -17049,8 +17495,8 @@ test('list snapshots retain array draws after guest and GL buffers change', asyn
     for (const { call, bytes, worker, fake } of contexts)
     {
         const vertex = new Float32Array(bytes.buffer, bytes.byteOffset+0x1000, 6);
-        vertex.set([-1,-1, 1,-1, 0,1]);
-        bytes.set([0,1,2], 0x2000);
+        vertex.set([-1, -1, 1, -1, 0, 1]);
+        bytes.set([0, 1, 2], 0x2000);
         call('glVertexPointer', 2, GL.FLOAT, 0, 0x1000);
         call('glEnableClientState', GL.VERTEX_ARRAY);
         call('glNewList', 1, GL.COMPILE);
@@ -17068,17 +17514,26 @@ test('list snapshots retain array draws after guest and GL buffers change', asyn
         call('glEndList');
         assert.equal(call('glGetError'), GL.NO_ERROR);
         call('glDisableClientState', GL.VERTEX_ARRAY);
-        new Uint32Array(bytes.buffer, bytes.byteOffset+0x3000, 2).set([1,2]);
+        new Uint32Array(bytes.buffer, bytes.byteOffset+0x3000, 2).set([1, 2]);
         call('glDeleteBuffers', 2, 0x3000);
         vertex.fill(0);
         bytes.fill(0, 0x2000, 0x2003);
         call('glFlush');
-        if (fake) assert.equal(fake.count('draw')+fake.count('drawIndexed'), 0);
+        if (fake)
+        {
+            assert.equal(fake.count('draw')+fake.count('drawIndexed'), 0);
+        }
         call('glCallList', 1);
         call('glCallList', 2);
         call('glDeleteLists', 1, 2);
-        if (worker) await call('wglSwapBuffers', 0x900d);
-        else call('glFlush');
+        if (worker)
+        {
+            await call('wglSwapBuffers', 0x900d);
+        }
+        else
+        {
+            call('glFlush');
+        }
         assert.equal(call('glGetError'), GL.NO_ERROR);
         if (fake)
         {
@@ -17093,7 +17548,7 @@ test('list snapshots keep glArrayElement values and apply current colour at repl
     const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
     for (const { call, bytes } of contexts)
     {
-        bytes.set([255,0,0,255, 0,255,0,255], 0x2000);
+        bytes.set([255, 0, 0, 255, 0, 255, 0, 255], 0x2000);
         call('glColorPointer', 4, GL.UNSIGNED_BYTE, 0, 0x2000);
         call('glEnableClientState', GL.COLOR_ARRAY);
         call('glNewList', 1, GL.COMPILE);
@@ -17106,13 +17561,13 @@ test('list snapshots keep glArrayElement values and apply current colour at repl
             return [...new Float32Array(bytes.buffer, bytes.byteOffset+0x3000, 4)];
         };
         assert.equal(call('glGetError'), GL.NO_ERROR);
-        assert.deepEqual(colour(), [1,1,1,1]);
+        assert.deepEqual(colour(), [1, 1, 1, 1]);
         call('glCallList', 1);
-        assert.deepEqual(colour(), [0,1,0,1]);
+        assert.deepEqual(colour(), [0, 1, 0, 1]);
         call('glDeleteLists', 1, 1);
         assert.equal(call('glGetError'), GL.NO_ERROR);
     }
-    assert.deepEqual([...played.glGetFloatv(GL.CURRENT_COLOR)], [0,1,0,1]);
+    assert.deepEqual([...played.glGetFloatv(GL.CURRENT_COLOR)], [0, 1, 0, 1]);
 });
 test('texture list snapshots retain packed rows while the texture binding stays live', async t=>{
     const input = 0x2001, out = 0x4000, target = GL.TEXTURE_2D;

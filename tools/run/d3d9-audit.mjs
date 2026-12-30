@@ -36,11 +36,12 @@ const consumed = new Set(['SetVertexShader', 'SetPixelShader', 'SetVertexShaderC
 const drawNames = new Set(['DrawPrimitive', 'DrawIndexedPrimitive',
     'DrawPrimitiveUP', 'DrawIndexedPrimitiveUP']);
 
+/** @param {string} root @param {string} token */
 function device(root, token){
     const key = root + '/' + token;
     if (!devices.has(key))
     {
-        const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+        const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
         const memory = core.memory.buffer;
         devices.set(key, { core,
             counts: new Uint32Array(memory, core.audit_counts(), 256 + properties.length),
@@ -51,8 +52,12 @@ function device(root, token){
     return devices.get(key);
 }
 
-// Normalise individual state calls into a single record. The original objects
-// travel in their own list, just as on the command ring.
+/**
+ * Normalise individual state calls into a single record. The original objects
+ * travel in their own list, just as on the command ring.
+ *
+ * @param {any} target @param {string} name @param {any} args
+ */
 function single(target, name, args){
     const { words, ids, core } = target;
     words[0] = commandSlot(name);
@@ -87,6 +92,7 @@ function single(target, name, args){
         throw new Error('Invalid direct call ' + name);
     }
 }
+/** @param {any} root @param {any} call */
 function inspect(root, call){
     if (call.op !== OP.CALL)
     {
@@ -138,16 +144,18 @@ for await (const r of captureRecords(chunks))
     }
     if (r.kind === CAPTURE.CALLS)
     {
-        readers.get(r.root).read(r.buffer, call=>inspect(r.root, call));
+        readers.get(r.root).read(r.buffer, (/** @type {any} */ call)=>inspect(r.root, call));
         counters.batches++;
-        counters.presents += r.presents;
+        counters.presents += /** @type {any} */ (r.presents);
     }
     if (r.kind === CAPTURE.CLOSE)
     {
         counters.complete = true;
     }
 }
+/** @type {any} */
 const totals = {};
+/** @type {any} */
 const ring = {};
 for (const { counts } of devices.values())
 {
@@ -173,7 +181,8 @@ const entries = Object.entries(ring);
 const stageRecords = entries.filter(([name])=>consumed.has(name));
 const countedOnly = entries.filter(([name])=>!consumed.has(name) && !drawNames.has(name));
 const observedDraws = entries.filter(([name])=>drawNames.has(name));
-const total = pairs=>pairs.reduce((n, [, count])=>n + count, 0);
+/** @param {any} pairs */
+const total = pairs=>pairs.reduce((/** @type {any} */ n, /** @type {any} */ [, count])=>n + count, 0);
 if (total(entries) !== counters.ringRecords || !devices.size)
 {
     throw new Error('Mismatched or missing command records');

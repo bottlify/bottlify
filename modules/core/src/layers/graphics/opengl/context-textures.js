@@ -612,6 +612,8 @@ export function installTextureCalls(context, kernel){
         (_, count)=>Object.freeze(activeEntries.slice(0, count)));
     /** The coordinates a call gives one by one, for `setTexCoord` to read. */
     const GIVEN = new Float64Array(4);
+    /** Room for coordinates saved, not in use. @type {Float64Array[]} */
+    const spareCoordinates = [];
     /** The current texture coordinates, per unit. */
     const texCoords = Array.from({ length: TEXTURE_UNITS }, ()=>Float64Array.of(0, 0, 0, 1));
     /**
@@ -862,16 +864,50 @@ export function installTextureCalls(context, kernel){
                 : kernel.shareGroup().textures.objects.get(name) ?? null;
         },
 
+        /**
+         * The current coordinates of every unit, which glPushAttrib(GL_CURRENT_BIT) keeps, four
+         * numbers a unit; given back to be filled again (`restoreCoordinates`).
+         *
+         * @param {number} mask
+         */
+        saveCoordinates(mask){
+            if ((mask & GL.CURRENT_BIT) === 0)
+            {
+                return null;
+            }
+            const kept = spareCoordinates.pop() ?? new Float64Array(TEXTURE_UNITS * 4);
+            for (let at = 0; at < kept.length; at++)
+            {
+                kept[at] = texCoords[at >> 2][at & 3];
+            }
+            return kept;
+        },
+
+        /** @param {Float64Array | null} kept */
+        restoreCoordinates(kept){
+            if (kept === null)
+            {
+                return;
+            }
+            for (let unit = 0; unit < TEXTURE_UNITS; unit++)
+            {
+                for (let k = 0; k < 4; k++)
+                {
+                    GIVEN[k] = kept[unit * 4 + k];
+                }
+                kernel.side.setTexCoord(unit, GIVEN);
+            }
+            spareCoordinates.push(kept);
+        },
+
         /** @param {number} mask @returns {any} */
         saveServerTextures(mask){
-            // glGet* and the renderer read these live arrays directly.
-            const coordinates = mask & GL.CURRENT_BIT ? texCoords.map(v=>[...v]) : null;
             if ((mask & (GL.TEXTURE_BIT | GL.ENABLE_BIT)) === 0)
             {
-                return coordinates ? { coordinates } : null;
+                return null;
             }
             return {
-                active, coordinates,
+                active,
                 units: units.map(unit=>({
                     enabled: new Map(unit.enabled),
                     bindings: new Map(unit.bindings),
@@ -887,17 +923,6 @@ export function installTextureCalls(context, kernel){
         /** @param {number} mask @param {any} saved */
         restoreServerTextures(mask, saved){
             if (!saved)
-            {
-                return;
-            }
-            if (saved.coordinates)
-            {
-                for (let unit = 0; unit < texCoords.length; unit++)
-                {
-                    kernel.side.setTexCoord(unit, saved.coordinates[unit]);
-                }
-            }
-            if (!saved.units)
             {
                 return;
             }

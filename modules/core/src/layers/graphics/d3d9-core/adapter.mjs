@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { utf8 } from '../../../system/text.js';
 import { KeptCommands } from './kept-commands.mjs';
 import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
@@ -17,6 +18,7 @@ const elementFormats = ['float32', 'float32x2', 'float32x3', 'float32x4', 'unorm
     'unorm16x2', 'unorm16x4', null, null, 'float16x2', 'float16x4'];
 /** Synchronous WebGPU imports of the standalone Rust device. No D3D command interpretation. */
 const topology = ['line-list', 'line-strip', 'triangle-list', 'triangle-strip'];
+/** @type {any} */
 const format = [undefined, 'uint16', 'uint32'];
 const stencilOps = [null, 'keep', 'zero', 'replace', 'increment-clamp', 'decrement-clamp',
     'invert', 'increment-wrap', 'decrement-wrap'];
@@ -28,16 +30,23 @@ const factor = [undefined, 'zero', 'one', 'src', 'one-minus-src', 'src-alpha',
     'one-minus-src-alpha', 'dst-alpha', 'one-minus-dst-alpha', 'dst', 'one-minus-dst',
     'src-alpha-saturated', null, null, 'constant', 'one-minus-constant'];
 
+/** @param {any} device @param {any} wasm @param {number} width @param {number} height */
 export async function createProbe(device, wasm, width, height){
     return createProbeSync(device, await WebAssembly.compile(wasm), width, height);
 }
 
-export function createProbeSync(device, compiledModule, width, height, options = {}){
+/**
+ * @param {any} device @param {WebAssembly.Module} compiledModule @param {number} width
+ * @param {number} height
+ */
+export function createProbeSync(device, compiledModule, width, height,
+    /** @type {any} */ options = {})
+{
     const instance = new WebAssembly.Instance(compiledModule, { gpu: {
         upload, clear, draw, submit, stretch, clear_rect: clearRect,
         make_buffer: makeBuffer, write_buffer: writeBuffer,
         read_buffer: readBuffer, drop_buffer: dropBuffer } });
-    const core = instance.exports;
+    const core = /** @type {any} */ (instance.exports);
     if (core.reset(width, height) !== 0)
     {
         throw new RangeError('Bad D3D9 probe extent');
@@ -54,15 +63,25 @@ export function createProbeSync(device, compiledModule, width, height, options =
         front: Infinity, back: -Infinity };
     const whole = { left: 0, top: 0, right: Infinity, bottom: Infinity };
     let dirtyWords = new Float64Array(core.memory.buffer);
-    function mergeDirty(w, h, depth, faces, face, level, held, area){
+    /**
+     * @param {number} w @param {number} h @param {any} depth @param {any} faces
+     * @param {number} side @param {number} level @param {any} held @param {any} area
+     */
+    function mergeDirty(w, h, depth, faces, side, level, held, area){
         const prev = typeof held === 'symbol' ? whole : held ?? empty;
         const part = area ?? empty;
-        const ptr = core.merge_dirty(w, h, depth, faces, face, level, +(area != null),
+        const ptr = core.merge_dirty(w, h, depth, faces, side, level, +(area != null),
             part.left, part.top, part.right, part.bottom, depth ? part.front : 0,
             depth ? part.back : 0, prev.left, prev.top, prev.right, prev.bottom,
             depth ? prev.front : 0, depth ? prev.back : 0);
-        if (!ptr) return null;
-        if (ptr === 1) return held;
+        if (!ptr)
+        {
+            return null;
+        }
+        if (ptr === 1)
+        {
+            return held;
+        }
         const at = ptr / 8;
         const mark = held ?? {};
         mark.left = dirtyWords[at];
@@ -81,12 +100,14 @@ export function createProbeSync(device, compiledModule, width, height, options =
     let list = new Uint32Array(core.memory.buffer, objectStart, objectCapacity);
     // Keep the variable-length combiner loop out of ordinary shader modules.
     // Software drivers can spend seconds compiling even a never-taken branch.
-    const manyFixed = { code: new TextDecoder().decode(
+    const manyFixed = { code: utf8.decode(
         new Uint8Array(core.memory.buffer, core.shader(), core.shader_size())) };
     // Additional texture reads introduce extra varyings and uniforms. Compile
     // them only for the 3..8-read pipeline, even on long register-only chains.
-    const chainedFixed = { code: manyFixed.code.replaceAll(/^\/\/ @many\n.*?^\/\/ @end-many\n/gms, '') };
-    const fixedCode = chainedFixed.code.replaceAll(/^\/\/ @long-chain\n.*?^\/\/ @end-chain\n/gms, '');
+    const chainedFixed =
+        { code: manyFixed.code.replaceAll(/^\/\/ @many\n.*?^\/\/ @end-many\n/gms, '') };
+    const fixedCode =
+        chainedFixed.code.replaceAll(/^\/\/ @long-chain\n.*?^\/\/ @end-chain\n/gms, '');
     const module = device.createShaderModule({ code: fixedCode });
     let flatModule;
     core.lazy_buffers(Number(Boolean(options.readBuffer)));
@@ -97,6 +118,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
     const newDepth = ()=>device.createTexture({ format: defaultZ, size: [width, height],
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
             | GPUTextureUsage.COPY_DST });
+    /** @param {any} z */
     const hasStencil = z=>z?.gpu.format === 'depth24plus-stencil8';
     let texture = newColor(), depth = newDepth();
     let state = new Uint32Array(core.memory.buffer);
@@ -117,6 +139,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
     const layout = device.createPipelineLayout({ bindGroupLayouts: [groupLayout] });
     const group = device.createBindGroup({ layout: groupLayout,
         entries: [{ binding: 0, resource: { buffer: arena, size: fixedBytes } }] });
+    /** @param {any} visibility @param {number} size */
     const registers = (visibility, size)=>{
         const bind = device.createBindGroupLayout({ entries: [{ binding: 0, visibility,
             buffer: { hasDynamicOffset: true, minBindingSize: size } }] });
@@ -126,20 +149,30 @@ export function createProbeSync(device, compiledModule, width, height, options =
     };
     const vertex = registers(GPUShaderStage.VERTEX, vsBytes);
     const pixel = registers(GPUShaderStage.FRAGMENT, (225 + 20 + 2) * 16);
+    /** @type {any} */
     let mixedLayout;
     const programLayout = device.createPipelineLayout({
         bindGroupLayouts: [vertex.bind, pixel.bind] });
     const offsets = new Uint32Array(1);
     const pipelines = new Map();
     const resources = [arena];
-    let zeroPoint, zeroStream;
+    /** @type {any} */
+    let zeroPoint;
+    /** @type {any} */
+    let zeroStream;
     // Runs can share an encoder and an upload. Each run gets disjoint
     // offsets until submission. A new write to a consumed vertex/index
     // buffer must stay behind every draw that uses the previous contents.
+    /** @type {any} */
     const packed = options.batchSubmits ? new Uint8Array(input.byteLength * 2) : null;
+    /** @type {any} */
     const packedWords = packed && new Uint32Array(packed.buffer);
-    // Small uniforms and vertex updates arrive dozens of times a frame.
-    // Preserve all bits, including NaNs, without allocating a view per packet.
+    /**
+     * Small uniforms and vertex updates arrive dozens of times a frame.
+     * Preserve all bits, including NaNs, without allocating a view per packet.
+     *
+     * @param {number} ptr @param {number} bytes @param {number} dest
+     */
     function pack(ptr, bytes, dest){
         if (bytes <= 4096 && !((ptr | bytes | dest) & 3)
             && ptr + bytes <= state.byteLength)
@@ -153,15 +186,20 @@ export function createProbeSync(device, compiledModule, width, height, options =
     }
     const staged = new Uint32Array(4097), renamed = new Uint32Array(4097);
     const consumed = new Uint32Array(4097), readEnd = new Uint32Array(4097);
-    // Non-indexed draws read a known prefix of each stream. Later appends
-    // can go before this submission if every earlier draw ends below them.
-    // Unknown ranges and ordered copies fence the entire buffer.
+    /**
+     * Non-indexed draws read a known prefix of each stream. Later appends
+     * can go before this submission if every earlier draw ends below them.
+     * Unknown ranges and ordered copies fence the entire buffer.
+     *
+     * @param {number} slot @param {number} end
+     */
     function consume(slot, end){
         const high = Math.min(end, 0xffffffff);
         readEnd[slot] = consumed[slot] === serial ? Math.max(readEnd[slot], high) : high;
         consumed[slot] = serial;
     }
     let used = 0, baseOffset = 0, serial = 1;
+    /** @type {any} */
     const stats = { passes: 0, programmable: 0, draws: 0, uploads: 0, bytes: 0, submits: 0,
         shaderRequests: 0, shaderCreates: 0, shaderHits: 0, liveShaders: 0,
         pipelineCreates: 0, pipelineHits: 0, liveImages: 0, textureWrites: 0,
@@ -173,23 +211,35 @@ export function createProbeSync(device, compiledModule, width, height, options =
     const encoder = new KeptCommands(device);
     const ahead = new KeptCommands(device);
     const renames = new RenamedBuffers(device, stats, ahead);
+    /** @param {any} target */
     function writing(target, discard = false){
         const current = target?.gpu === texture;
         const kept = front.writing(target, discard, encoder);
-        if (current) texture = target.gpu;
+        if (current)
+        {
+            texture = target.gpu;
+        }
         return kept;
     }
+    /** @param {any} surface @param {boolean} [discard] */
     function written(surface, discard){
-        if (front.shows(surface)) finishPass();
-        if (writing(surface, discard)) images.markRead(surface);
+        if (front.shows(surface))
+        {
+            finishPass();
+        }
+        if (writing(surface, discard))
+        {
+            images.markRead(surface);
+        }
     }
     const drawState = passState(stats);
     const queries = queryAdapter(device, options);
-    const images = imageAdapter(device, core, stats, options, texture, depth, checked, word,
+    const images = imageAdapter(device, core, stats, options, texture, depth, checked, unsigned,
         drain, regenerate, ()=>{
             finishPass();
             return encoder;
         }, stageTexels);
+    /** @param {number} slot @param {any} bytes @param {any} index */
     function makeBuffer(slot, bytes, index){
         resources[slot] = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST
             | GPUBufferUsage.COPY_SRC | (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX) });
@@ -204,6 +254,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
     }
     const readStatus = { complete: false };
+    /**
+     * @param {number} id @param {number} address @param {number} offset @param {number} size
+     * @param {number} ptr @param {number} length @param {number} out
+     */
     function readBuffer(id, address, offset, size, ptr, length, out){
         readStatus.complete = false;
         const src = options.readBuffer(id >>> 0, address >>> 0, offset, size, core.memory.buffer,
@@ -214,8 +268,8 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         if (Number.isInteger(src.start) && Number.isInteger(src.end))
         {
-            state[out >>> 2] = word(src.start);
-            state[(out >>> 2) + 1] = word(src.end);
+            state[out >>> 2] = unsigned(src.start);
+            state[(out >>> 2) + 1] = unsigned(src.end);
             return readStatus.complete ? 3 : 1;
         }
         if (!(src instanceof Uint8Array) || src.byteLength !== size)
@@ -240,6 +294,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         stats.bufferBytes += appended;
         appended = 0;
     }
+    /** @param {number} slot @param {number} offset @param {number} ptr @param {number} bytes */
     function writeBuffer(slot, offset, ptr, bytes){
         if (appended && (slot !== appendSlot || offset !== appendOffset + appended
             || scratch + appended + bytes > packed.length))
@@ -291,7 +346,12 @@ export function createProbeSync(device, compiledModule, width, height, options =
         stats.bufferWrites++;
         stats.bufferBytes += bytes;
     }
-    // Arena offsets and dirty ranges are DWORD-aligned.
+    /**
+     * Arena offsets and dirty ranges are DWORD-aligned.
+     *
+     * @param {any} commands @param {number} slot @param {number} offset @param {number} ptr
+     * @param {number} bytes
+     */
     function stage(commands, slot, offset, ptr, bytes){
         pack(ptr, bytes, used);
         commands.copyBufferToBuffer(arena, used, resources[slot], offset, bytes);
@@ -299,24 +359,33 @@ export function createProbeSync(device, compiledModule, width, height, options =
         stats.stagedWrites++;
         stats.stagedBytes += bytes;
     }
-    // Texels for a level the kept draws read: a copy between two passes, its
-    // rows as wide apart as a copy takes them. Past the arena's room they have
-    // a buffer of their own: a run being drawn has its offsets in the arena,
-    // so nothing is submitted here.
-    function stageTexels(to, source, layout, size, rowBytes, rows){
+    /**
+     * Texels for a level the kept draws read: a copy between two passes, its
+     * rows as wide apart as a copy takes them. Past the arena's room they have
+     * a buffer of their own: a run being drawn has its offsets in the arena,
+     * so nothing is submitted here.
+     *
+     * @param {any} to @param {any} source @param {any} shape @param {number[]} size
+     * @param {number} rowBytes @param {number} rows
+     */
+    function stageTexels(to, source, shape, size, rowBytes, rows){
         const row = (rowBytes + 255) & ~255, layers = size[2] ?? 1, bytes = row * rows * layers;
         const fits = packed && ((used + 255) & ~255) + bytes <= packed.length;
         const own = fits ? null : device.createBuffer({ label: 'texels', size: bytes,
             usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
         const at = own ? 0 : (used + 255) & ~255;
-        if (!own) writeAppends();
-        const room = own ? new Uint8Array(own.getMappedRange()) : /** @type {Uint8Array} */ (packed);
+        if (!own)
+        {
+            writeAppends();
+        }
+        const room =
+            own ? new Uint8Array(own.getMappedRange()) : /** @type {Uint8Array} */ (packed);
         for (let z = 0; z < layers; z++)
         {
             for (let y = 0; y < rows; y++)
             {
-                const from = (layout.offset ?? 0)
-                    + (z * (layout.rowsPerImage ?? rows) + y) * layout.bytesPerRow;
+                const from = (shape.offset ?? 0)
+                    + (z * (shape.rowsPerImage ?? rows) + y) * shape.bytesPerRow;
                 room.set(source.subarray(from, from + rowBytes), at + (z * rows + y) * row);
             }
         }
@@ -335,17 +404,25 @@ export function createProbeSync(device, compiledModule, width, height, options =
         stats.stagedWrites++;
         stats.stagedBytes += bytes;
     }
-    // A buffer updated between two passes is copied from no more: the copy
-    // runs ahead of them.
+    /**
+     * A buffer updated between two passes is copied from no more: the copy
+     * runs ahead of them.
+     *
+     * @param {number} slot @param {number} offset @param {number} bytes
+     */
     function rename(slot, offset, bytes){
         const next = staged[slot] === serial ? null
             : renames.rename(resources[slot], offset, bytes);
-        if (!next) return false;
+        if (!next)
+        {
+            return false;
+        }
         renamed[slot] = bytes < next.size ? serial : 0;
         resources[slot] = next;
         consumed[slot] = 0;
         return true;
     }
+    /** @param {number} slot */
     function dropBuffer(slot){
         if (consumed[slot] === serial)
         {
@@ -359,8 +436,11 @@ export function createProbeSync(device, compiledModule, width, height, options =
         resources[slot] = null;
         stats.liveBuffers--;
     }
-    let pass, passDraws = 0;
+    let passDraws = 0;
+    /** @type {any} */
+    let pass;
     const paired = new WeakMap();
+    /** @param {any} vs @param {any} ps */
     function cacheFor(vs, ps){
         let byPixel = paired.get(vs);
         if (!byPixel)
@@ -374,11 +454,13 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         return cache;
     }
+    /** @param {number} bits */
     function stencilFace(bits){
         return bits ? { compare: compare[bits >> 12 & 15], failOp: stencilOps[bits & 15],
             depthFailOp: stencilOps[bits >> 4 & 15], passOp: stencilOps[bits >> 8 & 15] }
             : undefined;
     }
+    /** @param {number} bits @param {number} operation */
     function blendPart(bits, operation){
         const src = bits & 15;
         if (src === 12 || src === 13)
@@ -389,6 +471,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
             srcFactor: operation >= 4 ? 'one' : factor[bits & 15],
             dstFactor: operation >= 4 ? 'one' : factor[bits >> 4 & 15] };
     }
+    /**
+     * @param {number} key @param {any} stride @param {any} vs @param {any} ps
+     * @param {any} variantInfo @param {any} sampled @param {any} targets @param {number} at
+     */
     function pipeline(key, stride, vs, ps, variantInfo, sampled, targets, at){
         const cache = vs || ps ? cacheFor(vs ?? module, ps ?? module) : pipelines;
         const stencil = state[at + 56] && hasStencil(targets.z) ? state[at + 50] : 0;
@@ -443,7 +529,16 @@ export function createProbeSync(device, compiledModule, width, height, options =
             prior, stencil, stencilReadMask, stencilWriteMask, slope, operation,
             bias, clamp, separate, ccw, masks);
     }
-    // Keep descriptor callbacks and their captured locals off the hit path.
+    /**
+     * Keep descriptor callbacks and their captured locals off the hit path.
+     *
+     * @param {number} key @param {number} stride @param {any} vs @param {any} ps
+     * @param {any} variantInfo @param {any} sampled @param {any} targets @param {number} at
+     * @param {any} cache @param {any} prior @param {number} stencil
+     * @param {number} stencilReadMask @param {number} stencilWriteMask @param {number} slope
+     * @param {number} operation @param {number} bias @param {boolean} clamp
+     * @param {number} separate @param {number} ccw @param {number} masks
+     */
     function buildPipeline(key, stride, vs, ps, variantInfo, sampled, targets, at, cache,
         prior, stencil, stencilReadMask, stencilWriteMask, slope, operation,
         bias, clamp, separate, ccw, masks)
@@ -454,6 +549,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         const alpha = separate ? blendPart(separate, separate >> 8 & 15) : factors;
         const attributes = [{ shaderLocation: 0, offset: 0,
             format: screen ? 'float32x4' : 'float32x3' }];
+        /** @type {any} */
         const signature = !vs && (state[at + 109] & 0xffff4fbe);
         // XYZW occupies four floats. XYZB1..5 put one to five DWORDs
         // before NORMAL and the colors, even with packed indices.
@@ -486,9 +582,9 @@ export function createProbeSync(device, compiledModule, width, height, options =
         {
             attributes.push({ shaderLocation: attributes.length, offset, format: 'float32x2' });
         }
-        const stage = sampled?.fixed;
+        const which = sampled?.fixed;
         const mixed = !vs && !!ps;
-        const fixedStage = !vs && !!stage;
+        const fixedStage = !vs && !!which;
         const point = !vs && Boolean((key >>> 26 & 3));
         if ((fixedStage || mixed || point) && !variantInfo && key & 0x2000000)
         {
@@ -497,16 +593,16 @@ export function createProbeSync(device, compiledModule, width, height, options =
             {
                 const size = ((fvf >>> (16+2*i) & 3) + 1) & 3;
                 attributes.push({ shaderLocation: i < 2 ? 4+i : 5+i,
-                    offset, format: elementFormats[size] });
+                    offset, format: /** @type {string} */ (elementFormats[size]) });
                 offset += (size+1)*4;
             }
         }
         const baseEntry = vs ? 'vs_main' : normal ? plain ? 'plainNormal' : 'modelNormal'
             : plain ? screen ? 'screenPlain' : 'plain' : screen ? 'screen' : 'model';
-        const many = !!stage && state[at + 110] > 2;
+        const many = !!which && state[at + 110] > 2;
         const entryPoint = mixed ? 'fixedForPixel' : many && !vs ? 'texturedMany'
             : fixedStage || point ? 'textured'
-            : specular ? baseEntry + 'Spec' : baseEntry;
+                : specular ? baseEntry + 'Spec' : baseEntry;
         const buffers = [{ arrayStride: stride, stepMode: (key >>> 26 & 3) ? 'instance' : 'vertex',
             attributes: variantInfo?.attrs[0] ?? attributes }];
         if (variantInfo)
@@ -525,10 +621,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
             // resource for the next record, after any secondary streams.
             const first = buffers[0];
             const attrs = first.attributes;
-            first.attributes = attrs.filter(a=>a.offset < stride);
+            first.attributes = attrs.filter((/** @type {any} */ a)=>a.offset < stride);
             buffers.push({ arrayStride: stride, stepMode: first.stepMode,
-                attributes: attrs.filter(a=>a.offset >= stride)
-                    .map(a=>({ ...a, offset: a.offset - stride })) });
+                attributes: attrs.filter((/** @type {any} */ a)=>a.offset >= stride)
+                    .map((/** @type {any} */ a)=>({ ...a, offset: a.offset - stride })) });
         }
         if (fixedStage || mixed || point)
         {
@@ -537,7 +633,8 @@ export function createProbeSync(device, compiledModule, width, height, options =
             const attrs = buffers[0].attributes = buffers[0].attributes.slice();
             for (let loc = 1; loc <= 12; loc++)
             {
-                if (!buffers.some(b=>b.attributes.some(a=>a.shaderLocation === loc)))
+                if (!buffers.some(
+                    b=>b.attributes.some((/** @type {any} */ a)=>a.shaderLocation === loc)))
                 {
                     attrs.push({ shaderLocation: loc, offset: 0, format: 'float32' });
                 }
@@ -572,13 +669,14 @@ export function createProbeSync(device, compiledModule, width, height, options =
                 cullMode: face[key >> 5 & 3] },
             fragment: { module: nativeShader(ps ?? extended, flat, clip, shaderBias),
                 constants: shaderBias ? { biasUnits: bias, biasSlope: slope } : undefined,
-                entryPoint: stage || (ps ? 'ps_main' : !vs ? 'shade'
+                entryPoint: which || (ps ? 'ps_main' : !vs ? 'shade'
                     : variantInfo?.fog ? 'diffuseFog' : 'diffuse'),
-                targets: targets.colors.map((t, i)=>t && ({ format: t.gpu.format,
-                    writeMask: !(outputs & (1 << i)) ? 0
-                        : i ? masks >> ((i-1)*4) & 15 : key >> 12 & 15,
-                    blend: key >> 16 & 255
-                        ? { color: factors, alpha } : undefined })) },
+                targets: targets.colors.map(
+                    (/** @type {any} */ t, /** @type {number} */ i)=>t && ({ format: t.gpu.format,
+                        writeMask: !(outputs & (1 << i)) ? 0
+                            : i ? masks >> ((i-1)*4) & 15 : key >> 12 & 15,
+                        blend: key >> 16 & 255
+                            ? { color: factors, alpha } : undefined })) },
             depthStencil: targets.z ? { format: targets.z.gpu.format,
                 depthWriteEnabled: Boolean(key & 2048),
                 depthCompare: compare[key >> 7 & 15], depthBiasSlopeScale: shaderBias ? 0 : slope,
@@ -592,12 +690,14 @@ export function createProbeSync(device, compiledModule, width, height, options =
             targets: targets.signature,
             stencil, bias, clamp, separate, ccw, masks,
             readMask: stencilReadMask, writeMask: stencilWriteMask, slope, operation,
-            streams: variantInfo?.streams.map(stream=>state[at + 60 + (stream - 1) * 3]),
+            streams: variantInfo?.streams.map(
+                (/** @type {any} */ stream)=>state[at + 60 + (stream - 1) * 3]),
             layout: sampled?.layout, next: prior, pipeline: built });
         return built;
     }
     // A standalone UP draw can borrow more vertices than the command arena
     // holds. Only a validated draw reaches this callback.
+    /** @type {any} */
     let directUp;
     function uploadDirectVertices(){
         const { size, copy } = directUp;
@@ -609,10 +709,14 @@ export function createProbeSync(device, compiledModule, width, height, options =
         stats.bufferWrites++;
         stats.bufferBytes += size;
     }
+    /** @param {number} ptr @param {number} bytes @param {number} offset */
     function upload(ptr, bytes, offset){
         // Rust has validated the entire call. Copy before opening a pass or
         // writing the arena, so an unavailable guest span cannot leave a draw.
-        if (directUp) uploadDirectVertices();
+        if (directUp)
+        {
+            uploadDirectVertices();
+        }
         if (packed)
         {
             // Preserve alignment of every dynamic uniform, including for
@@ -637,6 +741,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         stats.bytes += bytes;
     }
     const cover = new Map();
+    /** @param {number} w @param {number} h @param {number} kind @param {number} slot */
     function temporary(w, h, kind, slot){
         const id = w + '/' + h + '/' + kind + '/' + slot;
         let item = cover.get(id);
@@ -651,9 +756,13 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         return item;
     }
-    // A draw writing its own INTZ input reads the depth from before the
-    // draw. Copy both aspects together, but bind only depth. Repeated slots
-    // share one copy. Keep the original group's entries immutable.
+    /**
+     * A draw writing its own INTZ input reads the depth from before the
+     * draw. Copy both aspects together, but bind only depth. Repeated slots
+     * share one copy. Keep the original group's entries immutable.
+     *
+     * @param {any} z @param {any} sampled
+     */
     function depthSnapshot(z, sampled){
         finishPass();
         const w = Math.max(1, z.gpu.width >> z.level);
@@ -664,8 +773,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
         const raw = sampled.rawDepth;
         if (raw.view !== view || raw.parent !== z.parent)
         {
-            const entries = raw.entries.map((entry, i)=>sampled.refs[i] === z.parent
-                ? { binding: entry.binding, resource: view } : entry);
+            const entries =
+                raw.entries.map(
+                    (/** @type {any} */ entry, /** @type {any} */ i)=>sampled.refs[i] === z.parent
+                        ? { binding: entry.binding, resource: view } : entry);
             raw.group = device.createBindGroup({ layout: raw.layout, entries });
             raw.view = view;
             raw.parent = z.parent;
@@ -679,6 +790,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         cover.clear();
     }
+    /** @param {any} targets */
     function resize(targets){
         const { colors, z } = targets;
         if (!colors.length || (colors.length === 1 && !z))
@@ -688,7 +800,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
         let w = 0, h = 0;
         for (const t of colors)
         {
-            if (!t) continue;
+            if (!t)
+            {
+                continue;
+            }
             w = Math.max(1, w, t.gpu.width >> (t.level ?? 0));
             h = Math.max(1, h, t.gpu.height >> (t.level ?? 0));
         }
@@ -711,13 +826,23 @@ export function createProbeSync(device, compiledModule, width, height, options =
         for (let i = 0; i < colors.length; i++)
         {
             const t = colors[i];
-            if (!t) continue;
+            if (!t)
+            {
+                continue;
+            }
             const cw = Math.max(1, t.gpu.width >> (t.level ?? 0));
             const ch = Math.max(1, t.gpu.height >> (t.level ?? 0));
-            if (cw === w && ch === h) continue;
+            if (cw === w && ch === h)
+            {
+                continue;
+            }
             stageColor(targets, i, w, h, cw, ch);
         }
     }
+    /**
+     * @param {any} targets @param {number} i @param {number} w @param {number} h
+     * @param {number} cw @param {number} ch
+     */
     function stageColor(targets, i, w, h, cw, ch){
         const t = targets.colors[i];
         const next = temporary(w, h, t.gpu.format, i);
@@ -731,17 +856,28 @@ export function createProbeSync(device, compiledModule, width, height, options =
             origin: [0, 0, t.face ?? 0] }, into: { texture: next.gpu }, size: [cw, ch] });
         targets.colors[i] = next;
     }
-    // A sampled texture cannot be writable in the same WebGPU pass. End the
-    // previous pass first, even if resize already staged this color. Its copy
-    // back supplies the preceding draw's pixels to the next texture read.
+    /**
+     * A sampled texture cannot be writable in the same WebGPU pass. End the
+     * previous pass first, even if resize already staged this color. Its copy
+     * back supplies the preceding draw's pixels to the next texture read.
+     *
+     * @param {any} targets @param {any} refs
+     */
     function separateReads(targets, refs){
         for (let i = 0; i < slots.length; i++)
         {
+            /** @type {any} */
             const t = slots[i];
-            if (!t?.parent) continue;
+            if (!t?.parent)
+            {
+                continue;
+            }
             for (let j = 0; j < refs.length; j += 2)
             {
-                if (refs[j] !== t.parent) continue;
+                if (refs[j] !== t.parent)
+                {
+                    continue;
+                }
                 finishPass();
                 if (targets.colors[i] === t)
                 {
@@ -770,12 +906,14 @@ export function createProbeSync(device, compiledModule, width, height, options =
     }
     // Encode in the same submission, after any previous render-to-texture
     // writes. Consecutive views cover disjoint subresources of one image.
+    /** @type {any} */
     let mips;
+    /** @param {any} t @param {any} linear */
     function regenerate(t, linear){
         finishPass();
         if (!mips)
         {
-            const code = new TextDecoder().decode(new Uint8Array(core.memory.buffer,
+            const code = utf8.decode(new Uint8Array(core.memory.buffer,
                 core.blit(), core.blit_size()));
             const visibility = GPUShaderStage.FRAGMENT;
             const bind = device.createBindGroupLayout({ entries: [
@@ -798,19 +936,25 @@ export function createProbeSync(device, compiledModule, width, height, options =
             minFilter: filter, magFilter: filter });
         const views = t.mipViews ??= [];
         const groups = (t.mipBindings ??= [[], []])[+linear];
-        for (let face = 0; face < t.faces; face++)
+        for (let side = 0; side < t.faces; side++)
         {
-            const base = face * t.gpuLevels;
+            const base = side * t.gpuLevels;
             for (let level = 0; level < t.gpuLevels; level++)
             {
                 const i = base + level;
                 const view = views[i] ??= t.gpu.createView({ dimension: '2d',
-                    baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: face, arrayLayerCount: 1 });
-                if (!level) continue;
+                    baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: side,
+                    arrayLayerCount: 1 });
+                if (!level)
+                {
+                    continue;
+                }
                 const binding = groups[i] ??= device.createBindGroup({ layout: mips.bind,
-                    entries: [{ binding: 0, resource: views[i - 1] }, { binding: 1, resource: sampler }] });
-                const step = encoder.beginRenderPass({ label: 'mips:' + t.id + ':' + face + ':' + level,
-                    colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] });
+                    entries: [{ binding: 0, resource: views[i - 1] },
+                        { binding: 1, resource: sampler }] });
+                const step =
+                    encoder.beginRenderPass({ label: 'mips:' + t.id + ':' + side + ':' + level,
+                        colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] });
                 step.setPipeline(program);
                 step.setBindGroup(0, binding);
                 step.draw(3);
@@ -820,14 +964,23 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         stats.mipsGenerated++;
     }
+    /** @type {any} */
     let blit;
+    /**
+     * @param {number} src @param {number} dst @param {any} sx @param {any} sy @param {any} sw
+     * @param {any} sh @param {number} dx @param {number} dy @param {number} dw
+     * @param {number} dh @param {number} mode @param {number} uniform
+     */
     function stretch(src, dst, sx, sy, sw, sh, dx, dy, dw, dh, mode, uniform){
         finishPass();
         releaseBindings();
         const from = images.copySource(src >>> 0), to = images.surface(dst >>> 0);
         // A ring StretchRect bypasses COM's copy and its picture invalidation.
         to.lockedTarget?.pixelsLost();
-        if (to.parent?.autoGen) to.parent.dirty = true;
+        if (to.parent?.autoGen)
+        {
+            to.parent.dirty = true;
+        }
         writing(to);
         const source = from.gpu, target = to.gpu;
         if (mode === 3)
@@ -840,7 +993,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         if (!blit)
         {
-            const code = new TextDecoder().decode(new Uint8Array(core.memory.buffer,
+            const code = utf8.decode(new Uint8Array(core.memory.buffer,
                 core.blit(), core.blit_size()));
             const visibility = GPUShaderStage.FRAGMENT;
             const bind = device.createBindGroupLayout({ entries: [
@@ -884,7 +1037,9 @@ export function createProbeSync(device, compiledModule, width, height, options =
     }
     // A pass owns the target bindings only until finishPass copies back.
     // Reuse the slots, never cache a surface by handle across submissions.
+    /** @type {any} */
     let active;
+    /** @type {any} */
     const slots = [null, null, null, null];
     // Remember writes to the original surfaces even if this pass stages
     // smaller MRTs or aliases a currently sampled texture.
@@ -892,7 +1047,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
         for (let i = 0; i < slots.length; i++)
         {
             const parent = slots[i]?.parent;
-            if (parent?.autoGen) parent.dirty = true;
+            if (parent?.autoGen)
+            {
+                parent.dirty = true;
+            }
         }
     }
     const bound = { colors: slots, z: null, copies: null, id: 0, zId: 0, signature: '',
@@ -905,8 +1063,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
     }
     // Only formats are immutable across target changes. Keep this small
     // and bounded even if a game uses many different MRT configurations.
+    /** @type {any[]} */
     const formats = [];
     let replaceFormat = 0;
+    /** @param {any} colors @param {any} z */
     function targetSignature(colors, z){
         const a = colors[0]?.gpu.format, b = colors[1]?.gpu.format;
         const c = colors[2]?.gpu.format, d = colors[3]?.gpu.format;
@@ -920,11 +1080,13 @@ export function createProbeSync(device, compiledModule, width, height, options =
                 return item.signature;
             }
         }
-        const signature = colors.map(t=>t?.gpu.format).join(',') + '/' + depthFormat;
+        const signature =
+            colors.map((/** @type {any} */ t)=>t?.gpu.format).join(',') + '/' + depthFormat;
         formats[replaceFormat] = { a, b, c, d, depthFormat, count: colors.length, signature };
         replaceFormat = (replaceFormat + 1) & 15;
         return signature;
     }
+    /** @param {number} at */
     function bindings(at){
         const id = state[at], zId = state[at + 4];
         if (active && id === active.id && zId === active.zId
@@ -967,13 +1129,20 @@ export function createProbeSync(device, compiledModule, width, height, options =
     }
     const partials = new Map();
     let fill;
+    /**
+     * @param {any} flags @param {number} stencil @param {number} x @param {number} y
+     * @param {number} w @param {number} h @param {number} uniform @param {number} ptr
+     */
     function clearRect(flags, stencil, x, y, w, h, uniform, ptr){
         const targets = bindings(ptr >>> 2);
         if (!targets.z && !targets.colors.length)
         {
             return; // A NULL color target without depth has no WebGPU attachments.
         }
-        if (pass && depthAttachment.depthReadOnly) finishPass();
+        if (pass && depthAttachment.depthReadOnly)
+        {
+            finishPass();
+        }
         if (!pass)
         {
             clear(0, 0, 0, 0, 0, 1, 0, ptr);
@@ -995,8 +1164,9 @@ export function createProbeSync(device, compiledModule, width, height, options =
             program = device.createRenderPipeline({ layout,
                 vertex: { module: fill, entryPoint: 'vs' },
                 fragment: targets.colors.some(Boolean) ? { module: fill, entryPoint: 'fs',
-                    targets: targets.colors.map(t=>t && ({ format: t.gpu.format,
-                        writeMask: flags & 1 ? 15 : 0 })) } : undefined,
+                    targets: targets.colors.map(
+                        (/** @type {any} */ t)=>t && ({ format: t.gpu.format,
+                            writeMask: flags & 1 ? 15 : 0 })) } : undefined,
                 depthStencil: targets.z ? { format: targets.z.gpu.format, depthCompare: 'always',
                     depthWriteEnabled: Boolean(flags & 2), stencilFront: side,
                     stencilBack: side } : undefined });
@@ -1014,7 +1184,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
         pass.setBindGroup(0, group, offsets, 0);
         pass.draw(3);
         passDraws++;
-        if (flags & 1) markTargets();
+        if (flags & 1)
+        {
+            markTargets();
+        }
         drawState.begin(pass);
     }
     // WebGPU converts the dictionary synchronously at beginRenderPass. The
@@ -1022,11 +1195,17 @@ export function createProbeSync(device, compiledModule, width, height, options =
     const clearValue = { r: 0, g: 0, b: 0, a: 0 };
     const attachments = Array.from({ length: 4 }, ()=>({ view: null,
         loadOp: 'load', clearValue, storeOp: 'store' }));
+    /** @type {any} */
     const depthAttachment = { view: null, depthLoadOp: 'load', depthClearValue: 1,
         depthStoreOp: 'store', stencilLoadOp: 'load', stencilClearValue: 0,
         stencilStoreOp: 'store' };
+    /** @type {any} */
     const descriptor = { occlusionQuerySet: undefined, colorAttachments: [],
         depthStencilAttachment: undefined };
+    /**
+     * @param {number} flags @param {number} r @param {number} g @param {number} b
+     * @param {number} a @param {number} z @param {number} stencil @param {number} ptr
+     */
     function clear(flags, r, g, b, a, z, stencil, ptr, readOnly = false){
         const targets = bindings(ptr >>> 2);
         if (!targets.z && !targets.colors.length)
@@ -1051,6 +1230,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         clearValue.g = g;
         clearValue.b = b;
         clearValue.a = a;
+        /** @type {any} */
         const colors = descriptor.colorAttachments;
         colors.length = targets.colors.length;
         for (let i = 0; i < colors.length; i++)
@@ -1093,12 +1273,16 @@ export function createProbeSync(device, compiledModule, width, height, options =
             depthAttachment.view = null;
             descriptor.occlusionQuerySet = undefined;
         }
-        if (flags & 1) markTargets();
+        if (flags & 1)
+        {
+            markTargets();
+        }
         queries.begin(pass);
         drawState.begin(pass);
     }
     const manyStages = new Map();
     const manyPrograms = new Map();
+    /** @param {number} flags */
     function manyProgram(flags){
         // The same WGSL serves fixed and programmable vertex processing.
         const key = flags & ~16;
@@ -1110,7 +1294,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         if (!program)
         {
             const size = checked(core.compile_chain(key));
-            const extra = decoder.decode(new Uint8Array(core.memory.buffer, core.wgsl(), size));
+            const extra = utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), size));
             program = { code: manyFixed.code + extra };
             if (manyPrograms.size === capacityLimit)
             {
@@ -1120,28 +1304,38 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         return program;
     }
+    /** @param {any} flags */
     function manyStage(flags){
-        let stage = manyStages.get(flags);
-        if (!stage)
+        let which = manyStages.get(flags);
+        if (!which)
         {
             const count = flags & 15;
             const kinds = flags >>> 5;
-            const fixed = (flags & 16 ? 'post_' : '') + (kinds ? 'shadeTyped' : 'shadeMany' + count);
+            const fixed =
+                (flags & 16 ? 'post_' : '') + (kinds ? 'shadeTyped' : 'shadeMany' + count);
             // The fourth view type is 2D depth, raw or compared.
             const dimensions = [2, 3, 4, 2];
             const reads = Array.from({ length: count }, (_, i)=>
                 (dimensions[kinds >> (2*i) & 3] << 8) | i);
             const signature = kinds ? fixed + '/' + flags : fixed;
-            stage = { fixed, signature, base: 1, reads };
+            which = { fixed, signature, base: 1, reads };
             if (manyStages.size === capacityLimit)
             {
                 manyStages.delete(manyStages.keys().next().value);
             }
-            manyStages.set(flags, stage);
+            manyStages.set(flags, which);
         }
-        return stage;
+        return which;
     }
     const constantStage = { fixed: 'post_constant', signature: 'post/constant', reads: [] };
+    /**
+     * @param {number} key @param {number} stride @param {number} startVertex
+     * @param {number} index @param {any} type @param {any} count @param {number} uniform
+     * @param {any} vx @param {any} vy @param {any} vw @param {any} vh @param {any} near
+     * @param {any} far @param {number} x @param {number} y @param {number} w @param {number} h
+     * @param {number} vs @param {number} ps @param {number} ptr @param {number} pixelOffset
+     * @param {any} vb @param {any} ib @param {any} first @param {any} base
+     */
     function draw(key, stride, startVertex, index, type, count, uniform, vx, vy, vw, vh,
         near, far, x, y, w, h, vs, ps, ptr, pixelOffset, vb, ib, first, base)
     {
@@ -1189,8 +1383,8 @@ export function createProbeSync(device, compiledModule, width, height, options =
         else if (!ps && state[at + 110] > 2)
         {
             const flags = state[at + 110];
-            const stage = manyStage(flags);
-            sampled = images.binding(stage, state, at, groupLayout, vs ? vertex.bind : null, vtf);
+            const which = manyStage(flags);
+            sampled = images.binding(which, state, at, groupLayout, vs ? vertex.bind : null, vtf);
         }
         else if (!ps && (state[at + 5] || (state[at + 110] && state[at + 6])))
         {
@@ -1216,9 +1410,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
         {
             // The very same pixel shader can follow either vertex path.
             // Their group-0 layouts differ, so use separate cache identities.
-            const info = program ? (pixelModule?.textured ? pixelModule : null) : pixelModule.mixed ??= {
-                reads: pixelModule.reads, signature: 'mixed/' + pixelModule.signature,
-                explicit: pixelModule.explicit };
+            const info =
+                program ? (pixelModule?.textured ? pixelModule : null) : pixelModule.mixed ??= {
+                    reads: pixelModule.reads, signature: 'mixed/' + pixelModule.signature,
+                    explicit: pixelModule.explicit };
             sampled = images.binding(info, state, at,
                 program ? vertex.bind : groupLayout, pixel.bind, vtf);
         }
@@ -1298,8 +1493,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
                 if (state[addr] === 0)
                 {
                     const zeros = state[addr + 1] > 4
-                        ? zeroStream ??= device.createBuffer({ size: 2048, usage: GPUBufferUsage.VERTEX })
-                        : zeroPoint ??= device.createBuffer({ size: 4, usage: GPUBufferUsage.VERTEX });
+                        ? zeroStream ??=
+                            device.createBuffer({ size: 2048, usage: GPUBufferUsage.VERTEX })
+                        : zeroPoint ??=
+                            device.createBuffer({ size: 4, usage: GPUBufferUsage.VERTEX });
                     drawState.setVertexBuffer(slot++, zeros, 0);
                     continue;
                 }
@@ -1326,7 +1523,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
         {
             pass.draw(count, 1, first);
         }
-        if (slots[0]?.parent || slots.length > 1) markTargets();
+        if (slots[0]?.parent || slots.length > 1)
+        {
+            markTargets();
+        }
         passDraws++;
         stats.draws++;
     }
@@ -1362,8 +1562,12 @@ export function createProbeSync(device, compiledModule, width, height, options =
             drain();
         }
     }
-    // Given `carry`, the commands go with a submit of its owner's, who says
-    // when it has gone (`settled`).
+    /**
+     * Given `carry`, the commands go with a submit of its owner's, who says
+     * when it has gone (`settled`).
+     *
+     * @param {any} [carry]
+     */
     function drain(carry){
         if (encoder.empty)
         {
@@ -1405,6 +1609,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         images.submitted();
         renames.submitted();
     }
+    /** @param {number} result */
     function checked(result){
         if (result < 0)
         {
@@ -1414,10 +1619,14 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         return result;
     }
-    // A caller of a direct API can receive INVALIDCALL. A queue whose
-    // producer has already returned must instead expose the failed command.
-    function reportRefusal(stage, id, rejection){
-        const entry = stage.modules.get(id);
+    /**
+     * A caller of a direct API can receive INVALIDCALL. A queue whose
+     * producer has already returned must instead expose the failed command.
+     *
+     * @param {any} which @param {number} id @param {any} [rejection]
+     */
+    function reportRefusal(which, id, rejection){
+        const entry = which.modules.get(id);
         if (entry?.failure && !entry.reported)
         {
             entry.reported = true;
@@ -1425,6 +1634,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
     }
     const mixedRefusal = 0x20000000;
+    /** @param {number} result */
     function directResult(result){
         if (result >= 0 && (result & mixedRefusal))
         {
@@ -1442,6 +1652,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         return result === -1 ? result : completed(result);
     }
+    /** @param {any} result */
     function completed(result){
         if (result < 0)
         {
@@ -1457,7 +1668,8 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         return result;
     }
-    function word(value){
+    /** @param {any} value */
+    function unsigned(value){
         if (!Number.isInteger(value) || value < 0 || value > 0xffffffff)
         {
             throw new RangeError('Expected an unsigned DWORD');
@@ -1472,19 +1684,24 @@ export function createProbeSync(device, compiledModule, width, height, options =
     const capacityLimit = 64;
     stats.moduleEvictions = 0;
     stats.sourceCount = 0;
-    // Rust marks just the inter-stage color fields in each source. Resolve
-    // them lazily on pipeline misses, also for shaders registered before
-    // the render state changed. Both variants share the native LRU limit.
+    /**
+     * Rust marks just the inter-stage color fields in each source. Resolve
+     * them lazily on pipeline misses, also for shaders registered before
+     * the render state changed. Both variants share the native LRU limit.
+     *
+     * @param {any} code
+     */
     const flatCode = code=>code.replaceAll('/*flat*/', '@interpolate(flat) ');
     // Resolve the portable user-plane path only on clipped pipeline misses.
     // A disabled draw keeps the compact constant ABI and no extra varyings.
     const clippedFixed = { code: fixedCode };
     let clipLibrary;
     let biasLibrary;
+    /** @param {any} shared @param {boolean} flat @param {boolean} clip */
     function nativeShader(shared, flat, clip, biased = false){
         if (biased)
         {
-            biasLibrary ??= new TextDecoder().decode(
+            biasLibrary ??= utf8.decode(
                 new Uint8Array(core.memory.buffer, core.bias_shader(), core.bias_shader_size()));
             shared ??= clippedFixed;
             shared = shared.biased ??= {
@@ -1493,7 +1710,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         if (clip)
         {
-            clipLibrary ??= new TextDecoder().decode(
+            clipLibrary ??= utf8.decode(
                 new Uint8Array(core.memory.buffer, core.clip_shader(), core.clip_shader_size()));
             shared ??= clippedFixed;
             shared = shared.clipped ??= {
@@ -1528,6 +1745,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         stats.liveShaders = native.size;
         return shader;
     }
+    /** @param {string} code */
     function acquire(code, outputs = 1){
         let shared = modules.get(code);
         stats.shaderRequests++;
@@ -1544,12 +1762,23 @@ export function createProbeSync(device, compiledModule, width, height, options =
         shared.refs++;
         return shared;
     }
+    /** @param {any} shared */
     function dropNative(shared){
         native.delete(shared);
-        if (shared.flat) native.delete(shared.flat);
-        if (shared.clipped) dropNative(shared.clipped);
-        if (shared.biased) dropNative(shared.biased);
+        if (shared.flat)
+        {
+            native.delete(shared.flat);
+        }
+        if (shared.clipped)
+        {
+            dropNative(shared.clipped);
+        }
+        if (shared.biased)
+        {
+            dropNative(shared.biased);
+        }
     }
+    /** @param {any} shared */
     function drop(shared){
         if (!--shared.refs)
         {
@@ -1561,12 +1790,15 @@ export function createProbeSync(device, compiledModule, width, height, options =
     const declarations = new Map();
     const shapes = new Map();
     let nextDeclaration = 0;
+    /** @param {number} decl */
     function fixedVariant(decl){
         const shape = declarations.get(decl);
         if (!shape.fixed)
         {
             const words = new Uint32Array(core.memory.buffer, core.fixed_attributes(decl), 26);
-            const attrs = [[]], streams = [];
+            /** @type {any[][]} */
+            const attrs = [[]];
+            const streams = [];
             for (let shaderLocation = 0; shaderLocation < 13; shaderLocation++)
             {
                 const addr = words[shaderLocation*2];
@@ -1586,13 +1818,24 @@ export function createProbeSync(device, compiledModule, width, height, options =
             }
             // WebKit can reject overrides unused by the selected vertex entry.
             // Set the absolute channel order only for declared colour inputs.
+            /** @type {{ rgbaDiffuse?: boolean, rgbaSpecular?: boolean }} */
             const order = {};
-            if (words[3] !== 255) order.rgbaDiffuse = words[3] !== 4;
-            if (words[7] !== 255) order.rgbaSpecular = words[7] !== 4;
+            if (words[3] !== 255)
+            {
+                order.rgbaDiffuse = words[3] !== 4;
+            }
+            if (words[7] !== 255)
+            {
+                order.rgbaSpecular = words[7] !== 4;
+            }
             shape.fixed = { attrs, streams, order, signature: shape.bytes };
         }
         return shape.fixed;
     }
+    /**
+     * @param {any} entry @param {number} decl @param {any} points @param {any} requested
+     * @param {number} fvf @param {any} sampled @param {any} fog
+     */
     function variant(entry, decl, points, requested, fvf, sampled, fog){
         const shape = decl ? declarations.get(decl).number : -fvf;
         let signature = requested < 4096 ? shape * 32768 + (points | (requested << 3))
@@ -1625,7 +1868,9 @@ export function createProbeSync(device, compiledModule, width, height, options =
             : decl ? core.compile_vertex(tokens.length, decl, points, requested)
                 : core.compile_fvf(tokens.length, fvf, points, requested));
         const meta = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 72);
-        const attrs = [[]], streams = [];
+        /** @type {any[][]} */
+        const attrs = [[]];
+        const streams = [];
         for (let i = 0; i < 16; i++)
         {
             if (meta[24 + i] && meta[41 + 2 * i] !== 255)
@@ -1640,25 +1885,30 @@ export function createProbeSync(device, compiledModule, width, height, options =
                     format: elementFormats[meta[41 + 2 * i]] });
             }
         }
-        const code = decoder.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
+        const code = utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
         const shared = acquire(code);
-        const lastOffset = attrs[0].reduce((max, attr)=>Math.max(max, attr.offset), 0);
-        info = { shared, attrs, streams, shape, fog, lastOffset, signature: JSON.stringify(attrs) };
+        const lastOffset =
+            attrs[0].reduce((max, /** @type {any} */ attr)=>Math.max(max, attr.offset), 0);
+        info = { shared, attrs, streams, shape, fog, lastOffset,
+            signature: attrs.map(places=>places.map(({ shaderLocation, offset, format: kind })=>
+                `${shaderLocation}:${offset}:${kind}`).join()).join('/') };
         entry.variants.set(signature, info);
         return info;
     }
+    /** @param {any} entry @param {any} refs @param {number} first */
     function setStyles(entry, refs, first){
         const styles = new Uint32Array(core.memory.buffer, core.style_input(), 16);
         styles.fill(0);
         for (let i = 0; i < entry.reads.length; i++)
         {
             const slot = entry.reads[i] & 255;
-            const bits = refs[first + 2*i+1], texture = refs[first + 2*i];
-            const dimension = texture.kind === entry.reads[i] >> 8 ? 0 : texture.kind;
+            const bits = refs[first + 2*i+1], boundHere = refs[first + 2*i];
+            const dimension = boundHere.kind === entry.reads[i] >> 8 ? 0 : boundHere.kind;
             styles[slot] = bits >>> 17 & 127 | (bits & 3 ? 0 : 4) | (bits & 12 ? 0 : 8)
-                | (bits & 48 ? 0 : 16) | texture.lod << 7 | dimension << 24;
+                | (bits & 48 ? 0 : 16) | boundHere.lod << 7 | dimension << 24;
         }
     }
+    /** @param {any} entry @param {any} sampled @param {any} fog */
     function pixelVariant(entry, sampled, fog){
         const style = sampled?.style || '';
         const signature = fog ? 'fog' + style : style;
@@ -1675,32 +1925,37 @@ export function createProbeSync(device, compiledModule, width, height, options =
         new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
         const length = checked(core.compile_shader(tokens.length,
             (style ? 0x10000 : 0) | (fog ? 0x20000 : 0)));
-        const code = decoder.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
+        const code = utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
         const shared = acquire(code, entry.shared.outputs);
         entry.variants.set(signature, { shared });
         return shared;
     }
-    function register(stage, id, code, count, fvf = 0, meta, tokens){
+    /**
+     * @param {any} which @param {number} id @param {any} code @param {number} count
+     * @param {any} [meta] @param {any} [tokens]
+     */
+    function register(which, id, code, count, fvf = 0, meta, tokens){
         if (typeof code !== 'string' || !code.length)
         {
             throw new TypeError('Expected compiled WGSL');
         }
-        checked(core.register_shader(word(id), Number(stage === pixel), word(count), fvf,
+        checked(core.register_shader(unsigned(id), Number(which === pixel), unsigned(count), fvf,
             Number(Boolean(tokens)), meta?.[42] ?? 0));
-        const outputs = stage === pixel ? meta?.[3] ?? 1 : 0;
-        const shared = stage === vertex && tokens ? null : acquire(code, outputs);
+        const outputs = which === pixel ? meta?.[3] ?? 1 : 0;
+        const shared = which === vertex && tokens ? null : acquire(code, outputs);
         const reads = meta?.slice(8, 8 + meta[1]);
         const explicit = meta?.[41] ?? 0;
-        stage.modules.set(id, { shared, explicit, locations: meta?.[40] ?? 0,
+        which.modules.set(id, { shared, explicit, locations: meta?.[40] ?? 0,
             legacy: !!tokens && (tokens[0] >>> 8 & 255) < 3,
             textured: Boolean(meta?.[1]),
             reads, signature: reads?.join(',') + '/' + explicit, tokens,
             variants: tokens ? new Map() : null });
     }
-    function release(stage, id){
-        checked(core.release_shader(word(id), Number(stage === pixel)));
-        const entry = stage.modules.get(id);
-        stage.modules.delete(id);
+    /** @param {any} which @param {number} id */
+    function release(which, id){
+        checked(core.release_shader(unsigned(id), Number(which === pixel)));
+        const entry = which.modules.get(id);
+        which.modules.delete(id);
         if (entry.shared)
         {
             drop(entry.shared);
@@ -1713,25 +1968,25 @@ export function createProbeSync(device, compiledModule, width, height, options =
             }
         }
     }
-    const decoder = new TextDecoder();
-    function create(stage, id, tokens, fvf){
+    /** @param {any} which @param {number} id @param {any} tokens @param {number} fvf */
+    function create(which, id, tokens, fvf){
         if (!(tokens instanceof Uint32Array) || tokens.length > core.token_limit()
-            || tokens[0] >>> 16 !== (stage === vertex ? 0xfffe : 0xffff))
+            || tokens[0] >>> 16 !== (which === vertex ? 0xfffe : 0xffff))
         {
             throw new TypeError('Expected D3D9 shader DWORDs for the given stage');
         }
         new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
-        const length = core.compile_shader(tokens.length, word(fvf));
+        const length = core.compile_shader(tokens.length, unsigned(fvf));
         const meta = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 43);
         // The live COM device already validated version, token structure and
         // register limits on Create. Keep unsupported bytecode bindable for
         // state-only use. Standalone compiler clients retain strict errors.
         if (length < 0 && options.deferShaderErrors)
         {
-            checked(core.register_unavailable_shader(word(id), Number(stage === pixel)));
-            const failure = { id, pixel: stage === pixel, code: length,
+            checked(core.register_unavailable_shader(unsigned(id), Number(which === pixel)));
+            const failure = { id, pixel: which === pixel, code: length,
                 word: meta[0], opcode: meta[1] };
-            stage.modules.set(id, { shared: null, variants: null, failure });
+            which.modules.set(id, { shared: null, variants: null, failure });
             stats.unavailableShaders = (stats.unavailableShaders ?? 0) + 1;
             stats.lastShaderError = failure;
             return;
@@ -1741,37 +1996,45 @@ export function createProbeSync(device, compiledModule, width, height, options =
             throw new Error('D3D9 compiler error ' + length + ' at word ' + meta[0]
                 + ' (opcode ' + meta[1] + ')');
         }
-        const code = decoder.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
-        const needsVariant = (stage === vertex && !fvf) || meta[1]
-            || (stage === pixel && (tokens[0] >>> 8 & 255) < 3);
-        register(stage, id, code, meta[0], fvf, meta, needsVariant ? tokens.slice() : null);
+        const code = utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
+        const needsVariant = (which === vertex && !fvf) || meta[1]
+            || (which === pixel && (tokens[0] >>> 8 & 255) < 3);
+        register(which, id, code, meta[0], fvf, meta, needsVariant ? tokens.slice() : null);
     }
     return {
+        /** @param {number} id @param {Uint32Array} tokens */
         createVertexShader(id, tokens, fvf = 0){
             create(vertex, id, tokens, fvf);
         },
+        /** @param {number} id @param {Uint32Array} tokens */
         createPixelShader(id, tokens){
             create(pixel, id, tokens, 0);
         },
+        /** @param {number} id @param {any} code @param {any} viewportRegister */
         registerVertexShader(id, code, viewportRegister){
             register(vertex, id, code, viewportRegister);
         },
+        /** @param {number} id @param {string} code @param {number} floatRegisters */
         registerPixelShader(id, code, floatRegisters){
             register(pixel, id, code, floatRegisters);
         },
         boundDeclaration(){
             return core.bound_declaration() >>> 0;
         },
+        /** @param {any} isPixel */
         boundShader(isPixel){
             return core.bound_shader(Number(isPixel)) >>> 0;
         },
+        /** @param {number} id */
         releaseVertexShader(id){
             release(vertex, id);
         },
+        /** @param {number} id */
         releasePixelShader(id){
             release(pixel, id);
         },
         get input(){ return input; },
+        /** @param {any} apply @param {any} objects */
         syncBindings(apply, objects){
             if (!com)
             {
@@ -1794,10 +2057,12 @@ export function createProbeSync(device, compiledModule, width, height, options =
         validateDevice: core.validate_device,
         processVertices: core.process_vertices,
         numericState: core.numeric_state,
+        /** @param {any} lights */
         fixedKeys(lights){
             return new Uint32Array(core.memory.buffer, core.fixed_keys(+lights),
                 core.fixed_count(+lights)).slice();
         },
+        /** @param {any} bytes */
         captureBlock(bytes){
             if (bytes.length > input.length)
             {
@@ -1807,12 +2072,14 @@ export function createProbeSync(device, compiledModule, width, height, options =
             checked(core.capture_block(bytes.length));
             bytes.set(input.subarray(0, bytes.length));
         },
+        /** @param {number} kind */
         fixedWords(kind, index = 0){
             const ptr = core.fixed_words(kind, index);
             return ptr ? new Uint32Array(core.memory.buffer, ptr, [16, 4, 17, 27][kind]).slice()
                 : null;
         },
         softwareProcessing: ()=>Boolean(core.software_processing()),
+        /** @param {any} isPixel @param {any} kind @param {number} first @param {number} count */
         constantValues(isPixel, kind, first, count){
             const components = kind === 'B' ? 1 : 4;
             const Type = kind === 'F' ? Float32Array : kind === 'I' ? Int32Array : Uint32Array;
@@ -1821,19 +2088,26 @@ export function createProbeSync(device, compiledModule, width, height, options =
             if (kind === 'F' && !isPixel && first + count > 256)
             {
                 if (first < 0 || count < 0 || first + count > vertexFloats)
+
+                {
                     throw new RangeError('Vertex constant range');
+                }
                 const low = Math.max(0, 256-first);
                 const result = new Uint32Array(count*4);
-                if (low) result.set(new Uint32Array(core.memory.buffer, ptr + first*16, low*4));
+                if (low)
+                {
+                    result.set(new Uint32Array(core.memory.buffer, ptr + first*16, low*4));
+                }
                 const high = core.high_words() + Math.max(0, first-256)*16;
                 result.set(new Uint32Array(core.memory.buffer, high, (count-low)*4), low*4);
                 return new Float32Array(result.buffer);
             }
             return new Type(core.memory.buffer, ptr + first*components*4, count*components).slice();
         },
+        /** @param {number} w @param {number} h */
         reset(w, h, autoDepth = true, extended = false, autoDepthFormat = 75){
             drain();
-            checked(core.reset_state(word(w), word(h), Number(extended)));
+            checked(core.reset_state(unsigned(w), unsigned(h), Number(extended)));
             if (!extended)
             {
                 core.auto_depth(Number(autoDepth));
@@ -1855,6 +2129,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
             images.reset(texture, depth);
         },
         ...images.api,
+        /** @param {number} id */
         releaseSurface(id){
             // A texture keeps the underlying image alive even after its
             // surface handle is released. The handle can then be reused.
@@ -1866,34 +2141,49 @@ export function createProbeSync(device, compiledModule, width, height, options =
             images.api.releaseSurface(id);
         },
         ...queries.api,
+        /** @param {any} query */
         beginOcclusion(query){
             finishPass();
             queries.api.beginOcclusion(query);
         },
-        // A copy of the previous image is a kept command: the write follows it.
-        updateSurface(id, format, x, y, w, h, guest, address, pitch){
+        /**
+         * A copy of the previous image is a kept command: the write follows it.
+         *
+         * @param {number} id @param {any} kind @param {number} x @param {number} y
+         * @param {number} w @param {number} h @param {any} guest @param {number} address
+         * @param {number} pitch
+         */
+        updateSurface(id, kind, x, y, w, h, guest, address, pitch){
             written(images.peek(id));
-            return images.api.updateSurface(id, format, x, y, w, h, guest, address, pitch);
+            return images.api.updateSurface(id, kind, x, y, w, h, guest, address, pitch);
         },
+        /** @param {number} id @param {number[]} rect @param {number} value */
         colorFill(id, rect, value){
             written(images.peek(id), !rect);
             return images.api.colorFill(id, rect, value);
         },
         rememberFront: front.remember,
+        /** @param {any} owner */
         forgetFront(owner){
             drain();
             front.forget(owner);
         },
+        /** @param {any} owner */
         frontTexture(owner){
             drain();
             return front.read(owner);
         },
-        // A read targets the subresource bound by COM, not necessarily
-        // the most recently presented texture. Submit all earlier draws
-        // before asking the backend's reusable readback buffer for it.
+        /**
+         * A read targets the subresource bound by COM, not necessarily
+         * the most recently presented texture. Submit all earlier draws
+         * before asking the backend's reusable readback buffer for it.
+         *
+         * @param {number} id @param {any} backend @param {number} w @param {number} h
+         * @param {any} lockedTarget
+         */
         readTarget(id, backend, w, h, lockedTarget){
             drain();
-            const t = images.surface(word(id), false);
+            const t = images.surface(unsigned(id), false);
             if (lockedTarget)
             {
                 t.lockedTarget = lockedTarget;
@@ -1908,7 +2198,9 @@ export function createProbeSync(device, compiledModule, width, height, options =
         },
         // Snapshot bytes are compact. Rust selects the native fast path or
         // converts complete rows in the bounded texture scratch.
-        writeTarget(pixels, guest, address, { Format, Width, Height }){
+        writeTarget(/** @type {Uint8Array} */ pixels, /** @type {any} */ guest,
+            /** @type {number} */ address, /** @type {any} */ { Format, Width, Height })
+        {
             const pitch = checked(core.target_pitch(Format, Width, Height, pixels.byteLength));
             if (!pitch)
             {
@@ -1916,9 +2208,9 @@ export function createProbeSync(device, compiledModule, width, height, options =
                 return;
             }
             const stride = pixels.byteLength / Height;
-            const capacity = core.texel_capacity();
-            const step = Math.floor(capacity / stride);
-            const storage = new Uint8Array(core.memory.buffer, core.texels(), capacity);
+            const room = core.texel_capacity();
+            const step = Math.floor(room / stride);
+            const storage = new Uint8Array(core.memory.buffer, core.texels(), room);
             for (let y = 0; y < Height; y += step)
             {
                 const rows = Math.min(step, Height - y);
@@ -1928,15 +2220,19 @@ export function createProbeSync(device, compiledModule, width, height, options =
                     new Uint8Array(core.memory.buffer, at, rows * pitch));
             }
         },
-        writeFront(image, guest, address, width, height){
-            const capacity = core.texel_capacity() / 4;
-            const storage = new Uint8Array(core.memory.buffer, core.texels(), 4 * capacity);
-            for (let y = 0; y < height; y++)
+        /**
+         * @param {any} image @param {any} guest @param {number} address @param {number} wide
+         * @param {number} high
+         */
+        writeFront(image, guest, address, wide, high){
+            const room = core.texel_capacity() / 4;
+            const storage = new Uint8Array(core.memory.buffer, core.texels(), 4 * room);
+            for (let y = 0; y < high; y++)
             {
-                const end = image && y < image.height ? Math.min(width, image.width) : 0;
-                for (let x = 0; x < width; x += capacity)
+                const end = image && y < image.height ? Math.min(wide, image.width) : 0;
+                for (let x = 0; x < wide; x += room)
                 {
-                    const pixels = Math.min(capacity, width - x);
+                    const pixels = Math.min(room, wide - x);
                     const supplied = Math.min(pixels, Math.max(0, end - x));
                     if (supplied)
                     {
@@ -1944,12 +2240,16 @@ export function createProbeSync(device, compiledModule, width, height, options =
                         storage.set(image.data.subarray(at, at + supplied * 4));
                     }
                     checked(core.front_pixels(pixels, supplied));
-                    guest.setBytes(address + 4 * (y * width + x), storage.subarray(0, pixels * 4));
+                    guest.setBytes(address + 4 * (y * wide + x), storage.subarray(0, pixels * 4));
                 }
             }
         },
-        // Present rotates the backing images, never the COM handles or
-        // the currently bound target. No GPU copy is necessary.
+        /**
+         * Present rotates the backing images, never the COM handles or
+         * the currently bound target. No GPU copy is necessary.
+         *
+         * @param {any} ids
+         */
         rotateBackBuffers(ids){
             drain();
             releaseBindings();
@@ -1970,37 +2270,51 @@ export function createProbeSync(device, compiledModule, width, height, options =
         settled,
         flush(backBuffer = 0, carry = undefined){
             drain(carry);
-            return backBuffer ? images.surface(word(backBuffer), false).gpu : texture;
+            return backBuffer ? images.surface(unsigned(backBuffer), false).gpu : texture;
         },
+        /**
+         * @param {number} id @param {number} length @param {number} usage @param {number} fvf
+         * @param {number} pool
+         */
         createVertexBuffer(id, length, usage, fvf, pool){
-            checked(core.create_vertex_buffer(word(id), word(length), word(usage),
-                word(fvf), word(pool)));
+            checked(core.create_vertex_buffer(unsigned(id), unsigned(length), unsigned(usage),
+                unsigned(fvf), unsigned(pool)));
         },
+        /**
+         * @param {number} id @param {number} length @param {number} usage
+         * @param {any} indexFormat @param {number} pool
+         */
         createIndexBuffer(id, length, usage, indexFormat, pool){
-            checked(core.create_index_buffer(word(id), word(length), word(usage),
-                word(indexFormat), word(pool)));
+            checked(core.create_index_buffer(unsigned(id), unsigned(length), unsigned(usage),
+                unsigned(indexFormat), unsigned(pool)));
         },
+        /** @param {number} id */
         lock(id, offset = 0, size = 0, flags = 0, address = 0){
-            const ptr = checked(core.lock(word(id), word(offset), word(size), word(flags),
-                word(address)));
+            const ptr =
+                checked(core.lock(unsigned(id), unsigned(offset), unsigned(size), unsigned(flags),
+                    unsigned(address)));
             return new Uint8Array(core.memory.buffer, ptr, core.locked_size());
         },
+        /** @param {number} id */
         unlock(id, address = 0){
-            checked(core.unlock(word(id), word(address)));
+            checked(core.unlock(unsigned(id), unsigned(address)));
         },
+        /** @param {number} id */
         releaseBuffer(id){
-            checked(core.release_buffer(word(id)));
+            checked(core.release_buffer(unsigned(id)));
         },
+        /** @param {number} id @param {number} address */
         addStorage(id, address, initial = false){
-            checked(core.add_storage(word(id), word(address), Number(initial)));
+            checked(core.add_storage(unsigned(id), unsigned(address), Number(initial)));
         },
+        /** @param {number} id @param {any} data */
         createVertexDeclaration(id, data){
             if (!(data instanceof Uint8Array) || data.length > core.decl_capacity())
             {
                 throw new RangeError('Expected packed D3DVERTEXELEMENT9 data');
             }
             new Uint8Array(core.memory.buffer, core.decl_input(), data.length).set(data);
-            checked(core.create_declaration(word(id), data.length));
+            checked(core.create_declaration(unsigned(id), data.length));
             const bytes = data.join(',');
             let shape = shapes.get(bytes);
             if (!shape)
@@ -2011,8 +2325,9 @@ export function createProbeSync(device, compiledModule, width, height, options =
             shape.refs++;
             declarations.set(id, shape);
         },
+        /** @param {number} id */
         releaseVertexDeclaration(id){
-            checked(core.release_declaration(word(id)));
+            checked(core.release_declaration(unsigned(id)));
             const shape = declarations.get(id);
             declarations.delete(id);
             if (!--shape.refs)
@@ -2041,8 +2356,12 @@ export function createProbeSync(device, compiledModule, width, height, options =
                 }
             }
         },
-        // A caller making an immediate COM call can consume INVALIDCALL.
-        // Only a playback device may continue past a refused shader draw.
+        /**
+         * A caller making an immediate COM call can consume INVALIDCALL.
+         * Only a playback device may continue past a refused shader draw.
+         *
+         * @param {number} length @param {any} size @param {any} copy
+         */
         replayUp(length, size, copy){
             if (directUp || typeof copy !== 'function'
                 || !Number.isSafeInteger(length) || length < 8 || length > input.byteLength
@@ -2057,7 +2376,10 @@ export function createProbeSync(device, compiledModule, width, height, options =
                 const result = core.replay_up(length, size);
                 // A temporary buffer must survive submission, even when the
                 // normal live encoder would retain several draws for later.
-                if (directUp.buffer) drain();
+                if (directUp.buffer)
+                {
+                    drain();
+                }
                 return directResult(result);
             }
             finally
@@ -2067,14 +2389,16 @@ export function createProbeSync(device, compiledModule, width, height, options =
                 buffer?.destroy();
             }
         },
+        /** @param {number} length @param {any} ids */
         replayDirect(length, ids){
             for (let i=0; i<ids.length; i++)
             {
-                list[i] = word(ids[i]);
+                list[i] = unsigned(ids[i]);
             }
             const result = core.replay_objects(length, ids.length);
             return directResult(result);
         },
+        /** @param {number} length @param {any} [objectIds] @param {any} [identify] */
         replay(length, objectIds, identify){
             if (!Number.isInteger(length) || length < 0 || length > input.byteLength)
             {
@@ -2084,7 +2408,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
             {
                 return completed(core.replay(length));
             }
-            if (word(objectIds.length) > objectCapacity)
+            if (unsigned(objectIds.length) > objectCapacity)
             {
                 throw new RangeError('Too many object references');
             }
@@ -2094,7 +2418,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
                 // Lazy resource creation can grow memory and replace list.
                 // Evaluate the destination only after resolving this reference.
                 const id = identify ? (ref == null ? 0 : identify(ref)) : ref;
-                list[i] = word(id);
+                list[i] = unsigned(id);
             }
             if (!options.recordedPackets)
             {

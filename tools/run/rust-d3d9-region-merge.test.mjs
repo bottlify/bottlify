@@ -12,34 +12,32 @@ import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/command
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 const INVALID = 0x8876086c;
 
+/** @param {import('node:test').TestContext} t */
 function pair(t){
     const fixture = machine({});
+    /** @type {any} */
     const js = {};
     assert.equal(createDirect3D9({ ...fixture.services, backend: undefined,
         renderedElsewhere: true }).CreateDevice({ ...PARAMETERS }, js), 0);
     const { gpu, services, ram } = machine({});
-    for (const key of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = key === 'GPUBufferUsage' ? { COPY_DST: 8 } : {};
-            t.after(()=>delete globalThis[key]);
-        }
-    }
     const gpuDevice = { ...gpu.device, createSampler: services.createSampler, queue: gpu.queue };
-    let probe, calls = 0;
-    const factory = rustFactory(services, (device, w, h, settings)=>{
+    /** @type {any} */
+    let probe;
+    let calls = 0;
+    const factory = rustFactory(services, (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ settings)=>{
         probe = createProbeSync(device, wasm, w, h, settings);
         const merge = probe.mergeDirty;
         assert.equal(typeof merge, 'function');
-        probe.mergeDirty = (...args)=>{ calls++; return merge(...args); };
+        probe.mergeDirty = (/** @type {any[]} */ ...args)=>{ calls++; return merge(...args); };
         return probe;
     }, ()=>{});
+    /** @type {any} */
     const rust = {};
     assert.equal(factory.make({ ...services, gpuDevice }).CreateDevice({ ...PARAMETERS }, rust), 0);
     t.after(factory.closeAll);
@@ -54,19 +52,27 @@ const shapes = [
 for (const [kind, dims, faces] of shapes)
 {
     const box = kind === 'VolumeTexture', cube = faces === 6;
+    /** @param {any} d @param {number} pool */
     function create(d, pool){
+        /** @type {any} */
         const o = {};
-        assert.equal(d['Create' + kind](...dims, 4, 0, 21, pool, o), 0);
+        assert.equal(d['Create' + kind](.../** @type {any} */ (dims), 4, 0, 21, pool, o), 0);
         return o.texture;
     }
+    /** @param {number} left @param {number} top @param {number} right @param {number} bottom */
     const area = (left, top, right, bottom, front = 0, back = 1)=>box
         ? { left, top, right, bottom, front, back } : { left, top, right, bottom };
+    /** @param {any} tex @param {any} part @param {number} face */
     const add = (tex, part, face)=>box ? tex.AddDirtyBox(part) : tex.AddDirtyRect(part, face);
+    /**
+     * @param {any} tex @param {any} part @param {number} face @param {number} mip
+     * @param {number} flags
+     */
     const write = (tex, part, face, mip, flags)=>{
         const out = {};
         const result = box ? tex.LockBox(mip, out, part, flags)
             : cube ? tex.LockCubeRect(face, mip, out, part, flags)
-            : tex.LockRect(mip, out, part, flags);
+                : tex.LockRect(mip, out, part, flags);
         assert.equal(result, 0);
         return box ? tex.UnlockBox(mip) : cube ? tex.UnlockCubeRect(face, mip)
             : tex.UnlockRect(mip);
@@ -75,28 +81,44 @@ for (const [kind, dims, faces] of shapes)
         const { devices, calls, probe } = pair(t);
         const [ref, got] = devices.map(d=>create(d, 2));
         let seed = 420916;
+        /** @param {any} n */
         function rand(n){
             seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
             return (seed >>> 8) % n;
         }
         let accepted = 0, refused = 0;
+        /** @param {number} face */
         function take(face){
             const expected = ref.takeDirtyRegion(face);
             const actual = got.takeDirtyRegion(face);
             assert.deepEqual(actual, expected);
             assert.equal(got.takeDirtyRegion(face), null);
-            if (actual) Object.freeze(actual);
+            if (actual)
+            {
+                Object.freeze(actual);
+            }
         }
+        /** @param {any} region @param {any} face */
         function mark(region, face){
             const ret = add(ref, region, face);
             assert.equal(add(got, region, face), ret);
-            if (ret === 0) accepted++;
-            else { assert.equal(ret, INVALID); refused++; }
-            if (region) region.left = 111; // scratch inputs must never be retained
+            if (ret === 0)
+            {
+                accepted++;
+            }
+            else
+            {
+                assert.equal(ret, INVALID);
+                refused++;
+            }
+            if (region)
+            {
+                region.left = 111;
+            } // scratch inputs must never be retained
         }
         mark(area(0, 0, 1, 0), 0);
         mark(area(1, 1, 2, 2), 0);
-        for (let face = 0; face < faces; face++) take(face);
+        for (let /** @type {any} */ face = 0; face < faces; face++) take(face);
         if (!box)
         {
             for (const face of [-1, faces, 0xffffffff, 2**32]) mark(null, face);
@@ -116,9 +138,12 @@ for (const [kind, dims, faces] of shapes)
                 ? area(rand(24), rand(22), rand(21), rand(23), rand(9), rand(9))
                 : area(x, y, x + 1 + rand(3), y + 1 + rand(3), z, z + 1 + rand(2));
             mark(p, face);
-            if (i % 7 === 0) take(face);
+            if (i % 7 === 0)
+            {
+                take(face);
+            }
         }
-        for (let face = 0; face < faces; face++) take(face);
+        for (let /** @type {any} */ face = 0; face < faces; face++) take(face);
         assert.equal(calls(), accepted + refused);
         assert(accepted > 1500 && refused > 300);
         assert.equal(probe.stats.textureWrites, 0);
@@ -129,7 +154,8 @@ for (const [kind, dims, faces] of shapes)
         const { devices, ram, probe, calls } = pair(t);
         const src = devices.map(d=>create(d, 2)), dst = devices.map(d=>create(d, 0));
         function update(){
-            const results = devices.map((d,i)=>{
+            const results = devices.map((d, i)=>{
+                /** @type {any} */
                 const o = {};
                 assert.equal(d.UpdateTexture(src[i], dst[i], o), 0);
                 return o.moves;
@@ -141,7 +167,7 @@ for (const [kind, dims, faces] of shapes)
         const initial = structuredClone(update());
         assert(initial.length);
         assert.equal(update().length, 0);
-        for (const face of new Set([0, faces-1]))
+        for (const face of new Set([0, /** @type {any} */ (faces)-1]))
         {
             for (let level = 0; level < 4; level++)
             {
@@ -178,8 +204,10 @@ for (const [kind, dims, faces] of shapes)
             const { devices, calls } = pair(t);
             const [ref, got] = devices.map(d=>create(d, 1));
             const slot = commandSlot(box ? 'VolumeTexture.AddDirtyBox' : 'Texture.AddDirtyRect');
+            /** @param {any} p */
             const record = p=>[slot, box ? 40 : 32, 1, 1, p.left, p.top, p.right, p.bottom,
                 ...box ? [p.front, p.back] : []];
+            /** @param {any} parts */
             const send = parts=>devices[1].commands(
                 new Uint8Array(Uint32Array.from(parts.flatMap(record)).buffer), parts.map(()=>got));
             ref.takeDirtyRegion();
@@ -198,22 +226,24 @@ for (const [kind, dims, faces] of shapes)
 
 test('dirty mark survives WASM growth and a level object writing the same texture', t=>{
     const { devices, probe, calls } = pair(t);
+    /** @type {any} */
     const out = {};
     assert.equal(devices[1].CreateTexture(16, 8, 3, 0, 21, 2, out), 0);
     const texture = out.texture;
     texture.takeDirtyRegion();
     const first = { left: 1, top: 2, right: 3, bottom: 4 };
     assert.equal(texture.AddDirtyRect(first), 0);
-    const before = probe.input.buffer;
-    probe.createVertexBuffer(3001, 65536, 0, 0, 1);
-    assert.notEqual(probe.input.buffer, before);
+    const before = /** @type {any} */ (probe.input.buffer);
+    /** @type {any} */ (probe.createVertexBuffer)(3001, 65536, 0, 0, 1);
+    assert.notEqual(/** @type {any} */ (probe.input.buffer), before);
+    /** @type {any} */
     const level = {};
     assert.equal(texture.GetSurfaceLevel(1, level), 0);
     assert.equal(level.surface.LockRect({}, { left: 3, top: 1, right: 6, bottom: 3 }, 0), 0);
     assert.equal(texture.UnlockRect(1), 0);
     assert.deepEqual(texture.takeDirtyRegion(), { left: 1, top: 2, right: 12, bottom: 6 });
     assert.equal(calls(), 2);
-    probe.releaseBuffer(3001);
+    /** @type {any} */ (probe.releaseBuffer)(3001);
     level.surface.release();
     texture.release();
 });

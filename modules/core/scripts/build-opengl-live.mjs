@@ -12,7 +12,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withSharedMemoryImport } from '../../cork/src/wasm/shared-import.js';
-import { SIZED_FORMATS, componentTypeOf, sizedFormatOf } from '../src/layers/graphics/opengl/formats.js';
+import { SIZED_FORMATS, componentTypeOf,
+    sizedFormatOf } from '../src/layers/graphics/opengl/formats.js';
 import { GL } from '../src/layers/graphics/opengl/constants.js';
 import { baseFormatOf } from '../src/layers/graphics/opengl/texture.js';
 import { UNSIZED_FORMATS, copyFormatOf } from '../src/layers/graphics/opengl/texture-copy.js';
@@ -96,14 +97,17 @@ const texture = readFileSync(join(root, 'texture.rs'));
 const assembly = readFileSync(join(root, 'assembly.rs'));
 const glsl = ['glsl.rs', 'glsl_syntax.rs', 'glsl_wgsl.rs', 'glsl_compute.rs']
     .map(name=>[name, readFileSync(join(root, name))]);
-const digest = createHash('sha256').update(buffer).update(instances).update(vao).update(client).update(matrices)
-    .update(generation).update(lighting).update(paged).update(env).update(fog)
-    .update(clearBuffer).update(pixels).update(mapped).update(queries).update(raster)
-    .update(polygon).update(framebuffer).update(sampler).update(sync).update(debug).update(objects)
-    .update(texture).update(assembly).update(immediate).update(encoder).update(server)
-    .update(glsl[0][1]).update(glsl[1][1]).update(glsl[2][1]).update(glsl[3][1])
-    .update(shader).update(source).update(table).update(indexed)
-    .update(readFileSync(import.meta.filename)).digest('hex');
+const digest =
+    createHash('sha256').update(buffer).update(instances).update(vao).update(client).update(
+        matrices)
+        .update(generation).update(lighting).update(paged).update(env).update(fog)
+        .update(clearBuffer).update(pixels).update(mapped).update(queries).update(raster)
+        .update(polygon).update(framebuffer).update(sampler).update(sync).update(debug).update(
+            objects)
+        .update(texture).update(assembly).update(immediate).update(encoder).update(server)
+        .update(glsl[0][1]).update(glsl[1][1]).update(glsl[2][1]).update(glsl[3][1])
+        .update(shader).update(source).update(table).update(indexed)
+        .update(readFileSync(import.meta.filename)).digest('hex');
 try
 {
     const path = join(root, 'renderer.wasm');

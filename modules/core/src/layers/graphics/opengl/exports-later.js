@@ -74,17 +74,20 @@ export function laterEntryPoints(h){
     // Forward invalid spans for the context to diagnose without first
     // reading an unbounded guest list.
     /** @param {boolean} range */
-    const bindBuffers = range=>(/** @type {number[]} */ [target, first, count, list, offsets, sizes])=>
-        call(context=>{
-            target >>>= 0;
-            first >>>= 0;
-            count |= 0;
-            const read = count > 0 && first + count <= (INDEXED_BUFFER_TARGETS.get(target)?.points ?? 0)
+    const bindBuffers =
+        range=>(/** @type {number[]} */ [target, first, count, list, offsets, sizes])=>
+            call(context=>{
+                target >>>= 0;
+                first >>>= 0;
+                count |= 0;
+                const read =
+                count > 0 && first + count <= (INDEXED_BUFFER_TARGETS.get(target)?.points ?? 0)
                 && wholeAddress(list) !== 0;
-            context.glBindBuffers(target, first, count, read ? readTyped('ui', list, count) : null,
-                read && range ? { offsets: pointersAt(guest, offsets, count, guest.iptr),
-                    sizes: pointersAt(guest, sizes, count, guest.iptr) } : null);
-        });
+                context.glBindBuffers(target, first, count,
+                    read ? readTyped('ui', list, count) : null,
+                    read && range ? { offsets: pointersAt(guest, offsets, count, guest.iptr),
+                        sizes: pointersAt(guest, sizes, count, guest.iptr) } : null);
+            });
 
     /** How many values a sampler parameter's vector form reads. @param {number} pname */
     const samplerCount = pname=>((pname >>> 0) === GL.TEXTURE_BORDER_COLOR
@@ -226,7 +229,9 @@ export function laterEntryPoints(h){
         guest.setBytes(wholeAddress(address), bytes);
     };
 
-    /** How many values glClearBuffer reads: four for a colour, one otherwise. @param {number} buffer */
+    /**
+     * How many values glClearBuffer reads: four for a colour, one otherwise. @param {number} buffer
+     */
     const clearCount = buffer=>((buffer >>> 0) === GL.COLOR ? 4 : 1);
 
     /**

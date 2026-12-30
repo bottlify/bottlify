@@ -8,27 +8,34 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { resources } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
-import { machine, PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
+import { machine,
+    PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
-import { D3DFMT, D3DPOOL, D3DERR_INVALIDCALL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { D3DFMT, D3DPOOL,
+    D3DERR_INVALIDCALL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
+/** @param {any} [guest] */
 function setup(guest){
     const { services } = machine({});
     const root = createDirect3D9({ ...services, backend: undefined, renderedElsewhere: true });
+    /** @type {any} */
     const out = {};
     assert.equal(root.CreateDevice(PARAMETERS, out), 0);
     const device = out.device;
+    /** @type {any[]} */
     const invalidated = [];
     const probe = {
         setDefaultSurfaces(){},
         createTexture(){},
         createCubeTexture(){},
         createVolumeTexture(){},
+        /** @param {any} id @param {any} level */
         invalidateTexture(id, level, face = 0){ invalidated.push([id, level, face]); },
     };
     return { device, invalidated, store: resources(device, guest ?? services.guest, probe, {}) };
@@ -38,14 +45,17 @@ for (const kind of ['Texture', 'CubeTexture', 'VolumeTexture'])
     test(kind + ' shares writes between a level and its owner, ignoring managed read locks', ()=>{
         const { device, store, invalidated } = setup();
         const cube = kind === 'CubeTexture', volume = kind === 'VolumeTexture';
+        /** @type {any} */
         const out = {};
         const dims = cube ? [8] : volume ? [8, 8, 4] : [8, 8];
-        assert.equal(device['Create' + kind](...dims, 3, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, out), 0);
+        assert.equal(device['Create' + kind](...dims, 3, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, out),
+            0);
         const t = out.texture;
         const id = store.identify(t);
         const level = 1, face = cube ? 4 : 0;
         const method = cube ? 'GetCubeMapSurface' : volume ? 'GetVolumeLevel' : 'GetSurfaceLevel';
         const where = cube ? [face, level] : [level];
+        /** @type {any} */
         const target = {};
         const draw = ()=>store.readTexture(id, level, face);
         draw();
@@ -77,7 +87,7 @@ for (const kind of ['Texture', 'CubeTexture', 'VolumeTexture'])
 
 test('Crysis RGBA16F allows unlocking a texture lock through its level and back', ()=>{
     const { device, store, invalidated } = setup();
-    const out = {}, level = {};
+    const /** @type {any} */ out = {}, /** @type {any} */ level = {};
     assert.equal(device.CreateTexture(128, 64, 1, 0, D3DFMT.A16B16G16R16F,
         D3DPOOL.MANAGED, out), 0);
     const t = out.texture, id = store.identify(t);
@@ -91,33 +101,39 @@ test('Crysis RGBA16F allows unlocking a texture lock through its level and back'
     level.surface.release();
 });
 
+/** @param {import('node:test').TestContext} t */
 function live(t){
     const { gpu, services } = machine({});
-    for (const key of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = {};
-            t.after(()=>delete globalThis[key]);
-        }
-    }
+    /** @type {any[]} */
     const writes = [];
-    const queue = { ...gpu.queue, writeTexture(dest, src, layout, size){
-        const bytes = new Uint8Array(src.buffer ?? src, (src.byteOffset ?? 0) + (layout.offset ?? 0),
-            (size[1] - 1) * layout.bytesPerRow + size[0] * 4);
-        writes.push({ mip: dest.mipLevel, origin: [...dest.origin], size: size.slice(0, 2),
-            stride: layout.bytesPerRow, data: bytes.slice() });
-    } };
-    const f = rustFactory(services, (device, w, h, settings)=>
-        createProbeSync(device, wasm, w, h, settings), ()=>{});
+    const queue =
+        { ...gpu.queue,
+            writeTexture(/** @type {any} */ dest, /** @type {any} */ src,
+                /** @type {any} */ layout, /** @type {any} */ size)
+            {
+                const bytes =
+            new Uint8Array(src.buffer ?? src, (src.byteOffset ?? 0) + (layout.offset ?? 0),
+                (size[1] - 1) * layout.bytesPerRow + size[0] * 4);
+                writes.push({ mip: dest.mipLevel, origin: [...dest.origin], size: size.slice(0, 2),
+                    stride: layout.bytesPerRow, data: bytes.slice() });
+            } };
+    const f =
+        rustFactory(services,
+            (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
+                /** @type {any} */ settings)=>
+                createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(f.closeAll);
     const root = f.make({ ...services, backend: {}, gpuDevice: { ...gpu.device, queue } });
+    /** @type {any} */
     const out = {};
     assert.equal(root.CreateDevice({ ...PARAMETERS }, out), 0);
     const device = out.device;
+    /** @param {any} format @param {any} size */
     function source(format, size){
+        /** @type {any} */
         const src = {};
-        assert.equal(device.CreateOffscreenPlainSurface(size, size, format, D3DPOOL.SYSTEMMEM, src), 0);
+        assert.equal(
+            device.CreateOffscreenPlainSurface(size, size, format, D3DPOOL.SYSTEMMEM, src), 0);
         return src.surface;
     }
     return { device, guest: services.guest, writes, source };
@@ -125,7 +141,7 @@ function live(t){
 
 test('UpdateSurface preserves source pitch and destination origin for a partial GPU update', t=>{
     const { device, guest, writes, source } = live(t);
-    const rt = {}, tex = {}, side = {};
+    const /** @type {any} */ rt = {}, /** @type {any} */ tex = {}, /** @type {any} */ side = {};
     const fmt = D3DFMT.A8R8G8B8;
     const src = source(fmt, 4);
     assert.equal(device.CreateRenderTarget(8, 8, fmt, false, rt), 0);
@@ -156,7 +172,7 @@ test('UpdateSurface preserves source pitch and destination origin for a partial 
 
 test('UpdateSurface writes X8 to the implicit backbuffer and converts R5G6B5 regions', t=>{
     const { device, guest, writes, source } = live(t);
-    const back = {}, rt = {};
+    const /** @type {any} */ back = {}, /** @type {any} */ rt = {};
     assert.equal(device.GetRenderTarget(0, back), 0);
     const x8 = source(D3DFMT.X8R8G8B8, 2);
     guest.view(x8.base, 4).set([1, 2, 3, 0]);
@@ -175,11 +191,15 @@ test('UpdateSurface writes X8 to the implicit backbuffer and converts R5G6B5 reg
 test('Rust checks the visible edge of a compressed mip and rejects bad loans', ()=>{
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
         [m.name, ()=>assert.fail('unexpected ' + m.name)]));
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(8, 8), 0);
     const fmt = D3DFMT.DXT1;
     assert.ok(core.create_image(17, 12, 12, 1, 3, 2, 0, fmt, 0, 1) > 0);
     assert.ok(core.surface_level(18, 17, 1, 0) > 0);
+    /**
+     * @param {number} x @param {number} y @param {number} w @param {number} h
+     * @param {number} pitch
+     */
     const span = (x, y, w, h, pitch)=>core.surface_update_span(18, fmt, x, y, w, h, pitch);
     assert.equal(span(0, 0, 6, 6, 48), 64);
     assert.equal(span(4, 4, 2, 2, 16), 8);
@@ -193,20 +213,29 @@ test('Rust checks the visible edge of a compressed mip and rejects bad loans', (
 test('only immediate texture uploads share a bounded span for fragmented reads', ()=>{
     let value = 0;
     const { device, store } = setup({
+        /**
+         * @param {any} address @param {any} length @param {any} pitch @param {any} row
+         * @param {any} scratch
+         */
         view(address, length, pitch, row, scratch){
             const bytes = scratch?.(length) ?? new Uint8Array(length);
             return bytes.fill(++value);
         },
     });
+    /** @param {number} width @param {number} height */
     function texture(width, height){
+        /** @type {any} */
         const out = {};
         assert.equal(device.CreateTexture(width, height, 1, 0, D3DFMT.A8R8G8B8,
             D3DPOOL.MANAGED, out), 0);
         return store.identify(out.texture);
     }
     const id = texture(8, 8);
-    const kept = store.readTexture(id, 0).bytes;
-    const upload = (key, w = 0, h = 0)=>store.readTexture(key, 0, 0, 0, 0, w, h, true).bytes;
+    const kept = /** @type {any} */ (store.readTexture)(id, 0).bytes;
+    /** @param {number} key */
+    const upload =
+        (key, w = 0, h = 0)=>/** @type {any} */
+            (store.readTexture)(key, 0, 0, 0, 0, w, h, true).bytes;
     const full = upload(id);
     const part = upload(id, 3, 2);
     assert.equal(part.buffer, full.buffer);

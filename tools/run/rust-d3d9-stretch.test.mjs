@@ -8,39 +8,35 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { toHalf } from '../../modules/core/src/system/floats.js';
-import { machine, PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
+import { machine,
+    PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { D3DFMT, D3DERR_INVALIDCALL, D3DRS, D3DUSAGE }
     from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
-function setup(t){
+function setup(){
     const { gpu, services } = machine({});
-    for (const key of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = key === 'GPUBufferUsage' ? { COPY_DST: 8 } : {};
-            t.after(()=>delete globalThis[key]);
-        }
-    }
     return { gpu, services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
 }
 
 test('direct invalid target probes return HRESULT without replacing slot zero', t=>{
-    const { services, gpuDevice } = setup(t);
+    const { services, gpuDevice } = setup();
     const factory = rustFactory(services,
-        (device, w, h, settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
+        (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
+            /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
+    /** @type {any} */
     const out = {};
     assert.equal(factory.make({ ...services, gpuDevice }).CreateDevice({ ...PARAMETERS }, out), 0);
     const { device } = out;
-    const before = {}, after = {};
+    const /** @type {any} */ before = {}, /** @type {any} */ after = {};
     assert.equal(device.GetRenderTarget(0, before), 0);
     assert.equal(device.SetRenderTarget(0, null), D3DERR_INVALIDCALL);
     assert.equal(device.SetRenderTarget(4, before.surface), D3DERR_INVALIDCALL);
@@ -54,9 +50,11 @@ test('direct invalid target probes return HRESULT without replacing slot zero', 
 });
 
 test('StretchRect copies an ordinary texture mip and fetches guest bytes once per write', t=>{
-    const { gpuDevice } = setup(t);
+    const { gpuDevice } = setup();
+    /** @type {any[]} */
     const reads = [];
     const rust = createProbeSync(gpuDevice, wasm, 64, 64, {
+        /** @param {...any} args */
         readTexture(...args){
             reads.push(args);
             return { bytes: new Uint8Array(64*64*4), pitch: 256 };
@@ -86,17 +84,20 @@ test('StretchRect copies an ordinary texture mip and fetches guest bytes once pe
 for (const path of ['JS', 'Rust'])
 {
     test(path + ' StretchRect downsamples a linear RGBA16F target into its next mip', async t=>{
-        const { gpu, services, gpuDevice } = setup(t);
+        const { gpu, services, gpuDevice } = setup();
         const factory = rustFactory(services,
-            (device, w, h, settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
+            (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
+                /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings),
+            ()=>{});
         t.after(factory.closeAll);
-        gpuDevice.createSampler = services.createSampler;
-        gpuDevice.queue.onSubmittedWorkDone = async()=>{};
+        /** @type {any} */ (gpuDevice).createSampler = services.createSampler;
+        /** @type {any} */ (gpuDevice.queue).onSubmittedWorkDone = async()=>{};
         const root = path === 'JS' ? createDirect3D9(services)
             : factory.make({ ...services, gpuDevice });
-        const out = {}, made = {}, top = {}, next = {}, back = {};
+        const out = {}, /** @type {any} */ made = {}, /** @type {any} */ top = {},
+            /** @type {any} */ next = {}, /** @type {any} */ back = {};
         assert.equal(root.CreateDevice({ ...PARAMETERS }, out), 0);
-        const { device } = out;
+        const { device } = /** @type {any} */ (out);
         assert.equal(device.CreateTexture(8, 8, 2, D3DUSAGE.RENDERTARGET,
             D3DFMT.A16B16G16R16F, 0, made), 0);
         assert.equal(made.texture.GetSurfaceLevel(0, top), 0);
@@ -124,8 +125,9 @@ for (const path of ['JS', 'Rust'])
         assert.equal(source.viewDescriptor.baseMipLevel, 0);
         assert.equal(source.viewDescriptor.mipLevelCount, 1);
         assert.equal(group[1].resource.descriptor.minFilter, 'linear');
-        const target = gpu.of('createRenderPipeline').map(call=>call.descriptor.fragment?.targets[0])
-            .find(slot=>slot?.format === 'rgba16float');
+        const target =
+            gpu.of('createRenderPipeline').map(call=>call.descriptor.fragment?.targets[0])
+                .find(slot=>slot?.format === 'rgba16float');
         assert.ok(target);
         assert.equal(target.blend, undefined);
         back.surface.release();
@@ -137,7 +139,7 @@ for (const path of ['JS', 'Rust'])
 }
 
 test('Rust StretchRect refuses two handles to the same RGBA16F mip', t=>{
-    const { gpuDevice } = setup(t);
+    const { gpuDevice } = setup();
     const rust = createProbeSync(gpuDevice, wasm, 8, 8);
     t.after(()=>rust.destroy());
     rust.createTexture(21, 8, 8, 2, D3DUSAGE.RENDERTARGET, D3DFMT.A16B16G16R16F, 0);

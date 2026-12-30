@@ -7,50 +7,52 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { machine, PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
+import { machine,
+    PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
 import { shadowScenes } from './d3d9-shadow-scenes.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
+/** @param {import('node:test').TestContext} t */
 function setup(t){
     const { gpu, services } = machine({});
-    const flags = {
-        GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 },
-        GPUBufferUsage: { COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64 },
-        GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 },
-    };
-    for (const name of Object.keys(flags))
-    {
-        if (!globalThis[name])
-        {
-            globalThis[name] = flags[name];
-            t.after(()=>delete globalThis[name]);
-        }
-    }
-    const pipelines = [], samplers = [], layouts = [], shaders = [];
+    /** @type {any[]} */
+    const pipelines = [];
+    /** @type {any[]} */
+    const samplers = [];
+    /** @type {any[]} */
+    const layouts = [];
+    /** @type {any[]} */
+    const shaders = [];
     const rust = createProbeSync({ ...gpu.device, queue: gpu.queue,
+        /** @param {any} desc */
         createShaderModule(desc){
             shaders.push(desc.code);
             return gpu.device.createShaderModule(desc);
         },
+        /** @param {any} desc */
         createSampler(desc){
             samplers.push(desc);
             return services.createSampler(desc);
         },
+        /** @param {any} desc */
         createBindGroupLayout(desc){
             layouts.push(desc.entries);
             return gpu.device.createBindGroupLayout(desc);
         },
+        /** @param {any} desc */
         createRenderPipeline(desc){
             pipelines.push(desc);
             return gpu.device.createRenderPipeline(desc);
         } }, wasm, edge, edge);
     t.after(()=>rust.destroy());
+    /** @param {any} bytes @param {any} ids @param {any} calls */
     const replay = (bytes, ids, calls)=>{
         rust.input.set(bytes);
         assert.equal(rust.replay(bytes.length, ids), calls);
@@ -61,9 +63,11 @@ function setup(t){
 
 test('Wine shadow maps bind a depth comparison for all three formats and fixed stages', async t=>{
     const { rust, services, gpu, pipelines, samplers, shaders, layouts, replay } = setup(t);
+    /** @type {any} */
     const out = {};
     assert.equal(createDirect3D9(services).CreateDevice({ ...PARAMETERS, backBufferWidth: edge,
-        backBufferHeight: edge, enableAutoDepthStencil: true, autoDepthStencilFormat: 75 }, out), 0);
+        backBufferHeight: edge, enableAutoDepthStencil: true, autoDepthStencilFormat: 75 }, out),
+    0);
     const scenes = shadowScenes(out.device, rust, edge);
     for (const scene of scenes)
     {
@@ -77,7 +81,8 @@ test('Wine shadow maps bind a depth comparison for all three formats and fixed s
     const entries = pipelines.map(p=>p.fragment.entryPoint);
     assert.ok(entries.includes('shadeShadow'));
     assert.ok(entries.includes('post_shadeShadow'));
-    assert.ok(layouts.some(parts=>parts[0]?.binding === 1 && parts[0]?.texture?.sampleType === 'depth'
+    assert.ok(
+        layouts.some(parts=>parts[0]?.binding === 1 && parts[0]?.texture?.sampleType === 'depth'
         && parts[1]?.binding === 2 && parts[1]?.sampler?.type === 'comparison'));
     for (const filter of ['nearest', 'linear'])
     {

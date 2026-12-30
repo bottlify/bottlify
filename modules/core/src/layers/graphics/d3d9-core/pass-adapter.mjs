@@ -7,11 +7,42 @@
 /** Suppress identical WebGPU state changes within one series of draws.
  * Compare GPU objects, never the reusable integer handles. A pipeline switch
  * preserves bound groups. Dynamic offsets are values in a shared scratch array.
+ *
+ * @param {any} stats
  */
 export function passState(stats){
+    /** @type {any} */
     let pass;
-    let pipeline, stencil, index, format, start;
-    let left, top, width, height, near, far, x, y, w, h;
+    /** @type {any} */
+    let pipeline;
+    /** @type {any} */
+    let stencil;
+    /** @type {any} */
+    let index;
+    /** @type {any} */
+    let format;
+    /** @type {any} */
+    let start;
+    /** @type {any} */
+    let left;
+    /** @type {any} */
+    let top;
+    /** @type {any} */
+    let width;
+    /** @type {any} */
+    let height;
+    /** @type {any} */
+    let near;
+    /** @type {any} */
+    let far;
+    /** @type {any} */
+    let x;
+    /** @type {any} */
+    let y;
+    /** @type {any} */
+    let w;
+    /** @type {any} */
+    let h;
     const groups = [null, null, null];
     const uniform = new Uint32Array(2);
     const streams = Array(16).fill(null);
@@ -19,6 +50,7 @@ export function passState(stats){
     let used = 0;
     stats.gpuSets = stats.gpuSkipped = 0;
     return {
+        /** @param {any} next */
         begin(next){
             pass = next;
             pipeline = stencil = index = left = x = undefined;
@@ -28,6 +60,7 @@ export function passState(stats){
                 streams[--used] = null;
             }
         },
+        /** @param {any} next */
         setPipeline(next){
             if (next === pipeline)
             {
@@ -38,6 +71,7 @@ export function passState(stats){
             pipeline = next;
             stats.gpuSets++;
         },
+        /** @param {number} value */
         setStencilReference(value){
             if (stencil === value)
             {
@@ -48,6 +82,10 @@ export function passState(stats){
             stencil = value;
             stats.gpuSets++;
         },
+        /**
+         * @param {number} a @param {number} b @param {number} c @param {number} d
+         * @param {number} min @param {number} max
+         */
         setViewport(a, b, c, d, min, max){
             if (left === a && top === b && width === c && height === d && near === min
                 && far === max)
@@ -64,6 +102,7 @@ export function passState(stats){
             far = max;
             stats.gpuSets++;
         },
+        /** @param {number} a @param {number} b @param {number} c @param {number} d */
         setScissorRect(a, b, c, d){
             if (x === a && y === b && w === c && h === d)
             {
@@ -77,7 +116,11 @@ export function passState(stats){
             h = d;
             stats.gpuSets++;
         },
-        setBindGroup(slot, group, dynamic, from, count){
+        /**
+         * @param {number} slot @param {any} group @param {Uint32Array} [dynamic]
+         * @param {number} [from] @param {number} [count]
+         */
+        setBindGroup(slot, group, dynamic, from = 0, count = 1){
             if (groups[slot] === group && (!dynamic || uniform[slot] === dynamic[from]))
             {
                 stats.gpuSkipped++;
@@ -95,6 +138,7 @@ export function passState(stats){
             groups[slot] = group;
             stats.gpuSets++;
         },
+        /** @param {number} slot @param {any} buffer @param {number} offset */
         setVertexBuffer(slot, buffer, offset){
             if (streams[slot] === buffer && offsets[slot] === offset)
             {
@@ -110,6 +154,7 @@ export function passState(stats){
             }
             stats.gpuSets++;
         },
+        /** @param {any} buffer @param {string} type @param {number} at */
         setIndexBuffer(buffer, type, at){
             if (buffer === index && type === format && at === start)
             {

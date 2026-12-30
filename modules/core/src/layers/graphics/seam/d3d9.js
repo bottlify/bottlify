@@ -1348,7 +1348,10 @@ export function createDirect3D9Seam(
     const vertexShaderInterfaces = [
         { ...describe(IID_IDirect3DVertexShader9, IDIRECT3DSHADER9_SLOTS, shaderMethods, {},
             shader=>{
-                if (guardedShaders.delete(shader)) shadowOf(owners.get(shader))?.guardDraws(false);
+                if (guardedShaders.delete(shader))
+                {
+                    shadowOf(owners.get(shader))?.guardDraws(false);
+                }
                 retire(shader);
             }), settles },
     ];
@@ -1544,7 +1547,8 @@ export function createDirect3D9Seam(
     }, guestsBut('queries', allocate
         ? Object.fromEntries(['GetType', 'GetDataSize', 'Issue', 'GetData'].map(name=>[name,
             builtWide((/** @type {{ trap: number }} */ { trap })=>placeCode(at=>compiledAt(
-                IN_GUEST[/** @type {keyof typeof IN_GUEST} */ (`Query${name}`)].at(bits), at, trap)))]))
+                IN_GUEST[/** @type {keyof typeof IN_GUEST} */ (`Query${name}`)].at(bits), at,
+                trap)))]))
         : {}), query=>{
         // A count that comes for it later finds no block: that is another query's by then.
         queryBlocks.delete(query);
@@ -2956,8 +2960,9 @@ export function createDirect3D9Seam(
             const hr = device.CreateVertexShader(readTokens(tokens), held);
             if (hr === D3D_OK && held.shader)
             {
-                const result = handBack(held.shader, vertexShaderInterfaces, IID_IDirect3DVertexShader9,
-                    out, E_OUTOFMEMORY, device);
+                const result =
+                    handBack(held.shader, vertexShaderInterfaces, IID_IDirect3DVertexShader9,
+                        out, E_OUTOFMEMORY, device);
                 // Only mixed devices with a live software-only shader can
                 // fail a first hardware draw despite valid vertex streams.
                 if (result === D3D_OK && held.shader.mixedSoftware)
@@ -2990,11 +2995,17 @@ export function createDirect3D9Seam(
             }
             return hr;
         },
-        SetVertexShaderConstantF: constantSetter('SetVertexShaderConstantF', (/** @type {number} */ pointer, /** @type {number} */ count)=>floatsAt(guest, pointer, count), 4),
+        SetVertexShaderConstantF: constantSetter('SetVertexShaderConstantF',
+            (/** @type {number} */ pointer, /** @type {number} */ count)=>
+                floatsAt(guest, pointer, count), 4),
         GetVertexShaderConstantF: constantGetter('GetVertexShaderConstantF', fields.writeFloats),
-        SetVertexShaderConstantI: constantSetter('SetVertexShaderConstantI', (/** @type {number} */ pointer, /** @type {number} */ count)=>intsAt(guest, pointer, count), 4),
+        SetVertexShaderConstantI: constantSetter('SetVertexShaderConstantI',
+            (/** @type {number} */ pointer, /** @type {number} */ count)=>
+                intsAt(guest, pointer, count), 4),
         GetVertexShaderConstantI: constantGetter('GetVertexShaderConstantI', fields.writeDwords),
-        SetVertexShaderConstantB: constantSetter('SetVertexShaderConstantB', (/** @type {number} */ pointer, /** @type {number} */ count)=>dwordsAt(guest, pointer, count), 1),
+        SetVertexShaderConstantB: constantSetter('SetVertexShaderConstantB',
+            (/** @type {number} */ pointer, /** @type {number} */ count)=>
+                dwordsAt(guest, pointer, count), 1),
         GetVertexShaderConstantB: constantGetter('GetVertexShaderConstantB', fields.writeDwords),
 
         /** @param {any} device @param {number[]} args */
@@ -3034,11 +3045,17 @@ export function createDirect3D9Seam(
             }
             return hr;
         },
-        SetPixelShaderConstantF: constantSetter('SetPixelShaderConstantF', (/** @type {number} */ pointer, /** @type {number} */ count)=>floatsAt(guest, pointer, count), 4),
+        SetPixelShaderConstantF: constantSetter('SetPixelShaderConstantF',
+            (/** @type {number} */ pointer, /** @type {number} */ count)=>
+                floatsAt(guest, pointer, count), 4),
         GetPixelShaderConstantF: constantGetter('GetPixelShaderConstantF', fields.writeFloats),
-        SetPixelShaderConstantI: constantSetter('SetPixelShaderConstantI', (/** @type {number} */ pointer, /** @type {number} */ count)=>intsAt(guest, pointer, count), 4),
+        SetPixelShaderConstantI: constantSetter('SetPixelShaderConstantI',
+            (/** @type {number} */ pointer, /** @type {number} */ count)=>
+                intsAt(guest, pointer, count), 4),
         GetPixelShaderConstantI: constantGetter('GetPixelShaderConstantI', fields.writeDwords),
-        SetPixelShaderConstantB: constantSetter('SetPixelShaderConstantB', (/** @type {number} */ pointer, /** @type {number} */ count)=>dwordsAt(guest, pointer, count), 1),
+        SetPixelShaderConstantB: constantSetter('SetPixelShaderConstantB',
+            (/** @type {number} */ pointer, /** @type {number} */ count)=>
+                dwordsAt(guest, pointer, count), 1),
         GetPixelShaderConstantB: constantGetter('GetPixelShaderConstantB', fields.writeDwords),
 
         // --- streams ---
@@ -3666,7 +3683,9 @@ export function createDirect3D9Seam(
         parametersOf.set(held.device, wanted);
         if (allocate)
         {
-            /** The lists the objects each run names go into, the device's own (`commandObjects`). */
+            /**
+             * The lists the objects each run names go into, the device's own (`commandObjects`).
+             */
             const runObjects = /** @type {any[][]} */ ([]);
             // Made before the interface is published, because publishing is
             // when the block's address is written one word past `this`.
@@ -3873,7 +3892,9 @@ export function createDirect3D9Seam(
 
     /** @type {any} */
     let lastDevice = null;
-    /** Each device's present parameters, as it was created or last reset. @type {WeakMap<any, any>} */
+    /**
+     * Each device's present parameters, as it was created or last reset. @type {WeakMap<any, any>}
+     */
     const parametersOf = new WeakMap();
     /** The present parameters of the device that presented last. @type {any} */
     let presenting = null;
@@ -3888,7 +3909,10 @@ export function createDirect3D9Seam(
     const { fullScreen, windowsOf, takeScreen, showScreen } = createScreenState(
         { screen, resolution, focusWindows });
 
-    /** The device an implicit swap chain GetSwapChain handed out belongs to. @type {WeakMap<any, any>} */
+    /**
+     * The device an implicit swap chain GetSwapChain handed out belongs to. @type {WeakMap<any,
+     * any>}
+     */
     const chainOwners = new WeakMap();
 
     return {
@@ -3899,7 +3923,8 @@ export function createDirect3D9Seam(
          *
          * @param {any} root  What graphics.create('d3d9') returned.
          */
-        publishRoot: (/** @type {any} */ root)=>publisher.publish(root, rootInterfaces, IID_IDirect3D9),
+        publishRoot: (/** @type {any} */ root)=>
+            publisher.publish(root, rootInterfaces, IID_IDirect3D9),
 
         /**
          * What Direct3DCreate9Ex does with the object graphics.create('d3d9')

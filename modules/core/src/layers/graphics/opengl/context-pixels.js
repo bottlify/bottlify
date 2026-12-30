@@ -177,15 +177,25 @@ function sourceIndices(origin, zoom, count, start, end){
 }
 
 /**
- * Submit one textured rectangle through the ordinary draw recording. A
- * pixel rectangle starts in window coordinates, after vertex processing.
- * Its depth, scissor, stencil, colour masks and blending are the draw's own.
+ * A corner of a pixel rectangle: in window coordinates, after vertex processing.
  *
- * @param {import('./kernel.js').ContextKernel} kernel
- * @param {DevicePixels} draw
+ * @param {{ width: number, height: number }} into @param {number} depth @param {number} fogCoord
+ * @param {number} x @param {number} y @param {number} u @param {number} v
+ */
+const cornerOf = ({ width, height }, depth, fogCoord, x, y, u, v)=>({ // cold: as below
+    position: [2 * x / width - 1, 2 * y / height - 1, 2 * depth - 1, 1],
+    // cold: the texture made for the call outweighs its corners
+    color: [1, 1, 1, 1], secondary: [0, 0, 0, 1], normal: [0, 0, 1],
+    texCoords: [[u, v, 0, 1]], fogCoord,
+});
+
+/**
+ * One textured rectangle through the ordinary draw recording: its depth, scissor, stencil, colour
+ * masks and blending are the draw's own.
+ *
+ * @param {import('./kernel.js').ContextKernel} kernel @param {DevicePixels} draw
  * @param {Uint8Array} texels @param {number} width @param {number} height
- * @param {number} rx @param {number} ry @param {number} rz
- * @param {number} zx @param {number} zy
+ * @param {number} rx @param {number} ry @param {number} rz @param {number} zx @param {number} zy
  */
 function deviceTexels(kernel, draw, texels, width, height, rx, ry, rz, zx, zy){
     if (!width || !height || !zx || !zy || !Number.isFinite(zx) || !Number.isFinite(zy))
@@ -257,25 +267,25 @@ function deviceTexels(kernel, draw, texels, width, height, rx, ry, rz, zx, zy){
         parameters: { minFilter: GL.NEAREST, magFilter: GL.NEAREST,
             wrapS: GL.CLAMP_TO_EDGE, wrapT: GL.CLAMP_TO_EDGE } };
     const fogCoord = kernel.record(GL.CURRENT_RASTER_DISTANCE).values[0];
-    /** @param {number} x @param {number} y @param {number} u @param {number} v */
-    const vertex = (x, y, u, v)=>({
-        position: [2 * x / fw - 1, 2 * y / fh - 1, 2 * rz - 1, 1],
-        color: [1, 1, 1, 1], secondary: [0, 0, 0, 1], normal: [0, 0, 1],
-        texCoords: [[u, v, 0, 1]], fogCoord,
-    });
+    const into = { width: fw, height: fh };
     try
     {
+        // cold: a texture is made for the call, which outweighs its scene
         draw({ ...scene, version: undefined, boxes: undefined, texturesBound: undefined,
             viewport: [0, 0, fw, fh], depthRange: [0, 1], clipControl: undefined,
             modelview: IDENTITY, projection: IDENTITY,
+            // cold: as above
             matrices: { ...scene.matrices, mvp: IDENTITY, mvpVersion: scene.matrices.version },
             programs: { vertex: null, fragment: null }, units: [unit], samplers: null,
             clipPlanes: [], clipNumbers: [], lighting: null, cull: null, colourSum: false,
+            // cold: as above
             fog: scene.fog ? { ...scene.fog, fromCoordinate: true } : null,
             polygonMode: [GL.FILL, GL.FILL], polygonOffset: null, polygonStipple: null,
             feedback: null, flat: false, twoSide: false, frontIsCcw: true },
-        [vertex(left, bottom, 0, 0), vertex(right, bottom, 1, 0),
-            vertex(right, top, 1, 1), vertex(left, top, 0, 1)]);
+        [cornerOf(into, rz, fogCoord, left, bottom, 0, 0),
+            cornerOf(into, rz, fogCoord, right, bottom, 1, 0),
+            cornerOf(into, rz, fogCoord, right, top, 1, 1),
+            cornerOf(into, rz, fogCoord, left, top, 0, 1)]);
     }
     finally
     {

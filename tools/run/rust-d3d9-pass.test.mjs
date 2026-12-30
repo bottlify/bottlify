@@ -11,10 +11,13 @@ import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
 import { passState } from '../../modules/core/src/layers/graphics/d3d9-core/pass-adapter.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 test('WebGPU state is scoped to the current pass, including the scratch dynamic offsets', ()=>{
+    /** @type {any} */
     const stats = {};
     const cache = passState(stats);
+    /** @type {any[]} */
     const log = [];
     const pass = Object.fromEntries(Object.keys(cache).filter(k=>k !== 'begin')
         .map(k=>[k, ()=>log.push(k)]));
@@ -62,21 +65,15 @@ test('WebGPU state is scoped to the current pass, including the scratch dynamic 
     assert.equal(stats.gpuSets, log.length);
 });
 
+/** @param {import('node:test').TestContext} t */
 function probe(t){
     const { gpu } = machine({});
-    for (const name of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[name])
-        {
-            globalThis[name] = {};
-            t.after(()=>delete globalThis[name]);
-        }
-    }
     const wasm = new WebAssembly.Module(readFileSync(new URL(
         '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
     const rust = createProbeSync({ ...gpu.device, queue: gpu.queue }, wasm, edge, edge,
         { batchSubmits: true });
     t.after(()=>rust.destroy());
+    /** @param {...any} commands */
     function run(...commands){
         const data = new Uint8Array(Uint32Array.from(commands.flat()).buffer);
         rust.input.set(data);
@@ -100,6 +97,7 @@ test('unused shaders stay lazy and evicting a module preserves cached pipelines'
     assert.equal(rust.stats.shaderCreates, 0);
     run(record('BeginScene'), record('SetStreamSource', 0, 18, 0, 20),
         record('SetVertexDeclaration', 486), record('SetVertexShader', 482));
+    /** @param {any} id */
     const draw = id=>run(record('SetPixelShader', id), record('DrawPrimitive', 5, 0, 2));
     for (let id = 1; id <= 70; id++)
     {
@@ -201,11 +199,6 @@ test('single texture targets share packets until a clear or a target switch', t=
 
 test('an occlusion measurement starts a new pass after batched draws', async t=>{
     const { rust, run } = probe(t);
-    if (!globalThis.GPUMapMode)
-    {
-        globalThis.GPUMapMode = { READ: 1 };
-        t.after(()=>delete globalThis.GPUMapMode);
-    }
     rust.createVertexBuffer(18, 80, 520, 0, 0);
     rust.lock(18).fill(0);
     rust.unlock(18);

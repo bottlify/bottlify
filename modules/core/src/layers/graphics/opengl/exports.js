@@ -2975,12 +2975,15 @@ export function createOpengl(services){
     {
         delete implemented.glGetCompressedTextureImage;
         delete implemented.glGetCompressedTextureSubImage;
+        // cold: here and below, the read waits for the device
         swaps.glGetCompressedTexImageARB = ([target, level, out])=>readBack(context=>
             context.glGetCompressedTexImageARB(target >>> 0, level | 0, wholeAddress(out)),
-            writeAt(out));
+        writeAt(out));
+        // cold: as above
         swaps.glGetCompressedTextureImage = ([texture, level, size, out])=>readBack(context=>
             context.glGetCompressedTextureImage(texture >>> 0, level | 0, size | 0,
                 wholeAddress(out)), writeAt(out));
+        // cold: as above
         swaps.glGetCompressedTextureSubImage = a=>readBack(context=>
             context.glGetCompressedTextureSubImage(a[0] >>> 0, a[1] | 0,
                 { x: a[2] | 0, y: a[3] | 0, z: a[4] | 0, width: a[5] | 0, height: a[6] | 0,
@@ -3077,7 +3080,7 @@ export function createOpengl(services){
                 // A shorter reply cannot populate takeStore's complete cache.
                 // Keep it for this getter alone, after the normal GL validation.
                 storeReply = range && stores[0] && stores[0].length === (args[2] | 0)
-                    ? {id:asked[0], bytes:stores[0]} : null;
+                    ? { id: asked[0], bytes: stores[0] } : null;
                 return make(args);
             }
             finally

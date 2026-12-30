@@ -614,7 +614,10 @@ function normalisePresentParameters(parameters){
 /** @param {number} format */
 const isColourFormat = format=>FORMAT_INFO[format] !== undefined && !FORMAT_INFO[format].depth;
 
-/** The same layout with or without its alpha: A8R8G8B8 for X8R8G8B8 and back. @type {Map<number, number>} */
+/**
+ * The same layout with or without its alpha: A8R8G8B8 for X8R8G8B8 and back. @type {Map<number,
+ * number>}
+ */
 const ALPHA_TWINS = new Map([
     [D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8], [D3DFMT.X8R8G8B8, D3DFMT.A8R8G8B8],
     [D3DFMT.A1R5G5B5, D3DFMT.X1R5G5B5], [D3DFMT.X1R5G5B5, D3DFMT.A1R5G5B5],
@@ -637,8 +640,10 @@ export const DISPLAY_MODE_FORMATS = new Set(/** @type {number[]} */ ([D3DFMT.X8R
  * The colour formats StretchRect converts between in guest bytes, each
  * pixel through its D3DCOLOR (`WORD_COLOUR`, `packerOf`).
  */
-const CONVERTED = new Set(/** @type {number[]} */ ([D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5, D3DFMT.A1R5G5B5,
-    D3DFMT.X1R5G5B5, D3DFMT.A4R4G4B4, D3DFMT.X4R4G4B4]));
+const CONVERTED =
+    new Set(/** @type {number[]} */ ([D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5,
+        D3DFMT.A1R5G5B5,
+        D3DFMT.X1R5G5B5, D3DFMT.A4R4G4B4, D3DFMT.X4R4G4B4]));
 /** @param {number} format */
 const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[format].depth;
 
@@ -771,7 +776,8 @@ export function createDirect3D9(options = {}){
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing, processRecorded, extendedVertexFloats,
+        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing, processRecorded,
+        extendedVertexFloats,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         sharing = createShares().of(0, options.backend), gone, ...caps
@@ -785,7 +791,8 @@ export function createDirect3D9(options = {}){
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing, processRecorded, extendedVertexFloats,
+        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing, processRecorded,
+        extendedVertexFloats,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         sharing,
@@ -1503,7 +1510,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         return made;
     };
 
-    /** A texture's, its bytes counted by pool. @param {number} pool @param {number} usage @param {number} bytes */
+    /**
+     * A texture's, its bytes counted by pool. @param {number} pool @param {number} usage @param
+     * {number} bytes
+     */
     const textureCount = (pool, usage, bytes)=>explicitCount(pool,
         videoMemory.takeTexture(pool, usage, bytes), bytes);
 
@@ -1751,7 +1761,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         return record;
     };
 
-    /** What its buffers have of the device. @type {import('../d3d8/device-buffer.js').BufferHome} */
+    /**
+     * What its buffers have of the device. @type {import('../d3d8/device-buffer.js').BufferHome}
+     */
     const bufferHome = {
         renderer, allocate, free,
         left: services.leftStorage, vertexFormat: D3DFMT.UNKNOWN, reachable: true,
@@ -1995,7 +2007,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return vertexShader;
         },
         set vertexShader(value){
-            if (vertexShader !== value) refusedSoftwareShader = false;
+            if (vertexShader !== value)
+            {
+                refusedSoftwareShader = false;
+            }
             vertexShader = rebound(vertexShader, value);
         },
         get pixelShader(){
@@ -2558,8 +2573,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 chainBytes(spec.format, spec.width, spec.height, 1, spec.levels)
                 * (spec.cube ? 6 : 1)),
             allocate: spec.allocate ?? (none ? ()=>kept(4) : kept),
-            cooled: spec.pool === D3DPOOL.SYSTEMMEM && !spec.allocate && !spec.cube
-                ? services.cooled : undefined,
             free: spec.free ?? free,
             // This version refuses a lock rectangle that is not one.
             rejectsMalformedRects: true,
@@ -3703,7 +3716,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return software === softwareVertexProcessing ? D3D_OK : D3DERR_INVALIDCALL;
             }
-            if (softwareVertexProcessing !== (software === true)) refusedSoftwareShader = false;
+            if (softwareVertexProcessing !== (software === true))
+            {
+                refusedSoftwareShader = false;
+            }
             softwareVertexProcessing = software === true;
             return D3D_OK;
         },
@@ -5601,7 +5617,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         shadersMade[kind === SHADER_KIND.PIXEL ? 'pixel' : 'vertex']++;
         out.shader = createShader({ kind, tokens, count: explicitCount() });
-        if (moreFloats && mixedVertexProcessing) out.shader.mixedSoftware = true;
+        if (moreFloats && mixedVertexProcessing)
+        {
+            out.shader.mixedSoftware = true;
+        }
         return D3D_OK;
     };
 
@@ -5713,7 +5732,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         let measurement = 0;
         return {
             type,
-            /** Which measurement it is on, another after each BEGIN and END (`remote/counted.js`). */
+            /**
+             * Which measurement it is on, another after each BEGIN and END (`remote/counted.js`).
+             */
             get measurement(){
                 return measurement;
             },

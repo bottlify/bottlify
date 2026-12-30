@@ -18,12 +18,14 @@ const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', w
     entryPoints: [fileURLToPath(new URL('./d3d9-page.mjs', import.meta.url))] });
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));
+/** @type {Map<string, any[]>} */
 const files = new Map([
     ['/', ['text/html', '<!doctype html><title>D3D9 WebGPU comparison</title><body>']],
     ['/compare.js', ['text/javascript', bundle.outputFiles[0].contents]],
     ['/d3d9.wasm', ['application/wasm', wasm]],
 ]);
-const server = createServer((request, response)=>{
+/** @type {any} */
+const server = createServer((/** @type {any} */ request, response)=>{
     const file = files.get(request.url);
     if (!file)
     {
@@ -34,11 +36,13 @@ const server = createServer((request, response)=>{
         'Cross-Origin-Embedder-Policy': 'require-corp', 'Cache-Control': 'no-store' }).end(file[1]);
 });
 await new Promise((resolve, reject)=>server.once('error', reject).listen(0, '127.0.0.1', resolve));
+/** @param {string} url @param {any} port */
 async function safari(url, port){
     if (!Number.isInteger(port) || port < 1 || port > 65535)
     {
         throw new RangeError('Expected --safari=PORT');
     }
+    /** @param {string} path @param {any} [body] */
     const request = async(path, body)=>{
         const response = await fetch('http://127.0.0.1:' + port + '/session' + path, {
             method: body ? 'POST' : 'DELETE', headers: { 'Content-Type': 'application/json' },
@@ -74,7 +78,8 @@ async function safari(url, port){
     }
 }
 
-let browser, cdp;
+let browser, /** @type {any} */ cdp;
+/** @param {string} url */
 async function chrome(url){
     browser = await launchWithGpu({ headed: false, hardware: true });
     cdp = new CdpEndpoint(browser.browserWs);
@@ -112,7 +117,7 @@ try
         writeFileSync(output.slice('--preview='.length), Buffer.from(preview, 'base64'));
     }
     console.log(JSON.stringify(report, null, 2));
-    if (report.results.some(row=>row.different || row.equivalent?.different))
+    if (report.results.some((/** @type {any} */ row)=>row.different || row.equivalent?.different))
     {
         process.exitCode = 1;
     }

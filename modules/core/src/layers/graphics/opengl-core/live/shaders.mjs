@@ -9,12 +9,15 @@ import { utf8 } from '../../../../system/text.js';
 import { canonicalAttribName, parseProgram } from '../../opengl/arb-program.js';
 import { CLIP_REMAP, emitVertex, emitFragment, needsOf, vertexOutStruct } from '../../opengl/arb-wgsl.js';
 
+/** @param {any} bytes */
 export function programOf(bytes){
+    /** @type {any} */
     const ir = parseProgram(utf8.decode(bytes));
     if (ir.error)
     {
         throw new Error('ARB compilation: ' + ir.error.message);
     }
+    /** @type {any} */
     const { needs, error } = needsOf(ir);
     if (error)
     {
@@ -24,11 +27,13 @@ export function programOf(bytes){
 }
 
 const vary = { texcoords: [0, 1, 2, 3, 4, 5, 6, 7], fogCoord: false };
+/** @param {any} inputs @param {any} active */
 function fixedVertex(inputs, active){
-    const fields = inputs.map((v, i)=>'@location(' + i + ') ' + v.name + ': vec' + v.components
+    const fields = inputs.map((/** @type {any} */ v, /** @type {string} */ i)=>'@location(' + i + ') ' + v.name + ': vec' + v.components
         + 'f,').join('\n');
+    /** @param {string} name @param {string} other */
     const read = (name, other)=>{
-        const input = inputs.find(i=>i.name === name);
+        const input = inputs.find((/** @type {any} */ i)=>i.name === name);
         if (!input)
         {
             return other;
@@ -51,6 +56,7 @@ ${vertexOutStruct(vary, false)}
 }`;
 }
 
+/** @param {any} s @param {any} textures @param {string} test */
 function fixedFragment(s, textures, test){
     const declarations = [];
     const stages = [];
@@ -70,8 +76,11 @@ function fixedFragment(s, textures, test){
         }
         else if (s[t+3] === 0x8570)
         {
+            /** @param {number} a @param {any} alpha */
             const arg = (a, alpha)=>{
+                /** @type {any} */
                 const source = s[t+(alpha ? 11 : 8)+a];
+                /** @type {any} */
                 const operand = s[t+(alpha ? 17 : 14)+a];
                 const value = source === 0x1702 ? 'tex' + k : source === 0x8576
                     ? 'uniforms.envColor' + k : source === 0x8577
@@ -79,7 +88,9 @@ function fixedFragment(s, textures, test){
                 const field = alpha ? '.a' : operand >= 0x302 ? '.aaa' : '.rgb';
                 return operand & 1 ? '(1. - ' + value + field + ')' : value + field;
             };
+            /** @param {any} alpha */
             const combine = alpha=>{
+                /** @type {any} */
                 const op = s[t+(alpha ? 5 : 4)];
                 const a = arg(0, alpha);
                 const b = arg(1, alpha);
@@ -103,6 +114,7 @@ function fixedFragment(s, textures, test){
 }`;
 }
 
+/** @param {any} slots @param {any} program @param {number} offset */
 function parameters(slots, program, offset){
     if (!program)
     {
@@ -128,9 +140,10 @@ function parameters(slots, program, offset){
             {
                 throw new Error('unsupported matrix ' + p.modifier);
             }
-            const base = { modelview: 576, projection: 592, mvp: 608,
-                texture: 624 + 16*(p.number || 0) }[p.matrix];
-            slots[at] = base + p.row * (p.modifier ? 4 : 1);
+            /** @type {Record<string, number>} */
+            const places = { modelview: 576, projection: 592, mvp: 608,
+                texture: 624 + 16*(p.number || 0) };
+            slots[at] = places[p.matrix] + p.row * (p.modifier ? 4 : 1);
             slots[at+1] = p.modifier ? 1 : 4;
         }
         else
@@ -141,6 +154,7 @@ function parameters(slots, program, offset){
     }
 }
 
+/** @param {any} s @param {any} programs @param {any} inputs */
 export function linkStages(s, programs, inputs){
     const vertex = programs.get(s[60]);
     const fragment = programs.get(s[61]);
@@ -161,11 +175,13 @@ export function linkStages(s, programs, inputs){
             }
         }
     }
-    const attributes = inputs.map(v=>({ name: canonicalAttribName(v.slot),
+    const attributes = inputs.map((/** @type {any} */ v)=>({ name: canonicalAttribName(v.slot),
         components: v.size, scalar: 'f32' }));
+    /** @type {any} */
     const vs = vertex ? emitVertex(vertex.ir, attributes, vary, 0)
         : { code: fixedVertex(attributes,
-            new Set(fragment ? vary.texcoords : textures.map(t=>t.unit))) };
+            new Set(fragment ? vary.texcoords : textures.map((/** @type {any} */ t)=>t.unit))) };
+    /** @type {any} */
     const fs = fragment ? emitFragment(fragment.ir, 0, s[1], [test])
         : { code: fixedFragment(s, textures, test) };
     if (vs.error || fs.error)
@@ -176,9 +192,11 @@ export function linkStages(s, programs, inputs){
     // fixed-function state, then align only the stages present in this pipeline.
     const code = vs.code + fs.code;
     const slots = new Uint32Array(128*5);
+    /** @type {any[]} */
     const fields = [];
     const used = new Set(Array.from(code.matchAll(/\buniforms\.(\w+)/g), m=>m[1]));
     let count = 0;
+    /** @param {string} name @param {number} src */
     function field(name, src, vectors = 1){
         if (!used.has(name))
         {
@@ -216,6 +234,7 @@ export function linkStages(s, programs, inputs){
     }
     field('alpha', 18);
     const blocks = [{ binding: 0, size: count*16, offset: 0 }];
+    /** @param {any} program @param {number} binding */
     function stage(program, binding){
         if (!program)
         {

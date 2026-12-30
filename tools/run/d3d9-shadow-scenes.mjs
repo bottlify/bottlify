@@ -10,8 +10,11 @@ const quad = record('DrawPrimitiveUP', 5, 2, 1, 28, ...[
     [-1, 1, 0, 0, 1, 1, 0], [1, 1, 1, 1, 1, 1, 0],
     [-1, -1, 0, 0, 0, 0, 1], [1, -1, 1, 1, 0, 0, 1],
 ].flat().map(word));
+/** @param {number} key @param {number} value */
 const state = (key, value)=>record('SetRenderState', key, value);
+/** @param {number} slot @param {number} key @param {number} value */
 const sampler = (slot, key, value)=>record('SetSamplerState', slot, key, value);
+/** @param {number} slot @param {number} key @param {number} value */
 const stage = (slot, key, value)=>record('SetTextureStageState', slot, key, value);
 const identity = [256, 2, 3, 16, 17].map(key=>record('SetTransform', key, 1,
     ...[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1].map(word)));
@@ -27,12 +30,21 @@ const shaders = [
 const pass = Uint32Array.of(0xfffe0200,
     0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x80000005, 0x900f0001,
     0x02000001, 0xc00f0000, 0x90e40000, 0x02000001, 0xe00f0000, 0x90e40001, 65535);
-const ok = hr=>{ if (hr !== 0) throw new Error('D3D9 shadow fixture failed, HRESULT ' + hr); };
+/** @param {any} hr */
+const ok = hr=>{ if (hr !== 0)
+{
+    throw new Error('D3D9 shadow fixture failed, HRESULT ' + hr);
+} };
 
-// Wine visual.c shadow_test. Draw a depth ramp, detach its surface, then
-// sample the texture through the four shader paths in the same order.
+/**
+ * Wine visual.c shadow_test. Draw a depth ramp, detach its surface, then
+ * sample the texture through the four shader paths in the same order.
+ *
+ * @param {any} device @param {any} rust
+ */
 export function shadowScenes(device, rust, size = 1024){
-    const target = {}, color = {}, depth = {};
+    const /** @type {any} */ target = {}, /** @type {any} */ color = {},
+        /** @type {any} */ depth = {};
     ok(device.GetRenderTarget(0, color));
     ok(device.GetDepthStencilSurface(depth));
     ok(device.CreateRenderTarget(size, size, 21, false, target));
@@ -42,16 +54,18 @@ export function shadowScenes(device, rust, size = 1024){
         [4700, target.surface]]);
     for (const [i, tokens] of shaders.entries())
     {
+        /** @type {any} */
         const out = {};
         ok(device.CreatePixelShader(tokens, out));
         rust.createPixelShader(4710 + i, tokens);
         objects.set(4710 + i, out.shader);
     }
+    /** @type {any} */
     const vs = {};
     ok(device.CreateVertexShader(pass, vs));
     rust.createVertexShader(4713, pass);
     objects.set(4713, vs.shader);
-    const white = {}, level = {};
+    const /** @type {any} */ white = {}, /** @type {any} */ level = {};
     ok(device.CreateTexture(1, 1, 1, 1, 21, 0, white));
     ok(white.texture.GetSurfaceLevel(0, level));
     rust.createTexture(4701, 1, 1, 1, 1, 21, 0);
@@ -61,14 +75,15 @@ export function shadowScenes(device, rust, size = 1024){
     const scenes = [];
     for (const [name, fmt] of [['D24S8', 75], ['D24X8', 77], ['D16', 80]])
     {
-        const texture = {}, surface = {};
-        const id = 4800 + fmt * 2;
+        const /** @type {any} */ texture = {}, /** @type {any} */ surface = {};
+        const id = 4800 + /** @type {any} */ (fmt) * 2;
         ok(device.CreateTexture(size, size, 1, 2, fmt, 0, texture));
         ok(texture.texture.GetSurfaceLevel(0, surface));
         rust.createTexture(id, size, size, 1, 2, fmt, 0);
         rust.getSurfaceLevel(id + 1, id, 0);
         objects.set(id, texture.texture);
         objects.set(id + 1, surface.surface);
+        /** @param {string} label */
         const make = (label, ps = 0, vertex = 0, projected = false, filter = 1, pair = 0)=>{
             const first = pair === 2 ? 4701 : id;
             const second = pair === 1 ? 4701 : pair ? id : 0;
@@ -84,7 +99,8 @@ export function shadowScenes(device, rust, size = 1024){
                 sampler(0, 6, filter), sampler(0, 7, 1), sampler(0, 9, 0),
                 stage(0, 1, 4), stage(0, 2, 2), stage(0, 3, 1), stage(0, 4, 2),
                 stage(0, 5, 2), stage(0, 11, 0), stage(0, 24, 0), stage(1, 1, 1),
-                record('SetDepthStencilSurface', 0), record('SetRenderTarget', 0, 4702), record('Clear', 0, 0, 1, 0xffffffff, 0, 0),
+                record('SetDepthStencilSurface', 0), record('SetRenderTarget', 0, 4702),
+                record('Clear', 0, 0, 1, 0xffffffff, 0, 0),
                 record('SetDepthStencilSurface', id + 1), record('SetRenderTarget', 0, 4700),
                 record('Clear', 0, 0, 2, 0, 0, 0), quad,
                 record('SetDepthStencilSurface', 0), record('SetRenderTarget', 0, 701),
@@ -96,7 +112,8 @@ export function shadowScenes(device, rust, size = 1024){
                 record('SetVertexShader', vertex), stage(0, 24, projected ? 0x104 : 0), quad,
                 record('SetVertexShader', 0), record('SetPixelShader', 0),
                 record('SetTexture', 0, 0), record('SetTexture', 1, 0),
-                stage(1, 1, 1), stage(1, 4, 1), stage(1, 11, 1), record('SetDepthStencilSurface', 702),
+                stage(1, 1, 1), stage(1, 4, 1), stage(1, 11, 1),
+                record('SetDepthStencilSurface', 702),
                 stage(0, 24, 0), state(23, 4)), ids, objects: ids.map(n=>objects.get(n)), probes };
         };
         scenes.push(make('ps20', 4710), make('ps14', 4711), make('ps11', 4712), make('fixed'),

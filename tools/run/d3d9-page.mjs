@@ -20,6 +20,7 @@ import { samplerScenes } from './d3d9-sampler-scenes.mjs';
 import { resourceScenes } from './d3d9-resource-scenes.mjs';
 import { bufferScenes } from './d3d9-buffer-scenes.mjs';
 
+/** @param {any} gpu @param {any} rust */
 function reference(gpu, rust){
     let texture;
     const backend = createBackend({ device: gpu, queue: gpu.queue, scratches: testScratch,
@@ -39,6 +40,7 @@ function reference(gpu, rust){
             }
             return result;
         } });
+    /** @type {any} */
     const out = {};
     const hr = d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
         backBufferWidth: edge, backBufferHeight: edge, backBufferFormat: D3DFMT.A8R8G8B8,
@@ -52,6 +54,7 @@ function reference(gpu, rust){
         ...resourceScenes(out.device, ram, 0x40000000, rust),
         ...samplerScenes(out.device, ram, 0x40000000, rust),
         ...textureScenes(out.device, ram, 0x40000000, rust)];
+    /** @param {any} scene */
     const js = async scene=>{
         texture = null;
         const calls = runCommands(out.device, scene.bytes, scene.objects ?? [], (name, status)=>{
@@ -71,6 +74,7 @@ function reference(gpu, rust){
     return { js, scenes };
 }
 
+/** @param {any} gpu @param {any} texture */
 async function read(gpu, texture){
     const staging = gpu.createBuffer({ size: edge * edge * 4,
         usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
@@ -95,10 +99,11 @@ async function read(gpu, texture){
     return bytes;
 }
 
+/** @param {any} scene @param {any} expected @param {any} actual */
 function compare(scene, expected, actual){
     // A skipped draw in both implementations must not make an MRT test pass.
     const center = 4 * (edge / 2 * edge + edge / 2);
-    if (scene.center?.some((value, i)=>expected[center + i] !== value))
+    if (scene.center?.some((/** @type {any} */ value, /** @type {number} */ i)=>expected[center + i] !== value))
     {
         throw new Error('Unexpected reference center pixel for ' + scene.name + ': '
             + expected.slice(center, center + 4));
@@ -106,12 +111,13 @@ function compare(scene, expected, actual){
     for (const { x, y, rgba } of scene.probes ?? [])
     {
         const offset = (y * edge + x) * 4;
-        if (rgba.some((v, i)=>v !== expected[offset + i]))
+        if (rgba.some((/** @type {any} */ v, /** @type {number} */ i)=>v !== expected[offset + i]))
         {
             throw new Error('Unexpected reference pixel for ' + scene.name + ' at ' + x + ',' + y
                 + ': ' + expected.slice(offset, offset + 4));
         }
     }
+    /** @type {any} */
     const row = { name: scene.name, commands: scene.calls, covered: 0, different: 0, maxDelta: 0 };
     const rgba = [background >> 16 & 255, background >> 8 & 255, background & 255, 255];
     for (let p = 0; p < expected.length; p += 4)
@@ -148,8 +154,10 @@ export async function run(batchSubmits = false){
     // The game's raised limits cover interstage locations above the
     // portable default, including DEPTH at location 22 in Shader Model 3.
     const gpu = await adapter.requestDevice({ requiredLimits: gpuLimitsOf(adapter) });
+    /** @type {any[]} */
     const errors = [];
-    gpu.onuncapturederror = event=>errors.push(event.error.message);
+    gpu.onuncapturederror = (/** @type {any} */ event)=>errors.push(event.error.message);
+    /** @param {any} scene */
     const validate = async scene=>{
         const validation = await gpu.popErrorScope();
         if (validation || errors.length)
@@ -166,6 +174,7 @@ export async function run(batchSubmits = false){
     const gallery = document.createElement('canvas');
     gallery.width = edge * 6;
     gallery.height = edge * Math.ceil(scenes.length / 3);
+    /** @type {any} */
     const ctx = gallery.getContext('2d');
     document.body.append(gallery);
     for (const [i, scene] of scenes.entries())
@@ -194,6 +203,7 @@ export async function run(batchSubmits = false){
         }
         const actual = await read(gpu, rust.texture);
         await validate(scene);
+        /** @type {any} */
         const row = compare(scene, expected, actual);
         if (scene.equivalent)
         {

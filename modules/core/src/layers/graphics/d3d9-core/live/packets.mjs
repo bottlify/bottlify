@@ -20,6 +20,7 @@ const simple = new Set(['DrawPrimitiveUP', 'DrawIndexedPrimitiveUP',
 const constants = new Set(['SetVertexShaderConstantF', 'SetPixelShaderConstantF',
     'SetVertexShaderConstantI', 'SetPixelShaderConstantI', 'SetVertexShaderConstantB',
     'SetPixelShaderConstantB']);
+/** @param {string} name */
 export function constantLimit(name){
     if (!constants.has(name))
     {
@@ -33,14 +34,25 @@ export function constantLimit(name){
 }
 export const individual = [...simple, ...constants];
 
+/** @param {any} probe @param {any} [identify] */
 export function packets(probe, identify){
+    /** @type {any[]} */
     const refs = [];
+    /** @type {any[]} */
     const direct = [];
     // Resolve resources first. identify() can grow Wasm and replace the input view.
-    let cached, words, floats, transform, plane;
+    let transform, plane;
+    /** @type {any} */
+    let cached;
+    /** @type {any} */
+    let words;
+    /** @type {any} */
+    let floats;
+    /** @type {any[]} */
     const none = [];
     const lightColors = ['Diffuse', 'Specular', 'Ambient'];
     const materialColors = ['Diffuse', 'Ambient', 'Specular', 'Emissive'];
+    /** @param {any} records @param {any} [objects] */
     function send(records, objects = [], from = 0, to = records.byteLength){
         const n = to-from;
         const dst = probe.input;
@@ -53,6 +65,7 @@ export function packets(probe, identify){
         putBytes(dst, 0, records, from, n);
         return probe.replay(n, objects, identify);
     }
+    /** @param {any} name @param {any} a */
     function single(name, a){
         refs.length = 0;
         direct.length = 0;
@@ -99,6 +112,7 @@ export function packets(probe, identify){
             const at = count * 4;
             const end = at + span.at + span.vertices;
             const vertices = viewOf(a[indexed ? 6 : 2]);
+            /** @type {any} */
             const indices = indexed ? viewOf(a[4]) : null;
             if (at + span.at > input.byteLength || !(vertices?.byteLength >= span.vertices)
                 || (indexed && !(indices?.byteLength >= span.indices)))
@@ -120,7 +134,7 @@ export function packets(probe, identify){
             {
                 dst[1] = at + span.at;
                 return probe.replayUp(dst[1], span.vertices,
-                    target=>putBytes(target, 0, vertices, 0, span.vertices));
+                    (/** @type {Uint8Array} */ target)=>putBytes(target, 0, vertices, 0, span.vertices));
             }
             putBytes(input, at + span.at, vertices, 0, span.vertices);
             count = end / 4;

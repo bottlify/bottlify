@@ -4,15 +4,26 @@
  * See LICENSE for details
  */
 
-// A shown frame and an extra chain's latest presentation can share an
-// image. Hold its actual texture across flips. Detach it only on a write,
-// never by mapping pixels or waiting for the queue at Present.
+/**
+ * A shown frame and an extra chain's latest presentation can share an
+ * image. Hold its actual texture across flips. Detach it only on a write,
+ * never by mapping pixels or waiting for the queue at Present.
+ *
+ * @param {any} device @param {any} stats
+ */
 export function frontImages(device, stats){
     const pinned = new Map(), extra = new Map(), spare = new Map();
-    let shown = null, recycled = null;
+    /** @type {any} */
+    let shown = null;
+    /** @type {any} */
+    let recycled = null;
     Object.assign(stats, { frontBytes: 0, peakFrontBytes: 0, frontAllocations: 0,
         frontCopies: 0, frontRotations: 0, frontRecords: 0 });
-    // Logical payload, excluding backend alignment and driver allocations.
+    /**
+     * Logical payload, excluding backend alignment and driver allocations.
+     *
+     * @param {any} gpu
+     */
     function bytes(gpu){
         const { width, height, format } = gpu;
         const unit = format === 'rgba32float' ? 16
@@ -20,39 +31,53 @@ export function frontImages(device, stats){
                 : format === 'r16float' || format === 'rg8unorm' ? 2 : 4;
         return width * height * unit;
     }
+    /** @param {any} pair */
     function dispose(pair){
         pair.gpu.destroy();
         stats.frontBytes -= bytes(pair.gpu);
     }
+    /** @param {any} owner @param {any} source */
     function storage(owner, source){
         const { width, height, format } = source;
         const idle = spare.get(owner);
         if (idle)
         {
             spare.delete(owner);
-            if (idle.gpu.width === width && idle.gpu.height === height && idle.gpu.format === format)
+            if (idle.gpu.width === width && idle.gpu.height === height
+                && idle.gpu.format === format)
             {
                 return idle;
             }
             dispose(idle);
         }
         const gpu = device.createTexture({ label: 'D3D9 front reserve', format,
-            size: [width, height], usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+            size: [width, height],
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
                 | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
         stats.frontAllocations++;
         stats.frontBytes += bytes(gpu);
         stats.peakFrontBytes = Math.max(stats.frontBytes, stats.peakFrontBytes);
         return { gpu, view: gpu.createView() };
     }
+    /** @param {any} frame */
     function drop(frame){
-        if (!frame || shown === frame || extra.get(frame.owner) === frame) return;
+        if (!frame || shown === frame || extra.get(frame.owner) === frame)
+        {
+            return;
+        }
         const { owner, saved } = frame;
-        if (!saved) pinned.delete(frame.gpu);
+        if (!saved)
+        {
+            pinned.delete(frame.gpu);
+        }
         else if (!spare.has(owner) && (shown?.owner === owner || extra.has(owner)))
         {
             spare.set(owner, saved);
         }
-        else dispose(saved);
+        else
+        {
+            dispose(saved);
+        }
         if (spare.has(owner) && shown?.owner !== owner && !extra.has(owner))
         {
             dispose(spare.get(owner));
@@ -62,8 +87,12 @@ export function frontImages(device, stats){
         frame.owner = frame.gpu = frame.saved = null;
         recycled = frame;
     }
+    /** @param {any} owner @param {any} visible @param {any} gpu */
     function remember(owner, visible, gpu){
-        if (!owner && !visible) return;
+        if (!owner && !visible)
+        {
+            return;
+        }
         const previous = shown, last = extra.get(owner);
         let frame = pinned.get(gpu);
         if (!frame)
@@ -82,32 +111,62 @@ export function frontImages(device, stats){
             }
             pinned.set(gpu, frame);
         }
-        if (visible) shown = frame;
-        if (owner) extra.set(owner, frame);
+        if (visible)
+        {
+            shown = frame;
+        }
+        if (owner)
+        {
+            extra.set(owner, frame);
+        }
         drop(previous);
-        if (last !== previous) drop(last);
+        if (last !== previous)
+        {
+            drop(last);
+        }
     }
+    /** @param {any} owner */
     function forget(owner){
         const previous = shown, last = extra.get(owner);
-        if (previous?.owner === owner) shown = null;
+        if (previous?.owner === owner)
+        {
+            shown = null;
+        }
         extra.delete(owner);
         drop(previous);
-        if (last !== previous) drop(last);
+        if (last !== previous)
+        {
+            drop(last);
+        }
     }
     function reset(){
         forget(null);
         for (const owner of extra.keys()) forget(owner);
     }
-    /** Whether a write to this surface leaves what is on the screen behind. */
+    /**
+     * Whether a write to this surface leaves what is on the screen behind.
+     *
+     * @param {any} target
+     */
     function shows(target){
         return pinned.has(target?.gpu);
     }
-    /** Whether it did, by a kept copy or by another image under the surface. */
+    /**
+     * Whether it did, by a kept copy or by another image under the surface.
+     *
+     * @param {any} target @param {any} discard @param {any} commands
+     */
     function writing(target, discard, commands){
-        if (!pinned.size || !target) return false;
+        if (!pinned.size || !target)
+        {
+            return false;
+        }
         const source = target.gpu;
         const frame = pinned.get(source);
-        if (!frame) return false;
+        if (!frame)
+        {
+            return false;
+        }
         const pair = storage(frame.owner, source);
         if (discard)
         {
@@ -132,6 +191,7 @@ export function frontImages(device, stats){
         pinned.delete(source);
         return true;
     }
+    /** @param {any} owner */
     function read(owner){
         const frame = owner ? extra.get(owner) : shown;
         return frame?.saved?.gpu ?? frame?.gpu;

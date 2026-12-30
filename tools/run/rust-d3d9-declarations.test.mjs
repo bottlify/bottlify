@@ -17,14 +17,16 @@ const wasm = new WebAssembly.Module(readFileSync(new URL(
 const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
     [m.name, ()=>assert.fail('unexpected ' + m.name)]));
 function fixture(){
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(640, 480), 0);
+    /** @param {any} elements */
     const create = elements=>{
         const bytes = declaration(elements);
         assert.ok(bytes.length <= core.decl_capacity());
         new Uint8Array(core.memory.buffer, core.decl_input(), bytes.length).set(bytes);
         return core.create_declaration(22, bytes.length);
     };
+    /** @param {any} id */
     const bind = id=>{
         const slot = commandSlot('SetVertexDeclaration');
         new Uint32Array(core.memory.buffer, core.input(), 3).set([slot, 12, id]);
@@ -76,6 +78,7 @@ test('SetFVF shaders read every semantic from the offsets and types used by JS',
             for (const tex of [0, 0x100, 0x30200, 0xe4e40800])
             {
                 const fvf = (pos | flags | tex) >>> 0;
+                /** @type {any} */
                 const elements = elementsOfFvf(fvf, { asDirect3D9: true });
                 const vs = [0xfffe0200];
                 for (const [i, { Usage, UsageIndex }] of elements.entries())

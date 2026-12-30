@@ -4,7 +4,11 @@
  * See LICENSE for details
  */
 
-/** Opt-in test server only. Keep the reference module on disk unchanged. */
+/**
+ * Opt-in test server only. Keep the reference module on disk unchanged.
+ *
+ * @param {any} code
+ */
 export function redirectDecoder(code){
     const signature = 'export function parseShader(tokens, room = new ShaderRoom()){';
     const start = code.indexOf(signature);
@@ -36,9 +40,11 @@ const readRust = makeReader(instance.exports, versionOf, OPCODE_INFO, count=>{
 }
 
 export const bytecodeHooks = {
+    /** @param {string} path @param {string} code */
     script(path, code){
         return path.endsWith('/layers/graphics/d3d9/shader.js') ? redirectDecoder(code) : code;
     },
+    /** @param {any} url @param {string | null} body */
     answer(url, body){
         if (url.pathname !== '/rust-bytecode-status' || body === null)
         {

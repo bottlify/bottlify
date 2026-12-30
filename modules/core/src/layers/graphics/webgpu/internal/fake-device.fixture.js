@@ -112,7 +112,9 @@ const RENDERABLE = new Set(['r8unorm', 'r8uint', 'r8sint', 'rg8unorm', 'rg8uint'
     'r16uint', 'r16sint', 'r16float', 'rg16uint', 'rg16sint', 'rg16float', 'rgba16uint',
     'rgba16sint', 'rgba16float', 'r32uint', 'r32sint', 'r32float', 'rg32uint', 'rg32sint',
     'rg32float', 'rgba32uint', 'rgba32sint', 'rgba32float', 'rgb10a2uint', 'rgb10a2unorm']);
-/** Those it renders into only with `texture-formats-tier1`, rg11b10ufloat with its own feature too. */
+/**
+ * Those it renders into only with `texture-formats-tier1`, rg11b10ufloat with its own feature too.
+ */
 const TIER1_RENDERABLE = new Set(['r8snorm', 'rg8snorm', 'rgba8snorm', 'r16unorm', 'rg16unorm',
     'rgba16unorm', 'r16snorm', 'rg16snorm', 'rgba16snorm', 'rg11b10ufloat']);
 /** Formats a device has only with `texture-formats-tier1`. */
@@ -410,7 +412,10 @@ export function createFakeDevice(options = {}){
     /** @param {string} kind @param {any} extra @returns {any} */
     const object = (kind, extra = {})=>({ kind, id: `${kind}-${nextId++}`, ...extra });
 
-    /** The bytes a layout says its shader reads at a binding, 0 for none said. @param {any} layout @param {number} binding */
+    /**
+     * The bytes a layout says its shader reads at a binding, 0 for none said. @param {any} layout
+     * @param {number} binding
+     */
     const leastSize = (layout, binding)=>layout?.descriptor?.entries?.find(
         (/** @type {any} */ one)=>one.binding === binding)?.buffer?.minBindingSize ?? 0;
 
@@ -676,7 +681,9 @@ export function createFakeDevice(options = {}){
         const descriptor = quiet ? given : passDictionary(given);
         const pass = object('pass', { descriptor });
         const rules = new PassRules();
-        /** The first thing a device refuses the whole command buffer for. @param {string | null} why */
+        /**
+         * The first thing a device refuses the whole command buffer for. @param {string | null} why
+         */
         const hold = why=>{
             if (why !== null && !encoder.invalid)
             {
@@ -795,7 +802,9 @@ export function createFakeDevice(options = {}){
             const dynamic =/** @type {any[]} */ (group?.entries ?? [])
                 .filter(entry=>entry.resource && entry.resource.buffer)
                 .sort((left, right)=>left.binding - right.binding);
-            /** Those the layout takes an offset for; every one where a test's layout says nothing. */
+            /**
+             * Those the layout takes an offset for; every one where a test's layout says nothing.
+             */
             const moved = group?.descriptor?.layout?.descriptor?.entries
                 ?.filter((/** @type {any} */ one)=>one.buffer?.hasDynamicOffset)
                 .map((/** @type {any} */ one)=>one.binding);
@@ -1124,9 +1133,10 @@ export function createFakeDevice(options = {}){
      */
     const createBuffer = descriptor=>{
         const mappable = (descriptor.usage & (MAP_READ | MAP_WRITE)) !== 0;
-        const buffer = object('createBuffer', { descriptor, size: descriptor.size, usage: descriptor.usage,
-            bytes: !empty || mappable || descriptor.mappedAtCreation
-                ? new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) : null });
+        const buffer =
+            object('createBuffer', { descriptor, size: descriptor.size, usage: descriptor.usage,
+                bytes: !empty || mappable || descriptor.mappedAtCreation
+                    ? new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) : null });
         // In a task of its own, as a browser's: what is chained to one map is over before a map
         // asked for after it has settled.
         buffer.mapAsync = ()=>{
@@ -1213,7 +1223,8 @@ export function createFakeDevice(options = {}){
                     entry?.binding === one.binding))))
             {
                 throw new Error(`a group of ${descriptor.layout.descriptor.label ?? 'a layout'}`
-                    + ` binds [${given.map((/** @type {any} */ entry)=>entry?.binding)}] where it takes`
+                    + ` binds [${given.map(
+                        (/** @type {any} */ entry)=>entry?.binding)}] where it takes`
                     + ` [${wanted.map((/** @type {any} */ one)=>one.binding)}]`);
             }
             for (const entry of descriptor.entries ?? [])

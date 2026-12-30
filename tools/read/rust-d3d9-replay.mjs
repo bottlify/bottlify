@@ -38,6 +38,7 @@ const routes = new Set(['remote/plays-d3d.js', 'remote/worker.js', 'd3d9/device.
 let presented = 0;
 const report = Symbol.for('bottlify.d3d9.replay.report');
 const tally = { batches: 0, records: 0, bytes: 0, direct: 0, comUpdates: 0 };
+/** @param {number} n @param {number} bytes @param {any} direct @param {number} updates */
 function audit(n, bytes, direct, updates){
     tally.comUpdates += updates;
     if (direct)
@@ -49,7 +50,7 @@ function audit(n, bytes, direct, updates){
     tally.records += n;
     tally.bytes += bytes;
 }
-globalThis[report] = status=>{
+/** @type {any} */ (globalThis)[report] = (/** @type {any} */ status)=>{
     if (status.error || status.presents === 1 || status.presents%500 === 0)
     {
         console.error(JSON.stringify(status));
@@ -59,9 +60,10 @@ globalThis[report] = status=>{
         presented++;
     }
 };
-globalThis[report].audit = audit;
+/** @type {any} */ (globalThis)[report].audit = audit;
 const hooks = registerHooks({
     load(url, context, next){
+        /** @type {any} */
         const result = next(url, context);
         if (!routes.has(url))
         {
@@ -95,6 +97,7 @@ const hooks = registerHooks({
         return { ...result, source };
     },
 });
+/** @param {any} name */
 const load = name=>import(new URL(name, graphics).href);
 const engine = Object.assign({}, ...await Promise.all(['remote/worker.js',
     'webgpu/internal/fake-device.fixture.js', 'remote/write-stamps.js',
@@ -123,7 +126,7 @@ const result = await playCapture(engine, batches(), {
     fail(message){ throw new Error(message); },
 });
 hooks.deregister();
-delete globalThis[report];
+delete /** @type {any} */ (globalThis)[report];
 if (!presented || presented !== result.frames.length || result.missing?.reads !== 0)
 {
     throw new Error('Incomplete Rust replay ' + JSON.stringify(result.missing));

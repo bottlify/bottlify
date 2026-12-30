@@ -9,10 +9,13 @@ import { createProbeSync } from '../adapter.mjs';
 
 const url = new URL('../d3d9.wasm', import.meta.url);
 const compiled = await WebAssembly.compileStreaming(fetch(url));
+/** @param {any} gpu @param {number} w @param {number} h @param {any} settings */
 const create = (gpu, w, h, settings)=>createProbeSync(gpu, compiled, w, h, settings);
+/** @param {any} status */
 const notify = status=>fetch('/rust-d3d9-status', { method: 'POST',
     body: JSON.stringify(status) }).catch(()=>{});
 const watched = new WeakMap();
+/** @param {any} services */
 export function play(services){
     const gpu = services.gpuDevice;
     let state = watched.get(gpu);
@@ -21,7 +24,7 @@ export function play(services){
         const seen = new Set();
         state = { gpuErrors: 0 };
         watched.set(gpu, state);
-        gpu.addEventListener('uncapturederror', e=>{
+        gpu.addEventListener('uncapturederror', (/** @type {any} */ e)=>{
             state.gpuErrors++;
             if (seen.size < 20)
             {
@@ -33,7 +36,7 @@ export function play(services){
                 }
             }
         });
-        gpu.lost.then(info=>notify({ deviceLost: info.reason, detail: info.message }));
+        gpu.lost.then((/** @type {any} */ info)=>notify({ deviceLost: info.reason, detail: info.message }));
     }
-    return playRust(services, create, status=>notify({ ...status, ...state }));
+    return playRust(services, create, (/** @type {any} */ status)=>notify({ ...status, ...state }));
 }

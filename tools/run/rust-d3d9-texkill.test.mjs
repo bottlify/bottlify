@@ -14,8 +14,9 @@ const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
     [m.name, ()=>assert.fail('Shader translation should never call the GPU')]));
-const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
 
+/** @param {any} words */
 function compile(words){
     new Uint32Array(core.memory.buffer, core.token_input(), words.length).set(words);
     const length = core.compile_shader(words.length, 0);
@@ -26,6 +27,7 @@ function compile(words){
     return new TextDecoder().decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
 }
 
+/** @param {number} version @param {number} mask */
 function pixelShader(version, mask, texture = false){
     const legacy = version < 0xffff0200;
     return [version,
@@ -36,7 +38,11 @@ function pixelShader(version, mask, texture = false){
         0xffff];
 }
 
-// Check the complete discard expression, including scalar vs vector comparison.
+/**
+ * Check the complete discard expression, including scalar vs vector comparison.
+ *
+ * @param {string} wgsl
+ */
 function discard(wgsl){
     assert.notEqual(typeof wgsl, 'number', 'TEXKILL compiler result ' + wgsl);
     return wgsl.replaceAll(/\s/g, '').match(/if\([^{};]+\)\{discard;\}/)?.[0];
@@ -46,18 +52,19 @@ for (const version of [0xffff0200, 0xffff0201, 0xffff0300])
 {
     for (const texture of version === 0xffff0300 ? [false] : [false, true])
     {
-        test('TEXKILL ' + version.toString(16) + (texture ? ' t0' : ' r0') + ' masks match JS', ()=>{
-            for (let mask = 1; mask <= 15; mask++)
-            {
-                const words = pixelShader(version, mask, texture);
-                const reference = translateShader(parseShader(words));
-                assert.equal(reference.error, null);
-                const expected = discard(reference.wgsl);
-                assert.ok(expected, 'JS discard for mask ' + mask);
-                assert.equal(discard(compile(words))?.replace('arg.t0', 'in.t0'), expected,
-                    'mask ' + mask);
-            }
-        });
+        test('TEXKILL ' + version.toString(16) + (texture ? ' t0' : ' r0') + ' masks match JS',
+            ()=>{
+                for (let mask = 1; mask <= 15; mask++)
+                {
+                    const words = pixelShader(version, mask, texture);
+                    const reference = translateShader(parseShader(words));
+                    assert.equal(reference.error, null);
+                    const expected = discard(reference.wgsl);
+                    assert.ok(expected, 'JS discard for mask ' + mask);
+                    assert.equal(discard(compile(words))?.replace('arg.t0', 'in.t0'), expected,
+                        'mask ' + mask);
+                }
+            });
     }
 }
 

@@ -11,48 +11,56 @@ import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { D3DFMT } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
-function setup(t){
+function setup(){
     const { gpu, services } = machine({});
-    for (const key of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = key === 'GPUShaderStage' ? { VERTEX: 1, FRAGMENT: 2 } : {};
-            t.after(()=>delete globalThis[key]);
-        }
-    }
     return { services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
 }
 
+/** @param {string} name @param {...any} words */
 const record = (name, ...words)=>[commandSlot(name), 8 + 4*words.length, ...words];
+/** @param {any} x */
 const value = x=>new Uint32Array(Float32Array.of(x).buffer)[0];
 
+/** @param {import('node:test').TestContext} t */
 function fixture(t){
-    const { gpuDevice, services } = setup(t);
-    const descriptors = [], groups = [], layouts = [], shaders = [];
+    const { gpuDevice, services } = setup();
+    /** @type {any[]} */
+    const descriptors = [];
+    /** @type {any[]} */
+    const groups = [];
+    /** @type {any[]} */
+    const layouts = [];
+    /** @type {any[]} */
+    const shaders = [];
     const device = { ...gpuDevice, createSampler: services.createSampler,
+        /** @param {any} descriptor */
         createBindGroup(descriptor){
             groups.push(descriptor);
             return gpuDevice.createBindGroup(descriptor);
         },
+        /** @param {any} descriptor */
         createBindGroupLayout(descriptor){
             layouts.push(descriptor);
             return gpuDevice.createBindGroupLayout(descriptor);
         },
+        /** @param {any} descriptor */
         createShaderModule(descriptor){
             shaders.push(descriptor.code);
             return gpuDevice.createShaderModule(descriptor);
         },
+        /** @param {any} descriptor */
         createRenderPipeline(descriptor){
             descriptors.push(descriptor);
             return gpuDevice.createRenderPipeline(descriptor);
         } };
     const p = createProbeSync(device, wasm, 16, 16);
     t.after(()=>p.destroy());
+    /** @param {...any} cmds */
     const batch = (...cmds)=>{
         const commands = [record('SetRenderState', 137, 0), record('BeginScene'),
             ...cmds, record('EndScene')];
@@ -100,7 +108,7 @@ test('POSITIONT without VS forwards PS 3.0 blend and depth semantics or defaults
             record('DrawPrimitiveUP', 5, 2, 1, 48, ...data), record('SetPixelShader', 0));
     }
     assert.deepEqual(descriptors.map(({ vertex })=>vertex.buffers[0].attributes
-        .map(attr=>attr.offset)), [[0, 16], [0, 32], [0]]);
+        .map((/** @type {any} */ attr)=>attr.offset)), [[0, 16], [0, 32], [0]]);
     batch(record('SetFVF', 0x42));
     p.releaseVertexDeclaration(81);
     assert.equal(p.stats.liveShaders, 3);
@@ -111,6 +119,7 @@ test('MRT attachments without a color output have zero write masks', t=>{
     const data = [1, 15].flatMap(x=>[1, 15].flatMap(y=>
         [value(x), value(y), value(0.1), value(1), 0xff00ff00]));
     const draw = record('DrawPrimitiveUP', 5, 2, 1, 20, ...data);
+    /** @param {any} target */
     const mov = target=>[0x02000001, target, 0xa0e40000];
     for (const [i, targets] of [[0x800f0800], [0x800f0801],
         [0x800f0800, 0x800f0801], [0x90010800]].entries())
@@ -121,7 +130,7 @@ test('MRT attachments without a color output have zero write masks', t=>{
     p.createRenderTarget(17, 16, 16, D3DFMT.A8R8G8B8);
     batch(record('SetFVF', 0x44), record('SetRenderTarget', 1, 17), draw,
         ...[100, 101, 102, 103].flatMap(id=>[record('SetPixelShader', id), draw]));
-    assert.deepEqual(descriptors.map(({ fragment })=>fragment.targets.map(t=>t.writeMask)),
+    assert.deepEqual(descriptors.map(({ fragment })=>fragment.targets.map((/** @type {any} */ texture)=>texture.writeMask)),
         [[15, 0], [15, 0], [0, 15], [15, 15], [0, 0]]);
 });
 
@@ -149,8 +158,8 @@ test('Wine vertex texture fetch reads the VS 3.0 s0 texture through TEXLDL', t=>
         record('SetVertexShader', 71), record('SetPixelShader', 72), quad);
     assert.equal(p.stats.draws, 1);
     assert.equal(descriptors.length, 1);
-    assert.deepEqual(groups.at(-1).entries.map(e=>e.binding), [32, 33]);
-    const code = shaders.find(code=>code.includes('@vertex fn vs_main'));
+    assert.deepEqual(groups.at(-1).entries.map((/** @type {any} */ e)=>e.binding), [32, 33]);
+    const code = shaders.find(text=>text.includes('@vertex fn vs_main'));
     assert.match(code, /@group\(2\) @binding\(32\) var tex0:texture_2d/);
     assert.match(code, /textureSampleLevel\(tex0,samp0,s0.xy,s0.w\)/);
 });
@@ -171,7 +180,7 @@ test('VS and PS s0 use independent bindings, sampler states, styles and view lif
     batch(record('SetFVF', 2), record('SetVertexShader', 71), record('SetPixelShader', 72),
         record('SetTexture', 0, 73), record('SetTexture', 257, 74),
         record('SetSamplerState', 257, 5, 2), quad, quad);
-    assert.deepEqual(layouts.at(-1).entries.map(e=>[e.binding, e.visibility]),
+    assert.deepEqual(layouts.at(-1).entries.map((/** @type {any} */ e)=>[e.binding, e.visibility]),
         [[0, 2], [1, 2], [32, 1], [33, 1]]);
     const [ps, psSampler, vs, vsSampler] = groups.at(-1).entries;
     assert.notEqual(ps.resource, vs.resource);
@@ -187,6 +196,7 @@ test('VS and PS s0 use independent bindings, sampler states, styles and view lif
     batch(quad);
     assert.equal(groups.at(-1).entries[0].resource, ps.resource);
     assert.notEqual(groups.at(-1).entries[2].resource, vs.resource);
+    /** @param {any} stage */
     const variants = stage=>shaders.filter(code=>code.includes('@' + stage + ' fn ' +
         (stage === 'vertex' ? 'vs_main' : 'ps_main')));
     assert.match(variants('vertex').at(-1), /s0.w-1.0/);
@@ -215,9 +225,9 @@ test('VS texture group follows a fixed fragment and switches back to diffuse', t
     batch(record('SetFVF', 2), record('SetVertexShader', 71), record('SetTexture', 260, 72),
         quad, record('SetTexture', 0, 72), quad, record('SetTexture', 0, 0), quad);
     assert.deepEqual(descriptors.map(d=>d.fragment.entryPoint), ['diffuse', 'post_shade2d']);
-    assert.deepEqual(groups.at(-1).entries.map(e=>e.binding), [1, 2, 32, 33]);
+    assert.deepEqual(groups.at(-1).entries.map((/** @type {any} */ e)=>e.binding), [1, 2, 32, 33]);
     assert.equal(groups.at(-1).entries[3].resource.descriptor.magFilter, 'nearest');
-    const code = shaders.filter(code=>code.includes('@vertex fn vs_main'));
+    const code = shaders.filter(text=>text.includes('@vertex fn vs_main'));
     assert.match(code[0], /@group\(2\) @binding\(32\) var tex3/);
     assert.match(code[1], /@group\(1\) @binding\(32\) var tex3/);
     assert.match(code[1], /@group\(2\) @binding\(0\) var<uniform> bank/);
@@ -240,10 +250,10 @@ test('VS sampler indices 257..260 follow declaration order across texture dimens
     p.createTexture(76, 2, 2, 1, 0, D3DFMT.A8R8G8B8, 1);
     batch(record('SetFVF', 2), record('SetVertexShader', 71), record('SetPixelShader', 72),
         ...slots.map(n=>record('SetTexture', 257 + n, 73 + n)), quad);
-    assert.deepEqual(groups.at(-1).entries.map(e=>e.binding), [32, 33, 34, 35, 36, 37, 38, 39]);
-    assert.deepEqual(layouts.at(-1).entries.filter(e=>e.texture).map(e=>e.texture.viewDimension),
+    assert.deepEqual(groups.at(-1).entries.map((/** @type {any} */ e)=>e.binding), [32, 33, 34, 35, 36, 37, 38, 39]);
+    assert.deepEqual(layouts.at(-1).entries.filter((/** @type {any} */ e)=>e.texture).map((/** @type {any} */ e)=>e.texture.viewDimension),
         ['2d', '2d', '3d', 'cube']);
-    const code = shaders.find(code=>code.includes('@vertex fn vs_main'));
+    const code = shaders.find(text=>text.includes('@vertex fn vs_main'));
     assert.ok(code.includes('@binding(38) var tex1:texture_cube'));
     assert.ok(code.includes('textureSampleLevel(tex2,samp2,s0.xyz,s0.w)'));
 });
@@ -266,12 +276,13 @@ test('typed vertex attributes in the following record use a second binding and f
     p.createVertexShader(71, Uint32Array.of(0xfffe0101, 0x1f, 0x80000000, 0x900f0000,
         0x1f, 0x80000005, 0x900f0001, 1, 0xc00f0000, 0x90e40000,
         1, 0xe00f0000, 0x90e40001, 0xffff));
+    /** @param {number} stride @param {number} start */
     const draw = (stride, start)=>batch(record('SetVertexDeclaration', 81),
         record('SetVertexShader', 71), record('SetStreamSource', 0, 50, 0, stride),
         record('DrawPrimitive', 4, start, 1));
     draw(12, 0);
-    assert.deepEqual(descriptors.at(-1).vertex.buffers.map(b=>[b.arrayStride,
-        b.attributes.map(a=>a.offset)]), [[12, [0]], [12, [4]]]);
+    assert.deepEqual(descriptors.at(-1).vertex.buffers.map((/** @type {any} */ b)=>[b.arrayStride,
+        b.attributes.map((/** @type {any} */ a)=>a.offset)]), [[12, [0]], [12, [4]]]);
     assert.throws(()=>draw(12, 1), /D3D9 error -1/);
     assert.throws(()=>draw(8, 0), /D3D9 error -1/);
 });

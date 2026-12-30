@@ -14,8 +14,9 @@ const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
     [m.name, ()=>assert.fail('Shader translation should never call the GPU')]));
-const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
 
+/** @param {any} words */
 function compile(words, layout = 0){
     new Uint32Array(core.memory.buffer, core.token_input(), words.length).set(words);
     const length = core.compile_shader(words.length, layout);
@@ -29,6 +30,7 @@ const sample = [66, 0xb00f0000]; // tex t0
 const pad = [71, 0xb00f0001, 0xb0e40000]; // texm3x2pad t1, t0
 const depth = [84, 0xb00f0002, 0xb0e40000]; // texm3x2depth t2, t0
 const color = [1, 0x800f0000, 0xb0e40000]; // mov r0, t0
+/** @param {...number[]} ops */
 const ps = (...ops)=>[0xffff0103, ...sample, ...ops.flat(), ...color, 65535];
 
 test('TEXM3x2DEPTH divides the first dot by the second and writes one for zero', ()=>{

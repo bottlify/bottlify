@@ -23,13 +23,16 @@ if (!file)
 const bySlot = new Map(Object.keys(COMMANDS).map(name=>[commandSlot(name), name]));
 const { compare } = createDecoderCheck();
 const roots = new Map();
+/** @param {any} dict @param {string} key */
 const inc = (dict, key)=>dict[key] = (dict[key] ?? 0)+1;
+/** @type {any} */
 const out = { roots: 0, batches: 0, pending: 0, presents: 0, calls: {}, commands: {},
     bytes: 0, records: 0, draws: 0, directDraws: 0, drawsWithBothShaders: 0,
     streams: {}, streamFrequencies: {},
     primitiveTypes: {}, stages: {}, declarations: {}, textures: {}, vertexFormats: {},
     shaderCreates: 0, comparedInstructions: 0, frameBins: [] };
 
+/** @param {string} name @param {any} words */
 function shader(name, words){
     const tag = words[0];
     const kind = name === 'CreateVertexShader' ? 'vs' : 'ps';
@@ -40,10 +43,10 @@ function shader(name, words){
     const key = kind+'_'+((tag>>>8)&255)+'_'+(tag&255);
     const stage = out.stages[key] ??= { creates: 0, instructions: 0, opcodes: {},
         relative: 0, predicated: 0, coissued: 0 };
-    const count = compare(words, op=>{
+    const count = compare(words, (/** @type {any} */ op)=>{
         inc(stage.opcodes, op.name);
         stage.relative += Number(!!op.dest?.relative)
-            + op.sources.filter(p=>p.relative).length;
+            + op.sources.filter((/** @type {any} */ p)=>p.relative).length;
         stage.predicated += Number(op.predicated);
         stage.coissued += Number(op.coissue);
     });
@@ -53,6 +56,7 @@ function shader(name, words){
     out.shaderCreates++;
 }
 
+/** @param {any} device @param {string} name @param {any} arg @param {any} bound */
 function track(device, name, arg, bound){
     if (name === 'SetVertexShader')
     {
@@ -78,6 +82,7 @@ function track(device, name, arg, bound){
     }
 }
 
+/** @param {any} device @param {any} bytes @param {any} refs */
 function commands(device, bytes, refs){
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let used = 0;
@@ -90,6 +95,7 @@ function commands(device, bytes, refs){
             throw new Error('Unexpected D3D9 packet at byte ' + at);
         }
         const spec = COMMANDS[name];
+        /** @param {any} i */
         const arg = i=>dv.getUint32(at+8+i*4, true);
         inc(out.commands, name);
         out.records++;
@@ -104,6 +110,7 @@ function commands(device, bytes, refs){
     out.bytes += dv.byteLength;
 }
 
+/** @param {any} root @param {any} call */
 function callIn(root, call){
     if (call.op !== OP.CALL)
     {
@@ -119,7 +126,7 @@ function callIn(root, call){
     const device = root.devices.get(call.t);
     if (device && COMMANDS[name])
     {
-        track(device, name, i=>args[i], args[0]);
+        track(device, name, (/** @type {any} */ i)=>args[i], args[0]);
         out.directDraws += Number(!!COMMANDS[name].draws);
     }
     if (device && name === 'Reset')
@@ -132,7 +139,7 @@ function callIn(root, call){
             shader(name, args[0]);
             break;
         case 'CreateVertexDeclaration':
-            inc(out.declarations, JSON.stringify(args[0].map(e=>[e.Stream, e.Offset, e.Type,
+            inc(out.declarations, JSON.stringify(args[0].map((/** @type {any} */ e)=>[e.Stream, e.Offset, e.Type,
                 e.Method, e.Usage, e.UsageIndex])));
             break;
         case 'CreateVertexBuffer':
@@ -163,7 +170,7 @@ for await (const record of captureRecords(stream))
     }
     if (record.kind === CAPTURE.CALLS)
     {
-        root.reader.read(record.buffer, call=>callIn(root, call));
+        root.reader.read(record.buffer, (/** @type {any} */ call)=>callIn(root, call));
         out.batches++;
         out.pending++;
         const before = out.presents;

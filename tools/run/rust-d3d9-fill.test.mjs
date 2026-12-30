@@ -11,26 +11,19 @@ import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { D3DFMT } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
-function setup(t){
+function setup(){
     const { gpu, services } = machine({});
-    for (const key of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = {};
-            t.after(()=>delete globalThis[key]);
-        }
-    }
     return { services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
 }
 
 test('ColorFill produces bounded native stripes, including 16-bit channel formats', ()=>{
-    const core = new WebAssembly.Instance(wasm, { gpu: Object.fromEntries(
-        WebAssembly.Module.imports(wasm).map(m=>[m.name, assert.fail])) }).exports;
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu: Object.fromEntries(
+        WebAssembly.Module.imports(wasm).map(m=>[m.name, assert.fail])) }).exports);
     for (const [gpu, expected] of [
         [1, [0xef, 0xbe, 0xad, 0xde]], [2, [0xad, 0xbe, 0xef, 0xde]],
         [4, [0x6d, 0x39, 0xf6, 0x39]], [14, [0x6d, 0x39]],
@@ -41,12 +34,12 @@ test('ColorFill produces bounded native stripes, including 16-bit channel format
     ])
     {
         const unit = core.fill_unit(gpu);
-        assert.equal(unit, expected.length);
+        assert.equal(unit, /** @type {any} */ (expected).length);
         const size = unit*27;
         const ptr = core.fill_color(gpu, 0xdeadbeef, size);
         assert.ok(ptr > 0);
         const actual = new Uint8Array(core.memory.buffer, ptr, size);
-        assert.equal(actual.every((v, i)=>v === expected[i % unit]), true);
+        assert.equal(actual.every((v, i)=>v === /** @type {any} */ (expected)[i % unit]), true);
         assert.equal(core.fill_color(gpu, 1, size-1), -1);
         assert.equal(core.fill_color(gpu, 1, core.texel_capacity()+unit), -1);
     }
@@ -54,9 +47,10 @@ test('ColorFill produces bounded native stripes, including 16-bit channel format
 });
 
 test('partial ColorFill streams stripes from the same WASM memory with correct pitch', t=>{
-    const { gpuDevice } = setup(t);
+    const { gpuDevice } = setup();
+    /** @type {any[]} */
     const writes = [];
-    const queue = { ...gpuDevice.queue, writeTexture(to, data, layout, extent){
+    const queue = { ...gpuDevice.queue, writeTexture(/** @type {any} */ to, /** @type {any} */ data, /** @type {any} */ layout, /** @type {any} */ extent){
         writes.push({ at: [...to.origin], buffer: data.buffer, pitch: layout.bytesPerRow,
             size: [...extent] });
     } };
@@ -70,7 +64,7 @@ test('partial ColorFill streams stripes from the same WASM memory with correct p
 });
 
 test('NULL color target with depth unbound does not begin a pass without attachments', t=>{
-    const { gpuDevice } = setup(t);
+    const { gpuDevice } = setup();
     const p = createProbeSync(gpuDevice, wasm, 16, 16);
     t.after(()=>p.destroy());
     p.setDefaultSurfaces(1, 0);

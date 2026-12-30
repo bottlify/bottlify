@@ -12,7 +12,8 @@ import * as worker from '../../modules/core/src/layers/graphics/remote/worker.js
 import * as stamps from '../../modules/core/src/layers/graphics/remote/write-stamps.js';
 import * as ring from '../../modules/core/src/layers/graphics/remote/ring.js';
 import * as wire from '../../modules/core/src/layers/graphics/remote/wire.js';
-import { gpuFeaturesOf, gpuLimitsOf } from '../../modules/core/src/layers/graphics/webgpu/features.js';
+import { gpuFeaturesOf,
+    gpuLimitsOf } from '../../modules/core/src/layers/graphics/webgpu/features.js';
 import { UPLOAD_KINDS, trackDevice } from '../../modules/core/src/layers/graphics/webgpu/ledger.js';
 
 /** The frames the uploads are counted over, the last ones: a level's loading is before them. */
@@ -24,12 +25,14 @@ const COUNTED_FRAMES = 60;
  * @param {any} from @param {any} to @param {number} frames
  */
 function uploadsAFrame(from, to, frames){
+    /** @param {any} n */
     const a = n=>Number((n / frames).toFixed(2));
     return { frames, submits: a(to.submits - from.submits), ...Object.fromEntries(
         UPLOAD_KINDS.map(kind=>[kind, [a(to[kind].calls - from[kind].calls),
             a((to[kind].bytes - from[kind].bytes) / 1024)]])) };
 }
 
+/** @param {any} device @param {any} texture */
 async function readback(device, texture){
     if (!texture || !['rgba8unorm', 'bgra8unorm'].includes(texture.format))
     {
@@ -63,7 +66,7 @@ async function readback(device, texture){
     return { pixels, width, height, format };
 }
 
-async function run({ frame, source, passes }){
+async function run(/** @type {any} */ { frame, source, passes }){
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter || adapter.info?.isFallbackAdapter)
     {
@@ -72,9 +75,11 @@ async function run({ frame, source, passes }){
     const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
         requiredLimits: gpuLimitsOf(adapter) });
     const ledger = trackDevice(device, true);
-    let counted = null, countedAt = 0;
+    let countedAt = 0;
+    /** @type {any} */
+    let counted = null;
     const errors = [];
-    device.addEventListener('uncapturederror', event=>{
+    device.addEventListener('uncapturederror', (/** @type {any} */ event)=>{
         if (errors.length < 10)
         {
             errors.push(event.error.message);
@@ -84,7 +89,8 @@ async function run({ frame, source, passes }){
     const watch = passes && watchPasses(device);
     const fake = { stats: {}, canvas: new OffscreenCanvas(1, 1), device, queue: device.queue };
     const engine = { ...worker, ...wire, ...stamps, ...ring, createFakeDevice: ()=>fake };
-    const stream = (await fetch(source)).body.pipeThrough(new DecompressionStream('gzip'));
+    const stream = /** @type {any} */
+        ((await fetch(source)).body).pipeThrough(new DecompressionStream('gzip'));
     let presented = 0, image, uploads;
     async function* records(){
         for await (const record of capturedBatches(captureRecords(stream)))
@@ -95,7 +101,7 @@ async function run({ frame, source, passes }){
             }
             if (watch && presented === frame - 1)
             {
-                await globalThis.lastPresent;
+                await /** @type {any} */ (globalThis).lastPresent;
                 watch.start();
             }
             if (counted === null && presented >= frame - COUNTED_FRAMES)
@@ -107,7 +113,7 @@ async function run({ frame, source, passes }){
             yield record;
             if (record.presents)
             {
-                await globalThis.lastPresent;
+                await /** @type {any} */ (globalThis).lastPresent;
             }
             if (presented >= frame)
             {
@@ -129,9 +135,10 @@ async function run({ frame, source, passes }){
             {
                 throw new Error('No batch ending at requested frame, reached ' + presented);
             }
-            await globalThis.lastPresent;
-            uploads = uploadsAFrame(counted, ledger.diagnostics().sentByKind, presented - countedAt);
-            image = await readback(device, globalThis.lastTexture);
+            await /** @type {any} */ (globalThis).lastPresent;
+            uploads =
+                uploadsAFrame(counted, ledger.diagnostics().sentByKind, presented - countedAt);
+            image = await readback(device, /** @type {any} */ (globalThis).lastTexture);
         },
     });
     await device.queue.onSubmittedWorkDone();
@@ -142,8 +149,9 @@ async function run({ frame, source, passes }){
         errors.push(validation.message);
     }
     device.destroy();
-    return { ...image, samples, uploads, errors, presented, missing: result.missing };
+    return { .../** @type {any} */ (image), samples, uploads, errors, presented,
+        missing: result.missing };
 }
-globalThis.onmessage = ({ data })=>run(data).then(result=>{
-    globalThis.postMessage(result, [result.pixels.buffer]);
+globalThis.onmessage = (/** @type {any} */ { data })=>run(data).then(result=>{
+    globalThis.postMessage(result, /** @type {any} */ ([result.pixels.buffer]));
 }, error=>globalThis.postMessage({ error: String(error) + '\n' + error.stack }));

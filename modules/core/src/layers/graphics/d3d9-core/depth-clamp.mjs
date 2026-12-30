@@ -11,8 +11,12 @@ export const clampSteps = 1 << 30;
 const positive = 1, negative = 2;
 const capabilities = new WeakMap();
 
-// Only run on first use of a nonzero constant offset, once per device
-// and actual depth format. Stay on the shader path while the read is pending.
+/**
+ * Only run on first use of a nonzero constant offset, once per device
+ * and actual depth format. Stay on the shader path while the read is pending.
+ *
+ * @param {any} device @param {any} format @param {number} bias
+ */
 export function supportsDepthClamp(device, format, bias){
     let table = capabilities.get(device);
     if (!table)
@@ -27,9 +31,13 @@ export function supportsDepthClamp(device, format, bias){
     return Boolean(table.get(format) & (bias > 0 ? positive : negative));
 }
 
-// A 2 by 1 target probes both signs. The first pair must distinguish
-// z=0 from z=0.25, including backends that back depth24plus with float.
-// The second pair rejects an ignored or incorrectly signed clamp.
+/**
+ * A 2 by 1 target probes both signs. The first pair must distinguish
+ * z=0 from z=0.25, including backends that back depth24plus with float.
+ * The second pair rejects an ignored or incorrectly signed clamp.
+ *
+ * @param {any} device @param {string} format
+ */
 async function check(device, format){
     let color, depth, buffer, error;
     try
@@ -40,7 +48,8 @@ async function check(device, format){
             const size = [2, 1];
             color = device.createTexture({ size, format: 'rgba8unorm',
                 usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-            depth = device.createTexture({ size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+            depth = device.createTexture(
+                { size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT });
             buffer = device.createBuffer({ size: 512,
                 usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
             const module = device.createShaderModule({ code: `
@@ -66,7 +75,8 @@ async function check(device, format){
                     colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store',
                         clearValue: [0, 0, 0, 0] }],
                     depthStencilAttachment: { view, depthLoadOp: 'clear', depthStoreOp: 'discard',
-                        stencilReadOnly: format === 'depth24plus-stencil8', depthClearValue: row ? 0.625 : 0.125 },
+                        stencilReadOnly: format === 'depth24plus-stencil8',
+                        depthClearValue: row ? 0.625 : 0.125 },
                 });
                 for (let x = 0; x < 2; x++)
                 {
@@ -86,7 +96,10 @@ async function check(device, format){
             // Pop synchronously so the application's work cannot enter this scope.
             error = device.popErrorScope();
         }
-        if (await error) return 0;
+        if (await error)
+        {
+            return 0;
+        }
         await buffer.mapAsync(GPUMapMode.READ);
         const words = new Uint32Array(buffer.getMappedRange());
         // With floating depth the maximum representable bias step can

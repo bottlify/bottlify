@@ -6,46 +6,42 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { machine, PARAMETERS, RAM_BASE } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
+import { machine, PARAMETERS,
+    RAM_BASE } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
 import { xyzbScenes } from './d3d9-xyzb-scenes.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
+/** @param {import('node:test').TestContext} t */
 function setup(t){
     const { gpu, services, ram } = machine({});
-    const flags = {
-        GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 },
-        GPUBufferUsage: { COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64 },
-        GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 },
-    };
-    for (const name of Object.keys(flags))
-    {
-        if (!globalThis[name])
-        {
-            globalThis[name] = flags[name];
-            t.after(()=>delete globalThis[name]);
-        }
-    }
-    const rust = createProbeSync({ ...gpu.device, queue: gpu.queue, createSampler: services.createSampler },
-        wasm, edge, edge);
+    const rust =
+        createProbeSync({ ...gpu.device, queue: gpu.queue, createSampler: services.createSampler },
+            wasm, edge, edge);
     t.after(()=>rust.destroy());
+    /** @type {any} */
     const out = {};
     assert.equal(createDirect3D9(services).CreateDevice({ ...PARAMETERS, backBufferWidth: edge,
-        backBufferHeight: edge, enableAutoDepthStencil: true, autoDepthStencilFormat: 75 }, out), 0);
+        backBufferHeight: edge, enableAutoDepthStencil: true, autoDepthStencilFormat: 75 }, out),
+    0);
     return { gpu, ram, rust, device: out.device };
 }
 
 test('XYZB and unbound secondary UP inputs submit the same draws as JS', async t=>{
     const { device, gpu, ram, rust } = setup(t);
     const rows = [];
-    const draws = start=>gpu.calls.slice(start).filter(c=>c.op === 'draw' || c.op === 'drawIndexed').length;
+    /** @param {any} start */
+    const draws =
+        start=>gpu.calls.slice(start).filter(c=>c.op === 'draw' || c.op === 'drawIndexed').length;
     for (const scene of xyzbScenes(device, ram, RAM_BASE, rust))
     {
+        /** @type {any} */
         const row = { name: scene.name };
         rows.push(row);
         let at = gpu.calls.length;
@@ -57,7 +53,7 @@ test('XYZB and unbound secondary UP inputs submit the same draws as JS', async t
             await device.idle();
             row.js = draws(at);
         }
-        catch (error) { row.js = error.message; }
+        catch (/** @type {any} */ e){ row.js = e.message; }
         at = gpu.calls.length;
         try
         {
@@ -66,16 +62,16 @@ test('XYZB and unbound secondary UP inputs submit the same draws as JS', async t
             rust.flush();
             row.rust = draws(at);
         }
-        catch (error) { row.rust = error.message; }
+        catch (/** @type {any} */ e){ row.rust = e.message; }
     }
     t.diagnostic(JSON.stringify(rows));
     assert.deepEqual(gpu.errors, []);
-    assert.deepEqual(rows.filter(r=>r.js !== 1 || r.rust !== 1), []);
+    assert.deepEqual(rows.filter(/** @type {any} */ r=>r.js !== 1 || r.rust !== 1), []);
 });
 
 test('fixed beta offsets participate in the pipeline cache even at equal stride', t=>{
     const { rust, gpu } = setup(t);
-    for (const n of [0,1,2,3,4,5,0])
+    for (const n of [0, 1, 2, 3, 4, 5, 0])
     {
         const fvf = (n ? n*2+4 : 2) | 0x50;
         const words = Uint32Array.from([record('SetFVF', fvf), record('SetRenderState', 137, 0),
@@ -85,26 +81,31 @@ test('fixed beta offsets participate in the pipeline cache even at equal stride'
         rust.flush();
         const desc = gpu.calls.filter(c=>c.op === 'setPipeline').at(-1).pipeline.descriptor;
         const attrs = desc.vertex.buffers[0].attributes;
-        assert.equal(attrs.find(a=>a.shaderLocation === 2).offset, 12 + n*4);
-        assert.equal(attrs.find(a=>a.shaderLocation === 1).offset, 24 + n*4);
+        assert.equal(attrs.find((/** @type {any} */ a)=>a.shaderLocation === 2).offset, 12 + n*4);
+        assert.equal(attrs.find((/** @type {any} */ a)=>a.shaderLocation === 1).offset, 24 + n*4);
     }
     assert.equal(rust.stats.pipelineCreates, 6);
 });
 
-test('reject invalid fixed beta layouts, short strides, bad indices and active blending before upload', ()=>{
+test('reject invalid fixed beta layouts, short strides, bad indices and active blending'
+    + ' before upload', ()=>{
+    /** @type {any[]} */
     const events = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
         [m.name, ()=>events.push(m.name)]));
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(edge, edge), 0);
+    /** @param {...any} calls */
     const send = (...calls)=>{
         const packet = Uint32Array.from(calls.flat());
         new Uint32Array(core.memory.buffer, core.input(), packet.length).set(packet);
         return core.replay(packet.byteLength);
     };
+    /** @param {any} value */
     const fvf = value=>record('SetFVF', value);
+    /** @param {any} stride */
     const up = stride=>record('DrawPrimitiveUP', 5, 2, 1, stride, ...Array(stride).fill(0));
-    for (const n of [1,2,3,4,5])
+    for (const n of [1, 2, 3, 4, 5])
     {
         const layout = 0x40 | (n*2 + 4);
         const size = 16+n*4;
@@ -116,7 +117,7 @@ test('reject invalid fixed beta layouts, short strides, bad indices and active b
         assert.equal(send(fvf(layout | 1), up(size)), -2);
         assert.equal(send(fvf(layout), record('DrawIndexedPrimitiveUP',
             5, 0, 4, 2, 1, 101, 1, size, 0x10000, 0x40002, ...Array(size).fill(0))), -1);
-        for (const rs of [151,167])
+        for (const rs of [151, 167])
         {
             assert.equal(send(fvf(layout), record('SetRenderState', rs, 1), up(size)), -2);
         }

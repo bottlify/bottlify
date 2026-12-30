@@ -18,6 +18,15 @@
    "read stored": 1,
    "read uses": 1
   },
+  "layers/graphics/d3d9-core/adapter.mjs": {
+   "read uses": 1
+  },
+  "layers/graphics/d3d9-core/live/process-vertices.mjs": {
+   "read uses": 1
+  },
+  "layers/graphics/d3d9-core/live/root.mjs": {
+   "read uses": 1
+  },
   "layers/graphics/module.js": {
    "read uses": 1
   },

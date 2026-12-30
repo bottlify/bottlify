@@ -15,12 +15,13 @@ const wasm = new WebAssembly.Module(readFileSync(new URL(
 function make(){
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
         [m.name, ()=>assert.fail('unexpected ' + m.name)]));
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(8, 8), 0);
     return core;
 }
 
 test('ATI1 replicates the unsigned BC4 channel into RGBA on both feature tiers', ()=>{
+    /** @type {any} */
     const core = make();
     for (const bc of [0, 1])
     {
@@ -50,6 +51,7 @@ test('ATI1 replicates the unsigned BC4 channel into RGBA on both feature tiers',
 });
 
 test('ATI2 and DXT5 agree with JS for every pair of endpoints and all eight selectors', ()=>{
+    /** @type {any} */
     const core = make();
     const cols = 1024, rows = 16, pitch = cols * 16;
     const input = new Uint8Array(core.memory.buffer, core.texels(), rows * pitch);

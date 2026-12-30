@@ -8,7 +8,9 @@ import { bytecodeHooks } from './rust-d3d9-bytecode.mjs';
 
 /** Only this test server selects the Rust played device. */
 export const liveHooks = {
+    /** @param {string} path @param {string} code */
     script(path, code){
+        /** @param {string} before @param {string} after */
         function change(before, after){
             if (!code.includes(before))
             {
@@ -48,6 +50,7 @@ export const createDirect3D9 = withRecordedVertices(createDevice, await binary.a
         }
         return bytecodeHooks.script(path, code);
     },
+    /** @param {any} url @param {string | null} body */
     answer(url, body){
         if (url.pathname !== '/rust-d3d9-status' || body === null)
         {
@@ -58,9 +61,11 @@ export const createDirect3D9 = withRecordedVertices(createDevice, await binary.a
     },
 };
 
+/** @param {any} automatic */
 export function workerHooks(automatic){
     return {
         ...liveHooks,
+        /** @param {string} path @param {string} code */
         script(path, code){
             if (path.endsWith('/test/page/game/game.js'))
             {
@@ -71,10 +76,15 @@ export function workerHooks(automatic){
     };
 }
 
-/** The local benchmark page also works with a browser the CLI did not launch. */
+/**
+ * The local benchmark page also works with a browser the CLI did not launch.
+ *
+ * @param {any} request
+ */
 export async function startBenchmark(request){
-    const game = window.__bottlify__;
+    const game = /** @type {any} */ (window).__bottlify__;
     document.title = 'Bottlify · Direct3D 9 on Rust/WASM';
+    /** @type {any} */
     const label = document.querySelector('h1');
     const update = ()=>{
         label.textContent = game.result?.error || game.result?.stopped
@@ -94,7 +104,7 @@ export async function startBenchmark(request){
         game.start(request);
         update();
     }
-    catch (e){
+    catch (/** @type {any} */ e){
         label.textContent = e.message;
     }
 }

@@ -10,44 +10,45 @@ import { test } from 'node:test';
 import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
+/** @param {import('node:test').TestContext} t */
 function setup(t){
     const { gpu, services } = machine({});
-    const flags = {
-        GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 },
-        GPUBufferUsage: { COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64 },
-        GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 },
-    };
-    for (const name of Object.keys(flags))
-    {
-        if (!globalThis[name])
-        {
-            globalThis[name] = flags[name];
-            t.after(()=>delete globalThis[name]);
-        }
-    }
-    const pipelines = [], samplers = [], layouts = [], shaders = [];
+    /** @type {any[]} */
+    const pipelines = [];
+    /** @type {any[]} */
+    const samplers = [];
+    /** @type {any[]} */
+    const layouts = [];
+    /** @type {any[]} */
+    const shaders = [];
     const rust = createProbeSync({ ...gpu.device, queue: gpu.queue,
+        /** @param {any} desc */
         createShaderModule(desc){
             shaders.push(desc.code);
             return gpu.device.createShaderModule(desc);
         },
+        /** @param {any} desc */
         createSampler(desc){
             samplers.push(desc);
             return services.createSampler(desc);
         },
+        /** @param {any} desc */
         createBindGroupLayout(desc){
             layouts.push(desc.entries);
             return gpu.device.createBindGroupLayout(desc);
         },
+        /** @param {any} desc */
         createRenderPipeline(desc){
             pipelines.push(desc);
             return gpu.device.createRenderPipeline(desc);
         } }, wasm, edge, edge);
     t.after(()=>rust.destroy());
+    /** @param {any} bytes @param {any} ids @param {any} calls */
     const replay = (bytes, ids, calls)=>{
         rust.input.set(bytes);
         assert.equal(rust.replay(bytes.length, ids), calls);
@@ -62,7 +63,8 @@ test('two independently typed fixed stages select and reuse all 16 layouts', t=>
     rust.createTexture(75, 16, 16, 1, 2, 75, 0);
     rust.createCubeTexture(31, 4, 1, 0, 21, 0);
     rust.createVolumeTexture(41, 4, 4, 4, 1, 0, 21, 0);
-    const types = [[21, 'Color', '2d'], [75, 'Shadow', '2d'], [31, 'Cube', 'cube'], [41, 'Volume', '3d']];
+    const types =
+        [[21, 'Color', '2d'], [75, 'Shadow', '2d'], [31, 'Cube', 'cube'], [41, 'Volume', '3d']];
     const commands = [record('SetFVF', 0x20102), record('SetTextureStageState', 1, 1, 4),
         record('SetTextureStageState', 1, 11, 0), record('BeginScene')];
     const expected = [];
@@ -87,10 +89,12 @@ test('two independently typed fixed stages select and reuse all 16 layouts', t=>
     const code = shaders.find(s=>s.includes('fn readShadow('));
     for (const [i, pair] of pairs.entries())
     {
-        const { entry, view, next, comparison0, comparison1 } = expected[i];
+        /** @type {any} */
+        const row = expected[i];
+        const { entry, view, next, comparison0, comparison1 } = row;
         assert.ok(code.includes('@fragment fn ' + entry + '('));
         assert.ok(code.includes('@fragment fn post_' + entry + '('));
-        assert.deepEqual(pair.map(p=>p.binding), [1, 2, 3, 4]);
+        assert.deepEqual(pair.map((/** @type {any} */ p)=>p.binding), [1, 2, 3, 4]);
         assert.equal(pair[0].texture.viewDimension, view);
         assert.equal(pair[2].texture.viewDimension, next);
         assert.equal(pair[1].sampler.type, comparison0 ? 'comparison' : 'filtering');

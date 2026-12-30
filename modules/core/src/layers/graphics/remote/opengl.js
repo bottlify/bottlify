@@ -122,6 +122,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
     const create = recorded.CreateContext;
     recorded.CreateContext = (/** @type {any} */ options)=>{
         const context = create.call(recorded, options);
+        // cold: as a context is made
         for (const [name, destination] of BLOCK_READS)
         {
             const read = context[name];
@@ -131,7 +132,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
                 const reply = read.apply(context, args);
                 const modelError = context.takeError();
                 context.putError(previous);
-                const result = await reply;
+                const result = await reply; // cold: the device is waited for
                 if (result instanceof Uint8Array)
                 {
                     return result;
@@ -146,6 +147,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
                     // An earlier query may have cached this store on the model.
                     const id = result.bufferName;
                     const version = context.storeVersion(id);
+                    // cold: as above
                     context.takeStore(id, await context.bufferStore(id), version);
                 }
                 return null;

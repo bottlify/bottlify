@@ -15,30 +15,43 @@ import { record, scenes, word } from './d3d9-scenes.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
+/** @type {any} */
 const gradient = scenes.find(scene=>scene.name === 'gradient');
+/**
+ * @param {number} x @param {number} y @param {number} w @param {number} h @param {number} near
+ * @param {number} far
+ */
 const viewport = (x, y, w, h, near, far)=>
     record('SetViewport', 1, x, y, w, h, word(near), word(far));
 
+/** @param {number} w @param {number} h */
 function fixture(w, h){
+    /** @type {any} */
     const out = {};
     assert.equal(createDirect3D9(machine({}).services).CreateDevice({
         ...PARAMETERS, backBufferWidth: w, backBufferHeight: h }, out), 0);
+    /** @type {any[]} */
     const draws = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>{}]));
+    /** @type {any[]} */
     const reversed = [];
-    const clears = [], comparisons = [];
-    gpu.clear = (...args)=>{ clears.push(args[5]); };
-    gpu.clear_rect = (...args)=>{
+    /** @type {any[]} */
+    const clears = [];
+    /** @type {any[]} */
+    const comparisons = [];
+    gpu.clear = (/** @type {any[]} */ ...args)=>{ clears.push(args[5]); };
+    gpu.clear_rect = (/** @type {any[]} */ ...args)=>{
         clears.push(new Float32Array(core.memory.buffer, core.input()+args[6]+16, 1)[0]);
     };
-    gpu.draw = (...args)=>{
+    gpu.draw = (/** @type {any} */ ...args)=>{
         comparisons.push((args[0] >>> 7) & 15);
         draws.push(args.slice(7, 13));
         const flags = new Uint32Array(core.memory.buffer, core.input()+args[6]+80, 1)[0];
         reversed.push(Boolean(flags & 4));
     };
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(w, h), 0);
+    /** @param {any} bytes */
     const replay = bytes=>{
         new Uint8Array(core.memory.buffer, core.input(), bytes.length).set(bytes);
         return core.replay_objects(bytes.length, 0);
@@ -73,6 +86,7 @@ test('Wine visual and d3d9ex viewport records use JS depth clamping and retain X
         js.viewport({ x, y, width: w, height: h,
             minDepth: Math.fround(min), maxDepth: Math.fround(max) });
         const { rect } = js.last;
+        /** @param {any} z */
         const clamp = z=>Math.fround(Math.min(1, Math.max(0, z)));
         assert.deepEqual(draws[0].slice(4), [clamp(rect.minDepth), clamp(rect.maxDepth)]);
     }
@@ -109,7 +123,10 @@ test('Wine test_viewport brackets the depth of a Z=1 quad with GREATER and LESS'
         {
             const offset = Math.fround(0.0001) * (comparison === 5 ? -1 : 1);
             commands.push(record('Clear', 0, 0, 3, 0xff000000, word(far + offset), 0));
-            if (comparison === 5) commands.push(viewport(x, y, w, h, min, 0));
+            if (comparison === 5)
+            {
+                commands.push(viewport(x, y, w, h, min, 0));
+            }
             commands.push(record('SetRenderState', 23, comparison),
                 record('BeginScene'), quad, record('EndScene'));
             expected.push([x, y, w, h, min, far]);

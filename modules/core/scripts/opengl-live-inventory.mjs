@@ -9,7 +9,7 @@
  * exports to one context method. Ring slots are a separate route and even
  * a command with a handler can still reject individual argument forms. */
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../../../tools/lib/common.mjs';
 import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
 import { createOpengl } from '../src/layers/graphics/opengl/exports.js';
 import { OTHER_NAMES } from '../src/layers/graphics/opengl/proofs.js';
@@ -27,7 +27,8 @@ export function inventory(){
     const base = new URL('../src/layers/graphics/opengl-core/live/', import.meta.url);
     const mentions = new Set();
     for (const file of ['renderer.rs', 'matrix.rs', 'immediate.rs', 'read_state.rs',
-        'raster.rs', 'polygon.rs', 'framebuffer.rs', 'texture.rs', 'assembly.rs', 'glsl.rs', 'vao.rs', 'instances.rs', 'client.rs',
+        'raster.rs', 'polygon.rs', 'framebuffer.rs', 'texture.rs', 'assembly.rs', 'glsl.rs',
+        'vao.rs', 'instances.rs', 'client.rs',
         'buffer.rs', 'mapped.rs', 'generation.rs', 'lighting.rs', 'paged.rs',
         'environment.rs', 'fog.rs', 'pixels.rs', 'clear_buffer.rs'])
     {
@@ -46,7 +47,7 @@ export function inventory(){
     }));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (isMain(import.meta.url))
 {
     console.log(JSON.stringify(inventory(), null, 2));
 }

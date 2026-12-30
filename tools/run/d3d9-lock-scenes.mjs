@@ -13,15 +13,22 @@ import { D3DSWAPEFFECT } from '../../modules/core/src/layers/graphics/d3d9/const
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 
-const ok = hr=>{ if (hr !== 0) throw new Error('D3D9 HRESULT ' + hr); };
-const rect = (left, top, right, bottom)=>({ left, top, right, bottom });
+/** @param {any} hr */
+const ok = hr=>{ if (hr !== 0)
+{
+    throw new Error('D3D9 HRESULT ' + hr);
+} };
+/** @param {number} left @param {number} top @param {number} right @param {number} bottom */
+const /** @type {any} */ rect = (left, top, right, bottom)=>({ left, top, right, bottom });
 
+/** @param {any} batchSubmits */
 export async function run(batchSubmits){
     const adapter = await navigator.gpu.requestAdapter();
     const gpu = await adapter.requestDevice({ requiredLimits: gpuLimitsOf(adapter) });
     const module = await WebAssembly.compile(await (await fetch('/d3d9.wasm')).arrayBuffer());
+    /** @type {any[]} */
     const errors = [];
-    gpu.onuncapturederror = e=>errors.push(e.error.message);
+    gpu.onuncapturederror = (/** @type {any} */ e)=>errors.push(e.error.message);
     gpu.pushErrorScope('validation');
     const base = 0x40000000;
     let cursor = base;
@@ -30,29 +37,42 @@ export async function run(batchSubmits){
     const services = { ...deviceRooms(), guest, gpuDevice: gpu,
         backend: createBackend({ device: gpu, queue: gpu.queue, scratches: testScratch,
             now: ()=>performance.now(), presentTo: ()=>{} }),
+        /** @param {number} length */
         allocate(length){
             const at = cursor;
             cursor += length + 256;
-            if (cursor > base + ram.length) throw new Error('D3D9 fixture ran out of memory');
+            if (cursor > base + ram.length)
+            {
+                throw new Error('D3D9 fixture ran out of memory');
+            }
             return at;
         } };
-    const factory = rustFactory(services, (device, w, h, settings)=>
-        createProbeSync(device, module, w, h, { ...settings, batchSubmits }), ()=>{});
+    const factory =
+        rustFactory(services,
+            (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
+                /** @type {any} */ settings)=>
+                createProbeSync(device, module, w, h, { ...settings, batchSubmits }), ()=>{});
+    /** @type {any} */
     const made = {};
     ok(factory.make(services).CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD,
         backBufferCount: 3, lockableBackBuffer: true,
         backBufferWidth: 64, backBufferHeight: 64, backBufferFormat: 21,
         enableAutoDepthStencil: false }, made));
     const { device } = made;
+    /** @type {any[]} */
     const results = [];
+    /** @param {any} surface @param {number} x @param {number} y */
     const read = async(surface, x, y)=>{
+        /** @type {any} */
         const lock = {};
         ok(await surface.LockRect(lock, rect(x, y, x + 1, y + 1), 0x10));
         const color = new DataView(ram.buffer, lock.pBits - base, 4).getUint32(0, true);
         ok(surface.UnlockRect());
         return color;
     };
+    /** @param {any} surface @param {number} size @param {number} color */
     const fill = async(surface, size, color, area = null)=>{
+        /** @type {any} */
         const lock = {};
         ok(await surface.LockRect(lock, area, 0));
         for (let y = 0; y < size; y++)
@@ -61,24 +81,31 @@ export async function run(batchSubmits){
         }
         ok(surface.UnlockRect());
     };
+    /** @param {number} n @param {number} pool */
     const plain = (n, pool)=>{
+        /** @type {any} */
         const out = {};
         ok(device.CreateOffscreenPlainSurface(n, n, 21, pool, out));
         return out.surface;
     };
+    /** @param {any} n */
     const target = n=>{
+        /** @type {any} */
         const out = {};
         ok(device.CreateRenderTarget(n, n, 21, true, out));
         return out.surface;
     };
+    /** @param {number} n @param {number} use */
     const tex = (n, use)=>{
-        const out = {}, level = {};
+        const /** @type {any} */ out = {}, /** @type {any} */ level = {};
         ok(device.CreateTexture(n, n, 1, use, 21, 0, out));
         ok(out.texture.GetSurfaceLevel(0, level));
         return level.surface;
     };
+    /** @param {string} name @param {number} value @param {number} expected */
     const check = (name, value, expected)=>results.push({ name,
-        actual: value.toString(16), expected: expected.toString(16), different: Number(value !== expected) });
+        actual: value.toString(16), expected: expected.toString(16),
+        different: Number(value !== expected) });
     const rt = target(64), dest = tex(64, 1), temp = plain(64, 2);
     const red = 0xffff0000, green = 0xff00ff00, blue = 0xff0000ff, grey = 0xff808080;
     for (const [kind, color] of [['plain', green], ['texture', blue], ['rt-tex', 0xffffffff],
@@ -86,6 +113,7 @@ export async function run(batchSubmits){
     {
         for (const size of [64, 32])
         {
+            /** @type {any} */
             const expected = size === 64 ? color : red;
             const source = kind === 'plain' ? plain(size, 0)
                 : kind === 'target' ? target(size) : tex(size, Number(kind === 'rt-tex'));
@@ -121,10 +149,14 @@ export async function run(batchSubmits){
     {
         const source = target(size);
         await fill(source, size, color);
-        if (device.commands(stretch, [source, rt]) !== 1) throw new Error('Rejected StretchRect');
+        if (device.commands(stretch, [source, rt]) !== 1)
+        {
+            throw new Error('Rejected StretchRect');
+        }
         check('ring-' + size + '-' + color.toString(16), await read(rt, 32, 32), color);
     }
     const buffers = [0, 1, 2].map(i=>{
+        /** @type {any} */
         const out = {};
         ok(device.GetBackBuffer(0, i, 0, out));
         return out.surface;
@@ -135,24 +167,38 @@ export async function run(batchSubmits){
     ok(device.Clear(0, null, 1, blue, 0, 0));
     for (const [i, expected] of [[green, blue], [blue, grey], [grey]].entries())
     {
-        if (i === 1) ok(device.Clear(0, null, 1, grey, 0, 0));
+        if (i === 1)
+        {
+            ok(device.Clear(0, null, 1, grey, 0, 0));
+        }
         ok(await device.Present(false));
-        const target = {};
-        ok(device.GetRenderTarget(0, target));
-        if (target.surface !== buffers[2]) throw new Error('Changed the bound surface');
-        target.surface.release();
+        /** @type {any} */
+        const into = {};
+        ok(device.GetRenderTarget(0, into));
+        if (into.surface !== buffers[2])
+        {
+            throw new Error('Changed the bound surface');
+        }
+        into.surface.release();
         for (const [slot, color] of expected.entries())
         {
+            /** @type {any} */
             const out = {};
             ok(device.GetBackBuffer(0, slot, 0, out));
-            if (out.surface !== buffers[slot]) throw new Error('Changed backbuffer identity');
+            if (out.surface !== buffers[slot])
+            {
+                throw new Error('Changed backbuffer identity');
+            }
             out.surface.release();
             check('flip-' + i + '-slot-' + slot, await read(buffers[slot], 1, 1), color);
         }
     }
     await device.idle();
     const error = await gpu.popErrorScope();
-    if (error || errors.length) throw new Error(error?.message ?? errors[0]);
+    if (error || errors.length)
+    {
+        throw new Error(error?.message ?? errors[0]);
+    }
     const stats = device.diagnostics();
     factory.closeAll();
     gpu.destroy();

@@ -9,6 +9,7 @@ import { D3DLOCK } from '../../d3d8/constants.js';
 import { D3DPOOL, FORMAT_INFO, surfaceBytes } from '../../d3d9/constants.js';
 import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../../d3d9/resources.js';
 
+/** @param {Uint32Array} words @param {number} at @param {any} rect */
 function writeRect(words, at, rect){
     words[at] = rect?.left ?? 0;
     words[at + 1] = rect?.top ?? 0;
@@ -16,6 +17,7 @@ function writeRect(words, at, rect){
     words[at + 3] = rect?.bottom ?? 0;
 }
 
+/** @param {any} elements */
 export function declaration(elements){
     const bytes = new Uint8Array(elements.length*8);
     const v = new DataView(bytes.buffer);
@@ -32,14 +34,18 @@ export function declaration(elements){
     return bytes;
 }
 
-/** Wrap successful creation and lifetime calls on the COM side of the worker. */
+/**
+ * Wrap successful creation and lifetime calls on the COM side of the worker.
+ *
+ * @param {any} obj @param {string} name @param {any} done
+ */
 export function after(obj, name, done){
     const original = obj[name];
     if (typeof original !== 'function')
     {
         throw new Error('D3D9 method unavailable ' + name);
     }
-    obj[name] = function(...args){
+    obj[name] = function(/** @type {any[]} */ ...args){
         const result = original.apply(this, args);
         if (result === 0)
         {
@@ -49,11 +55,16 @@ export function after(obj, name, done){
     };
 }
 
+/**
+ * @param {any} device @param {any} guest @param {any} probe @param {any} memory
+ * @param {any} [backend] @param {any} [parameters]
+ */
 export function resources(device, guest, probe, memory, backend, parameters, replayed = false){
     const held = new WeakMap();
     const images = new Map();
     const live = new Set();
     let next = 0;
+    /** @param {any} owner @param {string} kind @param {any} [make] */
     function resource(owner, kind, make){
         let ref = held.get(owner);
         if (ref)
@@ -64,6 +75,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         held.set(owner, ref);
         return ref;
     }
+    /** @param {any} owner */
     function identify(owner){
         const ref = held.get(owner);
         if (!ref)
@@ -121,8 +133,12 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             }
         }
     }
-    // For lockable targets COM owns lock validation and the guest allocation,
-    // but Rust's texture owns the pixels. Only wait when TargetPictures asked.
+    /**
+     * For lockable targets COM owns lock validation and the guest allocation,
+     * but Rust's texture owns the pixels. Only wait when TargetPictures asked.
+     *
+     * @param {any} surface
+     */
     function targetLocks(surface){
         const ref = held.get(surface);
         if (!backend || ref.locks)
@@ -130,23 +146,24 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             return;
         }
         ref.locks = true;
+        /** @type {any} */
         const desc = {};
         surface.GetDesc(desc);
         const { Width, Height, Format } = desc.desc;
         for (const name of ['LockRect', 'GetDC'])
         {
             const take = surface[name];
-            surface[name] = function(...args){
+            surface[name] = function(/** @type {any[]} */ ...args){
                 const result = take.apply(this, args);
                 if (result !== 0 || !this.pixelsAsked)
                 {
                     return result;
                 }
                 return probe.readTarget(identify(this), backend, Width, Height, this)
-                    .then(image=>{
+                    .then((/** @type {any} */ image)=>{
                         probe.writeTarget(image.data, guest, this.base, desc.desc);
                         return 0;
-                    }).catch(error=>{
+                    }).catch((/** @type {any} */ error)=>{
                         this.pixelsLost();
                         throw error;
                     });
@@ -167,12 +184,14 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             return result;
         };
     }
+    /** @type {any} */
     let chain;
+    /** @param {any} settings */
     function defaults(settings){
         // Register implicit surfaces once, including a backbuffer without
         // auto depth. Neither getter is guaranteed to be called by the game.
         // Querying an existing surface must never rebind it to the device.
-        const color = {}, depth = {};
+        const /** @type {any} */ color = {}, /** @type {any} */ depth = {};
         if (device.GetBackBuffer(0, 0, 0, color) !== 0)
         {
             throw new Error('D3D9 device has no implicit backbuffer');
@@ -196,39 +215,43 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             chain = [rt];
             for (let i = 1; i < settings.backBufferCount; i++)
             {
-                const next = {};
-                if (device.GetBackBuffer(0, i, 0, next) !== 0)
+                /** @type {any} */
+                const following = {};
+                if (device.GetBackBuffer(0, i, 0, following) !== 0)
                 {
                     throw new Error('D3D9 device has no backbuffer ' + i);
                 }
-                backBuffer(next.surface);
-                chain.push(identify(next.surface));
-                next.surface.release();
+                backBuffer(following.surface);
+                chain.push(identify(following.surface));
+                following.surface.release();
             }
         }
     }
     defaults(parameters);
+    /** @param {any} surface */
     function backBuffer(surface){
+        /** @type {any} */
         const info = {};
         surface.GetDesc(info);
         const { Width, Height, Format } = info.desc;
-        resource(surface, 'Surface', id=>probe.createRenderTarget(id, Width, Height, Format));
+        resource(surface, 'Surface', (/** @type {number} */ id)=>probe.createRenderTarget(id, Width, Height, Format));
         targetLocks(surface);
     }
-    after(device, 'GetBackBuffer', (_chain, i, _type, out)=>{
+    after(device, 'GetBackBuffer', (/** @type {any} */ _chain, /** @type {number} */ i, /** @type {any} */ _type, /** @type {any} */ out)=>{
         if (i !== 0)
         {
             backBuffer(out.surface);
         }
     });
-    after(device, 'CreateAdditionalSwapChain', (_parameters, out)=>{
+    after(device, 'CreateAdditionalSwapChain', (/** @type {any} */ _parameters, /** @type {any} */ out)=>{
         for (const surface of out.swapChain.backBuffers)
         {
             backBuffer(surface);
         }
     });
+    /** @param {any} owner @param {string} kind @param {any} args */
     function buffer(owner, kind, args){
-        resource(owner, 'Buffer', id=>{
+        resource(owner, 'Buffer', (/** @type {number} */ id)=>{
             probe['create'+kind](id, ...args);
             probe.addStorage(id, owner.base, true);
             memory.add(id, owner.base, owner.length, true);
@@ -248,35 +271,46 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     }
     for (const kind of ['VertexBuffer', 'IndexBuffer'])
     {
-        after(device, 'Create'+kind, (n, usage, fmt, pool, out)=>
+        after(device, 'Create'+kind, (/** @type {any} */ n, /** @type {number} */ usage, /** @type {number} */ fmt, /** @type {number} */ pool, /** @type {any} */ out)=>
             buffer(out.buffer, kind, [n, usage, fmt, pool]));
     }
-    after(device, 'CreateVertexDeclaration', (elements, out)=>{
+    after(device, 'CreateVertexDeclaration', (/** @type {any} */ elements, /** @type {any} */ out)=>{
         const bytes = declaration(elements);
         resource(out.declaration, 'VertexDeclaration',
-            id=>probe.createVertexDeclaration(id, bytes));
+            (/** @type {number} */ id)=>probe.createVertexDeclaration(id, bytes));
     });
     for (const kind of ['VertexShader', 'PixelShader'])
     {
-        after(device, 'Create'+kind, (_tokens, out)=>{
+        after(device, 'Create'+kind, (/** @type {any} */ _tokens, /** @type {any} */ out)=>{
             const shader = out.shader;
-            resource(shader, kind, id=>probe['create'+kind](id, shader.tokens, 0));
+            resource(shader, kind, (/** @type {number} */ id)=>probe['create'+kind](id, shader.tokens, 0));
         });
     }
+    /**
+     * @param {any} owner @param {any} kind @param {any} args @param {number} w
+     * @param {number} h @param {number} depth @param {any} format
+     */
     function texture(owner, kind, args, w, h, depth, format){
         // SYSTEMMEM and never-bound resources must participate as well.
-        if (probe.mergeDirty) owner.useDirtyMerger(probe.mergeDirty);
+        if (probe.mergeDirty)
+        {
+            owner.useDirtyMerger(probe.mergeDirty);
+        }
         let lod = 0;
+        /** @type {any[]} */
         const spans = [];
         if (owner.autoGen)
         {
             // The filter is sampled when generating, not when requesting mips.
             args.push(()=>owner.GetAutoGenFilterType());
             owner.GenerateMipSubLevels = ()=>{
-                if (ref.active) probe.generateMipSubLevels(ref.id);
+                if (ref.active)
+                {
+                    probe.generateMipSubLevels(ref.id);
+                }
             };
         }
-        const ref = resource(owner, 'Texture', id=>{
+        const ref = resource(owner, 'Texture', (/** @type {number} */ id)=>{
             images.set(id, { owner, format, w, h, depth, spans });
             probe['create'+kind](id, ...args);
             if (owner.volume)
@@ -303,6 +337,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 probe.setLOD(id, lod);
             }
         });
+        /** @param {number} level @param {any} [rect] */
         const dirty = (level, face = 0, rect, fromTop = false)=>{
             if (ref.active)
             {
@@ -310,7 +345,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             }
         };
         const set = owner.SetLOD;
-        owner.SetLOD = function(value){
+        owner.SetLOD = function(/** @type {any} */ value){
             const previous = set.call(this, value);
             lod = this.GetLOD();
             if (ref.active && previous !== lod)
@@ -319,13 +354,16 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             }
             return previous;
         };
+        /** @param {number} face @param {number} level @param {any} out */
         function levelOf(face, level, out){
             const sub = resource(out.surface, 'Surface',
-                id=>probe.getSurfaceLevel(id, ref.id, level, face));
+                (/** @type {number} */ id)=>probe.getSurfaceLevel(id, ref.id, level, face));
             sub.parent = owner;
         }
+        /** @param {any} flags */
         const keepsCopy = flags=>owner.pool === D3DPOOL.MANAGED
             && (flags & (D3DLOCK.READONLY | D3DLOCK_NO_DIRTY_UPDATE)) !== 0;
+        /** @param {any} _area */
         function markChain(_area, face = 0){
             // COM still records the region for future UpdateTexture calls.
             // Rust already applied this packet's marks ahead of its draws.
@@ -348,7 +386,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
         // LockRect on the texture can be paired with UnlockRect on a surface
         // and vice versa. The COM lock table reports either route exactly once.
-        owner.watchUnlocks((place, flags, rect)=>{
+        owner.watchUnlocks((/** @type {number} */ place, /** @type {any} */ flags, /** @type {any} */ rect)=>{
             if (!keepsCopy(flags))
             {
                 dirty(place % owner.levels, Math.floor(place / owner.levels), rect);
@@ -361,7 +399,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
         else
         {
-            after(owner, 'GetSurfaceLevel', (level, out)=>levelOf(0, level, out));
+            after(owner, 'GetSurfaceLevel', (/** @type {number} */ level, /** @type {any} */ out)=>levelOf(0, level, out));
         }
     }
     after(device, 'EvictManagedResources', ()=>{
@@ -383,27 +421,28 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             }
         }
     });
-    after(device, 'CreateTexture', (w, h, n, use, fmt, pool, out)=>
+    after(device, 'CreateTexture', (/** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ n, /** @type {any} */ use, /** @type {number} */ fmt, /** @type {number} */ pool, /** @type {any} */ out)=>
         texture(out.texture, 'Texture', [w, h, out.texture.levels, use, fmt, pool], w, h, 1, fmt));
-    after(device, 'CreateCubeTexture', (w, n, use, fmt, pool, out)=>
+    after(device, 'CreateCubeTexture', (/** @type {number} */ w, /** @type {any} */ n, /** @type {any} */ use, /** @type {number} */ fmt, /** @type {number} */ pool, /** @type {any} */ out)=>
         texture(out.texture, 'CubeTexture', [w, out.texture.levels, use, fmt, pool], w, w, 1, fmt));
-    after(device, 'CreateVolumeTexture', (w, h, z, n, use, fmt, pool, out)=>
+    after(device, 'CreateVolumeTexture', (/** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ z, /** @type {any} */ n, /** @type {any} */ use, /** @type {number} */ fmt, /** @type {number} */ pool, /** @type {any} */ out)=>
         texture(out.texture, 'VolumeTexture', [w, h, z, out.texture.levels, use, fmt, pool],
             w, h, z, fmt));
-    for (const [kind, index] of [['RenderTarget', 4], ['DepthStencilSurface', 3]])
+    for (const kind of ['RenderTarget', 'DepthStencilSurface'])
     {
-        after(device, 'Create'+kind, (...args)=>{
+        const index = kind === 'RenderTarget' ? 4 : 3;
+        after(device, 'Create'+kind, (/** @type {any[]} */ ...args)=>{
             resource(args[index].surface, 'Surface',
-                id=>probe['create'+kind](id, args[0], args[1], args[2], args[3]));
+                (/** @type {number} */ id)=>probe['create'+kind](id, args[0], args[1], args[2], args[3]));
             if (kind === 'RenderTarget' && args[3])
             {
                 targetLocks(args[index].surface);
             }
         });
     }
-    after(device, 'CreateOffscreenPlainSurface', (w, h, format, pool, out)=>{
+    after(device, 'CreateOffscreenPlainSurface', (/** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ format, /** @type {number} */ pool, /** @type {any} */ out)=>{
         const owner = out.surface;
-        const ref = resource(owner, 'Surface', id=>{
+        const ref = resource(owner, 'Surface', (/** @type {number} */ id)=>{
             images.set(id, { owner, format, w, h, depth: 1, spans: [], plain: true });
             probe.createOffscreenPlainSurface(id, w, h, format, pool);
         });
@@ -418,10 +457,11 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     // The COM layer validates the pools, translates the source address and
     // maintains guest storage. Mirror its accepted move before that lend ends.
     const copySurface = device.UpdateSurface;
-    device.UpdateSurface = function(source, rect, target, point, out = {}){
+    device.UpdateSurface = function(/** @type {any} */ source, /** @type {any} */ rect, /** @type {any} */ target, /** @type {any} */ point, /** @type {any} */ out = {}){
         const result = copySurface.call(this, source, rect, target, point, out);
         if (result === 0)
         {
+            /** @type {any} */
             const info = {};
             source.GetDesc(info);
             const { Width, Height, Format } = info.desc;
@@ -434,7 +474,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
         return result;
     };
-    after(device, 'ColorFill', (target, rect, color)=>{
+    after(device, 'ColorFill', (/** @type {any} */ target, /** @type {any} */ rect, /** @type {any} */ color)=>{
         // A whole clear replaces all earlier contents until the first GPU use.
         const item = held.get(target);
         // Plain surfaces have already been filled in guest memory by COM,
@@ -452,7 +492,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
         probe.colorFill(identify(target), rect, color);
     });
-    after(device, 'Clear', (count, rects, flags, color, depth, stencil)=>{
+    after(device, 'Clear', (/** @type {number} */ count, /** @type {any} */ rects, /** @type {number} */ flags, /** @type {number} */ color, /** @type {number} */ depth, /** @type {number} */ stencil)=>{
         // Keep the COM validation and translate direct clears to ordinary ring records.
         if (rects && !count)
         {
@@ -479,7 +519,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             }
         }
     });
-    after(device, 'StretchRect', (source, area, target, region, filter)=>{
+    after(device, 'StretchRect', (/** @type {any} */ source, /** @type {any} */ area, /** @type {any} */ target, /** @type {any} */ region, /** @type {number} */ filter)=>{
         const item = held.get(target);
         if (item?.dirty)
         {
@@ -509,19 +549,31 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             throw new Error('Expected one direct D3D9 StretchRect');
         }
     });
+    /**
+     * @param {number} w @param {number} h @param {any} autoDepth @param {any} [autoDepthFormat]
+     * @param {any} [settings]
+     */
     function reset(w, h, autoDepth, autoDepthFormat, settings){
         sweep();
         probe.reset(w, h, autoDepth, device.extended, autoDepthFormat);
         defaults(settings);
     }
     function rotate(){
-        if (chain) probe.rotateBackBuffers(chain);
+        if (chain)
+        {
+            probe.rotateBackBuffers(chain);
+        }
     }
-    // A volume populated by UpdateTexture may never have been locked by the
-    // guest. Its existing COM level owns both the address and the real pitches.
+    /**
+     * A volume populated by UpdateTexture may never have been locked by the
+     * guest. Its existing COM level owns both the address and the real pitches.
+     *
+     * @param {any} owner @param {any} spans @param {number} level
+     */
     function volumeSpan(owner, spans, level){
         if (!spans[level])
         {
+            /** @type {any} */
             const out = {};
             if (owner.GetVolumeLevel(level, out) !== 0)
             {
@@ -536,7 +588,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     // UpdateTexture writes guest memory without going through a destination
     // lock. Invalidate only the levels hit by the device's actual copy list.
     const update = device.UpdateTexture;
-    device.UpdateTexture = function(source, target, out = {}){
+    device.UpdateTexture = function(/** @type {any} */ source, /** @type {any} */ target, /** @type {any} */ out = {}){
         const result = update.call(this, source, target, out);
         if (result !== 0 || !out.moves?.length)
         {
@@ -586,7 +638,9 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     };
     // Only the synchronous upload may reuse these bytes. A contiguous lend
     // stays in place. Do not retain oversized one-off surfaces between draws.
+    /** @type {any} */
     let upload;
+    /** @param {number} length */
     function scratch(length){
         if (length > 1024 * 1024)
         {
@@ -598,6 +652,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
         return upload.length === length ? upload : upload.subarray(0, length);
     }
+    /** @param {number} id @param {number} level */
     function readTexture(id, level, face = 0, left = 0, top = 0, across = 0, rowsInPart = 0,
         immediate = false)
     {
@@ -617,6 +672,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             : owner.levelPitch(level);
         const slicePitch = spans[level]?.slicePitch ?? size;
         // Row spacing includes padding, but the last texel ends the lend.
+        /** @type {any} */
         const info = FORMAT_INFO[format];
         if (across)
         {
@@ -635,6 +691,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         return { bytes, pitch, slicePitch };
     }
     return { identify, sweep, readTexture, reset, rotate,
+        /** @param {any} surface */
         written(surface){
             surface.noteWritten(null);
             held.get(surface)?.dirty?.();

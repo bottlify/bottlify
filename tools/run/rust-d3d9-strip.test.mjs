@@ -11,15 +11,20 @@ import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/command
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
+/** @param {string} name @param {...any} args */
 const record = (name, ...args)=>[commandSlot(name), 8 + 4 * args.length, ...args];
+/** @param {number} type @param {number} base @param {number} start @param {number} n */
 const draw = (type, base, start, n)=>record('DrawIndexedPrimitive', type, base, 0, 65536, start, n);
 
+/** @param {any} indices */
 function fixture(indices, { vertices = 65536, offset = 0, wide = false } = {}){
+    /** @type {any[]} */
     const log = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
-        [m.name, (...args)=>log.push([m.name, ...args])]));
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+        [m.name, (/** @type {any[]} */ ...args)=>log.push([m.name, ...args])]));
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(32, 32), 0);
+    /** @param {any} records */
     const send = (records, live = false)=>{
         const words = Uint32Array.from(records.flat());
         new Uint32Array(core.memory.buffer, core.input(), words.length).set(words);
@@ -39,6 +44,7 @@ function fixture(indices, { vertices = 65536, offset = 0, wide = false } = {}){
         record('SetStreamSource', 0, 17, offset, stride), record('SetIndices', 18)]), 4);
     log.length = 0;
     const draws = ()=>log.filter(row=>row[0] === 'draw');
+    /** @param {any} row */
     const expanded = row=>{
         const [, , , , index, format, count] = row;
         assert.equal(format, 2);
@@ -77,7 +83,7 @@ test('only affected strip spans widen, even at unaligned SIMD boundaries', ()=>{
 
 test('positive base, stream offset and negative base are each applied once', ()=>{
     const indices = [65532, 65533, 65535, 65534];
-    const { send, draws, expanded } = fixture(indices, { vertices:65539, offset:20 });
+    const { send, draws, expanded } = fixture(indices, { vertices: 65539, offset: 20 });
     assert.equal(send([draw(5, 2, 0, 2), draw(5, -65533, 0, 2), draw(6, -65533, 0, 2)]), 3);
     const [positive, negative, fan] = draws();
     assert.deepEqual(expanded(positive), indices);
@@ -90,7 +96,7 @@ test('positive base, stream offset and negative base are each applied once', ()=
 });
 
 test('uint32 strip already treats 65535 as a vertex', ()=>{
-    const { send, draws } = fixture([1, 65535, 3, 2], { wide:true });
+    const { send, draws } = fixture([1, 65535, 3, 2], { wide: true });
     assert.equal(send([draw(5, 0, 0, 2)]), 1);
     const [row] = draws();
     assert.equal(row[1] & 15, 3 | (2 << 2));
@@ -125,6 +131,7 @@ test('live replay accounts for widened strips when splitting the upload arena', 
 test('FLAT strips and fans preserve first colors, winding and signed base', ()=>{
     const indices = [42, 65532, 65533, 65535, 65534];
     const { send, draws, expanded, original } = fixture(indices);
+    /** @param {any} value */
     const mode = value=>record('SetRenderState', 9, value);
     assert.equal(send([mode(1), draw(5, -65532, 1, 2), draw(6, -65532, 1, 2),
         record('DrawPrimitive', 5, 3, 2), mode(2), draw(5, 0, 1, 2),
@@ -150,6 +157,7 @@ test('FLAT UP preserves the first vertex of each strip triangle for all index wi
     const vertices = Array(4 * 5).fill(0);
     const ids = [3, 1, 0, 2];
     const narrow = new Uint32Array(Uint16Array.from(ids).buffer);
+    /** @param {number} type @param {any} indices */
     const indexed = (type, indices)=>record('DrawIndexedPrimitiveUP', 5, 0, 4, 2,
         1, type, 1, 20, ...indices, ...vertices);
     assert.equal(send([record('SetRenderState', 9, 1),

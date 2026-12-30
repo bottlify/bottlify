@@ -14,27 +14,38 @@ const IB = 0xff000002;
 const WIDE = 0xff000003;
 const DECL = 0xff000004;
 const FLOAT = 0xff000005;
+/** @param {string} name @param {number[]} ids @param {...any} records */
 const order = (name, ids, ...records)=>({ ...frame(name, ...records), ids });
+/** @param {number} offset @param {number} stride */
 const stream = (offset, stride)=>record('SetStreamSource', 0, 0x81000, offset, stride);
 const index = record('SetIndices', 0x82000);
 const draw = (start = 0)=>record('DrawPrimitive', 4, start, 1);
 const dim = 393216;
+/** @param {any} words */
 const pack = words=>new Uint8Array(Uint32Array.from(words).buffer);
 const red = 0xffe44529;
 const green = 0xff30d699;
 const blue = 0xff275bcf;
+/** @param {number} x @param {number} color */
 const geometry = (x, color)=>pack([...vertex(x, 12, color), 0x77,
     ...vertex(x + 43, 42, color), 0x88, ...vertex(x + 18, 117, color), 0x99]);
 
+/** @param {any} result */
 function ok(result){
     if (result !== 0)
     {
         throw new Error('D3D9 resource fixture failed, HRESULT ' + result);
     }
 }
+/** @param {any} device @param {Uint8Array} ram @param {number} base @param {any} rust */
 export function bufferScenes(device, ram, base, rust){
     const objects = new Map();
+    /**
+     * @param {number} id @param {number} size @param {number} usage @param {number} fvf
+     * @param {number} [indexFormat]
+     */
     function create(id, size, usage, fvf, indexFormat){
+        /** @type {any} */
         const out = {};
         if (indexFormat)
         {
@@ -48,8 +59,10 @@ export function bufferScenes(device, ram, base, rust){
         }
         objects.set(id, out.buffer);
     }
+    /** @param {number} id @param {number} offset @param {any} data */
     function write(id, offset, data, flags = 0, address = 0){
         const buffer = objects.get(id);
+        /** @type {any} */
         const out = {};
         ok(buffer.Lock(offset, data.length, out, flags));
         ram.set(data, out.pBits - base);
@@ -57,14 +70,18 @@ export function bufferScenes(device, ram, base, rust){
         ok(buffer.Unlock());
         rust.unlock(id, address);
     }
+    /** @param {number} id @param {any} elements */
     function declaration(id, elements){
+        /** @type {any} */
         const out = {};
-        ok(device.CreateVertexDeclaration(elements.map(([Offset, Type, Usage, Stream = 0])=>({
-            Stream, Offset, Type, Method: 0, Usage, UsageIndex: 0,
-        })), out));
+        ok(device.CreateVertexDeclaration(
+            elements.map((/** @type {any} */ [Offset, Type, Usage, Stream = 0])=>({
+                Stream, Offset, Type, Method: 0, Usage, UsageIndex: 0,
+            })), out));
         objects.set(id, out.declaration);
-        rust.createVertexDeclaration(id, pack(elements.flatMap(([offset, type, usage, slot = 0])=>
-            [offset << 16 | slot, type | usage << 16])));
+        rust.createVertexDeclaration(id,
+            pack(elements.flatMap((/** @type {any} */ [offset, type, usage, slot = 0])=>
+                [offset << 16 | slot, type | usage << 16])));
     }
 
     // Dynamic usage, capacities and first lock extent from the Crysis startup trace.
@@ -100,6 +117,7 @@ export function bufferScenes(device, ram, base, rust){
     write(xyz, 0, pack([-1, -1, 0.1, -1, 1, 0.1, 1, -1, 0.1, 1, 1, 0.1].map(word)));
     write(diffuse, 0, pack([red, green, blue, red]));
     write(order16, 0, new Uint8Array(Uint16Array.of(0, 1, 2, 3).buffer));
+    /** @type {any} */
     const scenes = [
         order('stream-offset-start', [VB], stream(8, 24), draw(1)),
         order('index16-negative-base', [IB], index,
@@ -131,7 +149,7 @@ export function bufferScenes(device, ram, base, rust){
         record('DrawIndexedPrimitive', 5, 0, 0, 4, 0, 2),
         record('SetStreamSource', 0, 0, 0, 0),
         record('SetStreamSource', 1, 0, 0, 0), record('SetIndices', 0)));
-    const shader = {}, shaderId = 8115;
+    const /** @type {any} */ shader = {}, shaderId = 8115;
     const pass = Uint32Array.of(0xfffe0101, 31, 0x80000000, 0x900f0000,
         1, 0xc00f0000, 0x90e40000, 65535);
     ok(device.CreateVertexShader(pass, shader));
@@ -146,13 +164,15 @@ export function bufferScenes(device, ram, base, rust){
     const vs = Uint32Array.of(0xfffe0101, 31, 0x80000000, 0x900f0000,
         31, 0x8000000a, 0x900f0001, 31, 0x80000005, 0x900f0002,
         2, 0xc00f0000, 0x90e40000, 0x90e40002, 1, 0xd00f0000, 0x90e40001, 65535);
-    const instanced = 8116, offsets = 8117, obj = {};
+    const instanced = 8116, offsets = 8117, /** @type {any} */ obj = {};
     ok(device.CreateVertexShader(vs, obj));
     rust.createVertexShader(instanced, vs);
     objects.set(instanced, obj.shader);
     create(offsets, 48, 0, 0);
     write(offsets, 0, pack([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0].map(word)));
+    /** @param {number} n @param {number} v */
     const freq = (n, v)=>record('SetStreamSourceFreq', n, v);
+    /** @param {number} n @param {number} id @param {number} step */
     const source = (n, id, step)=>record('SetStreamSource', n, id, 0, step);
     for (const [decl, pos, color, shift, count] of [[8118, 0, 1, 2, 3], [8119, 2, 3, 1, 2]])
     {
@@ -176,7 +196,8 @@ export function bufferScenes(device, ram, base, rust){
     const greenPixel = 0xff00ff00;
     write(corners, 0, pack([...vertex(0, 128, greenPixel), ...vertex(0, 0, greenPixel),
         ...vertex(128, 128, greenPixel)]));
-    write(corners, 65534 * 20, pack([...vertex(128, 0, greenPixel), ...vertex(128, 0, greenPixel)]));
+    write(corners, 65534 * 20,
+        pack([...vertex(128, 0, greenPixel), ...vertex(128, 0, greenPixel)]));
     write(strips, 0, new Uint8Array(Uint16Array.of(0, 1, 2, 65535, 7, 1, 2, 3, 65535, 8).buffer));
     for (const [start, bias] of [[0, 0], [5, -1]])
     {
@@ -186,5 +207,8 @@ export function bufferScenes(device, ram, base, rust){
             record('SetStreamSource', 0, 0, 0, 0), record('SetIndices', 0)),
         probes: [[10, 110], [110, 10]].map(([x, y])=>({ x, y, rgba: [0, 255, 0, 255] })) });
     }
-    return scenes.map(scene=>({ ...scene, objects: scene.ids.map(id=>objects.get(id) ?? null) }));
+    return scenes.map(
+        (/** @type {any} */ scene)=>
+            ({ ...scene,
+                objects: scene.ids.map((/** @type {any} */ id)=>objects.get(id) ?? null) }));
 }

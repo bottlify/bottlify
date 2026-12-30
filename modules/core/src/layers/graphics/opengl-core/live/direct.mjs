@@ -11,6 +11,7 @@ import { putBytes } from '../../internal/guest-span.js';
 const url = new URL('./renderer.wasm', import.meta.url);
 const renderer = await WebAssembly.compileStreaming(fetch(url));
 
+/** @param {any} services @param {any} gpuDevice */
 export function directRoot(services, gpuDevice){
     if (!gpuDevice || !services.run || services.guest.pointerSize !== 4)
     {
@@ -18,12 +19,13 @@ export function directRoot(services, gpuDevice){
     }
     const root = createRustRoot({ ...services, gpuDevice, inThread: true }, renderer,
         createDevice, local);
-    function local(context, _options, { words, wasm, state, execute, grow,
+    function local(/** @type {any} */ context, /** @type {any} */ _options, /** @type {any} */ { words, wasm, state, execute, grow,
         abort, input, direct })
     {
         const { run, guest } = services;
         const sources = words.subarray(5504, 5513);
         const bound = words.subarray(5513, 5513+278);
+        /** @type {any} */
         let pinned = null;
         let directBytes = 0;
         let stagedBytes = 0;
@@ -32,6 +34,7 @@ export function directRoot(services, gpuDevice){
         const frame = 65536;
         const map = 5464;
         const copied = map + 17;
+        /** @type {any} */
         let ring;
         let pagedBytes = 0;
         let splitBatches = 0;
@@ -40,7 +43,7 @@ export function directRoot(services, gpuDevice){
         // frames apart, pin them separately only when a batch needs one.
         // Attaching the release here ties the pins to the reader, even
         // when a context is deleted before its scratch span is freed.
-        context.attachRing = (reader, access, address, bytes)=>{
+        context.attachRing = (/** @type {any} */ reader, /** @type {any} */ access, /** @type {any} */ address, /** @type {any} */ bytes)=>{
             ring?.release();
             if (!access.placedRun || !access.unpinRun || !access.sharedMemory
                 || !Number.isInteger(bytes) || bytes <= 0 || bytes > 1048576
@@ -53,6 +56,7 @@ export function directRoot(services, gpuDevice){
             const start = address-skip;
             const held = { address, bytes, skip, pinned: 0, page, release };
             const close = reader.close;
+            /** @param {number} i */
             function page(i){
                 if (held.pinned & (1<<i))
                 {
@@ -118,12 +122,14 @@ export function directRoot(services, gpuDevice){
             ring?.release();
             destroy.call(context);
         };
+        /** @param {any} address @param {number} length */
         const copyRing = (address, length)=>{
             grow(length);
             guest.snapshot(address, length, input(), 0);
             stagedBytes += length;
             return execute(length/4, 0);
         };
+        /** @param {any} records @param {number} length */
         function fromPages(records, length){
             const r = ring;
             const off = records.address-r.address;
@@ -176,7 +182,7 @@ export function directRoot(services, gpuDevice){
         context.stats = ()=>({ ...stats(), directBytes, stagedBytes,
             pagedBytes, splitBatches, pageMisses, calls, batches,
             atMs: performance.now(), path: 'direct' });
-        context.takeRing = records=>{
+        context.takeRing = (/** @type {any} */ records)=>{
             const length = records.length;
             try
             {
@@ -232,6 +238,10 @@ export function directRoot(services, gpuDevice){
             }
         };
         Object.assign(context, {
+            /**
+             * @param {any} x @param {any} y @param {any} width @param {any} height
+             * @param {any} format @param {any} type @param {any} offset @param {any} limit
+             */
             readPixelsTo(x, y, width, height, format, type, offset, limit){
                 return direct(1006, [x, y, width, height, format, type, offset,
                     limit ?? 0x7fffffff, limit === null ? 2 : 1]);

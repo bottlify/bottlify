@@ -18,16 +18,19 @@ const wasm = new WebAssembly.Module(readFileSync(new URL(
 const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
     [m.name, ()=>assert.fail('unexpected ' + m.name)]));
 function fixture(){
+    /** @type {any} */
     const out = {};
     assert.equal(createDirect3D9(machine({}).services).CreateDevice({ ...PARAMETERS }, out), 0);
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
     assert.equal(core.reset(1024, 768), 0);
     const input = new Uint8Array(core.memory.buffer, core.input(), core.capacity());
-    const pipe = packets({ input, replay: n=>core.replay_objects(n, 0) });
+    const pipe = packets({ input, replay: (/** @type {any} */ n)=>core.replay_objects(n, 0) });
     return { core, device: out.device, input, pipe };
 }
+/** @param {string} name @param {number} start @param {number} n @param {any} data */
 const record = (name, start, n, data)=>
     [commandSlot(name), 20 + data.length*4, start, 1, n, ...data];
+/** @param {any} core @param {any} pixel @param {any} bool */
 const read = (core, pixel, bool)=>new Uint32Array(core.memory.buffer,
     core.extra_constant_words(+pixel, +bool), bool ? 16 : 64).slice();
 for (const pixel of [false, true])
@@ -44,6 +47,7 @@ for (const pixel of [false, true])
             const data = Type.from([77, -1, 0x80000000, 0, 0x7fffffff, 2, 7, 0, 1])
                 .subarray(1, 1 + width*2);
             const verify = ()=>{
+                /** @type {any} */
                 const out = {};
                 assert.equal(device['Get' + name](0, 16, out), 0);
                 assert.deepEqual(read(core, pixel, bool), new Uint32Array(out.values.buffer));

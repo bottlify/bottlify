@@ -10,41 +10,35 @@ import { test } from 'node:test';
 import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
-function setup(t){
+function setup(){
     const { gpu, services } = machine({});
-    const flags = {
-        GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 },
-        GPUBufferUsage: { COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64 },
-        GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 },
-    };
-    for (const key of Object.keys(flags))
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = flags[key];
-            t.after(()=>delete globalThis[key]);
-        }
-    }
     return { calls: gpu.calls, services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
 }
 
+/** @param {string} name @param {...any} words */
 const record = (name, ...words)=>[commandSlot(name), 8 + 4*words.length, ...words];
+/** @param {any} x */
 const value = x=>new Uint32Array(Float32Array.of(x).buffer)[0];
 
+/** @param {import('node:test').TestContext} t */
 function fixture(t){
-    const { gpuDevice, services, calls } = setup(t);
+    const { gpuDevice, services, calls } = setup();
+    /** @type {any[]} */
     const descriptors = [];
     const device = { ...gpuDevice, createSampler: services.createSampler,
+        /** @param {any} descriptor */
         createRenderPipeline(descriptor){
             descriptors.push(descriptor);
             return gpuDevice.createRenderPipeline(descriptor);
         } };
     const p = createProbeSync(device, wasm, 16, 16);
     t.after(()=>p.destroy());
+    /** @param {...any} cmds */
     const batch = (...cmds)=>{
         const commands = [record('SetRenderState', 137, 0), record('BeginScene'),
             ...cmds, record('EndScene')];
@@ -59,15 +53,16 @@ function fixture(t){
 const points = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
 test('fixed COLOR inputs swizzle D3DCOLOR only, including identical UNORM8 formats', t=>{
     const { p, descriptors, batch } = fixture(t);
-    for (const [kind, native, color] of [
+    for (const [kind, native, color] of /** @type {any[][]} */ ([
         [4, 'unorm8x4', [0xff112233]], [8, 'unorm8x4', [0xff332211]],
         [12, 'unorm16x4', [0x22221111, 0xffff3333]],
         [3, 'float32x4', [value(1), value(0), value(0), value(1)]],
-    ])
+    ]))
     {
         const id = 100+kind;
         p.createVertexDeclaration(id,
-            new Uint8Array(Uint32Array.of(0, 2, 12 << 16, 0xa0000 | kind).buffer));
+            new Uint8Array(
+                Uint32Array.of(0, 2, 12 << 16, 0xa0000 | /** @type {any} */ (kind)).buffer));
         const data = points.flatMap(([x, y])=>[value(x), value(y), 0, ...color]);
         batch(record('SetVertexDeclaration', id),
             record('DrawPrimitiveUP', 5, 2, 1, data.length, ...data));
@@ -78,13 +73,16 @@ test('fixed COLOR inputs swizzle D3DCOLOR only, including identical UNORM8 forma
     assert.equal(descriptors.length, 4);
 });
 
-const quad = points.flatMap(([x,y])=>[value(x), value(y), 0, 0xffff0000, 0xff00ff00]);
+const quad = points.flatMap(([x, y])=>[value(x), value(y), 0, 0xffff0000, 0xff00ff00]);
 const up = record('DrawPrimitiveUP', 5, 2, 1, 20, ...quad);
+/** @param {any} words */
 const decl = words=>new Uint8Array(Uint32Array.of(0, 2, ...words, 255, 17).buffer);
+/** @param {number} key @param {number} bits */
 const rs = (key, bits)=>record('SetRenderState', key, bits);
 
 test('Wine test_color_vertex distinguishes missing streams from absent FVF colors', t=>{
     const { p, calls } = fixture(t);
+    /** @param {...any} cmds */
     const send = (...cmds)=>{
         const data = Uint32Array.from(cmds.flat());
         p.input.set(new Uint8Array(data.buffer));
@@ -120,6 +118,7 @@ test('Wine test_color_vertex distinguishes missing streams from absent FVF color
         const { range } = calls.find(c=>c.op === 'setBindGroup' && !c.index).resolved[0];
         const flags = new Uint32Array(range.buffer)[23];
         const fixed = new Float32Array(range.buffer);
+        /** @type {any[]} */
         const colors = [];
         for (const [slot, layout] of buffers.entries())
         {
@@ -145,6 +144,7 @@ test('Wine test_color_vertex distinguishes missing streams from absent FVF color
         for (let lane = 0; lane < 3; lane++)
         {
             const shift = (2-lane)*8;
+            /** @param {number} bit @param {number} base */
             const term = (bit, base)=>{
                 const source = flags >>> bit & 3;
                 return source ? (colors[source] >>> shift & 255) / 255 : fixed[base + lane];
@@ -176,7 +176,7 @@ test('UP uses a sufficiently large zero buffer only for absent fixed streams', t
                 const wide = i !== 3 && (i !== 4 || call.slot === 2);
                 assert.equal(call.offset, 0);
                 assert.equal(call.buffer.bytes.length, wide ? 2048 : 4);
-                assert.ok(call.buffer.bytes.every(v=>v === 0));
+                assert.ok(call.buffer.bytes.every((/** @type {any} */ v)=>v === 0));
             }
         }
     }
@@ -193,11 +193,13 @@ test('UP uses a sufficiently large zero buffer only for absent fixed streams', t
     assert.equal(p.stats.draws, 12);
 });
 
+/** @param {number} stream @param {number} id @param {number} stride */
 const source = (stream, id, stride)=>record('SetStreamSource', stream, id, 0, stride);
 const draw = record('DrawPrimitive', 5, 0, 2);
 
 test('Wine test_default_diffuse covers all 27 fixed and programmable declarations', t=>{
     const { p, calls } = fixture(t);
+    /** @param {...any} cmds */
     const send = (...cmds)=>{
         const data = Uint32Array.from(cmds.flat());
         p.input.set(new Uint8Array(data.buffer));
@@ -215,13 +217,14 @@ test('Wine test_default_diffuse covers all 27 fixed and programmable declaration
     p.createVertexDeclaration(52, decl([]));
     p.createVertexDeclaration(53, decl([1, 0xa0004]));
     p.createVertexBuffer(50, 64, 520, 0, 0);
-    const data = Uint32Array.from(points.flatMap(([x,y])=>[value(x), value(y), value(0.1),
+    const data = Uint32Array.from(points.flatMap(([x, y])=>[value(x), value(y), value(0.1),
         0xff0000ff]));
     p.lock(50, 0, 0, 8192).set(new Uint8Array(data.buffer));
     p.unlock(50);
     send(rs(7, 0), rs(137, 0), source(0, 50, 16));
     for (const arg of [null, 1, 0])
     {
+        /** @param {number} k @param {number} v */
         const stage = (k, v)=>record('SetTextureStageState', 0, k, v);
         send(record('SetPixelShader', arg === null ? 43 : 0),
             ...(arg === null ? [] : [stage(1, 2), stage(2, arg), stage(4, 2), stage(5, arg)]));
@@ -245,10 +248,13 @@ test('Wine test_default_diffuse covers all 27 fixed and programmable declaration
                 }
                 else if (id === 51)
                 {
-                    const attr = vertex.buffers[0].attributes.find(a=>a.shaderLocation === 1);
+                    const attr =
+                        vertex.buffers[0].attributes.find(
+                            (/** @type {any} */ a)=>a.shaderLocation === 1);
                     assert.equal(attr.offset, 12);
                     const { buffer, offset } = buffers[0];
-                    assert.deepEqual([...buffer.bytes.slice(offset+12, offset+16)], [255, 0, 0, 255]);
+                    assert.deepEqual([...buffer.bytes.slice(offset+12, offset+16)],
+                        [255, 0, 0, 255]);
                 }
                 else if (id === 52)
                 {
@@ -258,7 +264,8 @@ test('Wine test_default_diffuse covers all 27 fixed and programmable declaration
                     }
                     else if (arg === null)
                     {
-                        const { range } = calls.find(c=>c.op === 'setBindGroup' && !c.index).resolved[0];
+                        const { range } =
+                            calls.find(c=>c.op === 'setBindGroup' && !c.index).resolved[0];
                         assert.equal(new Uint32Array(range.buffer)[80] & 64, 0);
                     }
                     else
@@ -292,7 +299,8 @@ test('unbinding a live color stream clears its slot and stride until explicitly 
     assert.deepEqual(buffers.map(c=>c.buffer.bytes[0]), [255, 0, 255]);
     assert.equal(buffers[0].buffer, buffers[2].buffer);
     const layouts = calls.filter(c=>c.op === 'setPipeline');
-    assert.deepEqual(layouts.map(c=>c.pipeline.descriptor.vertex.buffers[1].arrayStride), [4, 0, 4]);
+    assert.deepEqual(layouts.map(c=>c.pipeline.descriptor.vertex.buffers[1].arrayStride),
+        [4, 0, 4]);
     assert.equal(layouts[0].pipeline, layouts[2].pipeline);
 });
 
@@ -315,7 +323,7 @@ test('missing position, coordinates, wide colors and short bound color streams s
 });
 
 const pos4 = (type = 3)=>new Uint8Array(Uint32Array.of(0, type, 16 << 16, 0xa0004, 255, 17).buffer);
-const xyzw = points.flatMap(([x,y])=>[value(x/2), value(y/2), value(0.5), value(0.5), 0xff0000ff]);
+const xyzw = points.flatMap(([x, y])=>[value(x/2), value(y/2), value(0.5), value(0.5), 0xff0000ff]);
 const draw4 = record('DrawPrimitiveUP', 5, 2, 1, 20, ...xyzw);
 
 for (const explicit of [false, true])
@@ -323,6 +331,7 @@ for (const explicit of [false, true])
     test('Wine test_ffp_w uses w=1 and retains the full position width for ' +
         (explicit ? 'POSITION FLOAT4' : 'D3DFVF_XYZW'), t=>{
         const { p, calls } = fixture(t);
+        /** @param {...any} cmds */
         const send = (...cmds)=>{
             const data = Uint32Array.from(cmds.flat());
             p.input.set(new Uint8Array(data.buffer));
@@ -346,7 +355,7 @@ for (const explicit of [false, true])
             assert.ok(vertex.module.descriptor.code.includes('g.wvp * vec4f(pos, 1.0)'));
             const { attributes, arrayStride } = vertex.buffers[0];
             assert.equal(arrayStride, 20);
-            assert.deepEqual(attributes.map(a=>[a.offset, a.format]),
+            assert.deepEqual(attributes.map((/** @type {any} */ a)=>[a.offset, a.format]),
                 [[0, 'float32x3'], [16, 'unorm8x4']]);
             const { buffer, offset } = calls.find(c=>c.op === 'setVertexBuffer');
             const data = new DataView(buffer.bytes.buffer, offset);
@@ -381,12 +390,12 @@ test('XYZW preserves specular offsets, programmable w and pre-transformed POSITI
     p.createVertexDeclaration(62, pos4(0x90003));
     p.createVertexShader(63, Uint32Array.of(0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000,
         0x02000001, 0xc00f0000, 0x90e40000, 0xffff));
-    const withSpec = points.flatMap((_,i)=>[...xyzw.slice(i*5, i*5+5), 0xff00ff00]);
+    const withSpec = points.flatMap((_, i)=>[...xyzw.slice(i*5, i*5+5), 0xff00ff00]);
     batch(record('SetFVF', 0x40c2), record('DrawPrimitiveUP', 5, 2, 1, 24, ...withSpec),
         record('SetVertexDeclaration', 62), draw4, record('SetVertexDeclaration', 61), draw4,
         record('SetVertexShader', 63), draw4, record('SetFVF', 0x4042), draw4);
     const [fog, screen, fixed, programmable] = descriptors.map(d=>d.vertex);
-    assert.deepEqual(fog.buffers[0].attributes.map(a=>a.offset), [0, 16, 20]);
+    assert.deepEqual(fog.buffers[0].attributes.map((/** @type {any} */ a)=>a.offset), [0, 16, 20]);
     assert.equal(screen.entryPoint, 'screen');
     assert.equal(screen.buffers[0].attributes[0].format, 'float32x4');
     assert.equal(fixed.buffers[0].attributes[0].format, 'float32x3');

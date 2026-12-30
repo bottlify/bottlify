@@ -12,4 +12,4 @@ export { compressedDigest, compressedDigests, imageDigests, pixelDigests }
 
 const url = new URL('./renderer.wasm', import.meta.url);
 const renderer = await WebAssembly.compileStreaming(fetch(url));
-export const PLAY = { opengl: services=>rustPlayer(services, renderer, createDevice) };
+export const PLAY = { opengl: (/** @type {any} */ services)=>rustPlayer(services, renderer, createDevice) };

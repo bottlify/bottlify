@@ -21,16 +21,20 @@ const wasm = new WebAssembly.Module(readFileSync(new URL(
 const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(i=>[i.name, ()=>{
     throw new Error('Unexpected GPU command during compilation');
 }]));
-const core = new WebAssembly.Instance(wasm, { gpu }).exports;
+const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
 const input = new Uint32Array(core.memory.buffer, core.token_input(), core.token_limit());
+/** @type {any} */
 const meta = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 40);
 const decoder = new TextDecoder();
 const codes = new Map(Object.entries(OPCODE).map(([k, v])=>[v, k]));
 const ops = new Set();
 const check = process.argv.includes('--chrome');
+/** @type {any[]} */
 const programs = [];
 const stage = ()=>({ seen: 0, compiled: 0, instructions: 0, bytes: 0, textured: 0 });
+/** @type {any} */
 const report = { vertex: stage(), pixel: stage(), failures: {} };
+/** @param {any} c */
 function translate(c){
     if (c.op !== OP.CALL || (c.m !== 'CreateVertexShader' && c.m !== 'CreatePixelShader'))
     {
@@ -54,7 +58,7 @@ function translate(c){
     stats.instructions += meta[2];
     stats.bytes += size;
     stats.textured += Number(meta[1] > 0);
-    for (let op = 0; op < 128; op++)
+    for (let /** @type {any} */ op = 0; op < 128; op++)
     {
         if (meta[4 + (op >> 5)] & (1 << (op & 31)))
         {
@@ -70,11 +74,14 @@ function translate(c){
 async function validate(){
     // Load only a blank secure-context document. Send modules in small batches
     // directly to the new browser session, never via an HTTP endpoint.
+    /** @type {any} */
     const server = createServer((req, res)=>res.writeHead(200,
         { 'Content-Type': 'text/html' }).end('<!doctype html><title>WGSL checks</title>'));
     await new Promise((resolve, reject)=>server.once('error', reject)
         .listen(0, '127.0.0.1', resolve));
-    let browser, cdp;
+    let browser;
+    /** @type {any} */
+    let cdp;
     try
     {
         browser = await launchWithGpu({ headed: false, hardware: true });
@@ -82,6 +89,7 @@ async function validate(){
         await cdp.open();
         const url = 'http://127.0.0.1:' + server.address().port + '/';
         const { sessionId } = await openPage(cdp, url);
+        /** @param {any} expression */
         const run = async expression=>{
             const { result, exceptionDetails } = await cdp.send('Runtime.evaluate',
                 { expression, awaitPromise: true, returnByValue: true }, sessionId, 60000);
@@ -97,6 +105,7 @@ async function validate(){
         }
         await run('navigator.gpu.requestAdapter().then(a=>a.requestDevice())'
             + '.then(d=>{ globalThis.device = d; })');
+        /** @type {any} */
         const result = { adapter: browser.adapter, validated: 0, errors: {}, warnings: 0 };
         for (let i = 0; i < programs.length; i += 8)
         {
@@ -106,7 +115,7 @@ async function validate(){
                 + 'return (await m.getCompilationInfo()).messages.map(x=>[x.type,x.message]); }))');
             for (const list of messages)
             {
-                const error = list.find(entry=>entry[0] === 'error');
+                const error = list.find((/** @type {any} */ entry)=>entry[0] === 'error');
                 if (error)
                 {
                     const key = error[1].split('\n')[0].slice(0, 100);
@@ -116,7 +125,7 @@ async function validate(){
                 {
                     result.validated++;
                 }
-                result.warnings += list.filter(entry=>entry[0] === 'warning').length;
+                result.warnings += list.filter((/** @type {any} */ entry)=>entry[0] === 'warning').length;
             }
         }
         return result;

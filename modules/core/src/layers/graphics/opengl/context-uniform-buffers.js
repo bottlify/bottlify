@@ -53,8 +53,10 @@ export const UNIFORM_BUFFER_CALLS_NOT_COMPILED = Object.freeze([
  */
 export const INDEXED_BUFFER_TARGETS = new Map([
     [GL.UNIFORM_BUFFER, { points: BLOCK_LIMITS.bindings, limit: GL.MAX_UNIFORM_BUFFER_BINDINGS,
-        alignment: UNIFORM_BUFFER_OFFSET_ALIGNMENT, alignmentQuery: GL.UNIFORM_BUFFER_OFFSET_ALIGNMENT,
-        binding: GL.UNIFORM_BUFFER_BINDING, start: GL.UNIFORM_BUFFER_START, size: GL.UNIFORM_BUFFER_SIZE }],
+        alignment: UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+        alignmentQuery: GL.UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+        binding: GL.UNIFORM_BUFFER_BINDING, start: GL.UNIFORM_BUFFER_START,
+        size: GL.UNIFORM_BUFFER_SIZE }],
     // A range's offset and size are words (OpenGL 3.0 section 2.15).
     [GL.TRANSFORM_FEEDBACK_BUFFER, { points: FEEDBACK_LIMITS.buffers,
         limit: GL.MAX_TRANSFORM_FEEDBACK_BUFFERS, alignment: 4, sizeAlignment: 4,
@@ -73,8 +75,9 @@ export const INDEXED_BUFFER_TARGETS = new Map([
 ]);
 
 /** The targets a shader or transform feedback writes a buffer through. */
-const DEVICE_WRITES = new Set(/** @type {number[]} */ ([GL.TRANSFORM_FEEDBACK_BUFFER, GL.SHADER_STORAGE_BUFFER,
-    GL.ATOMIC_COUNTER_BUFFER]));
+const DEVICE_WRITES =
+    new Set(/** @type {number[]} */ ([GL.TRANSFORM_FEEDBACK_BUFFER, GL.SHADER_STORAGE_BUFFER,
+        GL.ATOMIC_COUNTER_BUFFER]));
 
 /**
  * @typedef {{ name: number, buffer: import('./objects.js').BufferObject, offset: number,

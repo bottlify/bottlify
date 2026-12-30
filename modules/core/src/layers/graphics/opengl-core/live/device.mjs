@@ -6,6 +6,7 @@
 
 /** WebGPU sink for the Rust GL worker. All GL records have already been decoded.
  * Rust produces WGSL. The browser owns native handles and the device queue. */
+import { utf8 } from '../../../../system/text.js';
 import { indexKind } from '../../opengl/kept-ranges.js';
 
 
@@ -15,52 +16,73 @@ const blendFactors = ['zero', 'one', 'src', 'one-minus-src', 'src-alpha', 'one-m
     'dst-alpha', 'one-minus-dst-alpha', 'dst', 'one-minus-dst', 'src-alpha-saturated', 'constant',
     'one-minus-constant'];
 const blendOps = [null, 'add', 'min', 'max', 'subtract', 'reverse-subtract'];
+/** @param {number} factors @param {number} op */
 const component = (factors, op)=>({
     srcFactor: blendFactors[factors & 15], dstFactor: blendFactors[factors>>>4 & 15],
     operation: blendOps[op & 7],
 });
+/** @type {any} */
 const operation = { 0: 'zero', 0x150a: 'invert', 0x1e00: 'keep', 0x1e01: 'replace',
     0x1e02: 'increment-clamp', 0x1e03: 'decrement-clamp',
     0x8507: 'increment-wrap', 0x8508: 'decrement-wrap' };
+/** @param {any} v */
 const addressMode = v=>(v & 7) === 0 ? 'repeat'
     : (v & 7) === 4 ? 'mirror-repeat' : 'clamp-to-edge';
+/** @param {any} n */
 const round4 = n=>(n+3) & ~3;
 const P = 5024;
 const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 const active = new WeakMap();
+/** @param {any} services @param {any} s @param {any} f @param {any} wasm @param {any} holder */
 export function createDevice(services, s, f, wasm, holder){
     const { guest, run, gpuDevice: gpu } = services;
     const queue = gpu.queue;
     const backend = services.backend();
     const textures = new Map();
-    // Name-zero objects and renderbuffers are context-local. The encoded
-    // mutable 1D and volume mip keys follow their owning texture's slot.
+    /**
+     * Name-zero objects and renderbuffers are context-local. The encoded
+     * mutable 1D and volume mip keys follow their owning texture's slot.
+     *
+     * @param {number} key
+     */
     function imagesFor(key){
-        if (!holder) return textures;
+        if (!holder)
+        {
+            return textures;
+        }
         const id = key & (1 << 18) ? key & 0x3fff
             : key & (1 << 17) ? (key - (1 << 17)) % 8194 : key;
         return id > 0 && id < 8192 ? holder.group.images : textures;
     }
+    /** @param {any} key */
     const imageOf = key=>imagesFor(key).get(key);
     // Only the immediate-mode stream belongs to a single context.
     // Re-read the holder on use: WGL can join a group after attachment.
     const stores = new Map();
+    /** @param {any} id */
     const storesFor = id=>holder && id !== immediateName ? holder.group.buffers : stores;
     const pipelines = new Map();
     const samplers = new Map();
     const sampledState = wasm.sampled_state();
+    /** @type {any[]} */
     const incomplete = [];
+    /** @type {any} */
     const ringIndices = { copy: null, from: 0 };
+    /** @type {any[]} */
     const retired = [];
+    /** @type {any} */
     let copyScratch = null;
     // Only fully initialized replacements can use an old buffer. Keep the
     // unsubmitted and reusable lists separate, with a bounded spare pool.
+    /** @type {any[]} */
     const recycling = [];
+    /** @type {any[]} */
     const spare = [];
     let spareBytes = 0;
     let victim = 0;
+    /** @param {number} size @param {any} reuse */
     function bufferOf(size, reuse){
         if (reuse)
         {
@@ -80,8 +102,12 @@ export function createDevice(services, s, f, wasm, holder){
     }
     const colourFormat = 'rgba8unorm';
     const depthFormat = 'depth24plus-stencil8';
-    // A window or pbuffer is owned by its DC, independently of context share
-    // groups. A resize retires it, preserving other contexts' live references.
+    /**
+     * A window or pbuffer is owned by its DC, independently of context share
+     * groups. A resize retires it, preserving other contexts' live references.
+     *
+     * @param {any} key @param {any} width @param {any} height @param {boolean} draw
+     */
     function acquire(key, width, height, draw){
         let item = key === undefined ? null : holder.drawables.get(key);
         if (item && (item.width !== width || item.height !== height))
@@ -94,34 +120,45 @@ export function createDevice(services, s, f, wasm, holder){
             const surface = backend.createSurface({ label: 'gl-rust', format: colourFormat,
                 width, height });
             item = { key, surface, backend, width, height, users: 0, retired: key === undefined };
-            if (key !== undefined) holder.drawables.set(key, item);
+            if (key !== undefined)
+            {
+                holder.drawables.set(key, item);
+            }
         }
         if (draw && !item.depth)
         {
-            item.depth = gpu.createTexture({ format: depthFormat, size: [width, height], usage: 16 });
+            item.depth =
+                gpu.createTexture({ format: depthFormat, size: [width, height], usage: 16 });
             item.depthView = item.depth.createView();
         }
         item.users++;
         return item;
     }
+    /** @param {any} item */
     function release(item){
-        if (--item.users || !item.retired) return;
+        if (--item.users || !item.retired)
+        {
+            return;
+        }
         item.depth?.destroy();
         item.backend.destroyTexture(item.surface.texture);
     }
+    /** @param {any} draw */
     function readTarget(draw){
-        const read = holder?.read;
-        return read?.key !== undefined && read.key !== draw.key
-            ? acquire(read.key, read.width, read.height, false) : draw;
+        const readBack = holder?.read;
+        return readBack?.key !== undefined && readBack.key !== draw.key
+            ? acquire(readBack.key, readBack.width, readBack.height, false) : draw;
     }
     let target = acquire(holder?.drawKey, s[0], s[1], true);
     let reader = readTarget(target);
     let { surface, depthView } = target;
     // Keep virtual offsets in the original CPU arenas. Native buffers
     // are allocated independently on the first draw that needs them.
+    /** @type {any} */
     let params = null;
     const paramBase = run.place(BYTES, { name: 'gl' });
     const paramBytes = new Uint8Array(run.memory.buffer, paramBase, BYTES);
+    /** @type {any} */
     let index = null;
     let indexCapacity = 0;
     const indexOwner = {};
@@ -141,11 +178,16 @@ export function createDevice(services, s, f, wasm, holder){
         wasm.direct_encoder(s.byteOffset, plan);
     }
     let heap = new Uint8Array(run.memory.buffer);
+    /** @type {any} */
     let copyPass = null;
+    /** @type {any} */
     let copyTarget = null;
     let generation = 1;
+    /** @type {any} */
     let encoder = null;
+    /** @type {any} */
     let pass = null;
+    /** @type {any} */
     let last = null;
     let issued = 0;
     let uploadAt = 0;
@@ -155,19 +197,23 @@ export function createDevice(services, s, f, wasm, holder){
     let immediateEnd = 0;
     let immediateSent = 0;
     const immediateName = 0xffffffff;
+    /** @type {any} */
     let error = null;
     const stats = ()=>({ indexHits: wasm.hit_count(plan), submitted: issued, lists,
         pipelines: pipelines.size, clipped: s[5805],
         programs: s[5844], bufferBytes: wasm.buffer_bytes(plan),
-        images: textures.size + (holder?.group.images.size ?? 0), buffers: stores.size + (holder?.group.buffers.size ?? 0),
+        images: textures.size + (holder?.group.images.size ?? 0),
+        buffers: stores.size + (holder?.group.buffers.size ?? 0),
         limitedRasterDraws: wasm.limited_raster_draws(s.byteOffset),
         unsupportedBlits: wasm.unsupported_blits(s.byteOffset), error });
+    /** @param {any} event */
     const failed = event=>{
         error ??= event.error.message;
     };
     gpu.addEventListener('uncapturederror', failed);
     // Encode GL in the presenter's command buffer. If another GL context
     // needs this device, finish our frame before it begins its own.
+    /** @type {any} */
     let frame = null;
     // JS GL signals fences at replay, before hardware completion. Once a
     // frame has been submitted all earlier names are satisfied. An empty
@@ -186,6 +232,7 @@ export function createDevice(services, s, f, wasm, holder){
         }
         queuedSync = pendingSync;
     }
+    /** @param {number} id */
     function fence(id){
         pendingSync = id;
         if (!frame)
@@ -205,9 +252,12 @@ export function createDevice(services, s, f, wasm, holder){
     }
     // A measured list starts a fresh pass. The stencil workaround can
     // split its 512 draws once, so reserve a second WebGPU query slot.
+    /** @type {any} */
     let measuring = null;
+    /** @type {any[]} */
     const resolves = [];
     const mapping = new Set();
+    /** @param {any} ids */
     function resolveList(ids){
         end();
         const { set, count } = measuring;
@@ -220,22 +270,30 @@ export function createDevice(services, s, f, wasm, holder){
         retired.push(set, resolved);
         resolves.push({ ids, readback, count });
     }
-    async function readSamples({ ids, readback, count }){
+    async function readSamples(/** @type {any} */ { ids, readback, count }){
         let first = 0n;
         let second = 0n;
         try
         {
             await readback.mapAsync(1);
-            if (closed) return;
+            if (closed)
+            {
+                return;
+            }
             const values = new BigUint64Array(readback.getMappedRange(), 0, count);
             first = values[0];
-            if (count === 2) second = values[1];
+            if (count === 2)
+            {
+                second = values[1];
+            }
             readback.unmap();
         }
-        catch (e)
-        {
+        catch (e){
             error ??= String(e);
-            if (!closed) services.divergence?.(error, 'loss');
+            if (!closed)
+            {
+                services.divergence?.(error, 'loss');
+            }
         }
         finally
         {
@@ -244,18 +302,27 @@ export function createDevice(services, s, f, wasm, holder){
             {
                 for (const id of ids)
                 {
-                    if (id) wasm.query_samples(s.byteOffset, id, first, second);
+                    if (id)
+                    {
+                        wasm.query_samples(s.byteOffset, id, first, second);
+                    }
                 }
             }
         }
     }
     function submitQueries(){
-        if (resolves.length) flush();
+        if (resolves.length)
+        {
+            flush();
+        }
     }
     function end(){
         copyPass?.end();
         copyPass = copyTarget = null;
-        if (pass && measuring) pass.endOcclusionQuery();
+        if (pass && measuring)
+        {
+            pass.endOcclusionQuery();
+        }
         pass?.end();
         pass = null;
         last = null;
@@ -265,13 +332,16 @@ export function createDevice(services, s, f, wasm, holder){
         clearValue: [0, 0, 0, 0] };
     const z = { view: depthView, depthLoadOp: 'load', depthStoreOp: 'store',
         depthClearValue: 1, stencilLoadOp: 'load', stencilStoreOp: 'store', stencilClearValue: 0 };
+    /** @type {any} */
     const render = { colorAttachments: [color], depthStencilAttachment: z };
     const colourPass = render.colorAttachments;
+    /** @type {any[]} */
     const none = [];
     let drawingOffscreen = false;
     let targetBits = 7;
     let drawWidth = s[0];
     let drawHeight = s[1];
+    /** @param {number} key */
     function imageView(key){
         if (key & 0x40000)
         {
@@ -282,22 +352,30 @@ export function createDevice(services, s, f, wasm, holder){
         const face = key>>>24;
         return layerView(image, level, face);
     }
+    /** @param {any} image @param {number} level @param {number} face */
     function layerView(image, level, face){
         const alias = image.alias?.[level];
-        if (alias) return layerView(alias.source, alias.mip, alias.layer+face);
+        if (alias)
+        {
+            return layerView(alias.source, alias.mip, alias.layer+face);
+        }
         return image.attachments[face*16+level] ??= image.gpu.createView({
             dimension: '2d', baseMipLevel: level, mipLevelCount: 1,
             baseArrayLayer: face, arrayLayerCount: 1 });
     }
+    /** @param {any} width @param {any} height */
     function resize(width, height){
         // Submit every pass referencing the old attachments before retiring them.
         flush();
         const draw = acquire(holder?.drawKey, width, height, true);
-        const read = readTarget(draw);
-        if (reader !== target) release(reader);
+        const readBack = readTarget(draw);
+        if (reader !== target)
+        {
+            release(reader);
+        }
         release(target);
         target = draw;
-        reader = read;
+        reader = readBack;
         ({ surface, depthView } = target);
         frameGroup = null;
         if (!drawingOffscreen)
@@ -308,6 +386,7 @@ export function createDevice(services, s, f, wasm, holder){
             drawHeight = height;
         }
     }
+    /** @param {any} w @param {number} i @param {number} bits @param {any} offscreen */
     function selectTarget(w, i, bits, offscreen){
         end();
         drawingOffscreen = !!offscreen;
@@ -331,6 +410,7 @@ export function createDevice(services, s, f, wasm, holder){
         render.colorAttachments = colourPass;
         render.depthStencilAttachment = bits & 6 ? z : undefined;
     }
+    /** @type {any} */
     const destination = { view: null, loadOp: 'load', storeOp: 'store' };
     const blitPass = { colorAttachments: [destination] };
     const frameOptions = {};
@@ -354,7 +434,10 @@ export function createDevice(services, s, f, wasm, holder){
         z.stencilClearValue = s[21]&255;
         render.occlusionQuerySet = measuring?.set;
         pass = commands().beginRenderPass(render);
-        if (measuring) pass.beginOcclusionQuery(measuring.count++);
+        if (measuring)
+        {
+            pass.beginOcclusionQuery(measuring.count++);
+        }
         return pass;
     }
     function flush(present = false, wrap = false){
@@ -426,7 +509,9 @@ export function createDevice(services, s, f, wasm, holder){
             retired.pop().destroy();
         }
     }
+    /** @type {any[]} */
     const masks = [];
+    /** @param {number} mask @param {number} channels @param {number} stencil */
     function clear(mask, channels, stencil){
         const x = s[R+4];
         const y = s[R+5];
@@ -482,6 +567,7 @@ export function createDevice(services, s, f, wasm, holder){
         p.draw(3);
         last = null;
     }
+    /** @param {any} id */
     function texture(id){
         let t = imageOf(id);
         if (!t)
@@ -491,8 +577,12 @@ export function createDevice(services, s, f, wasm, holder){
         }
         return t;
     }
-    // Only the root owns a GPUTexture. Rust supplies absolute subresources
-    // so aliases never depend on an intermediate view's lifetime.
+    /**
+     * Only the root owns a GPUTexture. Rust supplies absolute subresources
+     * so aliases never depend on an intermediate view's lifetime.
+     *
+     * @param {any} w @param {number} i
+     */
     function textureView(w, i){
         const t = texture(w[i]);
         const level = w[i+1];
@@ -506,15 +596,23 @@ export function createDevice(services, s, f, wasm, holder){
             t.views[level] = source.gpu.createView({
                 dimension: layers === 6 ? 'cube' : '2d', baseMipLevel: mip,
                 mipLevelCount: count, baseArrayLayer: layer, arrayLayerCount: layers });
-            if (!level) t.view = t.views[level];
+            if (!level)
+            {
+                t.view = t.views[level];
+            }
         }
     }
-    function subresource(t, level, x, y, z){
+    /** @param {any} t @param {number} level @param {any} x @param {any} y @param {number} deep */
+    function subresource(t, level, x, y, deep){
         const alias = t.alias?.[level];
         return alias ? { texture: alias.source.gpu, mipLevel: alias.mip,
-            origin: [x, y, alias.layer+z] }
-            : { texture: t.gpu, mipLevel: level, origin: [x, y, z] };
+            origin: [x, y, alias.layer+deep] }
+            : { texture: t.gpu, mipLevel: level, origin: [x, y, deep] };
     }
+    /**
+     * @param {any} t @param {any} w @param {any} h @param {boolean} cube @param {any} levels
+     * @param {string} format
+     */
     function allocate(t, w, h, cube, levels, format){
         if (t.gpu)
         {
@@ -527,6 +625,7 @@ export function createDevice(services, s, f, wasm, holder){
         t.levels = levels;
         t.view = t.gpu.createView({ dimension: cube ? 'cube' : '2d' });
     }
+    /** @param {boolean} cube */
     function missing(cube){
         const n = cube ? 6 : 1;
         if (!incomplete[n])
@@ -543,6 +642,7 @@ export function createDevice(services, s, f, wasm, holder){
         }
         return incomplete[n];
     }
+    /** @param {number} at */
     function sampler(at){
         const flags = s[at];
         const least = f[at+2];
@@ -566,6 +666,7 @@ export function createDevice(services, s, f, wasm, holder){
     const formats = [colourFormat, 'bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm'];
     const bc = gpu.features?.has('texture-compression-bc') ?? false;
     const maxTexture = gpu.limits?.maxTextureDimension2D ?? 8192;
+    /** @param {number} required */
     function scratch(required){
         if (uploadBytes < required)
         {
@@ -581,6 +682,7 @@ export function createDevice(services, s, f, wasm, holder){
     const arrayFormats = ['bc4-r-unorm', 'bc4-r-snorm', 'bc5-rg-unorm', 'bc5-rg-snorm',
         'bc7-rgba-unorm', 'bc7-rgba-unorm-srgb', 'bc6h-rgb-float', 'bc6h-rgb-ufloat',
         'bc1-rgba-unorm-srgb', 'bc1-rgba-unorm-srgb', 'bc2-rgba-unorm-srgb', 'bc3-rgba-unorm-srgb'];
+    /** @param {any} w @param {number} i */
     function writeTexture(w, i){
         const t = imageOf(w[i]);
         const x = w[i+3];
@@ -630,7 +732,6 @@ export function createDevice(services, s, f, wasm, holder){
             { bytesPerRow: w[i+5] }, [x, y, 1]);
     }
     let compiler = 0;
-    const decoder = new TextDecoder();
     function translate(){
         compiler ||= run.place(196608+649*4, { name: 'gl' });
         const arena = new Uint8Array(run.memory.buffer, compiler, 196608);
@@ -652,7 +753,7 @@ export function createDevice(services, s, f, wasm, holder){
         {
             throw new Error('Rust shader link ' + s[60] + '/' + s[61] + ' failed at ' + size);
         }
-        const code = decoder.decode(arena.slice(131072, 131072+size));
+        const code = utf8.decode(arena.slice(131072, 131072+size));
         const layout = new Uint32Array(run.memory.buffer, compiler+196608, 649);
         const bindings = [];
         for (let unit = 0; unit < 8; unit++)
@@ -667,7 +768,11 @@ export function createDevice(services, s, f, wasm, holder){
         return { code, textures: bindings, slots: layout.subarray(0, 640), count,
             blocks: [{ binding: 0, size: count*16, offset: 0 }] };
     }
-    let pixelLayout, pixelCopy;
+    /** @type {any} */
+    let pixelLayout;
+    /** @type {any} */
+    let pixelCopy;
+    /** @param {any} w @param {number} i @param {any} source */
     function snapshotPixels(w, i, source){
         end();
         const width = w[i+2], height = w[i+3];
@@ -687,10 +792,12 @@ export function createDevice(services, s, f, wasm, holder){
         ] });
         pixelCopy = { image, table, group };
     }
+    /** @param {any} id */
     function createPipeline(id){
         const points = !!(s[P+7]&8);
         let location = 0;
         const buffers = [];
+        /** @type {any} */
         const streams = [];
         for (let k = 0; k < 16; k++)
         {
@@ -715,28 +822,31 @@ export function createDevice(services, s, f, wasm, holder){
         }
         const linked = translate();
         const module = gpu.createShaderModule({ code: linked.code });
+        /** @type {any[]} */
         const entries = linked.blocks.map(({ binding, size })=>({ binding, visibility: 3,
             buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: size } }));
-        for (const { unit, target } of linked.textures)
+        for (const { unit, target: targetHere } of linked.textures)
         {
             entries.push({ binding: 1+2*unit, visibility: 2,
-                texture: { viewDimension: target === 'CUBE' ? 'cube' : '2d' } });
+                texture: { viewDimension: targetHere === 'CUBE' ? 'cube' : '2d' } });
             entries.push({ binding: 2+2*unit, visibility: 2, sampler: {} });
         }
         const group = gpu.createBindGroupLayout({ entries });
+        /** @param {any} at */
         const face = at=>s[at] ? { compare: compare[s[at]-512],
             failOp: operation[s[at+4]], depthFailOp: operation[s[at+5]],
             passOp: operation[s[at+6]] } : {};
         const colorPlan = s[P];
-        const targets = colourPass.map((_, k)=>{
-            const target = { format: colourFormat, writeMask: colorPlan >> (4*k) & 15 };
+        const targets = colourPass.map((/** @type {any} */ _, /** @type {number} */ k)=>{
+            /** @type {any} */
+            const into = { format: colourFormat, writeMask: colorPlan >> (4*k) & 15 };
             if (colorPlan & (1 << (16+k)))
             {
                 const ops = s[P+2] >>> (1+6*k);
-                target.blend = { color: component(s[P+4] >>> (8*k), ops),
+                into.blend = { color: component(s[P+4] >>> (8*k), ops),
                     alpha: component(s[P+15] >>> (8*k), ops >>> 3) };
             }
-            return target;
+            return into;
         });
         const bindGroupLayouts = [group];
         const copyPixels = !!(s[P+7] & 1024);
@@ -787,17 +897,18 @@ export function createDevice(services, s, f, wasm, holder){
         constant.b = alpha ? constant.a : f[5818];
         pass.setBlendConstant(constant);
     }
+    /** @param {any} p @param {any} id */
     function bind(p, id){
         // The first page holds a list of 512 minimum-size aligned records.
         params ??= gpu.createBuffer({ size: s[5056] || (512*256), usage: 72 });
-        const entries = p.blocks.map(({ binding, size })=>({ binding,
+        const entries = p.blocks.map((/** @type {any} */ { binding, size })=>({ binding,
             resource: { buffer: params, size } }));
-        for (const { unit, target } of p.textures)
+        for (const { unit, target: into } of p.textures)
         {
             const name = s[5376+unit];
             if (name === 0xffffffff)
             {
-                const black = missing(target === 'CUBE');
+                const black = missing(into === 'CUBE');
                 entries.push({ binding: 1+unit*2, resource: black.view },
                     { binding: 2+unit*2, resource: black.sampler });
                 continue;
@@ -814,7 +925,7 @@ export function createDevice(services, s, f, wasm, holder){
             {
                 t.views ??= [];
                 view = t.views[base] ??= t.gpu.createView({ baseMipLevel: base,
-                    dimension: target === 'CUBE' ? 'cube' : '2d' });
+                    dimension: into === 'CUBE' ? 'cube' : '2d' });
             }
             entries.push({ binding: 1+unit*2, resource: view },
                 { binding: 2+unit*2, resource: sampler(at) });
@@ -822,8 +933,12 @@ export function createDevice(services, s, f, wasm, holder){
         groups.set(id, gpu.createBindGroup({ layout: p.group, entries }));
     }
 
-    // Retained offsets name the CPU arena. Growing the GPU buffer resets
-    // its upload watermark and keeps these bytes until the next arena wrap.
+    /**
+     * Retained offsets name the CPU arena. Growing the GPU buffer resets
+     * its upload watermark and keeps these bytes until the next arena wrap.
+     *
+     * @param {any} w @param {number} i @param {number} first @param {number} mode
+     */
     function retained(w, i, first, mode){
         const address = w[i+3];
         const bytes = w[i+1]*(w[i+2] === 0x1401 ? 1 : w[i+2] === 0x1403 ? 2 : 4);
@@ -873,7 +988,9 @@ export function createDevice(services, s, f, wasm, holder){
 
     // A copy observes the old framebuffer even when subsequent draws overwrite it.
     // Read it directly in the shader. Consecutive rectangles share one render pass.
+    /** @type {any} */
     let blitLayout;
+    /** @type {any} */
     let blit = null;
     let frameGroup = null;
     function createBlit(){
@@ -899,6 +1016,7 @@ struct Out {
             vertex: { module }, fragment: { module, targets: [{ format: colourFormat }] },
         });
     }
+    /** @param {any} w @param {number} i @param {any} face @param {any} readSource */
     function copy(w, i, face, readSource){
         let t = imageOf(w[i]);
         let level = w[i+1];
@@ -945,11 +1063,19 @@ struct Out {
         copyPass.draw(3, 1, 0, w[i+6]);
     }
 
-    let transferPipeline, transferLayout, transferParams, transferSamplers;
+    /** @type {any} */
+    let transferPipeline;
+    /** @type {any} */
+    let transferLayout;
+    /** @type {any} */
+    let transferParams;
+    /** @type {any} */
+    let transferSamplers;
     let transferOffset = 0;
     const transferGroups = new WeakMap();
+    /** @param {number} address @param {number} bytes */
     function createTransfer(address, bytes){
-        const code = decoder.decode(new Uint8Array(run.memory.buffer, address, bytes).slice());
+        const code = utf8.decode(new Uint8Array(run.memory.buffer, address, bytes).slice());
         const module = gpu.createShaderModule({ code });
         transferLayout = gpu.createBindGroupLayout({ entries: [
             { binding: 0, visibility: 2, texture: {} },
@@ -964,6 +1090,7 @@ struct Out {
             minFilter: 'linear', magFilter: 'linear' })];
         transferParams = gpu.createBuffer({ size: 65536, usage: 72 });
     }
+    /** @param {any} w @param {number} i @param {any} linear */
     function transfer(w, i, linear){
         end();
         if (transferOffset === 65536)
@@ -985,14 +1112,15 @@ struct Out {
         queue.writeBuffer(transferParams, transferOffset, w.buffer, (i+6)*4, 16);
         destination.view = dst;
         destination.depthSlice = undefined;
-        const target = commands().beginRenderPass(blitPass);
-        target.setPipeline(transferPipeline);
-        target.setBindGroup(0, group, [transferOffset]);
-        target.setScissorRect(w[i+2], w[i+3], w[i+4], w[i+5]);
-        target.draw(3);
-        target.end();
+        const into = commands().beginRenderPass(blitPass);
+        into.setPipeline(transferPipeline);
+        into.setBindGroup(0, group, [transferOffset]);
+        into.setScissorRect(w[i+2], w[i+3], w[i+4], w[i+5]);
+        into.draw(3);
+        into.end();
         transferOffset += 256;
     }
+    /** @param {number} key @param {any} x @param {any} y */
     function readImage(key, x, y, window = reader.surface){
         if (key & 0x40000)
         {
@@ -1001,6 +1129,7 @@ struct Out {
         return key ? subresource(imageOf(key & 0x3ffff), key>>20 & 15, x, y, key>>>24)
             : { texture: window.texture, origin: [x, y] };
     }
+    /** @param {any} w @param {number} i @param {any} from @param {any} to */
     function copyImage(w, i, from, to){
         end();
         const source = readImage(from, w[i], w[i+1]);
@@ -1027,7 +1156,14 @@ struct Out {
             command.copyTextureToTexture(source, into, size);
         }
     }
-    async function read(x, top, width, height, pitch, bytes, result, toGuest, source, rows = height){
+    /**
+     * @param {any} x @param {any} top @param {any} width @param {any} height
+     * @param {number} pitch @param {number} bytes @param {number} result @param {any} toGuest
+     * @param {any} source
+     */
+    async function read(x, top, width, height, pitch, bytes, result, toGuest, source,
+        rows = height)
+    {
         let buffer;
         try
         {
@@ -1076,40 +1212,51 @@ struct Out {
     // Compute uses GL's own store objects. Upgrade vertex/index-only buffers
     // on first use, copying on the queue to preserve earlier GPU writes.
     const kernels = new Map();
+    /** @param {any} w @param {number} i @param {any} indirect */
     function compute(w, i, indirect){
         flush();
         const key = w[i+5];
         let pipeline = kernels.get(key);
         if (!pipeline)
         {
-            const code = decoder.decode(new Uint8Array(run.memory.buffer, w[i+3], w[i+4]).slice());
+            const code = utf8.decode(new Uint8Array(run.memory.buffer, w[i+3], w[i+4]).slice());
             const module = gpu.createShaderModule({ code, label: 'gl-rust:compute' });
             const entries = [];
             for (let k=0; k<w[i+8]; k++)
             {
-                entries.push({binding:k, visibility:4, buffer:{type:'storage'}});
+                entries.push({ binding: k, visibility: 4, buffer: { type: 'storage' } });
             }
-            if (w[i+7]) entries.push({binding:8, visibility:4, buffer:{type:'uniform'}});
+            if (w[i+7])
+            {
+                entries.push({ binding: 8, visibility: 4, buffer: { type: 'uniform' } });
+            }
             const group = gpu.createBindGroupLayout({ entries });
-            const layout = gpu.createPipelineLayout({ bindGroupLayouts:[group] });
-            pipeline = { group, native:gpu.createComputePipeline({ label:'gl:compute', layout,
-                compute:{module, entryPoint:'computeMain'} }) };
-            if (kernels.size >= 32) kernels.delete(kernels.keys().next().value);
+            const layout = gpu.createPipelineLayout({ bindGroupLayouts: [group] });
+            pipeline = { group, native: gpu.createComputePipeline({ label: 'gl:compute', layout,
+                compute: { module, entryPoint: 'computeMain' } }) };
+            if (kernels.size >= 32)
+            {
+                kernels.delete(kernels.keys().next().value);
+            }
             kernels.set(key, pipeline);
         }
         const entries = [];
         const temporary = [];
+        /** @param {any} id @param {any} [size] */
         function buffer(id, size){
             if (!id)
             {
-                const sink = gpu.createBuffer({size, usage:128});
+                const sink = gpu.createBuffer({ size, usage: 128 });
                 temporary.push(sink);
                 return sink;
             }
             const map = storesFor(id);
             const old = map.get(id);
-            if ((old.usage & 384) === 384) return old;
-            const next = gpu.createBuffer({size:old.size, usage:444});
+            if ((old.usage & 384) === 384)
+            {
+                return old;
+            }
+            const next = gpu.createBuffer({ size: old.size, usage: 444 });
             commands().copyBufferToBuffer(old, 0, next, 0, old.size);
             temporary.push(old);
             map.set(id, next);
@@ -1118,24 +1265,30 @@ struct Out {
         for (let k=0; k<w[i+8]; k++)
         {
             const at=i+9+4*k, id=w[at], offset=w[at+1], size=w[at+2];
-            const storage=buffer(id,size);
-            entries.push({binding:k, resource:{buffer:storage, offset, size}});
+            const storage=buffer(id, size);
+            entries.push({ binding: k, resource: { buffer: storage, offset, size } });
         }
         if (w[i+7])
         {
             const size=w[i+7];
-            const data=gpu.createBuffer({size,usage:72});
-            queue.writeBuffer(data,0,new Uint8Array(run.memory.buffer,w[i+6],size));
+            const data=gpu.createBuffer({ size, usage: 72 });
+            queue.writeBuffer(data, 0, new Uint8Array(run.memory.buffer, w[i+6], size));
             temporary.push(data);
-            entries.push({binding:8,resource:{buffer:data}});
+            entries.push({ binding: 8, resource: { buffer: data } });
         }
-        const group=gpu.createBindGroup({layout:pipeline.group,entries});
+        const group=gpu.createBindGroup({ layout: pipeline.group, entries });
         const grid=indirect ? buffer(w[i]) : null;
         const computePass=commands().beginComputePass();
         computePass.setPipeline(pipeline.native);
-        computePass.setBindGroup(0,group);
-        if (grid) computePass.dispatchWorkgroupsIndirect(grid,w[i+1]);
-        else computePass.dispatchWorkgroups(w[i],w[i+1],w[i+2]);
+        computePass.setBindGroup(0, group);
+        if (grid)
+        {
+            computePass.dispatchWorkgroupsIndirect(grid, w[i+1]);
+        }
+        else
+        {
+            computePass.dispatchWorkgroups(w[i], w[i+1], w[i+2]);
+        }
         computePass.end();
         flush();
         for (const native of temporary) native.destroy();
@@ -1143,21 +1296,34 @@ struct Out {
     // WebGPU copies whole words. Keep both windows in one scratch buffer
     // so GL's byte ranges work on unaligned addresses and on the same store.
     // The aligned, distinct-buffer case needs neither scratch nor a shader.
-    let byteCopy, byteStage, byteGroup, byteLayout, byteHeader;
+    /** @type {any} */
+    let byteCopy;
+    /** @type {any} */
+    let byteStage;
+    /** @type {any} */
+    let byteGroup;
+    /** @type {any} */
+    let byteLayout;
+    /** @type {any} */
+    let byteHeader;
+    /**
+     * @param {any} id @param {number} to @param {number} length @param {any} sourceId
+     * @param {number} from
+     */
     function transferBytes(id, to, length, sourceId, from){
         const dst = storesFor(id).get(id);
         const src = sourceId ? storesFor(sourceId).get(sourceId) : null;
         if (src && src !== dst && !((from | to | length) & 3))
         {
-            const copy = gpu.createCommandEncoder();
-            copy.copyBufferToBuffer(src, from, dst, to, length);
-            queue.submit([copy.finish()]);
+            const copyHere = gpu.createCommandEncoder();
+            copyHere.copyBufferToBuffer(src, from, dst, to, length);
+            queue.submit([copyHere.finish()]);
             return;
         }
         if (!byteCopy)
         {
             byteHeader = new Uint32Array(4);
-            const module = gpu.createShaderModule({ label:'gl:byte-copy', code:`
+            const module = gpu.createShaderModule({ label: 'gl:byte-copy', code: `
 struct Transfer {
     count: u32,
     src: u32,
@@ -1183,11 +1349,11 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
     }
     t.words[index] = word;
 }` });
-            byteLayout = gpu.createBindGroupLayout({ entries:[
-                {binding:0, visibility:4, buffer:{type:'storage'}}] });
-            const layout = gpu.createPipelineLayout({ bindGroupLayouts:[byteLayout] });
-            byteCopy = gpu.createComputePipeline({ label:'gl:byte-copy', layout,
-                compute:{module, entryPoint:'copyBytes'} });
+            byteLayout = gpu.createBindGroupLayout({ entries: [
+                { binding: 0, visibility: 4, buffer: { type: 'storage' } }] });
+            const layout = gpu.createPipelineLayout({ bindGroupLayouts: [byteLayout] });
+            byteCopy = gpu.createComputePipeline({ label: 'gl:byte-copy', layout,
+                compute: { module, entryPoint: 'copyBytes' } });
         }
         const srcPad = from & 3, dstPad = to & 3;
         while (length)
@@ -1199,47 +1365,60 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             if (!byteStage || byteStage.size < size)
             {
                 byteStage?.destroy();
-                byteStage = gpu.createBuffer({size:Math.ceil(size/256)*256, usage:140});
-                byteGroup = gpu.createBindGroup({layout:byteLayout,
-                    entries:[{binding:0,resource:{buffer:byteStage}}]});
+                byteStage = gpu.createBuffer({ size: Math.ceil(size/256)*256, usage: 140 });
+                byteGroup = gpu.createBindGroup({ layout: byteLayout,
+                    entries: [{ binding: 0, resource: { buffer: byteStage } }] });
             }
             byteHeader[0] = bytes;
             byteHeader[1] = srcPad;
             byteHeader[2] = dstPad;
             byteHeader[3] = input/4;
             queue.writeBuffer(byteStage, 0, byteHeader);
-            const copy = gpu.createCommandEncoder();
+            const copier = gpu.createCommandEncoder();
             if (src)
             {
-                copy.copyBufferToBuffer(src, from-srcPad, byteStage, 16, input);
+                copier.copyBufferToBuffer(src, from-srcPad, byteStage, 16, input);
             }
             else
             {
-                if (from-srcPad+input > heap.byteLength) heap = new Uint8Array(run.memory.buffer);
+                if (from-srcPad+input > heap.byteLength)
+                {
+                    heap = new Uint8Array(run.memory.buffer);
+                }
                 queue.writeBuffer(byteStage, 16, heap, from-srcPad, input);
             }
             // Only boundary words can contain bytes outside GL's interval.
-            if (dstPad) copy.copyBufferToBuffer(dst, to-dstPad, byteStage, start, 4);
+            if (dstPad)
+            {
+                copier.copyBufferToBuffer(dst, to-dstPad, byteStage, start, 4);
+            }
             if ((dstPad + bytes) % 4 && (!dstPad || output > 4))
             {
-                copy.copyBufferToBuffer(dst, to-dstPad+output-4, byteStage, start+output-4, 4);
+                copier.copyBufferToBuffer(dst, to-dstPad+output-4, byteStage, start+output-4, 4);
             }
-            const pass = copy.beginComputePass();
-            pass.setPipeline(byteCopy);
-            pass.setBindGroup(0, byteGroup);
-            pass.dispatchWorkgroups(Math.ceil(output/256));
-            pass.end();
-            copy.copyBufferToBuffer(byteStage, start, dst, to-dstPad, output);
-            queue.submit([copy.finish()]);
+            const step = copier.beginComputePass();
+            step.setPipeline(byteCopy);
+            step.setBindGroup(0, byteGroup);
+            step.dispatchWorkgroups(Math.ceil(output/256));
+            step.end();
+            copier.copyBufferToBuffer(byteStage, start, dst, to-dstPad, output);
+            queue.submit([copier.finish()]);
             length -= bytes;
             from += bytes;
             to += bytes;
         }
     }
+    /** @param {any} id @param {number} offset @param {number} count @param {any} size */
     function computeRead(id, offset, count, size){
-        if (!count) return;
+        if (!count)
+        {
+            return;
+        }
         const revision = wasm.compute_revision(plan, id);
-        if (!revision) return;
+        if (!revision)
+        {
+            return;
+        }
         const source = storesFor(id).get(id);
         return (async()=>{
             flush();
@@ -1247,44 +1426,57 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             // only the aligned window and keep the newer revision on-device.
             const skip = offset & 3;
             const bytes = round4(skip + count);
-            const target = gpu.createBuffer({size:bytes, usage:9});
+            const into = gpu.createBuffer({ size: bytes, usage: 9 });
             try
             {
-                commands().copyBufferToBuffer(source, offset-skip, target, 0, bytes);
+                commands().copyBufferToBuffer(source, offset-skip, into, 0, bytes);
                 flush();
-                await target.mapAsync(1);
-                if (closed) return null;
-                const data = new Uint8Array(target.getMappedRange(), skip, count);
+                await into.mapAsync(1);
+                if (closed)
+                {
+                    return null;
+                }
+                const data = new Uint8Array(into.getMappedRange(), skip, count);
                 const addr = count === size && storesFor(id).get(id) === source
                     ? wasm.compute_received(s.byteOffset, id, revision) >>> 0 : 0;
                 // A later dispatch, reallocation or CPU update must not be
                 // overwritten by an older snapshot returning from mapAsync.
-                if (!addr) return data.slice();
+                if (!addr)
+                {
+                    return data.slice();
+                }
                 new Uint8Array(run.memory.buffer, addr, count).set(data);
-                target.unmap();
+                into.unmap();
                 return new Uint8Array(run.memory.buffer, addr+offset, count);
             }
             finally
             {
-                target.destroy();
+                into.destroy();
             }
         })();
     }
 
+    /** @param {any} key @param {number} width @param {number} height */
     async function readDrawable(key, width, height){
         const item = holder.drawables.get(key);
-        if (!item || item.width !== width || item.height !== height) return null;
+        if (!item || item.width !== width || item.height !== height)
+        {
+            return null;
+        }
         const pitch = Math.ceil(width / 64) * 256, bytes = pitch * height;
-        const buffer = gpu.createBuffer({size:bytes, usage:9});
+        const buffer = gpu.createBuffer({ size: bytes, usage: 9 });
         try
         {
             end();
-            commands().copyTextureToBuffer({texture:item.surface.texture},
-                {buffer, bytesPerRow:pitch}, [width, height]);
+            commands().copyTextureToBuffer({ texture: item.surface.texture },
+                { buffer, bytesPerRow: pitch }, [width, height]);
             flush();
             await buffer.mapAsync(1);
-            if (closed) return null;
-            const at = run.place(bytes, {name:'gl'});
+            if (closed)
+            {
+                return null;
+            }
+            const at = run.place(bytes, { name: 'gl' });
             try
             {
                 const output = new Uint8Array(run.memory.buffer, at, bytes);
@@ -1297,6 +1489,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
         }
         finally { buffer.destroy(); }
     }
+    /** @param {any} width @param {any} height */
     function selectDrawable(width, height){
         if (target.key !== holder?.drawKey || (target.key !== undefined && target.retired))
         {
@@ -1310,7 +1503,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             flush();
             frameGroup = null;
         }
-        if (reader !== target) release(reader);
+        if (reader !== target)
+        {
+            release(reader);
+        }
         reader = next;
     }
     return { stats, flush, fence, computeRead, readDrawable, selectDrawable,
@@ -1373,9 +1569,16 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             params?.destroy();
             byteStage?.destroy();
             transferParams?.destroy();
-            if (reader !== target) release(reader);
+            if (reader !== target)
+            {
+                release(reader);
+            }
             release(target);
         },
+        /**
+         * @param {any} op @param {any} w @param {number} i @param {number} length
+         * @param {number} mode
+         */
         issue(op, w, i, length, mode){
             switch (op)
             {
@@ -1407,7 +1610,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     const bytes = s[5051]*4;
                     if (bytes > indexCapacity)
                     {
-                        if (bytes > BYTES) throw new Error('invalid Rust index range');
+                        if (bytes > BYTES)
+                        {
+                            throw new Error('invalid Rust index range');
+                        }
                         if (index)
                         {
                             // Submit old reads before resetting the upload
@@ -1439,7 +1645,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     {
                         throw new Error('invalid Rust draw list');
                     }
-                    if (mode) resolveList(w.slice(mode >>> 2, (mode >>> 2)+3));
+                    if (mode)
+                    {
+                        resolveList(w.slice(mode >>> 2, (mode >>> 2)+3));
+                    }
                     break;
                 }
                 // Rust has resolved names, state changes, pass boundaries, offsets
@@ -1475,7 +1684,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                         const args = mode >>> 2;
                         pass.drawIndexed(w[i+4], w[args], w[i+3], w[args+1] | 0);
                     }
-                    else pass.drawIndexed(w[i+4], 1, w[i+3]);
+                    else
+                    {
+                        pass.drawIndexed(w[i+4], 1, w[i+3]);
+                    }
                     issued++;
                     break;
                 case 33:
@@ -1589,7 +1801,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 }
                 case 16:
                     flush(false, true);
-                    if (mode) immediateSent = immediateEnd = 0;
+                    if (mode)
+                    {
+                        immediateSent = immediateEnd = 0;
+                    }
                     generation++;
                     break;
                 case 18:
@@ -1615,8 +1830,14 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     const t = texture(w[i]);
                     if (t.gpu)
                     {
-                        if (frame) retired.push(t.gpu);
-                        else t.gpu.destroy();
+                        if (frame)
+                        {
+                            retired.push(t.gpu);
+                        }
+                        else
+                        {
+                            t.gpu.destroy();
+                        }
                     }
                     t.solid = mode === 1;
                     t.view = null;
@@ -1667,7 +1888,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     break;
                 case 11:
                     flush(true, !!mode);
-                    if (mode) generation++;
+                    if (mode)
+                    {
+                        generation++;
+                    }
                     break;
                 case 12: return read(w[i], w[i+1], w[i+2], w[i+3], w[i+4], w[i+5],
                     w[i+6], w[i+7], mode, length === 9 ? w[i+8] : undefined);

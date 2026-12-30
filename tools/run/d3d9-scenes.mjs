@@ -16,24 +16,37 @@ const red = 0xffe44529;
 const green = 0xff30d699;
 const blue = 0xff275bcf;
 const yellow = 0xfffbc347;
+/** @param {any} n */
 export const word = n=>new Uint32Array(Float32Array.of(n).buffer)[0];
+/** @param {string} name @param {...any} args */
 export const record = (name, ...args)=>[commandSlot(name), 8 + args.length * 4, ...args];
-const state = (name, n)=>record('SetRenderState', D3DRS[name], n);
+/** @param {string} name @param {number} n */
+const state = (name, n)=>record('SetRenderState', /** @type {any} */ (D3DRS)[name], n);
+/** @param {number} x @param {number} y @param {number} w @param {number} h */
 const viewport = (x, y, w, h)=>record('SetViewport', 1, x, y, w, h, 0, word(1));
+/** @param {number} x @param {number} y @param {number} c */
 export const vertex = (x, y, c, z = 0.5, rhw = 1)=>[word(x), word(y), word(z), word(rhw), c];
+/**
+ * @param {number} l @param {number} t @param {number} r @param {number} b @param {number} color
+ * @param {number} [z]
+ */
 const quad = (l, t, r, b, color, z)=>[...vertex(l, t, color, z), ...vertex(r, t, color, z),
     ...vertex(l, b, color, z), ...vertex(r, b, color, z)];
 const triangle = [...vertex(9, 14, red), ...vertex(114, 30, green), ...vertex(52, 118, blue)];
+/** @param {number} pt @param {number} count @param {any} vertices */
 const up = (pt, count, vertices, stride = 20)=>
     record('DrawPrimitiveUP', pt, count, 1, stride, ...vertices);
+/** @param {number} pt @param {number} count @param {any} vertices @param {any} indices */
 const indexed = (pt, count, vertices, indices, wide = false)=>{
     const data = wide ? indices : Array.from(new Uint32Array(
         Uint16Array.from(indices.length % 2 ? [...indices, 0] : indices).buffer));
     return record('DrawIndexedPrimitiveUP', pt, 0, vertices.length / 5, count, 1,
         wide ? D3DFMT_INDEX.INDEX32 : D3DFMT_INDEX.INDEX16, 1, 20, ...data, ...vertices);
 };
+/** @param {number} kind @param {number} sx @param {number} sy @param {number} x @param {number} y */
 const transform = (kind, sx, sy, x, y)=>record('SetTransform', kind, 1,
     ...[sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, 1, 0, x, y, 0, 1].map(word));
+/** @param {string} name @param {...any} commands */
 export const frame = (name, ...commands)=>{
     const all = [viewport(0, 0, edge, edge), state('SCISSORTESTENABLE', 0),
         state('CULLMODE', 1), state('LIGHTING', 0), state('ZENABLE', 1),
@@ -44,22 +57,26 @@ export const frame = (name, ...commands)=>{
     return { name, calls: all.length, bytes: new Uint8Array(Uint32Array.from(all.flat()).buffer) };
 };
 const { TRIANGLELIST: list, TRIANGLESTRIP: strip, TRIANGLEFAN: fan } = D3DPT;
+/** @param {any} normal */
 const lit = (normal, color = true)=>up(list, 1,
     [[-1, -1, red], [1, -1, green], [0, 1, blue]].flatMap(([x, y, c])=>
         [word(x), word(y), word(0.1), ...normal.map(word), ...color ? [c] : []]),
     (3+normal.length+Number(color))*4);
+/** @param {any} type */
 const light = type=>record('SetLight', 7, 1, type,
     ...[1, 0.75, 0.5, 1, 0, 0, 0, 0, 0.05, 0, 0, 1,
         0, 0, 1, 0, 0, -2, 10, 1, 1, 0.25, 0, 1, 2.5].map(word));
 const fogQuad = indexed(list, 2, [[-1, -1, 0.1, 0], [1, -1, 0.25, 255],
     [-1, 1, 0.75, 255], [1, 1, 0.95, 0]].flatMap(([x, y, z, a])=>
     [word(x), word(y), word(z), red, a << 24]), [0, 1, 2, 2, 1, 3]);
+/** @param {string} name @param {number} vertexMode @param {number} tableMode */
 const fogFrame = (name, vertexMode, tableMode, range = 0, start = 0, end = 1)=>frame(name,
     record('SetFVF', 0xc2), state('FOGENABLE', 1), state('FOGCOLOR', green),
     state('FOGSTART', word(start)), state('FOGEND', word(end)), state('FOGVERTEXMODE', vertexMode),
     state('FOGTABLEMODE', tableMode), state('RANGEFOGENABLE', range), fogQuad,
     state('FOGENABLE', 0), state('RANGEFOGENABLE', 0), state('FOGTABLEMODE', 0),
     state('FOGVERTEXMODE', 0), state('FOGSTART', 0), state('FOGEND', word(1)));
+/** @param {any} screen */
 const secondary = screen=>up(list, 1, [[-1, -1, red], [1, -1, green], [0, 1, blue]]
     .flatMap(([x, y, c])=>screen
         ? [...vertex((x+1)*60, (1-y)*60, 0xff101010), c]
@@ -67,6 +84,7 @@ const secondary = screen=>up(list, 1, [[-1, -1, red], [1, -1, green], [0, 1, blu
 screen ? 24 : 32);
 const material = (r = 0, g = 0, b = 0, power = 0)=>record('SetMaterial', 1,
     ...[1, 1, 1, 1, 1, 1, 1, 1, r, g, b, 0, 0, 0, 0, 0, power].map(word));
+/** @param {string} name @param {number} local @param {number} source */
 const highlights = (name, local, source, litFace = true)=>frame(name,
     record('SetFVF', 0xd2), state('LIGHTING', 1), state('SPECULARENABLE', 1),
     state('LOCALVIEWER', local), state('SPECULARMATERIALSOURCE', source),
@@ -77,9 +95,14 @@ const highlights = (name, local, source, litFace = true)=>frame(name,
     material(), state('SPECULARENABLE', 0), state('LOCALVIEWER', 1),
     state('SPECULARMATERIALSOURCE', 2));
 
-// Binding no texture affects only the channels that sample it. The
-// non-sampling channel and the next combiner still run.
+/**
+ * Binding no texture affects only the channels that sample it. The
+ * non-sampling channel and the next combiner still run.
+ *
+ * @param {number} slot @param {number} key @param {number} value
+ */
 const tss = (slot, key, value)=>record('SetTextureStageState', slot, key, value);
+/** @param {string} name @param {...any} stages */
 const noSampler = (name, ...stages)=>frame('unbound-'+name,
     state('TEXTUREFACTOR', 0x7f905530), tss(0, 32, 0x64309024),
     ...stages, up(list, 1, triangle),

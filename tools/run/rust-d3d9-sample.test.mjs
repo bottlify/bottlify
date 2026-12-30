@@ -15,15 +15,19 @@ const wasm = new WebAssembly.Module(readFileSync(new URL(
 function compiler(){
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
         [m.name, ()=>assert.fail('unexpected ' + m.name)]));
-    const core = new WebAssembly.Instance(wasm, { gpu }).exports;
-    return (tokens, style, special = true)=>{
+    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    return (/** @type {any} */ tokens, /** @type {number} */ style, special = true)=>{
         new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
         const styles = new Uint32Array(core.memory.buffer, core.style_input(), 16);
         styles.fill(0);
         styles[0] = style;
         const size = core.compile_shader(tokens.length, special ? 0x10000 : 0);
-        if (size <= 0) return { size };
-        const code = new TextDecoder().decode(new Uint8Array(core.memory.buffer, core.wgsl(), size));
+        if (size <= 0)
+        {
+            return { size };
+        }
+        const code =
+            new TextDecoder().decode(new Uint8Array(core.memory.buffer, core.wgsl(), size));
         const first = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 9)[8];
         return { size, code, kind: first >>> 8 };
     };

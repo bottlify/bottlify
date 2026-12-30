@@ -19,14 +19,18 @@ const ps = Uint32Array.of(0xffff0200,
 const draw = record('DrawPrimitiveUP', 5, 2, 1, 12,
     0x0001ffff, 0xffffffff, 0, 0x00010001, 0xffffffff, 0xff,
     0xffffffff, 0xffffffff, 0xff00, 0xffff0001, 0xffffffff, 0xffff);
+/** @param {any} hr */
 function ok(hr){
     if (hr !== 0)
     {
         throw new Error('D3D9 resource fixture failed, HRESULT ' + hr);
     }
 }
+/** @param {any} device @param {Uint8Array} ram @param {number} base @param {any} rust */
 export function resourceScenes(device, ram, base, rust){
-    const vertex = {}, pixel = {}, decl = {}, tex = {}, surface = {}, back = {};
+    const /** @type {any} */ vertex = {}, /** @type {any} */ pixel = {},
+        /** @type {any} */ decl = {}, /** @type {any} */ tex = {}, /** @type {any} */ surface = {},
+        /** @type {any} */ back = {};
     ok(device.CreateVertexShader(vs, vertex));
     ok(device.CreatePixelShader(ps, pixel));
     ok(device.CreateVertexDeclaration([[0, 6, 0, 0], [4, 8, 10, 0], [8, 8, 10, 1]]
@@ -42,6 +46,7 @@ export function resourceScenes(device, ram, base, rust){
     rust.createVertexDeclaration(712, new Uint8Array(Uint32Array.of(
         0, 6, 4 << 16, 0xa0008, 8 << 16, 0x10a0008).buffer));
     rust.createTexture(713, 4, 4, 1, 0, 21, 1);
+    /** @type {any} */
     const locked = {};
     ok(tex.texture.LockRect(0, locked, null, 0));
     const data = new Uint8Array(4 * locked.Pitch);
@@ -55,7 +60,7 @@ export function resourceScenes(device, ram, base, rust){
     ram.set(data, locked.pBits - base);
     ok(tex.texture.UnlockRect(0));
     rust.uploadTexture(713, 0, data, locked.Pitch);
-    const point = {}, pointDecl = {};
+    const /** @type {any} */ point = {}, /** @type {any} */ pointDecl = {};
     const sprites = Uint32Array.of(0xfffe0200,
         0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x8000000a, 0x900f0001,
         0x02000001, 0xc00f0000, 0x90e40000, 0x02000001, 0xd00f0000, 0x90e40001,
@@ -69,6 +74,7 @@ export function resourceScenes(device, ram, base, rust){
     const objects = new Map([[701, back.surface], [703, surface.surface], [710, vertex.shader],
         [711, pixel.shader], [712, decl.declaration], [713, tex.texture],
         [714, point.shader], [715, pointDecl.declaration]]);
+    /** @param {string} name @param {number} mode */
     const texture = (name, mode, id = 713)=>({ ...frame(name,
         record('SetVertexShader', 710), record('SetPixelShader', 711),
         record('SetVertexDeclaration', 712), record('SetTexture', 0, id),
@@ -83,6 +89,7 @@ export function resourceScenes(device, ram, base, rust){
     const quad = record('DrawPrimitiveUP', 5, 2, 1, 24,
         ...corners.flatMap(([x, y, u, v])=>[word(x), word(y), word(0.5), 0x7f3090d0,
             word(u), word(v)]));
+    /** @param {number} type @param {number} n */
     const set = (type, n)=>record('SetTextureStageState', 0, type, n);
     const fixed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21,
         24, 25, 26].map(op=>({ ...frame('color-op-' + op,
@@ -96,9 +103,10 @@ export function resourceScenes(device, ram, base, rust){
     for (const name of ['R5G6B5', 'X1R5G5B5', 'A1R5G5B5', 'A4R4G4B4', 'X4R4G4B4',
         'A8L8', 'A4L4', 'V8U8', 'L6V5U5', 'Q8W8V8U8', 'A2R10G10B10'])
     {
+        /** @type {number} */
         const id = 900 + packed.length;
-        const made = {}, lock = {};
-        const format = D3DFMT[name];
+        const /** @type {any} */ made = {}, /** @type {any} */ lock = {};
+        const format = /** @type {any} */ (D3DFMT)[name];
         ok(device.CreateTexture(4, 4, 1, 0, format, 1, made));
         ok(made.texture.LockRect(0, lock, null, 0));
         const values = Uint8Array.from({ length: lock.Pitch * 4 }, (_, i)=>(i * 73 + 31) & 255);
@@ -114,7 +122,8 @@ export function resourceScenes(device, ram, base, rust){
     for (const [mode, read, write] of [['decode', 2, 0], ['encode', 0, 1],
         ['roundtrip', 1, 1], ['linear-again', 0, 0]])
     {
-        const enable = [record('SetSamplerState', 0, 11, read), record('SetRenderState', 194, write)];
+        const enable =
+            [record('SetSamplerState', 0, 11, read), record('SetRenderState', 194, write)];
         const reset = [record('SetSamplerState', 0, 11, 0), record('SetRenderState', 194, 0)];
         packed.push({ ...frame('srgb-fixed-' + mode,
             record('SetFVF', 0x142), record('SetTexture', 0, 713),
@@ -132,8 +141,8 @@ export function resourceScenes(device, ram, base, rust){
     for (const [index, name] of ['ATI1', 'ATI2', 'DXT5'].entries())
     {
         const id = 1320 + index;
-        const made = {}, lock = {};
-        const format = D3DFMT[name];
+        const /** @type {any} */ made = {}, /** @type {any} */ lock = {};
+        const format = /** @type {any} */ (D3DFMT)[name];
         const stride = name === 'ATI1' ? 8 : 16;
         const values = new Uint8Array(4 * stride);
         for (let block = 0; block < 4; block++)
@@ -162,11 +171,14 @@ export function resourceScenes(device, ram, base, rust){
     // Draw the same default-pool texture before and after a subrectangle
     // update. Reuse its view, preserve the border and the source row pitch.
     const updated = [];
-    const guest = { view: (at, length)=>ram.subarray(at - base, at - base + length) };
+    const guest =
+        { view: (/** @type {number} */ at, /** @type {number} */ length)=>
+            ram.subarray(at - base, at - base + length) };
     for (const [index, format] of [D3DFMT.A8R8G8B8, D3DFMT.R5G6B5, D3DFMT.A8L8].entries())
     {
         const id = 1301 + index * 2;
-        const from = {}, to = {}, level = {};
+        const /** @type {any} */ from = {}, /** @type {any} */ to = {},
+            /** @type {any} */ level = {};
         ok(device.CreateOffscreenPlainSurface(4, 4, format, 2, from));
         ok(device.CreateTexture(4, 4, 1, 0, format, 0, to));
         ok(to.texture.GetSurfaceLevel(0, level));
@@ -176,6 +188,7 @@ export function resourceScenes(device, ram, base, rust){
         const area = { left: 1, top: 0, right: 3, bottom: 3 };
         for (const part of [false, true])
         {
+            /** @type {any} */
             const next = texture('update-' + format + (part ? '-part' : '-full'), 1, id);
             next.prepare = ()=>{
                 const src = from.surface;
@@ -184,6 +197,7 @@ export function resourceScenes(device, ram, base, rust){
                 {
                     bytes[i] = (i * 73 + (part ? 129 : 51)) & 255;
                 }
+                /** @type {any} */
                 const out = {};
                 ok(device.UpdateSurface(src, part ? area : null, level.surface,
                     part ? { x: 2, y: 1 } : null, out));
@@ -218,5 +232,7 @@ export function resourceScenes(device, ram, base, rust){
     ids: [] };
     return [texture('short2-point', 1), texture('short2-linear', 2), stretch, points, clear,
         ...packed, ...fixed, ...updated]
-        .map(scene=>({ ...scene, objects: scene.ids.map(id=>objects.get(id) ?? null) }));
+        .map(scene=>
+            ({ ...scene,
+                objects: scene.ids.map((/** @type {any} */ id)=>objects.get(id) ?? null) }));
 }

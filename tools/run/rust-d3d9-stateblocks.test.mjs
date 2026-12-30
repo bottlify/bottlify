@@ -12,37 +12,35 @@ import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/command
 import { D3DFMT, D3DERR_INVALIDCALL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
+import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 
-function setup(t){
+function setup(){
     const { gpu, services } = machine({});
-    for (const key of ['GPUTextureUsage', 'GPUBufferUsage', 'GPUShaderStage'])
-    {
-        if (!globalThis[key])
-        {
-            globalThis[key] = {};
-            t.after(()=>delete globalThis[key]);
-        }
-    }
     return { services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
 }
 
+/** @param {import('node:test').TestContext} t */
 function fixture(t){
-    const { services, gpuDevice } = setup(t);
+    const { services, gpuDevice } = setup();
     const factory = rustFactory(services,
-        (device, w, h, settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
+        (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
+    /** @type {any} */
     const out = {};
     assert.equal(factory.make({ ...services, gpuDevice }).CreateDevice({ ...PARAMETERS }, out), 0);
     return out.device;
 }
+/** @param {...number} words */
 const bytes = (...words)=>new Uint8Array(Uint32Array.from(words).buffer);
 const set = commandSlot('SetRenderState');
 const apply = commandSlot('StateBlock.Apply');
 const capture = commandSlot('StateBlock.Capture');
+/** @param {any} d @param {number} key */
 const read = (d, key)=>{
+    /** @type {any} */
     const out = {};
     assert.equal(d.GetRenderState(key, out), 0);
     return out.value;
@@ -50,6 +48,7 @@ const read = (d, key)=>{
 
 test('recorded state block holds only its named values and preserves ordering', t=>{
     const d = fixture(t);
+    /** @type {any} */
     const out = {};
     assert.equal(d.EndStateBlock(out), D3DERR_INVALIDCALL);
     assert.equal(d.SetRenderState(137, 1), 0);
@@ -64,6 +63,7 @@ test('recorded state block holds only its named values and preserves ordering', 
     assert.equal(read(d, 137), 0);
     assert.equal(read(d, 22), 3);
     assert.equal(read(d, 7), 1);
+    /** @type {any} */
     const value = {};
     assert.equal(d.GetSamplerState(0, 1, value), 0);
     assert.equal(value.value, 3);
@@ -79,7 +79,7 @@ test('recorded state block holds only its named values and preserves ordering', 
 
 test('typed state captures current Rust registers and restores COM resource references', t=>{
     const d = fixture(t);
-    const out = {}, old = {};
+    const /** @type {any} */ out = {}, /** @type {any} */ old = {};
     assert.equal(d.CreateTexture(8, 8, 1, 0, D3DFMT.A8R8G8B8, 0, old), 0);
     assert.equal(d.SetTexture(0, old.texture), 0);
     assert.equal(d.SetRenderState(137, 0), 0);
@@ -105,6 +105,7 @@ test('typed state captures current Rust registers and restores COM resource refe
 
 test('a scene in a recorded batch still reaches the Rust command stream', t=>{
     const d = fixture(t);
+    /** @type {any} */
     const out = {};
     assert.equal(d.BeginStateBlock(), 0);
     const commands = bytes(commandSlot('BeginScene'), 8, set, 16, 137, 0,
@@ -119,7 +120,7 @@ test('a scene in a recorded batch still reaches the Rust command stream', t=>{
 
 test('a backbuffer obtained from an additional swap chain resolves to a render target', t=>{
     const d = fixture(t);
-    const out = {}, back = {};
+    const /** @type {any} */ out = {}, /** @type {any} */ back = {};
     assert.equal(d.CreateAdditionalSwapChain({ ...PARAMETERS, windowed: true }, out), 0);
     assert.equal(out.swapChain.GetBackBuffer(0, 0, back), 0);
     assert.equal(d.SetRenderTarget(0, back.surface), 0);
@@ -131,22 +132,28 @@ test('a backbuffer obtained from an additional swap chain resolves to a render t
 });
 
 test('additional chains present their own images once and respect hidden windows', async t=>{
-    const { services, gpuDevice } = setup(t);
-    const shown = [], submitted = [];
+    const { services, gpuDevice } = setup();
+    /** @type {any[]} */
+    const shown = [];
+    /** @type {any[]} */
+    const submitted = [];
     const backend = {
-        surfaceOver: texture=>({ texture }),
-        beginFrame: ()=>({ present: s=>shown.push(s.texture), end(){} }),
+        surfaceOver: (/** @type {any} */ texture)=>({ texture }),
+        beginFrame: ()=>({ present: (/** @type {any} */ s)=>shown.push(s.texture), end(){} }),
     };
-    const frames = { recorded: ()=>shown.length, submitted: n=>submitted.push(n),
+    const frames = { recorded: ()=>shown.length, submitted: (/** @type {any} */ n)=>submitted.push(n),
         held: ()=>Promise.resolve() };
     const factory = rustFactory(services,
-        (device, w, h, settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
+        (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h, /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
+    /** @type {any} */
     const out = {};
     assert.equal(factory.make({ ...services, backend, frames, gpuDevice })
         .CreateDevice({ ...PARAMETERS }, out), 0);
     const d = out.device;
+    /** @param {any} width */
     const chain = width=>{
+        /** @type {any} */
         const made = {};
         assert.equal(d.CreateAdditionalSwapChain({ ...PARAMETERS,
             backBufferWidth: width, windowed: true }, made), 0);

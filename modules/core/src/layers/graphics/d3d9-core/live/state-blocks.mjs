@@ -11,18 +11,31 @@ import { packets } from './packets.mjs';
 
 const capture = commandSlot('StateBlock.Capture');
 const apply = commandSlot('StateBlock.Apply');
+/** @type {any[]} */
 const bySlot = [];
 for (const [name, entry] of Object.entries(COMMANDS))
 {
     bySlot[commandSlot(name)] = entry;
 }
+/** @param {any} object */
 const isBlock = object=>typeof object?.Apply === 'function' && typeof object.Capture === 'function';
+/** @param {any} n */
 const bit = n=>new Uint32Array(Float32Array.of(n).buffer)[0];
 
-// Compile once per Capture, never on a repeated Apply. Keep actual COM references,
-// not numeric guest pointers that may be reused after a block is released.
+/**
+ * Compile once per Capture, never on a repeated Apply. Keep actual COM references,
+ * not numeric guest pointers that may be reused after a block is released.
+ *
+ * @param {any} probe @param {any} r @param {boolean} current
+ */
 function compile(probe, r, current){
-    const words = [], refs = [];
+    const words = [];
+    /** @type {any[]} */
+    const refs = [];
+    /**
+     * @param {string} name
+     * @param {...number} args
+     */
     function add(name, ...args){
         words.push(commandSlot(name), 8 + args.length * 4, ...args);
         for (const index of COMMANDS[name].objects ?? [])
@@ -113,7 +126,7 @@ function compile(probe, r, current){
     }
     // Use the ordinary packet writer for structured fixed-function records.
     const input = new Uint8Array(128);
-    const writer = packets({ input, replay(n){
+    const writer = packets({ input, replay(/** @type {any} */ n){
         words.push(...new Uint32Array(input.buffer, 0, n/4));
         return 1;
     } });
@@ -149,6 +162,7 @@ function compile(probe, r, current){
     return { bytes, refs };
 }
 
+/** @param {any} device @param {any} probe @param {any} pipe @param {string[]} individual */
 export function stateBlocks(device, probe, pipe, individual){
     // COM accumulates the shape of a recorded block. No rendering backend is
     // attached to this device. Non-recordable commands remain on the Rust path.
@@ -165,6 +179,7 @@ export function stateBlocks(device, probe, pipe, individual){
     }
     const { CreateStateBlock, BeginStateBlock, EndStateBlock, commands } = device;
     let recording = false;
+    /** @param {any} block @param {boolean} current @param {number} [type] */
     function wrap(block, current, type){
         const { record, Capture, Apply } = block;
         if (type === D3DSBT.ALL)
@@ -201,6 +216,7 @@ export function stateBlocks(device, probe, pipe, individual){
         device.commands = dispatch;
     }
 
+    /** @param {any} bytes @param {any} [refs] */
     function dispatch(bytes, refs = [], from = 0, to = bytes.byteLength){
         if (!recording && !refs.some(isBlock))
         {
@@ -279,7 +295,7 @@ export function stateBlocks(device, probe, pipe, individual){
         {
             active.set(name, device[name]);
         }
-        device.CreateStateBlock = (type, out)=>{
+        device.CreateStateBlock = (/** @type {any} */ type, /** @type {any} */ out)=>{
             const hr = CreateStateBlock.call(device, type, out);
             if (hr === 0)
             {
@@ -297,7 +313,7 @@ export function stateBlocks(device, probe, pipe, individual){
             }
             return hr;
         };
-        device.EndStateBlock = out=>{
+        device.EndStateBlock = (/** @type {any} */ out)=>{
             const hr = EndStateBlock.call(device, out);
             if (hr === 0)
             {

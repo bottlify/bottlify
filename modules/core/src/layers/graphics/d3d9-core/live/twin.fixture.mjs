@@ -5,18 +5,9 @@
  */
 
 import { readFileSync } from 'node:fs';
+import '../../webgpu/internal/gpu-flags.fixture.js';
 import { createProbeSync } from '../adapter.mjs';
 import { playRust } from './root.mjs';
-
-// The browser's own, which node has none of.
-Object.assign(globalThis, {
-    GPUBufferUsage: { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32,
-        UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 },
-    GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8,
-        RENDER_ATTACHMENT: 16 },
-    GPUShaderStage: { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 },
-    GPUMapMode: { READ: 1, WRITE: 2 },
-});
 
 const compiled = new WebAssembly.Module(readFileSync(new URL('../d3d9.wasm', import.meta.url)));
 

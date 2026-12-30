@@ -131,6 +131,7 @@ export function installTransformFeedbackCalls(context, kernel){
     Object.assign(kernel.side, {
         /** Unbound objects also retain points. @param {(points: any[]) => void} detach */
         detachOtherFeedbackBuffers(detach){
+            // cold: as a buffer is deleted
             for (const object of objects.values())
             {
                 if (object && object !== current)

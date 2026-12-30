@@ -10,21 +10,26 @@ import { edge, frame, record, word } from './d3d9-scenes.mjs';
 const vs = Uint32Array.of(0xfffe0200,
     0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x80000005, 0x900f0001,
     0x02000001, 0xc00f0000, 0x90e40000, 0x02000001, 0xe00f0000, 0x90e40001, 65535);
+/** @param {any} op */
 const ps = op=>Uint32Array.of(0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000,
     0x0200001f, 0x90000000, 0xa00f0800, 0x03000000 | op, 0x800f0000, 0xb0e40000, 0xa0e40800,
     0x02000001, 0x800f0800, 0x80e40000, 65535);
 const draw = record('DrawPrimitiveUP', 5, 2, 1, 20, ...[
     -1, 1, 0.1, 0, 0, 1, 1, 0.1, 1, 0, -1, -1, 0.1, 0, 1, 1, -1, 0.1, 1, 1,
 ].map(word));
+/** @param {number} key @param {number} value */
 const state = (key, value)=>record('SetSamplerState', 0, key, value);
+/** @param {any} hr */
 function ok(hr){
     if (hr !== 0)
     {
         throw new Error('D3D9 sampler setup, HRESULT ' + hr);
     }
 }
+/** @param {any} device @param {Uint8Array} ram @param {number} base @param {any} rust */
 export function samplerScenes(device, ram, base, rust){
-    const vertex = {}, sample = {}, level = {}, owner = {};
+    const /** @type {any} */ vertex = {}, /** @type {any} */ sample = {},
+        /** @type {any} */ level = {}, owner = {};
     ok(device.CreateVertexShader(vs, vertex));
     ok(device.CreatePixelShader(ps(66), sample));
     ok(device.CreatePixelShader(ps(95), level));
@@ -33,9 +38,10 @@ export function samplerScenes(device, ram, base, rust){
     rust.createPixelShader(812, ps(66));
     rust.createPixelShader(813, ps(95));
     rust.createTexture(814, 8, 8, 4, 0, 21, 1);
-    const { texture } = owner;
+    const { texture } = /** @type {any} */ (owner);
     for (let i = 0; i < 4; i++)
     {
+        /** @type {any} */
         const lock = {};
         ok(texture.LockRect(i, lock, null, 0));
         const size = 8 >> i;
@@ -51,6 +57,7 @@ export function samplerScenes(device, ram, base, rust){
         ok(texture.UnlockRect(i));
         rust.uploadTexture(814, i, bytes, lock.Pitch);
     }
+    /** @param {string} name */
     function scene(name, { lod = 0, min = 1, mip = 1, max = 0, explicit = false, bound = true }){
         const id = bound ? 814 : 0;
         const shader = explicit ? 813 : 812;
@@ -70,6 +77,7 @@ export function samplerScenes(device, ram, base, rust){
         -1, 1, 0.1, -0.5, -0.5, 1, 1, 0.1, 1.5, -0.5,
         -1, -1, 0.1, -0.5, 1.5, 1, -1, 0.1, 1.5, 1.5,
     ].map(word));
+    /** @param {string} name */
     function fixed(name, { lod = 0, mip = 1, max = 0, mode = 1, bias = 0, filter = 1 }){
         return { ...frame(name, record('SetFVF', 0x102), record('SetTexture', 0, 814),
             state(1, mode), state(2, mode), state(4, 0xff876543), state(5, filter),
@@ -93,13 +101,19 @@ export function samplerScenes(device, ram, base, rust){
         ...footprintScenes(device, ram, base, rust, vertex.shader, sample.shader)];
 }
 
-// The red/green ramp identifies both sampled coordinates. Keep z, w and y
-// distinct so dividing a shader output by the COUNT component is visible.
+/**
+ * The red/green ramp identifies both sampled coordinates. Keep z, w and y
+ * distinct so dividing a shader output by the COUNT component is visible.
+ *
+ * @param {any} device @param {any} rust @param {any} texture @param {any} vertex
+ * @param {any} sample
+ */
 function transformScenes(device, rust, texture, vertex, sample){
     const shaders = new Map([[0, null], [811, vertex], [812, sample]]);
     const legacy = Uint32Array.of(0xfffe0101,
         31, 0x80000000, 0x900f0000, 31, 0x80000005, 0x900f0001,
         1, 0xc00f0000, 0x90e40000, 1, 0xe00f0000, 0x90e40001, 1, 0xe00f0001, 0x90e40001, 65535);
+    /** @type {any} */
     const vs11 = {};
     ok(device.CreateVertexShader(legacy, vs11));
     rust.createVertexShader(818, legacy);
@@ -114,15 +128,19 @@ function transformScenes(device, rust, texture, vertex, sample){
             1, 0x800f0000, 0xb0e40001, 65535]],
     ])
     {
+        /** @type {any} */
         const out = {};
-        const code = Uint32Array.from(tokens);
+        const code = Uint32Array.from(/** @type {any} */ (tokens));
         ok(device.CreatePixelShader(code, out));
         rust.createPixelShader(id, code);
-        shaders.set(id, out.shader);
+        shaders.set(/** @type {any} */ (id), out.shader);
     }
+    /** @param {number} stage @param {number} sx @param {number} tx @param {number} q */
     const matrix = (stage, sx, tx, q)=>record('SetTransform', 16+stage, 1,
         ...[sx, 0, 0, 0, 0, 1, 0, 0, tx, 0, q, 0, 0, 0, 0, 1].map(word));
+    /** @param {number} i @param {number} k @param {number} v */
     const tss = (i, k, v)=>record('SetTextureStageState', i, k, v);
+    /** @param {string} name @param {number} vsId @param {number} psId @param {number} flags */
     function scene(name, vsId, psId, flags, { w = 2, screen = false } = {}){
         const bump = psId === 817;
         const stage = bump ? 1 : 0;
@@ -150,18 +168,25 @@ function transformScenes(device, rust, texture, vertex, sample){
             rust.setLOD(814, 0);
         } };
     }
-    // A shifted view and normal-only input distinguish generation from
-    // passthrough. Also exercise the texture matrix and a high PS input.
+    /**
+     * A shifted view and normal-only input distinguish generation from
+     * passthrough. Also exercise the texture matrix and a high PS input.
+     *
+     * @param {string} name @param {number} mode @param {number} psId
+     */
     function camera(name, mode, psId, { normalize = false, flags = 0, scale = 1,
-        withUV = false, withNormal = true } = {}){
+        withUV = false, withNormal = true } = {})
+    {
         const index = psId === 820 ? 3 : 0;
         const layout = 2 | (withNormal ? 16 : 0) | (withUV ? 256 : 0);
         const data = [[2, -2], [-2, -2], [0, 2]].flatMap(([x, y])=>[
             x, y, 0.125, ...(withNormal ? [0.71, 0.27, 0.63] : []),
             ...(withUV ? [0.2, 0.9] : []),
         ].map(word));
+        /** @param {number} kind @param {number} sx @param {number} shift */
         const turn = (kind, sx, shift)=>record('SetTransform', kind, 1,
             ...[sx, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, shift, shift, 0, 1].map(word));
+        /** @param {any} value */
         const normalizeState = value=>record('SetRenderState', D3DRS.NORMALIZENORMALS, value);
         const sampleId = psId === 819 || psId === 820 ? 0 : 814;
         return { ...frame('camera-'+name, record('SetFVF', layout), record('SetPixelShader', psId),
@@ -170,7 +195,8 @@ function transformScenes(device, rust, texture, vertex, sample){
             tss(index, 11, mode << 16 | index), tss(index, 24, flags), matrix(index, 0.5, 0.25, 2),
             record('DrawPrimitiveUP', 5, 1, 1, data.length * 4 / 3, ...data),
             matrix(index, 1, 0, 1), tss(index, 24, 0), tss(index, 11, index), normalizeState(0),
-            turn(256, 1, 0), turn(2, 1, 0), record('SetTexture', 0, 0), record('SetPixelShader', 0)),
+            turn(256, 1, 0), turn(2, 1, 0), record('SetTexture', 0, 0),
+            record('SetPixelShader', 0)),
         ids: [psId, sampleId, 0, 0],
         objects: [shaders.get(psId), sampleId ? texture : null, null, null] };
     }
@@ -206,9 +232,15 @@ function transformScenes(device, rust, texture, vertex, sample){
     ];
 }
 
-// An oblique footprint crosses multiple texels along U but stays under one
-// along V. A constant colour per level would hide the footprint error.
+/**
+ * An oblique footprint crosses multiple texels along U but stays under one
+ * along V. A constant colour per level would hide the footprint error.
+ *
+ * @param {any} device @param {any} ram @param {number} base @param {any} rust
+ * @param {any} vertex @param {any} sample
+ */
 function footprintScenes(device, ram, base, rust, vertex, sample){
+    /** @type {any} */
     const fixture = {};
     ok(device.CreateTexture(256, 256, 9, 0, 21, 1, fixture));
     const { texture } = fixture;
@@ -217,6 +249,7 @@ function footprintScenes(device, ram, base, rust, vertex, sample){
     rust.setLOD(830, 2);
     for (let i = 2; i < 9; i++)
     {
+        /** @type {any} */
         const lock = {};
         ok(texture.LockRect(i, lock, null, 0));
         const size = 256 >> i;

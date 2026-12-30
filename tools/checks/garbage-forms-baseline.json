@@ -1472,19 +1472,14 @@
  "modules/core/src/layers/graphics/d3d9/resources.js": {
   "#addDirty: spread": 1,
   "#surfaceOptions: object answered": 1,
-  "#whole: object answered": 1,
   "(anonymous): list answered": 1,
   "(anonymous): spread": 1,
   "GetDC: spread": 1,
   "addDirty: spread": 1,
-  "clear: cleared": 1,
-  "clear: entries walked": 1,
-  "clear: set or map walked": 1,
+  "blankMove: object answered": 1,
   "extent: list answered": 1,
   "lockSurface: arrow handed over": 1,
   "packColour: arrow handed over": 5,
-  "rectMoveOf: object answered": 1,
-  "regionAtLevel: object answered": 1,
   "retire: arrow handed over": 1,
   "retire: cleared": 1,
   "textures: arrow handed over": 1,
@@ -1752,7 +1747,7 @@
   "changedSpans: view made": 4
  },
  "modules/core/src/layers/graphics/webgpu/internal/word-table.js": {
-  "keep: cleared": 1
+  "turn: cleared": 1
  },
  "modules/core/src/layers/graphics/opengl/kept-ranges.js": {
   "(anonymous): list answered": 1,
@@ -1860,7 +1855,6 @@
   "foldBytes: view made": 1,
   "giveUp: arrow handed over": 1,
   "handSnapshots: arrow handed over": 1,
-  "instancesOf: entries walked": 1,
   "joinDump: arrow handed over": 1,
   "keepState: cleared": 1,
   "keyedStages: arrow handed over": 1,
@@ -2167,15 +2161,15 @@
   "whatIsWritten: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/d3d8/stateblock.js": {
-  "applyBlock: entries walked": 8,
+  "applyBlock: entries walked": 6,
   "applyBlock: key taken off": 1,
   "applyBlock: spread": 1,
-  "captureBlock: set or map walked": 8,
+  "captureBlock: set or map walked": 7,
   "captureBlock: spread": 1,
   "captureBlock: view made": 1,
+  "captureTextures: set or map walked": 1,
   "constantFiles: list answered": 1,
-  "emptyBlock: object answered": 1,
-  "fillBlock: set or map walked": 6,
+  "fillBlock: set or map walked": 5,
   "statesNamed: arrow handed over": 1
  },
  "modules/core/src/layers/graphics/d3d7/constants.js": {
@@ -2239,14 +2233,13 @@
   "(anonymous): key taken off": 1,
   "applyConstants: entries walked": 3,
   "applyRecord: arrow handed over": 4,
-  "applyRecord: entries walked": 5,
+  "applyRecord: entries walked": 4,
   "applyRecord: spread": 1,
   "captureConstants: set or map walked": 3,
   "captureConstants: view made": 2,
   "captureRecord: empty default": 1,
-  "captureRecord: set or map walked": 9,
+  "captureRecord: set or map walked": 8,
   "captureRecord: spread": 1,
-  "emptyRecord: object answered": 1,
   "fillRecord: set or map walked": 3,
   "statesNamed: arrow handed over": 1
  },
@@ -2325,6 +2318,7 @@
   "fresh: arrow handed over": 1,
   "giveBack: arrow handed over": 2,
   "giveBack: cleared": 3,
+  "guardDraws: arrow handed over": 1,
   "live: key taken off": 2,
   "locked: spread": 1,
   "noteLevelLocked: arrow handed over": 1,
@@ -2339,7 +2333,6 @@
   "settleHeld: key taken off": 1,
   "settleLevel: key taken off": 1,
   "settleRenamed: key taken off": 1,
-  "settledLater: arrow handed over": 1,
   "slowPath: arrow handed over": 1,
   "stageStateOf: empty default": 1,
   "syncFor: arrow handed over": 1,
@@ -2368,17 +2361,12 @@
   "Reset: arrow handed over": 1,
   "Reset: spread": 1,
   "SetScissorRect: spread": 1,
-  "StretchRect: empty default": 1,
   "UpdateSurface: empty default": 1,
-  "UpdateTexture: arrow handed over": 2,
-  "UpdateTexture: empty default": 1,
   "answeredAfter: arrow handed over": 1,
   "answeredLater: arrow handed over": 1,
   "black: object answered": 1,
   "chainOf: object answered": 2,
   "channel: arrow handed over": 1,
-  "clear: cleared": 1,
-  "clear: set or map walked": 1,
   "commands: empty default": 1,
   "convertBytes: arrow handed over": 1,
   "copyGammaRamp: object answered": 2,
@@ -2388,7 +2376,6 @@
   "defaultPoolResourcesHeld: arrow handed over": 1,
   "defaultPoolResourcesHeld: key taken off": 1,
   "defaultPoolResourcesHeld: set or map walked": 1,
-  "delete: key taken off": 1,
   "drawnStreams: arrow handed over": 1,
   "drawnStreams: spread": 1,
   "drawnVertexShader: arrow handed over": 1,
@@ -3089,7 +3076,6 @@
   "filledLater: arrow handed over": 1,
   "forgetPending: key taken off": 1,
   "forgetPending: set or map walked": 1,
-  "freed: spread": 1,
   "heldCounts: key taken off": 2,
   "heldCounts: set or map walked": 1,
   "holdAsCounted: key taken off": 1,
@@ -4915,6 +4901,10 @@
   "figures: spread": 1,
   "look: arrow handed over": 1
  },
+ "modules/core/src/layers/graphics/opengl/context-uniform-buffers.js": {
+  "(anonymous): list answered": 1,
+  "(anonymous): object answered": 1
+ },
  "modules/core/src/layers/graphics/opengl/context-sync.js": {
   "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 1,
@@ -4923,7 +4913,7 @@
   "waitForFence: arrow handed over": 2
  },
  "modules/core/src/layers/graphics/opengl/exports-later.js": {
-  "(anonymous): arrow handed over": 11,
+  "(anonymous): arrow handed over": 12,
   "(anonymous): list answered": 12,
   "active: arrow handed over": 1,
   "addressList: list answered": 1,
@@ -4936,8 +4926,6 @@
   "forms[`glVertexAttribI${count}i`]: arrow handed over": 1,
   "forms[`glVertexAttribI${count}ui`]: arrow handed over": 1,
   "glBindAttribLocation: arrow handed over": 1,
-  "glBindBuffersBase: arrow handed over": 1,
-  "glBindBuffersRange: arrow handed over": 1,
   "glBindFragDataLocation: arrow handed over": 1,
   "glBindFragDataLocationIndexed: arrow handed over": 1,
   "glBindImageTextures: arrow handed over": 1,
@@ -5576,10 +5564,6 @@
   "glCreateVertexArrays: list answered": 2,
   "glDeleteVertexArrays: key taken off": 1,
   "glGenVertexArrays: list answered": 2
- },
- "modules/core/src/layers/graphics/opengl/context-uniform-buffers.js": {
-  "(anonymous): list answered": 1,
-  "(anonymous): object answered": 1
  },
  "modules/core/src/layers/graphics/opengl/context-scene.js": {
   "(anonymous): object answered": 2,

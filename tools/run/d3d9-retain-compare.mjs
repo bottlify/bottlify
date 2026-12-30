@@ -21,7 +21,10 @@ const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', w
     entryPoints: [fileURLToPath(new URL(page, import.meta.url))] });
 const wasm = readFileSync(new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm',
     import.meta.url));
-const csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; object-src 'none'; base-uri 'none'";
+const csp =
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self';"
+        + " object-src 'none'; base-uri 'none'";
+/** @type {Map<string, any[]>} */
 const files = new Map([
     ['/', ['text/html', '<!doctype html><title>D3D9 WebGPU comparison</title><body>']],
     ['/compare.js', ['text/javascript', bundle.outputFiles[0].contents]],
@@ -30,29 +33,39 @@ const files = new Map([
 if (baseline)
 {
     const origin=resolve(baseline.slice('--baseline='.length));
-    const base=await build({bundle:true,format:'esm',platform:'browser',write:false,
-        stdin:{contents:readFileSync(new URL(page,import.meta.url),'utf8'),
-            resolveDir:resolve(origin,'tools/run')}});
-    const binary=readFileSync(resolve(origin,'modules/core/src/layers/graphics/d3d9-core/d3d9.wasm'));
-    if (!binary.equals(wasm)) throw new Error('Benchmark requires identical wasm');
-    files.set('/baseline.js',['text/javascript',base.outputFiles[0].contents]);
+    const base=await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
+        stdin: { contents: readFileSync(new URL(page, import.meta.url), 'utf8'),
+            resolveDir: resolve(origin, 'tools/run') } });
+    const binary=
+        readFileSync(resolve(origin, 'modules/core/src/layers/graphics/d3d9-core/d3d9.wasm'));
+    if (!binary.equals(wasm))
+    {
+        throw new Error('Benchmark requires identical wasm');
+    }
+    files.set('/baseline.js', ['text/javascript', base.outputFiles[0].contents]);
 }
-const server = createServer((request, response)=>{
+/** @type {any} */
+const server = createServer((/** @type {any} */ request, response)=>{
     const file = files.get(request.url);
     if (!file)
     {
         response.writeHead(404).end();
         return;
     }
-    response.writeHead(200, { 'Content-Type': file[0], 'Content-Security-Policy': csp, 'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp', 'Cache-Control': 'no-store' }).end(file[1]);
+    response.writeHead(200,
+        { 'Content-Type': file[0], 'Content-Security-Policy': csp,
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp', 'Cache-Control': 'no-store' }).end(
+        file[1]);
 });
-await new Promise((resolve, reject)=>server.once('error', reject).listen(0, '127.0.0.1', resolve));
+await new Promise((done, reject)=>server.once('error', reject).listen(0, '127.0.0.1', done));
+/** @param {string} url @param {any} port */
 async function safari(url, port){
     if (!Number.isInteger(port) || port < 1 || port > 65535)
     {
         throw new RangeError('Expected --safari=PORT');
     }
+    /** @param {string} path @param {any} [body] */
     const request = async(path, body)=>{
         const response = await fetch('http://127.0.0.1:' + port + '/session' + path, {
             method: body ? 'POST' : 'DELETE', headers: { 'Content-Type': 'application/json' },
@@ -88,7 +101,8 @@ async function safari(url, port){
     }
 }
 
-let browser, cdp;
+let browser, /** @type {any} */ cdp;
+/** @param {string} url */
 async function chrome(url){
     browser = await launchWithGpu({ headed: false, hardware: true });
     cdp = new CdpEndpoint(browser.browserWs);
@@ -102,7 +116,7 @@ async function chrome(url){
         {
             break;
         }
-        await new Promise(resolve=>setTimeout(resolve, 50));
+        await new Promise(done=>setTimeout(done, 50));
     }
     const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', {
         expression: run, awaitPromise: true,
@@ -120,8 +134,9 @@ try
     const option = process.argv.find(arg=>arg.startsWith('--safari='));
     const report = option ? await safari(url, Number(option.slice(9)))
         : await chrome(url);
-    console.log(JSON.stringify({csp,...report}, null, 2));
-    if (report.errors.length || report.results.some(row=>row.different || row.differentBytes))
+    console.log(JSON.stringify({ csp, ...report }, null, 2));
+    if (report.errors.length
+        || report.results.some((/** @type {any} */ row)=>row.different || row.differentBytes))
     {
         process.exitCode = 1;
     }
