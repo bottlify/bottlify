@@ -170,7 +170,8 @@ export function createBufferRows(host){
     const takeRanges = (at, buffer)=>{
         for (;;)
         {
-            let [oldest, unlocked] = [-1, 0];
+            let oldest = -1;
+            let unlocked = 0;
             for (let place = 0; place < PLACES; place++)
             {
                 const state = guest.u32(placeAt(at, place));

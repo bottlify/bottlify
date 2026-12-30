@@ -683,8 +683,8 @@ export function createFields(memory){
      * @param {number} address @param {number} count @param {number} [from]  The first dword.
      */
     const writeStaged = (address, count, from = 0)=>{
-        guest.setBytes(wholeAddress(address),
-            outgoing.bytes.subarray(from * 4, (from + count) * 4));
+        // The port can write a range directly from this persistent staging view.
+        guest.setBytes(wholeAddress(address), outgoing.bytes, from * 4, count * 4);
     };
 
     return {
@@ -776,8 +776,11 @@ export function createFields(memory){
             /** @type {Record<string, number>} */
             const out = {};
             const { order, pointers } = fieldOrder(layout);
-            for (const [name, offset] of order)
+            for (let index = 0; index < order.length; index++)
             {
+                const field = order[index];
+                const name = field[0];
+                const offset = field[1];
                 const word = guest.u32(wholeAddress(address + offset));
                 out[name] = floats.includes(name) ? scratchFloat(word)
                     : pointers?.includes(name)
@@ -800,7 +803,7 @@ export function createFields(memory){
          * @param {Record<string, number>} values  Only the named fields are written.
          * @param {readonly string[]} [floats]
          */
-        writeStruct(address, layout, values, floats = []){
+        writeStruct(address, layout, values, floats = NO_FIELDS){
             const { order, shared } = fieldOrder(layout);
             if (shared)
             {
@@ -836,7 +839,9 @@ export function createFields(memory){
             let at = 0;
             for (let index = 0; index < order.length; index++)
             {
-                const [name, offset] = order[index];
+                const field = order[index];
+                const name = field[0];
+                const offset = field[1];
                 if (!Object.hasOwn(values, name))
                 {
                     continue;

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { settlingFirst } from './owed-states.js';
 import { createDirect3D8 } from './device.js';
 import { D3D8_COMMANDS } from './commands.js';
 import { createDirect3D9 } from '../d3d9/device.js';
@@ -78,3 +79,27 @@ for (const version of /** @type {const} */ ([8, 9]))
         device.release();
     });
 }
+
+test('recorded methods settle once before forwarding their receiver and all arguments', ()=>{
+    /** @type {any[]} */
+    const events = [];
+    const key = {};
+    const device = {
+        inspect(/** @type {any[]} */ ...args){
+            assert.equal(this, device);
+            events.push(args);
+            return key;
+        },
+        commands(){ events.push('commands'); },
+        release(){ events.push('release'); },
+    };
+    const own = settlingFirst(device, ()=>events.push('settled'));
+    const inputs = [key, undefined, null, 3.25, 1, 0, true, 'x'];
+    assert.equal(device.inspect(), key);
+    assert.equal(device.inspect(...inputs), key);
+    device.commands();
+    device.release();
+    assert.deepEqual(events, ['settled', [], 'settled', inputs, 'commands', 'release']);
+    assert.equal(own.inspect.call(device, key), key);
+    assert.deepEqual(events.at(-1), [key]);
+});

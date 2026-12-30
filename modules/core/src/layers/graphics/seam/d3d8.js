@@ -48,7 +48,7 @@ import { D3DPRESENT_PARAMETERS8, D3DDISPLAYMODE, D3DVIEWPORT8, D3DCAPS8,
     putLight, putMaterial, transformInto } from './structs.js';
 import { D3DDEVTYPE, D3DFMT, D3DFMT_INDEX, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
 import { andThen, clearRects, createGuestSelection, createScreenState } from './d3d-common.js';
-import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
+import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, supportsRefresh }
     from '../../win32/user32/display.js';
 import { ADAPTER_STRING_LENGTH, D3DADAPTER_IDENTIFIER8, D3DADAPTER_IDENTIFIER8_FIELDS,
     D3DCLIPSTATUS8, D3DDEVICE_CREATION_PARAMETERS, D3DGAMMARAMP, D3DRASTER_STATUS,
@@ -413,7 +413,7 @@ export function createDirect3D8Seam(
      * often the page shows a frame.
      */
     const modeRefresh = ()=>(pacing !== null && !pacing.windowed
-        && refreshRatesOf(screen()).includes(pacing.rate) ? pacing.rate : refresh());
+        && supportsRefresh(screen(), pacing.rate) ? pacing.rate : refresh());
     const raster = createRaster({
         now, refresh: modeRefresh, height: ()=>screen().height,
     });

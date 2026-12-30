@@ -730,16 +730,13 @@ export function viewOf(parent, rect){
         return px >= 0 && py >= 0 && px < parent.width && py < parent.height;
     };
     /**
-     * How much of a run lies before the parent, and how much on it.
+     * How many pixels of this run are on the parent. Keep the two
+     * numbers separate, since a pixel blit can ask once per pixel.
      *
-     * @param {number} x @param {number} y @param {number} count
+     * @param {number} x @param {number} y @param {number} count @param {number} skipped
      */
-    const reached = (x, y, count)=>{
-        const skipped = Math.max(0, -(x + left));
-        const seen = y + top < 0 || y + top >= parent.height ? 0
-            : Math.min(count, parent.width - x - left) - skipped;
-        return [skipped, seen];
-    };
+    const reached = (x, y, count, skipped)=>y + top < 0 || y + top >= parent.height ? 0
+        : Math.min(count, parent.width - x - left) - skipped;
     // Wholly inside a top-down parent whose words are its pixels, the view's
     // rows are the parent's from its corner on, `pitch` apart as the parent's
     // are: the row paths of a blit take it as they take the parent -- a child
@@ -767,7 +764,8 @@ export function viewOf(parent, rect){
         nearest: parent.nearest,
         toWord: parent.toWord,
         loadWords: parent.loadWords && ((y, x, count, into, at)=>{
-            const [skipped, seen] = reached(x, y, count);
+            const skipped = Math.max(0, -(x + left));
+            const seen = reached(x, y, count, skipped);
             into.fill(0, at, at + count);
             if (seen > 0)
             {
@@ -775,7 +773,8 @@ export function viewOf(parent, rect){
             }
         }),
         storeWords: parent.storeWords && ((y, x, count, from, at)=>{
-            const [skipped, seen] = reached(x, y, count);
+            const skipped = Math.max(0, -(x + left));
+            const seen = reached(x, y, count, skipped);
             if (seen > 0)
             {
                 parent.storeWords?.(y + top, x + left + skipped, seen, from, at + skipped);

@@ -870,9 +870,10 @@ test('a getter answers a structure as one write of every byte of it', ()=>{
     const setBytes = guest.setBytes;
     /** @type {[number, number][]} */
     const writes = [];
-    guest.setBytes = (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>{
-        writes.push([at, bytes.length]);
-        setBytes(at, bytes);
+    guest.setBytes = (/** @type {number} */ at, /** @type {Uint8Array} */ bytes,
+        from = 0, length = bytes.length - from)=>{
+        writes.push([at, length]);
+        setBytes(at, bytes, from, length);
     };
 
     /** @type {[string, number[], Uint8Array][]} */
@@ -886,12 +887,14 @@ test('a getter answers a structure as one write of every byte of it', ()=>{
     for (const [name, args, expected] of getters)
     {
         const out = 0x9000;
-        h.box.services.writeMemory(out, new Uint8Array(expected.length).fill(0xcd));
+        h.box.services.writeMemory(out, new Uint8Array(expected.length + 4).fill(0xcd));
         writes.length = 0;
         assert.equal(h.device(device, name, [...args, out]), D3D_OK);
         assert.deepEqual(writes, [[out, expected.length]], `${name}: one write, the whole answer`);
         assert.deepEqual(h.box.memory.readBytes(out, expected.length), expected,
             `${name}: the bytes the setter took`);
+        assert.deepEqual(h.box.memory.readBytes(out + expected.length, 4),
+            new Uint8Array(4).fill(0xcd), `${name}: the following dword is untouched`);
     }
     guest.setBytes = setBytes;
 });

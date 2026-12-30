@@ -468,21 +468,25 @@ function stretchEach(options, visit){
         const sourceTop = srcTop + Math.floor((row * srcHeight) / destHeight);
         const sourceBottom = Math.max(sourceTop + 1,
             srcTop + Math.floor(((row + 1) * srcHeight) / destHeight));
+        const top = Math.max(sourceTop, visible.top);
+        const bottom = Math.min(sourceBottom, visible.bottom);
+        if (bottom <= top)
+        {
+            continue;
+        }
         for (let x = target.left; x < target.right; x++)
         {
             const column = mirrorX ? destWidth - 1 - (x - destLeft) : x - destLeft;
             const sourceLeft = srcLeft + Math.floor((column * srcWidth) / destWidth);
             const sourceRight = Math.max(sourceLeft + 1,
                 srcLeft + Math.floor(((column + 1) * srcWidth) / destWidth));
-            const box = intersectRect(
-                { left: sourceLeft, top: sourceTop, right: sourceRight, bottom: sourceBottom },
-                visible);
-            if (isEmptyRect(box))
+            const left = Math.max(sourceLeft, visible.left);
+            const right = Math.min(sourceRight, visible.right);
+            if (right <= left)
             {
                 continue;
             }
-            visit(x, y, src, box.left - readLeft, box.top - readTop,
-                box.right - readLeft, box.bottom - readTop);
+            visit(x, y, src, left - readLeft, top - readTop, right - readLeft, bottom - readTop);
         }
     }
     return true;

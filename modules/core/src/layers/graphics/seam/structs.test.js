@@ -449,3 +449,25 @@ test('values read of two buffers of a memory by turns cost their own arrays alon
     });
     assert.ok(turns < one + 16, `${turns} bytes by turns, ${one} of one buffer`);
 });
+
+test('staged structures keep their view and write only the selected ranges', ()=>{
+    const memory = new Uint8Array(64).fill(0xa5);
+    const guest = portOver(memory);
+    const store = guest.setBytes;
+    const fields = createFields({ guest, run: stagingRun });
+    const view = fields.staged(8).bytes;
+    /** @type {number[][]} */
+    const runs = [];
+    guest.setBytes = (address, bytes, from = 0, length = bytes.length - from)=>{
+        assert.equal(bytes, view);
+        runs.push([address, from, length]);
+        store(address, bytes, from, length);
+    };
+    const layout = { A: 0, B: 4, C: 8, D: 12, SIZE: 16 };
+    fields.writeStruct(8, layout, { A: 11, C: 12, D: 13 });
+    fields.writeDwords(40, [15]);
+    assert.deepEqual(runs, [[8, 0, 4], [16, 0, 8], [40, 0, 4]]);
+    assert.deepEqual(fields.readStruct(8, layout), { A: 11, B: 0xa5a5a5a5, C: 12, D: 13 });
+    assert.equal(guest.u32(40), 15);
+    assert.equal(guest.u32(44), 0xa5a5a5a5);
+});
