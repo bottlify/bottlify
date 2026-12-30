@@ -16,9 +16,9 @@
 import { BLOCKS, OUTPUT_RATE, STARVED_BLOCKS, STARVED_FRAMES, tableWords }
     from '../layers/audio/output/mix.js';
 
-/** The last table read and its words, opened once: a meter reads one table each frame. */
-let opened = /** @type {{ table: Uint8Array, words: ReturnType<typeof tableWords> } | null} */ (
-    null);
+/** A cache entry must not keep the last run alive after a meter unmounts.
+ * @type {WeakMap<Uint8Array, ReturnType<typeof tableWords>>} */
+const tables = new WeakMap();
 
 /**
  * @param {Uint8Array} table  the sound output's table, a view of the memory the run holds
@@ -27,12 +27,14 @@ let opened = /** @type {{ table: Uint8Array, words: ReturnType<typeof tableWords
  *     for, those not filled, and the frames they lacked
  */
 export function readSoundTable(table){
-    if (opened?.table !== table)
+    let words = tables.get(table);
+    if (!words)
     {
-        opened = { table, words: tableWords(table) };
+        words = tableWords(table);
+        tables.set(table, words);
     }
-    const rate = opened.words.rate.look();
-    const counts = opened.words.counts.look();
+    const rate = words.rate.look();
+    const counts = words.counts.look();
     return {
         rate: rate[OUTPUT_RATE],
         blocks: counts[BLOCKS] >>> 0,
