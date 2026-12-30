@@ -27,6 +27,7 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
+import { createGatherPause } from './gather-pause.js';
 import { entrySlotsOf } from './entry-slots.js';
 import { growthOf, liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
@@ -106,12 +107,9 @@ const PAGE_HELD = PAGE_INACCESSIBLE | PAGE_NO_EXECUTE;
 const RUN_WHOLE = 0;
 const RUN_AWAY = 1;
 const RUN_LEFT = 2;
-/** How often a run some page of which was away is asked whether all are there, and granted. */
-const GATHER_MS = 1000;
 /** The vector a region leaves with before an instruction it would fault at or store into code
  * by (`HELD` in cork's emit/memory.js). */
 const LEFT_HELD = 1;
-const GATHERED_MOST = 4;
 /** Of the homes others have, the pieces a report names. */
 const LARGEST_KEPT = 8;
 /** Why a process's code leaves its run (`leftFor`): a host mapped a frame past it, unless this
@@ -3298,19 +3296,16 @@ export function createCorkHost(config){
             runtime.runTop?.(top * 0x10000);
         }
     };
-    /** When a page of the run was last found away, and how often none was again. */
-    let awaySince = 0;
-    let gathered = 0;
+    /** When a run a page of which was away is asked whether all are home. */
+    const gather = createGatherPause();
     /**
-     * Has the run read without a look at its pages again, where all of it has come back: asked
-     * once a second and granted a few times, as each change has its code translated anew.
+     * Has the run read without a look at its pages again, where all of it has come back.
      */
     const gatherRun = ()=>{
-        if (runSeen === RUN_AWAY && executor === 0 && gathered < GATHERED_MOST
-            && now() - awaySince >= GATHER_MS)
+        if (runSeen === RUN_AWAY && executor === 0 && gather.due(now())
+            && /** @type {NonNullable<typeof frames>} */ (frames).becomeWhole())
         {
-            awaySince = now();
-            gathered += /** @type {NonNullable<typeof frames>} */ (frames).becomeWhole() ? 1 : 0;
+            gather.whole(now());
         }
     };
     /**
@@ -3334,7 +3329,7 @@ export function createCorkHost(config){
             }
             else if (word === RUN_AWAY)
             {
-                awaySince = now();
+                gather.left(now());
                 runtime.runHoled?.();
             }
             else if (word === RUN_LEFT)
