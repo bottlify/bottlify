@@ -19,6 +19,7 @@ import {
     D3D8, D3D9, D3DFMT_A8R8G8B8, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun,
 } from './guest-machine.itest.js';
 import { gpuReads, idle } from './frames-contract.itest.js';
+import { rustTwin } from '../d3d9-core/live/twin.fixture.js';
 
 /** @typedef {import('./guest-machine.itest.js').Call} Call */
 /** @typedef {[step: string, buffer: number]} Step */
@@ -62,21 +63,26 @@ const ORDERS = {
     'in a state block, bound by it again': 'bind capture unbind lock unlock release apply draw',
     'the same, its block let go of': 'bind capture release unbind host apply drop draw',
     'in a state block that takes another': 'bind capture unbind release bind1 recapture apply draw',
+    'written a half at a time between draws of either half':
+        'bind lock unlock draw locklow unlock drawhigh lockhigh unlock draw drawhigh',
+    'its halves written in a row between draws':
+        'bind lock unlock draw drawhigh locklow unlock lockhigh unlock draw drawhigh draw',
     // Its storage goes back inside the record its last draw is of.
     'first drawn from after its last Release, then unbound': 'release1 bind release draw2 unbind',
 };
 
 /**
  * @param {import('./guest-machine.itest.js').Version} version @param {Step[]} steps
- * @param {Kind} kind @param {{ guest: boolean, worker?: boolean }} how
+ * @param {Kind} kind @param {{ guest: boolean, worker?: boolean, plays?: any }} how
  */
-async function played(version, steps, { is: kind, usage, pool, flags }, { guest, worker }){
+async function played(version, steps, { is: kind, usage, pool, flags }, { guest, worker, plays }){
     const [textured, indexed] = [kind === 'texture', kind === 'indices'];
     /** @type {string[]} */
     const lost = [];
     /** @type {any} */
     let device = null;
     const m = machine(version, guest, { gpu: true, worker: worker ? await workerRun() : null,
+        plays,
         onDevice: made=>{
             device = made;
         },
@@ -125,20 +131,29 @@ async function played(version, steps, { is: kind, usage, pool, flags }, { guest,
         textured ? on('SetTexture', [0, resource])
             : on('SetStreamSource', version.setStream(0, resource));
     };
+    /** A texture's lock is of all of it. @param {string} buffer @param {number} from
+     * @param {number} length @param {number} [how]  the lock's flags */
+    const written = (buffer, from, length, how = 0)=>{
+        ok(buffer, kind, `Lock${rect}`, textured ? [0, OUT, 0, 0] : [from, length, 'out3', how]);
+        m.memory.writeBytes(m.memory.readU32(OUT + (textured ? 1 : 2) * m.word),
+            indexed ? new Uint8Array(new Uint16Array(length / 2).fill(++fill % 64).buffer)
+                : new Uint8Array(textured ? TEXELS : length).fill(++fill));
+    };
+    /** One triangle, of the buffer's first half or its second. @param {0 | 1} half */
+    const drawn = half=>indexed
+        ? on('DrawIndexedPrimitive', [4, ...nine ? [0] : [], 0, 64, half * LENGTH / 4, 1])
+        : on('DrawPrimitive', [4, textured ? 0 : half * 3, 1]);
     /** @type {Record<string, (buffer: string) => void>} */
     const calls = {
-        lock(buffer){
-            ok(buffer, kind, `Lock${rect}`, textured ? [0, OUT, 0, 0] : [0, 0, 'out3', flags]);
-            m.memory.writeBytes(m.memory.readU32(OUT + (textured ? 1 : 2) * m.word),
-                indexed ? new Uint8Array(new Uint16Array(LENGTH / 2).fill(++fill % 64).buffer)
-                    : new Uint8Array(textured ? TEXELS : LENGTH).fill(++fill));
-        },
+        lock: buffer=>written(buffer, 0, LENGTH, flags),
+        locklow: buffer=>written(buffer, 0, LENGTH / 2),
+        lockhigh: buffer=>written(buffer, LENGTH / 2, LENGTH / 2),
         unlock: buffer=>ok(buffer, kind, `Unlock${rect}`, textured ? [0] : []),
         release: buffer=>ok(buffer, kind, 'Release'),
         bind,
         unbind: ()=>bind(0),
-        draw: ()=>indexed ? on('DrawIndexedPrimitive', [4, ...nine ? [0] : [], 0, 64, 0, 1])
-            : on('DrawPrimitive', [4, 0, 1]),
+        draw: ()=>drawn(0),
+        drawhigh: ()=>drawn(1),
         host: ()=>on('ValidateDevice', ['out3']),
         capture(){
             calls.drop('');
@@ -204,11 +219,14 @@ function drawnFrom(seed, late){
         const at = below(3);
         const one = held[at];
         const may = !one.released || (late && bound === at);
-        const step = pick(['lock', 'unlock', 'unlock', 'bind', 'draw', 'draw', 'release', 'host',
-            'unbind', 'capture', 'recapture', 'apply', 'apply', 'drop']);
+        const step = pick(['lock', 'locklow', 'lockhigh', 'unlock', 'unlock', 'unlock', 'bind',
+            'draw', 'draw', 'drawhigh', 'release', 'host', 'unbind', 'capture', 'recapture',
+            'apply', 'apply', 'drop']);
+        const lock = !one.released && !one.locked;
+        const draw = bound !== -1 && !held[bound].locked;
         const legal = {
-            lock: !one.released && !one.locked, unlock: may && one.locked,
-            bind: !one.released && bound !== at, draw: bound !== -1 && !held[bound].locked,
+            lock, locklow: lock, lockhigh: lock, draw, drawhigh: draw, unlock: may && one.locked,
+            bind: !one.released && bound !== at,
             release: !one.released && (late || !one.locked), host: true,
             unbind: bound !== -1, capture: true, recapture: kept !== null, apply: kept !== null,
             drop: kept !== null }[step];
@@ -217,7 +235,7 @@ function drawnFrom(seed, late){
             continue;
         }
         steps.push([step, at]);
-        one.locked = step === 'lock' || (one.locked && step !== 'unlock');
+        one.locked = step.startsWith('lock') || (one.locked && step !== 'unlock');
         one.released ||= step === 'release';
         kept = step === 'capture' || step === 'recapture' ? bound : step === 'drop' ? null : kept;
         bound = step === 'bind' ? at : step === 'unbind' ? -1
@@ -226,10 +244,27 @@ function drawnFrom(seed, late){
     return steps;
 }
 
+/** Who draws: the device itself, its twin as in a graphics worker, and the Rust device as one. */
+const SIDES = [{ where: 'here', worker: false, plays: undefined },
+    { where: 'by a graphics worker', worker: true, plays: undefined }];
+const RUST = { where: 'by the Rust device', worker: true, plays: rustTwin };
+/**
+ * The Rust device copies into an index buffer a draw of the same submit reads, which Safari 26
+ * loses the frame's draws over: allowed here until its uploads go ahead of the pass
+ * (`roadmap/gpu-buffers.md`).
+ */
+const LATE_INDICES = /is written after a draw that reads its indices is encoded/;
+/** The vertices, indices and texels of each draw. @param {string[]} reads */
+const bytesDrawn = reads=>reads.filter(line=>!line.startsWith('clear')).map(line=>
+    /** @type {RegExpExecArray} */ (/ (draw(?:Indexed)? .*?) uniforms.*( texels .*)$/.exec(line))
+        .slice(1).join(''));
+
 for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D8], ['9', D3D9]]))
 {
-    for (const worker of [false, true])
+    for (const { where, worker, plays } of version === D3D9 ? [...SIDES, RUST] : SIDES)
     {
+        /** The Rust device's programs `LATE_INDICES` ended. */
+        let known = 0;
         /** @param {(late: boolean) => Step[] | null} stepsOf  null where a kind
          *     cannot be asked it @param {string} said */
         const same = async(stepsOf, said)=>{
@@ -242,18 +277,32 @@ for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D
                     continue;
                 }
                 const host = await played(version, steps, kind, { guest: false });
-                const guest = await played(version, steps, kind, { guest: true, worker });
+                const guest = await played(version, steps, kind, { guest: true, worker, plays })
+                    .catch(e=>{
+                        if (plays && kind.is === 'indices' && LATE_INDICES.test(e.message))
+                        {
+                            known++;
+                            return null;
+                        }
+                        throw e;
+                    });
+                if (guest === null)
+                {
+                    continue;
+                }
                 const what = `${said}, kind ${KINDS.indexOf(kind)}: ${
                     steps.map(one=>one.join('')).join(' ')}`;
                 assert.deepEqual(guest.lost, [], what);
-                assert.deepEqual(guest.reads, host.reads, what);
+                // Each renderer has shaders and uniforms of its own.
+                const [read, expected] = plays ? [guest.reads, host.reads].map(bytesDrawn)
+                    : [guest.reads, host.reads];
+                assert.deepEqual(read, expected, what);
                 assert.ok(guest.inGuest.includes(kind.is === 'texture' ? 'LockRect' : 'Lock')
                     || steps.some(([step])=>step === 'release'), 'the locks are the guest\'s');
                 drawn += host.reads.length;
             }
             return drawn;
         };
-        const where = worker ? 'by a graphics worker' : 'here';
         for (const [said, order] of Object.entries(ORDERS))
         {
             test(`Direct3D ${name}, ${where}, a buffer ${said}`, async()=>{
@@ -269,6 +318,7 @@ for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D
                     drawn += await same(late=>drawnFrom(seed, late), `seed ${seed}`);
                 }
                 assert.ok(drawn >= 200, `${drawn} draws compared`);
+                assert.equal(known > 0, plays !== undefined, 'LATE_INDICES goes with its cause');
             });
     }
 }

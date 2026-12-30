@@ -2008,6 +2008,12 @@ export function createProbeSync(device, compiledModule, width, height, options =
                 return completed(core.replay_objects(length, objectIds.length));
             }
             const result = completed(core.replay_played(length, objectIds.length));
+            const undrawn = core.undrawn();
+            if (undrawn > 0)
+            {
+                stats.undrawn = (stats.undrawn ?? 0) + undrawn;
+                options.undrawn?.();
+            }
             if (result & 0x40000000)
             {
                 // IDs recorded at the first refusal, before later commands

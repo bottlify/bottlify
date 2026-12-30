@@ -16,6 +16,7 @@ import { machine as machine10 } from './d3d10-ring.itest.js';
 import { D3D10_BIND, D3D10_CPU_ACCESS, D3D10_USAGE } from '../d3d10/constants.js';
 import { D3D8, D3D9, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun }
     from './guest-machine.itest.js';
+import { rustTwin } from '../d3d9-core/live/twin.fixture.js';
 
 const DEVICES = 24;
 /** What a call that threw on the host answers (`machine`). */
@@ -43,12 +44,13 @@ function deviceOf(m, version){
 for (const { version, bits } of /** @type {const} */ ([{ version: D3D8, bits: 32 },
     { version: D3D9, bits: 32 }, { version: D3D9, bits: 64 }]))
 {
-    for (const worker of [false, true])
+    for (const { drawn, plays } of [{ drawn: 'drawn here', plays: null },
+        { drawn: 'through a graphics worker', plays: undefined },
+        ...version === D3D9 ? [{ drawn: 'by the Rust device', plays: rustTwin }] : []])
     {
-        const where = `${version.library}, ${bits} bits, ${worker ? 'through a graphics worker'
-            : 'drawn here'}`;
-        const start = async()=>machine(version, true, { gpu: true, bits,
-            worker: worker ? await workerRun() : null });
+        const where = `${version.library}, ${bits} bits, ${drawn}`;
+        const start = async()=>machine(version, true, { gpu: true, bits, plays: plays ?? undefined,
+            worker: plays === null ? null : await workerRun() });
 
         test(`${where}: devices let go in any order leave the heap where it was`, async()=>{
             const m = await start();

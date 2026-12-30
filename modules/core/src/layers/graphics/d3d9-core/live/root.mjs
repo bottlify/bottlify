@@ -35,6 +35,8 @@ export function rustFactory(services, create, notify, replayed = false){
                 vertexProcessing: flags & 0xa0,
                 deferShaderErrors: true,
                 recordedPackets: replayed,
+                undrawn: ()=>rest.divergence?.('Direct3D', 'a draw with no vertex or index buffer'
+                    + ' bound, or past the end of one, was not drawn'),
                 shaderRefused: failure=>{
                     const stage = failure.pixel ? 'pixel' : 'vertex';
                     rest.divergence?.('Direct3D', stage + ' shader ' + failure.id

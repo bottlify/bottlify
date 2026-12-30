@@ -285,7 +285,8 @@ export const workerRun = ()=>createMemory({ memory: { hot: 192 << 20 } });
  *     worker?: Awaited<ReturnType<typeof createMemory>> | null,
  *     caps?: object, traps?: string[], bits?: 32 | 64,
  *     heapOver?: typeof countedHeap, quiet?: boolean,
- *     divergence?: (api: string, detail: string, kind?: string) => void }} [options]
+ *     divergence?: (api: string, detail: string, kind?: string) => void,
+ *     plays?: (services: any) => any }} [options]
  *     `onDevice` is told of each device made; `gpu` has the devices draw
  *     through a backend over a recording GPU, the machine's `gpu`; `worker`
  *     has them record what they are asked, as in a graphics worker, for a
@@ -298,7 +299,7 @@ export const workerRun = ()=>createMemory({ memory: { hot: 192 << 20 } });
  *     the bridge's 64-bit trap reads one (`readLongCall`), out-parameters a
  *     pointer apart; `heapOver` the heap the graphics layer holds, `countedHeap` for none;
  *     `quiet` a recording GPU that keeps nothing it was asked; `divergence` told what the seam
- *     says it did not do
+ *     says it did not do; `plays` makes the twin of `worker` in place of the version's own device
  */
 export function machine(version, guestCode, options = {}){
     // Drawn by a graphics worker, the process lies in a space over a run's memory, as a
@@ -369,9 +370,10 @@ export function machine(version, guestCode, options = {}){
                         // The engine's watch, which every process's recording lends by.
                         watchWrites: createWriteClock({ take: host.takeWrites,
                             epochs: ()=>[] }, space).watch },
-                    playedAtOnce(playedDirect3D(version.root, { ...deviceRooms(),
-                        ...options.caps, ...drawing, writeBack: writeBytes,
-                        borrower: lent.borrower }), lent))
+                    playedAtOnce((options.plays ?? (given=>playedDirect3D(version.root, given)))({
+                        ...deviceRooms(), ...options.caps, ...drawing, writeBack: writeBytes,
+                        borrower: lent.borrower,
+                        gpuDevice: gpu && Object.assign(gpu.device, { queue: gpu.queue }) }), lent))
                     : version.root({ ...services, ...drawing });
                 const make = root.CreateDevice;
                 root.CreateDevice = (/** @type {any[]} */ ...args)=>{

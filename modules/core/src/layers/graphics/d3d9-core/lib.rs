@@ -629,6 +629,7 @@ struct Batch<'a> {
     played: bool,
     refused: [u32; 6],
     mixed_refusal: bool,
+    undrawn: u32,
 }
 fn shape(pt: u32, n: usize) -> Checked<(u32, usize)> {
     if n == 0 || n > 0x0fff_ffff {
@@ -1373,6 +1374,19 @@ impl Batch<'_> {
             self.buffers.read(&mut self.reads, owner, slot, lo, hi)?;
         }
         Ok(())
+    }
+    // A recorder has already answered the program. A draw its buffers cannot
+    // feed - none bound, or a range past the end - is left out alone and
+    // counted, as the JS device leaves it: the run's other calls are made.
+    // Every such check comes before the draw takes room.
+    fn drawn(&mut self, a: &[u32]) -> Checked<()> {
+        let room = (self.len, self.cursor);
+        let result = self.streamed(a);
+        if self.played && result == Err(INVALID) && room == (self.len, self.cursor) {
+            self.undrawn += 1;
+            return Ok(());
+        }
+        result
     }
     fn streamed(&mut self, a: &[u32]) -> Checked<()> {
         let s = self.state;
@@ -2205,7 +2219,7 @@ impl Batch<'_> {
                     }
                 }
                 (DRAWPRIMITIVE, [_, _, _]) | (DRAWINDEXEDPRIMITIVE, [_, _, _, _, _, _]) => {
-                    self.streamed(a)?;
+                    self.drawn(a)?;
                 }
                 (DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _) => {
                     self.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, false)?;
@@ -2339,6 +2353,12 @@ const WITH_REFUSALS: i32 = 1 << 30;
 // A direct draw must return INVALIDCALL after committing the mixed-mode
 // transition. Queued packets also preserve all their following commands.
 const MIXED_REFUSAL: i32 = 1 << 29;
+static mut UNDRAWN: u32 = 0;
+// Draws of the last run left out for want of a buffer or its range.
+#[no_mangle]
+pub unsafe extern "C" fn undrawn() -> u32 {
+    UNDRAWN
+}
 static mut REFUSED: [u32; 6] = [0; 6];
 #[no_mangle]
 pub extern "C" fn refused_draws() -> *const u32 {
@@ -2407,6 +2427,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool, external: 
         played,
         refused: [0; 6],
         mixed_refusal: false,
+        undrawn: 0,
     };
     let parsed = batch.parse(words, external);
     batch.buffers.flush(parsed.is_ok());
@@ -2437,6 +2458,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool, external: 
         stages::commit_extra(extra);
     }
     DEVICE = next;
+    UNDRAWN = batch.undrawn;
     let calls = if batch.mixed_refusal { calls | MIXED_REFUSAL } else { calls };
     if batch.refused[0] != 0 {
         REFUSED = batch.refused;
