@@ -271,6 +271,13 @@ sequenceDiagram
   default (`driveGuestCalls`); off, the same calls run through promises, and
   `effect-steps.itest.js` holds the two to the same results. The bridge's `driveMs` and
   `driveCallMs` split the steps' time between the steps and the guest.
+- **A call whose last act is a routine of the program's goes on in it** (`bridge.goOn`):
+  `SendMessage`, `DispatchMessage` and `CallWindowProc` of a window of the caller's own thread
+  whose procedure is the program's. The thread is sent into the procedure in the same slice, the
+  host keeps nothing, and the procedure returns to the program. A 32-bit one returns by a few
+  instructions that give back the caller's registers and stack, as Windows does whatever the
+  procedure did to them. A window of another thread, a message whose text is converted and a
+  procedure of the engine's go by the road that waits; `message-roads.itest.js` holds the two alike.
 - **Some code runs in program memory directly.** Some exports and methods are x86 machine code
   the program runs itself, with no trap, at cork's speed; only what they cannot handle goes to the
   bridge. Some are written as x86: msvcrt's and kernel32's functions a program calls most, among

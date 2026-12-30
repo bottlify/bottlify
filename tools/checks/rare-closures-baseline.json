@@ -2057,7 +2057,6 @@
   "carriedOf",
   "changeWindowLongPtr",
   "clickScrollBar",
-  "defaultFor",
   "destroyAsked",
   "destroyChildren",
   "destroyWindow",

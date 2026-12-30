@@ -62,12 +62,7 @@ export const LONG_CALL_CODE = Object.freeze([
  * were, whatever the routine did to them, and the call's own return. A window procedure
  * declared the wrong way leaves its arguments on the stack, and Windows forgives it so.
  *
- *     lea esp, [ebp-12]
- *     pop ebx
- *     pop esi
- *     pop edi
- *     pop ebp
- *     ret cleanup
+ * `lea esp, [ebp-12]; pop ebx; pop esi; pop edi; pop ebp; ret cleanup`.
  *
  * @param {number} cleanup
  */

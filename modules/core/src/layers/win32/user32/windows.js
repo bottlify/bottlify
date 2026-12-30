@@ -67,7 +67,7 @@ import {
     BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
 import {
-    convertCharacter, crossesAsItCame, oursReads, textAs, toOurs, translated,
+    carriesText, convertCharacter, crossesAsItCame, oursReads, textAs, toOurs, translated,
 } from './unicode.js';
 import { DESKTOP_WINDOW, HWND_BROADCAST } from './directory.js';
 import { sameState } from './manager.js';
@@ -1588,11 +1588,13 @@ export function createWindowFunctions(host){
      * SendMessage's last act where the window is the caller's own thread's and its procedure
      * reads the text of the call: null for every other window (`sendAcross`).
      *
-     * @param {number[]} own  hWnd, Msg, wParam, lParam @param {boolean} unicode
+     * @param {number[]} own  hWnd, Msg, wParam, lParam
+     * @param {import('../common/text.js').Text} text
      */
-    const sendOn = (own, unicode)=>{
+    const sendOn = (own, text)=>{
         const record = live(own[0]);
-        if (!record || record.wndProc === 0 || procReads(record) !== unicode)
+        if (!record || record.wndProc === 0
+            || procReads(record) !== text.wide && carriesText(own[1] >>> 0))
         {
             return null;
         }
@@ -1611,7 +1613,8 @@ export function createWindowFunctions(host){
      */
     const deliverOn = (own, message)=>{
         const record = windows.get(message.hwnd);
-        if (!record || record.wndProc === 0 || procReads(record) !== (message.unicode === true)
+        if (!record || record.wndProc === 0
+            || procReads(record) !== (message.unicode === true) && carriesText(message.message)
             || message.message === WM_TIMER && message.lParam !== 0)
         {
             return null;
@@ -1619,6 +1622,14 @@ export function createWindowFunctions(host){
         const wide = message.wide ? paramsOf(message) : null;
         return goOnIn(own, record.wndProc, message.hwnd, message.message,
             wide ? wide[0] : message.wParam, wide ? wide[1] : message.lParam | 0);
+    };
+
+    /** `deliver` for a 64-bit caller, whose procedure may answer past a dword.
+     * @param {DispatchedMessage} message */
+    const deliverWhole = message=>{
+        const wide = message.wide ??= {};
+        // cold: what waits for a procedure of this side or a text's conversion
+        return andThen(deliver(message), answer=>wholeAnswer(answer, wide));
     };
 
     /**
@@ -7727,12 +7738,14 @@ export function createWindowFunctions(host){
         {
             taken.wide = past;
         }
-        return wide ? defaultForWide(record, taken, thread) : defWindowProc(record, taken, thread);
+        return wide && carriesText(taken.message) ? defaultForWide(record, taken, thread)
+            : defWindowProc(record, taken, thread);
     };
     /** `defaultFor` for a wide message, whose text comes to the page.
      * @param {any} record @param {DispatchedMessage} taken @param {unknown} thread */
     const defaultForWide = (record, taken, thread)=>{
         taken.unicode = true;
+        // cold: a message that carries text
         return toOurs(host, taken, text=>defWindowProc(record, text, thread));
     };
 
@@ -10712,14 +10725,8 @@ export function createWindowFunctions(host){
             sig: 'LRESULT DispatchMessage(const MSG *lpMsg)',
             handler: (args, text)=>{
                 const message = readMessage(guest, args[0], L, text);
-                const going = deliverOn(args, message);
-                if (going !== null || host.pointerSize !== 8)
-                {
-                    return going ?? deliver(message);
-                }
-                // An answer of the procedure's a dword does not say, whole to the caller.
-                const wide = message.wide ??= {};
-                return andThen(deliver(message), answer=>wholeAnswer(answer, wide));
+                return deliverOn(args, message)
+                    ?? (host.pointerSize === 8 ? deliverWhole(message) : deliver(message));
             },
         },
 
