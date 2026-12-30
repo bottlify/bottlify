@@ -169,3 +169,26 @@ test('an empty device takes what a real one takes and holds no bytes but a mappe
     queue.submit([late.finish()]);
     assert.equal(errors.length, 1, 'a destroyed buffer is still refused');
 });
+
+test('sequence origins and dictionary origins select the same row, column and layer', ()=>{
+    const { device, queue, errors } = createFakeDevice();
+    const texture = device.createTexture({ size: [4, 4, 3], format: 'rgba8unorm', usage: 3 });
+    const data = new Uint8Array([9, 8, 7, 6, 1, 2, 3, 4]);
+    queue.writeTexture({ texture, origin: [2, 1, 1] }, data,
+        { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, 2]);
+    const read = device.createBuffer({ size: 1024, usage: 9 });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture, origin: { x: 2, y: 1, z: 1 } },
+        { buffer: read, bytesPerRow: 256 }, [1, 1]);
+    const origin = [2, 1, 2];
+    encoder.copyTextureToBuffer({ texture, origin },
+        { buffer: read, offset: 256, bytesPerRow: 256 }, [1, 1]);
+    origin.fill(0);
+    encoder.copyTextureToBuffer({ texture }, { buffer: read, offset: 512, bytesPerRow: 256 },
+        [1, 1]);
+    queue.submit([encoder.finish()]);
+    assert.deepEqual(errors, []);
+    assert.deepEqual([...read.bytes.slice(0, 4)], [9, 8, 7, 6]);
+    assert.deepEqual([...read.bytes.slice(256, 260)], [1, 2, 3, 4]);
+    assert.deepEqual([...read.bytes.slice(512, 516)], [0, 0, 0, 0]);
+});

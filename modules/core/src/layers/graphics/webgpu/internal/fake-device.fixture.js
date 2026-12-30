@@ -540,9 +540,10 @@ export function createFakeDevice(options = {}){
                 }
                 const level = side.mipLevel ?? 0;
                 const pitch = Math.max(1, texture.extent.width >> level) * texture.bytesPerPixel;
-                const bytes = levelBytes(texture, level, side.origin?.z ?? 0);
-                const x = side.origin?.x ?? 0;
-                const y = side.origin?.y ?? 0;
+                const z = side.origin?.z ?? side.origin?.[2] ?? 0;
+                const bytes = levelBytes(texture, level, z);
+                const x = side.origin?.x ?? side.origin?.[0] ?? 0;
+                const y = side.origin?.y ?? side.origin?.[1] ?? 0;
                 return { bytes, pitch, at: y * pitch + x * texture.bytesPerPixel,
                     bytesPerPixel: texture.bytesPerPixel };
             }
@@ -587,7 +588,8 @@ export function createFakeDevice(options = {}){
         const layerOf = (side, k)=>{
             if (side.texture)
             {
-                return { ...side, origin: { ...side.origin, z: (side.origin?.z ?? 0) + k } };
+                const z = side.origin?.z ?? side.origin?.[2] ?? 0;
+                return { ...side, origin: { ...side.origin, z: z+k } };
             }
             const images = side.rowsPerImage ?? (from.texture?.blocks || to.texture?.blocks
                 ? Math.ceil(extent.height / 4) : extent.height);
@@ -648,7 +650,7 @@ export function createFakeDevice(options = {}){
             return null;
         }
         const level = side.mipLevel ?? 0;
-        const layer = side.origin?.z ?? 0;
+        const layer = side.origin?.z ?? side.origin?.[2] ?? 0;
         const columns = Math.ceil(Math.max(1, texture.extent.width >> level) / 4);
         const blockRows = Math.ceil(Math.max(1, texture.extent.height >> level) / 4);
         const pitch = columns * texture.block.bytesPerBlock;
@@ -660,8 +662,9 @@ export function createFakeDevice(options = {}){
             texture.blocks.set(key, bytes);
         }
         return { bytes, pitch, block: texture.block, bytesPerPixel: 0,
-            at: Math.floor((side.origin?.y ?? 0) / 4) * pitch
-                + Math.floor((side.origin?.x ?? 0) / 4) * texture.block.bytesPerBlock };
+            at: Math.floor((side.origin?.y ?? side.origin?.[1] ?? 0) / 4) * pitch
+                + Math.floor((side.origin?.x ?? side.origin?.[0] ?? 0) / 4)
+                    * texture.block.bytesPerBlock };
     };
 
     /**
