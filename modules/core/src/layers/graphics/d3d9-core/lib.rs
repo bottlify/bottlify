@@ -6,6 +6,7 @@
 
 #![no_std]
 
+use core::mem::MaybeUninit;
 use core::ptr::{addr_of, addr_of_mut};
 include!("codes.rs");
 mod audit;
@@ -2278,7 +2279,8 @@ pub extern "C" fn last_command() -> *const u32 {
     addr_of!(LAST).cast()
 }
 static mut WORD_ARENA: [u32; WORDS] = [0; WORDS];
-static mut COMMANDS: [Op; MAX_OPS] = [Op::Clear(0, 0, 0., 0, Bindings::NEW); MAX_OPS];
+// Zeros are a valid Op: any other value would lie in the module file 4,096 times, 2.2 MB of it.
+static mut COMMANDS: MaybeUninit<[Op; MAX_OPS]> = MaybeUninit::zeroed();
 static mut DEVICE: State = State::new(0, 0);
 #[no_mangle]
 pub extern "C" fn shader() -> *const u8 {
@@ -2393,7 +2395,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool, external: 
         tail,
         base,
         cursor: base,
-        ops: &mut *addr_of_mut!(COMMANDS),
+        ops: (*addr_of_mut!(COMMANDS)).assume_init_mut(),
         len: 0,
         state: DEVICE,
         uniform: None,
