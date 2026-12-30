@@ -215,24 +215,25 @@ impl Record {
         }
     }
 
-    /// The instruction at `eip` read into this record from its bytes at `code`, `room` of them
-    /// that run: 0, or how the run leaves. One longer than what is kept is no address's.
+    /// The instruction at `eip` read into this record from its bytes, `room` of them that run. One
+    /// longer than what is kept is no address's. The bytes are the caller's own copy: read here
+    /// from the program's memory, what is kept could be another thread's write past what is decoded.
     #[inline(never)]
-    pub unsafe fn read(&mut self, eip: W, code: *const u8, room: u32) -> Result<(), Unread> {
+    pub unsafe fn read(&mut self, eip: W, code: [u8; 16], room: u32) -> Result<(), Unread> {
         self.tag = 0;
         let from = eip as u32;
         let mut past = false;
         let one = match decode::decode_as::<_, WIDE>(&mut |at: u32| {
             let at = at.wrapping_sub(from);
             past |= at >= room;
-            if at < room { *code.add(at as usize) } else { 0 }
+            if at < room { code[(at & 15) as usize] } else { 0 }
         }, from) {
             _ if past => return Err(Unread::Beyond),
             Decoded::One(one) => one,
             Decoded::Refused(_) => {
                 // A lock before what takes none is no instruction, whatever follows.
-                let locked = (0..room.min(14)).map(|k| *code.add(k as usize))
-                    .take_while(|&byte| is_prefix(byte)).any(|byte| byte == 0xf0);
+                let locked = code.iter().take(room.min(14) as usize)
+                    .take_while(|&&byte| is_prefix(byte)).any(|&byte| byte == 0xf0);
                 return Err(if locked { Unread::Invalid } else { Unread::Unknown });
             }
         };
@@ -240,9 +241,8 @@ impl Record {
         self.fill(eip, &one);
         self.what = self.handler(&one, family, first as u16);
         if one.length as u32 <= KEPT {
-            let kept = self.code.as_mut_ptr() as *mut u64;
-            core::ptr::write_unaligned(kept, core::ptr::read_unaligned(code as *const u64));
-            self.code[2] = core::ptr::read_unaligned(code.add(8) as *const u32);
+            let words: [u32; 4] = core::mem::transmute(code);
+            self.code.copy_from_slice(&words[..3]);
             self.tag = from.wrapping_add(1);
             #[cfg(long)]
             { self.tag_high = (eip >> 32) as u32; }

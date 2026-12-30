@@ -102,7 +102,7 @@ unsafe fn run_loop(mut budget: u32) -> u32 {
             break;
         }
         if !r.is_of(eip, code) || r.length() > room {
-            match r.read(eip, code, room) {
+            match r.read(eip, core::ptr::read_unaligned(code as *const [u8; 16]), room) {
                 Ok(()) => {}
                 Err(Unread::Beyond) => {
                     m.cannot_reach(eip.wrapping_add(room as W), 1, READS);
