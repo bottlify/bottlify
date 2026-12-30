@@ -751,6 +751,46 @@ export function createRuntimeBy(emitter, env){
             }
             return this.entryOf(eip, top);
         },
+        /** Where the program ran lately, for an executor that is to run it next: each region's
+         * entry and x87 top, one after the other. @returns {number[]} */
+        enteredLately(){
+            // A module at a time, for one is read whole, those entered most first: there may be
+            // no time for all.
+            const modules = [...rt.heldModules.values()].map(({ records })=>{
+                const lately = [...records].filter(({ entry })=>rt.entered.lately(entry));
+                return { lately, heat: lately.reduce((most, { linked, heat = 0, crossed = 0 })=>
+                    Math.max(most, linked ? Infinity : heat + crossed), 0) };
+            });
+            modules.sort((a, b)=>(a.heat === b.heat ? 0 : b.heat - a.heat));
+            return modules.flatMap(({ lately })=>
+                lately.flatMap(({ entry, entryTop })=>[entry, entryTop & 7]));
+        },
+        /**
+         * Asks for the region at `eip` as for the hottest code, and says how that stands: it is
+         * here, it is not to be had, or it is still asked for (null).
+         *
+         * @param {number} eip @param {number} top @returns {boolean | null}
+         */
+        warm(eip, top){
+            if (entries.entryOf(eip, top) >= 0)
+            {
+                return true;
+            }
+            if (coveredOut(eip, top & 7))
+            {
+                // Formed, and here once its batch is published.
+                rt.refillCredit();
+                return null;
+            }
+            if (!settings.translate || barrenHas(eip, top) || !translatable(eip)
+                || closedIn.has(eip))
+            {
+                return false;
+            }
+            rt.refillCredit();
+            this.noteHot(eip, top, 256);
+            return null;
+        },
         seedRecords,
         attachTranslator,
         translatedHere: rt.translatorDemand,
@@ -854,6 +894,8 @@ export function createRuntimeBy(emitter, env){
         refusedFirst,
         counters,
         figures,
+        /** Wasm bytes made of code that had none: a relink's and a merge's make old code again. */
+        newCodeBytes: ()=>counts.moduleBytes - counts.relinkBytes,
         diagnostics: env.writeWatch ? kindOf=>({ ...diagnostics(kindOf),
             writeWatch: env.writeWatch?.() }) : diagnostics,
     };

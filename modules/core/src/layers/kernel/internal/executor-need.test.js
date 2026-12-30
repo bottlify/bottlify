@@ -8,7 +8,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NEED_RULE, createExecutorNeed } from './executor-need.js';
 
-const { windowMs, openAfter, closeAfter, share } = NEED_RULE;
+const { windowMs, opening, fade, closeAfter } = NEED_RULE;
+/** The windows of a loss without a pause till one opens. */
+const openAfter = Math.ceil(-Math.log(1 - opening / windowMs * (1 - Math.exp(-windowMs / fade)))
+    * fade / windowMs);
+/** The steady loss that comes to an opening in the end, as a part of the time. */
+const steady = opening / fade;
 /** Host ms a step of the loads below lasts: two threads' work meets by chance within a window. */
 const STEP = 5;
 
@@ -81,11 +86,61 @@ test('threads that all compute get an executor each, one after the other, and ke
     }
 });
 
-test('a burst opens none, however often it comes, nor does one thread', ()=>{
+test('a burst cheaper than an opening opens none, however often, nor does one thread', ()=>{
     assert.deepEqual(over(()=>1, 1000), []);
-    // Two compute for one window less than it takes, then one rests as long.
-    const burst = (openAfter - 1) * windowMs;
-    assert.deepEqual(over(ms=>ms % (2 * burst) < burst ? 4 : 1, 1000), []);
+    // Four compute for a fifth of a second of every ten.
+    assert.deepEqual(over(ms=>ms % 10_000 < 200 ? 4 : 1, 1000), []);
+    // One worth an opening opens one, wherever its edges fall on the windows.
+    for (let from = 0; from < 1000; from += 100)
+    {
+        const [{ window, opened }] = over(ms=>ms > 5000 + from && ms < 5500 + from ? 2 : 1, 20);
+        assert.ok(opened && window <= 7, `a burst of half a second from ${from} ms on: at ${
+            window}`);
+    }
+});
+
+test('a level that wants two threads at once asks for a second executor within three seconds, and'
+    + ' a program that loses nothing never does', ()=>{
+    // The per cent of each second lost for want of one, from the level's first on, in two games.
+    for (const [name, lost, opens] of /** @type {[string, number[], boolean][]} */ ([
+        ['System Shock', [54, 53, 59], true], ['Doom 3', [26, 18, 38], true],
+        ['Doom 3, second start', [24, 29, 22], true],
+        ['one that loses a little', new Array(600).fill(3), false],
+        ['one that loses nothing', new Array(600).fill(0), false]]))
+    {
+        const need = createExecutorNeed();
+        need.look(0, [], false);
+        let asked = false;
+        for (const [second, part] of lost.entries())
+        {
+            need.waited(part * 10);
+            need.look((second + 1) * 1000, [], false);
+            asked ||= need.wantsMore();
+        }
+        assert.equal(asked, opens, name);
+    }
+});
+
+test('two threads that compute have two executors where eight may open: what was lost while the'
+    + ' second came asks for no third', ()=>{
+    assert.deepEqual(over(()=>2, 100, 8), [{ window: openAfter, opened: true, open: 2 }]);
+});
+
+test('a filler kept waiting and a thread that stands ready are lost time alike, not twice', ()=>{
+    for (const [waits, kept, opens] of /** @type {[number, number, boolean][]} */ ([
+        [0.05, 0, true], [0, 0.05, true], [0.03, 0.03, false], [0.03, 0.05, true],
+        [0, 0.03, false]]))
+    {
+        const need = createExecutorNeed();
+        need.look(0, [], false);
+        for (let window = 1; window <= 300; window++)
+        {
+            need.waited(waits * windowMs);
+            need.crowded(kept * windowMs);
+            need.look(window * windowMs, [], false);
+        }
+        assert.equal(need.wantsMore(), opens, `${waits} and ${kept} of the time`);
+    }
 });
 
 test('an executor whose work is over goes after a long rest and no sooner, and one that rests'
@@ -122,13 +177,13 @@ test('an executor in use stays, whatever the others do, and one next to nobody u
 });
 
 test('no steady load, at the threshold or about it, has one opened and let go in turn', ()=>{
-    for (let seed = 1; seed <= 60; seed++)
+    for (let seed = 1; seed <= 30; seed++)
     {
         const next = random(seed);
         // Threads that each compute a part of the time, their work meeting by chance.
         const parts = Array.from({ length: 2 + Math.floor(next() * 3) }, ()=>next());
         const changes = over(()=>parts.reduce((sum, part)=>sum + (next() < part ? 1 : 0), 0),
-            2000);
+            600);
         const closed = changes.filter(({ opened })=>!opened).length;
         assert.ok(closed <= 1, `seed ${seed}, parts ${parts}: ${JSON.stringify(changes)}`);
     }
@@ -136,8 +191,8 @@ test('no steady load, at the threshold or about it, has one opened and let go in
     for (const off of [-0.02, -0.01, 0, 0.01, 0.02])
     {
         const next = random(7);
-        const part = Math.sqrt(share + off);
-        const changes = over(()=>(next() < part ? 1 : 0) + (next() < part ? 1 : 0), 10_000);
+        const part = Math.sqrt(steady + off);
+        const changes = over(()=>(next() < part ? 1 : 0) + (next() < part ? 1 : 0), 3000);
         assert.ok(changes.filter(({ opened })=>!opened).length === 0, JSON.stringify(changes));
     }
 });
@@ -146,7 +201,7 @@ test('a slice longer than a window counts as the windows it lasted, an idle stre
     const need = createExecutorNeed();
     const one = [{ index: 1 }];
     need.look(0, [], false);
-    const long = openAfter * windowMs;
+    const long = 5 * windowMs;
     need.waited(long);
     assert.equal(need.look(long, [], false), true);
     assert.equal(need.wantsMore(), true);

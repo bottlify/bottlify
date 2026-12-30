@@ -490,8 +490,9 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
  * came back within a minute, and the threads that ran whole windows with no call into the host:
  * one that spins looks like one that computes, and may have had an executor for nothing.
  *
- * @param {{ soonAgain: number, changes: { atMs: number, index: number, opened: boolean,
- *     share: number }[], spun: Record<string, number> } | null | undefined} need
+ * @param {{ soonAgain: number, spun: Record<string, number>,
+ *     changes: { atMs: number, index: number, opened: boolean, lostMs: number }[],
+ *     lost?: string } | null | undefined} need
  *     The scheduler's `executorNeed`.
  * @param {{ bytes: number, refused: number } | null} [room]  The cpu layer's `executorRoom`.
  * @returns {string[]}
@@ -502,11 +503,17 @@ export function describeNeed(need, room = null){
         return ['executors by need: not measured'];
     }
     const spun = Object.entries(need.spun).sort(([, left], [, right])=>right - left).slice(0, 4);
-    return [`executors by need: ${need.changes.map(({ atMs, index, opened, share })=>
-        `${index} ${opened ? 'asked for' : 'let go'} at ${(atMs / 1000).toFixed(1)} s (${
-            Math.round(share * 100)} % waited)`).join(', ') || 'none asked for or let go'}; ${
-        need.soonAgain} back within a minute${room === null ? '' : `; their pages ${
-        Math.round(room.bytes / 1048576)} MiB, none free for one ${room.refused} times`}`,
+    const changes = need.changes.map(({ atMs, index, opened, lostMs })=>{
+        const at = `at ${(atMs / 1000).toFixed(1)} s`;
+        return opened ? `${index} asked for ${at}, ${(lostMs / 1000).toFixed(1)
+        } s lost for want of it` : `${index} let go ${at}`;
+    });
+    const pages = room === null ? '' : `; their pages ${Math.round(room.bytes / 1048576)
+    } MiB, none free for one ${room.refused} times`;
+    return [`executors by need: ${changes.join('; ') || 'none asked for or let go'}; ${
+        need.soonAgain} back within a minute${pages}`,
+    ...need.lost ? [`  lost for want of one as each second ended, in tenths of a second: ${
+        need.lost}`] : [],
     ...spun.length === 0 ? [] : [`  seconds a thread ran through with no call into the host: ${
         spun.map(([name, seconds])=>`${name} ${seconds}`).join(', ')}`]];
 }
@@ -541,14 +548,17 @@ export function describeWakes(wakes, spent = []){
             + ` a slice given is taken there after ${after}`];
 }
 
-/** How long after an executor opened its cost to the frames is looked for, and before it. */
-const OPENING_MS = 5000;
+/** How long after threads could run on an executor its cost to the frames is looked for, and how
+ * long before. */
+const OPENING_MS = 10_000;
 
 /**
- * What opening an executor cost the program: the longest frame from when it was asked for to
- * five seconds after it was open, beside the longest of the five seconds before.
+ * What opening an executor cost the program: how long it took the program's code before threads
+ * were let on it, and the longest frame of the ten seconds after that beside those before.
  *
- * @param {{ index: number, asked: number, open: number }[]} opened  `executorsOpened`
+ * @param {{ index: number, asked: number, open: number, ready?: number, listed?: number,
+ *     taken?: number, refused?: number, failed?: string,
+ *     made?: number }[]} opened  `executorsOpened`
  * @param {{ startedAt: number, ms: number }[]} frames  The run's frames, on the same clock.
  * @returns {string[]}
  */
@@ -558,10 +568,16 @@ export function describeOpenings(opened, frames){
             .map(one=>one.ms);
         return ms.length === 0 ? 'not measured' : `${Math.max(...ms).toFixed(1)} ms`;
     };
-    return opened.map(({ index, asked, open })=>`executor ${index} asked for at ${
-        (asked / 1000).toFixed(1)} s, open ${(open - asked).toFixed(0)} ms later: longest frame ${
-        longest(asked, open + OPENING_MS)} from then to 5 s after, ${
-        longest(asked - OPENING_MS, asked)} in the 5 s before`);
+    return opened.map(({ index, asked, open, ready = open, listed, taken, refused, failed,
+        made = 0 })=>{
+        const code = listed === undefined ? '' : ` with ${taken} of ${listed} regions, ${
+            refused} not to be had, ${(made / 1024).toFixed(0)} KB of it made anew${
+            failed ? ` (${failed})` : ''}`;
+        return `executor ${index} asked for at ${(asked / 1000).toFixed(1)} s, open ${
+            (open - asked).toFixed(0)} ms later, to threads ${(ready - open).toFixed(0)} ms after${
+            code}: longest frame ${longest(ready, ready + OPENING_MS)} in the 10 s from then, ${
+            longest(ready - OPENING_MS, ready)} in the 10 s before`;
+    });
 }
 
 /**

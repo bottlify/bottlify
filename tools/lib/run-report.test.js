@@ -48,12 +48,14 @@ test('what the other executors took off the first is told against one doing it a
     assert.match(describeTakenOff('the run', null), /by time not measured, by instructions not/);
 });
 
-test('when executors came by need and went is said with the share, and who spun', ()=>{
-    assert.deepEqual(describeNeed({ soonAgain: 0, spun: { render: 3, main: 40 }, changes: [
-        { atMs: 12_340, index: 1, opened: true, share: 0.41 },
-        { atMs: 95_000, index: 1, opened: false, share: 0.02 }] }), [
-        'executors by need: 1 asked for at 12.3 s (41 % waited), 1 let go at 95.0 s (2 % waited);'
-            + ' 0 back within a minute',
+test('when executors came by need and went is said with what was lost, and who spun', ()=>{
+    assert.deepEqual(describeNeed({ soonAgain: 0, spun: { render: 3, main: 40 }, lost: '0 9 13',
+        changes: [
+            { atMs: 12_340, index: 1, opened: true, lostMs: 1310 },
+            { atMs: 95_000, index: 1, opened: false, lostMs: 20 }] }), [
+        'executors by need: 1 asked for at 12.3 s, 1.3 s lost for want of it; 1 let go at'
+            + ' 95.0 s; 0 back within a minute',
+        '  lost for want of one as each second ended, in tenths of a second: 0 9 13',
         '  seconds a thread ran through with no call into the host: main 40, render 3']);
     assert.deepEqual(describeNeed({ soonAgain: 0, spun: {}, changes: [] }),
         ['executors by need: none asked for or let go; 0 back within a minute']);
@@ -78,10 +80,13 @@ test('what opening an executor cost a frame is read beside the frames before it'
     const frames = [[1000, 90], [16_000, 12], [19_990, 30], [20_100, 41], [25_000, 20],
         [25_400, 70]].map(([startedAt, ms])=>({ startedAt, ms }));
     assert.deepEqual(describeOpenings([{ index: 1, asked: 20_000, open: 20_250 }], frames), [
-        'executor 1 asked for at 20.0 s, open 250 ms later: longest frame 41.0 ms from then to'
-            + ' 5 s after, 30.0 ms in the 5 s before']);
+        'executor 1 asked for at 20.0 s, open 250 ms later, to threads 0 ms after: longest frame'
+            + ' 70.0 ms in the 10 s from then, 41.0 ms in the 10 s before']);
+    assert.match(describeOpenings([{ index: 1, asked: 20_000, open: 20_250, ready: 25_100,
+        listed: 1500, taken: 1410, refused: 20, made: 30720 }], frames)[0],
+    /to threads 4850 ms after with 1410 of 1500 regions, 20 not to be had, 30 KB of it made anew: longest frame 70\.0 ms/);
     assert.match(describeOpenings([{ index: 1, asked: 500, open: 600 }], [])[0],
-        /longest frame not measured from .*, not measured in/);
+        /longest frame not measured in the 10 s from then, not measured in/);
     assert.deepEqual(describeOpenings([], frames), []);
 });
 

@@ -840,8 +840,6 @@ test('one executor more is asked for by need, once it has lasted, or at once by 
     + ' none open; and the report names it and a thread that spins', ()=>{
     /** @type {number[]} */
     const asked = [];
-    /** @returns {number[]} */
-    const all = ()=>asked;
     const withNeed = (/** @type {any} */ cpu)=>({ ...cpu, processors: ()=>3,
         executorsByNeed: ()=>true, wantExecutor: (/** @type {number} */ index)=>{
             asked.push(index);
@@ -865,28 +863,65 @@ test('one executor more is asked for by need, once it has lasted, or at once by 
     };
     made('a');
     const b = made('b');
-    run(2900);
-    assert.equal(asked.length, 0, 'two compute, for less than it takes');
+    run(300);
+    assert.equal(asked.length, 0, 'two compute, for less than an opening costs');
     sched.block(b, 'an event');
-    run(3000);
+    run(30_000);
     sched.wake(b);
-    run(2900);
-    assert.equal(asked.length, 0, 'counted afresh after a rest');
-    run(1200);
+    run(300);
+    assert.equal(asked.length, 0, 'what was lost then has faded');
+    run(2000);
     assert.equal(asked.at(0), 1);
     run(10_000);
     assert.ok(asked.every(index=>index === 1), 'no other while that one is on its way');
     const { changes, spun } = sched.diagnostics().executorNeed;
-    assert.deepEqual(changes.map((/** @type {any} */ one)=>[one.index, one.opened, one.share]),
-        [[1, true, 1]]);
-    assert.ok(changes[0].atMs > 8000 && changes[0].atMs < 10_100, `${changes[0].atMs}`);
+    assert.deepEqual(changes.map((/** @type {any} */ one)=>[one.index, one.opened]), [[1, true]]);
+    assert.ok(changes[0].lostMs >= 400 && changes[0].lostMs < 1400, `${changes[0].lostMs}`);
+    assert.ok(changes[0].atMs > 30_600 && changes[0].atMs < 32_600, `${changes[0].atMs}`);
     assert.deepEqual(Object.keys(spun), ['a'], 'alone for whole windows, and never a call');
-    // Bound to a processor whose executor is not open.
-    const before = asked.length;
-    const pinned = made('pinned');
-    pinned.affinityMask = 4;
-    run(1);
-    assert.ok(all().slice(before).includes(2), `at once: ${asked.slice(before)}`);
+});
+
+test('a thread bound to a processor nobody plays runs here at once, told that one, and has one'
+    + ' opened by what was lost, as any other', ()=>{
+    /** @type {number[]} */
+    const asked = [];
+    /** @type {(number | undefined)[]} */
+    const plays = [];
+    let wall = 0;
+    const cpu = { ...fakeCpu(Infinity), processors: ()=>3, executorsByNeed: ()=>true,
+        wantExecutor: (/** @type {number} */ index)=>asked.push(index) > 0,
+        playProcessor: (/** @type {number | undefined} */ processor)=>plays.push(processor),
+        runSlice: (/** @type {number} */ max)=>{
+            wall += 0.25;
+            return max;
+        } };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, turnMs: 0.25,
+        wall: ()=>wall, now: ()=>wall });
+    const made = (/** @type {string} */ name, /** @type {number} */ mask)=>Object.assign(
+        sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name }), { affinityMask: mask });
+    const main = made('main', 1);
+    const bound = made('bound', 4);
+    const seen = new Map();
+    for (let turn = 0; turn < 4000; turn++)
+    {
+        const { ran } = sched.runOnce();
+        assert.ok(ran, 'no turn waits for an executor to open');
+        seen.set(ran, (seen.get(ran) ?? new Set()).add(sched.processorOf(ran)));
+    }
+    assert.deepEqual([...seen.get(main)], [0]);
+    assert.deepEqual([...seen.get(bound)], [2]);
+    assert.ok(plays.includes(2) && plays.includes(undefined), 'and cpuid names the same');
+    assert.deepEqual(asked, [], 'a second of two threads is not worth one');
+    for (let turn = 0; turn < 24_000; turn++)
+    {
+        sched.runOnce();
+    }
+    assert.equal(asked[0], 2, 'the one its mask names');
+    // Bound anew inside its slice: it is still told the processor the slice was given.
+    const { ran } = sched.runOnce();
+    const was = sched.processorOf(ran);
+    ran.affinityMask = 2;
+    assert.equal(sched.processorOf(ran), was, 'till it has given its turn up');
 });
 
 test('a thread keeps its place among its equals until its quantum is used, however many turns'
@@ -2228,21 +2263,22 @@ test('a shared turn is counted in the same interval it contributes to the total'
 
 /**
  * A long thread and others on two executors, a virtual second of it: a ms is 800 000
- * instructions, and the long one calls the host once in 160 000 - rarely enough to be let go
- * elsewhere (`HOST_BOUND`). A call it makes on the second executor stands until this one looks.
+ * instructions, and the long one calls the host rarely enough to be let go elsewhere, once a ms
+ * (`HOST_BOUND`, `CALLS_STAY`). A call it makes on the second executor stands until this one looks.
  *
  * @typedef {{ work: number | ((visit: number) => number), wait: number, handed?: boolean,
  *     priority?: number }} Other  What it does
  *     in ms, a `wait` of 0 for one that never waits; its work may be another at each visit. One
  *     `handed` waits for the long thread, which wakes it at each of its calls into the host.
  * @param {{ others: Other[], home: number, first?: 'long' | 'others' | 'none', ms?: number,
- *     fillerBeside?: boolean, setUp?: (long: any) => void, calls?: (ms: number) => number }} how
+ *     fillerBeside?: boolean, setUp?: (long: any) => void, calls?: (ms: number) => number,
+ *     codeAt?: number }} how  `codeAt`: from which ms the second executor has the code.
  *     `calls`: how many calls into the host a ms the long thread makes besides, by the time.
  *     The long thread's home; the others' is this executor. `first`: who runs before the rest
  *     begin, the long one for a ms, the others for a tenth of the time, so their visits are known.
  */
 function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBeside, setUp,
-    calls = ()=>0 })
+    calls = ()=>0, codeAt = 0 })
 {
     const PER_MS = 800_000;
     let wall = 0;
@@ -2260,7 +2296,9 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
     /** A thread has run `ms` up to now. @param {any} thread @param {number} ms */
     const ran = (thread, ms)=>{
         did.set(thread, (did.get(thread) ?? 0) + ms);
-        thread.crossings += thread === long ? Math.round(calls(wall) * ms) : 0;
+        // On the second executor each stretch's end is a call that counts itself.
+        thread.crossings += thread !== long ? 0
+            : Math.max(0, calls(wall) - (slice.thread === long ? 1 / STRETCH : 0)) * ms;
         const its = visits.get(thread);
         if (its === undefined)
         {
@@ -2333,6 +2371,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
     } };
     /** @type {any} */
     const cpu = { ...fakeCpu(Infinity), executors: ()=>[remote], executorBell: ()=>bell,
+        codeOn: ()=>wall >= codeAt,
         onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() };
     /** @type {any} */
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
@@ -2434,7 +2473,7 @@ test('a long thread elsewhere that hands work to a helper here is not called bac
 test('a thread that fills an executor lives beside the process\'s own, the short ones here', ()=>{
     const others = [{ work: 0.5, wait: 5, priority: 1 }, { work: 0.1, wait: 1, handed: true }];
     const beside = besideLong({ home: 0, ms: 10_000, others });
-    assert.deepEqual(beside.fills, { thread: 'long', on: 1, moves: 1 });
+    assert.deepEqual({ ...beside.fills, crowd: 0 }, { thread: 'long', on: 1, moves: 1, crowd: 0 });
     assert.ok(beside.hereMs < 5000, `${beside.hereMs} ms of ten seconds here, till it is found`);
     assert.ok(beside.long > 9400, `it ran ${beside.long} ms, no longer behind its visitors`);
     const here = besideLong({ home: 0, ms: 10_000, others, fillerBeside: false });
@@ -2457,13 +2496,64 @@ test('a thread that lives beside goes on there through a burst of calls, not thr
     // A hundred calls a ms, one in 8 000 instructions: for 20 ms of each second it lives there.
     const burst = besideLong({ home: 0, ms: 10_000, others,
         calls: at=>(at > 5000 && at % 1000 < 20 ? 100 : 0) });
-    assert.deepEqual(burst.fills, { thread: 'long', on: 1, moves: 1 });
+    assert.deepEqual({ ...burst.fills, crowd: 0 }, { thread: 'long', on: 1, moves: 1, crowd: 0 });
     assert.ok(burst.hereMs <= quiet.hereMs + 1,
         `${burst.hereMs} ms here, ${quiet.hereMs} without`);
     const bound = besideLong({ home: 0, ms: 10_000, others, calls: ()=>100 });
     assert.equal(bound.fills.thread, null, 'one that always calls so lives here');
     const later = besideLong({ home: 0, ms: 10_000, others, calls: at=>(at > 6000 ? 100 : 0) });
     assert.equal(later.fills.thread, null, 'and one that begins to');
+    // It works here meanwhile, and goes once its code is there.
+    const late = besideLong({ home: 0, ms: 20_000, others, codeAt: 9000 });
+    assert.deepEqual([late.fills.on, late.fills.moves], [1, 1]);
+    assert.ok(late.hereMs > 8000 && late.hereMs < 10_500, `${late.hereMs} ms here`);
+});
+
+test('a thread alone that its executor\'s other work keeps waiting has one more opened', ()=>{
+    // A game of one thread, its graphics played between its turns: nobody else stands ready.
+    // One whose calls would cost it more elsewhere than it loses here has none.
+    for (const [plays, calls, opens] of /** @type {[number, number, boolean][]} */ ([
+        [0.4, 0, true], [0.4, 1, true], [0.4, 10, false], [0.02, 0, false]]))
+    {
+        const { cpu } = twoExecutors();
+        const [remote] = cpu.executors();
+        let open = false;
+        let wall = 0;
+        /** @type {number[]} */
+        const asked = [];
+        Object.assign(cpu, { executors: ()=>(open ? [remote] : []), processors: ()=>2,
+            executorsByNeed: ()=>true, wantExecutor: (/** @type {number} */ index)=>{
+                asked.push(wall);
+                return index === 1;
+            }, runSlice: (/** @type {number} */ max)=>{
+                wall += max / 400_000;
+                sched.current().crossings += calls * max / 400_000;
+                return max;
+            } });
+        remote.start = ()=>{
+            remote.started = 1;
+        };
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
+            turnMs: 0.25, quantumMs: 3, wall: ()=>wall, now: ()=>wall });
+        sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+        while (wall < 200_000 && asked.length === 0)
+        {
+            sched.runOnce();
+            wall += plays;
+        }
+        assert.equal(asked.length > 0, opens,
+            `${plays} ms of its own in some 2, ${calls} calls a ms`);
+        if (opens)
+        {
+            assert.ok(wall > 3000 && wall < 20_000, `once it has cost as much: at ${wall}`);
+            open = true;
+            for (let turn = 0; turn < 5000 && remote.started === 0; turn++)
+            {
+                sched.runOnce();
+            }
+            assert.equal(remote.started, 1, 'and it goes to live there');
+        }
+    }
 });
 
 test('it is the visitor that goes when a long thread that runs here waits for it no longer', ()=>{
@@ -2856,6 +2946,40 @@ test('a thread ended or suspended while it runs on another executor stops there 
         sched.runOnce();
         assert.deepEqual(calls[0], [made, 1], how);
     }
+});
+
+test('a ready thread bound to an executor that is busy is waited for at the bell, not in rounds'
+    + ' of asking', ()=>{
+    const { cpu, waits } = twoExecutors();
+    const [remote] = /** @type {any[]} */ (cpu.executors());
+    const bell = cpu.executorBell();
+    const wait = bell.wait;
+    let rung = 0;
+    bell.rung = ()=>rung;
+    // The other one ends its slice while this one waits at the bell for the third time.
+    bell.wait = (/** @type {number} */ seen, /** @type {number} */ ms)=>{
+        rung += waits.length === 2 ? 1 : 0;
+        return wait(seen, ms);
+    };
+    let looks = 0;
+    remote.step = ()=>{
+        assert.ok(++looks < 50, 'it asks and asks');
+        return rung === 0 ? null : { instructions: 100, fault: null };
+    };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+    assert.equal(sched.runOnce().ran, main);
+    assert.equal(sched.processorOf(worker), 1);
+    sched.block(main, 'the worker');
+    const bound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xc000, name: 'bound' });
+    bound.affinityMask = 2;
+    let turns = 0;
+    while (sched.runOnce().elsewhere && waits.length < 3)
+    {
+        assert.ok(turns++ < 10);
+    }
+    assert.equal(waits.length, 3, 'one wait a look');
 });
 
 test('a thread ended while it runs on another executor runs there until its slice ends, and the'
