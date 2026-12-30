@@ -323,8 +323,10 @@ class Count {
             this.#options.onZero?.();
         }
         // An implicit resource outlives its own count: the device owns
-        // it, so the pointer a program kept stays the same one.
-        if (left === 0 && this.#held === 0)
+        // it, so the pointer a program kept stays the same one. The program's
+        // last reference may be the device's too, whose end unbound this and
+        // ended it already.
+        if (left === 0 && this.#held === 0 && !this.#destroyed)
         {
             this.#gone();
         }

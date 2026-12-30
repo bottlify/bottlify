@@ -562,7 +562,7 @@ test('a block above 2 GB is the one the guest hands back: its unlock reaches the
     m.shadow.sync();
     assert.deepEqual(vb.calls, ['lock 0+64 0x0', 'unlock']);
     assert.deepEqual(m.shadow.diagnostics().settled,
-        { sent: 1, unknown: 0, released: 0, unattached: 0 });
+        { sent: 1, unknown: 0, released: 0, unread: 0, unattached: 0 });
 });
 
 test('a lock and unlock taken in the guest are replayed before the host goes on', ()=>{
@@ -805,6 +805,30 @@ test('a count is settled with the ring taken only when what waits can bind or un
     assert.equal(takes(free, new Set([texture])), false);
     assert.deepEqual(m.divergences, []);
 });
+
+test('a range unlocked of a buffer gone is a loss, unless its last Release found no reader',
+    ()=>{
+        for (const [held, released, unread] of [[0, 0, 1], [1, 1, 0]])
+        {
+            const m = machine({ commands: true });
+            const at = m.shadow.address();
+            const buffer = Object.assign(fakeBuffer(0x8000, 0x100), { counter: { held: 0 } });
+            const block = m.shadow.attachBuffer(buffer);
+            buffer.counter.held = held;
+            m.shadow.syncFor(buffer, new Set([0x5000]));
+            // Gone past that look: with it bound, a rule of ours broke.
+            m.put32(block + BUFFER.FROM, 0);
+            m.put32(block + BUFFER.TO, 0x40);
+            m.put32(at + SHADOW.RING, block);
+            m.put32(at + SHADOW.RING_HEAD, 1);
+            buffer.refCount = 0;
+            m.shadow.sync();
+            assert.deepEqual(buffer.calls, [], 'nothing locks a buffer that is gone');
+            const { settled } = m.shadow.diagnostics();
+            assert.deepEqual([settled.released, settled.unread], [released, unread]);
+            assert.equal(m.divergences.length, released);
+        }
+    });
 
 test('a buffer the guest holds locked is sent only when the ring has calls that may read it', ()=>{
     // Sent at every entry, the held range was read again at each of

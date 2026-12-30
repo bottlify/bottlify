@@ -613,6 +613,7 @@ export function createCommandReader(deps){
  * @property {number} length
  * @property {number} type        D3DRTYPE, which says which interface it is published as.
  * @property {number} refCount
+ * @property {boolean} [destroyed]  whether nothing keeps it, the device's binding included
  * @property {number} [usage]     D3DUSAGE, of which DYNAMIC says it may be held locked while drawn.
  * @property {() => number} release
  * @property {(offset: number, size: number, out: null, flags?: number) => number
@@ -623,6 +624,14 @@ export function createCommandReader(deps){
  * @property {(left: number) => void} [renamed]  told by the device that it moved off a
  *     storage, the ring's `Buffer.Rename` made
  */
+
+/**
+ * Whether nobody can read a resource any more: the program's last reference went, and the device
+ * binds it nowhere. A bound one lives on with a count of zero, its locks answered and drawn from.
+ *
+ * @param {{ refCount: number, destroyed?: boolean }} resource
+ */
+const isGone = resource=>resource.refCount <= 0 && resource.destroyed !== false;
 
 /** What plays a ring where the caller names nothing. */
 const UNNAMED = 'another host call';
@@ -739,7 +748,7 @@ export function createDeviceRings(ringAt){
  * @property {number} levels
  *
  * @typedef {Object} ShadowLevel  A level the guest locks (`attachLevel`).
- * @property {{ refCount: number }} level  the surface or volume
+ * @property {{ refCount: number, destroyed?: boolean }} level  the surface or volume
  * @property {object} family  the texture it is a level of, or the surface itself: a device
  *     context held on one of them is every level's lock
  * @property {(box: { left: number, top: number, right: number, bottom: number,
@@ -840,7 +849,9 @@ export function createShadow(deps){
      * The buffers with a block, by block address, with whether the host
      * holds a lock on the buffer to mirror one the guest holds.
      *
-     * @type {Map<number, { buffer: ShadowBuffer, hostLocked: boolean }>}
+     * `free`: whether nothing but the program held it at its last AddRef or Release (`syncFor`).
+     *
+     * @type {Map<number, { buffer: ShadowBuffer, hostLocked: boolean, free: boolean }>}
      */
     const blocks = new Map();
     /** @type {WeakMap<object, number>} */
@@ -1368,7 +1379,7 @@ export function createShadow(deps){
      * @param {number} block @param {ShadowLevel} entry
      */
     const settleLevel = (block, entry)=>{
-        if (entry.level.refCount <= 0)
+        if (isGone(entry.level))
         {
             levels.delete(block);
             return;
@@ -1497,7 +1508,11 @@ export function createShadow(deps){
     const settleMoved = ()=>renamedPending.forEach(settleRenamed);
 
     /** Ranges the guest unlocked, as `settle` met them: sent, or why not. */
-    const settled = { sent: 0, unknown: 0, released: 0, unattached: 0 };
+    const settled = { sent: 0, unknown: 0, released: 0, unread: 0,
+        unattached: 0 };
+    /** Whether the guest unlocked a range the host has not taken. @param {number} block */
+    const rangeWaits = block=>
+        guest.u32(block + BUFFER.TO) > guest.u32(block + BUFFER.FROM);
     /**
      * A range the guest unlocked that reaches no buffer of the device: said
      * as a loss, since a draw from it reads bytes never sent.
@@ -1505,14 +1520,30 @@ export function createShadow(deps){
      * @param {number} block @param {'unknown' | 'released'} why
      */
     const unsent = (block, why)=>{
-        if (guest.u32(block + BUFFER.TO) <= guest.u32(block + BUFFER.FROM))
+        if (!rangeWaits(block))
         {
             return;
         }
         settled[why]++;
         deps.divergence?.('IDirect3DVertexBuffer::Unlock', why === 'unknown'
             ? 'a range unlocked in the guest is of a block this device does not know'
-            : 'a range unlocked in the guest is of a buffer its program released', 'loss');
+            : 'a range unlocked in the guest is of a buffer that is gone', 'loss');
+    };
+    /**
+     * A buffer gone before its unlocked range was taken. No loss where its last Release found
+     * nothing that could read it, no binding, record or state block (`syncFor`).
+     *
+     * @param {number} block @param {{ free: boolean }} entry
+     */
+    const lostWith = (block, entry)=>{
+        if (!entry.free)
+        {
+            unsent(block, 'released');
+        }
+        else if (rangeWaits(block))
+        {
+            settled.unread++;
+        }
     };
 
     /**
@@ -1530,10 +1561,9 @@ export function createShadow(deps){
             unsent(block, 'unknown');
             return;
         }
-        if (entry.buffer.refCount <= 0)
+        if (isGone(entry.buffer))
         {
-            // Released by the program with an unlock still on the ring.
-            unsent(block, 'released');
+            lostWith(block, entry);
             blocks.delete(block);
             return;
         }
@@ -1659,16 +1689,14 @@ export function createShadow(deps){
         heldLocks.length = left;
     };
     /**
-     * A block's entry while its buffer is the program's; one released --
-     * which a dynamic buffer may be while it still counts as held -- is
-     * forgotten here, so the host never locks it again: the played device has
-     * let it go.
+     * A block's entry while its buffer lives; one gone is forgotten here, so the host never
+     * locks it again: the played device has let it go.
      *
      * @param {number} block
      */
     const live = block=>{
         const entry = blocks.get(block);
-        if (entry && entry.buffer.refCount <= 0)
+        if (entry && isGone(entry.buffer))
         {
             blocks.delete(block);
             lockedInGuest.delete(block);
@@ -2213,6 +2241,11 @@ export function createShadow(deps){
                 && object.container === undefined && object.counter?.held === 0
                 && (guest.u32(address + SHADOW.FLAGS) & FLAG_STALE) === 0
                 && !(commandReader?.holds(word=>pointers.has(word)) ?? false);
+            const entry = blocks.get(blockOf.get(/** @type {any} */ (object)) ?? 0);
+            if (entry)
+            {
+                entry.free = free;
+            }
             if (!free)
             {
                 asking = 'a reference given back';
@@ -2247,7 +2280,7 @@ export function createShadow(deps){
             guest.set32(block + BUFFER.BASE, buffer.base);
             guest.set32(block + BUFFER.LENGTH, buffer.length);
             guest.set32(block + BUFFER.DEVICE, owner);
-            blocks.set(block, { buffer, hostLocked: false });
+            blocks.set(block, { buffer, hostLocked: false, free: false });
             // The kind that moves between storages, and that a program holds locked while it
             // draws from it, from its very first lock.
             if (((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0)
@@ -2284,7 +2317,8 @@ export function createShadow(deps){
                 guest.set32s(block + BUFFER.BASE, [buffer.base, buffer.length]);
                 guest.set32(block + BUFFER.DEVICE, owner);
             });
-            blocks.set(block, { buffer, hostLocked: guest.u32(block + BUFFER.LOCKED) !== 0 });
+            blocks.set(block, { buffer, hostLocked: guest.u32(block + BUFFER.LOCKED) !== 0,
+                free: false });
             blockOf.set(buffer, block);
             adopted.add(block);
             return true;

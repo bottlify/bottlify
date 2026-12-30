@@ -870,6 +870,11 @@ export function createRecording(options){
         });
     }
     const drawn = new NumberList();
+    /**
+     * Blocks let go of inside a record, freed once it has lent what it reads: a ring's run may draw
+     * from a buffer and unbind it, its last holder, and the heap had it before the draw's lend.
+     */
+    const freedInside = { addresses: new NumberList(), gives: /** @type {(() => void)[]} */ ([]) };
     /** The number of the call `drawn` is of. */
     let drawnFor = 0;
     const handed = new NumberList();
@@ -1535,6 +1540,60 @@ export function createRecording(options){
         writeLent(shippedLent);
     };
 
+    /** @param {number} address @param {number} length @param {() => void} give */
+    const giveWhenRead = (address, length, give)=>{
+        if (lender)
+        {
+            lender.whenRead(address, length, give);
+            return;
+        }
+        give();
+    };
+    /**
+     * A read-back not answered yet is written where the surface was: the heap could hand the span
+     * to someone else before those pixels land on it.
+     *
+     * @param {number} address @param {number} length @param {() => void} give
+     */
+    const giveOnceAnswered = (address, length, give)=>{
+        Promise.allSettled([...unanswered]).then(()=>giveWhenRead(address, length, give));
+    };
+    /** A block goes back to the heap once what was lent of it is read. @param {number} address
+     * @param {() => void} give */
+    const freeBlock = (address, give)=>{
+        const found = blockAt(address);
+        if (found < 0 || blocks.starts[found] !== address)
+        {
+            give();
+            return;
+        }
+        const length = extentOf(address, null, found);
+        forgetPending(address);
+        blocks.starts.splice(found, 1);
+        blocks.ends.splice(found, 1);
+        if (unanswered.size === 0)
+        {
+            giveWhenRead(address, length, give);
+            return;
+        }
+        giveOnceAnswered(address, length, give);
+    };
+    /** Those let go of inside the record that is over, if the program is in no other. */
+    const freeInside = ()=>{
+        const { addresses, gives } = freedInside;
+        if (depth > 0)
+        {
+            return;
+        }
+        while (gives.length > 0)
+        {
+            const last = addresses.length - 1;
+            const address = addresses.at(last);
+            addresses.remove(last, 1);
+            freeBlock(address, /** @type {() => void} */ (gives.pop()));
+        }
+    };
+
     /**
      * Before something on this side lets the program, or the device, write a
      * range: a lend of it the played side has not read yet keeps its bytes.
@@ -2090,6 +2149,7 @@ export function createRecording(options){
         finally
         {
             depth--;
+            freeInside();
         }
         if (result === 0)
         {
@@ -2526,6 +2586,7 @@ export function createRecording(options){
                     }
                 }
                 open = '';
+                freeInside();
                 // Which calls the batches are made of, for a report; a batch
                 // sent while the record was written leaves it uncounted.
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && writer.size() >= start)
@@ -3129,25 +3190,13 @@ export function createRecording(options){
             blocks.ends.splice(at, 0, address + Math.max(bytes, 1));
         },
         freed(address, give){
-            const found = blockAt(address);
-            if (found < 0 || blocks.starts[found] !== address)
+            if (depth > 0)
             {
-                give();
+                freedInside.addresses.push(address);
+                freedInside.gives.push(give);
                 return;
             }
-            const length = extentOf(address, null, found);
-            forgetPending(address);
-            blocks.starts.splice(found, 1);
-            blocks.ends.splice(found, 1);
-            const read = lender ? ()=>lender.whenRead(address, length, give) : give;
-            // A read-back not answered yet is written where the surface was: the heap could hand
-            // the span to someone else before those pixels land on it.
-            if (unanswered.size === 0)
-            {
-                read();
-                return;
-            }
-            Promise.allSettled([...unanswered]).then(read);
+            freeBlock(address, give);
         },
         claim: (address, length)=>claim(address, length),
         writing(address, length){
