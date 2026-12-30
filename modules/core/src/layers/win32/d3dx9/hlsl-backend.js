@@ -80,6 +80,10 @@ function regions(instrs){
     return instrs.map(instr=>(isControl(instr) ? ++n : n));
 }
 
+// Shader registers have four components. No pass modifies the read masks.
+const LANES = Array.from({ length: 16 }, (_, mask)=>
+    Object.freeze([0, 1, 2, 3].filter(c=>(mask & 1 << c) !== 0)));
+
 const TEXTURE_OPS = new Set(['texld', 'texldl', 'texldd', 'texkill']);
 
 /** @param {Src} src */
@@ -91,7 +95,7 @@ const laneCount = src=>('values' in src ? src.values.length
  * components of an input it needs.
  *
  * @param {Instr} instr @param {number} k
- * @returns {number[]}
+ * @returns {readonly number[]}
  */
 export function lanesRead(instr, k){
     const src = instr.srcs[k];
@@ -99,20 +103,20 @@ export function lanesRead(instr, k){
     const count = laneCount(src);
     if (cls === 'scalar' || cls === 'control')
     {
-        return [0];
+        return LANES[1];
     }
     if (cls === 'lanes' || cls === 'texture' || cls === 'kill')
     {
         if (instr.op === 'dp2add' && k === 2)
         {
-            return [0];
+            return LANES[1];
         }
         // A dot product reads the lanes it multiplies and no more.
         const reads = instr.op === 'dp3' ? 3 : instr.op === 'dp2add' ? 2 : count;
-        return Array.from({ length: Math.min(count, reads) }, (_, i)=>i);
+        return LANES[(1 << Math.min(count, reads)) - 1];
     }
     const mask = instr.dest.kind === 'reg' || instr.dest.kind === 'out' ? instr.dest.mask : 1;
-    return [0, 1, 2, 3].filter(c=>(mask & 1 << c) !== 0);
+    return LANES[mask & 15];
 }
 
 /**
@@ -185,7 +189,15 @@ export function usage(instrs){
         }
         if (instr.dest.kind === 'reg')
         {
-            writers.set(instr.dest.reg, [...(writers.get(instr.dest.reg) ?? []), i]);
+            const prior = writers.get(instr.dest.reg);
+            if (prior)
+            {
+                prior.push(i);
+            }
+            else
+            {
+                writers.set(instr.dest.reg, [i]);
+            }
         }
     });
     return { writers, reads };
@@ -320,8 +332,8 @@ export function numberValues(instrs, profile){
         }
         return id;
     };
-    /** What each component of each register holds: `${reg.id}:${component}` to a value. */
-    /** @type {Map<string, number>} */
+    /** One numeric key per lane, four consecutive keys per virtual register.
+     * @type {Map<number, number>} */
     const held = new Map();
     /** Where each value was first put, while it is still there. */
     /** @type {Map<number, { reg: VReg, comp: number }>} */
@@ -340,7 +352,7 @@ export function numberValues(instrs, profile){
     let addressWrites = 0;
     /** @param {VReg} reg @param {number} comp */
     const valueAt = (reg, comp)=>{
-        const key = `${reg.id}:${comp}`;
+        const key = reg.id * 4 + comp;
         let id = held.get(key);
         if (id === undefined)
         {
@@ -381,9 +393,9 @@ export function numberValues(instrs, profile){
     };
     /** @param {VReg} reg @param {number} comp @param {number} id */
     const put = (reg, comp, id)=>{
-        held.set(`${reg.id}:${comp}`, id);
+        held.set(reg.id * 4 + comp, id);
         const first = home.get(id);
-        if (!first || held.get(`${first.reg.id}:${first.comp}`) !== id)
+        if (!first || held.get(first.reg.id * 4 + first.comp) !== id)
         {
             home.set(id, { reg, comp });
         }
@@ -397,7 +409,7 @@ export function numberValues(instrs, profile){
         for (const id of values)
         {
             const at = home.get(id);
-            if (!at || held.get(`${at.reg.id}:${at.comp}`) !== id || (reg && at.reg !== reg))
+            if (!at || held.get(at.reg.id * 4 + at.comp) !== id || (reg && at.reg !== reg))
             {
                 return null;
             }
@@ -483,7 +495,7 @@ export function numberValues(instrs, profile){
             continue;
         }
         const mask = instr.dest.mask;
-        const comps = [0, 1, 2, 3].filter(c=>(mask & 1 << c) !== 0);
+        const comps = LANES[mask & 15];
         const plain = instr.op === 'mov' && !instr.sat && !instr.shift;
         const head = `${instr.op}|${instr.sat ? 's' : ''}|${instr.shift ?? 0}|${
             instr.texMode ?? ''}|${instr.pp ? 'p' : ''}`;
@@ -1062,10 +1074,11 @@ function allocate(instrs){
     for (const [v, range] of order)
     {
         let chosen = null;
+        const choices = candidates(v);
         for (let r = 0; chosen === null; r++)
         {
             const slots = row(r);
-            for (const comps of candidates(v))
+            for (const comps of choices)
             {
                 if (comps.every(k=>slots[k] <= range.start))
                 {

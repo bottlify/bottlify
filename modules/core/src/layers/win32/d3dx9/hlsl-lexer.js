@@ -70,6 +70,17 @@ const PUNCTUATORS = [
     '=', '!', '~', '&', '|', '^',
 ];
 
+// Preserve the longest match among punctuators starting with the same character.
+/** @type {Map<string, string[]>} */
+const PUNCTUATION = new Map();
+for (const token of PUNCTUATORS)
+{
+    const c = token[0];
+    const group = PUNCTUATION.get(c) ?? [];
+    group.push(token);
+    PUNCTUATION.set(c, group);
+}
+
 const IDENT_START = /[A-Za-z_]/;
 const IDENT_PART = /[A-Za-z0-9_]/;
 const DIGIT = /[0-9]/;
@@ -372,7 +383,19 @@ export function tokenize(source, file = 'memory'){
             i = j + 1;
             continue;
         }
-        const punct = PUNCTUATORS.find(p=>source.startsWith(p, i));
+        let punct;
+        const candidates = PUNCTUATION.get(c);
+        if (candidates)
+        {
+            for (let k = 0; k < candidates.length; k++)
+            {
+                if (source.startsWith(candidates[k], i))
+                {
+                    punct = candidates[k];
+                    break;
+                }
+            }
+        }
         if (!punct)
         {
             throw new HlslError('X3000', `syntax error: unexpected character '${c}'`, here(i));
