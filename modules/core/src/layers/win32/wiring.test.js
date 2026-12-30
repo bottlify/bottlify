@@ -101,7 +101,7 @@ function hostOver(replace = {}){
                 {
                     index++;
                 }
-                return { index, byte: 0 };
+                return index;
             },
             /** @param {number} at @param {number} [max]  bytes */
             scanWideString: (at, max = 8192)=>{
