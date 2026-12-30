@@ -708,6 +708,15 @@ class Shader9 extends ShaderFunction {
         return this.counter.release();
     }
 
+    /** The device or a state block binds it (see `createReferenceCount`). */
+    hold(){
+        this.counter.hold?.();
+    }
+
+    letGo(){
+        this.counter.letGo?.();
+    }
+
     /**
      * The bytecode, and how many bytes it is.
      *

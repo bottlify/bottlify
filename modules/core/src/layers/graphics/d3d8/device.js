@@ -76,12 +76,12 @@ import {
 import {
     HeldBindings, chainBytes, createReferenceCount, createSurface,
     createTexture, createVideoMemory, createVolumeTexture, rectMoveOf, regionAtLevel, VolumeUpdate,
-    writeFrontBuffer, writePixels,
+    rebound, writeFrontBuffer, writePixels,
 } from '../d3d9/resources.js';
 import { volumeCreateResult, volumeLevelCount } from '../d3d9/validity.js';
 import {
     DEVICE_STATE, DISPLAY_MODE_FORMATS, LIGHT_ENABLED, answerViewport, copyGammaRamp,
-    createPalettes, rebound,
+    createPalettes,
 } from '../d3d9/device.js';
 import { createAdditionalChain } from '../d3d9/swapchain.js';
 import { fullTarget } from '../webgpu/internal/viewport.js';
@@ -1304,7 +1304,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             return { buffer: indices, base: baseVertexIndex };
         },
         set indices(value){
-            indices = value.buffer;
+            indices = rebound(indices, value.buffer);
             baseVertexIndex = value.base;
         },
         get vertexShader(){
@@ -1598,8 +1598,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         stopWatchingLoss?.();
         releasePalettes();
         showGamma(true);
-        // What it kept bound goes with it.
+        // What it kept bound goes with it, and what its blocks and one being recorded held.
         unbindAll();
+        stateBlocks.forEach(block=>block.letGo());
+        stateBlocks.clear();
+        recording?.letGo();
         renderTarget = rebound(renderTarget, null);
         depthStencil = rebound(depthStencil, null);
         retireImplicitResources();
@@ -2735,6 +2738,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
 
         /** @param {number} handle */
         DeleteStateBlock(handle){
+            stateBlocks.get(handle)?.letGo();
             return stateBlocks.delete(handle) ? D3D_OK : D3DERR_INVALIDCALL;
         },
 
@@ -2872,9 +2876,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 recording.indices = { buffer: buffer ?? null, base };
                 return D3D_OK;
             }
-            buffer?.hold?.();
-            indices?.letGo?.();
-            indices = buffer ?? null;
+            indices = rebound(indices, buffer ?? null);
             baseVertexIndex = base;
             return D3D_OK;
         },
@@ -2912,9 +2914,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 marks.streams.raise();
             }
-            buffer?.hold?.();
-            record.buffer?.letGo?.();
-            record.buffer = buffer ?? null;
+            record.buffer = rebound(record.buffer, buffer ?? null);
             if (buffer)
             {
                 record.stride = stride;
