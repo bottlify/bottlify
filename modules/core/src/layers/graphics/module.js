@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { compileSpace } from '../win32/d3dx9/compile-space.js';
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { buffersHeldLine, reportedBufferTotals } from './buffer-totals.js';
@@ -1768,6 +1769,7 @@ export function createGraphicsModule(){
                 scratch: {
                     /** The process heap holds each small block's size in guest memory.
                      * @param {number} bytes */
+                shaderCompiles: ()=>compileSpace(cache),
                     allocate: bytes=>win32.processHeapAllocate(bytes),
                     /** @param {number} address */
                     free: address=>win32.heap().free(address),

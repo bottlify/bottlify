@@ -862,6 +862,7 @@ export const ID3D10DEVICE1_SLOTS = [
  *     the floating-point stack (GetResourceMinLOD).
  * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     [callGuest]   Into the program, for the ID3DInclude a compile is given.
+ * @property {import('../../cache/module.js').CacheSpace} [shaderCompiles]
  * @property {() => any} [currentThread]  The thread a compile's include calls run on.
  * @property {() => void} [presented]  Told of every frame a swap chain presents.
  * @property {import('./present-window.js').ShownIn} [shownIn]  Hears each frame a
@@ -919,7 +920,8 @@ export const apartFromRings = name=>APART.has(name) || (MADE.test(name) && name 
 export function createDirect3D10Seam({ publisher, memory, allocate, free, root: makeRoot,
     divergence, factoryOptions: given, screen, card = videoCard(), resolution, gdi,
     ringAllocate, allocateCode, traps = new Set(), ringBytes, floatResult, events,
-    sharedHandles, callGuest, currentThread, shownIn, presented: framePresented, pointerSize = 4 })
+    sharedHandles, callGuest, currentThread, shownIn, presented: framePresented, pointerSize = 4,
+    shaderCompiles })
 {
     const setEvent = events?.set;
     const fields = createFields(memory);
@@ -4848,7 +4850,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     };
 
     const compiler = createCompilerSeam({ fields, memory, allocate, free, report, blobInto,
-        readCString: guestName, callGuest, currentThread, reflect: reflectInto });
+        readCString: guestName, callGuest, currentThread, shaderCompiles, reflect: reflectInto });
 
     /** @param {string} name @param {string[]} chunks */
     const signatureEntry = (name, chunks)=>({
