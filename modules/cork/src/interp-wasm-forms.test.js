@@ -17,7 +17,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { MODE_64, decode } from './decode/decoder.js';
 import { blockState, interpret } from './interp.js';
 import { blockState64, interpret64 } from './interp64.js';
-import { WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter }
+import { WASM_INTERPRETER_AREA, WasmExit, createWasmInterpreter }
     from './interp-wasm.js';
 import { eflagsOf } from './emit/flags.js';
 import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
@@ -60,7 +60,6 @@ function machine(bits){
     const ports = { trapPort: TRAP_PORT, read: (/** @type {number} */ port)=>port * 0x10001,
         write: (/** @type {number[]} */ ...what)=>void written.push(what) };
     const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 200,
-        statics: (bits === 64 ? layout.regs : 0) + WASM_INTERPRETER_STATICS_AT,
         trapPort: TRAP_PORT, parkBase: 0x100000, ports });
     assert.ok(tier);
     const state = ()=>/** @type {any} */ ((bits === 64 ? blockState64 : blockState)({ memory,

@@ -5,13 +5,13 @@
  */
 
 /**
- * Loaded before a suite (`--import`), it puts `rust-builds.js` in the place of the interpreter's
- * modules, on this thread and on those it starts. It has to come before anything that loads them.
+ * Loaded before a program (`--import`), it puts the interpreter in C in the place of the product's
+ * (`c-builds.js`). It has to come before anything that loads the interpreter's modules.
  */
 
 import { registerHooks } from 'node:module';
 
 registerHooks({
     resolve: (specifier, context, next)=>next(specifier.endsWith('/interp-builds.js')
-        ? new URL('./rust-builds.js', import.meta.url).href : specifier, context),
+        ? new URL('./c-builds.js', import.meta.url).href : specifier, context),
 });

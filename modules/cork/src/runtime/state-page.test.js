@@ -5,19 +5,18 @@
  */
 
 /**
- * What lies in an executor's state page, each at its own offset: the state
- * block, the NaN record, the interrupt word, the call stack with its deepest
- * return address, the word of a run's top, and the wasm interpreter's statics past the
- * page. That word, of another use then, lay inside the call stack once: the 124th nested
- * translated call wrote over it, and the reads that went by it read anywhere.
+ * What lies in an executor's state page, each at its own offset: the state block, the NaN record,
+ * the interrupt word, the call stack with its deepest return address, the word of a run's top, and
+ * the host's part past them (`STATE_SPARE_AT`). That word, of another use then, lay inside the call
+ * stack once: the 124th nested translated call wrote over it, and the reads that went by it read
+ * anywhere.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { wordsBytes } from '@bottlify/cellar';
-import { RUN_TOP_WORD, STATE_BLOCK_SIZE, inRun, ownLayout } from './layout.js';
+import { RUN_TOP_WORD, STATE_BLOCK_SIZE, STATE_SPARE_AT, inRun, ownLayout } from './layout.js';
 import { NanRecord } from './nan-record.js';
-import { WASM_INTERPRETER_STATICS_AT } from '../interp-wasm.js';
 import { CallStack } from './state-places.js';
 
 test('the state page\'s occupants lie apart, the word of a run\'s top past the deepest call', ()=>{
@@ -44,8 +43,8 @@ test('the state page\'s occupants lie apart, the word of a run\'s top past the d
             `${before} (${at}+${size}) runs into ${occupants[i][0]} at ${occupants[i][1]}`);
     }
     const [last, at, size] = occupants[occupants.length - 1];
-    assert.ok(at + size <= WASM_INTERPRETER_STATICS_AT,
-        `${last} runs into the wasm interpreter's statics`);
+    assert.ok(at + size <= STATE_SPARE_AT,
+        `${last} runs into the host's part of the page`);
 });
 
 test('both state layouts leave the Cellar wait count clear of the call stack', ()=>{

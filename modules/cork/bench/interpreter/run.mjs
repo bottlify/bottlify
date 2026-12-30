@@ -8,12 +8,12 @@
 /**
  * The interpreter alone over the programs of `bench/micro`: how long an instruction takes it, and
  * what each program leaves - its instructions, its registers and a digest of its memory, by which
- * the gate of the interpreter in Rust holds it to the one in C (`interp-rust.itest.js`).
+ * its gate holds it to the one in C (`interp-c.itest.js`).
  *
  *   node modules/cork/bench/interpreter/run.mjs [--bits 64] [--repeats 3] [--only lua] [--json]
- *       [--memory64] [--against rust]
+ *       [--memory64] [--against c]
  *
- * `--against rust` runs it over the interpreter in Rust too, the two by turns in processes of their
+ * `--against c` runs it over the interpreter in C too, the two by turns in processes of their
  * own, `--repeats` of each, and prints how they compare. A program much of which the interpreter
  * leaves to JavaScript says little of its speed: the share is printed.
  */
@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { blockState, interpret } from '../../src/interp.js';
 import { blockState64, interpret64 } from '../../src/interp64.js';
-import { WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter,
+import { WASM_INTERPRETER_AREA, WasmExit, createWasmInterpreter,
     loadInterpreter } from '../../src/interp-wasm.js';
 import { ownLayout, pagesFor, tablesSize } from '../../src/runtime/layout.js';
 import { createPageTable } from '../../src/runtime/pages.js';
@@ -63,7 +63,7 @@ function measured(){
         : new WebAssembly.Memory({ initial: pages, maximum: pages });
     createPageTable(memory, layout);
     const tier = createWasmInterpreter({ memory, layout, area: layout.tables + tablesSize(layout),
-        statics: layout.regs + WASM_INTERPRETER_STATICS_AT,
+
         // Past what the counts tell only at its powers: a program is run to its end.
         hotThreshold: 255, trapPort: 0xb077, parkBase: 0x100000 });
     if (tier === null)
@@ -160,22 +160,22 @@ if (values.against === undefined)
         }
     }
 }
-else if (values.against === 'rust')
+else if (values.against === 'c')
 {
-    const preload = new URL('../../src/testing/rust-builds.preload.js', import.meta.url).href;
+    const preload = new URL('../../src/testing/c-builds.preload.js', import.meta.url).href;
     /** @type {Ran[][]} */
     const both = [[], []];
     for (let round = 0; round < repeats; round++)
     {
-        for (const [k, all] of [elsewhere(), elsewhere('--import', preload)].entries())
+        for (const [k, all] of [elsewhere('--import', preload), elsewhere()].entries())
         {
             all.forEach((one, i)=>(both[k][i] ??= { ...one, times: [] }).times.push(...one.times));
         }
     }
-    const [ours, rust] = both;
+    const [inC, rust] = both;
     /** @type {number[]} */
     const ratios = [];
-    for (const [k, own] of ours.entries())
+    for (const [k, own] of inC.entries())
     {
         const its = rust[k];
         const [a, b] = [median(own.times), median(its.times)];
@@ -191,5 +191,5 @@ else if (values.against === 'rust')
 }
 else
 {
-    throw new Error(`--against ${values.against}: only rust is known`);
+    throw new Error(`--against ${values.against}: only c is known`);
 }

@@ -5,23 +5,24 @@
  */
 
 /**
- * The interpreter tier in wasm, over cork's own memory: `interp-wasm.c`, built
- * by `scripts/build-interp-wasm.mjs` into `interp-wasm.bytes.js`.
+ * The interpreter tier in wasm, over cork's own memory: `emit-rust/run.rs`, built by
+ * `scripts/build-emit-rust.mjs` into `interp-run.bytes.js` and those beside it.
  *
- * It runs instructions straight from guest memory, decoded as they are met, with the flags kept
- * lazy, x87 and SSE as `ir-x87.js` and `ir-simd.js` model them. Records and closures made of code
- * run a handful of times, and their garbage, were most of what it cost in JavaScript (`interp.js`,
- * the reference it is tested against). What it has no code for `run` answers as
- * `WasmExit.UNSUPPORTED`, eip at the instruction, nothing of it run.
+ * It runs instructions from guest memory, each read by the translator's decoder and kept as a
+ * record that is compared with its bytes at every step, with the flags kept lazy, x87 and SSE as
+ * `ir-x87.js` and `ir-simd.js` model them. Records and closures made of code run a handful of
+ * times, and their garbage, were most of what it cost in JavaScript (`interp.js`, the reference it
+ * is tested against). What it has no code for `run` answers as `WasmExit.UNSUPPORTED`, eip at the
+ * instruction, nothing of it run.
  *
  * It keeps the counts of hot starts and the ring of recent ones past the tables
  * (`WASM_INTERPRETER_AREA` bytes), and looks a jump's target up in the entry hash translated code
  * probes: a start with a region leaves the run.
  *
- * Over a 64-bit layout it is the same source built with LONG defined, whose reference is `ir64.js`.
- * Over a space past 4 GiB (`spaceLayout`) SPACE is defined too: an address is a quadword whole, its
- * frame found by it, and code is known to the hash, the counts and the ring by its offset in the
- * code block, as the translator knows it.
+ * Over a 64-bit layout it is the same source built for long mode, whose reference is `ir64.js`.
+ * Over a space past 4 GiB (`spaceLayout`) an address is a quadword whole, its frame found by it,
+ * and code is known to the hash, the counts and the ring by its offset in the code block, as the
+ * translator knows it.
  */
 
 import { bufferReaching } from '@bottlify/cellar';
@@ -34,7 +35,7 @@ import { CallStack } from './runtime/state-places.js';
 import { BUILDS, OWN_BYTES, placesOf } from './interp-builds.js';
 import { INSTRUCTION_READER_BYTES, loadInstructionReader } from './instruction-reader.js';
 
-/** How a run of the tier ended. `interp-wasm.c` has the same numbers. */
+/** How a run of the tier ended. `run_machine.rs` has the same numbers. */
 export const WasmExit = Object.freeze({
     /** The budget is spent. */
     BUDGET: 1,
@@ -59,7 +60,7 @@ export const WasmExit = Object.freeze({
     STEP: 9,
 });
 
-/** `faultKind`'s of an access that would write: FAULT_WRITES in `interp-wasm.c`. */
+/** `faultKind`'s of an access that would write: of `run_machine.rs`. */
 const FAULT_WRITES = 2;
 
 /** Hot-count slots: a byte for every four bytes of four megabytes of code, wrapping there. A
@@ -76,14 +77,6 @@ export const INSTRUCTION_READER_AT = HOT_SLOTS + RING_STARTS * 4 + 16;
 const OWN_AT = INSTRUCTION_READER_AT + INSTRUCTION_READER_BYTES;
 /** Bytes the tier keeps past the tables. */
 export const WASM_INTERPRETER_AREA = OWN_AT + OWN_BYTES;
-/** Bytes an executor keeps for an instance's data and stack, its statics: the module is
- * position-independent, so each executor's instance has its own (the build fails past it). */
-export const WASM_INTERPRETER_STATICS = 12288;
-/** Where they lie from an executor's state block: in the page it keeps below guest RAM. */
-export const WASM_INTERPRETER_STATICS_AT = 4096;
-/** Of them, the stack's, below the top. */
-export const WASM_INTERPRETER_STACK = 8192;
-
 /** The transcendentals the module imports: the host's, as the JavaScript
  * interpreter's and translated code's are, so every tier computes the same. */
 const HOST_MATH = Object.freeze({
@@ -193,13 +186,12 @@ function wasmModule(key, shared, build){
  *
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
- *     area: number, statics: number, hotThreshold: number, trapPort?: number,
+ *     area: number, hotThreshold: number, trapPort?: number,
  *     parkBase: number, atomic?: boolean, lowHash?: number,
  *     bring?: (frame: number, code: number) => boolean, rdtsc?: (budget: number) => void,
  *     ports?: Pick<NonNullable<import('./ir.js').EvalState['ports']>, 'read' | 'write'>,
  *     playing?: () => number | undefined }} options
- *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; statics: where the
- *     instance's `WASM_INTERPRETER_STATICS` bytes, its data and stack, lie; parkBase: the
+ *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out;
  *     atomic: the engine's `atomic`, a locked instruction's store made one step with its read;
  *     lowHash: over a space whose code block is past 4 GiB, the entry hash of the
@@ -212,7 +204,7 @@ function wasmModule(key, shared, build){
  *     not the layout's own
  * @returns {WasmInterpreter | null}
  */
-export function createWasmInterpreter({ memory, layout, area, statics, hotThreshold,
+export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     trapPort, parkBase, atomic = false, lowHash = 0, bring = ()=>false,
     rdtsc = ()=>{}, ports, playing = ()=>undefined })
 {
@@ -226,8 +218,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
     const pointer = (at, mutable = false)=>new WebAssembly.Global(
         { value: m64 ? 'i64' : 'i32', mutable }, place(at));
     if (layout.fsBase < 0
-        || area + WASM_INTERPRETER_AREA > memory.buffer.byteLength
-        || statics + WASM_INTERPRETER_STATICS > memory.buffer.byteLength)
+        || area + WASM_INTERPRETER_AREA > memory.buffer.byteLength)
     {
         return null;
     }
@@ -266,8 +257,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         }
     };
     const instantiate = ()=>{
-        const { data, stack, records, count } = placesOf(area + OWN_AT,
-            { from: statics, to: statics + WASM_INTERPRETER_STATICS });
+        const { data, stack, records, count } = placesOf(area + OWN_AT);
         const exports = /** @type {any} */ (new WebAssembly.Instance(wasmModule(key, shared, build), {
             env: {
                 memory, ...HOST_MATH,

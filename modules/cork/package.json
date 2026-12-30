@@ -38,7 +38,8 @@
     "!src/**/*.test.js",
     "!src/**/*.itest.js",
     "!src/**/*.gz",
-    "!src/interp-run*.bytes.js",
+    "!src/interp-wasm.c",
+    "!src/interp-wasm*.bytes.js",
     "bin",
     "CHANGELOG.md",
     "LICENSE"

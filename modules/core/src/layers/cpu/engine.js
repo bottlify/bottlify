@@ -27,8 +27,9 @@
  * 2: `takeWrites`' last argument is the first untested page of a range, not one page's answer;
  * the `rdtsc` import leaves its count in the state page and gives nothing back.
  * 3: `takeWrites` is asked of pages, the first and the last, not of bytes.
+ * 4: the interpreter takes no `statics`; `STATE_SPARE_AT` and `STATE_HELD` are the state page's.
  */
-export const ENGINE_CONTRACT = 3;
+export const ENGINE_CONTRACT = 4;
 
 /**
  * Why an engine module cannot run here, or null when it can.

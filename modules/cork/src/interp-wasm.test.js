@@ -15,18 +15,16 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { Fault, Unsupported, blockState, interpret } from './interp.js';
 import {
-    HOT_SLOTS, INSTRUCTION_READER_AT, WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit,
+    HOT_SLOTS, INSTRUCTION_READER_AT, WASM_INTERPRETER_AREA, WasmExit,
     createWasmInterpreter,
 } from './interp-wasm.js';
-import { SOURCE_SHA256 } from './interp-wasm.bytes.js';
-import { SOURCE_SHA256 as SOURCE_SHA256_LONG } from './interp-wasm64.bytes.js';
-import { SOURCE_SHA256 as SOURCE_SHA256_SPACE } from './interp-wasm-space.bytes.js';
-import { SOURCE_SHA256 as SOURCE_SHA256_M64 } from './interp-wasm-m64.bytes.js';
-import { SOURCE_SHA256 as SOURCE_SHA256_SPACE_M64 } from './interp-wasm-space-m64.bytes.js';
+import { digestOf } from '../scripts/build-emit-rust.mjs';
+import { SOURCE_SHA256 as NARROW } from './interp-run.bytes.js';
+import { SOURCE_SHA256 as LONG } from './interp-run64.bytes.js';
+import { SOURCE_SHA256 as NARROW_M64 } from './interp-run-m64.bytes.js';
+import { SOURCE_SHA256 as LONG_M64 } from './interp-run64-m64.bytes.js';
 import { PAGE, Tables, executorBytes, executorLayout, ownLayout, pagesFor, tablesSize, HASH_NEAR }
     from './runtime/layout.js';
 import { PageFlag, createPageTable } from './runtime/pages.js';
@@ -40,16 +38,10 @@ const STACK = 0x20000;
 const ARITH = 0x8d5;
 const TRAP_PORT = 0xb077;
 
-test('the module is built from the source beside it', ()=>{
-    // Line ends as the repository keeps them: a checkout made before
-    // .gitattributes pinned them may still hold CRLF, which the compiler ignores.
-    const source = readFileSync(new URL('./interp-wasm.c', import.meta.url), 'utf8')
-        .replaceAll('\r\n', '\n');
-    const digest = createHash('sha256').update(source).digest('hex');
-    for (const built of [SOURCE_SHA256, SOURCE_SHA256_LONG, SOURCE_SHA256_SPACE, SOURCE_SHA256_M64,
-        SOURCE_SHA256_SPACE_M64])
+test('the interpreter is built from the sources beside it', ()=>{
+    for (const built of [NARROW, LONG, NARROW_M64, LONG_M64])
     {
-        assert.equal(digest, built, 'interp-wasm.c changed: run scripts/build-interp-wasm.mjs');
+        assert.equal(built, digestOf(), 'emit-rust/ changed: run scripts/build-emit-rust.mjs');
     }
 });
 
@@ -61,7 +53,7 @@ function machine(){
     const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
     const table = createPageTable(memory, layout);
     const tier = createWasmInterpreter({ memory, layout,
-        statics: WASM_INTERPRETER_STATICS_AT, area, hotThreshold: 2,
+        area, hotThreshold: 2,
         trapPort: TRAP_PORT, parkBase: 0x100000 });
     assert.ok(tier, 'the tier runs over cork\'s own layout');
     const bytes = new Uint8Array(memory.buffer);
@@ -77,23 +69,20 @@ function machine(){
 function executors(){
     const own = ownLayout({ ramSize: RAM, hashSlots: 1 << 16 });
     const first = pagesFor(own, tablesSize(own) + WASM_INTERPRETER_AREA);
-    const base = first * PAGE;
-    const second = executorLayout(own, base);
+    const second = executorLayout(own, first * PAGE);
     const pages = first + Math.ceil((executorBytes(own) + WASM_INTERPRETER_AREA) / PAGE);
     const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
     const bytes = new Uint8Array(memory.buffer);
     const view = new DataView(memory.buffer);
     // The second's program, data and stack in another 64 KiB of RAM: a program
     // changes the data's pointer by its bh alone, which keeps it in its own.
-    return [[own, 0, 0], [second, base, 0x40000]].map(([layout, stateBase, off])=>{
-        const at = /** @type {import('../../core/src/layers/cpu/engine.js').StateLayout} */ (layout);
+    return [{ at: own, off: 0 }, { at: second, off: 0x40000 }].map(({ at, off })=>{
         const area = at.tables + tablesSize(at);
         const tier = createWasmInterpreter({ memory, layout: at, area, hotThreshold: 2,
-            statics: /** @type {number} */ (stateBase) + WASM_INTERPRETER_STATICS_AT,
             trapPort: TRAP_PORT, parkBase: 0x100000 });
         assert.ok(tier);
         return { layout: at, memory, table: createPageTable(memory, at), tier, bytes, view, area,
-            off: /** @type {number} */ (off) };
+            off };
     });
 }
 
@@ -584,7 +573,7 @@ test('the trap port leaves after the write with the value, another port is writt
     /** @type {number[][]} */
     const written = [];
     const tier = createWasmInterpreter({ memory: m.memory, layout: m.layout, area: m.area,
-        statics: WASM_INTERPRETER_STATICS_AT, hotThreshold: 2, trapPort: TRAP_PORT,
+        hotThreshold: 2, trapPort: TRAP_PORT,
         parkBase: 0x100000, ports: { read: ()=>7,
             write: (port, size, value)=>void written.push([port, size, value]) } });
     assert.ok(tier);
@@ -679,7 +668,7 @@ test('a warm interpreter shares the exact executable build without decoding it a
         const url = new URL('./interp-wasm.js?other-opening', import.meta.url);
         const other = await import(url.href);
         const open = ()=>other.createWasmInterpreter({ memory: m.memory, layout: m.layout,
-            statics: WASM_INTERPRETER_STATICS_AT, area: m.area, hotThreshold: 2,
+            area: m.area, hotThreshold: 2,
             trapPort: TRAP_PORT, parkBase: 0x100000 });
         await other.loadInterpreter({ bits: 64 });
         assert.throws(open, /the interpreter's build '32' is not loaded/);
@@ -705,7 +694,7 @@ test('a build a peer hands over compiled is not loaded', async()=>{
     const other = await import(url.href);
     await other.loadInterpreter({ bits: 32 }, seed);
     const open = ()=>other.createWasmInterpreter({ memory: m.memory, layout: m.layout,
-        statics: WASM_INTERPRETER_STATICS_AT, area: m.area, hotThreshold: 2,
+        area: m.area, hotThreshold: 2,
         trapPort: TRAP_PORT, parkBase: 0x100000 });
     assert.throws(()=>open().entry(), /handed over compiled and never taken/);
     const peer = open();
@@ -716,35 +705,6 @@ test('a build a peer hands over compiled is not loaded', async()=>{
     const third = await import(new URL('./interp-wasm.js?refused', import.meta.url).href);
     await third.loadInterpreter({ bits: 64 }, seed);
     assert.throws(()=>third.createWasmInterpreter({ memory: m.memory, layout: m.layout,
-        statics: WASM_INTERPRETER_STATICS_AT, area: m.area, hotThreshold: 2,
+        area: m.area, hotThreshold: 2,
         trapPort: TRAP_PORT, parkBase: 0x100000 }), /build '32' is not loaded/);
-});
-
-/**
- * The lines of the source that read the instruction's bytes past an access to memory, within one
- * case or function.
- * @param {string} source
- */
-function lateReads(source){
-    const access = /\b(LOAD_\w+|STORE_\w+|X_READ|X_WRITE|READ\w*|WRITE\w*|guest\w+|setGuest\w+)\(/;
-    let accessed = false;
-    return source.replace(/\/\*[\s\S]*?\*\//g, all=>all.replace(/[^\n]/g, ' ')).split('\n')
-        .filter(line=>{
-            // The cases of an opcode, and those of the two-byte map within one.
-            accessed &&= !/^( {0,12}(case|default)\b|static |#define |\})/.test(line);
-            const read = line.search(/\bp\[/);
-            const at = line.search(access);
-            const late = read >= 0 && (accessed || at >= 0 && at < read);
-            accessed ||= at >= 0;
-            return late;
-        });
-}
-
-test('an instruction\'s bytes are all read before its first access to memory', ()=>{
-    // An access may bring its page back while the code's own is put out: no run of one thread
-    // shows it, the check before each access taking a page away for closed.
-    assert.equal(lateReads('case 1:\n    LOAD_W(b, 16);\n    imm = p[len];').length, 1);
-    assert.deepEqual(lateReads('case 1:\n    LOAD_W(b, 16);\ncase 2:\n    imm = p[len];'), []);
-    const source = readFileSync(new URL('./interp-wasm.c', import.meta.url), 'utf8');
-    assert.deepEqual(lateReads(source), []);
 });

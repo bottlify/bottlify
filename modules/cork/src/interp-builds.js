@@ -6,28 +6,40 @@
 
 /**
  * The interpreter's modules, and where an instance of one keeps what is its own: apart from
- * `interp-wasm.js`, which hands any of them the machine, so that the tests run the same tier over
- * other modules (`testing/rust-builds.js`).
+ * `interp-wasm.js`, which hands any of them the machine, so that the gate runs the same tier over
+ * the one in C (`testing/c-builds.js`).
  */
+
+// Long mode's is one, over a space past 4 GiB or not.
+const long = ()=>import('./interp-run64.bytes.js');
 
 /** The builds, by name, each in a file of its own: a process runs one of them. */
 export const BUILDS = {
-    '32': ()=>import('./interp-wasm.bytes.js'), '64': ()=>import('./interp-wasm64.bytes.js'),
-    space: ()=>import('./interp-wasm-space.bytes.js'),
-    // A memory64's (MEMORY64, wasm64): its places i64.
-    '32m64': ()=>import('./interp-wasm-m64.bytes.js'),
-    spaceM64: ()=>import('./interp-wasm-space-m64.bytes.js'),
+    '32': ()=>import('./interp-run.bytes.js'), '64': long, space: long,
+    // A memory64's (wasm64): its places i64.
+    '32m64': ()=>import('./interp-run-m64.bytes.js'),
+    spaceM64: ()=>import('./interp-run64-m64.bytes.js'),
 };
 
+/** The instructions an instance keeps read, a power of two of them, and the most one takes. */
+const RECORDS = 1 << 14;
+const RECORD_BYTES = 48;
+/** Its data and its stack: a build fails past the first. */
+const DATA_BYTES = 32 << 10;
+const STACK_BYTES = 16 << 10;
+
 /** Bytes an instance keeps in the tier's area, past the counts. */
-export const OWN_BYTES = 0;
+export const OWN_BYTES = RECORDS * RECORD_BYTES + DATA_BYTES + STACK_BYTES + 64;
 
 /**
  * Where an instance's data begins and its stack ends; where it keeps the instructions it has read,
  * and how many, for a module that does.
  *
  * @param {number} own  its `OWN_BYTES`
- * @param {{ from: number, to: number }} statics  what an executor keeps for it by its state block
  * @returns {{ data: number, stack: number, records?: number, count?: number }}
  */
-export const placesOf = (own, statics)=>({ data: statics.from, stack: statics.to });
+export const placesOf = own=>{
+    const data = Math.ceil(own / 64) * 64;
+    const stack = data + DATA_BYTES + STACK_BYTES;
+    return { data, stack, records: stack, count: RECORDS };
+};

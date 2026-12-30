@@ -272,7 +272,9 @@ for the access keeps testing one window for several (`closedReached`).
   other executors run threads, a solo turn comes only where their calls interrupt the process's
   slice.
 - **One interpreter.** What is not translated yet runs on the interpreter in wasm
-  (`interp-wasm.c`), from the first instruction. The one in JavaScript is the reference it is tested
+  (`emit-rust/run.rs`), from the first instruction: each is read by the translator's decoder, kept as
+  a record in a table of the run's memory and compared with its bytes at every step, so a store into
+  code drops none. The one in JavaScript is the reference it is tested
   against, form by form (`interp-wasm-forms.test.js`), and a debug run's write trace; an engine
   entry without an emitter in JavaScript (`index-rust.js`) does not load it.
 - **Memory and self-modifying code.** Every access goes through the frame table
@@ -511,6 +513,6 @@ indivisible access each, as at 32 bits). A run whose first program is 64-bit, or
 What the Windows layer has at 64 bits is in [the limits](../core/limits/README.md#programs).
 
 Where to look in the code: [`cork/src/decode/`](../../modules/cork/src/decode/), [`cork/src/region.js`](../../modules/cork/src/region.js), [`cork/src/emit/`](../../modules/cork/src/emit/),
-[`cork/src/wasm/`](../../modules/cork/src/wasm/), [`cork/src/runtime/`](../../modules/cork/src/runtime/), [`cork/src/interp.js`](../../modules/cork/src/interp.js), [`cork/src/interp-wasm.c`](../../modules/cork/src/interp-wasm.c); the engine
+[`cork/src/wasm/`](../../modules/cork/src/wasm/), [`cork/src/runtime/`](../../modules/cork/src/runtime/), [`cork/src/interp.js`](../../modules/cork/src/interp.js), [`cork/src/emit-rust/run.rs`](../../modules/cork/src/emit-rust/run.rs); the engine
 glue is [`core/src/layers/cpu/internal/cork-host.js`](../../modules/core/src/layers/cpu/internal/cork-host.js). Where cork goes next is
 [`roadmap/x64.md`](../../roadmap/x64.md).

@@ -20,11 +20,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { interpret64 } from './interp64.js';
 import { HOT_SLOTS, WasmExit } from './interp-wasm.js';
-import { SOURCE_SHA256 } from './interp-wasm-space.bytes.js';
 import { Tables, codeRangesAt, pageFlagsAt } from './runtime/layout.js';
 import { PageFlag, createPageTable } from './runtime/pages.js';
 import {
@@ -89,13 +86,6 @@ function judged(cases, budget, place){
         `${JSON.stringify(place)}, budget ${budget}: ${failures.length} differences`);
     return { exits, stats: /** @type {{ tier: number, handed: number }} */ (stats) };
 }
-
-test('the module is built from the source beside it', ()=>{
-    const source = readFileSync(new URL('./interp-wasm.c', import.meta.url), 'utf8')
-        .replaceAll('\r\n', '\n');
-    assert.equal(createHash('sha256').update(source).digest('hex'), SOURCE_SHA256,
-        'interp-wasm.c changed: run scripts/build-interp-wasm.mjs');
-});
 
 for (const place of PLACES)
 {

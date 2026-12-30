@@ -19,7 +19,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { blockState, interpret } from './interp.js';
 import { blockState64, interpret64 } from './interp64.js';
 import {
-    WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter,
+    WASM_INTERPRETER_AREA, WasmExit, createWasmInterpreter,
     loadInterpreter,
 } from './interp-wasm.js';
 import { PAGE, executorBytes, executorLayout, ownLayout, pagesFor, tablesSize }
@@ -45,11 +45,10 @@ function machine(bits, given){
     const pages = first + Math.ceil((executorBytes(own) + WASM_INTERPRETER_AREA) / PAGE);
     const memory = given
         ?? new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
-    const sides = [{ layout: own, base: 0 }, { layout: executorLayout(own, first * PAGE),
-        base: first * PAGE }].map(({ layout, base })=>{
+    const sides = [own, executorLayout(own, first * PAGE)].map(layout=>{
         const table = createPageTable(memory, layout);
         const tier = createWasmInterpreter({ memory, layout, atomic: true, hotThreshold: 2,
-            area: layout.tables + tablesSize(layout), statics: base + WASM_INTERPRETER_STATICS_AT,
+            area: layout.tables + tablesSize(layout),
             trapPort: 0xb077, parkBase: 0x100000 });
         assert.ok(tier);
         // The JavaScript interpreter's, which keeps the 32-bit code it met decoded.
@@ -221,7 +220,7 @@ if (isMainThread)
             /** @type {number[]} */
             const told = [];
             const tier = createWasmInterpreter({ memory: m.memory, layout, hotThreshold: 2,
-                area: layout.tables + tablesSize(layout), statics: WASM_INTERPRETER_STATICS_AT,
+                area: layout.tables + tablesSize(layout),
                 trapPort: 0xb077, parkBase: 0x100000, rdtsc: budget=>{
                     told.push(budget);
                     m.view.setFloat64(layout.tsc, 0x12_3456_789a, true);

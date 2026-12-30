@@ -38,11 +38,11 @@ before it, which a program pays too.
 ## The interpreter alone
 
 [`interpreter/run.mjs`](interpreter/run.mjs) runs the programs of [`micro/`](micro/) on the
-interpreter without the translator: nanoseconds an instruction, and with `--against rust` the one in
-C and the one in Rust by turns, with what each program left compared:
+interpreter without the translator: nanoseconds an instruction, and with `--against c` the one in
+C it took the place of by turns, with what each program left compared:
 
-    node modules/cork/bench/interpreter/run.mjs --against rust
-    node modules/cork/bench/interpreter/run.mjs --against rust --bits 64
+    node modules/cork/bench/interpreter/run.mjs --against c
+    node modules/cork/bench/interpreter/run.mjs --against c --bits 64
 
 ## In the browser
 

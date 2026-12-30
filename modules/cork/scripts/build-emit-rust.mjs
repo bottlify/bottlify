@@ -632,8 +632,7 @@ const FLAGS = ['-C', 'target-feature=+bulk-memory,+mutable-globals',
     '-C', 'link-arg=--import-memory',
     // The same bytes wherever the tree lies.
     `--remap-path-prefix=${fileURLToPath(SOURCES)}=`];
-/** The roots: the translator's, that of the threads that run a program, and the interpreter's,
- * which is outside the product until it runs all that the one in C does (`roadmap/cork-rust.md`). */
+/** The roots: the translator's, that of the threads that run a program, and the interpreter's. */
 const [LIBRARY, INTERPRETER, RUN] = ['lib.rs', 'interp.rs', 'run.rs'].map(name=>
     fileURLToPath(new URL(name, SOURCES)));
 
