@@ -57,16 +57,22 @@ export const LONG_CALL_CODE = Object.freeze([
 ]);
 
 
+/** What lies under a routine's arguments: on top of the stack once it returned as it should. */
+const STACK_MARK = 0xdcbaabcd;
 /**
- * What a 32-bit routine a call goes on in returns to: the caller's registers and stack as they
- * were, whatever the routine did to them, and the call's own return. A window procedure
- * declared the wrong way leaves its arguments on the stack, and Windows forgives it so.
+ * What a 32-bit routine a call goes on in returns to: the caller's registers and the call's own
+ * return. Where the mark is on top the stack is right, whatever became of EBP; where it is not - a
+ * window procedure declared the wrong way leaves its arguments - EBP finds it. Windows forgives
+ * either, and neither forgives both.
  *
- * `lea esp, [ebp-12]; pop ebx; pop esi; pop edi; pop ebp; ret cleanup`.
+ * `cmp [esp], STACK_MARK; jne off; add esp, 4; jmp on; off: lea esp, [ebp-12]; on: pop ebx;
+ * pop esi; pop edi; pop ebp; ret cleanup`.
  *
  * @param {number} cleanup
  */
-const leaveCode = cleanup=>Uint8Array.of(0x8d, 0x65, 0xf4, 0x5b, 0x5e, 0x5f, 0x5d,
+const leaveCode = cleanup=>Uint8Array.of(0x81, 0x3c, 0x24, STACK_MARK & 0xff,
+    STACK_MARK >>> 8 & 0xff, STACK_MARK >>> 16 & 0xff, STACK_MARK >>> 24, 0x75, 0x05,
+    0x83, 0xc4, 0x04, 0xeb, 0x03, 0x8d, 0x65, 0xf4, 0x5b, 0x5e, 0x5f, 0x5d,
     0xc2, cleanup & 0xff, cleanup >> 8);
 /** The registers a 32-bit routine is to keep, and Windows' callers of one give back where it did
  * not: from the highest of `leaveCode`'s. */
@@ -658,6 +664,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                 memory.writeU32(at -= 4, cpu.readReg32(name) >>> 0);
             }
             cpu.writeReg32('ebp', stack - 4);
+            memory.writeU32(at -= 4, STACK_MARK);
             for (let index = args.length - 1; index >= 0; index--)
             {
                 memory.writeU32(at -= 4, Number(args[index]) >>> 0);

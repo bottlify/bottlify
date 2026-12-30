@@ -9,10 +9,10 @@
  * (`bridge.goOn`), or, with `driveGuestCalls` off, is a guest call the host waits for. Random
  * programs of messages sent, dispatched and passed on say the same down both roads: what each
  * procedure was handed and in what order, what each call answered, and the caller's registers
- * and stack after it. Among the windows one whose procedure spoils those, which Windows
- * forgives, one that destroys itself in its procedure, one whose procedure is left by longjmp,
- * two that raise an exception - one goes on after it, one is left from the handler - and one
- * of another thread, whose procedure asks who sent, sends on and replies early.
+ * and stack after it. Among the windows two whose procedures spoil those, one the stack and one
+ * EBP, which Windows forgives, one that destroys itself in its procedure, one whose procedure is
+ * left by longjmp, two that raise an exception - one goes on after it, one is left from the
+ * handler - and one of another thread, whose procedure asks who sent, sends on and replies early.
  */
 
 import { test } from 'node:test';
@@ -78,7 +78,7 @@ const program = (bits, seed)=>{
     const long = bits === 64;
     const next = random(seed);
     const windows = ['inner', 'outer', 'closer', 'jumper', 'raiser', 'thrower',
-        ...long ? [] : ['spoiler']];
+        ...long ? [] : ['spoiler', 'framer']];
     const all = [...windows, 'near', 'far'];
     return callProgram({ bits, room: 0x3000,
         imports: { 'USER32.dll': ['RegisterClassA', 'CreateWindowExA', 'SendMessageA',
@@ -173,6 +173,12 @@ const program = (bits, seed)=>{
                 p.call('DispatchMessageA', p.at('taken'));
                 p.bytes.push(0xe9);
                 p.bytes.push(...le(loop - p.bytes.length - 4, 4)); // jmp loop
+            } },
+            // Its stack is right, and EBP is not: the other way about from the next.
+            framer: { count: 4, then: p=>{
+                handed(p);
+                p.bytes.push(0x31, 0xed, 0x31, 0xdb); // xor ebp, ebp; xor ebx, ebx
+                answers(p, 25);
             } },
             // Leaves its arguments and spoils what it should have kept.
             spoiler: { count: 4, then: p=>{
