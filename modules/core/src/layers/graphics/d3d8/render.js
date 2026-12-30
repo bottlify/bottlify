@@ -2866,6 +2866,7 @@ function depthBiasOf(model, depthFormat, topology, diverge){
  *     Whether the target's Direct3D format has an alpha channel at all.
  * @param {(string | null)[]} [shape.extraFormats]  The GPU formats of the
  *     targets bound past the first (`formatsOf`), null where none is.
+ * @param {boolean} [shape.noPrimary]  No fragment output at location zero.
  * @param {readonly number[]} [shape.writtenTargets]  The targets past the
  *     first the stage writes (a pixel shader's oC1 to oC3); one it does not
  *     write is left as it is.
@@ -2935,7 +2936,7 @@ export function pipelineStateOf(model, shape){
         // targets do not exist, so the channel the program was told is absent
         // is physically there -- and a blend that touches it decides how
         // opaque the presented frame is, which nothing in the picture explains.
-        colorWrite: rs('COLORWRITEENABLE')
+        colorWrite: shape.noPrimary ? 0 : rs('COLORWRITEENABLE')
             & (shape.targetHasAlpha === false ? ~COLORWRITEENABLE_ALPHA : ~0),
         ...(shape.extraFormats ? { extraTargets: shape.extraFormats.map((format, index)=>(format
             ? { format, colorWrite: shape.writtenTargets?.includes(index + 1)
@@ -8902,6 +8903,7 @@ export function createRenderer(options){
                 diverge: stateDiverge,
                 fvf: 0, topology, ...formatsOf(model), stages: [], lighting: null,
                 fog: fogApplied, clipping: !transformed, clipDistances,
+                noPrimary: pixel.noPrimary,
                 ...(pixel.targets ? { writtenTargets: pixel.targets } : {}),
             }),
             vertexShader: program.vertex ? program.vertexId : -1,
