@@ -166,8 +166,8 @@ test('a guest calls a system export above 4 GiB through GetProcAddress', async t
     const program = buildExe({
         bits: 64, codeSize: 0x100,
         imports: { 'KERNEL32.dll': ['LoadLibraryExA', 'GetProcAddress', 'ExitProcess'] },
-        data: { path: ascii(CLIENT), name: ascii('CreateInterface'), version: ascii('SteamClient020'),
-            address: new Array(8).fill(0) },
+        data: { path: ascii(CLIENT), name: ascii('CreateInterface'),
+            version: ascii('SteamClient020'), address: new Array(8).fill(0) },
         code: ({ iat, at, code })=>{
             saved = at('address');
             /** @type {number[]} */

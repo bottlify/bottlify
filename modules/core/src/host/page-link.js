@@ -83,7 +83,8 @@ function prepare(value, memory, depth){
         {
             // null denotes a page that must not see the guest's backing store.
             // Cellar refuses views outside its mapping. Snapshot just these bytes.
-            return memory === null && value.buffer instanceof SharedArrayBuffer
+            return memory === null && typeof SharedArrayBuffer === 'function'
+                && value.buffer instanceof SharedArrayBuffer
                 ? value.slice() : value;
         }
         if (!(value instanceof DataView))

@@ -1251,7 +1251,8 @@ function createQuartz(host){
         ShouldOperationContinue: ()=>S_FALSE,
     };
 
-    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
+    /** @type {Record<string, (graph: FilterGraphState, args: number[],
+     *     self?: any) => number | Promise<number>>} */
     const mediaControl = {
         /** HRESULT Run(void) */
         Run: graph=>run(graph),

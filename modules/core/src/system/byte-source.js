@@ -157,15 +157,6 @@ export function putBytes(into, at, source, from = 0, length = source.byteLength 
             // of its buffers each view was made over.
             copies.within++;
         }
-        else if (into.buffer instanceof ArrayBuffer && typeof SharedArrayBuffer === 'function'
-            && source.buffer instanceof SharedArrayBuffer && from >= 0 && at >= 0
-            && at + size <= into.byteLength && Number.isInteger(from) && Number.isInteger(at)
-            && Number.isInteger(size))
-        {
-            // The graphics mirror has its own memory. These buffers cannot overlap.
-            copySharedPart(into, at, source, from, size);
-            copies.direct++;
-        }
         else
         {
             writeRange(into, at, source.subarray(from, from + size));
@@ -174,64 +165,14 @@ export function putBytes(into, at, source, from = 0, length = source.byteLength 
     }
 }
 
-/** One word view per backing buffer, including a new one after a memory grow.
- * @type {WeakMap<ArrayBufferLike, Uint32Array>} */
-const words = new WeakMap();
-
-/** @param {ArrayBufferLike} buffer */
-function wordsOf(buffer){
-    let view = words.get(buffer);
-    const length = Math.floor(buffer.byteLength / 4);
-    if (!view || view.length !== length)
-    {
-        view = new Uint32Array(buffer, 0, length);
-        words.set(buffer, view);
-    }
-    return view;
-}
-
-/**
- * Copy between disjoint buffers. Both views use native byte order, including for
- * float bit patterns. Keep offsets above 4 GiB intact in a memory64 run.
- * @param {Uint8Array} into @param {number} at @param {Uint8Array} source
- * @param {number} from @param {number} size
- */
-function copySharedPart(into, at, source, from, size){
-    const to = into.byteOffset + at;
-    const start = source.byteOffset + from;
-    let done = 0;
-    if (((to | start) & 3) === 0)
-    {
-        const input = wordsOf(source.buffer);
-        const output = wordsOf(into.buffer);
-        let x = to / 4;
-        let y = start / 4;
-        for (; done + 32 <= size; done += 32, x += 8, y += 8)
-        {
-            output[x] = input[y];
-            output[x + 1] = input[y + 1];
-            output[x + 2] = input[y + 2];
-            output[x + 3] = input[y + 3];
-            output[x + 4] = input[y + 4];
-            output[x + 5] = input[y + 5];
-            output[x + 6] = input[y + 6];
-            output[x + 7] = input[y + 7];
-        }
-    }
-    for (; done < size; done++)
-    {
-        into[at + done] = source[from + done];
-    }
-}
-
-/** The most bytes copied directly before checking whether the buffers share a run. */
+/** The most bytes `putBytes` copies one at a time rather than through a view. */
 const SHORT_COPY = 64;
 
 /**
  * The parts `putBytes` copied past `SHORT_COPY`: within the run's memory both lie in, or
- * directly into private storage, or through a new view of the part.
+ * through a view of the part made for the copy (own bytes, another memory).
  */
-const copies = { within: 0, direct: 0, viewed: 0 };
+const copies = { within: 0, viewed: 0 };
 
 /** What `putBytes` copied each way on this thread, so far. */
 export const copyFigures = ()=>({ ...copies });

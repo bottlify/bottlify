@@ -4340,6 +4340,13 @@ export function createCorkHost(config){
     };
 
     /**
+     * Only the tracing path needs to capture an instruction address.
+     * @param {NonNullable<typeof trace>} active @param {number} at
+     */
+    const traceStore = (active, at)=>active.runAs('wasm',
+        ()=>interpretJs(at, 1, true, false, true));
+
+    /**
      * `interpretRange` on the interpreter in wasm.
      *
      * @param {NonNullable<typeof wasmTier>} tier
@@ -4350,12 +4357,6 @@ export function createCorkHost(config){
         if (!tierInstalled && !translateFirst)
         {
             // Started: an untranslated exit whose target has no region runs
-    /**
-     * Only the tracing path needs to capture an instruction address.
-     * @param {NonNullable<typeof trace>} active @param {number} at
-     */
-    const traceStore = (active, at)=>active.runAs('wasm', ()=>interpretJs(at, 1, true, false, true));
-
             // the tier in place from now on, and goes on at the entry it stops
             // at without coming back here.
             tierInstalled = true;
