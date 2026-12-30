@@ -33,6 +33,31 @@ test('views of a run\'s memory made before and after it grew copy within it', as
     assert.deepEqual(into.subarray(100, 4100), source.subarray(3, 4003));
 });
 
+test('a shared span reaches private graphics storage without slicing or overrunning', t=>{
+    const source = new Uint8Array(new SharedArrayBuffer(2048), 3, 1501);
+    const into = new Uint8Array(new ArrayBuffer(2200), 5, 2001);
+    source.set(Uint8Array.from({ length: source.length }, (_, i)=>i * 43));
+    const slice = t.mock.method(source, 'subarray');
+    for (const from of [0, 1, 2, 3, 4, 17])
+    {
+        for (const at of [0, 1, 2, 3])
+        {
+            for (const size of [65, 127, 128, 130, 1024, 1499])
+            {
+                into.fill(0xa5);
+                const expected = into.slice();
+                expected.set(source.slice(from, from + size), at);
+                putBytes(into, at, source, from, size);
+                assert.deepEqual(into, expected);
+            }
+        }
+    }
+    assert.equal(slice.mock.callCount(), 0);
+    const before = into.slice();
+    assert.throws(()=>putBytes(into, 1950, source, 11, 80), RangeError);
+    assert.deepEqual(into, before);
+});
+
 test('two buffers copy through a view, and a short part byte by byte', ()=>{
     const source = Uint8Array.from({ length: 4096 }, (_, i)=>i * 5);
     const into = new Uint8Array(new SharedArrayBuffer(8192));
