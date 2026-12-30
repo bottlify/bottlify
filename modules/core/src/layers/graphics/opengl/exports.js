@@ -2969,6 +2969,23 @@ export function createOpengl(services){
      */
     const table = {};
     for (const names of Object.values(ARGUMENT_WORDS))
+    // A live context can write a pack buffer at the supplied offset.
+    // Recorded replies and native block copies may both park the caller.
+    if (services.remote)
+    {
+        delete implemented.glGetCompressedTextureImage;
+        delete implemented.glGetCompressedTextureSubImage;
+        swaps.glGetCompressedTexImageARB = ([target, level, out])=>readBack(context=>
+            context.glGetCompressedTexImageARB(target >>> 0, level | 0, wholeAddress(out)),
+            writeAt(out));
+        swaps.glGetCompressedTextureImage = ([texture, level, size, out])=>readBack(context=>
+            context.glGetCompressedTextureImage(texture >>> 0, level | 0, size | 0,
+                wholeAddress(out)), writeAt(out));
+        swaps.glGetCompressedTextureSubImage = a=>readBack(context=>
+            context.glGetCompressedTextureSubImage(a[0] >>> 0, a[1] | 0,
+                { x: a[2] | 0, y: a[3] | 0, z: a[4] | 0, width: a[5] | 0, height: a[6] | 0,
+                    depth: a[7] | 0 }, a[8] | 0, wholeAddress(a[9])), writeAt(a[9]));
+    }
     {
         for (const name of names)
         {
