@@ -158,3 +158,44 @@ test('with the client\'s own file installed, the file is that file and the modul
     assert.equal(new DataView(headers.buffer).getBigUint64(nt + 0x30, true), BigInt(base),
         'ImageBase where it was placed');
 });
+
+test('a guest calls a system export above 4 GiB through GetProcAddress', async t=>{
+    const installed = buildExe({ bits: 64, dll: true, imageBase: 0x138000000, imports: {},
+        exports: [{ name: 'CreateInterface', offset: 0 }], code: ()=>[0x31, 0xc0, 0xc3] });
+    let saved = 0;
+    const program = buildExe({
+        bits: 64, codeSize: 0x100,
+        imports: { 'KERNEL32.dll': ['LoadLibraryExA', 'GetProcAddress', 'ExitProcess'] },
+        data: { path: ascii(CLIENT), name: ascii('CreateInterface'), version: ascii('SteamClient020'),
+            address: new Array(8).fill(0) },
+        code: ({ iat, at, code })=>{
+            saved = at('address');
+            /** @type {number[]} */
+            const bytes = [];
+            /** @param {number[]} op @param {number} to */
+            const rip = (op, to)=>bytes.push(...op,
+                ...u32(to - (code(bytes.length) + op.length + 4)));
+            const call = (/** @type {string} */ name)=>rip([0xff, 0x15], iat(name));
+            bytes.push(0x48, 0x83, 0xec, 0x48);
+            rip([0x48, 0x8d, 0x0d], at('path'));
+            bytes.push(0x31, 0xd2, 0x41, 0xb8, ...u32(8));
+            call('LoadLibraryExA');
+            bytes.push(0x48, 0x89, 0xc1);
+            rip([0x48, 0x8d, 0x15], at('name'));
+            call('GetProcAddress');
+            rip([0x48, 0x89, 0x05], saved);
+            rip([0x48, 0x8d, 0x0d], at('version'));
+            bytes.push(0x31, 0xd2, 0xff, 0xd0); // xor edx, edx; call rax
+            bytes.push(0x48, 0x85, 0xc0, 0x0f, 0x95, 0xc1, 0x0f, 0xb6, 0xc9);
+            call('ExitProcess');
+            return bytes;
+        },
+    });
+    const app = await createApp({ executable: program, cork: { config: { emitRust: 'alone' } },
+        win32: { steam: { steamId: '76561197960287930', accountName: 'test', apps: [480],
+            clientFiles: { 'steamclient64.dll': installed } } } });
+    t.after(()=>app.dispose());
+    const exit = await app.run({ timeoutMs: 50000 });
+    assert.deepEqual([...app.debug.read(saved, 8)], [...u32(0x38001000), ...u32(1)]);
+    assert.equal(exit, 1, 'CreateInterface returned an object');
+});
