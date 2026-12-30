@@ -103,8 +103,10 @@ One scheme for both, in one Rust file each module includes.
 
 1. **Built.** Bytes and calls a frame by kind, counted at the browser's own queue by what the buffer
    may be bound as (`webgpu/ledger.js` `sentByKind`, in the run's report), so neither renderer counts
-   itself; `tools/run/d3d9-capture-compare.mjs` prints both sides of one recording. OpenGL's 1.24 MB a frame against 0.73 is Cork Master's figure and is **not explained**:
-   the uniforms written whole at every draw and client indices widened to 32 bits are suspects, no more.
+   itself; `tools/run/d3d9-capture-compare.mjs` prints both sides of one recording. OpenGL's
+   surplus over the JavaScript (1.00 MB a frame against 0.71 below; Cork Master had 1.24 against 0.73
+   in another scene) was its uniforms: a block of its own for every draw, though the draw
+   before had the same bits. The module compares them now, and sends less than the JavaScript.
 2. **Built.** The guest machine's twin may be the Rust device. `released-buffers.itest.js` (two
    writes in a row to other places of one buffer, between three draws, among its orders),
    `device-memory.itest.js` and `unbound-contract.itest.js` play it beside the JavaScript, and
@@ -119,6 +121,25 @@ One scheme for both, in one Rust file each module includes.
 6. The stand: a game on each, memory, uploads and frame time against the step before. Safari on a Mac.
 
 ## Measured side by side
+
+### Doom 3 demo, OpenGL
+
+`demo_mc_underground` as it starts, the player standing; the graphics worker, `--rust-gl` for Rust;
+Chrome 159.0.8154.112 on SwiftShader, 4-core Linux VM; 40 s a point, 53 to 68 frames, two points a
+run. Calls and KB a frame, textures apart (none were sent). Frame times are not compared here.
+
+| Kind | JavaScript, 2 runs | Rust as it was, 2 runs | Rust, equal uniforms once, 1 run |
+| --- | --- | --- | --- |
+| uniforms | 1.2 / 174-180 | 1.0 / 449-457 | 1.0 / 132 |
+| indices | 2.3 / 318-336 | 1.0 / 338-353 | 1.0 / 337 |
+| buffer objects | 18-19 / 200-209 | 20 / 200-203 | 20 / 203-205 |
+| all | 700-715 | 987-1,012 | 671-673 |
+| submits | 2.3-2.4 | 2.2 | 2.2 |
+
+The picture is the JavaScript's but for what moves in it: 0.11 % of the pixels differ by more than 16,
+where two runs of the JavaScript differ in 0.07 %.
+
+### Direct3D 9, a bench's scene
 
 One recording on both, what a frame sends the GPU process, calls and KB.
 

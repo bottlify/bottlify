@@ -43,6 +43,9 @@ const url = new URL('../src/layers/graphics/opengl-core/live/renderer.wasm', imp
 const module = new WebAssembly.Module(readFileSync(url));
 const record = (name, ...args)=>[typeof name === 'string' ? GL_COMMANDS.commandSlot(name) : name,
     (args.length + 2)*4, ...args];
+/** Words of the state: the current colour, and where the uniforms' arena is (`renderer.rs`). */
+const COLOUR = 28;
+const PARAMS = 5052;
 const triangle = record('glDrawElements', 4, 3, 0x1405, 0, 0, 1, 2);
 
 function context(){
@@ -92,16 +95,33 @@ function context(){
         state: new Uint32Array(memory.buffer, state, 8192) };
 }
 
-test('two draws share one list, shader layout and bindings, with independent offsets', ()=>{
+test('two draws share one list, shader layout, bindings and equal uniforms', ()=>{
     const c = context();
     assert.equal(c.play(record('glEnable', 0xc11), record('glScissor', 3, 4, 5, 6),
         triangle, triangle, record(1005)), 5);
     assert.deepEqual(c.events, [13, 14, 5, 11]);
     assert.deepEqual(c.draws[0].slice(8, 16), [0, 0, 640, 480, 3, 470, 5, 6]);
-    assert.deepEqual(c.draws[1].slice(2, 5), [256, 3, 3]);
+    assert.deepEqual(c.draws[1].slice(2, 5), [0, 3, 3], 'the same uniforms are one block');
     assert.deepEqual([...c.indices.slice(0, 6)], [0, 1, 2, 0, 1, 2]);
     assert.equal(c.play(triangle), 1);
     assert.deepEqual(c.draws[2].slice(2, 5), [0, 6, 3]);
+});
+
+test('a draw\'s uniforms are written anew only where a bit of them differs', ()=>{
+    const c = context();
+    // The first vector is the current colour, the others constants.
+    new Uint32Array(c.memory.buffer, c.layout, 2).set([COLOUR, 1]);
+    const params = new Uint32Array(c.memory.buffer, c.state[PARAMS], 512);
+    const colour = (...rgba)=>record('glColor4f',
+        ...new Uint32Array(Float32Array.from(rgba).buffer));
+    assert.equal(c.play(colour(1, 0, 0, 1), triangle, triangle, colour(0, 1, 0, 1), triangle,
+        colour(1, 0, 0, 1), triangle, triangle, record(1005)), 9);
+    assert.deepEqual(c.draws.map(draw=>draw[2]), [0, 0, 256, 512, 512]);
+    assert.deepEqual([0, 64, 128].map(at=>[...new Float32Array(params.buffer,
+        params.byteOffset + at * 4, 4)]), [[1, 0, 0, 1], [0, 1, 0, 1], [1, 0, 0, 1]]);
+    // A new frame's first block is compared with nothing of the last one's.
+    c.play(colour(1, 0, 0, 1), triangle);
+    assert.equal(c.draws[5][2], 0);
 });
 
 test('EXT back face selected before enabling two-sided stencil survives the switch', ()=>{
@@ -166,7 +186,8 @@ test('the fixed shader packs only live fields and respects dynamic offset alignm
     assert.deepEqual(linked.blocks, [{ binding: 0, size: 96, offset: 0 }]);
     assert.doesNotMatch(linked.code, /uniforms\.transform/);
     c.vectors[0] = 17;
-    assert.equal(c.play(triangle, triangle), 2);
+    new Uint32Array(c.memory.buffer, c.layout, 2).set([COLOUR, 1]);
+    assert.equal(c.play(triangle, record('glColor4f', ...floats(1, 0, 0, 1)), triangle), 3);
     assert.equal(c.draws[1][2], 512);
     c.vectors[0] = 129;
     assert.ok(c.play(triangle) < 0);
@@ -326,7 +347,10 @@ test('GPU arenas stay unallocated until a draw needs each one', ()=>{
 
 test('GPU arenas retain the first bind groups until submit and grow across 512 draws', ()=>{
     const { play, target, fake } = sink(undefined, true);
-    const calls = Array(513).fill(record('glDrawArrays', GL.TRIANGLES, 0, 3));
+    // Each draw in a colour of its own: equal uniforms take one block.
+    const calls = Array.from({ length: 513 }, (_, k)=>[
+        record('glColor4f', ...floats(k / 513, 0, 0, 1)),
+        record('glDrawArrays', GL.TRIANGLES, 0, 3)]).flat();
     assert.equal(play(0, ...calls, record(1005)), calls.length + 1);
     const draws = fake.of('draw');
     assert.equal(draws.length, 513);
@@ -2508,7 +2532,7 @@ test('intermediate submits upload only the next uniform interval', ()=>{
         record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
         record('glVertexPointer', 3, GL.FLOAT, 0, 0),
         record('glEnableClientState', GL.VERTEX_ARRAY), triangle), 5);
-    assert.equal(play(0, triangle, record(1005)), 2);
+    assert.equal(play(0, record('glColor4f', ...floats(1, 0, 0, 1)), triangle, record(1005)), 3);
     const uploads = fake.of('writeBuffer').filter(w=>w.buffer.descriptor.usage === 72);
     assert.equal(uploads.length, 2);
     assert.deepEqual(uploads.map(w=>w.bufferOffset), [0, 256]);
@@ -6044,6 +6068,13 @@ test('scalar point parameters clear distance scaling until a full vector is supp
 test('point size changes keep one instance pipeline and leave triangles and lines native', ()=>{
     const c = context();
     const points = record('glDrawArrays', GL.POINTS, 5, 7);
+    // The size is among the uniforms: found by its bits, as this stand-in's layout names none.
+    c.play(record('glPointSize', ...floats(7)));
+    const at = new Uint32Array(c.memory.buffer, c.state.byteOffset, c.wasm.context_words())
+        .indexOf(floats(7)[0]);
+    assert.ok(at > 0);
+    new Uint32Array(c.memory.buffer, c.layout, 2).set([at, 1]);
+    c.play(record('glPointSize', ...floats(1)));
     assert.equal(c.play(points, record('glPointSize', ...floats(3)), points,
         record('glPointSize', ...floats(42)), points,
         record('glLineWidth', ...floats(3)), record('glDrawArrays', GL.LINES, 0, 4),

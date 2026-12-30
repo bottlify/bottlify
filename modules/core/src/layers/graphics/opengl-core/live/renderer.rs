@@ -932,8 +932,21 @@ unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,sour
             out += 2;
         }
     }
-    uniforms(s, slots, vectors as usize, (s[PARAMS]+s[at+2]) as *mut u32);
-    s[BATCH] = end;
+    let block = s[at+2];
+    let written = (s[PARAMS]+block) as *mut u32;
+    uniforms(s, slots, vectors as usize, written);
+    // A surface lit twice, a shadow volume's two faces: the draw before had
+    // the same bits. What lies ahead of the cursor is this arena's own, so
+    // equal words there are the block, whichever draw wrote them.
+    let words = vectors as usize * 4;
+    if block >= stride
+        && core::slice::from_raw_parts(written, words)
+            == core::slice::from_raw_parts(written.sub(stride as usize / 4), words)
+    {
+        s[at+2] = block - stride;
+    } else {
+        s[BATCH] = end;
+    }
     if let Some(back)=other {return raster::split(s,at,out,back);}
     if s[instances::COUNT]|s[instances::NATIVE]!=0 {instances::packet(s,at)?;}
     s[N] += 1;
