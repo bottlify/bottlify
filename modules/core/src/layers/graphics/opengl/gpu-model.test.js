@@ -28,21 +28,23 @@ function contextOn(bytes, renderer){
     /** @type {string[]} */
     const reads = [];
     // Record a client range at preflight. The real renderer also consumes
-    // those bytes during upload, sometimes again after its index scan.
-    const checked = new Set();
+    // those bytes during upload, sometimes again after its index scan, whole or a field at a time.
+    /** @type {{ at: number, end: number }[]} */
+    let checked = [];
+    /** @param {number} at @param {number} length */
+    const note = (at, length)=>{
+        const known = checked.some(one=>at >= one.at && at + length <= one.end);
+        known || reads.push(`${at}+${length}`);
+        return known;
+    };
     /** @param {number} at @param {number} length */
     const read = (at, length)=>{
-        if (!checked.has(`${at}+${length}`))
-        {
-            reads.push(`${at}+${length}`);
-        }
+        note(at, length);
         return bytes.subarray(at, at + length);
     };
     const guest = portOver(bytes, { readBytes: read, window: read });
     guest.assertRange = (at, length)=>{
-        const key = `${at}+${length}`;
-        checked.add(key);
-        reads.push(key);
+        note(at, length) || checked.push({ at, end: at + length });
     };
     /** @type {any} */
     const context = createGlContext({
@@ -59,7 +61,7 @@ function contextOn(bytes, renderer){
                 }
                 finally
                 {
-                    checked.clear();
+                    checked = [];
                 }
             },
         },
