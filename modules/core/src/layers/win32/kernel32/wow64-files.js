@@ -33,16 +33,10 @@ export function wow64View(windows){
     const home = rest.split('\\').filter(Boolean).map(part=>part.toLowerCase());
     return (drive, components)=>{
         if (drive.toUpperCase() !== letter.toUpperCase()
-            || components.length <= home.length)
+            || components.length <= home.length
+            || home.some((part, at)=>components[at].toLowerCase() !== part))
         {
             return null;
-        }
-        for (let i = 0; i < home.length; i++)
-        {
-            if (components[i].toLowerCase() !== home[i])
-            {
-                return null;
-            }
         }
         const folder = components[home.length].toLowerCase();
         const inside = components.slice(home.length + 1);

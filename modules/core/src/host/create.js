@@ -33,8 +33,6 @@ import { createRemoteApp } from './remote.js';
  * @typedef {import('./messages.js').StartOptions & {
  *     host?: 'worker' | 'thread',
  *     canvas?: any,
- *     reuseCanvas?: boolean,
- *     startSignal?: AbortSignal,
  *     container?: any,
  *     transfer?: any[],
  *     workerUrl?: string | URL,
@@ -47,9 +45,7 @@ import { createRemoteApp } from './remote.js';
  * a run without a display, which is what a headless test wants. `transfer`
  * names buffers in the options to hand over rather than copy. `workerUrl`
  * overrides where the engine's worker is loaded from, for a bundler that
- * moves it. With `reuseCanvas: false`, dispose tears down the host immediately.
- * A new run must supply a new canvas. Only such a dedicated worker can be
- * abandoned with startSignal while a start is still in flight.
+ * moves it.
  */
 
 /**
@@ -225,9 +221,7 @@ function keepIdle(host, viewport){
  */
 export async function createApp(options){
     // `on`: events the engine tells while it starts, subscribed before it does.
-    const { host, canvas, container, transfer, workerUrl, on, reuseCanvas = true,
-        startSignal, ...start } = options;
-    startSignal?.throwIfAborted();
+    const { host, canvas, container, transfer, workerUrl, on, ...start } = options;
     const mode = host ?? (typeof Worker === 'function' ? 'worker' : 'thread');
     const viewport = canvas ?? (container
         ? container.appendChild(container.ownerDocument.createElement('canvas'))
@@ -243,16 +237,6 @@ export async function createApp(options){
     {
         hosts.set(viewport, opened);
     }
-    const retire = ()=>{
-        opened.unwatch?.();
-        opened.unwatch = undefined;
-        if (viewport && hosts.get(viewport) === opened)
-        {
-            hosts.delete(viewport);
-        }
-        opened.closed = true;
-        opened.close();
-    };
     // A program starting on a kept host: its canvas is in use again.
     opened.unwatch?.();
     opened.unwatch = undefined;
@@ -264,7 +248,6 @@ export async function createApp(options){
         await opened.ready;
         app = await createRemoteApp({
             worker: opened.worker,
-            startSignal: !reuseCanvas && mode === 'worker' ? startSignal : undefined,
             // Transferred the first time; the host keeps it after that.
             canvas: kept ? null : viewport,
             options: start,
@@ -273,13 +256,17 @@ export async function createApp(options){
         });
     }
     catch (e){
-        if (kept && reuseCanvas)
+        if (kept)
         {
             keepIdle(opened, viewport);
         }
         else
         {
-            retire();
+            opened.close();
+            if (viewport)
+            {
+                hosts.delete(viewport);
+            }
         }
         throw e;
     }
@@ -298,9 +285,9 @@ export async function createApp(options){
         }
         finally
         {
-            if (!viewport || !reuseCanvas)
+            if (!viewport)
             {
-                retire();
+                opened.close();
             }
             else
             {

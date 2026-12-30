@@ -24,7 +24,6 @@ export function createDirect3D10Libraries(services){
         floatResult,
         pointerSize,
         card: graphics.card(),
-        shaderCompiles: services.shaderCompiles?.(),
         events,
         sharedHandles,
         shownIn,

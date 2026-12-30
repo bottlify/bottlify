@@ -23,7 +23,6 @@ import { checkedSpan } from '../../../system/byte-source.js';
 import { compileShader4, isProfile4 } from '../d3dcompiler/compile.js';
 import { compileEffect, isEffectProfile } from '../d3dcompiler/fx-compile.js';
 import { writeContainer } from '../d3dcompiler/dxbc-write.js';
-import { createCompile } from '../../win32/d3dx9/compile-cache.js';
 import { compileShader } from '../../win32/d3dx9/hlsl-compile.js';
 import { profileOf } from '../../win32/d3dx9/hlsl-ir.js';
 import { preprocessTracked } from '../../win32/d3dx9/preprocess.js';
@@ -69,7 +68,6 @@ const HEADER = 32;
 
 /**
  * @typedef {Object} CompilerDeps
- * @property {import('../../cache/module.js').CacheSpace} [shaderCompiles]
  * @property {{ readU32: (at: number) => number, writeU32: (at: number, v: number) => void }} fields
  * @property {{ readMemory: (at: number, n: number) => Uint8Array,
  *     writeMemory: (at: number, b: Uint8Array) => void,
@@ -93,7 +91,6 @@ export function createCompilerSeam(deps){
     const { guest } = memory;
     const { pointerSize } = guest;
     const MACRO = SHADER_MACRO.at(pointerSize);
-    const cached = deps.shaderCompiles && createCompile(deps.shaderCompiles);
 
     /** @param {string} text */
     const encode = text=>Uint8Array.from([...text].map(c=>c.charCodeAt(0) & 0xff).concat(0));
@@ -260,10 +257,8 @@ export function createCompilerSeam(deps){
         else if (profileOf(profile))
         {
             // Model 2 and 3: the code is the Direct3D 9 token stream, its constant table in it.
-            // The guest may observe every Open, its parent data and the matching Close.
-            // Replaying the cache's flat include list cannot preserve those calls.
-            const compile = cached && !include ? cached : compileShader;
-            const nine = await compile(text, { profile, entry, flags: call.flags, defines, include });
+            const nine = await compileShader(text, { profile, entry, flags: call.flags, defines,
+                include });
             result = { ok: nine.ok, messages: nine.messages, bytes: nine.tokens
                 ? new Uint8Array(nine.tokens.buffer, nine.tokens.byteOffset,
                     nine.tokens.byteLength) : null };

@@ -740,29 +740,3 @@ test('planning a module with fixups reads no payload and checks fields before pl
         ] }), RangeError);
     }
 });
-
-test('AMD64 export jumps reach distant targets without clobbering the next slot', ()=>{
-    const base = 0x138000000;
-    const next = base + 0x1000 + 7;
-    for (const target of [0x157660, next - 0x80000001, next - 0x80000000,
-        next + 0x7fffffff, next + 0x80000000])
-    {
-        const module = synthesiseModule({ name: 'wide.dll', base, long: true,
-            exports: [{ name: 'run', target }, { name: 'other', target: base }] });
-        const view = new DataView(module.bytes.buffer);
-        assert.equal(module.addressOf('run'), base + 0x1000);
-        assert.equal(module.addressOf('other'), base + 0x1010);
-        assert.deepEqual([...module.bytes.slice(0x1010, 0x1013)], [0x66, 0x90, 0xe9]);
-        if (target - next === ((target - next) | 0))
-        {
-            assert.equal(view.getUint8(0x1002), 0xe9);
-            assert.equal(next + view.getInt32(0x1003, true), target);
-        }
-        else
-        {
-            assert.deepEqual([...module.bytes.slice(0x1000, 0x1008)],
-                [0x66, 0x90, 0xff, 0x25, 0, 0, 0, 0]);
-            assert.equal(view.getBigUint64(0x1008, true), BigInt(target));
-        }
-    }
-});

@@ -298,13 +298,9 @@ test('the order of a run\'s first reads is the next run\'s', async()=>{
     const second = await open(origin.root);
     assert.deepEqual(second.order(), [5, 3, 9]);
     second.demanded(1);
-    await second.persist();
-    second.demanded(9);
-    second.demanded(1);
-    await second.persist();
     second.close();
     const third = await open(origin.root);
-    assert.deepEqual(third.order(), [1, 9, 5, 3], 'this run\'s first, then what the last reached');
+    assert.deepEqual(third.order(), [1, 5, 3, 9], 'this run\'s first, then what the last reached');
     third.close();
 });
 

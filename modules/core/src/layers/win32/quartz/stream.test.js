@@ -200,7 +200,7 @@ function machine(){
  *
  * @param {ReturnType<typeof machine>} m
  */
-function renderer(m, automatic = false){
+function renderer(m){
     const seen = {
         refs: 0, graph: 0, states: /** @type {string[]} */ ([]), mediaType: /** @type {any} */ (null),
         connector: 0, allocator: 0, frames: /** @type {number[][]} */ ([]),
@@ -234,29 +234,7 @@ function renderer(m, automatic = false){
         ()=>(seen.states.push('stop'), S_OK),
         ()=>(seen.states.push('pause'), S_OK),
         ()=>(seen.states.push('run'), S_OK),
-        ()=>S_OK, ()=>S_OK, ()=>S_OK,
-        ([, out])=>{ // EnumPins
-            if (!automatic)
-            {
-                return S_OK;
-            }
-            let sent = false;
-            const pins = m.guestObject([...iunknown, ([, count, at])=>{
-                assert.equal(count, 1);
-                if (sent)
-                {
-                    return S_FALSE;
-                }
-                sent = true;
-                seen.refs++;
-                m.view.setUint32(at, seen.pin, true);
-                return S_OK;
-            }]);
-            m.view.setUint32(out, pins, true);
-            seen.refs++;
-            return S_OK;
-        },
-        ()=>S_OK, ()=>S_OK,
+        ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK,
         ([, graph])=>{
             seen.graph = graph;
             return S_OK;
@@ -291,13 +269,7 @@ function renderer(m, automatic = false){
             seen.connector = 0;
             return S_OK;
         },
-        ()=>0x80040209, // ConnectedTo: VFW_E_NOT_CONNECTED
-        ()=>S_OK, ()=>S_OK,
-        ([, out])=>{
-            m.view.setUint32(out, 0, true); // PINDIR_INPUT
-            return S_OK;
-        },
-        ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK,
+        ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK, ()=>S_OK,
         ()=>{
             seen.ended++;
             return graphCall(IID_IMEDIA_EVENT_SINK, 'Notify', [EC_COMPLETE, 0, seen.filter]);
@@ -328,14 +300,14 @@ function renderer(m, automatic = false){
 }
 
 /** A graph with the renderer joined and the film connected, as a texture-movie player builds it. */
-async function built(automatic = false){
+async function built(){
     const m = machine();
     const registry = createComRegistry();
     const { tick } = registerQuartzClasses(registry, /** @type {any} */ (m.host));
     const graphObject = registry.create(CLSID_FILTER_GRAPH);
     assert.ok(graphObject);
     const graph = m.host.stream.publish(graphObject, IID_IGRAPH_BUILDER);
-    const seen = renderer(m, automatic);
+    const seen = renderer(m);
 
     const name = m.allocate(64);
     m.host.putWide(name, 'TEXTURERENDERER');
@@ -344,15 +316,6 @@ async function built(automatic = false){
     const path = m.allocate(128);
     m.host.putWide(path, String.raw`C:\App\Movies\Menu.avi`);
     const out = m.allocate(4);
-    if (automatic)
-    {
-        const opening = m.invoke(graph, 'RenderFile', [path, 0]);
-        const before = m.host.stream.currentThread;
-        m.host.stream.currentThread = ()=>{ throw Error('caller is parked'); };
-        assert.equal(await opening, S_OK);
-        m.host.stream.currentThread = before;
-        return { m, graph, graphObject, seen, tick, source: 0, pin: seen.connector };
-    }
     assert.equal(await m.invoke(graph, 'AddSourceFilter', [path, 0, out]), S_OK);
     const source = m.view.getUint32(out, true);
 
@@ -363,27 +326,6 @@ async function built(automatic = false){
     assert.equal(await m.invoke(graph, 'Connect', [pin, seen.pin]), S_OK);
     return { m, graph, graphObject, seen, tick, source, pin };
 }
-
-test('RenderFile connects a guest renderer across an async open and delivers the film', async()=>{
-    const { m, seen, graphObject, tick } = await built(true);
-    assert.ok(seen.connector);
-    assert.ok(seen.allocator);
-    assert.equal(seen.mediaType.sub, MEDIASUBTYPE_RGB24);
-    const control = m.host.stream.publish(graphObject, IID_IMEDIA_CONTROL);
-    assert.equal(await m.invoke(control, 'Run'), S_OK);
-    tick(0);
-    await m.pump();
-    assert.equal(seen.frames.length, 1);
-    const media = m.host.stream.publish(graphObject, IID_IMEDIA_POSITION);
-    const out = m.allocate(8);
-    assert.equal(m.invoke(media, 'get_Duration', [out]), S_OK);
-    assert.equal(m.view.getFloat64(out, true), 0.3);
-    assert.equal(m.invoke(media, 'get_CurrentPosition', [out]), S_OK);
-    assert.equal(m.view.getFloat64(out, true), 0.1);
-    await releaseAll(graphObject);
-    assert.equal(seen.connector, 0);
-    assert.equal(m.host.clips[0].closed, true);
-});
 
 test('a renderer the program wrote joins the graph and is offered bottom-up RGB24', async()=>{
     const { m, seen, graph, pin } = await built();
@@ -563,41 +505,4 @@ test('rendering the source pin plays the film in the window of the graph', async
     assert.ok(shown, 'a frame for the window');
     assert.equal(shown.width, 2);
     assert.equal(m.host.queue.length, 0, 'nothing for a renderer of the program');
-});
-
-test('RenderFile feeds sound alongside a guest video pin and drains it before EOS', async()=>{
-    const { m, seen, graphObject, tick } = await built(true);
-    let count = 0;
-    let played = 0;
-    Object.assign(m.host.clips[0], {
-        hasAudio: true, sampleRate: 1000, channels: 1,
-        decodeAudio: ()=>++count <= 4 ? 'frame' : 'end',
-        /** @param {((data: Int16Array)=>void) | undefined} consume */
-        readAudio(consume){
-            if (count <= 4)
-            {
-                consume?.(new Int16Array(100).fill(1));
-            }
-            return null;
-        },
-    });
-    const control = m.host.stream.publish(graphObject, IID_IMEDIA_CONTROL);
-    assert.equal(await m.invoke(control, 'Run'), S_OK);
-    /** @param {Int16Array} samples */
-    const play = samples=>{ played += samples.length; };
-    for (const ms of [0, 180, 230, 300])
-    {
-        const image = tick(ms, Math.max(0, played - ms), play);
-        assert.ok(!image?.bgra);
-        await m.pump();
-        assert.equal(seen.frames.length, Math.min(3, 1 + Math.floor(ms / 100)));
-        assert.equal(seen.ended, 0);
-    }
-    assert.equal(played, 400);
-    tick(400, 0, play);
-    await m.pump();
-    tick(410, 0, play);
-    await m.pump();
-    assert.equal(seen.ended, 1);
-    await releaseAll(graphObject);
 });

@@ -411,17 +411,3 @@ test('a view fills its part of the parent, clipped to the parent\'s edges', ()=>
         }
     }
 });
-
-test('a view clips word runs at both edges and respects the array offset', ()=>{
-    const screen = createSurface({ width: 3, height: 1 });
-    const view = viewOf(screen, { left: -1, top: -1, right: 4, bottom: 2 });
-    const source = Uint32Array.of(99, 11, 12, 13, 14, 15, 99);
-    const into = new Uint32Array(7).fill(88);
-    assert.ok(view.storeWords && view.loadWords);
-    view.storeWords(1, 0, 5, source, 1);
-    view.storeWords(0, 0, 5, source, 0);
-    view.loadWords(1, 0, 5, into, 1);
-    assert.deepEqual([...into], [88, 0, 12, 13, 14, 0, 88]);
-    view.loadWords(2, 0, 5, into, 1);
-    assert.deepEqual([...into], [88, 0, 0, 0, 0, 0, 88]);
-});

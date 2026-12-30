@@ -6,7 +6,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { argumentPlan, typedArguments } from '../../bridge/internal/arguments.js';
 import { testPageFile } from '../../../process/page-file.fixture.js';
 import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { announceSteamClient, steamClientDll } from './client.js';
@@ -442,24 +441,6 @@ test('the guest\'s files hold a cloud file in folders made for it, and list it b
     assert.equal(files.read(`${folder}\\none.sav`), null);
     assert.equal(files.remove(`${folder}\\saves\\slot1.sav`), true);
     assert.equal(files.remove(`${folder}\\saves\\slot1.sav`), false);
-});
-
-test('x64 GetISteam methods keep the version string above 4 GiB through dispatch', ()=>{
-    const origin = 0x180000000;
-    const { fns, put, method } = fixture(ACCOUNT, 8, undefined, origin);
-    const client = fns.CreateInterface.handler([put('SteamClient014'), 0]);
-    const slots = INTERFACES.SteamClient014.split(',').map(entry=>entry.split(':')[0]);
-    for (const name of ['GetISteamUtils', 'GetISteamGenericInterface'])
-    {
-        const { fn } = method(client, slots.indexOf(name));
-        const version = put('SteamUtils010');
-        const args = name === 'GetISteamUtils' ? [client, 1, version] : [client, 1, 1, version];
-        const high = args.map(value=>Math.floor(value / 2 ** 32));
-        const low = args.map(value=>value | 0);
-        typedArguments(argumentPlan(argBytesOf(fn) / 4, fn), low, high);
-        assert.equal(low.at(-1), version);
-        assert.equal(method(fn.handler(low), 9).name, 'SteamUtils010.GetAppID');
-    }
 });
 
 test('past 4 GiB a 64-bit client\'s objects, outs and callbacks are whole', ()=>{

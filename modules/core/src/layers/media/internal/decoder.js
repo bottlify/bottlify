@@ -6,7 +6,6 @@
 
 import { turning } from '@bottlify/cellar/advanced';
 import { utf8 } from '../../../system/text.js';
-import { asfRate } from './asf-rate.js';
 import { createReading, isMiss, patience } from './film-reading.js';
 
 /**
@@ -348,23 +347,6 @@ function decoderOver(module){
                 throw refusal(id);
             }
             info = id < 0 ? null : infoOf(id);
-            if (info?.hasVideo && info.fps === 1000)
-            {
-                // In ASF the frame count estimate used the same millisecond time base.
-                let fps = 0;
-                try
-                {
-                    fps = asfRate(file);
-                }
-                catch {
-                    // A missing block must not fail the decoder's successful open.
-                }
-                if (fps)
-                {
-                    info.frameCount = Math.round(info.frameCount * fps / info.fps);
-                    info.fps = fps;
-                }
-            }
         }
         finally
         {

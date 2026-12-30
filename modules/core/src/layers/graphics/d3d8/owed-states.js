@@ -284,9 +284,9 @@ export function createOwedStates(set, device, constants, refused, besides = []){
 const READS_NONE = new Set(['commands', 'addRef', 'release', 'figures', 'idle']);
 
 /** @param {any} device @param {Function} method @param {() => void} settle */
-const settledCall = (device, method, settle)=>function(){
+const settledCall = (device, method, settle)=>(/** @type {any[]} */ ...args)=>{
     settle();
-    return method.apply(device, arguments);
+    return method.apply(device, args);
 };
 
 /**

@@ -39,8 +39,6 @@ import { refreshOf } from '../../win32/user32/display.js';
  *        pointer to the object; one is made otherwise.
  * @param {(call: { entry: number, args: number[], thread?: any })
  *          => Promise<number>} [deps.callGuest]
- * @param {() => import('../../cache/module.js').CacheSpace} [deps.shaderCompiles]
- *        The run's D3DX shader space, also used by D3DCompile for model 2 and 3.
  * @param {() => any} [deps.currentThread]
  *        The bridge's way into guest code, which the DirectDraw enumerations need.
  * @param {{ allocate: (bytes: number) => number, free?: (address: number) => void }} [deps.scratch]

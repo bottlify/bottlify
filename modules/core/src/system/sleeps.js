@@ -253,9 +253,6 @@ function namePlaces(run, table){
  */
 export function openSleeps(memory, at){
     const table = tableOf(memory, at);
-    // Looking for ring headers can read millions of words. A shared view
-    // stays valid after growth. Only ask for a new buffer at its boundary.
-    let words = viewsTo(memory, at + TABLE_WORDS * 4).ints;
     /** @returns {Sleeper[]} */
     const sleepers = ()=>Array.from({ length: SLOTS }, (_, n)=>HEAD + n * SLOT_WORDS)
         .filter(from=>Atomics.load(table, from) !== 0).map(from=>{
@@ -295,19 +292,9 @@ export function openSleeps(memory, at){
         /** A word of the run as it is now, null for one past its end: a thread may sleep on a word
          * of another run's memory, which its place does not tell. @param {number} index */
         wordNow: index=>{
-            if (index < 0)
-            {
-                return null;
-            }
-            if (index >= words.length)
-            {
-                const end = (index + 1) * 4;
-                if (end > bufferNow(memory).byteLength)
-                {
-                    return null;
-                }
-                words = viewsTo(memory, end).ints;
-            }
-            return Atomics.load(words, index);
+            const { byteLength } = memory instanceof WebAssembly.Memory ? bufferNow(memory)
+                : memory;
+            return (index + 1) * 4 > byteLength ? null
+                : Atomics.load(viewsTo(memory, (index + 1) * 4).ints, index);
         } };
 }

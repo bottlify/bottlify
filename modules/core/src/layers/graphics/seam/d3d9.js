@@ -75,7 +75,7 @@ import { D3DCREATE, D3DDEVTYPE, DISPLAY_MODE_FORMATS, EX_SURFACE_USAGE, PALETTE_
     from '../d3d9/device.js';
 import { MAX_DECLARATION_LENGTH } from '../d3d9/declaration.js';
 import { andThen, clearRects, createGuestSelection, createScreenState } from './d3d-common.js';
-import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, supportsRefresh }
+import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
     from '../../win32/user32/display.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
 import { createPresentQueue, createRaster, rasterStatus } from './raster.js';
@@ -342,7 +342,7 @@ export function createDirect3D9Seam(
     const modeRefresh = ()=>{
         const asked = presenting && !presenting.windowed
             ? presenting.fullScreenRefreshRateInHz >>> 0 : 0;
-        return supportsRefresh(screen(), asked) ? asked : refresh();
+        return refreshRatesOf(screen()).includes(asked) ? asked : refresh();
     };
     const raster = createRaster({
         now, refresh: modeRefresh, height: ()=>screen().height,

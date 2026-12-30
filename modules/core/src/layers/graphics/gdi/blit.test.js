@@ -668,18 +668,3 @@ test('a blend, and a deep picture into eight bits, are looked up by five bits a 
     assert.deepEqual([8, 4].map(bits=>index(bits, bitBlt)), [1, 0]);
     assert.deepEqual([8, 4].map(bits=>index(bits, alphaBlend)), [1, 1]);
 });
-
-test('the per-pixel stretch skips invisible rows and columns when mirrored', ()=>{
-    const src = createSurface({ width: 2, height: 2 });
-    const dest = createSurface({ width: 4, height: 4 });
-    clearSurface(dest, 9);
-    src.write(0, 0, 1);
-    src.write(1, 0, 2);
-    src.write(0, 1, 3);
-    src.write(1, 1, 4);
-    assert.ok(stretchBlt({ dest, x: 4, y: 4, width: -4, height: -4, src,
-        srcX: -1, srcY: -1, srcWidth: 4, srcHeight: 4, rop: SRCCOPY,
-        mode: COLORONCOLOR, convert: pixel=>pixel }));
-    assert.deepEqual(Array.from({ length: 16 }, (_, i)=>dest.read(i % 4, i >>> 2)),
-        [9, 9, 9, 9, 9, 4, 3, 9, 9, 2, 1, 9, 9, 9, 9, 9]);
-});

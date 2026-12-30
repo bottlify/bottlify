@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { createDirect3D8 } from './device.js';
 import { D3DFMT, D3DSBT, D3DSWAPEFFECT, D3D_OK } from './constants.js';
 import { createDirect3D9 } from '../d3d9/device.js';
-import { blankLight, blankMaterial, createViewports, sameViewport, writeLight, writeMaterial }
+import { blankLight, blankMaterial, createViewports, writeLight, writeMaterial }
     from './state-values.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import { settledBytes } from '../opengl/allocation.fixture.js';
@@ -162,15 +162,4 @@ test('a viewport set again is the one made before, and another\'s depth words ar
         assert.equal(viewportOf({ ...value, X: 10 + n }).rect.x, 10 + n);
     }
     assert.deepEqual(viewportOf(value).rect, first.rect, 'made again once others took its place');
-});
-
-test('the initial viewport compares exact float words without stored depth words', ()=>{
-    const make = createViewports();
-    const set = make(VIEWPORT);
-    const initial = { ...set };
-    delete initial.depthWords;
-    assert.ok(sameViewport(initial, set));
-    assert.ok(!sameViewport(initial, make({ ...VIEWPORT, MinZ: -0 })));
-    assert.ok(!sameViewport(initial, make({ ...VIEWPORT, MaxZWord: 0x3f800001 })));
-    assert.ok(!sameViewport(initial, make({ ...VIEWPORT, Width: VIEWPORT.Width + 1 })));
 });

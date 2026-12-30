@@ -1152,22 +1152,15 @@ export function createPageFileStore(pageFile){
         const token = { released: false };
         /** @type {(() => void) | undefined} */
         let drop;
-        /** @param {number} offset @param {number} length @param {Uint8Array} [into] */
-        const read = (offset, length, into)=>{
+        /** @param {number} offset @param {number} length */
+        const read = (offset, length)=>{
             if (token.released)
             {
                 throw new Error('page file: contents read after they were released');
             }
             const start = Math.min(Math.max(offset, 0), size);
-            const span = Math.min(start + Math.max(length, 0), size) - start;
-            if (into && into.length < span)
-            {
-                throw new RangeError('page file: read buffer too small');
-            }
-            const out = into ? into.length === span ? into : into.subarray(0, span)
-                : new Uint8Array(span);
-            // A reused buffer also needs the zeroes between and past pieces.
-            putOut(pieces, start, out.length, putTo(out), 0, !into);
+            const out = new Uint8Array(Math.min(start + Math.max(length, 0), size) - start);
+            copyOut(pieces, start, out.length, out, 0);
             return out;
         };
         /** @type {import('./memory-store.js').PagedContents & { [snapshotPieces]: typeof pieces,

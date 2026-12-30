@@ -93,7 +93,6 @@ import { createModuleTable, namesPath, pathKey } from './process/module-table.js
 import { createSystemModules } from './process/system-modules.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
-import { collectPages } from './process/cold-pages.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
 import { runPlaces } from './process/run-places.js';
 import { createRunAccount } from './layers/cache/account.js';
@@ -4331,7 +4330,6 @@ async function startApp(options, onFailure){
     // On the virtual clock what is let go of first is by the order of the looks at it.
     let looks = 0;
     const runCache = options.system ? null : await openRunCache({
-        ...options.cpu?.pageCold && !isVirtual(options) ? { coldAfterMs: 2000 } : {},
         ...isVirtual(options) ? { now: ()=>looks++, sweepMs: Infinity } : {},
         memory: run.arena,
         pages: run.pages,
@@ -4367,32 +4365,12 @@ async function startApp(options, onFailure){
                 ? 'held by an owner that went without letting go of them'
                 : `past the ${tail.held} its owner said it held`}` }) });
 
-    /** @type {null | (()=>Promise<void>)} */
-    let stopCollector = null;
     if (runCache)
     {
-        onFailure(async()=>{
-            try
-            {
-                await stopCollector?.();
-            }
-            finally
-            {
-                await runCache.close();
-            }
-        });
+        onFailure(()=>runCache.close());
         // Where its processes run in workers this thread has no frames, and places memory all
         // the same: a link to the next one, while those that hold the RAM may sleep.
         await run.givesRoom(runCache.pageFile);
-        if (options.cpu?.pageCold && runCache.pageFile && !isVirtual(options))
-        {
-            /** @param {string} detail */
-            const lost = detail=>events.emit('divergence', { api: 'Cellar', detail });
-            stopCollector = await collectPages(run, lost).catch(e=>{
-                lost('cold-page worker unavailable: ' + String(e));
-                return null;
-            });
-        }
     }
 
     // The pieces of the run's writable layers are the run's, as its volume is:
@@ -5395,7 +5373,6 @@ async function startApp(options, onFailure){
             /** @type {unknown[]} */
             const causes = [];
             await teardown([
-                ()=>stopCollector?.(),
                 ...stopProcesses(),
                 // The last save reads its files of the bundle and the page file.
                 ()=>/** @type {any} */ (system).session?.saved,

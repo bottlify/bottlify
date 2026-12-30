@@ -75,9 +75,6 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `container` | `Element` | none | Instead of `canvas`: a canvas is made inside it. With neither, the run has no display. |
 | `host` | `'worker'` \| `'thread'` | `'worker'` where `Worker` exists | Where the engine runs. `thread` runs it on the calling thread over the same protocol. |
 | `workerUrl` | string \| `URL` | beside the module | Where `engine.worker.js` is loaded from, for a bundler that moves it; its `core-*.js` chunks go with it. |
-| `reuseCanvas` | boolean | `true` | `false`: `dispose` ends the engine's worker at once instead of leaving it with the canvas, and the next run needs a new canvas. |
-| `startSignal` | `AbortSignal` | none | Gives up a start still under way. Heeded only with a worker of its own and `reuseCanvas: false`. |
-| `isolatePage` | boolean | `false` | The page never holds the run's memory: it gets two small control rings, the journal is read by its keeper, and the sound goes from the keeper to the speaker's worklet. `log.memory()` and `audio.memory()` answer `null`. Needs the engine and the keeper in workers. |
 | `transfer` | `Transferable[]` | none | Buffers in the options to hand over instead of copying (the wasm binaries). |
 | `on` | `{ [event]: handler }` | none | Events subscribed before the start, for what the engine tells while it starts (`bundle-preload`, `layer-needed`), before the app it answers with can be subscribed on. |
 | `screen` | `{ width, height, bitsPerPixel }` | 640 × 480, 32 | The display the program is told it has. |
@@ -150,7 +147,6 @@ what every run uses.
 | `cpu.placement` | `'spread'` | `'concentrate'`: every thread takes turns on the process's own executor, as on one processor. |
 | `cpu.executorWorker` | the file beside the engine | The script each executor past the process's own runs in its worker, for a host that serves the engine's files elsewhere. An executor whose worker goes while the program runs is a loss of the run's (`executorsLost` in the cpu diagnostics): its threads run on the others, the one it ran from its last state. |
 | `cork.config` | | cork's own diagnostics and paths left out ([cork settings](../cork/settings.md)). |
-| `cpu.pageCold` | `false` | `true`: a worker of the run writes guest pages left idle to the page file and gives their frames back, and a Direct3D 9 texture in system memory is offered once its last level is written. The RAM and the commit limit stay as they are. Needs a page file; the cpu counters `cellar.pagesOut`, `pagesIn`, `onDisk` and `evictFailed` say what it did. `supportsColdPages` is exported by a build that has it. |
 | `cork.poolPerProcess` | the host's cores less the program's and two, at least 1 | The most translation workers of the run's pool one process gets. |
 | `cork.poolCapacity` | the host's cores less two, at least 1 | The translation workers the run's pool holds for every process together before it lets one more join a process whose translation lags. A process (and each of its other executors) is lent its first past it: one left waiting would interpret. A process whose workers sat idle 5 s gives back its first and translates on its own thread until it is lent one again; one that emits nothing itself (`emitRust: 'alone'`) keeps its first once it has had code translated. |
 | `win32.handleWords` | `true` | `false` leaves every WaitForSingleObject and WaitForMultipleObjects, their Ex forms, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent to the host, with no answers in the guest. |

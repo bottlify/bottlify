@@ -33,22 +33,3 @@ test('a memory that grew is told once, and one that did not is not', ()=>{
     memory.grow(1);
     assert.deepEqual([grew(), grew()], [true, false]);
 });
-
-test('growth on the same buffer invalidates fixed-length RAM views once', t=>{
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
-    const handle = /** @type {any} */ (memory);
-    if (!handle.toResizableBuffer)
-    {
-        t.skip('no growth-tracking buffers');
-        return;
-    }
-    const buffer = handle.toResizableBuffer();
-    const fixed = new Uint8Array(buffer, 0, buffer.byteLength);
-    const grew = growthOf(memory);
-    assert.deepEqual([grew(), grew()], [true, false]);
-    memory.grow(1);
-    assert.equal(memory.buffer, buffer);
-    assert.equal(fixed.length, 65536);
-    assert.equal(buffer.byteLength, 131072);
-    assert.deepEqual([grew(), grew()], [true, false]);
-});

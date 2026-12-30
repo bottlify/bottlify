@@ -195,37 +195,35 @@ export function methodTable(description, head = IUNKNOWN_METHODS){
     return table;
 }
 
-/** @type {WeakMap<object, { id: string, methods: readonly any[] }>} */
-const adaptedRecords = new WeakMap();
+/** @type {WeakMap<object, readonly any[]>} */
+const adaptedTables = new WeakMap();
 
 /**
- * The shared interface record, each method run on the library's object behind the adapter
+ * The same list, each method run on the library's object behind the adapter
  * the call arrived through rather than on the adapter, which is what lets one
  * list serve every object of its description. A method's undefined answer is
  * S_OK.
  *
  * @param {ComInterfaceDescription} description
  */
-function adaptedRecord(description){
-    let record = adaptedRecords.get(description);
-    if (!record)
+function adaptedTable(description){
+    let table = adaptedTables.get(description);
+    if (!table)
     {
         const stranger = description.stranger === undefined
             ? {}
             : { stranger: description.stranger };
-        const methods = methodTable({ bare: description.bare,
-            methods: description.methods.map(method=>{
-                const invoke = method.invoke;
-                return invoke
-                    ? { ...method, ...stranger,
-                        invoke: (/** @type {any} */ adapter, /** @type {number[]} */ args)=>
-                            invoke(adapter.api, args) ?? 0 }
-                    : { ...method, ...stranger };
-            }) }, description.countedInHost ? IUNKNOWN_IN_HOST : IUNKNOWN_METHODS);
-        record = Object.freeze({ id: description.id, methods });
-        adaptedRecords.set(description, record);
+        table = methodTable({ bare: description.bare, methods: description.methods.map(method=>{
+            const invoke = method.invoke;
+            return invoke
+                ? { ...method, ...stranger,
+                    invoke: (/** @type {any} */ adapter, /** @type {number[]} */ args)=>
+                        invoke(adapter.api, args) ?? 0 }
+                : { ...method, ...stranger };
+        }) }, description.countedInHost ? IUNKNOWN_IN_HOST : IUNKNOWN_METHODS);
+        adaptedTables.set(description, table);
     }
-    return record;
+    return table;
 }
 
 /**
@@ -359,39 +357,19 @@ class Adapter {
     /** @type {ComCounting} */
     #counts;
 
-    // Most resources publish one pointer and one IID. Keep these inline
-    // until a second entry or a consumer asks for a live set of pointers.
-    #pointer = 0;
-    /** @type {SmallSet<number> | null} */
-    #pointers = null;
-    /** @type {string | null} */
-    #primary = null;
-    /** @type {SmallSet<string> | null} */
-    #ids = null;
-
-    get pointers(){
-        if (!this.#pointers)
-        {
-            this.#pointers = new SmallSet();
-            if (this.#pointer)
-            {
-                this.#pointers.add(this.#pointer);
-                this.#pointer = 0;
-            }
-        }
-        return this.#pointers;
-    }
-
-    /** The reverse lookup may use this adapter for its first IID. */
-    get id(){
-        return this.#primary;
-    }
-
     /** @param {any} seam @param {any} api @param {Declared} declared @param {any} context */
     constructor(seam, api, declared, context){
         this.#seam = seam;
         this.#declared = declared;
         this.api = api;
+        /** @type {SmallSet<number>} */
+        this.pointers = new SmallSet();
+        /**
+         * The interfaces it was published as: what `unpublish` gives back.
+         *
+         * @type {SmallSet<string>}
+         */
+        this.ids = new SmallSet();
         this.nullInterface = seam.nullInterface;
         this.#counts = seam.counting(this, context);
     }
@@ -426,8 +404,9 @@ class Adapter {
         }
         const whole = named.sharedWith === undefined ? undefined : byId.get(named.sharedWith);
         const answer = whole ?? named;
-        const record = adaptedRecord(answer);
-        return record.id === id ? record : { id, sharedWith: answer.id, methods: record.methods };
+        return answer.id === id
+            ? { id, methods: adaptedTable(answer) }
+            : { id, sharedWith: answer.id, methods: adaptedTable(answer) };
     }
 
     /**
@@ -491,84 +470,34 @@ class Adapter {
 
     /** @param {number} pointer */
     forgotten(pointer){
-        const key = wholeAddress(pointer);
-        if (this.#pointers ? this.#pointers.delete(key) : key !== 0 && this.#pointer === key)
+        if (this.pointers.delete(wholeAddress(pointer)))
         {
-            this.#pointer = 0;
-            this.#seam.byPointer.delete(key);
+            this.#seam.byPointer.delete(wholeAddress(pointer));
         }
     }
 
     /** The way back from a pointer the bridge laid out. @param {number} pointer @param {string} id */
     record(pointer, id){
-        const key = wholeAddress(pointer);
-        this.#primary ??= id;
-        if (this.#primary === id)
-        {
-            this.#seam.byPointer.set(key, this);
-        }
-        else
-        {
-            this.#seam.byPointer.set(key, { api: this.api, id });
-            if (!this.#ids)
-            {
-                this.#ids = new SmallSet();
-                this.#ids.add(this.#primary);
-            }
-            this.#ids.add(id);
-        }
-        if (!this.#pointers && (!this.#pointer || this.#pointer === key))
-        {
-            this.#pointer = key;
-        }
-        else
-        {
-            this.pointers.add(key);
-        }
+        this.#seam.byPointer.set(wholeAddress(pointer), { api: this.api, id });
+        this.pointers.add(wholeAddress(pointer));
+        this.ids.add(id);
     }
 
     /** @param {string} id */
     remember(id){
         const pointer = this.#seam.publishInterface(this, id);
-        const key = wholeAddress(pointer);
-        if (key !== 0 && !(this.#pointers?.has(key) ?? this.#pointer === key))
+        if (pointer !== 0 && !this.pointers.has(wholeAddress(pointer)))
         {
             this.record(pointer, id);
         }
     }
 
     forgetAll(){
-        if (this.#pointer)
+        for (const pointer of this.pointers)
         {
-            this.#seam.byPointer.delete(this.#pointer);
-            this.#pointer = 0;
+            this.#seam.byPointer.delete(pointer);
         }
-        if (this.#pointers)
-        {
-            for (const pointer of this.#pointers)
-            {
-                this.#seam.byPointer.delete(pointer);
-            }
-            this.#pointers.clear();
-        }
-    }
-
-    unpublish(){
-        const { unpublishInterface } = this.#seam;
-        if (this.#ids)
-        {
-            for (const id of this.#ids)
-            {
-                unpublishInterface?.(this, id);
-            }
-        }
-        else if (this.#primary !== null)
-        {
-            unpublishInterface?.(this, this.#primary);
-        }
-        this.forgetAll();
-        this.#primary = null;
-        this.#ids = null;
+        this.pointers.clear();
     }
 }
 
@@ -618,8 +547,8 @@ export function createComPublisher({ publishInterface, unpublishInterface,
         refusals[id] = (refusals[id] ?? 0) + 1;
         return null;
     };
-    const seam = { byPointer, refuse, publishInterface, unpublishInterface, counting, offers,
-        answers, refusal, nullInterface };
+    const seam = { byPointer, refuse, publishInterface, counting, offers, answers, refusal,
+        nullInterface };
 
     return {
         publish(api, interfaces, id, context){
@@ -642,7 +571,12 @@ export function createComPublisher({ publishInterface, unpublishInterface,
             {
                 return;
             }
-            adapter.unpublish();
+            for (const id of adapter.ids)
+            {
+                unpublishInterface?.(adapter, id);
+            }
+            adapter.ids.clear();
+            adapter.forgetAll();
         },
         objectAt: pointer=>(wholeAddress(pointer) === 0
             ? null

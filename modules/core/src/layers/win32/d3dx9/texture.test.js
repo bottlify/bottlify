@@ -119,11 +119,6 @@ function rig(images = freshSpace('d3dx-images')){
             view.setUint32(out, surface(width, height, format, pool), true);
             return 0;
         }
-        if (self.device && slot === 34)
-        {
-            calls.push(['StretchRect', ...args.slice(1)]);
-            return 0;
-        }
         if (self.device && slot === 30)
         {
             // The source whole onto the destination at the point, both 32-bit.
@@ -144,7 +139,7 @@ function rig(images = freshSpace('d3dx-images')){
         if (self.surface && slot === 12)
         {
             const [, desc] = args;
-            [self.format, 1, self.usage ?? 0, self.pool, 0, 0, self.width, self.height]
+            [self.format, 1, 0, self.pool, 0, 0, self.width, self.height]
                 .forEach((value, i)=>view.setUint32(desc + i * 4, value, true));
             return 0;
         }
@@ -375,26 +370,6 @@ test('D3DXLoadSurfaceFromSurface copies a whole surface into a rectangle of anot
     const target = surface(2, 2, FMT.A8R8G8B8, 0);
     assert.equal(await loader.loadSurface([dest, 0, 0, target, 0, 0, 1, 0]), 0x8876086c);
     assert.match(diverged.join(' | '), /D3DXLoadSurfaceFromSurface: the source would not lock/);
-});
-
-test('D3DX copies matching render targets on the GPU and releases the device', async()=>{
-    const { textures, calls, loader, surface, fail } = rig();
-    const source = surface(4, 2, FMT.A8R8G8B8, 0);
-    const dest = surface(4, 2, FMT.A8R8G8B8, 0);
-    textures.get(source).usage = 1;
-    textures.get(dest).usage = 1;
-    const args = [dest, 0, 0, source, 0, 0, 0xffffffff, 0];
-    assert.equal(await loader.loadSurface(args), 0);
-    assert.deepEqual(calls, [
-        ['GetDevice'], ['StretchRect', source, 0, dest, 0, 0], ['Release'],
-    ]);
-    calls.length = 0;
-    assert.equal(await loader.loadSurface([...args.slice(0, 7), 1]), 0x8876086c);
-    assert.deepEqual(calls, [['LockRect', 'whole', 0x10]]);
-    calls.length = 0;
-    fail(34);
-    await assert.rejects(async()=>loader.loadSurface(args), /device lost/);
-    assert.deepEqual(calls, [['GetDevice'], ['Release']]);
 });
 
 test('a destination that will not lock is written through a system-memory surface and'
@@ -1132,33 +1107,4 @@ test('a split DDS resource describes only its header and a mapped DIB needs no B
         assert.equal(await call('D3DXCreateTextureFromResourceA', [r.device, 0, 6, info]), 0);
         const texture = r.objects.get(port.u32(info));
         assert.deepEqual(texels(texture.surfaces[0]), [30, 20, 10, 255]);
-    });
-
-test('D3DXLoadSurfaceFromFileW calls the destination on the thread that requested the file',
-    async()=>{
-        const r = deviceRig();
-        const caller = {};
-        let running = caller;
-        let callbacks = 0;
-        const pixels = Array.from({ length: 16 }, (_, i)=>i);
-        const loader = createTextureLoader({ ...r.host, images: freshSpace('d3dx-images'),
-            currentThread: ()=>running,
-            withHeldFile: async(path, use)=>{
-                assert.equal(path, 'x');
-                await Promise.resolve();
-                return use(dds([pixels]));
-            },
-            callGuest: request=>{
-                assert.equal(request.thread, caller);
-                callbacks++;
-                return r.host.callGuest(request);
-            } });
-        const name = r.heap.allocate(4);
-        r.view.setUint32(name, 120, true);
-        const dest = r.surface({ width: 2, height: 2, format: FMT.A8R8G8B8, usage: 0, pool: 1 });
-        const result = r.call(loader.exports.D3DXLoadSurfaceFromFileW, [dest, 0, 0, name,
-            0, 1, 0, 0]);
-        running = {};
-        assert.equal(await result, 0);
-        assert.ok(callbacks >= 3);
     });

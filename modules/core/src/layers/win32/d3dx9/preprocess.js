@@ -35,9 +35,6 @@
  *           while its own includes are opened.
  */
 
-const FIRST = /[A-Za-z_]/;
-const PART = /[A-Za-z0-9_]/;
-const DIRECTIVE = /^\s*#\s*(\w*)\s*(.*)$/;
 const IDENTIFIER = /[A-Za-z_][A-Za-z0-9_]*/y;
 
 /**
@@ -96,11 +93,7 @@ function logicalLines(source){
             line = line.slice(0, -1) + raw[++n];
             joined++;
         }
-        lines.push(line);
-        for (let j = 0; j < joined; j++)
-        {
-            lines.push('');
-        }
+        lines.push(line, ...new Array(joined).fill(''));
     }
     return lines;
 }
@@ -166,7 +159,7 @@ function expand(text, macros, hidden = new Set()){
             continue;
         }
         IDENTIFIER.lastIndex = i;
-        const match = FIRST.test(c) && (i === 0 || !PART.test(text[i - 1]))
+        const match = /[A-Za-z_]/.test(c) && (i === 0 || !/[A-Za-z0-9_]/.test(text[i - 1]))
             ? IDENTIFIER.exec(text) : null;
         if (!match)
         {
@@ -348,17 +341,15 @@ export async function preprocessTracked(source, options = {}){
         /** Whether each open #if's branch is taken, and whether one was. */
         /** @type {{ active: boolean, taken: boolean, outer: boolean }[]} */
         const stack = [];
-        const active = ()=>stack.length === 0 || stack.every(level=>level.active);
+        const active = ()=>stack.every(level=>level.active);
         const lines = logicalLines(text);
         for (let n = 0; n < lines.length; n++)
         {
             const line = lines[n];
-            const directive = DIRECTIVE.exec(line);
+            const directive = /^\s*#\s*(\w*)\s*(.*)$/.exec(line);
             if (!directive)
             {
-                // Most lines in a shader have no definitions in scope.
-                const value = active() ? (macros.size ? expand(line, macros) : line) : '';
-                emit(value, file, n);
+                emit(active() ? expand(line, macros) : '', file, n);
                 continue;
             }
             emit('', file, n);

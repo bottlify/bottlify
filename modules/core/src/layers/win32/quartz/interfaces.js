@@ -434,7 +434,6 @@ export const VTABLE = {
     PinReceiveConnection: 4,
     PinDisconnect: 5,
     PinConnectedTo: 6,
-    PinQueryDirection: 9,
     PinEndOfStream: 14,
     PinBeginFlush: 15,
     PinEndFlush: 16,

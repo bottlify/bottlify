@@ -196,15 +196,7 @@ export function sameViewport(held, given){
     {
         return false;
     }
-    const words = held.depthWords;
-    if (!words)
-    {
-        // A default viewport has no saved words. Compare the same float bits
-        // using the scratch pair without materialising a viewport or a tuple.
-        depthFloats[0] = a.minDepth ?? 0;
-        depthFloats[1] = a.maxDepth ?? 1;
-        return depthBits[0] === given.depthWords?.[0] && depthBits[1] === given.depthWords[1];
-    }
+    const words = held.depthWords ?? depthWordsOf({ MinZ: a.minDepth, MaxZ: a.maxDepth });
     return words[0] === given.depthWords?.[0] && words[1] === given.depthWords[1];
 }
 

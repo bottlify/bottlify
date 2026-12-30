@@ -22,7 +22,7 @@ export const DEVICE = Object.freeze({
     CreateTexture: 23, CreateVolumeTexture: 24, CreateCubeTexture: 25,
     CreateVertexBuffer: 26,
     CreateIndexBuffer: 27, CreateRenderTarget: 28,
-    CreateDepthStencilSurface: 29, UpdateSurface: 30, UpdateTexture: 31, StretchRect: 34,
+    CreateDepthStencilSurface: 29, UpdateSurface: 30, UpdateTexture: 31,
     CreateOffscreenPlainSurface: 36, SetRenderTarget: 37, GetRenderTarget: 38,
     SetDepthStencilSurface: 39, GetDepthStencilSurface: 40, BeginScene: 41, EndScene: 42,
     SetTransform: 44, SetViewport: 47, GetViewport: 48, SetRenderState: 57,

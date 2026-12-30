@@ -130,9 +130,6 @@ export function createBlockCache(options){
         ?? [];
     /** This run's first demands, in order. @type {Set<number>} */
     const demanded = new Set();
-    // A cold start can persist thousands of batches. Append each first demand
-    // once, reusing the tail for blocks remembered from the previous run.
-    const writeOrder = backed ? new Uint32Array(ORDER_LIMIT) : new Uint32Array(0);
     let dirty = false;
     let closed = false;
     /** The order put beside the blocks, written out with the rest. */
@@ -142,20 +139,9 @@ export function createBlockCache(options){
             // This run's order first, then whatever the last run reached that
             // this one has not yet: a run cut short must not shed what a
             // longer one learned.
-            let count = demanded.size;
-            for (const index of previous)
-            {
-                if (count === ORDER_LIMIT)
-                {
-                    break;
-                }
-                if (!demanded.has(index))
-                {
-                    writeOrder[count++] = index;
-                }
-            }
-            blocks.put(orderName, new Uint8Array(writeOrder.buffer, 0,
-                count * Uint32Array.BYTES_PER_ELEMENT), KEPT);
+            const order = new Uint32Array([...demanded,
+                ...previous.filter(index=>!demanded.has(index))].slice(0, ORDER_LIMIT));
+            blocks.put(orderName, new Uint8Array(order.buffer), KEPT);
             dirty = false;
         }
     };
@@ -284,7 +270,6 @@ export function createBlockCache(options){
         demanded(index){
             if (backed && demanded.size < ORDER_LIMIT && !demanded.has(index))
             {
-                writeOrder[demanded.size] = index;
                 demanded.add(index);
                 dirty = true;
             }

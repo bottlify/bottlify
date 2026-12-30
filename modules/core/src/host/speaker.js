@@ -138,12 +138,8 @@ export function openSpeaker(options = {}){
     /** @type {any} */
     let gain = null;
     let level = 1;
-    /** @typedef {{ close: () => void, stopped: () => void }} Controls */
-    /** @typedef {{ connectPort: (port: MessagePort) => Controls }} PrivateOutput */
-    /** @type {(Controls & { output?: ReturnType<typeof connectSound>['output'] }) | undefined} */
+    /** @type {ReturnType<typeof connectSound> | undefined} */
     let device;
-    /** @type {PrivateOutput | undefined} */
-    let privateOutput;
     /** @type {Promise<void> | undefined} */
     let closing;
 
@@ -163,7 +159,6 @@ export function openSpeaker(options = {}){
             disconnect();
         }
         node = null;
-        privateOutput = undefined;
         device?.stopped();
         device = undefined;
     };
@@ -220,31 +215,16 @@ export function openSpeaker(options = {}){
         check();
     };
 
-    /** @param {Parameters<typeof connectSound>[0] | PrivateOutput} memory @param {number} channels */
+    /** @param {Parameters<typeof connectSound>[0]} memory @param {number} channels */
     const start = (memory, channels)=>{
         channelCount = channels;
-        privateOutput = 'connectPort' in memory ? memory : undefined;
-        device = 'connectPort' in memory ? undefined : connectSound(memory);
+        device = connectSound(memory);
         try
         {
             node = new scope.AudioWorkletNode(context, 'bottlify-output', {
                 outputChannelCount: [channels],
-                processorOptions: { output: device?.output, channels },
+                processorOptions: { output: device.output, channels },
             });
-            if (privateOutput)
-            {
-                const { port1, port2 } = new MessageChannel();
-                try
-                {
-                    node.port.postMessage({ port: port1 }, [port1]);
-                    device = privateOutput.connectPort(port2);
-                }
-                catch (e){
-                    port1.close();
-                    port2.close();
-                    throw e;
-                }
-            }
             // Muting must leave the guest's play cursors advancing.
             gain = context.createGain();
             gain.gain.value = level;
@@ -257,8 +237,7 @@ export function openSpeaker(options = {}){
         catch (e){
             context.removeEventListener?.('statechange', checkStopped);
             node?.removeEventListener?.('processorerror', failed);
-            device?.close();
-            privateOutput = undefined;
+            device.close();
             device = undefined;
             disconnect();
             node = null;
@@ -269,7 +248,7 @@ export function openSpeaker(options = {}){
     // One replacement per explicit connection. A faulty processor must
     // neither restart indefinitely nor leave ready() reporting playback.
     const failed = ()=>{
-        const memory = privateOutput ?? device?.output?.memory;
+        const memory = device?.output.memory;
         stopped();
         if (closed || context.state === 'closed')
         {

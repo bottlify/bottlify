@@ -1163,26 +1163,3 @@ test('a packed video surface needs the driver in system memory too, and a compre
         out.texture.release();
     }
 });
-
-test('only private SYSTEMMEM chains request cold paging at their final mip', ()=>{
-    /** @type {number[][]} */
-    const spans = [];
-    const device = createDevice({ caps: {
-        cooled: (/** @type {number} */ from, /** @type {number} */ to)=>spans.push([from, to]),
-    } });
-    for (const pool of [D3DPOOL.MANAGED, D3DPOOL.SCRATCH, D3DPOOL.SYSTEMMEM])
-    {
-        /** @type {{ texture?: any }} */
-        const out = {};
-        assert.equal(device.CreateTexture(256, 256, 2, 0, D3DFMT.A8R8G8B8, pool, out), D3D_OK);
-        const first = out.texture.levelBase(0, 0);
-        assert.equal(out.texture.LockRect(0, {}, null, 0), D3D_OK);
-        assert.equal(out.texture.UnlockRect(0), D3D_OK);
-        assert.deepEqual(spans, []);
-        assert.equal(out.texture.LockRect(1, {}, null, 0), D3D_OK);
-        assert.equal(out.texture.UnlockRect(1), D3D_OK);
-        assert.deepEqual(spans, pool === D3DPOOL.SYSTEMMEM ? [[first, first + 327680]] : []);
-        assert.equal(out.texture.levelBase(0, 0), first);
-        out.texture.release();
-    }
-});

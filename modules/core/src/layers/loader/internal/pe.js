@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { streamDecoder, utf8, utf8Range } from '../../../system/text.js';
+import { streamDecoder, utf8 } from '../../../system/text.js';
 import { bufferPort } from '../../../system/port.js';
 
 /**
@@ -177,11 +177,8 @@ export function parsePe(bytes, { wide = false, bits: processBits } = {}){
  * file of the volume read in place another, with no host array the size of the file.
  *
  * A reader can also fill a caller's range directly, with zeros past EOF.
- * withTable lends a reader for a single synchronous table scan. Its scratch
- * bytes expire at the next read. Never use it for the mapped image.
  * @typedef {{ length: number, at: (offset: number, length: number) => Uint8Array,
- *     readInto?: (offset: number, into: Uint8Array) => void,
- *     withTable?: <T>(read: (table: FileBytes) => T) => T }} FileBytes
+ *     readInto?: (offset: number, into: Uint8Array) => void }} FileBytes
  */
 
 /**
@@ -427,61 +424,40 @@ function holdsNoAddress(characteristics, entryPointRva, sections, directories){
  */
 
 /**
- * Start with the byte limit (Infinity when a terminator is required). A
- * string is a completed name. Only a split name needs a streaming decoder.
- * No borrowed view survives a call.
- *
- * @typedef {string | number | { text: string, decoder: ReturnType<typeof streamDecoder> }} NamePart
- */
-
-/**
- * @param {NamePart} state @param {number} offset @param {Uint8Array} bytes
- * @param {number} [from] @param {number} [count]
- * @returns {NamePart}
- */
-function namePart(state, offset, bytes, from = 0, count = bytes.length - from){
-    if (typeof state === 'string')
-    {
-        return state;
-    }
-    // A run can span the shared RAM. Scan only this fragment.
-    const past = from + count;
-    let end = from;
-    while (end < past && bytes[end] !== 0)
-    {
-        end++;
-    }
-    if (typeof state === 'number' && (end < past || count === state))
-    {
-        return utf8Range(bytes, from, end - from);
-    }
-    const part = typeof state === 'number' ? { text: '', decoder: streamDecoder() } : state;
-    part.text += part.decoder.decode(bytes.subarray(from, end));
-    return end < past ? part.text + part.decoder.end() : part;
-}
-
-/**
  * A directory name can end on the next page, even in the middle of a
  * multi-byte character. Borrow each fragment only for the decoder call.
+ * The common single-fragment case can use the shared UTF-8 decoder.
  *
  * @param {import('../../../system/port.js').Port} guest @param {number} address
  * @param {number} length @param {boolean} terminated
  */
 function guestName(guest, address, length, terminated){
-    /** @type {NamePart} */
-    let part = terminated ? Infinity : length;
-    for (let offset = 0, step = 64; offset < length; step *= 4)
+    /** @type {ReturnType<typeof streamDecoder> | undefined} */
+    let decoder;
+    let done = false;
+    let text = '';
+    for (let offset = 0, step = 64; offset < length && !done; step *= 4)
     {
         const at = address + offset;
         const span = Math.min(step, length - offset, PAGE_SIZE - at % PAGE_SIZE);
-        part = guest.foldRuns(at, span, namePart, part);
-        if (typeof part === 'string')
-        {
-            return part;
-        }
+        text = guest.foldBytes(at, span, (part, position, bytes)=>{
+            if (done)
+            {
+                return part;
+            }
+            const end = bytes.indexOf(0);
+            done = end >= 0;
+            if (done || offset + position + bytes.length === length)
+            {
+                const last = done ? bytes.subarray(0, end) : bytes;
+                return part + (decoder ? decoder.decode(last) + decoder.end() : utf8.decode(last));
+            }
+            decoder ??= streamDecoder();
+            return part + decoder.decode(bytes);
+        }, text);
         offset += span;
     }
-    return terminated ? null : typeof part === 'number' ? '' : part.text + part.decoder.end();
+    return done || !terminated ? text : null;
 }
 
 /**
@@ -522,15 +498,6 @@ export function guestDirectory(guest, image, base){
  * @returns {ImportedDll[]}
  */
 export function readImports(bytes, image){
-    return !(bytes instanceof Uint8Array) && bytes.withTable
-        ? bytes.withTable(table=>scanImports(table, image)) : scanImports(bytes, image);
-}
-
-/**
- * @param {Uint8Array | FileBytes} bytes @param {PeImage} image
- * @returns {ImportedDll[]}
- */
-function scanImports(bytes, image){
     const file = fileBytes(bytes);
     return parseImports(image, rva=>rvaToFileOffset(image, rva), at=>u32At(bytes, at),
         at=>nameAt(file, at));
@@ -855,15 +822,6 @@ function exportRecords(directory, fits, field, cString){
  * @returns {{ name: string | null, exports: ExportedName[], refused: string | null }}
  */
 export function readExports(bytes, image){
-    return !(bytes instanceof Uint8Array) && bytes.withTable
-        ? bytes.withTable(table=>scanExports(table, image)) : scanExports(bytes, image);
-}
-
-/**
- * @param {Uint8Array | FileBytes} bytes @param {PeImage} image
- * @returns {{ name: string | null, exports: ExportedName[], refused: string | null }}
- */
-function scanExports(bytes, image){
     const file = fileBytes(bytes);
     return parseExportDirectory((rva, length)=>{
         let at;

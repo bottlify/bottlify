@@ -55,15 +55,6 @@ export const refreshRatesOf = screen=>{
 };
 
 /**
- * Present asks about one rate at a time. Test membership without building the list.
- * @param {{ refresh?: number }} screen @param {number} rate
- */
-export const supportsRefresh = (screen, rate)=>{
-    const own = screen.refresh !== undefined && screen.refresh > 0 ? refreshOf(screen) : Infinity;
-    return rate <= own && (REFRESH_RATES.includes(rate) || (rate === own && own !== Infinity));
-};
-
-/**
  * The rates every size is listed at. A program that saved a rate the display
  * it was configured on ran at looks for a mode with exactly that rate and,
  * finding none, falls back to a list of its own; the two rates of the era's
@@ -127,8 +118,7 @@ export function displayModes(screen){
         }
     }
     sizes.sort((left, right)=>left.width - right.width || left.height - right.height);
-    const rates = refreshRatesOf(screen);
-    return sizes.flatMap(({ width, height })=>rates.map(refresh=>({
+    return sizes.flatMap(({ width, height })=>refreshRatesOf(screen).map(refresh=>({
         width, height, bitsPerPixel: screen.bitsPerPixel, refresh,
     })));
 }

@@ -11,7 +11,7 @@
  * what lies unread in the rings between them (`system/sleeps.js` has the table).
  */
 
-import { bufferReaching, ringBytes } from '@bottlify/cellar';
+import { bufferReaching } from '@bottlify/cellar';
 import { msBetween, openSleeps, stampNow } from '../system/sleeps.js';
 import { openFrameClock } from './frame-clock.js';
 
@@ -23,8 +23,7 @@ const LOOK_MS = 25;
 export const UNCOUNTED_MS = 20_000;
 /** A ring by its layout word, whose upper three bytes are Cellar's (`ring.js`'s `RING_LAYOUT`),
  * and its counts: in fours of bytes but in a ring of bytes. */
-const RING = { layout: 5, capacity: 6, mark: 0x524e47, bytes: 0x40,
-    written: 16, read: 32, count: 0x3fffffff };
+const RING = { layout: 5, mark: 0x524e47, bytes: 0x40, written: 16, read: 32, count: 0x3fffffff };
 
 /** @typedef {import('../system/sleeps.js').Sleeper} Sleeper */
 /** @typedef {import('../system/sleeps.js').Named} Named */
@@ -61,39 +60,20 @@ function placesOf(table){
         /** @type {string[]} */
         const found = [];
         const seen = new Set();
-        // A transport allocation starts with its ring. Cellar links put
-        // their second ring immediately after the first. Scanning every
-        // word of guest memory instead faults in cold pages and can mistake
-        // shader or texture bytes for a ring. Audio can have embedded rings.
-        for (const [k, { from, words, name }] of [...named.entries()].reverse())
+        for (const [k, { from, words }] of [...named.entries()].reverse())
         {
-            const end = from + words;
-            let start = from;
-            while (start + RING.read < end)
+            for (let start = from; start + RING.read < from + words; start += 2)
             {
                 const layout = table.wordNow(start + RING.layout) ?? 0;
-                const capacity = layout >>> 8 === RING.mark
-                    ? table.wordNow(start + RING.capacity) ?? 0 : 0;
-                const size = capacity >= 64 && capacity <= 1 << 30 && !(capacity & (capacity - 1))
-                    ? ringBytes({ capacity }) / 4 : 0;
-                if (!size || start + size > end)
+                if (layout >>> 8 !== RING.mark || seen.has(start))
                 {
-                    if (name !== 'sound')
-                    {
-                        break;
-                    }
-                    start += 2;
                     continue;
                 }
-                if (!seen.has(start))
-                {
-                    seen.add(start);
-                    const left = Number(table.wordNow(start + RING.written))
-                        - Number(table.wordNow(start + RING.read));
-                    const bytes = (layout & RING.bytes) !== 0 ? left | 0 : (left & RING.count) * 4;
-                    found.push(`${labels[k]}+${start - from}: ${bytes} bytes unread`);
-                }
-                start += size;
+                seen.add(start);
+                const left = Number(table.wordNow(start + RING.written))
+                    - Number(table.wordNow(start + RING.read));
+                const bytes = (layout & RING.bytes) !== 0 ? left | 0 : (left & RING.count) * 4;
+                found.push(`${labels[k]}+${start - from}: ${bytes} bytes unread`);
             }
         }
         return found.reverse();

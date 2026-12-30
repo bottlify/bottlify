@@ -20,7 +20,7 @@ import { pointerWidth } from '../common/pointers.js';
  * @typedef {Object} SteamObjectsHost
  * @property {(name: string, fn: { convention: 'thiscall', argBytes?: number, sig?: string,
  *     handler: (args: number[]) => number | Promise<number>, quadwords?: number[],
- *     addresses?: number[], floats?: Record<number, 'f32' | 'f64'> }) => number} register
+ *     floats?: Record<number, 'f32' | 'f64'> }) => number} register
  * @property {(bytes: number) => number} allocate
  * @property {import('../common/guest.js').Guest} guest  its vtables' slots at its width
  * @property {(high: number) => void} answerHigh  EDX of a method returning eight bytes.
@@ -67,13 +67,9 @@ export function createSteamObjects(host, behaviours){
         /** @type {Record<number, 'f32' | 'f64'>} */
         const floats = Object.fromEntries(wide.filter(each=>each.kind !== 'q')
             .map(each=>[each.word, each.kind === 'd' ? 'f64' : 'f32']));
-        // A GetISteam* method ends in the interface version string. The x64
-        // caller can keep that literal in its image above 4 GiB.
-        const byVersion = /^(?:DEPRECATED_)?GetISteam/.test(name) && behaviours[name];
         return host.register(`${version}.${name}`, {
             convention: 'thiscall',
             argBytes,
-            ...byVersion ? { addresses: [argBytes / 4 - 1] } : {},
             ...quadwords.length > 0 ? { quadwords } : {},
             ...Object.keys(floats).length > 0 ? { floats } : {},
             handler: args=>{

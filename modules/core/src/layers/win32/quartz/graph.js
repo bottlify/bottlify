@@ -515,16 +515,14 @@ function createQuartz(host){
     const playing = new Set();
 
     /** @param {FilterGraphState} graph @returns {number} seconds, zero without a clip */
-    const duration = graph=>{
-        const clip = graph.source?.clip ?? graph.clip;
-        return clip && clip.fps > 0 ? clip.frameCount / clip.fps : 0;
-    };
+    const duration = graph=>(graph.clip && graph.clip.fps > 0
+        ? graph.clip.frameCount / graph.clip.fps
+        : 0);
 
     /** @param {FilterGraphState} graph @returns {number} seconds shown so far */
-    const position = graph=>{
-        const clip = graph.source?.clip ?? graph.clip;
-        return clip && clip.fps > 0 ? (graph.source?.shown ?? graph.shown) / clip.fps : 0;
-    };
+    const position = graph=>(graph.clip && graph.clip.fps > 0
+        ? graph.shown / graph.clip.fps
+        : 0);
 
     /**
      * The one event a playback loop is owed, raised once.
@@ -614,7 +612,6 @@ function createQuartz(host){
         if (graph.source)
         {
             graph.source.startedAt = null;
-            graph.startedAt = null;
             playing.add(graph);
         }
         return (result | 0) < 0 || result === S_FALSE ? result : S_OK;
@@ -676,42 +673,9 @@ function createQuartz(host){
         };
     };
 
-    /**
-     * @param {FilterGraphState} graph @param {number} path
-     * @param {import('../ole32/objects.js').ComObject} self
-     */
-    const render = (graph, path, self)=>{
+    /** @param {FilterGraphState} graph @param {number} path */
+    const render = (graph, path)=>{
         const took = present(graph);
-        const stream = host.stream;
-        if (stream && streaming && graph.filters.length && !graph.source)
-        {
-            // Capture the caller before opening the file can park its thread.
-            const thread = stream.currentThread();
-            const file = path ? guest.wstr(path, WHOLE_NAME * 2) : '';
-            return Promise.resolve(openMedia(host, path)).catch(()=>null).then(async clip=>{
-                const source = clip?.hasVideo ? streaming.createSource(clip, file, file, ()=>{
-                    self.addRef();
-                    return stream.publish(self, IID_IFILTER_GRAPH);
-                }) : null;
-                const connected = await streaming.renderTo(source, graph.filters, thread);
-                if (source && connected)
-                {
-                    source.autoAudio = true;
-                    graph.source = source;
-                    graph.video.width = source.width;
-                    graph.video.height = source.height;
-                    graph.window.Width = source.width;
-                    graph.window.Height = source.height;
-                    return S_OK;
-                }
-                if (source)
-                {
-                    source.clip = null;
-                    streaming.close(source);
-                }
-                return took(clip);
-            });
-        }
 
         // Opening reads a file, and reading one may mean waiting for it: a
         // bundle answers in blocks over the network. The bridge parks the
@@ -798,15 +762,12 @@ function createQuartz(host){
         let shown = null;
         for (const graph of [...playing])
         {
-            const source = graph.source;
-            // A manually connected output pin carries video alone. RenderFile
-            // also renders the audio track, even with a guest video renderer.
-            if (source && (!source.autoAudio || !source.clip?.hasAudio))
+            if (graph.source)
             {
-                streaming?.feed(source, nowMs);
+                streaming?.feed(graph.source, nowMs);
                 continue;
             }
-            const clip = source?.clip ?? graph.clip;
+            const clip = graph.clip;
             if (!clip)
             {
                 playing.delete(graph);
@@ -820,7 +781,7 @@ function createQuartz(host){
             }
             if (graph.startedAt === null)
             {
-                graph.startedAt = nowMs - (source && clip.fps ? source.shown * 1000 / clip.fps : 0);
+                graph.startedAt = nowMs;
             }
             // Where the sound has reached in the room: everything handed over,
             // less what is still waiting to be played.
@@ -905,32 +866,23 @@ function createQuartz(host){
             // Then the picture, decoded only as it is due. Last, because a frame
             // is a view into the decoder good until the next call into it.
             let decoded = 0;
-            if (source)
+            while (!graph.pictureDone && graph.shown < want && decoded < FRAMES_PER_TICK)
             {
-                const done = graph.soundDone && (!moving || (soundOwedMs ?? 0) <= 20);
-                streaming?.feed(source, nowMs, moving ? graph.heardMs : null, done);
-                graph.shown = source.shown;
-            }
-            else
-            {
-                while (!graph.pictureDone && graph.shown < want && decoded < FRAMES_PER_TICK)
+                const what = clip.decode();
+                if (what === 'wait')
                 {
-                    const what = clip.decode();
-                    if (what === 'wait')
-                    {
-                        break;
-                    }
-                    if (what === 'frame')
-                    {
-                        graph.shown++;
-                        decoded++;
-                        frame = clip.frame();
-                        continue;
-                    }
-                    graph.pictureDone = true;
+                    break;
                 }
+                if (what === 'frame')
+                {
+                    graph.shown++;
+                    decoded++;
+                    frame = clip.frame();
+                    continue;
+                }
+                graph.pictureDone = true;
             }
-            if (!source && graph.pictureDone && (graph.soundDone || !clip.hasAudio))
+            if (graph.pictureDone && (graph.soundDone || !clip.hasAudio))
             {
                 complete(graph);
             }
@@ -940,7 +892,7 @@ function createQuartz(host){
             // the sound is credited the same way -- time the clock kept while
             // the film was held would be spent on frames the moment it resumed,
             // and the wait would have bought nothing.
-            if (!source && (moving || graph.shown < want))
+            if (moving || graph.shown < want)
             {
                 graph.startedAt = nowMs - (graph.shown * 1000 / clip.fps);
             }
@@ -1038,10 +990,6 @@ function createQuartz(host){
         const restart = streaming.restart;
         /** @param {VideoClip | null} clip */
         const took = clip=>{
-            if (source.autoAudio)
-            {
-                present(graph);
-            }
             restart(source, clip);
             return S_OK;
         };
@@ -1234,7 +1182,7 @@ function createQuartz(host){
         },
 
         /** HRESULT RenderFile(LPCWSTR lpcwstrFile, LPCWSTR lpcwstrPlayList) */
-        RenderFile: (graph, [path], self)=>render(graph, path, self),
+        RenderFile: (graph, [path])=>render(graph, path),
 
         /** HRESULT AddSourceFilter(LPCWSTR lpcwstrFileName, LPCWSTR lpcwstrFilterName, IBaseFilter **ppFilter) */
         AddSourceFilter: (graph, [path, name, out], self)=>addSource(graph, path, name, out, self),
@@ -1296,7 +1244,7 @@ function createQuartz(host){
         },
 
         /** HRESULT RenderFile(BSTR strFilename) - a BSTR is wide, like the other one. */
-        RenderFile: (graph, [path], self)=>render(graph, path, self),
+        RenderFile: (graph, [path])=>render(graph, path),
 
         /** HRESULT AddSourceFilter(BSTR strFilename, IDispatch **ppUnk) */
         AddSourceFilter: (graph, [, out])=>
@@ -1576,7 +1524,7 @@ function createQuartz(host){
     const basicVideo = {
         /** HRESULT get_AvgTimePerFrame(REFTIME *pAvgTimePerFrame) */
         get_AvgTimePerFrame: (graph, [out])=>answerDouble(out,
-            1 / (graph.source?.clip?.fps || graph.clip?.fps || Infinity)),
+            graph.clip ? 1 / graph.clip.fps : 0),
 
         /** HRESULT get_VideoWidth(long *pVideoWidth) */
         get_VideoWidth: (graph, [out])=>answerLong(out, graph.video.width),

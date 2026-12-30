@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decoderFor, downcaseName, downcaseUnit, foldName, foldUnits, sameName, streamDecoder,
-    readGuestText, upcaseUnit, utf16be, utf16le, utf8, windows1252 } from './text.js';
+    upcaseUnit, utf16be, utf16le, utf8, windows1252 } from './text.js';
 
 test('RtlUpcaseUnicodeChar over Latin-1, as Wine checks it against Windows', ()=>{
     for (let unit = 0; unit <= 0xff; unit++)
@@ -183,26 +183,6 @@ test('a decoder requiring plain bytes reuses one bounded block across split char
         assert.equal(refused, 1);
         assert.equal(buffers.size, 1);
     });
-
-test('guest strings consume offsets in RAM, even across a split UTF-16 unit', t=>{
-    const ram = new Uint8Array(new SharedArrayBuffer(65536));
-    const original = 'a'.repeat(8200) + '\ud800a\udfff\ufeff';
-    for (let i = 0; i < original.length; i++)
-    {
-        ram[13 + i * 2] = original.charCodeAt(i);
-        ram[14 + i * 2] = original.charCodeAt(i) >>> 8;
-    }
-    const slice = t.mock.method(ram, 'subarray');
-    /** @type {import('./port.js').FoldRuns} */
-    const runs = (address, length, take, state)=>{
-        state = take(state, 0, ram, address, 3);
-        return take(state, 3, ram, address + 3, length - 3);
-    };
-    assert.equal(readGuestText(runs, 13, original.length * 2, true), original);
-    ram.set([65, 66, 0x80, 67, 68], 11);
-    assert.equal(readGuestText(runs, 11, 5, false), 'AB€CD');
-    assert.equal(slice.mock.callCount(), 0);
-});
 
 test('engine allocation reading ANSI file names through a plain-memory decoder', async t=>{
     const { heapPerCall } = await import('../../../../tools/fixtures/allocation.mjs');

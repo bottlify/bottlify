@@ -27,16 +27,14 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
-import { hintCold } from '../../../process/cold-hints.js';
 import { entrySlotsOf } from './entry-slots.js';
-import { bindTextMemory } from '../../../system/text-kernel.js';
 import { growthOf, liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
     framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
-    bufferReaching, copyWithinRun, wordsBytes, zero } from '@bottlify/cellar';
+    bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault, toldWhere } from './faults.js';
@@ -531,7 +529,6 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     goes to the table alone and is not told
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
- * @property {boolean} [pageCold]  Return idle pages to the page file while loading.
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
  *     against the machine's (`guestByLength`): its length, or what it was given.
  * @property {number} [memoryHolder]  The holder of the run's account this process
@@ -1150,7 +1147,6 @@ export function createCorkHost(config){
     // Growth replaces the shared buffer object. Older views still address the same bytes.
     const ramBuffers = new WeakSet([initialRam]);
     let ram = new Uint8Array(initialRam, ramFrom, held);
-    bindTextMemory(memory, ram, layout.address === 'i64');
     /** All of the memory, the RAM within it: what a read into a place beside the RAM copies in. */
     let wholeMemory = new Uint8Array(initialRam);
     /** Its end, held: a length past 2^31 is a number made at each ask. */
@@ -1173,7 +1169,6 @@ export function createCorkHost(config){
         dataWords = new Int32Array(buffer, ramFrom, Math.floor(held / 4));
         ramData = new DataView(buffer, ramFrom, held);
         ram = new Uint8Array(buffer, ramFrom, held);
-        bindTextMemory(memory, ram, layout.address === 'i64');
         ramWord = ramFrom / 4 >>> 0;
         wholeMemory = new Uint8Array(buffer);
         wholeEnd = buffer.byteLength;
@@ -1367,12 +1362,6 @@ export function createCorkHost(config){
         // memory under it told translated code by a flag.
         window: corkConfig?.flatSpace !== false && entryWords === 1
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_AWAY } } : false });
-    const coldSpace = config.pageCold && frames && runMemory && executor === 0
-        && config.pageFile && !virtualClock ? runMemory.spaceOf(framesAt) : -1;
-    if (coldSpace >= 0 && runMemory)
-    {
-        hintCold(runMemory, coldSpace, 0, 0);
-    }
     if (frames !== null && executor === 0)
     {
         config.onSpace?.(framesAt, /** @type {number} */ (stateAt) / 65536, slotBytes / 65536);
@@ -2970,15 +2959,8 @@ export function createCorkHost(config){
     const copyIn = (bytes, offset, length, address)=>{
         if (length > WORDWISE_BYTES || (address & 3) !== 0)
         {
-            if (length === bytes.length)
-            {
-                ram.set(bytes, address);
-            }
-            else if (!copyWithinRun(ram, address, bytes, offset, length))
-            {
-                // A host buffer can lie outside the run, e.g. a file being read in.
-                ram.set(bytes.subarray(offset, offset + length), address);
-            }
+            const data = length === bytes.length ? bytes : bytes.subarray(offset, offset + length);
+            ram.set(data, address);
             return;
         }
         // Divided rather than shifted: a space's places may run past 2 GiB.
@@ -4348,12 +4330,6 @@ export function createCorkHost(config){
     };
 
     /**
-     * Only the tracing path needs to capture an instruction address.
-     * @param {NonNullable<typeof trace>} active @param {number} at
-     */
-    const traceStore = (active, at)=>active.runAs('wasm', ()=>interpretJs(at, 1, true, false, true));
-
-    /**
      * `interpretRange` on the interpreter in wasm.
      *
      * @param {NonNullable<typeof wasmTier>} tier
@@ -4422,7 +4398,7 @@ export function createCorkHost(config){
             if (code === WasmExit.UNSUPPORTED && trace)
             {
                 // A store on a page the trace keeps armed.
-                retired += traceStore(trace, at);
+                retired += trace.runAs('wasm', ()=>interpretJs(at, 1, true, false, true));
                 if (halted || stopped || trapFlag() || runtime.entryOf(eip(), x87Top()) >= 0)
                 {
                     break;
@@ -6639,7 +6615,7 @@ export function createCorkHost(config){
          * `offer` when room is wanted, `reclaim` takes them back (false where some went),
          * `pageIn` reads them back. True where the memory is no space, which keeps all.
          *
-         * @param {'discard' | 'offer' | 'reclaim' | 'pageIn' | 'cold'} kind
+         * @param {'discard' | 'offer' | 'reclaim' | 'pageIn'} kind
          * @param {number} from @param {number} to
          */
         hint: (kind, from, to)=>{
@@ -6655,15 +6631,7 @@ export function createCorkHost(config){
             }
             const at = first * 0x10000;
             const length = (end - first) * 0x10000;
-            if (kind === 'cold')
-            {
-                // The page file owner writes back before release. Never discard guest data.
-                if (runMemory && coldSpace >= 0)
-                {
-                    hintCold(runMemory, coldSpace, first, end);
-                }
-            }
-            else if (kind === 'discard')
+            if (kind === 'discard')
             {
                 frames.discard(at, length);
             }

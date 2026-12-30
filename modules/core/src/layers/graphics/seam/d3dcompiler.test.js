@@ -16,7 +16,6 @@ import { test } from 'node:test';
 import { portOver } from '../../memory/pointers.fixture.js';
 import assert from 'node:assert/strict';
 import { createCompilerSeam } from './d3dcompiler.js';
-import { freshSpace } from '../../cache/testing.fixture.js';
 
 test('D3DReflect reads a 64-bit program\'s shader past 4 GiB where it is', ()=>{
     // Cut to its low dword, 0x40000100 named nothing of the program's.
@@ -120,82 +119,4 @@ test('a 64-bit program\'s macros and include are read at its width, past 4 GiB',
     assert.equal(blobs[0][0], high + 0x300);
     assert.match(blobs[0][1], /return 0\.5;/);
     assert.match(blobs[0][1], /\n *float x = by\(\);/);
-});
-
-test('D3DCompile reuses model 2 and 3 bytecode while preserving guest include calls', async()=>{
-    const bytes = new Uint8Array(16384);
-    const guest = portOver(bytes);
-    const space = freshSpace('compiler-shared');
-    let writes = 0;
-    let calls = 0;
-    const blobs = /** @type {Uint8Array[]} */ ([]);
-    const encoder = new TextEncoder();
-    /** @param {number} at @param {string} s */
-    const put = (at, s)=>bytes.set(encoder.encode(s + '\0'), at);
-    put(128, 'ps_2_0');
-    put(144, 'ps_3_0');
-    put(160, 'TINT');
-    put(176, '0.5');
-    guest.setPtr(256, 160);
-    guest.setPtr(260, 176);
-    guest.setPtr(320, 336);
-    guest.setPtr(336, 17);
-    guest.setPtr(340, 23);
-    const file = '#define TINT 0.75\n';
-    put(512, file);
-    const { exports } = createCompilerSeam({
-        fields: { readU32: guest.u32, writeU32: guest.set32 },
-        memory: { readMemory: ()=>assert.fail(), writeMemory: guest.setBytes, guest },
-        allocate: ()=>1024,
-        free: ()=>{},
-        report: ()=>{},
-        blobInto: (out, data)=>{
-            assert.ok(data instanceof Uint8Array);
-            blobs.push(data);
-            return 0;
-        },
-        shaderCompiles: { ...space, put: (...args)=>{
-            writes++;
-            return space.put(...args);
-        } },
-        readCString: at=>new TextDecoder().decode(bytes.subarray(at, bytes.indexOf(0, at))),
-        callGuest: async({ entry, args })=>{
-            assert.equal(entry, calls++ % 2 === 0 ? 17 : 23);
-            if (entry === 17)
-            {
-                guest.setPtr(args[4], 512);
-                guest.set32(args[5], file.length);
-            }
-            else
-            {
-                assert.equal(args[1], 512);
-            }
-            return 0;
-        },
-        currentThread: undefined,
-        reflect: ()=>0,
-    });
-    const text = 'float4 main() : COLOR { return TINT; }';
-    const compile = async(target = 128, defines = 256, include = 0, source = text)=>{
-        put(2048, source);
-        const hr = await exports.D3DCompile.handler([2048, source.length, 0, defines, include,
-            0, target, 0, 0, 64, 68]);
-        assert.equal(hr, 0);
-        return blobs[blobs.length - 1];
-    };
-    const first = await compile();
-    const expected = first.slice();
-    first.fill(0);
-    assert.deepEqual(await compile(), expected);
-    assert.equal(writes, 1);
-    put(176, '0.25');
-    assert.notDeepEqual(await compile(), expected);
-    assert.notDeepEqual(await compile(144), expected);
-    assert.equal(writes, 3);
-    const included = '#include "colour.h"\n' + text;
-    const left = await compile(128, 0, 320, included);
-    const right = await compile(128, 0, 320, included);
-    assert.deepEqual(left, right);
-    assert.equal(calls, 4);
-    assert.equal(writes, 3);
 });
