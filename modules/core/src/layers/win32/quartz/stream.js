@@ -118,6 +118,8 @@ const FRAMES_PER_TICK = 4;
  * @property {Promise<void> | null} receiving
  *           Settles when that Receive has returned, for a teardown to wait on.
  * @property {boolean} ended       EndOfStream has been sent.
+ * @property {boolean} videoDone   No more pictures, possibly still draining sound.
+ * @property {boolean} autoAudio   RenderFile owns the audio track.
  * @property {number} shown
  * @property {number | null} startedAt
  */
@@ -259,10 +261,10 @@ export function createStreaming(host){
      * pin may insist on its own -- and is handed over the way CBaseOutputPin
      * hands over the one it decided on.
      *
-     * @param {Source} source @param {number} peer @returns {Promise<number>}
+     * @param {Source} source @param {number} peer @param {any} [thread]
+     * @returns {Promise<number>}
      */
-    const connect = async(source, peer)=>{
-        const thread = host.currentThread();
+    const connect = async(source, peer, thread = host.currentThread())=>{
         if (source.peer !== 0)
         {
             return VFW_E_ALREADY_CONNECTED;
@@ -304,8 +306,10 @@ export function createStreaming(host){
      * waits for the renderer to have returned from this one.
      *
      * @param {Source} source @param {number} nowMs
+     * @param {number | null} [heardMs]  The audio clock, when it is moving.
+     * @param {boolean} [drained]  All tracks can finish.
      */
-    const feed = (source, nowMs)=>{
+    const feed = (source, nowMs, heardMs = null, drained = true)=>{
         const clip = source.clip;
         if (!clip || source.peer === 0 || source.busy || source.ended)
         {
@@ -313,20 +317,26 @@ export function createStreaming(host){
         }
         if (source.startedAt === null)
         {
-            source.startedAt = nowMs;
+            source.startedAt = nowMs - source.shown * 1000 / clip.fps;
         }
-        // The first frame is due the moment the stream starts.
-        const want = Math.floor((nowMs - source.startedAt) * clip.fps / 1000) + 1;
+        // A guest presents the sample immediately. Do not advance it by the
+        // mixer's prefetch lead or catch up on time spent waiting for audio.
+        const position = heardMs ?? (nowMs - source.startedAt);
+        if (heardMs !== null)
+        {
+            source.startedAt = nowMs - heardMs;
+        }
+        const want = Math.floor(position * clip.fps / 1000) + 1;
         let packed = false;
         let decoded = 0;
         // The picture alone: its sound is a reading of its own, and nothing
         // connected here hears it.
-        while (source.shown < want && decoded < FRAMES_PER_TICK)
+        while (!source.videoDone && source.shown < want && decoded < FRAMES_PER_TICK)
         {
             const what = clip.decode();
             if (what !== 'frame')
             {
-                source.ended = what === 'end';
+                source.videoDone = what === 'end';
                 break;
             }
             source.shown++;
@@ -342,7 +352,7 @@ export function createStreaming(host){
                 packed = true;
             }
         }
-        if (source.shown < want && !source.ended)
+        if (source.shown < want && !source.videoDone && heardMs === null)
         {
             // A stall slows the film rather than throwing frames away.
             source.startedAt = nowMs - source.shown * 1000 / clip.fps;
@@ -365,8 +375,9 @@ export function createStreaming(host){
                     returned();
                 }, source);
         }
-        if (source.ended)
+        if (source.videoDone && drained)
         {
+            source.ended = true;
             later(source.peer, VTABLE.PinEndOfStream, [], undefined, source);
         }
     };
@@ -384,6 +395,7 @@ export function createStreaming(host){
         source.shown = 0;
         source.startedAt = null;
         source.ended = false;
+        source.videoDone = false;
         source.discontinuity = true;
         if (source.peer !== 0)
         {
@@ -418,7 +430,7 @@ export function createStreaming(host){
             path, clip, filterState: STATE_STOPPED, width, height, stride, size,
             buffer: host.allocate(size), actual: 0,
             discontinuity: true, peer: 0, memInput: 0, busy: false, receiving: null, ended: false,
-            shown: 0, startedAt: null,
+            shown: 0, startedAt: null, videoDone: false, autoAudio: false,
         });
 
         /** @type {Record<string, (state: Source, args: number[]) => number>} */
@@ -648,47 +660,108 @@ export function createStreaming(host){
     };
 
     /**
-     * Disconnects both ends of every connected pin of a filter, as a graph's
-     * RemoveFilter does: two filters connected hold each other through their
-     * pins, and a filter taken out of its graph with its connections left
-     * would keep its peer - and the file a source has open - for ever.
+     * IEnumPins::Next can construct a renderer's input pin on demand. Keep
+     * both references until the visitor returns, even on an early match.
      *
      * @param {any} thread @param {number} filter
+     * @param {(pin: number, scratch: number) => Promise<boolean>} visit
      */
-    const disconnectPins = async(thread, filter)=>{
+    const visitPins = async(thread, filter, visit)=>{
         const { pointerSize } = guest;
-        const slot = host.allocate(pointerSize * 3);
-        guest.fill(slot, 0, pointerSize * 3);
-        if (failed(await call(thread, filter, VTABLE.FilterEnumPins, [slot])))
+        const slot = host.allocate(pointerSize * 2);
+        const scratch = slot + pointerSize;
+        let pins = 0;
+        try
         {
-            host.free(slot);
-            return;
-        }
-        // A filter that answered and handed out nothing has nothing to list.
-        const pins = guest.ptr(slot);
-        if (pins === 0)
-        {
-            host.free(slot);
-            return;
-        }
-        const [pinAt, peerAt] = [slot + pointerSize, slot + pointerSize * 2];
-        while (await call(thread, pins, VTABLE.EnumNext, [1, pinAt, 0]) === S_OK)
-        {
-            const pin = guest.ptr(pinAt);
-            guest.setPtr(peerAt, 0);
-            if (await call(thread, pin, VTABLE.PinConnectedTo, [peerAt]) === S_OK
-                && guest.ptr(peerAt) !== 0)
+            guest.setPtr(slot, 0);
+            if (failed(await call(thread, filter, VTABLE.FilterEnumPins, [slot])))
             {
-                const peer = guest.ptr(peerAt);
-                await call(thread, peer, VTABLE.PinDisconnect);
-                await call(thread, pin, VTABLE.PinDisconnect);
-                await call(thread, peer, VTABLE.Release);
+                return false;
             }
-            await call(thread, pin, VTABLE.Release);
+            pins = guest.ptr(slot);
+            if (!pins)
+            {
+                return false;
+            }
+            for (;;)
+            {
+                guest.setPtr(slot, 0);
+                if (await call(thread, pins, VTABLE.EnumNext, [1, slot, 0]) !== S_OK)
+                {
+                    break;
+                }
+                const pin = guest.ptr(slot);
+                if (!pin)
+                {
+                    break;
+                }
+                try
+                {
+                    guest.setPtr(scratch, 0);
+                    if (await visit(pin, scratch))
+                    {
+                        return true;
+                    }
+                }
+                finally
+                {
+                    await call(thread, pin, VTABLE.Release);
+                }
+            }
+            return false;
         }
-        await call(thread, pins, VTABLE.Release);
-        host.free(slot);
+        finally
+        {
+            host.free(slot);
+            if (pins)
+            {
+                await call(thread, pins, VTABLE.Release);
+            }
+        }
     };
+
+    /** @param {Source | null} source @param {number[]} filters @param {any} thread */
+    const renderTo = async(source, filters, thread)=>{
+        for (const filter of filters)
+        {
+            const attached = await visitPins(thread, filter, async(pin, slot)=>{
+                // IPin::QueryDirection, PINDIR_INPUT.
+                if (!source
+                    || await call(thread, pin, VTABLE.PinQueryDirection, [slot]) !== S_OK
+                    || guest.u32(slot) !== 0)
+                {
+                    return false;
+                }
+                guest.setPtr(slot, 0);
+                const result = await call(thread, pin, VTABLE.PinConnectedTo, [slot]);
+                if (result === S_OK && guest.ptr(slot))
+                {
+                    await call(thread, guest.ptr(slot), VTABLE.Release);
+                    return false;
+                }
+                return result === VFW_E_NOT_CONNECTED
+                    && await connect(source, pin, thread) === S_OK;
+            });
+            if (attached)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    /** @param {any} thread @param {number} filter */
+    const disconnectPins = (thread, filter)=>visitPins(thread, filter, async(pin, peerAt)=>{
+        if (await call(thread, pin, VTABLE.PinConnectedTo, [peerAt]) === S_OK
+            && guest.ptr(peerAt) !== 0)
+        {
+            const peer = guest.ptr(peerAt);
+            await call(thread, peer, VTABLE.PinDisconnect);
+            await call(thread, pin, VTABLE.PinDisconnect);
+            await call(thread, peer, VTABLE.Release);
+        }
+        return false;
+    });
 
     /** The same, on the calling thread. @param {number} filter */
     const remove = async filter=>{
@@ -757,6 +830,6 @@ export function createStreaming(host){
         }
     };
 
-    return { createSource, connect, feed, restart, close, each, states, join, leave, remove,
-        teardown };
+    return { createSource, connect, renderTo, feed, restart, close, each, states, join, leave,
+        remove, teardown };
 }
