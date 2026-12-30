@@ -72,7 +72,10 @@ import { lowDword } from './address.js';
  * @property {(address: number, value: number) => void} writeU16
  * @property {(address: number, value: number) => void} writeU32
  * @property {(address: number, length: number) => Uint8Array} readBytes  a copy
- * @property {(address: number, length: number) => Uint8Array} window
+ * @property {(address: number, length: number, pitch?: number, row?: number,
+ *     scratch?: (length: number) => Uint8Array | undefined) => Uint8Array} window
+ *     A reader with a synchronous consumer can offer storage for a fragmented
+ *     range. Without it the caller retains the usual window lifetime.
  *     One contiguous result, valid until anything else runs.
  * @property {FoldBytes} [foldBytes]
  * @property {FoldRuns} [foldRuns]
@@ -145,7 +148,7 @@ import { lowDword } from './address.js';
  *     snapshot  The bytes copied, the caller's to keep: into `into` from `at`
  *     (its start by default) where it is given, which is answered, or into
  *     one new buffer.
- * @property {(address: number, length: number) => Uint8Array} view
+ * @property {PortMemory['window']} view
  *     One contiguous result, possibly joined from several frames. Never kept.
  * @property {PortMemory['readInto']} [readInto]
  * @property {FoldBytes} foldBytes
