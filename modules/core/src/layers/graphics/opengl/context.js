@@ -2471,7 +2471,9 @@ export function createGlContext(options = {}){
     installTextureCalls(context, kernel);
     installLightingCalls(context, kernel);
     installArrayCalls(context, kernel);
-    installPixelCalls(context, kernel);
+    installPixelCalls(context, kernel, gpu
+        ? (scene, vertices)=>gpu.draw(context, ()=>scene, GL.TRIANGLE_FAN, vertices)
+        : null);
     installLegacyCalls(context, kernel);
     installProgramCalls(context, kernel);
     // Before the vertex array objects: a new one's state holds the bindings too.

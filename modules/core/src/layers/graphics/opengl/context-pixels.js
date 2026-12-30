@@ -15,10 +15,11 @@
  */
 
 import { GL } from './constants.js';
-import { transform } from './matrix.js';
+import { IDENTITY, transform } from './matrix.js';
 import { writeFragment } from './raster.js';
 import { fogFactor } from './pipeline.js';
-import { imageBytes } from './texture.js';
+import { createTextureObject, levelKey, levelOf, markDirty } from './objects.js';
+import { createTextureEnvironment, imageBytes } from './texture.js';
 import { packFromStorage } from './texture-transfer.js';
 import { SIZED_FORMATS } from './formats.js';
 
@@ -155,10 +156,146 @@ export function readRows(frame, x, y, width, height){
 }
 
 /**
+ * The source index for each visible destination pixel, using the same
+ * floored edges as the processor path, including negative zoom.
+ *
+ * @param {number} origin @param {number} zoom @param {number} count
+ * @param {number} start @param {number} end
+ */
+function sourceIndices(origin, zoom, count, start, end){
+    const indices = new Uint32Array(end - start);
+    const edge = (/** @type {number} */ i)=>Math.max(start,
+        Math.min(end, Math.floor(origin + i * zoom))) - start;
+    let previous = edge(0);
+    for (let i = 0; i < count; i++)
+    {
+        const next = edge(i + 1);
+        indices.fill(i, Math.min(previous, next), Math.max(previous, next));
+        previous = next;
+    }
+    return indices;
+}
+
+/**
+ * Submit one textured rectangle through the ordinary draw recording. A
+ * pixel rectangle starts in window coordinates, after vertex processing.
+ * Its depth, scissor, stencil, colour masks and blending are the draw's own.
+ *
+ * @param {import('./kernel.js').ContextKernel} kernel
+ * @param {DevicePixels} draw
+ * @param {Uint8Array} texels @param {number} width @param {number} height
+ * @param {number} rx @param {number} ry @param {number} rz
+ * @param {number} zx @param {number} zy
+ */
+function deviceTexels(kernel, draw, texels, width, height, rx, ry, rz, zx, zy){
+    if (!width || !height || !zx || !zy || !Number.isFinite(zx) || !Number.isFinite(zy))
+    {
+        return;
+    }
+    if (!kernel.side.drawComplete())
+    {
+        kernel.setError(GL.INVALID_FRAMEBUFFER_OPERATION);
+        return;
+    }
+    const scene = kernel.side.scene();
+    const { width: fw, height: fh } = scene.target ?? scene.framebuffer;
+    let left = Math.floor(rx);
+    let right = Math.floor(rx + width * zx);
+    let bottom = Math.floor(ry);
+    let top = Math.floor(ry + height * zy);
+    const x0 = Math.max(0, Math.min(left, right));
+    const x1 = Math.min(fw, Math.max(left, right));
+    const y0 = Math.max(0, Math.min(bottom, top));
+    const y1 = Math.min(fh, Math.max(bottom, top));
+    if (!(x0 < x1 && y0 < y1))
+    {
+        return;
+    }
+
+    // Integer zoom with no clipping sends the original image, even for
+    // magnification. Nonuniform spans need one texel per visible pixel.
+    if (!Number.isInteger(zx) || !Number.isInteger(zy)
+        || Math.abs(right - left) !== x1 - x0 || Math.abs(top - bottom) !== y1 - y0)
+    {
+        const xs = sourceIndices(rx, zx, width, x0, x1);
+        const ys = sourceIndices(ry, zy, height, y0, y1);
+        const visible = new Uint8Array(xs.length * ys.length * 4);
+        let at = 0;
+        for (const y of ys)
+        {
+            for (const x of xs)
+            {
+                const from = (y * width + x) * 4;
+                for (let k = 0; k < 4; k++)
+                {
+                    visible[at++] = texels[from + k];
+                }
+            }
+        }
+        texels = visible;
+        width = xs.length;
+        height = ys.length;
+        left = x0;
+        right = x1;
+        bottom = y0;
+        top = y1;
+    }
+
+    const texture = createTextureObject(0, GL.TEXTURE_2D);
+    const key = levelKey(0);
+    texture.levels.set(key, levelOf({ width, height, texels, internalFormat: GL.RGBA,
+        baseFormat: GL.RGBA }));
+    markDirty(texture, key, null);
+    texture.parameters.set(GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    texture.parameters.set(GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    texture.parameters.set(GL.TEXTURE_WRAP_S, GL.CLAMP_TO_EDGE);
+    texture.parameters.set(GL.TEXTURE_WRAP_T, GL.CLAMP_TO_EDGE);
+    const env = createTextureEnvironment();
+    env.mode = GL.REPLACE;
+    const unit = { index: 0, texture, images: [{ width, height, texels }], cube: false,
+        baseFormat: GL.RGBA, env, matrix: IDENTITY, generation: null,
+        parameters: { minFilter: GL.NEAREST, magFilter: GL.NEAREST,
+            wrapS: GL.CLAMP_TO_EDGE, wrapT: GL.CLAMP_TO_EDGE } };
+    const fogCoord = kernel.record(GL.CURRENT_RASTER_DISTANCE).values[0];
+    /** @param {number} x @param {number} y @param {number} u @param {number} v */
+    const vertex = (x, y, u, v)=>({
+        position: [2 * x / fw - 1, 2 * y / fh - 1, 2 * rz - 1, 1],
+        color: [1, 1, 1, 1], secondary: [0, 0, 0, 1], normal: [0, 0, 1],
+        texCoords: [[u, v, 0, 1]], fogCoord,
+    });
+    try
+    {
+        draw({ ...scene, version: undefined, boxes: undefined, texturesBound: undefined,
+            viewport: [0, 0, fw, fh], depthRange: [0, 1], clipControl: undefined,
+            modelview: IDENTITY, projection: IDENTITY,
+            matrices: { ...scene.matrices, mvp: IDENTITY, mvpVersion: scene.matrices.version },
+            programs: { vertex: null, fragment: null }, units: [unit], samplers: null,
+            clipPlanes: [], clipNumbers: [], lighting: null, cull: null, colourSum: false,
+            fog: scene.fog ? { ...scene.fog, fromCoordinate: true } : null,
+            polygonMode: [GL.FILL, GL.FILL], polygonOffset: null, polygonStipple: null,
+            feedback: null, flat: false, twoSide: false, frontIsCcw: true },
+        [vertex(left, bottom, 0, 0), vertex(right, bottom, 1, 0),
+            vertex(right, top, 1, 1), vertex(left, top, 0, 1)]);
+    }
+    finally
+    {
+        kernel.textureGone?.(texture);
+        texture.levels.clear();
+    }
+}
+
+/**
+ * @typedef {(scene: import('./pipeline.js').Scene,
+ *     vertices: import('./pipeline.js').PipelineVertex[]) => void} DevicePixels
+ */
+
+
+/**
  * @param {any} context
  * @param {import('./kernel.js').ContextKernel} kernel
+ * @param {DevicePixels | null} [deviceDraw]
  */
-export function installPixelCalls(context, kernel){
+export function installPixelCalls(context, kernel, deviceDraw = null){
     const { enter, setError, record, setState, setValue, diverge } = kernel;
 
     /** @returns {PackState} */
@@ -206,8 +343,10 @@ export function installPixelCalls(context, kernel){
         const frame = kernel.framebuffer();
         if (kernel.gpuBacked())
         {
-            kernel.diverge('pixels drawn at the raster position were accepted and drew'
-                + ' nothing: the framebuffer lives on the device and takes only primitives');
+            if (deviceDraw)
+            {
+                deviceTexels(kernel, deviceDraw, texels, width, height, rx, ry, rz, zoomX, zoomY);
+            }
             return;
         }
         const scene = kernel.side.scene();

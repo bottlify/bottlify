@@ -303,6 +303,54 @@ test('glBlitFramebuffer and glGenerateMipmap draw on the device', async()=>{
     assert.ok(blit, 'one shader blits and makes the levels');
 });
 
+test('glDrawPixels keeps bound textures and viewport for either zoom sign', async()=>{
+    const r = rig();
+    const { gl, gpu } = r;
+    const [bound] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, bound);
+    gl.glViewport(2, 2, 4, 4);
+    const rgba = Uint8Array.of(255, 0, 0, 255, 0, 255, 0, 255);
+    gl.glWindowPos3f(4, 4, 0.25);
+    gl.glPixelZoom(4, 4);
+    gl.glDrawPixels(2, 1, GL.RGBA, GL.UNSIGNED_BYTE, rgba);
+    gl.glWindowPos3f(24, 4, 0.25);
+    gl.glPixelZoom(-4, 4);
+    gl.glDrawPixels(2, 1, GL.RGBA, GL.UNSIGNED_BYTE, rgba);
+    assert.deepEqual(gl.glGetIntegerv(GL.TEXTURE_BINDING_2D), [bound]);
+    assert.deepEqual(gl.glGetIntegerv(GL.VIEWPORT), [2, 2, 4, 4]);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    await r.swap();
+    assert.deepEqual(r.renderer.diagnostics().failures, []);
+    assert.deepEqual(r.divergences, []);
+    const uploads = gpu.of('writeTexture');
+    assert.equal(uploads.length, 2);
+    for (const upload of uploads)
+    {
+        assert.deepEqual([...upload.bytes], [...rgba]);
+    }
+});
+
+test('glDrawPixels clips fractional negative zoom and skips invisible rectangles', async()=>{
+    const r = rig();
+    const { gl, gpu } = r;
+    const rgba = Uint8Array.of(255, 0, 0, 255, 0, 255, 0, 255);
+    gl.glWindowPos3f(3.25, 4, 0.5);
+    gl.glPixelZoom(-1.75, 1);
+    gl.glDrawPixels(2, 1, GL.RGBA, GL.UNSIGNED_BYTE, rgba);
+    gl.glPixelZoom(0, 1);
+    gl.glDrawPixels(2, 1, GL.RGBA, GL.UNSIGNED_BYTE, rgba);
+    gl.glWindowPos3f(65, 34, 0);
+    gl.glPixelZoom(1, 1);
+    gl.glDrawPixels(2, 1, GL.RGBA, GL.UNSIGNED_BYTE, rgba);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    await r.swap();
+    assert.deepEqual(r.renderer.diagnostics().failures, []);
+    const uploads = gpu.of('writeTexture');
+    assert.equal(uploads.length, 1);
+    assert.deepEqual([...uploads[0].bytes],
+        [0, 255, 0, 255, ...rgba.slice(0, 4), ...rgba.slice(0, 4)]);
+});
+
 test('a blend of the constant colour sets the pass\'s constant', async()=>{
     const r = rig();
     const { gl, gpu } = r;
