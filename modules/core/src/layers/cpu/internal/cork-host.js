@@ -112,6 +112,8 @@ const GATHER_MS = 1000;
  * by (`HELD` in cork's emit/memory.js). */
 const LEFT_HELD = 1;
 const GATHERED_MOST = 4;
+/** The frames paged out it reads back for that, where they are all that is away. */
+const BROUGHT_MOST = 16;
 /** Of the homes others have, the pieces a report names. */
 const LARGEST_KEPT = 8;
 /** Why a process's code leaves its run (`leftFor`): a host mapped a frame past it, unless this
@@ -3310,7 +3312,8 @@ export function createCorkHost(config){
             && now() - awaySince >= GATHER_MS)
         {
             awaySince = now();
-            gathered += /** @type {NonNullable<typeof frames>} */ (frames).becomeWhole() ? 1 : 0;
+            gathered += /** @type {NonNullable<typeof frames>} */ (frames)
+                .becomeWhole({ bring: BROUGHT_MOST }) ? 1 : 0;
         }
     };
     /**
