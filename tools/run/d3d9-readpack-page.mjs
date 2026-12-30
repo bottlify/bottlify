@@ -1,0 +1,124 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { deviceRooms, testScratch } from '../../modules/core/src/layers/cache/testing.fixture.js';
+import { portOver } from '../../modules/core/src/layers/memory/pointers.fixture.js';
+import { createBackend } from '../../modules/core/src/layers/graphics/webgpu/backend.js';
+import { gpuLimitsOf } from '../../modules/core/src/layers/graphics/webgpu/features.js';
+import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
+import { D3DFMT, D3DSWAPEFFECT } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
+import { sharedGuest } from '../../modules/core/src/layers/graphics/remote/lending.fixture.js';
+import { recordedDirect3D, playedAtOnce } from '../../modules/core/src/layers/graphics/remote/direct3d.js';
+import { withRecordedVertices } from '../../modules/core/src/layers/graphics/d3d9-core/live/record-vertices.mjs';
+import { playRust, rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
+
+export async function run(batchSubmits,reference){
+    const errors = [], results = [];
+    addEventListener('securitypolicyviolation',e=>errors.push(e.violatedDirective));
+    const binary = await (await fetch('/d3d9-record.wasm')).arrayBuffer();
+    const adapter = await navigator.gpu.requestAdapter();
+    const gpu = await adapter.requestDevice({ requiredLimits: gpuLimitsOf(adapter) });
+    const module = await WebAssembly.compile(await (await fetch('/d3d9.wasm')).arrayBuffer());
+    // Instrument actual exports, forwarding each call unchanged.
+    const Native=WebAssembly.Instance;
+    const calls=[];
+    WebAssembly.Instance=class extends Native{
+        constructor(m,imports){
+            super(m,imports);
+            if(m!==module)return;
+            const exports={...this.exports};
+            for(const name of ['target_pitch','target_pixels']){
+                const invoke=exports[name];
+                if(!invoke)continue;
+                exports[name]=(...args)=>{
+                    const answer=invoke(...args);
+                    calls.push({name,args,answer});
+                    return answer;
+                };
+            }
+            Object.defineProperty(this,'exports',{value:exports});
+        }
+    };
+    gpu.onuncapturederror = event=>errors.push(event.error.message);
+    gpu.pushErrorScope('validation');
+    const config = { swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 640,
+        backBufferHeight: 480, backBufferFormat: D3DFMT.A8R8G8B8, enableAutoDepthStencil:true, autoDepthStencilFormat:75, windowed:true };
+    let cursor = 0x40000000;
+    const ram = new Uint8Array(8 << 20);
+    const backend = createBackend({ device:gpu,queue:gpu.queue,scratches:testScratch,
+        presentTo: ()=>{}, now:()=>performance.now() });
+    const options = { ...deviceRooms(), backend, gpuDevice: gpu,
+        vertexShaderVersion:{ major:3,minor:0 }, pixelShaderVersion:{major:3,minor:0},
+        watchWrites: ()=>({ brought: ()=>0, take: ()=>[] }),
+        guest:portOver(ram,{},4,cursor), createSampler:descriptor=>gpu.createSampler(descriptor),
+        allocate:size=>{const at=cursor;cursor+=size+256;return at;} };
+    const reports=[];
+    let probe, next=0x40800000;
+    const shared=await sharedGuest({ramBytes:16<<20,base:0x40000000});
+    const services={ ...options, guest:shared.guest, allocate:size=>{
+        const at=next;
+        next+=size+256;
+        return at;
+    },watchWrites:shared.watchWrites,lastWrite:shared.lastWrite,holdPages:shared.holdPages };
+    const played=reference ? null : playRust({...services,writeBack:shared.raw.setBytes,borrower:shared.borrower},
+        (d,w,h,settings)=>{
+            probe=createProbeSync(d,module,w,h,{...settings,batchSubmits});
+            probe.processVertices=()=>{throw new Error('Second vertex calculation');};
+            return probe;
+        },event=>{
+            if (event.refusedDraw) reports.push(event.refusedDraw);
+        });
+    const transport=reference ? {called(){}} : playedAtOnce(played,shared);
+    const factory=withRecordedVertices(createDirect3D9,binary);
+    const root=reference ? null : recordedDirect3D(factory,services,transport);
+    const direct=reference ? null : rustFactory(options,(d,w,h,settings)=>
+        createProbeSync(d,module,w,h,{...settings,batchSubmits}),()=>{});
+    const referenceRoot=reference ? createDirect3D9({...options,watchWrites:undefined}) : null;
+    const tests=reference ? [['js',referenceRoot,options.guest]] :
+        [['direct',direct.make(options),options.guest],['record',root,shared.guest]];
+    function ok(hr){if (hr!==0) throw new Error('D3D9 HRESULT 0x'+(hr>>>0).toString(16));}
+    const hex=bytes=>[...bytes].map(n=>n.toString(16).padStart(2,'0')).join('');
+    for(const [path,factory,guest] of tests){
+        const out={};
+        ok(factory.CreateDevice({...config,backBufferWidth:5,backBufferHeight:3,
+            enableAutoDepthStencil:false},out,0x40));
+        const d=out.device;
+        for(const format of [21,22,23,24,25,26,28,30,50,51,52,34,36,81,111,112,113,114,115,116]){
+            const src={},dst={},bad={};
+            ok(d.CreateRenderTarget(5,3,format,true,src));
+            ok(d.CreateOffscreenPlainSurface(5,3,format,2,dst));
+            ok(d.CreateOffscreenPlainSurface(4,3,format,2,bad));
+            ok(d.SetRenderTarget(0,src.surface));
+            ok(d.Clear(0,null,1,0x9afb6214,1,0));
+            ok(d.Clear(1,[{x1:1,y1:1,x2:4,y2:3}],1,0x45c83973,1,0));
+            const from=calls.length;
+            const invalid=await d.GetRenderTargetData(src.surface,bad.surface);
+            const rejected=calls.length;
+            ok(await d.GetRenderTargetData(src.surface,dst.surface));
+            const read=async s=>{
+                const locked={};
+                ok(await s.LockRect(locked,null,16));
+                const value=hex(guest.snapshot(locked.pBits,3*locked.Pitch));
+                ok(s.UnlockRect());
+                return value;
+            };
+            const copied=await read(dst.surface);
+            const middle=calls.length;
+            const locked=await read(src.surface);
+            results.push({path,format,invalid:invalid>>>0,copied,locked,
+                invalidCalls:rejected-from,copyCalls:calls.slice(rejected,middle),
+                lockCalls:calls.slice(middle),different:+(copied!==locked||!invalid)});
+        }
+    }
+    WebAssembly.Instance=Native;
+    const stats={...probe?.stats,reports};
+    played?.root.closeRust();
+    direct?.closeAll();
+    const error=await gpu.popErrorScope();
+    if(error)errors.push(error.message);
+    return {results,errors,stats,info:{architecture:gpu.adapterInfo?.architecture}};
+}
