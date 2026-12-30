@@ -5,8 +5,8 @@
  */
 
 /**
- * A worker forms jobs from the pages the executor read. It emits and compiles
- * one module for the batch, leaving publication to the executor.
+ * A worker forms jobs from the pages the executor read. It emits one module for the batch,
+ * leaving its compiling and publication to the executor.
  */
 
 import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
@@ -75,18 +75,19 @@ function aheadHere(...of){
  * regions, and what its cuts have cost (`cutWorth`).
  * @typedef {{ name: string, names: string[], spent: number }} StoredWanted
  */
-/** The module made of it: `cut` where it is not the whole batch, its bytes' `length`, and the
- * batch's `bytes`.
- * @typedef {{ module: WebAssembly.Module, cut: boolean, length: number, bytes: number }} StoredMade
- */
+/** What is made of it: a `module` where its functions were compiled ahead, else its `wasm`;
+ * `cut` where it is not the whole batch, its bytes' `length`, and the batch's `bytes`.
+ * @typedef {{ module?: WebAssembly.Module, wasm?: Uint8Array<ArrayBuffer>, cut: boolean,
+ *     length: number, bytes: number }} StoredMade */
 /**
  * @param {ReturnType<typeof storedIn>} stored @param {StoredWanted} from
  * @param {WebAssembly.Memory} memory
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {import('../wasm/features.js').Features} features
+ * @param {import('../wasm/features.js').Features} features @param {boolean} compiles
+ *     whether its functions are compiled ahead
  * @returns {{ made?: StoredMade, compiledAhead?: number, aheadError?: string }}
  */
-function storedHere(stored, { name, names, spent }, memory, layout, features){
+function storedHere(stored, { name, names, spent }, memory, layout, features, compiles){
     const batch = stored.module(name);
     if (batch === null)
     {
@@ -94,11 +95,15 @@ function storedHere(stored, { name, names, spent }, memory, layout, features){
     }
     const cut = cutWorth(batch, new Set(names), spent);
     const bytes = cut ?? batch;
+    const of = { cut: cut !== null, length: bytes.length, bytes: batch.length };
+    // Its functions are compiled where a range no memory reaches stops them (`compileFunctions`).
+    if (!compiles || layout.placed !== true)
+    {
+        return { made: { ...of, wasm: bytes.slice() } };
+    }
     const { compiled } = compileHere(bytes);
-    return compiled === null ? {} : { made: { module: compiled, cut: cut !== null,
-        length: bytes.length, bytes: batch.length },
-    // Its functions too, where a range no memory reaches stops them (`compileFunctions`).
-    ...layout.placed === true ? aheadHere(compiled, memory, layout, features, names) : {} };
+    return compiled === null ? {} : { made: { ...of, module: compiled },
+        ...aheadHere(compiled, memory, layout, features, names) };
 }
 
 /** A batch's request with the regions formed here past those it named.
@@ -212,8 +217,10 @@ function connection(send, loan = null){
         const { layout, features, options } = setup;
         if (data.from !== undefined)
         {
-            send({ compile: data.compile, ...workspace === null || stored === undefined ? {}
-                : storedHere(stored, data.from, workspace.memory, layout, features) }, []);
+            const said = workspace === null || stored === undefined ? {} : storedHere(stored,
+                data.from, workspace.memory, layout, features, options.compileAhead !== false);
+            send({ compile: data.compile, ...said },
+                said.made?.wasm ? [said.made.wasm.buffer] : []);
             ring();
             return;
         }
@@ -264,18 +271,22 @@ function connection(send, loan = null){
             // One with jobs of its own reads them anew.
             const batch = relinkBatch(request, layout, features, options, stored,
                 asked.jobs.length === 0 ? formed?.over : undefined);
-            // The executor only has to instantiate the compiled handle.
             const compileAt = performance.now();
-            const { compiled, compileError } = compileHere(batch.module);
+            // Compiled here only where functions are to be compiled ahead, which needs a module:
+            // the thread that runs a module compiles any other from its bytes (`compileAnswer`).
+            const { compiled, compileError } = data.ahead === undefined
+                || options.compileAhead === false || layout.placed !== true
+                ? { compiled: undefined, compileError: undefined } : compileHere(batch.module);
             // Code a program is running, moved to this module: not compiled between its frames.
             // Of the regions it asked for, those that were formed again are fewer.
-            const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
+            const ahead = compiled
                 ? aheadHere(compiled, workspace.memory, layout, features,
-                    data.ahead.slice(0, batch.rows.count)) : {};
+                    (data.ahead ?? []).slice(0, batch.rows.count)) : {};
             // Those of its functions a first call would be felt of: the engine's thread asks for
             // each apart (`publishCompiled`), so what is small does not wait for them here.
             const waits = firstCallsOf(batch.bodies ?? [], ahead.compiledAhead === undefined
-                ? [] : data.ahead ?? [], options.firstCallBytes ?? FIRST_CALL_BYTES);
+                ? [] : data.ahead ?? [], options.compileAhead === false ? Infinity
+                : options.firstCallBytes ?? FIRST_CALL_BYTES);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty

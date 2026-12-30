@@ -1049,7 +1049,8 @@ export function createStore(state){
             noteCut(key, names.size, made.cut ? made.length : null, made.bytes);
             cut.key = made.cut ? undefined : key;
             making.length = made.length;
-            return made.module;
+            return made.module ?? WebAssembly.compile(
+                /** @type {Uint8Array<ArrayBuffer>} */ (made.wasm));
         } };
         const cut = new Cut(making);
         return cut;

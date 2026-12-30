@@ -342,6 +342,11 @@ export const SETTINGS = {
         doc: 'The wasm body from which on a new region waits for a translator to compile it,'
             + ' rather than its first call on the engine\'s thread; the rest of its batch'
             + ' does not wait.' },
+    compileAhead: { kind: 'debug', value: true,
+        doc: 'Whether a translator compiles functions before their first call, where the engine'
+            + ' would compile them at it on the thread that calls. `false`, JavaScriptCore\'s: it'
+            + ' interprets a first call, and a module a translator has made is held till that'
+            + ' thread\'s heap is collected too.' },
     enteredMs: { kind: 'debug', value: 20_000,
         doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
             + ' known, so a relink has the functions of those that run compiled ahead, and'
@@ -577,14 +582,18 @@ export const DEFAULTS = valuesOf(SETTINGS);
 /**
  * The defaults that are an engine's own (`engine`). JavaScriptCore compiles a wasm function whole,
  * some 7 bytes of the tab a byte of it once it runs, holds what a better compile replaced till
- * every thread collects, and past 1,536 MB of the tab throws all compiled JavaScript away each
- * 30 s. So regions are short, and no relink has functions compiled anew. Doom 3, WebKitGTK 2.52.6,
- * 512 MB: over that mark at 5 to 7 looks of nine with 32 blocks, at one with 16, the frames alike;
- * in 600 s with relinks and without 122 and 121 MB of dead code against 83 and 84, 6929 and 6838
- * frames against 7639 and 9058, the tab no smaller, 61 and 101 modules held against 657 and 675.
+ * every thread collects, and past 1,536 MB of the tab throws all compiled JavaScript away each 30
+ * s. So regions are short, and no relink has functions compiled anew. A first call it interprets,
+ * so none is compiled ahead, for which a translator would hold the module. Doom 3, WebKitGTK
+ * 2.52.6, 512 MB: over that mark at 5 to 7 looks of nine with 32 blocks, at one with 16, the frames
+ * alike; in 600 s with relinks and without 122 and 121 MB of dead code against 83 and 84, 6929 and
+ * 6838 frames against 7639 and 9058, the tab no smaller, 61 and 101 modules held against 657 and
+ * 675.
  */
-/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number }>} */
-const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0 } };
+/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number,
+ *     compileAhead?: boolean }>} */
+const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
+    compileAhead: false } };
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){

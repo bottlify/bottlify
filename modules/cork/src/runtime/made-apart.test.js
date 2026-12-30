@@ -7,7 +7,8 @@
 /**
  * The gate of a stored batch's module read, cut and compiled on a translator (`makeStored`)
  * beside the engine's thread doing it: the same regions come from the store, as many cut out
- * or taken whole, and the code runs alike, its records in memory or on the disk.
+ * or taken whole, and the code runs alike, its records in memory or on the disk, its functions
+ * compiled ahead on the translator or left to their first calls (`compileAhead`).
  */
 
 import { test } from 'node:test';
@@ -17,7 +18,12 @@ import { openRunCache } from '../../../core/src/process/run-cache.js';
 import { fakeOpfs } from '../../../core/src/layers/filesystem/internal/opfs.fixture.js';
 import { createCacheTranslationStore } from '../../../core/src/layers/cpu/internal/translation-store.js';
 import { machine, piece, translateUntil, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
+import { workspaceRun } from '../emit/workspace.js';
 import * as recordFrames from './record-frame.js';
+
+// A module compiled ahead is given this memory, and asks as much as the machines here have.
+const ofThread = /** @type {import('../emit/workspace.js').WorkspaceRun} */ (workspaceRun());
+ofThread.give(ofThread.place(8 << 20));
 
 const STARTS = Array.from({ length: 12 }, (_, i)=>0x2000 + 0x1000 * i);
 
@@ -25,10 +31,11 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
     ['a few of a batch, cut out', 0, STARTS.filter((_, i)=>i % 6 === 1)],
     ['a batch taken whole', 16 << 10, STARTS]]))
 {
-    for (const cold of [false, true])
+    for (const [cold, compileAhead] of [[false, true], [true, true], [false, false]])
     {
         test(`a stored module made on a translator is the one made here: ${name}`
-            + `${cold ? ', its record on the disk' : ''}`, async()=>{
+            + `${cold ? ', its record on the disk' : ''}${
+                compileAhead ? '' : ', handed over as bytes'}`, async()=>{
             let time = 0;
             const run = await openRunCache({ budget: 32 << 20, now: ()=>time, sweepMs: 1,
                 store: fakeOpfs().root });
@@ -39,10 +46,10 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
              * and the runtime's figures. @param {any} from @param {number[]} starts */
             const ran = async(from, starts)=>{
                 const m = machine({ store: from, kept, bundleId: 'gate', worker: true,
-                    batchRegions: 6, maxBatchRegions: 6, relinkAfter: 0, moduleBytes,
+                    batchRegions: 6, maxBatchRegions: 6, relinkAfter: 0, moduleBytes, compileAhead,
                     // None of the last machine's modules to take in place of the store's.
                     sharedModuleBytes: 0 },
-                { now: ()=>performance.now() });
+                { now: ()=>performance.now(), placed: true });
                 try
                 {
                     await untilTranslatorsLoaded(m, 1);
@@ -57,9 +64,10 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                         assert.equal(m.runtime.run(m.runtime.entryOf(at), 1000).kind, 'halt');
                         return [0, 1, 2, 3].map(r=>m.reg(r));
                     });
-                    const { madeApart, cacheHits, cacheMisses, cuts, refused }
+                    const { madeApart, compiledAhead, cacheHits, cacheMisses, cuts, refused }
                         = /** @type {any} */ (m.runtime.diagnostics());
-                    return { left, madeApart, same: { cacheHits, cacheMisses, cuts, refused } };
+                    return { left, madeApart, compiledAhead,
+                        same: { cacheHits, cacheMisses, cuts, refused } };
                 }
                 finally
                 {
@@ -84,6 +92,8 @@ for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][
                 // A store no translator reads: made on the engine's thread.
                 const here = await ran({ ...store, recordIndex: undefined }, wanted);
                 assert.ok(apart.madeApart > 0, 'none made on the translator');
+                assert.equal(apart.compiledAhead > 0, compileAhead,
+                    JSON.stringify(apart.same.refused));
                 assert.equal(here.madeApart, 0);
                 assert.equal(apart.same.cacheHits, wanted.length);
                 assert.deepEqual(apart.same, here.same);

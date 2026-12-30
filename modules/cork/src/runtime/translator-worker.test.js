@@ -101,12 +101,13 @@ test('a loan reports the last job in its own word and sends only the answer',
                 pages: [[1, new Uint8Array(4096).fill(0xf4)]] });
             port.postMessage({ id: 1, record, options: {} });
             const [reply] = await once(port, 'message');
-            assert.ok(reply.compiled instanceof WebAssembly.Module, reply.message);
+            assert.equal(reply.compiled, undefined, reply.message ?? 'no module is posted');
             assert.equal(loan.load(4), jobs.length);
             assert.equal(Atomics.load(ready.progress, 0), jobs.length);
             const batch = readAnswer(words, reply.record);
             assert.equal(resultsOf(batch).length, jobs.length);
             assert.ok(resultsOf(batch).every(result=>result.ok));
+            assert.ok(WebAssembly.validate(/** @type {any} */ (batch.module)), 'its bytes are');
             done();
             await released();
         }

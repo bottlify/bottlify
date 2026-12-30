@@ -198,6 +198,116 @@ test('a worker that says it goes on keeps its batch past the limit, and the answ
         }
     });
 
+/**
+ * One region asked of a fake translator, which answers with its bytes: `compile` stands in for
+ * the engine's while the body runs.
+ * @param {(on: { m: ReturnType<typeof machine>, fake: ReturnType<typeof fakeTranslator>,
+ *     answer: () => void, lose: () => void, made: () => number }) => Promise<void>} body
+ * @param {(real: (bytes: any) => Promise<WebAssembly.Module>) =>
+ *     (bytes: any) => Promise<WebAssembly.Module>} compile
+ */
+async function answeredInBytes(body, compile){
+    const m = machine({ worker: true, translators: 0 });
+    const fake = fakeTranslator();
+    /** @type {(reason: string) => void} */
+    let lost = ()=>{};
+    fake.adapter.onLost = listener=>{
+        lost = listener;
+    };
+    const { compile: real, Module } = WebAssembly;
+    let made = 0;
+    try
+    {
+        m.runtime.attachTranslator?.(fake.adapter);
+        m.write(0x2000, piece(1, 100, 3).code);
+        m.runtime.noteHot(0x2000, 0, 2);
+        while (fake.batches.length === 0)
+        {
+            await m.runtime.translatePending();
+            await later(5);
+        }
+        const [{ id, relink, layout, features, options }] = fake.batches;
+        const batch = relinkBatch(relink, layout, features, options);
+        WebAssembly.compile = /** @type {any} */ (compile(real.bind(WebAssembly)));
+        WebAssembly.Module = /** @type {any} */ (new Proxy(Module, { construct(target, args){
+            made += args[0] === batch.module ? 1 : 0;
+            return new target(.../** @type {[any]} */ (args));
+        } }));
+        await body({ m, fake, answer: ()=>fake.say({ id, batch }), lose: ()=>lost('gone'),
+            made: ()=>made });
+    }
+    finally
+    {
+        WebAssembly.compile = real;
+        WebAssembly.Module = Module;
+        await m.runtime.flush();
+    }
+}
+
+test('a batch that comes as bytes is compiled once, off this thread, and then published', async()=>{
+    let compiles = 0;
+    await answeredInBytes(async({ m, answer, made })=>{
+        answer();
+        assert.equal(m.runtime.entryOf(0x2000), -1, 'not in the call that brought it');
+        await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+        assert.equal(compiles, 1);
+        assert.equal(made(), 0, 'no module is made with this thread standing');
+    }, real=>bytes=>{
+        compiles++;
+        return real(bytes);
+    });
+});
+
+test('while a batch is compiled its translator is out on it, and gets nothing more', async()=>{
+    let go = ()=>{};
+    const held = new Promise(resolve=>{
+        go = ()=>resolve(undefined);
+    });
+    await answeredInBytes(async({ m, fake, answer })=>{
+        answer();
+        m.write(0x3000, piece(2, 100, 3).code);
+        m.runtime.noteHot(0x3000, 0, 2);
+        for (let n = 0; n < 5; n++)
+        {
+            await m.runtime.translatePending();
+            await later(5);
+        }
+        assert.equal(fake.batches.length, 1, 'its room is still the first batch\'s');
+        assert.equal(m.runtime.entryOf(0x2000), -1);
+        go();
+        await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0 && fake.batches.length > 1);
+        assert.equal(fake.batches.length, 2, 'the next goes once that is published');
+    }, real=>async bytes=>{
+        const compiled = real(bytes);
+        await held;
+        return compiled;
+    });
+});
+
+test('a translator lost while its batch is compiled loses the batch, and it is asked for again',
+    async()=>{
+        await answeredInBytes(async({ m, answer, lose })=>{
+            answer();
+            lose();
+            // With no translator left the region is formed and emitted here.
+            await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+            assert.ok(m.runtime.entryOf(0x2000) >= 0);
+        }, real=>async bytes=>{
+            await later(20);
+            return real(bytes);
+        });
+    });
+
+test('a batch the engine will not compile off the thread is refused aloud', async()=>{
+    await answeredInBytes(async({ m, answer })=>{
+        answer();
+        await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+        const { refused } = m.runtime.diagnostics();
+        assert.equal(refused.workerCompile, 1);
+        assert.match(Object.keys(refused).join(), /out of memory/);
+    }, ()=>()=>Promise.reject(new RangeError('out of memory')));
+});
+
 test('a worker is given the whole memory, though this thread sees it as before another grew it',
     async()=>{
         // Node hands a worker the whole of a short buffer; Chrome as short as it is here, and
@@ -691,5 +801,9 @@ for (const seed of [21, 22])
                 firstCallBytes: 1 }, undefined, { placed: true });
             assert.deepEqual(runs, inline);
             assert.ok(waited >= 12, `${waited} waited`);
+            const called = await observe(seed, { worker: true, translators: 2,
+                firstCallBytes: 1, compileAhead: false }, undefined, { placed: true });
+            assert.deepEqual(called.runs, inline, 'left to their first calls, too');
+            assert.equal(called.waited, 0, 'and none waits for a translator');
         });
 }

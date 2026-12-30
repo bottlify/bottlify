@@ -11,6 +11,7 @@
 
 import { bufferReaching } from '@bottlify/cellar';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
+import { okCount } from './batch-rows.js';
 import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { answerOf, sentBatch } from './sent-places.js';
@@ -273,6 +274,7 @@ export function createTranslators(state){
         crossTailCalls: settings.crossTailCalls !== false,
         resume: resumable,
         firstCallBytes: settings.firstCallBytes,
+        compileAhead: settings.compileAhead,
         precise: settings.precise === true,
         atomic: settings.atomic === true,
         leaveOut,
@@ -434,6 +436,33 @@ export function createTranslators(state){
         rt.sendNext();
     };
 
+    /**
+     * The module of a batch that came as bytes, compiled off this thread; its bytes are copied
+     * before that begins. Its translator is out on the batch till then.
+     * @param {Parameters<typeof onWorkerResults>[1]} data
+     */
+    const compileAnswer = async data=>{
+        const { module } = /** @type {import('./emit-built.js').BuiltBatch} */ (data.batch);
+        try
+        {
+            data.compiled = await WebAssembly.compile(
+                /** @type {Uint8Array<ArrayBuffer>} */ (module));
+        }
+        catch (e){
+            data.compiled = null;
+            data.compileError = String(e).slice(0, 160);
+        }
+    };
+
+    /** @param {Translator} translator @param {Parameters<typeof onWorkerResults>[1]} data */
+    const takeAnswer = (translator, data)=>{
+        onWorkerResults(translator, data);
+        // A translator free beside others still out takes the next batch
+        // now rather than at the host's next ask.
+        rt.sendNext();
+        imageScans.step();
+    };
+
     /** @param {Translator} translator */
     const dropTranslator = translator=>{
         const { pending } = translator;
@@ -476,7 +505,8 @@ export function createTranslators(state){
      * @returns {Promise<WebAssembly.Module>}
      */
     const compiledAhead = (module, ahead)=>new Promise(resolve=>{
-        const translator = emitLayout.placed !== true || ahead.length === 0 ? null
+        const translator = emitLayout.placed !== true || ahead.length === 0
+            || settings.compileAhead === false ? null
             : freeTranslator()
             ?? translators.find(one=>one.ready && !one.leaving && one.pending?.alone !== true);
         if (!translator || translator.workspace === null)
@@ -613,11 +643,14 @@ export function createTranslators(state){
                 }
                 return;
             }
-            onWorkerResults(translator, data);
-            // A translator free beside others still out takes the next batch
-            // now rather than at the host's next ask.
-            rt.sendNext();
-            imageScans.step();
+            // Compiled on this thread, which runs it, and not posted made: such a module lives
+            // till both threads' heaps are collected, and neither is told what it weighs.
+            if (data?.batch && data.compiled === undefined && okCount(data.batch.rows) > 0)
+            {
+                compileAnswer(data).then(()=>takeAnswer(translator, data));
+                return;
+            }
+            takeAnswer(translator, data);
         });
         adapter.onLost(reason=>{
             // A worker that cannot load or has died answers nothing again:

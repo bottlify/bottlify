@@ -266,6 +266,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [tableWait]  Instructions of translated code after which a running region gone
  *     to the frame table is tried flat again, four times as many after each time it went back; 0:
  *     it stays. Default 2^33.
+ * @property {boolean} [compileAhead]  Whether a translator compiles functions before their first
+ *     call, where the engine would compile them at it on the thread that calls. Default true.
  * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
  *     was entered is known (`entered` in the figures).
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's
