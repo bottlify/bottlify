@@ -1344,9 +1344,13 @@ export function createDirect3D9Seam(
             return hr;
         },
     };
+    const guardedShaders = new WeakSet();
     const vertexShaderInterfaces = [
         { ...describe(IID_IDirect3DVertexShader9, IDIRECT3DSHADER9_SLOTS, shaderMethods, {},
-            retire), settles },
+            shader=>{
+                if (guardedShaders.delete(shader)) shadowOf(owners.get(shader))?.guardDraws(false);
+                retire(shader);
+            }), settles },
     ];
     const pixelShaderInterfaces = [
         { ...describe(IID_IDirect3DPixelShader9, IDIRECT3DSHADER9_SLOTS, shaderMethods, {},
@@ -2952,8 +2956,16 @@ export function createDirect3D9Seam(
             const hr = device.CreateVertexShader(readTokens(tokens), held);
             if (hr === D3D_OK && held.shader)
             {
-                return handBack(held.shader, vertexShaderInterfaces, IID_IDirect3DVertexShader9,
+                const result = handBack(held.shader, vertexShaderInterfaces, IID_IDirect3DVertexShader9,
                     out, E_OUTOFMEMORY, device);
+                // Only mixed devices with a live software-only shader can
+                // fail a first hardware draw despite valid vertex streams.
+                if (result === D3D_OK && held.shader.mixedSoftware)
+                {
+                    guardedShaders.add(held.shader);
+                    shadowOf(device)?.guardDraws(true);
+                }
+                return result;
             }
             guest.setPtr(out, 0);
             return hr;

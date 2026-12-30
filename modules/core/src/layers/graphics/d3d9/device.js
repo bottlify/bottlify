@@ -726,10 +726,13 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     Told of every frame a present queues; what it answers is what the
  *     present waits on before it answers the program. Absent, a present never
  *     waits.
+ * @property {boolean} [extendedVertexFloats]  Rust owns an additional SWVP float bank.
  * @property {boolean} [renderedElsewhere]  the device records for one that draws in
  *     another thread, which makes the GPU's copies there
  * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
+ * @property {(device: any, guest: any, model: any, ...args: any[]) => number} [processRecorded]
+ *     Optional synchronous vertex processor for a device recording for a worker.
  * @property {(buffer: any, from: number, to: number) => void} [drawsFrom]
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
  *     device that records for one drawing elsewhere, which has to be sent
@@ -769,7 +772,7 @@ export function createDirect3D9(options = {}){
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
+        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing, processRecorded, extendedVertexFloats,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         sharing = createShares().of(0, options.backend), gone, ...caps
@@ -783,7 +786,7 @@ export function createDirect3D9(options = {}){
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
+        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing, processRecorded, extendedVertexFloats,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         sharing,
@@ -1237,9 +1240,15 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const fvfDeclarations = new Map();
     /** @type {any} */
     let vertexShader = null;
+    // The recorder must return the mixed-device HRESULT before the worker
+    // receives the draw. Only the worker decides which pipeline to run.
+    const checkMixed = services.drawsFrom && services.extendedVertexFloats && mixedVertexProcessing;
+    let refusedSoftwareShader = false;
     /** @type {any} */
     let pixelShader = null;
-    const vertexConstants = createConstantFile(CONSTANT_FILE.vertex);
+    const vertexConstants = createConstantFile(services.extendedVertexFloats
+        && (softwareVertexProcessing || mixedVertexProcessing)
+        ? { ...CONSTANT_FILE.vertex, floats: 2048 } : CONSTANT_FILE.vertex);
     const pixelConstants = createConstantFile(CONSTANT_FILE.pixel);
     /** The record `stageProcessing` answers with. */
     const stages = createStageProcessing(vertexConstants, pixelConstants);
@@ -1987,6 +1996,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return vertexShader;
         },
         set vertexShader(value){
+            if (vertexShader !== value) refusedSoftwareShader = false;
             vertexShader = value;
         },
         get pixelShader(){
@@ -2039,6 +2049,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         {
             report('draw-fvf', `a draw through FVF 0x${vertexDeclaration.fvf.toString(16)},`
                 + ' which has no position, was refused');
+            return D3DERR_INVALIDCALL;
+        }
+        if (checkMixed && vertexShader?.mixedSoftware && !softwareVertexProcessing
+            && !refusedSoftwareShader && drawnVertexShader())
+        {
+            refusedSoftwareShader = true;
             return D3DERR_INVALIDCALL;
         }
         return D3D_OK;
@@ -2533,6 +2549,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 chainBytes(spec.format, spec.width, spec.height, 1, spec.levels)
                 * (spec.cube ? 6 : 1)),
             allocate: spec.allocate ?? (none ? ()=>kept(4) : kept),
+            cooled: spec.pool === D3DPOOL.SYSTEMMEM && !spec.allocate && !spec.cube
+                ? services.cooled : undefined,
             free: spec.free ?? free,
             // This version refuses a lock rectangle that is not one.
             rejectsMalformedRects: true,
@@ -2549,8 +2567,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const heldTo = (share, resource)=>{
         const { release } = resource;
         let held = true;
-            cooled: spec.pool === D3DPOOL.SYSTEMMEM && !spec.allocate && !spec.cube
-                ? services.cooled : undefined,
         resource.release = ()=>{
             const left = release.call(resource);
             if (left === 0 && held)
@@ -2660,6 +2676,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         nPatchMode = 0;
         vertexDeclaration = NO_DECLARATION;
         vertexShader = null;
+        refusedSoftwareShader = false;
         pixelShader = null;
         vertexConstants.clear();
         pixelConstants.clear();
@@ -3676,6 +3693,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return software === softwareVertexProcessing ? D3D_OK : D3DERR_INVALIDCALL;
             }
+            if (softwareVertexProcessing !== (software === true)) refusedSoftwareShader = false;
             softwareVertexProcessing = software === true;
             return D3D_OK;
         },
@@ -3921,6 +3939,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.vertexShader = shader ?? null;
                 return D3D_OK;
             }
+            refusedSoftwareShader = false;
             vertexShader = shader ?? null;
             marks.shaders.raise();
             return D3D_OK;
@@ -4250,6 +4269,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                         + ' the processor'
                     : 'ProcessVertices was refused: this build cannot write guest memory');
                 return D3DERR_INVALIDCALL;
+            }
+            if (services.processRecorded && services.renderedElsewhere && services.drawsFrom)
+            {
+                return services.processRecorded(device, services.guest, model, start,
+                    destinationIndex, vertices, destination, declaration, flags);
             }
             const fvf = effectiveFvf();
             const attributes = fvf !== 0
@@ -5534,7 +5558,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 + ' ends in an end token could be read where the program pointed');
             return D3DERR_INVALIDCALL;
         }
-        const hr = validateShader(tokens, kind, supported);
+        let hr = validateShader(tokens, kind, supported);
+        const extended = hr !== D3D_OK && kind === SHADER_KIND.VERTEX
+            && services.extendedVertexFloats && (softwareVertexProcessing || mixedVertexProcessing);
+        if (extended) hr = validateShader(tokens, kind, supported, true);
         if (hr !== D3D_OK)
         {
             const version = versionOf(tokens[0]);
@@ -5561,6 +5588,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         shadersMade[kind === SHADER_KIND.PIXEL ? 'pixel' : 'vertex']++;
         out.shader = createShader({ kind, tokens, count: explicitCount() });
+        if (extended && mixedVertexProcessing) out.shader.mixedSoftware = true;
         return D3D_OK;
     };
 

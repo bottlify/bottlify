@@ -25,7 +25,7 @@ import { createVtables } from '../../bridge/internal/vtable.js';
 import { createCountCells, createPublisher } from './com.js';
 import { createDirect3D9Seam } from './d3d9.js';
 import {
-    BUFFER, COUNT_STATE, DRAW, FLAG_STALE, POLLS_BETWEEN, QUERY, SHADOW, SURFACE, storeCount,
+    BUFFER, COUNT_STATE, DRAW, FLAG_DRAW_STALE, FLAG_STALE, POLLS_BETWEEN, QUERY, SHADOW, SURFACE, storeCount,
     transformSlot,
 } from './block.js';
 import * as guestCode from './inguest.js';
@@ -3273,4 +3273,39 @@ test('ten thousand resources made, filled and let go of leave as much as a hundr
         madeAndGone(h, device, turn);
     }
     assert.deepEqual(left(), few);
+});
+
+test('mixed software-only vertex shaders route fresh draws to the host until final release', ()=>{
+    const h = seamed({ shadow: true, caps: { extendedVertexFloats: true, drawsFrom: ()=>{} } });
+    const { device } = h.createDevice(h.create(), {}, D3DCREATE.MIXED_VERTEXPROCESSING);
+    const block = h.box.memory.readU32(device + 4);
+    const flags = ()=>h.box.memory.readU32(block + SHADOW.FLAGS);
+    const shader = index=>{
+        const words = Uint32Array.of(0xfffe0200,0x0200001f,0x80000000,0x900f0000,
+            0x05000051,0xa00f0000+index,...Array(4).fill(0x3f800000),
+            0x02000001,0xd00f0000,0xa0e40000+index,
+            0x02000001,0xc00f0000,0x90e40000,0xffff);
+        h.box.services.writeMemory(0x3000,new Uint8Array(words.buffer));
+        assert.equal(h.device(device,'CreateVertexShader',[0x3000,0x3100]),0);
+        return h.box.memory.readU32(0x3100);
+    };
+    const ordinary = shader(255);
+    assert.equal(flags(),0);
+    const first = shader(256);
+    const second = shader(2047);
+    assert.equal(flags(),FLAG_DRAW_STALE);
+    assert.equal(h.device(device,'SetFVF',[0x42]),0);
+    assert.equal(h.device(device,'SetVertexShader',[first]),0);
+    assert.equal(h.device(device,'BeginScene'),0);
+    assert.equal(h.device(device,'DrawPrimitiveUP',[5,2,0x4000,16]),D3DERR_INVALIDCALL);
+    assert.equal(h.device(device,'DrawPrimitiveUP',[5,2,0x4000,16]),0);
+    assert.equal(h.device(device,'SetSoftwareVertexProcessing',[1]),0);
+    assert.equal(h.device(device,'DrawPrimitiveUP',[5,2,0x4000,16]),0);
+    assert.equal(h.device(device,'EndScene'),0);
+    assert.equal(h.device(device,'SetVertexShader',[0]),0);
+    assert.equal(h.release(first),0);
+    assert.equal(flags(),FLAG_DRAW_STALE);
+    assert.equal(h.release(second),0);
+    assert.equal(flags(),0);
+    assert.equal(h.release(ordinary),0);
 });
