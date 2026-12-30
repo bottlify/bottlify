@@ -20,6 +20,7 @@
  *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
  *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>]
  *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
+ *       [--stream mixed|shader|states|still] [--floor]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
@@ -38,6 +39,11 @@
  * for a direct run and a remote one of the same seed (`d3d9-ring-replay.itest.js`).
  * `--capture` writes instead what the worker was sent, the frames after the warm ones marked,
  * for `tools/read/graphics-replay.mjs`.
+ * `--stream` takes another frame: `shader`, every draw through the shaders; `states`, each with
+ * six states more, a second texture and twenty registers of constants, as a game's; `still`, three
+ * draws of four asking for what the one before had. `--floor` says, for one of those three, the
+ * worker's time a draw beside the least the same calls cost (`lib/plain-draws.mjs`), and fails
+ * where the two ask the device for different things.
  */
 
 import { createHash } from 'node:crypto';
@@ -45,6 +51,7 @@ import { writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
 import { commitHere } from '../lib/commit.mjs';
 import { pieceFile } from '../lib/piece-file.mjs';
+import { countingPass, createPlainDraws, differencesOf } from '../lib/plain-draws.mjs';
 import { MARKS, allocatedBySide, createMarks } from '../lib/side-allocations.mjs';
 
 const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.url);
@@ -52,10 +59,11 @@ const inGraphics = (/** @type {string} */ path)=>new URL(path, graphics).href;
 const { createDirect3D9 } = await import(inGraphics('d3d9/device.js'));
 const { commandObjects, commandSlot } = await import(inGraphics('d3d9/commands.js'));
 const { D3DDECLTYPE, D3DDECLUSAGE } = await import(inGraphics('d3d9/declaration.js'));
-const { D3DFMT, D3DPOOL, D3DRS, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } =
+const { D3DCULL, D3DFMT, D3DPOOL, D3DRS, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } =
     await import(inGraphics('d3d9/constants.js'));
 const { indexedBytes } = await import(inGraphics('d3d8/commands.js'));
-const { D3DCLEAR, D3DCMP, D3DFILL, D3DFMT_INDEX, D3DFOG, D3DLOCK, D3DPT, D3DTS, D3DTSS } =
+const { D3DCLEAR, D3DCMP, D3DFILL, D3DFMT_INDEX, D3DFOG, D3DLOCK, D3DPT, D3DTADDRESS, D3DTEXF,
+    D3DTS, D3DTSS } =
     await import(inGraphics('d3d8/constants.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
 const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.fixture.js'));
@@ -85,6 +93,17 @@ const digest = args.includes('--digest');
 /** Where `--digest` writes each frame's calls as the text it hashed, to compare two runs. */
 const dump = flag('--dump', '');
 const captureOut = flag('--capture', '');
+const stream = flag('--stream', 'mixed');
+if (!['mixed', 'shader', 'states', 'still'].includes(stream))
+{
+    throw new Error(`--stream ${stream}: mixed, shader, states or still`);
+}
+const floor = args.includes('--floor');
+if (floor && (stream === 'mixed' || cases > 0 || !remote))
+{
+    throw new Error('--floor plays draws by shader alone: --stream shader, states or still,'
+        + ' no --cases, --mode remote');
+}
 if (captureOut !== '' && !remote)
 {
     throw new Error('--capture writes down what a worker is sent: --mode remote');
@@ -97,6 +116,9 @@ if (!(Number.isInteger(batch) && batch > 0))
 {
     throw new Error(`--batch ${batch}: a run holds at least one draw`);
 }
+
+/** D3DSAMPLERSTATETYPE. */
+const D3DSAMP = { ADDRESSU: 1, MAGFILTER: 5, MINFILTER: 6 };
 
 const CACHE_BYTES = 128 << 20;
 const MODELS = 8;
@@ -192,8 +214,10 @@ function plain(value, ids, depth = 0){
  * ones are sampled; with `--digest`, each frame's GPU calls hashed.
  * @param {Session | null} [profiler]
  * @param {ReturnType<typeof createCapture> | null} [capture]  what the worker is sent is written to
+ * @param {{ runs: Int32Array[], pointers: number[], calls: any[] } | null} [kept]  the last
+ *     frame's ring by its runs, the objects it names and what the GPU was asked in it
  */
-async function run(profiler = null, capture = null){
+async function run(profiler = null, capture = null, kept = null){
     const next = random(seed);
     const shared = await sharedGuest({ ramBytes: 32 << 20, cacheBytes: CACHE_BYTES });
     const cache = await testCache({ budget: CACHE_BYTES - (16 << 20), segmentBytes: 16 << 20,
@@ -201,7 +225,7 @@ async function run(profiler = null, capture = null){
     const bytes = shared.ram;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let heap = 16 << 20;
-    const gpu = createFakeDevice({ quiet: !digest });
+    const gpu = createFakeDevice({ quiet: !digest && !kept });
     const backend = createBackend({ scratches: (/** @type {string} */ name)=>
         cache.api.scratch(name), device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
     now: ()=>0 });
@@ -336,7 +360,9 @@ async function run(profiler = null, capture = null){
     ], declared), 'CreateVertexDeclaration');
     const shader = { vs: pointerOf(vs.shader), ps: pointerOf(ps.shader),
         declaration: pointerOf(declared.declaration) };
+    /** @type {number[]} */
     const vertexBuffers = [];
+    /** @type {number[]} */
     const indexBuffers = [];
     for (let m = 0; m < MODELS; m++)
     {
@@ -384,7 +410,9 @@ async function run(profiler = null, capture = null){
         D3DPOOL.DEFAULT, dynamicMade), 'CreateVertexBuffer');
     const dynamic = dynamicMade.buffer;
     const dynamicPointer = pointerOf(dynamic);
+    /** @type {number[]} */
     const textures = [];
+    /** @type {any[]} */
     const textureObjects = [];
     for (let t = 0; t < TEXTURES; t++)
     {
@@ -400,7 +428,7 @@ async function run(profiler = null, capture = null){
     // The frame's draws: what kind each is, its model, texture and constants, chosen once.
     const plan = Array.from({ length: draws }, ()=>{
         const roll = next.below(10);
-        return { kind: roll < 7 ? 'shader' : roll < 9 ? 'fixed' : 'dynamic',
+        return { kind: stream !== 'mixed' || roll < 7 ? 'shader' : roll < 9 ? 'fixed' : 'dynamic',
             model: next.below(MODELS), texture: next.below(TEXTURES), blend: next.below(3) === 0,
             first: next.below(INDICES / 3 - 100) * 3, count: 20 + next.below(80),
             tint: [next.float(), next.float(), next.float(), 1] };
@@ -441,8 +469,25 @@ async function run(profiler = null, capture = null){
             record('SetPixelShader', shader.ps);
         }
     };
+    /** What a game sets besides, some of it as it was. @param {number} d */
+    const statesOf = d=>{
+        record('SetRenderState', D3DRS.ZWRITEENABLE, d % 11 ? 1 : 0);
+        record('SetRenderState', D3DRS.CULLMODE, d % 2 ? D3DCULL.CCW : D3DCULL.NONE);
+        record('SetRenderState', D3DRS.ZFUNC, D3DCMP.LESSEQUAL);
+        record('SetSamplerState', 0, D3DSAMP.MAGFILTER, D3DTEXF.LINEAR);
+        record('SetSamplerState', 0, D3DSAMP.MINFILTER, d % 2 ? D3DTEXF.LINEAR : D3DTEXF.POINT);
+        record('SetSamplerState', 0, D3DSAMP.ADDRESSU, D3DTADDRESS.WRAP);
+        record('SetTexture', 1, textures[(plan[d].texture + 1) % TEXTURES]);
+        record('SetVertexShaderConstantF', 4, COPIED, 20,
+            ...Array.from({ length: 80 }, (_, k)=>floatBits((d + k) % 31 / 31)));
+    };
     /** @param {number} d @param {number} f */
     const drawOf = (d, f)=>{
+        const { first, count } = plan[d];
+        if (stream === 'still')
+        {
+            d -= d % 4;
+        }
         const step = plan[d];
         if (step.kind === 'dynamic')
         {
@@ -463,11 +508,15 @@ async function run(profiler = null, capture = null){
         }
         else
         {
+            if (stream === 'states')
+            {
+                statesOf(d);
+            }
             record('SetVertexShaderConstantF', 0, COPIED, 4, ...matrix(d, f));
             record('SetPixelShaderConstantF', 0, COPIED, 1, ...step.tint.map(floatBits));
         }
         record('DrawIndexedPrimitive', D3DPT.TRIANGLELIST, 0, 0,
-            step.kind === 'dynamic' ? DYNAMIC_VERTICES : VERTICES, step.first, step.count);
+            step.kind === 'dynamic' ? DYNAMIC_VERTICES : VERTICES, first, count);
     };
 
     /** What the cases draw, chosen once; a buffer of strips, some with a restart value. */
@@ -508,6 +557,8 @@ async function run(profiler = null, capture = null){
         {
             throw new Error(`a ring run of ${write - RING_AT} bytes`);
         }
+        kept?.runs.push(Int32Array.from({ length: (write - RING_AT) >> 2 },
+            (_, k)=>view.getInt32(RING_AT + k * 4, true)));
         const records = new GuestSpan(shared.guest, RING_AT, write - RING_AT);
         onEngine(()=>device.commands(records, commandObjects(records, objectAt, null,
             runObjects)));
@@ -627,6 +678,11 @@ async function run(profiler = null, capture = null){
                 includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
             marks.marking(true);
         }
+        if (kept)
+        {
+            kept.runs.length = 0;
+            gpu.reset();
+        }
         const engine0 = engineTotal;
         const worker0 = workerMs;
         onEngine(()=>{
@@ -684,6 +740,11 @@ async function run(profiler = null, capture = null){
             gpu.reset();
         }
     }
+    if (kept)
+    {
+        kept.pointers = [...byPointer.keys()];
+        kept.calls = [...gpu.calls];
+    }
     marks.marking(false);
     const profile = profiler ? (await profiler.post('HeapProfiler.stopSampling')).profile : null;
     for (const end of ends)
@@ -692,6 +753,62 @@ async function run(profiler = null, capture = null){
     }
     return { engineMs, workerFrameMs, replayMs, digests, profile, errors: digest ? gpu.errors : [],
         drawn: Math.floor(gpu.stats.draws / frames) };
+}
+
+/**
+ * The least the frame's calls cost: the floor's played as often as the engine's frames, over a
+ * ring in shared memory, one constant of every draw moved each time, as the bench's frames do.
+ *
+ * @param {{ runs: Int32Array[], pointers: number[], calls: any[] }} kept
+ */
+function floorOf({ runs: rings, pointers, calls }){
+    const length = rings.reduce((sum, ring)=>sum + ring.length, 0);
+    const words = new Int32Array(new SharedArrayBuffer(length * 4));
+    const ends = [0];
+    for (const ring of rings)
+    {
+        words.set(ring, ends[ends.length - 1]);
+        ends.push(ends[ends.length - 1] + ring.length);
+    }
+    const pass = countingPass();
+    const least = createPlainDraws({ pointers, pass, width: 640, height: 480,
+        uniformBytes: draws * 512 + 512 });
+    const frame = ()=>{
+        least.begin();
+        for (let k = 1; k < ends.length; k++)
+        {
+            least.play(words, ends[k - 1], ends[k]);
+        }
+    };
+    pass.keeping = true;
+    frame();
+    pass.keeping = false;
+    const compared = differencesOf(pass.asked, least.uniforms, calls);
+    // The matrix's word that the frame's number is in (`matrix`).
+    const moving = [];
+    const constants = commandSlot('SetVertexShaderConstantF');
+    for (let at = 0; at < length; at += words[at + 1] >> 2)
+    {
+        if (words[at] === constants && words[at + 2] === 0)
+        {
+            moving.push(at + 5 + 14);
+        }
+    }
+    const ms = [];
+    for (let f = 0; f < frames; f++)
+    {
+        for (const at of moving)
+        {
+            words[at] = f;
+        }
+        const t0 = performance.now();
+        frame();
+        if (f >= warm)
+        {
+            ms.push(performance.now() - t0);
+        }
+    }
+    return { ...compared, ms: median(ms), min: Math.min(...ms) };
 }
 
 /** @param {number[]} values */
@@ -722,6 +839,18 @@ console.log(`${remote ? 'remote' : 'direct'}, ${draws} draws a frame, ${batch} a
     + `${cases > 0 ? ` ${cases} cases,` : ''}`
     + ` ${frames} frames (median of the last ${frames - warm}), seed ${seed};`
     + ` node ${process.versions.node}`);
+/** Ns a draw. @param {number} ms a frame */
+const aDraw = ms=>`${Math.round(ms / draws * 1e6)} ns a draw`;
+if (floor)
+{
+    const kept = { runs: [], pointers: [], calls: [] };
+    await run(null, null, kept);
+    const least = floorOf(kept);
+    console.log(`the floor: ${aDraw(least.ms)} (min ${aDraw(least.min)}), ${least.calls} calls,`
+        + ` ${least.differences.length} otherwise than the engine's`);
+    least.differences.slice(0, 5).forEach(one=>console.log(`  ${one}`));
+    process.exitCode = least.differences.length > 0 ? 1 : 0;
+}
 for (let r = 0; r < runs; r++)
 {
     const { engineMs, workerFrameMs, replayMs } = await run();
@@ -730,7 +859,13 @@ for (let r = 0; r < runs; r++)
         + `${sorted[0].toFixed(2)}, max ${sorted[sorted.length - 1].toFixed(2)})`
         + (remote ? `; worker ${median(workerFrameMs).toFixed(2)} ms a frame (min `
             + `${Math.min(...workerFrameMs).toFixed(2)})` : '')
-        + `; replay ${median(replayMs).toFixed(2)} (min ${Math.min(...replayMs).toFixed(2)})`);
+        + `; replay ${median(replayMs).toFixed(2)} (min ${Math.min(...replayMs).toFixed(2)})`
+        + (floor ? `; the worker with its replay ${
+            aDraw(median(workerFrameMs.map((ms, k)=>ms + replayMs[k])))}` : ''));
+}
+if (floor)
+{
+    process.exit();
 }
 const profiler = new Session();
 profiler.connect();
