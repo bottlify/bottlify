@@ -207,8 +207,9 @@ test('slices credit the address the guest ran at', async()=>{
 
 for (const runsOn of [false, true])
 {
-    test(`a process goes with ${runsOn ? 'none of its memory given back, an executor\'s thread running'
-        + ' on' : 'its memory given back, its executors gone'}`, { timeout: 60_000 }, async t=>{
+    const gone = runsOn ? 'none of its memory given back, an executor\'s thread running on'
+        : 'its memory given back, its executors gone';
+    test(`a process goes with ${gone}`, { timeout: 60_000 }, async t=>{
         const run = await createMemory({ memory: { hot: 128 << 20 } });
         const log = await testLog();
         /** @type {string[]} */
