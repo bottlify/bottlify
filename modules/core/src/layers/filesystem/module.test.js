@@ -52,6 +52,30 @@ test('the layer is made over its host\'s log, and one made without a host is an 
     assert.ok(await createFilesystemModule().create({ pageFile }, await logHost()));
 });
 
+test('all open flags survive normalization and each handle owns its terms', async()=>{
+    const fs = await volume();
+    for (let mask = 0; mask < 64; mask++)
+    {
+        const access = { read: !!(mask & 1), write: !!(mask & 2), delete: !!(mask & 4) };
+        const share = { read: !!(mask & 8), write: !!(mask & 16), delete: !!(mask & 32) };
+        const options = { ...access, shareRead: share.read, shareWrite: share.write,
+            shareDelete: share.delete };
+        const first = fs.open('C:\\Readme.TXT', options);
+        assert.ok(first);
+        assert.deepEqual(first.access, access);
+        assert.deepEqual(first.share, share);
+        assert.ok(!('section' in first));
+        fs.close(first);
+        const second = fs.open('C:\\Readme.TXT', options);
+        assert.ok(second);
+        assert.notStrictEqual(first.access, second.access);
+        assert.notStrictEqual(first.share, second.share);
+        assert.deepEqual(second.access, access);
+        assert.deepEqual(second.share, share);
+        fs.close(second);
+    }
+});
+
 test('a module with no configuration still comes up as a volume', async()=>{
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
 

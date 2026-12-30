@@ -267,3 +267,18 @@ test('a file renamed onto a name another\'s opens still go by keeps both files\'
     sharing.release(another);
     assert.equal(sharing.isOpen('c:b'), false);
 });
+
+test('mappedAs follows the first live section, skipping ordinary opens', ()=>{
+    const { tree, files } = mounted();
+    const path = ['Game', 'Data.BIN'];
+    const file = openFile(files, tree, path);
+    assert.equal(files.mappedAs(file.key), null);
+    const first = openFile(files, tree, path, { section: 'readonly' });
+    const second = openFile(files, tree, path, { section: 'readwrite' });
+    assert.equal(files.mappedAs('other'), null);
+    assert.equal(files.mappedAs(file.key), 'readonly');
+    files.close(first);
+    assert.equal(files.mappedAs(file.key), 'readwrite');
+    files.close(second);
+    assert.equal(files.mappedAs(file.key), null);
+});

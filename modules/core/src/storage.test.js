@@ -80,8 +80,10 @@ test('the registry travels with the files and never becomes one of them', async(
  * A directory handle's interface, and nothing more of it: a name that is not
  * there is an error on open, a write is a stream replaced on close, and every
  * entry written is counted.
+ *
+ * @param {(chunk: Uint8Array) => void} [onWrite]
  */
-function fakeDirectory(){
+function fakeDirectory(onWrite){
     /** @type {Map<string, any>} */
     const entries = new Map();
     let writes = 0;
@@ -111,6 +113,7 @@ function fakeDirectory(){
                             /** @param {Uint8Array} chunk */
                             // Appended at the stream's position, as the browser's does.
                             write: async chunk=>{
+                                onWrite?.(chunk);
                                 if (disk.full)
                                 {
                                     throw new DOMException('full', 'QuotaExceededError');
@@ -183,7 +186,29 @@ test('a file the volume keeps in pieces is saved a piece at a time and read back
     volume.close(handle);
     const files = volume.export();
     await filesystemModule.dispose();
-    assert.equal([...files[0].parts()].length, 3, 'handed out as the store keeps it, a piece each');
+    const owned = [...files[0].parts()];
+    assert.equal(owned.length, 3, 'handed out as the store keeps it, a piece each');
+    assert.notEqual(owned[0].buffer, owned[2].buffer);
+    const pool = {};
+    const writer = files[0].writeParts(pool);
+    const first = (await writer.next()).value;
+    assert.equal(first[0], 1);
+    const other = files[0].writeParts(pool);
+    const pending = (await other.next()).value;
+    assert.notEqual(first.buffer, pending.buffer, 'still writing the first part');
+    const hole = (await writer.next()).value;
+    assert.equal(first.buffer, hole.buffer);
+    assert.deepEqual(hole, new Uint8Array(PIECE_SIZE), 'no stale bytes in a hole');
+    assert.equal(pending[0], 1);
+    assert.equal(owned[0][0], 1);
+    const tail = (await writer.next()).value;
+    assert.equal(first.buffer, tail.buffer);
+    assert.deepEqual(tail, Uint8Array.of(3, 3));
+    assert.ok((await writer.next()).done);
+    await other.return();
+    const next = files[0].writeParts(pool);
+    assert.equal((await next.next()).value.buffer, pending.buffer, 'returned on cancellation');
+    await next.return();
     const disk = fakeDirectory();
     const store = opfsSession('pieces', async()=>disk.root);
     await store.save({ files, registry: null });
@@ -237,9 +262,20 @@ test('a bundle\'s file a program wrote into is saved, packed and handed over who
 
     const [file] = volume.export();
     assert.throws(()=>file.bytes, { code: 'BLOCK_MISS' }, 'not all here');
-    const disk = fakeDirectory();
+    const writtenBuffers = new Set();
+    let pieces = 0;
+    const disk = fakeDirectory(chunk=>{
+        if (chunk.length === PIECE_SIZE)
+        {
+            pieces++;
+            writtenBuffers.add(chunk.buffer);
+        }
+    });
     const store = opfsSession('bundle', async()=>disk.root);
     await store.save({ files: [file], registry: null });
+    await store.save({ files: [file], registry: null });
+    assert.equal(pieces, 6);
+    assert.equal(writtenBuffers.size, 1, 'one buffer reaches the stream across both saves');
     assert.equal(state.fetches, 1);
     same((await store.load()).files[0].bytes);
     state.here = false;

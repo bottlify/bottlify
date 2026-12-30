@@ -21,6 +21,16 @@ import {
     splitPattern,
 } from './internal/paths.js';
 
+// The table takes its own per-handle copy. Reuse only the short-lived input
+// flags, so a caller can still change its own handle without affecting others.
+const OPEN_FLAGS = Array.from({ length: 8 }, (_, mask)=>Object.freeze({
+    read: !!(mask & 1), write: !!(mask & 2), delete: !!(mask & 4),
+}));
+
+/** @param {boolean} read @param {boolean} write @param {boolean} remove */
+const openFlags = (read, write, remove)=>OPEN_FLAGS[(read ? 1 : 0) | (write ? 2 : 0)
+    | (remove ? 4 : 0)];
+
 /** How much of a file to move at a time when renaming across the overlay. */
 const MOVE_CHUNK = 1 << 20;
 
@@ -155,12 +165,43 @@ const handedOut = (tree, components, path, fetch)=>{
     Object.defineProperty(entry, 'parts', { configurable: true,
         value: ()=>(whole ? [whole] : piecesOf(contents)) });
     const { size, paged } = contents;
-    if (paged?.sourced)
+    if (paged && !whole)
     {
-        const read = (offset = 0, length = size - offset)=>
-            fetched(()=>paged.read(offset, length), fetch).catch(e=>{
+        /** @param {number} [offset] @param {number} [length] @param {Uint8Array} [into] */
+        const read = (offset = 0, length = size - offset, into)=>
+            fetched(()=>paged.read(offset, length, into), fetch).catch(e=>{
                 throw new FilesUnread([{ path, error: e }]);
             });
+        // Only a writer that finishes each part before asking for the next can
+        // borrow it. Ordinary parts and reads still give the caller its own bytes.
+        Object.defineProperty(entry, 'writeParts', {
+            /** @param {{ spare?: Uint8Array }} pool */
+            value: async function* (pool){
+                if (!size)
+                {
+                    return;
+                }
+                const buffer = pool.spare ?? new Uint8Array(PIECE_SIZE);
+                pool.spare = undefined;
+                try
+                {
+                    for (let at = 0; at < size; at += PIECE_SIZE)
+                    {
+                        const length = Math.min(PIECE_SIZE, size - at);
+                        yield paged.sourced ? await read(at, length, buffer)
+                            : paged.read(at, length, buffer);
+                    }
+                }
+                finally
+                {
+                    pool.spare = buffer;
+                }
+            },
+        });
+        if (!paged.sourced)
+        {
+            return entry;
+        }
         Object.defineProperties(entry, {
             size: { value: size, enumerable: true },
             read: { value: read, enumerable: true },
@@ -1458,13 +1499,10 @@ export function createFilesystemModule(){
                         tree,
                         key,
                         components,
-                        access: { read: options.read !== false, write: options.write === true,
-                            delete: options.delete === true },
-                        share: {
-                            read: options.shareRead !== false,
-                            write: options.shareWrite === true,
-                            delete: options.shareDelete === true,
-                        },
+                        access: openFlags(options.read !== false, options.write === true,
+                            options.delete === true),
+                        share: openFlags(options.shareRead !== false, options.shareWrite === true,
+                            options.shareDelete === true),
                         disposition: options.disposition ?? Disposition.OPEN_EXISTING,
                         inherited: options.inherited === true,
                     });
