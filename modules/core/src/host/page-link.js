@@ -6,7 +6,7 @@
 
 /**
  * The link between the page and the engine's thread, a Cellar link placed in
- * the run's memory as the run's memory is made (`createApp`'s `onRunMemory`),
+ * the run or a dedicated control buffer during `createApp`'s `onRunMemory`,
  * its page end handed over once (`page-link`). What the engine tells the page
  * (`page.event`) and every request, input and visibility change of the page's
  * but `start` go on it.
@@ -31,6 +31,20 @@ export const placePageLink = run=>createLinkMemory({ capacity: PAGE_LINK_BYTES,
     memory: run.memory, at: run.place(linkBytes({ capacity: PAGE_LINK_BYTES }),
         { name: 'page' }) });
 
+/**
+ * Two fixed control links, plus the pagehide bell. No guest addresses or growing
+ * memory in this mapping. The keeper receives the actual run on a private port.
+ * @param {number} extra
+ */
+export function pageControls(extra){
+    const capacity = PAGE_LINK_BYTES;
+    const stride = linkBytes({ capacity });
+    const memory = new SharedArrayBuffer(2 * stride + extra);
+    return { memory, leaving: 2 * stride,
+        page: createLinkMemory({ capacity, memory, at: 0 }),
+        keeper: createLinkMemory({ capacity, memory, at: stride }) };
+}
+
 /** The event must travel whole by structured clone to keep a native handle live. */
 const native = Symbol('native handle');
 
@@ -41,7 +55,7 @@ const native = Symbol('native handle');
  * a replacement, and its earlier fields have already been checked. Events supply
  * the run's memory so the same walk can recognise live ranges and native handles.
  *
- * @param {unknown} value @param {RunMemory | undefined} memory
+ * @param {unknown} value @param {RunMemory | null | undefined} memory
  * @param {number} depth @returns {unknown}
  */
 function prepare(value, memory, depth){
@@ -67,7 +81,10 @@ function prepare(value, memory, depth){
         }
         if (value instanceof Uint8Array)
         {
-            return value;
+            // null denotes a page that must not see the guest's backing store.
+            // Cellar refuses views outside its mapping. Snapshot just these bytes.
+            return memory === null && value.buffer instanceof SharedArrayBuffer
+                ? value.slice() : value;
         }
         if (!(value instanceof DataView))
         {
@@ -136,7 +153,7 @@ function prepare(value, memory, depth){
 }
 
 /**
- * @param {Map<unknown, unknown>} value @param {RunMemory | undefined} memory
+ * @param {Map<unknown, unknown>} value @param {RunMemory | null | undefined} memory
  * @param {number} depth @returns {unknown}
  */
 function prepareMap(value, memory, depth){
@@ -172,7 +189,7 @@ function prepareMap(value, memory, depth){
 }
 
 /**
- * @param {Set<unknown>} value @param {RunMemory | undefined} memory
+ * @param {Set<unknown>} value @param {RunMemory | null | undefined} memory
  * @param {number} depth @returns {unknown}
  */
 function prepareSet(value, memory, depth){
@@ -203,7 +220,7 @@ function prepareSet(value, memory, depth){
 }
 
 /**
- * @param {unknown[]} value @param {RunMemory | undefined} memory
+ * @param {unknown[]} value @param {RunMemory | null | undefined} memory
  * @param {number} depth @returns {unknown}
  */
 function prepareArray(value, memory, depth){
@@ -259,8 +276,9 @@ export const linkable = value=>prepare(value, undefined, 0);
  * @param {import('@bottlify/cellar').LinkEnd} end @param {(text: string) => void} [said]
  * @param {Record<string, Record<string, (...args: any[]) => unknown>>} handlers
  * @param {import('../system/run-link.js').PlacingRun | null} [run]
+ * @param {boolean} [isolated] Send the bytes of events without sharing live handles.
  */
-export function openEngineEnd(end, handlers, said = ()=>{}, run = null){
+export function openEngineEnd(end, handlers, said = ()=>{}, run = null, isolated = false){
     const side = linkSide({ handlers, lost: said });
     const link = side.open(openLink(end, side.handlers, { arena: run?.arena,
         onTellFailure: (e, target, method)=>said(toldFailure(e, target, method)) }));
@@ -289,7 +307,9 @@ export function openEngineEnd(end, handlers, said = ()=>{}, run = null){
         event(name, payload){
             try
             {
-                const made = prepare(payload, end.memory, 0);
+                // A view into another mapping must cross as data. The normal
+                // native fallback would forward its entire backing store.
+                const made = prepare(payload, isolated ? null : end.memory, 0);
                 if (made === native)
                 {
                     return false;

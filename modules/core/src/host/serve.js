@@ -22,9 +22,9 @@
 
 import { enginePacing } from './engine-pacing.js';
 import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
-import { linkable, openEngineEnd, placePageLink } from './page-link.js';
+import { linkable, openEngineEnd, pageControls, placePageLink } from './page-link.js';
 import { answersInParts } from '../system/answer-parts.js';
-import { placeLeaving, whenLeaving } from '../system/leaving.js';
+import { initialiseLeaving, LEAVING_BYTES, placeLeaving, whenLeaving } from '../system/leaving.js';
 import { journalPlaces } from './journal-places.js';
 import { createFrameClock } from './frame-clock.js';
 import { giveCanvas } from '../layers/graphics/remote/screen-there.js';
@@ -360,6 +360,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      * @type {ReturnType<typeof openEngineEnd> | null}
      */
     let pageLink = null;
+    /** @type {MessagePort | null} The private engine-to-keeper transport. */
+    let direct = null;
     /** Where the run's threads say what they sleep on (`sleeps`), 0 for nowhere. */
     let sleepsAt = 0;
     /** Where the page says that it goes for good (`leaving.js`), in the run's memory. */
@@ -382,6 +384,12 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         {
             toldEarly.push([name, payload]);
         }
+        else if (direct && (name === 'sound-table' || name === 'sound-table-closed'))
+        {
+            // Private worklets follow the directory themselves. Even one table
+            // view would keep the entire run reachable from the window.
+            return;
+        }
         else if (!pageLink.event(name, payload))
         {
             post({ type: 'event', name, payload });
@@ -393,7 +401,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      * @param {import('../system/run-link.js').PlacingRun} run
      */
     const linkPage = run=>{
-        const memory = placePageLink(run);
+        const controls = direct ? pageControls(LEAVING_BYTES) : null;
+        const memory = controls?.page ?? placePageLink(run);
         pageLink?.close();
         pageLink = openEngineEnd(memory.a, linkHandlers, text=>{
             if (app)
@@ -404,7 +413,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             {
                 console.error(text);
             }
-        }, run);
+        }, controls ? null : run, Boolean(controls));
         // Disposal answers on this link. Let the page read the answer and
         // close its end before dropping the worker's last reference to the run.
         const placed = pageLink;
@@ -424,8 +433,23 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             device && !canvasGiven && contextOf(viewport)?.unconfigure?.();
             device?.destroy?.();
         });
-        post({ type: 'page-link', end: memory.b, keeper: placePageLink(run),
-            leaving: leavingAt, ...sleepsAt ? { sleeps: sleepsAt } : {} });
+        // Structured cloning each view makes WebKit account the entire shared
+        // buffer again. The two rings carry their own layout in run memory.
+        const keeper = controls?.keeper ?? placePageLink(run);
+        const keeperAt = keeper.b.out.control.byteOffset;
+        const pageAt = memory.b.out.control.byteOffset;
+        if (controls && direct)
+        {
+            const leaving = initialiseLeaving(controls.memory, controls.leaving);
+            direct.postMessage({ type: 'run', ram: run.memory, controls: controls.memory,
+                keeperAt, leaving, leavingAt, sleepsAt });
+            post({ type: 'page-link', memory: controls.memory, pageAt, keeperAt, leaving });
+        }
+        else
+        {
+            post({ type: 'page-link', memory: run.memory, pageAt, keeperAt,
+                leaving: leavingAt, ...sleepsAt ? { sleeps: sleepsAt } : {} });
+        }
         for (const [name, payload] of toldEarly)
         {
             emit(name, payload);
@@ -534,9 +558,11 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * @param {import('./messages.js').StartOptions} options
          * @param {any} canvas   Absent, the one a previous start was given;
          *     none at all is a run without a display, as a headless test wants.
+         * @param {MessagePort | null} [keeperPort]
          * @returns {Promise<import('./messages.js').Started>}
          */
-        async start(options, canvas){
+        async start(options, canvas, keeperPort = null){
+            direct = keeperPort;
             if (canvas)
             {
                 // Another canvas: a worker that has the one before is of no use to it.
@@ -685,6 +711,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             const onRunMemory = (run, turn)=>{
                 const { link } = linkPage(run);
                 frameClock = createFrameClock(run);
+                direct?.postMessage({ type: 'clock', clock: frameClock.memory });
                 return { ...deviceOptions ? { device: { ...deviceOptions, frameClock } } : {},
                     ...enginePacing({ run, link, turn, concurrency, threaded,
                         hidden: ()=>hidden, now: clock, cork }) };
@@ -824,7 +851,15 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 // No mixer in this build: a run without sound is a run.
             }
 
-            if (audio)
+            if (audio && direct)
+            {
+                if (soundOptions.drained)
+                {
+                    direct.postMessage({ type: 'sound', output: app.soundOutput() });
+                }
+                audio.memory = null;
+            }
+            else if (audio)
             {
                 audio.output = app.soundOutput();
             }
@@ -900,6 +935,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             finally
             {
                 app = null;
+                direct?.close();
+                direct = null;
                 collectOnExit = false;
                 frameClock = null;
                 presented.length = 0;
@@ -983,7 +1020,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         // The clock's range of the run's memory, which the link carries as the
         // range: the page reads every frame's time without asking again
         // (`host/frame-clock.js`); null before a program starts.
-        frameClock: ()=>frameClock?.memory ?? null,
+        frameClock: ()=>direct ? null : frameClock?.memory ?? null,
         /*
          * An engine's account of where the guest ran, by address. Only the
          * engine's own thread can start it, and the run worth taking an account
