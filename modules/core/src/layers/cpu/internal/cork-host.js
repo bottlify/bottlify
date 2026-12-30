@@ -29,6 +29,7 @@
 
 import { entrySlotsOf } from './entry-slots.js';
 import { growthOf, liesIn } from '../../../system/buffer-now.js';
+import { bindTextMemory } from '../../../system/text-kernel.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
@@ -1149,6 +1150,7 @@ export function createCorkHost(config){
     let ram = new Uint8Array(initialRam, ramFrom, held);
     /** All of the memory, the RAM within it: what a read into a place beside the RAM copies in. */
     let wholeMemory = new Uint8Array(initialRam);
+    bindTextMemory(memory, ram, layout.address === 'i64');
     /** Its end, held: a length past 2^31 is a number made at each ask. */
     let wholeEnd = initialRam.byteLength;
     let ramData = new DataView(initialRam, ramFrom, held);
@@ -1171,6 +1173,7 @@ export function createCorkHost(config){
         ram = new Uint8Array(buffer, ramFrom, held);
         ramWord = ramFrom / 4 >>> 0;
         wholeMemory = new Uint8Array(buffer);
+        bindTextMemory(memory, ram, layout.address === 'i64');
         wholeEnd = buffer.byteLength;
     };
     /**

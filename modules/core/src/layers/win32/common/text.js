@@ -165,7 +165,7 @@ export function createTexts(memory, port){
             wide: false,
             scan,
             whole: (address, count)=>
-                readGuestText(port.foldBytes, address, count, false, memory.readInto),
+                readGuestText(port.foldRuns, address, count, false, memory.readInto),
             encode: (text, terminated = false)=>encodeAnsi(terminated ? `${text}\0` : text),
             decode: decodeAnsi,
             char: code=>decodeAnsi(Uint8Array.of(code & 0xff)),
@@ -175,7 +175,7 @@ export function createTexts(memory, port){
             wide: true,
             scan: (address, limit)=>memory.scanWideString(address, limit * 2),
             whole: (address, count)=>
-                readGuestText(port.foldBytes, address, count * 2, true, memory.readInto),
+                readGuestText(port.foldRuns, address, count * 2, true, memory.readInto),
             encode: (text, terminated = false)=>(terminated ? utf16z(text) : utf16(text)),
             decode: bytes=>readGuestText((_at, _length, take, seed)=>take(seed, 0, bytes),
                 0, bytes.length, true),

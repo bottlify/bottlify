@@ -16,6 +16,7 @@
  */
 
 import { guestFault, unterminated } from './faults.js';
+import { scanUnits } from '../../../system/text-kernel.js';
 import { readGuestText } from '../../../system/text.js';
 import { wholeAddress } from '../../../system/address.js';
 import { writeByParts, writeMade } from '../../../system/port.js';
@@ -111,12 +112,11 @@ function wideEnd(found, offset, bytes, from = 0, length = bytes.length){
     {
         return offset - 1;
     }
-    for (let i = odd; i + 1 < length; i += 2)
+    const whole = Math.floor((length - odd) / 2) * 2;
+    const end = scanUnits(bytes, from + odd, whole, 2);
+    if (end < whole)
     {
-        if (bytes[from + i] === 0 && bytes[from + i + 1] === 0)
-        {
-            return offset + i;
-        }
+        return offset + odd + end;
     }
     return ((offset + length) & 1) && bytes[from + length - 1] === 0 ? LOW_ZERO : -1;
 }
@@ -149,11 +149,7 @@ function findByte(wanted, offset, bytes, from = 0, length = bytes.length){
  * @param {number} [from] @param {number} [length]
  */
 function narrowEnd(found, offset, bytes, from = 0, length = bytes.length){
-    let i = found < 0 ? 0 : length;
-    while (i < length && bytes[from + i] !== 0)
-    {
-        i++;
-    }
+    const i = found < 0 ? scanUnits(bytes, from, length, 1) : length;
     return i < length ? offset + i : found;
 }
 
@@ -862,7 +858,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             const end = scan('NUL', 1, address, limit, narrowEnd, -1);
             const length = scannedFrom + end;
             // Decoded where it lies: nothing runs between the scan and the decode.
-            return readGuestText(foldBytes, address, length, false, readInto);
+            return readGuestText(foldRuns, address, length, false, readInto);
         },
 
         /**
@@ -883,6 +879,11 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
          * @returns {{ index: number, byte: number }}
          */
         scanCString(address, limit = 4096, wanted = NO_BYTES){
+            if (wanted === NO_BYTES)
+            {
+                const end = scan('NUL', 1, address, limit, narrowEnd, -1);
+                return { index: scannedFrom + end, byte: 0 };
+            }
             const found = /** @type {{ index: number, byte: number }} */ (
                 scan('NUL', 1, address, limit, findByte, wanted));
             found.index += scannedFrom;
@@ -899,7 +900,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
          */
         readWideString(address, limit = 8192){
             const units = scanWideString(address, limit);
-            return readGuestText(foldBytes, address, units * 2, true);
+            return readGuestText(foldRuns, address, units * 2, true);
         },
 
         scanWideString,
