@@ -18,6 +18,8 @@ import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createHash } from 'node:crypto';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
+import { createWriteClock } from '../../cpu/internal/write-clock.js';
+import { createDynamicStorages } from '../../../process/dynamic-storage.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { IID_IUNKNOWN } from '../../win32/ole32/objects.js';
@@ -60,6 +62,7 @@ import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { stagingRun } from './staging.fixture.js';
 
+const OWNER = Symbol('graphics');
 export const PROGRAM = 0x8000;
 export const STACK = 0x300000;
 /** The out-parameters and the GUIDs a call is handed. */
@@ -440,7 +443,12 @@ export function machine(version, guestCode, options = {}){
                 // The device keeps its resources in this machine's memory, as
                 // the graphics layer has it keep them in the guest's, and
                 // draws through a backend over the recording GPU when asked.
-                const services = { ...options.caps, allocate, free: ()=>{},
+                // A dynamic buffer's storages lie as a process lays them.
+                const storages = createDynamicStorages({ allocate, free: ()=>{} }, OWNER);
+                const services = { ...options.caps, free: ()=>{},
+                    /** @param {number} bytes @param {boolean} [_] @param {boolean} [dynamic] */
+                    allocate: (bytes, _, dynamic)=>(dynamic ? storages.allocate(bytes)
+                        : allocate(bytes)),
                     guest: memory.guest };
                 const drawing = gpu ? {
                     backend: createBackend({ scratches: testScratch,
@@ -453,10 +461,13 @@ export function machine(version, guestCode, options = {}){
                 // twin plays what it recorded and draws.
                 const lent = space && spaceLending(space, host.framesAt(), writeBytes);
                 const root = lent
-                    ? recordedDirect3D(version.root, { ...services, holdPages: lent.holdPages },
-                        playedAtOnce(playedDirect3D(version.root, { ...deviceRooms(),
-                            ...options.caps, ...drawing, writeBack: writeBytes,
-                            borrower: lent.borrower }), lent))
+                    ? recordedDirect3D(version.root, { ...services, holdPages: lent.holdPages,
+                        // The engine's watch, which every process's recording lends by.
+                        watchWrites: createWriteClock({ take: host.takeWrites,
+                            epochs: ()=>[] }, space).watch },
+                    playedAtOnce(playedDirect3D(version.root, { ...deviceRooms(),
+                        ...options.caps, ...drawing, writeBack: writeBytes,
+                        borrower: lent.borrower }), lent))
                     : version.root({ ...services, ...drawing });
                 const make = root.CreateDevice;
                 root.CreateDevice = (/** @type {any[]} */ ...args)=>{

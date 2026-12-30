@@ -288,7 +288,7 @@ function isTransformType(type){
  *     Told the range of the program's memory the renderer has copied and reads no more
  *     during this call (`remote/in-place.js`).
  * @property {(descriptor: any)=>any} [createSampler]
- * @property {(bytes: number, cleared?: boolean)=>number} [allocate]
+ * @property {(bytes: number, cleared?: boolean, dynamic?: boolean)=>number} [allocate]
  *     Guest memory for a resource's bytes. A lock hands the program an address
  *     it writes through and the unlock reads those bytes back, so it has to be
  *     memory the guest can reach. Absent, addresses are invented -- which works
@@ -1416,7 +1416,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      *           format?: number }} spec
      */
     const createBuffer = spec=>{
-        const storages = [allocate(spec.length)];
+        const storages = [allocate(spec.length, true, (spec.usage & D3DUSAGE.DYNAMIC) !== 0)];
         // Its storages go back with its last reference, as a Direct3D 9
         // buffer's do.
         const bufferCount = explicitCount(spec.pool, ()=>storages.forEach(free), spec.length);
@@ -1493,7 +1493,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             strips: { from: 0, to: 0 },
         });
         Object.assign(buffer, storageCalls(buffer, storages,
-            { allocate: bytes=>storage.whole(()=>allocate(bytes), 0), renderer,
+            { allocate: bytes=>storage.whole(()=>allocate(bytes, true, true), 0), renderer,
                 left: services.leftStorage }));
         return buffer;
     };

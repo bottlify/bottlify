@@ -590,7 +590,7 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     Told the range of the program's memory the renderer has copied and reads no more
  *     during this call (`remote/in-place.js`).
  * @property {(descriptor: any)=>any} [createSampler]
- * @property {(bytes: number, cleared?: boolean)=>number} [allocate]
+ * @property {(bytes: number, cleared?: boolean, dynamic?: boolean)=>number} [allocate]
  *     Where a resource's storage goes. It has to be memory the guest can write
  *     through, because a lock hands the program this address and the unlock
  *     reads back exactly what it wrote there. Cleared unless `cleared` is
@@ -1613,7 +1613,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const createBuffer = options=>{
         // Its storages go back when the last reference does, the program's or
         // the device's binding, whichever is later.
-        const storages = [allocate(options.length)];
+        const storages = [allocate(options.length, true, (options.usage & D3DUSAGE.DYNAMIC) !== 0)];
         const bufferCount = explicitCount(options.pool, ()=>storages.forEach(free),
             options.length);
         const locks = createBufferLocks({
@@ -1687,7 +1687,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             },
         });
         Object.assign(buffer, storageCalls(buffer, storages,
-            { allocate: bytes=>storage.whole(()=>allocate(bytes), 0), renderer,
+            { allocate: bytes=>storage.whole(()=>allocate(bytes, true, true), 0), renderer,
                 left: services.leftStorage }));
         return buffer;
     };

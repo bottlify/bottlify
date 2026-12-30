@@ -28,6 +28,7 @@ import {
     OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend, isCounted,
 } from './wire.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
+import { createRunLends } from './run-lends.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { NumberList } from '../internal/number-list.js';
@@ -817,6 +818,8 @@ export function createRecording(options){
      * @type {WeakMap<object, Sent>}
      */
     const sentOf = new WeakMap();
+    let firstBytes = 0;
+    const runLends = watchWrites ? createRunLends(guest, watchWrites) : null;
     /**
      * Each storage of a buffer that has more than one (`d3d8/storages.js`)
      * as a key of its own for `sentOf`: what was sent of one is not what the
@@ -1569,13 +1572,14 @@ export function createRecording(options){
             {
                 sentOf.set(storageOf(target), { base, length, watch,
                     dirty: pageMarksOf(base, length) });
+                firstBytes += length;
             }
         }
     };
 
     /**
      * A buffer's unlocked ranges as the one its device reads: from the first to the last of
-     * them, in the whole words the GPU's queue takes.
+     * them.
      *
      * @param {any} target @param {Locked[]} ranges
      */
@@ -1593,14 +1597,38 @@ export function createRecording(options){
         }
     };
 
-    /** @param {any} target @param {number} start @param {number} end */
-    const handOver = (target, start, end)=>{
-        const address = start - start % 4;
-        const extent = extentOf(address, Math.ceil((end - address) / 4) * 4);
+    /**
+     * The ranges of `list` from its place `at` on, handed over in the whole words the GPU's
+     * queue takes: the played side reads the bytes beside them too, which the program may
+     * be writing unless they are lent as well.
+     *
+     * @param {NumberList} list @param {number} at
+     */
+    const inWholeWords = (list, at)=>{
+        for (let index = at; index < list.length; index += 2)
+        {
+            const address = list.at(index);
+            const start = address - address % 4;
+            const end = address + list.at(index + 1);
+            list.set(index, start);
+            list.set(index + 1, extentOf(start, Math.ceil((end - start) / 4) * 4));
+        }
+    };
+
+    /**
+     * What is noted as sent is the range to the byte (`changedIn`), not the words it is
+     * handed over in: the played side takes in what was locked, and the next lock may
+     * begin inside a word.
+     *
+     * @param {any} target @param {number} address @param {number} end
+     */
+    const handOver = (target, address, end)=>{
+        const extent = extentOf(address, end - address);
         if (extent <= 0)
         {
             return;
         }
+        const before = handed.length;
         const sent = sentTo(target);
         if (!sent)
         {
@@ -1613,11 +1641,13 @@ export function createRecording(options){
             if (from >= 0 && to > from)
             {
                 changedIn(sent, from, to, handed);
+                inWholeWords(handed, before);
                 return;
             }
         }
         handed.push(address);
         handed.push(extent);
+        inWholeWords(handed, before);
     };
 
     /**
@@ -2236,6 +2266,15 @@ export function createRecording(options){
             {
                 depth--;
                 runNow = 0;
+                if (depth === 0 && !failed && runLends)
+                {
+                    let sum = -firstBytes;
+                    for (let n = 1; n < drawn.length; n += 2) sum += drawn.at(n);
+                    for (let n = 1; n < handed.length; n += 2) sum += handed.at(n);
+                    runLends.byDraw(sum, firstBytes);
+                    firstBytes = 0;
+                    runLends.ended();
+                }
                 const lent = callLent;
                 lent.clear();
                 if (reads.length)
@@ -2918,6 +2957,7 @@ export function createRecording(options){
             {
                 return;
             }
+            runLends?.drew(buffer, from, to);
             const sent = sentTo(buffer);
             if (!sent)
             {
@@ -2936,6 +2976,7 @@ export function createRecording(options){
                 }
                 drawn.push(address);
                 drawn.push(length);
+                firstBytes += length;
                 const now = checking();
                 now?.sent(address, length);
                 now?.drew(base + from, to - from, { buffer: buffer.length, from, to,
@@ -2967,6 +3008,7 @@ export function createRecording(options){
         },
         moved(buffer){
             moved.add(buffer);
+            runLends?.moved(buffer);
         },
         playedFirst(){
             fenceDue = true;

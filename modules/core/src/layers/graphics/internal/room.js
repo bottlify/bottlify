@@ -30,7 +30,8 @@ const MOST = Number.MAX_SAFE_INTEGER;
 
 /**
  * @param {Object} heap
- * @param {(bytes: number, cleared?: boolean) => number} [heap.allocate]  0 where it has no
+ * @param {(bytes: number, cleared?: boolean, dynamic?: boolean) => number} [heap.allocate]
+ *     `dynamic`: a dynamic buffer's storage, which lies apart from other data; 0 where it has no
  *     room; absent in a build with no guest memory, whose devices keep and answer state alone
  * @param {(address: number) => void} [heap.free]
  * @param {(detail: string) => void} [heap.lost]  told of what a program was refused, the first
@@ -59,8 +60,8 @@ export function createRoom({ allocate: take, free: giveBack, lost }){
             giveBack?.(address);
         }
     };
-    /** @param {number} bytes @param {boolean} [cleared] */
-    const allocate = (bytes, cleared = true)=>{
+    /** @param {number} bytes @param {boolean} [cleared] @param {boolean} [dynamic] */
+    const allocate = (bytes, cleared = true, dynamic = false)=>{
         const length = Math.max(bytes, 1);
         if (!take)
         {
@@ -69,7 +70,7 @@ export function createRoom({ allocate: take, free: giveBack, lost }){
             nowhere += Math.ceil(length / 0x1000) * 0x1000 + 0x1000;
             return address;
         }
-        const address = length <= MOST ? take(length, cleared) : 0;
+        const address = length <= MOST ? take(length, cleared, dynamic) : 0;
         if (address === 0)
         {
             throw new NoRoom(length);
