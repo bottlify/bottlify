@@ -40,20 +40,44 @@ class BottlifyOutput extends AudioWorkletProcessor {
         // bigger request rather than assumed, so a future engine's bigger
         // quantum does not overrun it.
         this.block = new Float32Array(128 * 2);
+        /** @type {({ opening: number, played: PlayedTable } | undefined)[]} */
+        this.slots = [];
+        /** @type {PlayedTable[]} */
+        this.played = [];
+        if (output)
+        {
+            this.attach(output);
+        }
+        else
+        {
+            // The log worker sends the directory straight to this processor.
+            // No samples or run memory pass through the window.
+            this.port.onmessage = ({ data: { port } })=>{
+                this.port.onmessage = null;
+                port.onmessage = (/** @type {MessageEvent} */ event)=>{
+                    port.close();
+                    this.attach(event.data);
+                };
+            };
+        }
+    }
+
+    /** @param {Parameters<typeof deviceOf>[0]} output */
+    attach(output){
         this.device = deviceOf(output);
         const { list, memory } = this.device;
         warmMixer(new Uint8Array(bufferReaching(memory.ram, WARMED_ON), 0, WARMED_ON));
         this.fixed = memory.fixed ? playedTable(memory.fixed, memory.ram) : null;
         this.generation = -1;
         this.snapshot = new Int32Array(list.words);
-        /** @type {({ opening: number, played: PlayedTable } | undefined)[]} */
-        this.slots = [];
-        /** @type {PlayedTable[]} */
-        this.played = [];
     }
 
     /** Called with the block held. A torn read leaves silence for this quantum. */
     refresh(){
+        if (!this.device || !this.snapshot)
+        {
+            return false;
+        }
         const { list, memory } = this.device;
         if (list.generation() === this.generation)
         {
@@ -101,6 +125,10 @@ class BottlifyOutput extends AudioWorkletProcessor {
     process(_inputs, outputs){
         const output = outputs[0];
         const device = this.device;
+        if (!device)
+        {
+            return true;
+        }
         if (!output || output.length === 0 || !device.begin())
         {
             return device.current();

@@ -373,3 +373,31 @@ test('an earlier device cannot retire the block of its replacement', async()=>{
     await released;
     next.close();
 });
+
+test('a private output waits for its port and then mixes without a page-side table',
+    { timeout: 5000 }, async t=>{
+        const Processor = loadWorkletClass();
+        const processor = new Processor({ processorOptions: { channels: 2 } });
+        const outputs = [outputBlock(2)];
+        assert.equal(processor.process([], outputs), true);
+        assert.equal(outputs[0][0][0], 0);
+        const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
+        const sound = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 });
+        sound.write(pcm16([16384, 16384]));
+        const device = connectSound(soundDirectory(soundRun, mixer.table).memory);
+        const { port1, port2 } = new MessageChannel();
+        t.after(()=>{
+            port1.close();
+            port2.close();
+            device.stopped();
+        });
+        processor.port.onmessage({ data: { port: port1 } });
+        const ready = new Promise(resolve=>port1.addEventListener('message', resolve,
+            { once: true }));
+        port2.postMessage(device.output);
+        await ready;
+        waitOut(processor);
+        assert.equal(processor.process([], outputs), true);
+        assert.equal(outputs[0][0][0], 0.5);
+        assert.equal(sound.played(), 2);
+    });

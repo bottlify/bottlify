@@ -1123,7 +1123,9 @@ test('the page reads the journal, the frames and the phases through the keeper',
     assert.equal(remote.traffic().request, crossed + 1);
 
     assert.equal(keeper.sent.length, 1);
-    assert.deepEqual(Object.keys(keeper.sent[0]).sort(), ['link', 'type']);
+    assert.deepEqual(Object.keys(keeper.sent[0]).sort(), ['at', 'memory', 'type']);
+    assert.ok(keeper.sent[0].memory instanceof WebAssembly.Memory);
+    assert.ok(Number.isInteger(keeper.sent[0].at));
     assert.equal(keeper.sent[0].type, 'join');
     await remote.dispose();
 });
@@ -1215,7 +1217,9 @@ test('a rebuilt process hands the keeper the next block via the two run links', 
     assert.deepEqual(records.records.map((/** @type {any} */ r)=>r.text), ['after the swap']);
     assert.ok(remote.log.memory().journal.dictionary.memory instanceof WebAssembly.Memory);
     assert.equal(keeper.sent.length, 1);
-    assert.deepEqual(Object.keys(keeper.sent[0]).sort(), ['link', 'type']);
+    assert.deepEqual(Object.keys(keeper.sent[0]).sort(), ['at', 'memory', 'type']);
+    assert.ok(keeper.sent[0].memory instanceof WebAssembly.Memory);
+    assert.ok(Number.isInteger(keeper.sent[0].at));
     await remote.dispose();
 });
 
@@ -1482,7 +1486,7 @@ test('a live engine port releases each run after disposal or a failed start', as
     assert.equal(runs.length, 3);
 });
 
-test('a reused canvas has one idle watch, including after a refused restart', async t=>{
+async function canvasHost(/** @type {import('node:test').TestContext} */ t){
     const { remote, worker } = await connect();
     await remote.dispose();
     const env = /** @type {any} */ (globalThis);
@@ -1512,23 +1516,66 @@ test('a reused canvas has one idle watch, including after a refused restart', as
         }
     };
     const canvas = { width: 10, height: 10, ownerDocument: {}, isConnected: true };
+    return { worker, canvas, count: ()=>observers };
+}
+
+test('disposable canvases terminate immediately on close, crash and startup failure', async t=>{
+    for (const outcome of ['close', 'crash', 'refused', 'cancelled'])
+    {
+        await t.test(outcome, async item=>{
+            const { worker, canvas, count } = await canvasHost(item);
+            const abort = new AbortController();
+            const start = ()=>createApp({ canvas, executable: Uint8Array.of(0x4d, 0x5a),
+                reuseCanvas: false, startSignal: abort.signal, device: { graphicsWorker: false } });
+            if (outcome === 'refused')
+            {
+                item.mock.method(worker, 'postMessage', ()=>{ throw Error('refused start'); });
+                await assert.rejects(start(), /refused start/);
+            }
+            else if (outcome === 'cancelled')
+            {
+                item.mock.method(worker, 'postMessage', ()=>{});
+                const starting = start();
+                await new Promise(done=>setImmediate(done));
+                abort.abort();
+                await assert.rejects(starting, /cancelled start/);
+            }
+            else
+            {
+                const session = await start();
+                if (outcome === 'crash')
+                {
+                    worker.onerror?.({ message: 'game worker crashed' });
+                }
+                await Promise.all([session.dispose(), session.dispose()]);
+            }
+            assert.equal(worker.terminated, 1);
+            assert.equal(count(), 0);
+            assert.equal(worker.onmessage, null);
+            assert.equal(worker.onerror, null);
+        });
+    }
+});
+
+test('a reused canvas has one idle watch, including after a refused restart', async t=>{
+    const { worker, canvas, count } = await canvasHost(t);
     const start = ()=>createApp({ canvas, executable: Uint8Array.of(0x4d, 0x5a),
         device: { graphicsWorker: false } });
     const first = await start();
     await first.dispose();
-    assert.equal(observers, 1);
+    assert.equal(count(), 1);
     const refuse = t.mock.method(worker, 'postMessage', ()=>{
         throw Error('refused restart');
     });
     await assert.rejects(start(), /refused restart/);
     refuse.mock.restore();
-    assert.equal(observers, 2, 'watch restored after the failed restart');
+    assert.equal(count(), 2, 'watch restored after the failed restart');
     const next = await start();
     await first.dispose();
-    assert.equal(observers, 2, 'a stale dispose cannot watch a live canvas');
+    assert.equal(count(), 2, 'a stale dispose cannot watch a live canvas');
     await assert.rejects(start(), /already running/);
     await Promise.all([next.dispose(), next.dispose()]);
-    assert.equal(observers, 3, 'one disposal and one watch for this run');
+    assert.equal(count(), 3, 'one disposal and one watch for this run');
 });
 
 test('disposing rejects whatever was still waiting and leaves the worker to the caller', async()=>{
@@ -1972,3 +2019,62 @@ test('another canvas begins anew, and the worker that had the one before is ende
         [[{ width: 0, height: 0 }], [{ width: 7, height: 5 }]], 'each drawn on by its own');
     await second.dispose();
 });
+
+test('an isolated window keeps only the control rings, even when the game grows', { timeout: 8000 },
+    async t=>{
+        const run = await createMemory({ memory: { hot: 32 << 20 } });
+        const { remote, app, keeper, built } = await connect({ isolatePage: true,
+            audio: { drained: false } }, { run });
+        t.after(async()=>{ await remote.dispose(); run.close(); });
+        assert.equal(remote.log.memory(), null);
+        assert.equal(remote.audio.memory(), null);
+        assert.throws(()=>remote.soundOutput(), /no sound output/);
+        assert.deepEqual(keeper.sent.map(m=>m.type), ['direct']);
+        /** @type {any[]} */
+        const cursors = [];
+        remote.on('cursor', (/** @type {any} */ data)=>cursors.push(data));
+        await settled();
+        const bgra = new Uint8Array(run.memory.buffer, run.place(4), 4);
+        bgra.set([8, 16, 24, 32]);
+        app.emit('cursor', { bgra });
+        await until(()=>cursors.length === 1);
+        bgra.fill(0);
+        assert.deepEqual(cursors[0].bgra, Uint8Array.of(8, 16, 24, 32));
+        assert.ok(!(cursors[0].bgra.buffer instanceof SharedArrayBuffer));
+        const file = new Uint8Array(300000).fill(42);
+        app.files.read = ()=>file;
+        assert.deepEqual(await remote.files.read('large'), file);
+        app.write('sample before growth');
+        run.memory.grow(1);
+        app.write('sample after growth');
+        assert.equal((await remote.log.recent(1))[0].text, 'sample after growth');
+        const view = await remote.frameClock();
+        assert.ok(view.buffer.byteLength < 64 << 10);
+        const reader = openFrameClock(view);
+        const clock = built().device.frameClock;
+        clock.tick(11);
+        clock.tick(23);
+        /** @type {number[]} */
+        const times = [];
+        await until(()=>reader.read(0, times) === 2);
+        assert.deepEqual(times, [11, 23]);
+        assert.equal(await remote.run(), 7);
+    });
+
+test('an isolated speaker receives the directory directly on its private port',
+    { timeout: 8000 }, async t=>{
+        const { remote } = await connect({ isolatePage: true, audio: { drained: true } });
+        t.after(()=>remote.dispose());
+        const { port1, port2 } = new MessageChannel();
+        t.after(()=>port1.close());
+        const arriving = once(port1, 'message');
+        const out = remote.soundOutput();
+        assert.equal(out.ram, undefined);
+        const control = out.connectPort(port2);
+        const [output] = await arriving;
+        const device = deviceOf(output);
+        assert.ok(device.current());
+        control.close();
+        await until(()=>!device.current());
+        control.stopped();
+    });
