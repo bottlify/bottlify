@@ -354,7 +354,7 @@ export function createScratches(hold, reserve = null){
     /** @type {SpareFigures} */
     const spare = { rooms: 0, bytes: 0, asked: {}, taken: {} };
     /** Rooms held now by the name asked. @type {Map<string, ByName[string]>} */
-    const byName = new Map();
+    const byName = new Map(); globalThis.__probe.held.add(()=>Object.fromEntries([...byName].filter(([, one])=>one.held > 0)));
     /**
      * A room of `name` held (`sign` 1) or let go of (-1).
      *
@@ -540,6 +540,7 @@ export function createScratches(hold, reserve = null){
         if (got === null)
         {
             counts.refused++;
+            globalThis.__probe.snap(`REFUSED ${key} ${size}: ${why}`);
             throw new NoRoom(key, size, why);
         }
         counted(name, size, 1);
@@ -639,3 +640,20 @@ export function createScratches(hold, reserve = null){
         },
     };
 }
+
+/** TEMPORARY PROBE */
+const probe = globalThis.__probe ??= { began: Date.now(), held: new Set(), guest: 0, guestMost: 0, n: 0 };
+probe.snap = what=>{
+    const pages = globalThis.__pages; if (!pages) return null;
+    const by = {}; let run = 0, free = 0, soft = 0, softRun = 0;
+    for (let i = 0; i < pages.count; i++) {
+        const h = pages.holderOf(pages.first + i); const k = h.by + (h.name ? ' ' + h.name : h.by === 'frames' ? '' : h.id ? ' ' + h.id : '');
+        by[k] = (by[k] ?? 0) + 1;
+        free = h.by === 'free' ? free + 1 : 0; run = Math.max(run, free);
+        soft = h.by === 'free' || h.by === 'cache' ? soft + 1 : 0; softRun = Math.max(softRun, soft);
+    }
+    const out = { what, at: Date.now() - probe.began, who: globalThis.name || String(globalThis.location?.pathname).split('/').at(-1), count: pages.count, by, freeRun: run, freeOrCacheRun: softRun, guest: probe.guest, guestMost: probe.guestMost, said: globalThis.__roomSaid, held: heldLine([...probe.held].map(f=>f())) };
+    try { fetch('http://127.0.0.1:9555/', { method: 'POST', mode: 'no-cors', body: JSON.stringify(out) }).catch(()=>{}); } catch {}
+    return out;
+};
+setInterval(()=>probe.snap('tick'), 5000).unref?.();

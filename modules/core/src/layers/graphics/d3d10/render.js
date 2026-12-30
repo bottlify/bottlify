@@ -1189,8 +1189,9 @@ export function createRenderer(services){
         const base = guest.allocate(length);
         if (!base)
         {
-            return null;
+            globalThis.__probe?.snap(`GUEST REFUSED ${length}`); return null;
         }
+        if (globalThis.__probe) { const q = globalThis.__probe; q.guest += length; q.guestMost = Math.max(q.guestMost, q.guest); (q.sizes ??= new Map()).set(base, length); }
         const watch = guest.watchWrites?.(base, length) ?? null;
         return { base, tracked: watch ? { watch, dirty: pageMarksOf(base, length) } : null };
     };
@@ -6038,7 +6039,7 @@ export function createRenderer(services){
             {
                 for (const storage of backing.guest.storages)
                 {
-                    services.guest?.free?.(storage.base);
+                    services.guest?.free?.(storage.base); { const q = globalThis.__probe, n = q?.sizes?.get(storage.base); if (n) { q.guest -= n; q.sizes.delete(storage.base); } }
                 }
                 backing.guest = null;
                 backing.guestReleased = true;

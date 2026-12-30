@@ -2068,6 +2068,7 @@ export function createHarness(canvas, how = {}){
             // its answer in the log, as the launcher's `?watch=` puts them.
             watchImport: request.watch ? watchFrom(request.watch) : undefined,
             record: request.record || 0,
+            ...(globalThis.__noPageFile ? { pageFile: false } : {}),
             ...(request.memorySize ? { memorySize: request.memorySize } : {}),
             ...(request.machineMemory ? { machineMemory: request.machineMemory } : {}),
             ...(request.watchLeft ? { watchLeft: true } : {}),

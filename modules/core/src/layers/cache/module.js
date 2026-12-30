@@ -253,7 +253,7 @@ export function channelSpace(joined, { channel, prefix }, identity){
     let asking = 0;
     let closed = false;
     const reader = createReader({
-        shared: joined.shared,
+        shared: joined.shared, pages: globalThis.__pages,
         keeper: { ...client.keeper,
             reserve: (whole, length, flags, place)=>{
                 const given = granted.get(whole);
