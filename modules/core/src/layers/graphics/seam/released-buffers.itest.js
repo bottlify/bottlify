@@ -305,3 +305,12 @@ for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D
             });
     }
 }
+
+test('two draws about a texture\'s update read it before and after (gpuReads)', async()=>{
+    const texture = KINDS.find(({ is })=>is === 'texture');
+    const { reads } = await played(D3D9, 'bind lock unlock draw lock unlock draw'.split(' ')
+        .map(stepOf), /** @type {Kind} */ (texture), { guest: false });
+    const [first, second] = reads.map(line=>line.split(' texels ')[1]);
+    assert.equal(reads.length, 2);
+    assert.notEqual(first, second);
+});
