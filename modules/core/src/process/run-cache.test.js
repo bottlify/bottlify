@@ -79,6 +79,7 @@ test('an owner\'s channel closed by its client is written by nobody once its roo
         {
             await new Promise(resolve=>setTimeout(resolve, 1));
         }
+        assert.deepEqual(run.figures().onHomes, [], 'no program has homes yet');
         const room = new Uint8Array(memory.memory.buffer, at, 256);
         const was = room.slice();
         /** @type {Set<number>} */

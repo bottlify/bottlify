@@ -1187,6 +1187,23 @@ export function describeRun({ runHomes, runLeft }){
 }
 
 /**
+ * The run's cache's bodies on the homes of a program's frames (Cellar's `Keeper.onHomes`), the
+ * largest first: where each lies as the program has it, how long, and what keeps it there.
+ * @param {any} cache  `app.runCache()`
+ */
+export function describeOnHomes(cache){
+    const bodies = cache?.onHomes;
+    if (!Array.isArray(bodies))
+    {
+        return 'cache on the program\'s homes: not measured';
+    }
+    return `cache on the program's homes: ${bodies.length === 0 ? 'nothing'
+        : bodies.map(({ name, at, length, by, readers })=>`${name} ${(length / 1024).toFixed(0)} KB`
+            + ` at 0x${at.toString(16)} ${by}${by === 'read' ? ` by ${readers}` : ''}`)
+            .join(', ')}`;
+}
+
+/**
  * The frames away from their homes now and who holds those (Cellar's `away`), the most first:
  * null for a process with no homes, undefined from a build that did not count. Those past the
  * last home have none to be away from, and are told apart.

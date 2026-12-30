@@ -18,7 +18,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describePaging,
     describeWatchedLeft, describeSpoiled, describeEmitters, describeNoTranslator, describeStart,
-    describeStoreModules, describeStoresOnCode,
+    describeStoreModules, describeStoresOnCode, describeOnHomes,
     describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
@@ -313,6 +313,16 @@ test('the line of a flat process\'s run says why it was left and how its frames 
     assert.match(line, /^its run left after 12 instructions: so \(then 328 frames off/);
     assert.match(line, /167 of them .* in 2 pieces: 118 at 0x400000, 49 at 0x10000;/);
     assert.match(line, /; now 3 frames off/);
+});
+
+test('the bodies of the cache on a program\'s homes are named, with what keeps each there', ()=>{
+    assert.equal(describeOnHomes(undefined), 'cache on the program\'s homes: not measured');
+    assert.equal(describeOnHomes({ onHomes: [] }), 'cache on the program\'s homes: nothing');
+    assert.equal(describeOnHomes({ onHomes: [
+        { name: 'texels/2/s7', at: 0x372c0000, length: 704 * 1024, by: 'held', readers: 0 },
+        { name: 'blocks/9', at: 0x100000, length: 65536, by: 'read', readers: 2 }] }),
+    'cache on the program\'s homes: texels/2/s7 704 KB at 0x372c0000 held,'
+        + ' blocks/9 64 KB at 0x100000 read by 2');
 });
 
 test('the line of a program\'s homes says whose pages lie in them', ()=>{
