@@ -737,6 +737,7 @@ export async function openImageFile(filesystem, blocks, path, refused){
         refused?.(/** @type {any} */ (e)?.code);
         return null;
     }
+    /** @type {number} */
     let size;
     try
     {
@@ -773,7 +774,89 @@ export async function openImageFile(filesystem, blocks, path, refused){
     };
     /** @param {number} offset @param {Uint8Array} out */
     const readInto = (offset, out)=>readPresent(blocks, ()=>readAt(offset, out));
-    return { lies, bytes: { length: size, readInto, at(offset, length){
+    // A table may contain thousands of two- and four-byte fields. Share one
+    // lazy file handle until the scan returns, including on malformed input.
+    // Drop it before fetching a missing block. No reader outlives the scan.
+    /** @template T
+     * @param {(table: import('../layers/loader/internal/pe.js').FileBytes) => T} read
+     * @returns {T}
+     */
+    function withTable(read){
+        /** @type {Uint8Array[]} */
+        const scratch = [];
+        /** @type {any} */
+        let opened;
+        let active = false;
+        function close(){
+            if (active)
+            {
+                active = false;
+                filesystem.close(opened);
+            }
+        }
+        let position = 0;
+        /** @type {Uint8Array} */
+        let destination;
+        let done = 0;
+        /** @type {import('../system/put.js').Put} */
+        const put = (bytes, at)=>destination.set(bytes, done + at);
+        put.part = (bytes, from, length, at)=>{
+            // Most fields are two or four bytes. A view per field costs more
+            // than copying the bytes into the table's reusable scratch space.
+            if (length <= 64)
+            {
+                const start = done + at;
+                for (let i = 0; i < length; i++)
+                {
+                    destination[start + i] = bytes[from + i];
+                }
+            }
+            else
+            {
+                put(bytes.subarray(from, from + length), at);
+            }
+        };
+        function fill(){
+            try
+            {
+                if (!active)
+                {
+                    opened = filesystem.open(path, { shareDelete: true });
+                    active = true;
+                }
+                filesystem.seek(opened, position);
+                for (done = 0; done < destination.length;)
+                {
+                    const count = filesystem.readInto(opened, destination.length - done, put);
+                    if (count === 0)
+                    {
+                        destination.fill(0, done);
+                        break;
+                    }
+                    done += count;
+                }
+            }
+            catch (e){
+                close();
+                throw e;
+            }
+        }
+        try
+        {
+            return read({ length: size, at(offset, length){
+                const n = Math.max(0, Math.min(length, size - offset));
+                destination = n <= 64 ? (scratch[n] ??= new Uint8Array(n)) : new Uint8Array(n);
+                position = offset;
+                readPresent(blocks, fill);
+                return destination;
+            } });
+        }
+        finally
+        {
+            close();
+        }
+    }
+    return { lies, bytes: { length: size, readInto, withTable, at(offset, length){
         const out = new Uint8Array(Math.max(0, Math.min(length, size - offset)));
         readInto(offset, out);
         return out;
