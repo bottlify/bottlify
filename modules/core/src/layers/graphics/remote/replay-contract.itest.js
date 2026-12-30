@@ -4140,6 +4140,60 @@ test('Direct3D 8: a render target copied into an image surface answers the progr
     }
 });
 
+test('Direct3D 8: a texture updated while a picture is on its way into it is given its own bytes,'
+    + ' whatever other texture is updated meanwhile', async()=>{
+    const { d3d, memory, release, close } = await rig(8, 'held');
+    try
+    {
+        /** @type {any} */
+        const made = {};
+        assert.equal(await d3d.CreateDevice({ ...PARAMETERS }, made), D3D_OK);
+        const { device } = made;
+        /** @param {number} usage @param {number} pool */
+        const texture = (usage, pool)=>{
+            assert.equal(device.CreateTexture(16, 16, 1, usage, D3DFMT.X8R8G8B8, pool, made),
+                D3D_OK);
+            return made.texture;
+        };
+        /** @param {any} from */
+        const bitsOf = from=>{
+            assert.equal(from.LockRect(0, made, null, 0), D3D_OK);
+            return /** @type {number} */ (made.pBits);
+        };
+        const [first, second] = [0x11, 0x22].map(byte=>{
+            const source = texture(0, D3DPOOL.SYSTEMMEM);
+            memory.guest.fill(bitsOf(source), byte, 16 * 16 * 4);
+            assert.equal(source.UnlockRect(0), D3D_OK);
+            return source;
+        });
+        // One the program can lock: what is copied into it comes back to its memory.
+        const awaited = texture(D3DUSAGE.DYNAMIC, D3DPOOL.DEFAULT);
+        const other = texture(D3DUSAGE.DYNAMIC, D3DPOOL.DEFAULT);
+        assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.X8R8G8B8, 0, made), D3D_OK);
+        const target = made.surface;
+        assert.equal(awaited.GetSurfaceLevel(0, made), D3D_OK);
+        const copied = device.CopyRects(target, null, 0, made.surface, null, {});
+        assert.ok(copied instanceof Promise);
+        const updated = device.UpdateTexture(first, awaited, {});
+        assert.ok(updated instanceof Promise, 'after the picture');
+        assert.equal(await device.UpdateTexture(second, other, {}), D3D_OK);
+        release();
+        assert.equal(await copied, D3D_OK);
+        assert.equal(await updated, D3D_OK);
+        for (const [into, byte] of /** @type {[any, number][]} */ ([[awaited, 0x11],
+            [other, 0x22]]))
+        {
+            const bits = bitsOf(into);
+            assert.deepEqual([...memory.guest.snapshot(bits, 1024)], new Array(1024).fill(byte));
+            into.UnlockRect(0);
+        }
+    }
+    finally
+    {
+        close();
+    }
+});
+
 test('Direct3D 9 and 8: a device let go of with its textures and buffers leaves nothing on the'
     + ' GPU, made directly and played in the worker', async()=>{
     for (const [version, way] of [9, 8].flatMap(one=>['direct', 'held', 'ring']

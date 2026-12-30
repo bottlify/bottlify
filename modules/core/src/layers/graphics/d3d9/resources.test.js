@@ -1278,3 +1278,16 @@ test('a run of bindings leaves held what every binding counted at once leaves he
         }
     }
 });
+
+test('a resource whose last reference was its device\'s too ends once', ()=>{
+    // The device's end unbinds what it bound, inside the resource's own last Release.
+    let ended = 0;
+    const device = createReferenceCount({ onLastRef: ()=>buffer.letGo?.() });
+    const buffer = createReferenceCount({ onZero: ()=>void device.release(),
+        onLastRef: ()=>{
+            ended++;
+        } });
+    buffer.hold?.();
+    assert.equal(buffer.release(), 0);
+    assert.deepEqual([ended, buffer.destroyed, device.destroyed], [1, true, true]);
+});

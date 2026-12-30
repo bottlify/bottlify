@@ -18,7 +18,7 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, idleWait,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, idleWait, createWakeLists,
 } from './run-waits.js';
 import { HOST_MS, hostNow, readHost } from '../system/host-clock.js';
 import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
@@ -265,10 +265,9 @@ export function processController(deps){
             // thousands of turns a second.
             /** @type {import('../app-options.js').YieldPending} */
             const pending = { suspended: 0, fetching: 0, idlers: 0, spun: 0 };
-            /** @type {Promise<unknown>[]} */
-            const wakes = [];
+            const wakes = createWakeLists();
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
-                wakes };
+                wakes: wakes.list() };
             const idle = { ...pending, others: false, ready: false, runnable: false };
             const guest = { instructions: 0 };
             /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
@@ -518,26 +517,27 @@ export function processController(deps){
                         // the only event that can put one back on the
                         // processor, and sleeping through it costs the whole
                         // of the look interval for every call the guest makes.
-                        wakes.length = 0;
+                        wakes.none();
                         wake = ROUND.WOKEN;
                         if (fetched() && wait.timer)
                         {
                             wake = ROUND.FETCH;
-                            wakes.push(fetched());
+                            wakes.add(fetched());
                         }
                         if (wait.timer && bridge.suspended() > 0)
                         {
                             wake = ROUND.CALL;
-                            wakes.push(bridge.answered());
+                            wakes.add(bridge.answered());
                         }
                         if (wait.timer && othersRung !== null)
                         {
                             wake = ROUND.OTHERS;
-                            wakes.push(cpu.executorBell().waitAsync(othersRung, IDLE_LOOK_MS));
+                            wakes.add(cpu.executorBell().waitAsync(othersRung, IDLE_LOOK_MS));
                         }
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
+                        until.wakes = wakes.list();
                         rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake,
                             wait.timer));
                         clock.hostAnswered();
@@ -728,7 +728,7 @@ export function processController(deps){
                         if (waitingOnTime)
                         {
                             journal.begin('idle-deadline', journal.PhaseKind.HOST);
-                            wakes.length = 0;
+                            wakes.none();
                             until.sleep = true;
                             // A jump of the clock's that waits for the host's answers waits for
                             // one turn of the event loop, no longer.
@@ -736,6 +736,7 @@ export function processController(deps){
                             // A window timer nobody reads the messages for is no deadline:
                             // only a look, later, sees that somebody does.
                             until.timer = until.deadlineMs === null;
+                            until.wakes = wakes.list();
                             rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs,
                                 ROUND.WOKEN));
                             clock.hostAnswered();
@@ -759,14 +760,15 @@ export function processController(deps){
                         if (options.othersRunning?.() || nested)
                         {
                             journal.begin('idle-host-wait', journal.PhaseKind.HOST);
-                            wakes.length = 0;
+                            wakes.none();
                             if (coming !== null)
                             {
-                                wakes.push(coming);
+                                wakes.add(coming);
                             }
                             until.timer = true;
                             until.sleep = true;
                             until.deadlineMs = null;
+                            until.wakes = wakes.list();
                             rounds.waited(reasonOf(await pacing.wait(until), null, ROUND.WOKEN));
                             journal.end('idle-host-wait');
                             journal.note(nested ? 'idle-host-wait inside a call'

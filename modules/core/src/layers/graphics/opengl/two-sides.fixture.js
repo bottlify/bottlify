@@ -10,6 +10,7 @@
  * two alike, and for what either keeps.
  */
 
+import { setImmediate as turn } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { createOpengl } from './exports.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -27,6 +28,9 @@ export const HDC = 0x900d;
 export const VERTICES = 0x8000;
 /** Where the threads' TEBs lie, for eight at a time. */
 const TEBS = 0x18000;
+const QUIET_TURNS = 3;
+/** A side at work longer than this has something that never ends. */
+const SETTLED_MS = 60_000;
 /** The TEB of a thread by its number. @param {number} thread */
 export const tebOf = thread=>TEBS + (thread & 7) * 0x1000;
 
@@ -77,6 +81,9 @@ export async function side(remote, { tebs = false } = {}){
     const heldThere = new Map();
     /** @type {(() => void)[]} */
     const ends = [];
+    /** Sends what is recorded, and whether any of it is still to be played. */
+    let sends = ()=>{};
+    let unplayed = ()=>false;
     let next = 0x20000;
     /** @type {Map<number, number[]>} */
     const freed = new Map();
@@ -123,6 +130,8 @@ export async function side(remote, { tebs = false } = {}){
                 writeBack: shared.raw.setBytes });
             receiver = createReceiver({ played: /** @type {any} */ (played), rings });
             const sender = createSender({ rings, lending: shared.lent });
+            sends = sender.flush;
+            unplayed = ()=>receiver?.unread() === true;
             ends.push(()=>{
                 sender.close();
                 receiver?.close();
@@ -149,6 +158,26 @@ export async function side(remote, { tebs = false } = {}){
         },
         read: (/** @type {number} */ at, /** @type {number} */ length)=>
             [...shared.ram.subarray(at, at + length)],
+        /**
+         * Until the side that draws has played all it was sent and the device finished it, so in
+         * `QUIET_TURNS` turns on end: what is given back by an answer is given back in the next.
+         */
+        settled: async()=>{
+            const until = performance.now() + SETTLED_MS;
+            for (let quiet = 0; quiet < QUIET_TURNS; quiet++)
+            {
+                sends();
+                const busy = unplayed() || gpu.unfinished() > 0;
+                gpu.finish();
+                await turn();
+                if (busy)
+                {
+                    quiet = -1;
+                    assert.ok(performance.now() < until, `at work still after ${SETTLED_MS} ms: `
+                        + `${unplayed() ? 'calls not played, ' : ''}${gpu.unfinished()} submits`);
+                }
+            }
+        },
         end: ()=>ends.forEach(end=>end()),
     };
 }

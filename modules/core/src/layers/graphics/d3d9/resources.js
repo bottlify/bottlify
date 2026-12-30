@@ -182,11 +182,54 @@ export class HeldBindings extends Map {
     }
 
     clear(){
+        // cold: at a Reset and at the device's or a state block's end.
         for (const [key, value] of super.entries())
         {
             this.#replace(key, value, undefined);
         }
-        super.clear();
+        super.clear(); // cold: with the walk above
+    }
+}
+
+/**
+ * A binding's move from one resource to another: the device holds what it
+ * binds, so a resource the program released to nothing while bound lives on
+ * until it is unbound, as Windows keeps it (Wine's d3d9ex test_reset_ex).
+ *
+ * @param {any} previous @param {any} next
+ * @returns {any} next
+ */
+export function rebound(previous, next){
+    if (previous !== next)
+    {
+        next?.hold?.();
+        previous?.letGo?.();
+    }
+    return next;
+}
+
+/**
+ * The device's streams, whose records carry the binding's hold with them:
+ * a record set over another moves it, and clearing them lets every one go. A state block's are
+ * held the same.
+ *
+ * @template {{ buffer: any }} Binding
+ * @extends {Map<number, Binding>}
+ */
+export class BindingMap extends Map {
+    /** @param {number} index @param {Binding} record */
+    set(index, record){
+        rebound(this.get(index)?.buffer ?? null, record.buffer);
+        return super.set(index, record);
+    }
+
+    clear(){
+        // cold: at a Reset and at the device's or a state block's end.
+        for (const record of this.values())
+        {
+            record.buffer?.letGo?.();
+        }
+        super.clear(); // cold: with the walk above
     }
 }
 
@@ -323,8 +366,10 @@ class Count {
             this.#options.onZero?.();
         }
         // An implicit resource outlives its own count: the device owns
-        // it, so the pointer a program kept stays the same one.
-        if (left === 0 && this.#held === 0)
+        // it, so the pointer a program kept stays the same one. The program's
+        // last reference may be the device's too, whose end unbound this and
+        // ended it already.
+        if (left === 0 && this.#held === 0 && !this.#destroyed)
         {
             this.#gone();
         }
@@ -1195,39 +1240,42 @@ export const createSurface = options=>
  * @property {number} toPitch
  */
 
+/** What a surface answers of itself, read before the next is asked. @type {{ desc?: SurfaceDesc }} */
+const DESCRIBED = {};
+/** @returns {SurfaceMove} */
+const blankMove = ()=>({ from: 0, to: 0, rowBytes: 0, rows: 0, fromPitch: 0, toPitch: 0 });
+
 /**
  * One rectangle of one surface moved to a point of another, as addresses. A
  * compressed format moves whole blocks: the rectangle is taken outward to them.
  *
  * @param {Surface} source @param {LockRectangle} rect
  * @param {Surface} destination @param {{ x: number, y: number }} point
+ * @param {SurfaceMove} [move]  filled, one of its own if absent
  * @returns {SurfaceMove}
  */
-export function rectMoveOf(source, rect, destination, point){
-    /** @type {{ desc?: SurfaceDesc }} */
-    const described = {};
-    source.GetDesc(described);
-    const from = /** @type {SurfaceDesc} */ (described.desc);
-    destination.GetDesc(described);
-    const to = /** @type {SurfaceDesc} */ (described.desc);
+export function rectMoveOf(source, rect, destination, point, move = blankMove()){
+    source.GetDesc(DESCRIBED);
+    const from = /** @type {SurfaceDesc} */ (DESCRIBED.desc);
+    destination.GetDesc(DESCRIBED);
+    const to = /** @type {SurfaceDesc} */ (DESCRIBED.desc);
     const info = FORMAT_INFO[from.Format];
     const block = info.blockSize ?? 1;
     const blockBytes = info.blockBytes ?? info.bytesPerPixel;
     const fromPitch = source.pitch ?? surfacePitch(from.Format, from.Width);
     const toPitch = destination.pitch ?? surfacePitch(to.Format, to.Width);
-    return {
-        from: source.base + Math.floor(rect.top / block) * fromPitch
-            + Math.floor(rect.left / block) * blockBytes,
-        to: destination.base + Math.floor(point.y / block) * toPitch
-            + Math.floor(point.x / block) * blockBytes,
-        // From the block the left edge falls in to the one the right edge
-        // ends in: a rectangle that starts inside a block covers one more
-        // than its width alone says.
-        rowBytes: (Math.ceil(rect.right / block) - Math.floor(rect.left / block)) * blockBytes,
-        rows: Math.ceil(rect.bottom / block) - Math.floor(rect.top / block),
-        fromPitch,
-        toPitch,
-    };
+    move.from = source.base + Math.floor(rect.top / block) * fromPitch
+        + Math.floor(rect.left / block) * blockBytes;
+    move.to = destination.base + Math.floor(point.y / block) * toPitch
+        + Math.floor(point.x / block) * blockBytes;
+    // From the block the left edge falls in to the one the right edge
+    // ends in: a rectangle that starts inside a block covers one more
+    // than its width alone says.
+    move.rowBytes = (Math.ceil(rect.right / block) - Math.floor(rect.left / block)) * blockBytes;
+    move.rows = Math.ceil(rect.bottom / block) - Math.floor(rect.top / block);
+    move.fromPitch = fromPitch;
+    move.toPitch = toPitch;
+    return move;
 }
 
 /**
@@ -1236,16 +1284,13 @@ export function rectMoveOf(source, rect, destination, point){
  *
  * @param {LockRectangle} region @param {number} level
  * @param {number} width @param {number} height  The level's own extent.
- * @returns {LockRectangle}
+ * @param {LockRectangle} into
  */
-export function regionAtLevel(region, level, width, height){
-    const round = (/** @type {number} */ edge)=>(edge + (1 << level) - 1) >>> level;
-    return {
-        left: Math.min(region.left >>> level, width - 1),
-        top: Math.min(region.top >>> level, height - 1),
-        right: Math.max(1, Math.min(width, round(region.right))),
-        bottom: Math.max(1, Math.min(height, round(region.bottom))),
-    };
+function regionAtLevel(region, level, width, height, into){
+    into.left = Math.min(region.left >>> level, width - 1);
+    into.top = Math.min(region.top >>> level, height - 1);
+    into.right = Math.max(1, Math.min(width, outward(region.right, level)));
+    into.bottom = Math.max(1, Math.min(height, outward(region.bottom, level)));
 }
 
 /**
@@ -1663,9 +1708,12 @@ class ResourceTexture {
         this.#surfaces.length = 0;
     }
 
+    /** Its top level whole, once an update asked for it. @type {LockRectangle | null} */
+    #all = null;
     /** @returns {LockRectangle} the whole top level */
     #whole(){
-        return { left: 0, top: 0, right: this.#how.width, bottom: this.#how.height };
+        return this.#all ??= Object.freeze({ left: 0, top: 0, right: this.#how.width,
+            bottom: this.#how.height });
     }
 
     /** @param {number} face @param {LockRectangle | null} rect  null for all of it */
@@ -2378,6 +2426,56 @@ const cutTo = (list, length)=>{
 };
 
 /**
+ * What UpdateTexture moves from the levels of one flat or cube texture into another's: as much of
+ * each as a face's dirty region covers. A device's, filled again by the next as `VolumeUpdate` is:
+ * a game brings its textures in as it goes, a dozen a frame of ten levels each.
+ */
+export class LevelsUpdate {
+    /** What to move, a level each. @type {SurfaceMove[]} */
+    moves = [];
+    /** The destination's levels written, and the part of each. @type {any[]} */
+    written = [];
+    /** @type {LockRectangle[]} */
+    parts = [];
+    /** How many. */
+    count = 0;
+    /** @type {SurfaceMove[]} */
+    #kept = [];
+
+    begin(){
+        this.count = 0;
+    }
+
+    /**
+     * @param {any} one @param {any} other  the two levels
+     * @param {LockRectangle} region  of the source's top level
+     * @param {number} level  the source's
+     */
+    carry(one, other, region, level){
+        one.GetDesc(DESCRIBED);
+        const from = /** @type {SurfaceDesc} */ (DESCRIBED.desc);
+        other.GetDesc(DESCRIBED);
+        const to = /** @type {SurfaceDesc} */ (DESCRIBED.desc);
+        const at = this.count++;
+        const part = this.parts[at] ??= { left: 0, top: 0, right: 0, bottom: 0 };
+        regionAtLevel(region, level, Math.min(from.Width, to.Width),
+            Math.min(from.Height, to.Height), part);
+        CORNER.x = part.left;
+        CORNER.y = part.top;
+        this.moves[at] = rectMoveOf(one, part, other, CORNER, this.#kept[at] ??= blankMove());
+        this.written[at] = other;
+    }
+
+    /** All are carried: the lists are as long as what they hold. */
+    end(){
+        cutTo(this.moves, this.count);
+        cutTo(this.written, this.count);
+    }
+}
+/** Where a level's part goes: where it came from. */
+const CORNER = { x: 0, y: 0 };
+
+/**
  * What UpdateTexture moves from one volume texture into another: each level the destination
  * has, from the source's matching one - its levels larger than the destination skipped by
  * size - as much of each as the source's dirty box covers, a slice at a time.
@@ -2471,8 +2569,7 @@ export class VolumeUpdate {
         const back = Math.max(1, Math.min(depth, outward(box.back, level)));
         for (let slice = front; slice < back; slice++)
         {
-            const move = this.moves[count] = this.#kept[count] ??= { from: 0, to: 0, rowBytes: 0,
-                rows: 0, fromPitch: 0, toPitch: 0 };
+            const move = this.moves[count] = this.#kept[count] ??= blankMove();
             move.from = one.base + slice * one.slicePitch + top * one.rowPitch
                 + left * one.texelBytes;
             move.to = other.base + slice * other.slicePitch + top * other.rowPitch

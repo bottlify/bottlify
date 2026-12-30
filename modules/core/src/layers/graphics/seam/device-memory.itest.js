@@ -18,6 +18,8 @@ import { D3D8, D3D9, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random, work
     from './guest-machine.itest.js';
 
 const DEVICES = 24;
+/** What a call that threw on the host answers (`machine`). */
+const THREW = 0xffffffff;
 /** The process's page of reference counts (`createCountCells`), whose words the next use. */
 const COUNTS_PAGE = 4096;
 
@@ -26,7 +28,7 @@ const COUNTS_PAGE = 4096;
 function deviceOf(m, version){
     const made = m.run({ on: '#0', kind: 'root', method: 'CreateDevice', args: [0, 1, HWND,
         SOFTWARE_VERTEXPROCESSING, { words: version.presentParameters }, 'out'] });
-    assert.equal(made.eax, 0);
+    assert.equal(made.eax, 0, String(made.out));
     const device = String(made.out);
     /** @param {string} method @param {any[]} args */
     const call = (method, args)=>m.run({ on: device, kind: 'device', method, args });
@@ -69,7 +71,7 @@ for (const { version, bits } of /** @type {const} */ ([{ version: D3D8, bits: 32
                 const releases = [device.release, ...resources.map(([kind, on])=>()=>
                     m.run({ on, kind, method: 'Release', args: [] }).eax)]
                     .map(release=>({ release, at: below(1000) })).sort((a, b)=>a.at - b.at);
-                releases.forEach(({ release })=>release());
+                releases.forEach(({ release })=>assert.notEqual(release(), THREW, `seed ${seed}`));
                 after.push(m.heap.held());
             }
             assert.deepEqual(after.slice(1), after.slice(1).map(()=>after[0]), 'bytes held');
@@ -115,7 +117,7 @@ for (const eleven of [false, true])
                                 D3D10_BIND.VERTEX_BUFFER, usage === D3D10_USAGE.DYNAMIC
                                     ? D3D10_CPU_ACCESS.WRITE : 0, 0,
                                 ...eleven ? [0] : []] }, 0, 'out'] }, true);
-                        assert.equal(made.eax, 0);
+                        assert.equal(made.eax, 0, String(made.out));
                         return String(made.out);
                     });
                     // In the ring as the last references go.

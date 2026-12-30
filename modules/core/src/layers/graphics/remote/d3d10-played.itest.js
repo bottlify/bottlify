@@ -56,6 +56,39 @@ test('a refused allocation leaves the next address for the same request on both 
     assert.deepEqual(seen, [0, 0x10000, 0, 0x10000]);
 });
 
+test('a block a call reads and lets go of is read before the heap has it, whatever records it',
+    async()=>{
+        const guest = await guestMemory();
+        const { memory } = guest.storage;
+        /** @type {string[]} */
+        const seen = [];
+        let at = 0;
+        // What a ring's run does that draws from a buffer and unbinds it, its last holder.
+        /** @param {import('../d3d10/device.js').DeviceOptions} options */
+        const factory = options=>({
+            Make(){
+                at = options.guest?.allocate(64) ?? 0;
+            },
+            Draw(){
+                seen.push((options.guest?.memory.u32(at) ?? 0).toString(16));
+                options.guest?.free?.(at);
+            },
+        });
+        const root = recordedDirect3D10(factory, { ...deviceRooms(), guest: { ...guest.storage,
+            free: address=>{
+                seen.push('freed');
+                memory.set32(address, 0xdddddddd);
+            } }, holdPages: guest.shared.holdPages },
+        playedAtOnce(playedDirect3D10(factory, { ...deviceRooms(),
+            borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
+        guest.shared));
+        root.Make();
+        memory.set32(at, 0x7070707);
+        root.Draw();
+        root.Make();
+        assert.deepEqual(seen, ['7070707', '7070707', 'freed']);
+    });
+
 const STRIDE = 32;
 const VERTICES = 128;
 const BUFFER_BYTES = VERTICES * STRIDE;
