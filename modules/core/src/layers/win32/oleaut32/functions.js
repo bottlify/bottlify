@@ -542,7 +542,7 @@ export function createAutomationFunctions(host){
     const allocateFrom = (source, cch)=>copyToBstr(source, cch * 2);
 
     /** @param {number} address @returns {number} characters before the terminator */
-    const lengthOfWide = address=>guest.wstr(address, WHOLE).length;
+    const lengthOfWide = address=>guest.stringByteLength(address, true, WHOLE) / 2;
 
     /**
      * The value at an address, read as the given type.

@@ -26,6 +26,7 @@
  * Unicode data, a page of 256 units at a time as a page is first met.
  */
 
+import { decoderOf } from './decode-units.js';
 import { writeRange } from './port.js';
 
 /** @type {boolean | undefined} */
@@ -140,6 +141,24 @@ export const utf8 = Object.freeze({
     encodeInto: (text, into)=>encoder.encodeInto(text, into),
 });
 
+/**
+ * Decode a checked range of a borrowed run, without keeping the run alive. Short
+ * names share the same bounded input as the decoders that need plain bytes.
+ * @param {Uint8Array} bytes @param {number} from @param {number} length
+ */
+export function utf8Range(bytes, from, length){
+    if (length <= SHORT_INPUT)
+    {
+        const input = plainInput(length);
+        for (let i = 0; i < length; i++)
+        {
+            input[i] = bytes[from + i];
+        }
+        return utf8Decoder.decode(input);
+    }
+    return utf8.decode(bytes.subarray(from, from + length));
+}
+
 /** UTF-16, low byte first: a wide string's bytes. A leading byte order mark is dropped. */
 export const utf16le = decoding(new TextDecoder('utf-16le'));
 
@@ -171,10 +190,12 @@ const C1_ALL = /[\u0080-\u009f]/g;
 const TEXT_CHUNK = 0x2000;
 
 /** Units made of bytes that are not them already, a chunk at a time. */
-const unitScratch = new Uint16Array(TEXT_CHUNK);
+/** @type {Uint16Array | undefined} */
+let unitScratch;
 
-/** Whether this host lays a 16-bit unit out low byte first, as the guest does. */
-const LITTLE_ENDIAN = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
+/** Reuse the short prefixes of the scratch space, never a guest view.
+ * @type {Uint16Array[]} */
+const unitPrefixes = [];
 
 /**
  * Bytes of the ANSI page as text. The encoding standard makes 'latin1' a
@@ -197,30 +218,31 @@ export const decodeAnsiBytes = bytes=>{
  * units, not of characters: half a surrogate pair is a legal unit in a file
  * name or a message, and a decoder would replace it with U+FFFD.
  *
- * @param {Uint8Array} bytes  little-endian, an even count
- * @returns {string}
+ * @param {Uint8Array} bytes @param {number} from @param {number} length
  */
-function unitsText(bytes){
-    const count = bytes.length >> 1;
-    // The units themselves where they lie on a unit's boundary and the host
-    // reads them as the guest wrote them; made a chunk at a time otherwise.
-    const units = LITTLE_ENDIAN && (bytes.byteOffset & 1) === 0
-        ? new Uint16Array(bytes.buffer, bytes.byteOffset, count) : null;
+function unitsText(bytes, from, length){
+    const decodeUnits = decoderOf(bytes);
     let text = '';
-    for (let at = 0; at < count; at += TEXT_CHUNK)
+    for (let count = Math.floor(length / 2); count > 0;)
     {
-        const end = Math.min(count, at + TEXT_CHUNK);
-        if (units)
+        const size = Math.min(count, TEXT_CHUNK);
+        if (decodeUnits)
         {
-            text += String.fromCharCode.apply(null, /** @type {any} */ (units.subarray(at, end)));
+            text += decodeUnits(bytes.byteOffset + from, size);
+            count -= size;
+            from += size * 2;
             continue;
         }
-        for (let i = at; i < end; i++)
+        unitScratch ??= new Uint16Array(TEXT_CHUNK);
+        for (let i = 0; i < size; i++)
         {
-            unitScratch[i - at] = bytes[i * 2] | bytes[i * 2 + 1] << 8;
+            unitScratch[i] = bytes[from] | bytes[from + 1] << 8;
+            from += 2;
         }
-        text += String.fromCharCode.apply(null,
-            /** @type {any} */ (unitScratch.subarray(0, end - at)));
+        const units = size === TEXT_CHUNK ? unitScratch : size <= SHORT_INPUT
+            ? unitPrefixes[size] ??= unitScratch.subarray(0, size) : unitScratch.subarray(0, size);
+        text += String.fromCharCode.apply(null, /** @type {any} */ (units));
+        count -= size;
     }
     return text;
 }
@@ -228,9 +250,10 @@ function unitsText(bytes){
 /**
  * @typedef {string | { text: string, low: number }} WidePart
  * @param {WidePart} state @param {number} offset @param {Uint8Array} bytes
+ * @param {number} [from] @param {number} [length]
  * @returns {WidePart}
  */
-function appendWide(state, offset, bytes){
+function appendWide(state, offset, bytes, from = 0, length = bytes.byteLength){
     let text;
     if (typeof state === 'string')
     {
@@ -238,22 +261,37 @@ function appendWide(state, offset, bytes){
     }
     else
     {
-        text = state.text + String.fromCharCode(state.low | bytes[0] << 8);
-        bytes = bytes.subarray(1);
+        text = state.text + String.fromCharCode(state.low | bytes[from] << 8);
+        from++;
+        length--;
     }
-    text += unitsText(bytes);
-    return (bytes.length & 1) ? { text, low: bytes[bytes.length - 1] } : text;
+    text += unitsText(bytes, from, length);
+    return (length & 1) ? { text, low: bytes[from + length - 1] } : text;
 }
 
-/** @param {string} text @param {number} offset @param {Uint8Array} bytes */
-function appendAnsi(text, offset, bytes){
-    return text + decodeAnsiBytes(bytes);
+/** @param {string} text @param {number} offset @param {Uint8Array} bytes
+ * @param {number} [from] @param {number} [length] */
+function appendAnsi(text, offset, bytes, from = 0, length = bytes.byteLength){
+    if (length === bytes.byteLength)
+    {
+        return text + decodeAnsiBytes(bytes);
+    }
+    if (length <= SHORT_INPUT)
+    {
+        const input = plainInput(length);
+        for (let i = 0; i < length; i++)
+        {
+            input[i] = bytes[from + i];
+        }
+        return text + decodeAnsiBytes(input);
+    }
+    return text + decodeAnsiBytes(bytes.subarray(from, from + length));
 }
 
 /**
  * Windows-1252 or raw UTF-16 units. The only state besides the answer
  * is one low byte where a frame ends in the middle of a unit.
- * @param {import('./port.js').FoldBytes} fold
+ * @param {import('./port.js').FoldRuns} fold
  * @param {number} address @param {number} length @param {boolean} wide
  * @param {import('./port.js').PortMemory['readInto']} [readInto]
  */
