@@ -13,6 +13,22 @@ import * as stamps from '../../modules/core/src/layers/graphics/remote/write-sta
 import * as ring from '../../modules/core/src/layers/graphics/remote/ring.js';
 import * as wire from '../../modules/core/src/layers/graphics/remote/wire.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../modules/core/src/layers/graphics/webgpu/features.js';
+import { UPLOAD_KINDS, trackDevice } from '../../modules/core/src/layers/graphics/webgpu/ledger.js';
+
+/** The frames the uploads are counted over, the last ones: a level's loading is before them. */
+const COUNTED_FRAMES = 60;
+
+/**
+ * What a frame sent the GPU process between two looks of the ledger, by kind: calls and KB.
+ *
+ * @param {any} from @param {any} to @param {number} frames
+ */
+function uploadsAFrame(from, to, frames){
+    const a = n=>Number((n / frames).toFixed(2));
+    return { frames, submits: a(to.submits - from.submits), ...Object.fromEntries(
+        UPLOAD_KINDS.map(kind=>[kind, [a(to[kind].calls - from[kind].calls),
+            a((to[kind].bytes - from[kind].bytes) / 1024)]])) };
+}
 
 async function readback(device, texture){
     if (!texture || !['rgba8unorm', 'bgra8unorm'].includes(texture.format))
@@ -55,6 +71,8 @@ async function run({ frame, source, passes }){
     }
     const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
         requiredLimits: gpuLimitsOf(adapter) });
+    const ledger = trackDevice(device, true);
+    let counted = null, countedAt = 0;
     const errors = [];
     device.addEventListener('uncapturederror', event=>{
         if (errors.length < 10)
@@ -67,7 +85,7 @@ async function run({ frame, source, passes }){
     const fake = { stats: {}, canvas: new OffscreenCanvas(1, 1), device, queue: device.queue };
     const engine = { ...worker, ...wire, ...stamps, ...ring, createFakeDevice: ()=>fake };
     const stream = (await fetch(source)).body.pipeThrough(new DecompressionStream('gzip'));
-    let presented = 0, image;
+    let presented = 0, image, uploads;
     async function* records(){
         for await (const record of capturedBatches(captureRecords(stream)))
         {
@@ -79,6 +97,11 @@ async function run({ frame, source, passes }){
             {
                 await globalThis.lastPresent;
                 watch.start();
+            }
+            if (counted === null && presented >= frame - COUNTED_FRAMES)
+            {
+                counted = ledger.diagnostics().uploads;
+                countedAt = presented;
             }
             presented += record.presents ?? 0;
             yield record;
@@ -107,6 +130,7 @@ async function run({ frame, source, passes }){
                 throw new Error('No batch ending at requested frame, reached ' + presented);
             }
             await globalThis.lastPresent;
+            uploads = uploadsAFrame(counted, ledger.diagnostics().uploads, presented - countedAt);
             image = await readback(device, globalThis.lastTexture);
         },
     });
@@ -118,7 +142,7 @@ async function run({ frame, source, passes }){
         errors.push(validation.message);
     }
     device.destroy();
-    return { ...image, samples, errors, presented, missing: result.missing };
+    return { ...image, samples, uploads, errors, presented, missing: result.missing };
 }
 globalThis.onmessage = ({ data })=>run(data).then(result=>{
     globalThis.postMessage(result, [result.pixels.buffer]);

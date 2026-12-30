@@ -10,7 +10,8 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
-import { GPU_HOLDERS, holderOf, textureBytes, trackDevice } from './ledger.js';
+import { GPU_HOLDERS, holderOf, textureBytes, trackDevice, uploadKindOf }
+    from './ledger.js';
 
 /** Buffers and textures that keep nothing but how they were made. */
 const bare = ()=>/** @type {any} */ ({
@@ -292,3 +293,43 @@ test('a ledger that names nothing keeps the bytes and the counts, and makes noth
         const counted = await bytesPerCall(()=>device.createBuffer(shared).destroy());
         assert.ok(counted - own < 80, `${counted - own} bytes an object beside its own`);
     });
+
+test('what goes to the queue is counted by its buffer\'s use, in bytes whatever the array', ()=>{
+    /** @type {any[][]} */
+    const passed = [];
+    const queue = /** @type {any} */ ({ submit: ()=>{},
+        writeBuffer: (/** @type {any[]} */ ...args)=>passed.push(args.slice(1)),
+        writeTexture: (/** @type {any[]} */ ...args)=>passed.push(args.slice(1)) });
+    const device = Object.assign(bare(), { queue });
+    const ledger = trackDevice(device, true);
+    const [COPY, INDEX, VERTEX, UNIFORM, STORAGE] = [0x8, 0x10, 0x20, 0x40, 0x80];
+    const kinds = /** @type {[number, string][]} */ ([[UNIFORM, 'uniforms'], [STORAGE, 'uniforms'],
+        [INDEX, 'indices'], [VERTEX, 'vertices'], [VERTEX | INDEX, 'buffer objects'],
+        [VERTEX | INDEX | UNIFORM | STORAGE, 'buffer objects'],
+        [VERTEX | INDEX | UNIFORM, 'shared'], [0, 'staging']]);
+    for (const [usage, kind] of kinds)
+    {
+        assert.equal(uploadKindOf(usage | COPY), kind);
+    }
+    const buffer = device.createBuffer({ size: 64, usage: INDEX | COPY });
+    const words = new Uint32Array(8);
+    queue.writeBuffer(buffer, 4, words);
+    queue.writeBuffer(buffer, 4, words, 2);
+    queue.writeBuffer(buffer, 4, words, 2, 3);
+    queue.writeBuffer(buffer, 4, words.buffer, 8, 12);
+    assert.deepEqual(passed.map(args=>args.slice(2)), [[0], [2], [2, 3], [8, 12]],
+        'each passed on as it came');
+    device.createBuffer({ size: 256, usage: 0x4, mappedAtCreation: true });
+    queue.writeTexture({ texture: { format: 'bc1-rgba-unorm' } }, words, {}, [8, 8]);
+    queue.submit([]);
+    const { uploads } = ledger.diagnostics();
+    assert.deepEqual([uploads.indices, uploads.mapped, uploads.textures, uploads.submits],
+        [{ calls: 4, bytes: 32 + 24 + 12 + 12 }, { calls: 1, bytes: 256 },
+            { calls: 1, bytes: 32 }, 1]);
+    assert.equal(uploads.uniforms.calls, 0);
+
+    const shipped = Object.assign(bare(), { queue: { writeBuffer: queue.writeBuffer } });
+    const { writeBuffer } = shipped.queue;
+    trackDevice(shipped, false);
+    assert.equal(shipped.queue.writeBuffer, writeBuffer, 'a shipped bundle counts none');
+});

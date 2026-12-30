@@ -4,7 +4,12 @@
  * See LICENSE for details
  */
 
-/** node tools/run/d3d9-capture-compare.mjs path/to/capture.gz frame [pair.png] */
+/**
+ * node tools/run/d3d9-capture-compare.mjs path/to/capture.gz frame [pair.png]
+ *
+ * `uploads` of each side is what a frame sent the GPU process over the last 60, by kind: calls and
+ * KB (`webgpu/ledger.js`). The recording is to be one gzip stream (`zcat a.gz | gzip > b.gz`).
+ */
 import { build } from 'esbuild';
 import { createReadStream, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';

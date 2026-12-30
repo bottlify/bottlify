@@ -1,6 +1,6 @@
 # Buffers on the GPU, for the Rust OpenGL and Direct3D 9
 
-Status: plan, no code. 2026-12-30. What is marked "measured" was; the rest is read off the code, of
+Status: plan; of its steps the first is built, nothing else. 2026-12-30. What is marked "measured" was; the rest is read off the code, of
 this tree at 5fe7b3cebe with 34086c4bfb merged, and of WebKit's main branch that day.
 
 ## The path of a byte today
@@ -75,22 +75,51 @@ One scheme for both, in one Rust file each module includes.
    reach a range a waiting draw reads. That is looked up by range. Where it does, whatever the flags,
    the buffer takes another GPU buffer and the rest of its contents are copied over on the GPU, as
    the JavaScript renames and carries. NOOVERWRITE over other bytes goes in place; DISCARD over a
-   buffer nobody waits for keeps the one it has.
+   buffer nobody waits for keeps the one it has. The spare buffers are a pool with a limit: so many
+   renames and bytes a frame, so long kept after it. Past it the write is a submit of its own, and
+   counted: a program that writes one buffer between its draws may not grow the card's memory. The
+   copy of the rest is encoded before the pass begins, from a buffer with no write still to come.
 6. **Life.** A GPU buffer is destroyed, or taken again, once the submit that names it last has gone.
    A program's block goes to its heap once its lends are read (34086c4bfb). Who is alive the COM
    device says for both renderers (`destroyed`), bindings and state blocks among it (abd37a49bd).
-7. **Mapped staging is not taken now.** Chrome's thread pays half for it; Safari would pay more. The
+7. **The module's room.** Its stack, data and ring are places of the run's memory, placed for as long
+   as the device lives, never pages borrowed. Two devices, or two threads, are two instances, each
+   with a stack of its own. No room at the bottle's limit is a refusal the caller is told of. The
+   ring's bounds are checked in Rust at every write.
+8. **A frame larger than the ring goes in portions.** The ring does not grow: a level's hundreds of
+   megabytes of textures pass through it. Its size is chosen for Safari, whose calls cost most.
+9. **Mapped staging is not taken now.** Chrome's thread pays half for it; Safari would pay more. The
    sending is one function, so Chrome may get its own once a real card has been measured.
 
 ## The steps, each with its gate against the JavaScript device
 
-1. Bytes and calls a frame counted by kind (uniforms, indices, vertices, buffer data) under the same
-   names on both. OpenGL's 1.24 MB a frame against 0.73 is Cork Master's figure and is **not explained**:
+1. **Built.** Bytes and calls a frame by kind, counted at the browser's own queue by what the buffer
+   may be bound as (`webgpu/ledger.js` `uploads`, in the run's report), so neither renderer counts
+   itself; `tools/run/d3d9-capture-compare.mjs` prints both sides of one recording. OpenGL's 1.24 MB a frame against 0.73 is Cork Master's figure and is **not explained**:
    the uniforms written whole at every draw and client indices widened to 32 bits are suspects, no more.
 2. The lifetime gates (`released-buffers.itest.js`, `block-holds.test.js`, `device-memory.itest.js`)
    over both renderers, and seeded programs of overlapping locks and draws: every draw reads the same
-   bytes, and the Rust path sends no more than the JavaScript.
+   bytes, and the Rust path sends no more than the JavaScript. Among them two writes in a row to
+   other places of one buffer, between three draws.
 3. The Direct3D 9 module over the run's memory, its mirror unchanged: same pictures, same calls.
 4. The ring, with a test of its own order and overlap rules; Direct3D 9 on it, the mirror removed.
 5. OpenGL on it: the two 8 MiB arenas and the submit at an update removed.
 6. The stand: a game on each, memory, uploads and frame time against the step before. Safari on a Mac.
+
+## Measured side by side
+
+One recording on both, what a frame sends the GPU process, calls and KB.
+
+`d3d9-ring-draws --draws 40 --frames 24` recorded, frames 1 to 20 (their loading among them), Chrome
+159.0.8154.112 on SwiftShader, one run, tree 051cbec812 with the counter. Every pixel's RGB the same.
+
+| Kind | JavaScript | Rust |
+| --- | --- | --- |
+| uniforms | 1 / 25.0 | in `shared` |
+| indices | 0.5 / 2.9 | 0.45 / 2.6 |
+| vertices | 1.4 / 72.0 | 1.4 / 72.0 |
+| shared arena | - | 1 / 21.5 |
+| textures | 1.4 / 22.4 | 1.4 / 22.4 |
+| submits | 1 | 2.85 |
+
+A bench's scene, not a game's: a game's recording is to be measured on the stand.
