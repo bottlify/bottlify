@@ -283,8 +283,8 @@ export function englishNames(locale){
     };
     return { language: called(inEnglish.language, languageOf(tag, language, rest, region)),
         country: region === '' ? '' : called(inEnglish.region, region),
-        languageLetters: LANGUAGE_ABBREVIATIONS.get(tag) ?? language.toUpperCase(),
-        countryLetters: REGION_ALPHA3.get(region) ?? region };
+        languageLetters: languageAbbreviations().get(tag) ?? language.toUpperCase(),
+        countryLetters: regionAlpha3().get(region) ?? region };
 }
 
 /**
