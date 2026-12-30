@@ -411,12 +411,10 @@
   "CreateTexture",
   "CreateVolumeTexture",
   "Reset",
-  "StretchRect",
   "UpdateTexture",
   "an empty default of CheckDeviceMultiSampleType",
   "an empty default of CreateDevice",
   "an empty default of GetRenderTargetData",
-  "an empty default of StretchRect",
   "an empty default of UpdateSurface",
   "an empty default of UpdateTexture",
   "an empty default of commands",
@@ -1653,9 +1651,6 @@
   "read",
   "readNamed",
   "truncateOrFetch"
- ],
- "modules/core/src/layers/win32/kernel32/wow64-files.js": [
-  "(anonymous)"
  ],
  "modules/core/src/layers/win32/msvcrt/byte-ranges.js": [
   "(anonymous)"

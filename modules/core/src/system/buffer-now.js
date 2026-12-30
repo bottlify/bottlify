@@ -25,9 +25,9 @@ export function bufferNow(memory){
 }
 
 /**
- * Whether a memory has another buffer, as this thread sees it, than at the last ask: it grew, and
- * its views are to be taken again. By the object, as a shared memory's length is a number made at
- * every ask. True the first time.
+ * Fixed shared buffers change identity on growth. A growable buffer can keep
+ * its identity while a fixed-length typed view over it goes stale. Only read
+ * the length on that path. True on the first observation.
  *
  * @param {{ buffer: ArrayBufferLike }} memory
  * @returns {() => boolean}
@@ -35,12 +35,28 @@ export function bufferNow(memory){
 export function growthOf(memory){
     /** @type {ArrayBufferLike | null} */
     let seen = null;
+    let tracksLength = false;
+    let length = 0;
     return ()=>{
-        if (memory.buffer === seen)
+        const buffer = memory.buffer;
+        if (buffer === seen)
         {
-            return false;
+            // cold: the length of a growable buffer alone, which no engine gives a run yet
+            if (!tracksLength || buffer.byteLength === length)
+            {
+                return false;
+            }
         }
-        seen = memory.buffer;
+        else
+        {
+            seen = buffer;
+            const source = /** @type {any} */ (buffer);
+            tracksLength = source.growable === true || source.resizable === true;
+        }
+        if (tracksLength)
+        {
+            length = buffer.byteLength; // cold: at a growth
+        }
         return true;
     };
 }

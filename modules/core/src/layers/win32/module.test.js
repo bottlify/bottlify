@@ -70,7 +70,7 @@ function stubHost(){
             ...memoryLayerAnswers,
             readBytes: ()=>new Uint8Array(0),
             writeBytes: ()=>{},
-            scanCString: ()=>({ index: 0 }),
+            scanCString: ()=>0,
             scanWideString: ()=>0,
             readU32: ()=>0,
         },

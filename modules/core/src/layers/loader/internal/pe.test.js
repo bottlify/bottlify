@@ -593,6 +593,49 @@ test('directory names cross disjoint frames only within the mapped image', ()=>{
     assert.equal(field(image.sizeOfImage - 1, 2), 0);
 });
 
+test('short directory names borrow the RAM at a nonzero offset without slicing it', ()=>{
+    const image = parsePe(file64, { wide: true });
+    const base = image.imageBase;
+    const ram = new Uint8Array(new SharedArrayBuffer(4096));
+    const guest = splitGuestOver(ram, 8, [], 0, base);
+    guest.foldBytes = ()=>assert.fail('requested a fragment view');
+    guest.foldRuns = (address, length, take, seed)=>take(seed, 0, ram, address - base, length);
+    ram.subarray = ()=>assert.fail('sliced the RAM for a short name');
+    const { name } = guestDirectory(guest, image, base);
+    for (const text of ['', 'LoadLibraryA', 'Я😀', '\ufeffdll', 'x'.repeat(63)])
+    {
+        ram.fill(0x61);
+        ram.set(new TextEncoder().encode(text + '\0'), 100);
+        assert.equal(name(100), text.replace(/^\ufeff/, ''));
+        assert.equal(name(100, 0), '');
+    }
+    ram.set([0x61, 0xd0, 0xaf, 0, 0x62, 0], 91);
+    assert.equal(name(91, 2), 'a\ufffd');
+    assert.equal(name(91, 4), 'aЯ');
+    assert.equal(name(95), 'b');
+});
+
+test('UTF-8 across disjoint runs preserves split code points and ignores bytes past NUL', ()=>{
+    const image = parsePe(file64, { wide: true });
+    const base = image.imageBase;
+    const bytes = new Uint8Array(1024);
+    const ram = new Uint8Array(2048).fill(0xff);
+    const guest = splitGuestOver(bytes, 8, [], 0, base);
+    const text = 's'.repeat(63) + '😀Z';
+    bytes.set(new TextEncoder().encode(text + '\0ignored'), 31);
+    guest.foldRuns = (address, length, take, seed)=>{
+        const start = address - base;
+        for (let i = 0; i < length; i++)
+        {
+            const from = 1200 - i;
+            ram[from] = bytes[start + i];
+            seed = take(seed, i, ram, from, 1);
+        }
+        return seed;
+    };
+    assert.equal(guestDirectory(guest, image, base).name(31), text);
+});
+
 test('mapped exports follow current guest slots, names, holes and forwarders', ()=>{
     const module = synthesiseModule({
         name: 'sample.dll', base: 0x02000000,

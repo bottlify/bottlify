@@ -41,6 +41,7 @@ const PUBLISH_AHEAD = 2;
 /** What a turn of translation on the engine's thread is made of, by the counts that time it. */
 const PHASES = /** @type {const} */ (['formingMs', 'lookupMs', 'emitMs', 'encodeMs', 'storeMs',
     'instantiateMs', 'publishMs']);
+const PHASE_NAMES = PHASES.map(phase=>phase.slice(0, -2));
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -214,13 +215,33 @@ export function createForming(state){
         }, Math.max(1, (settings.holdMs / 2 - creditNow()) / HOLD_SHARE));
     };
 
-    const phasesNow = ()=>PHASES.map(phase=>counts[phase]);
-    /** The turn begun at `startedAt`, by the phase it spent the most on. Apart from
-     * `translateNow`: what an inner function takes of it is an object made at every call.
-     * @param {number[]} before @param {number} startedAt */
+    // Lend the snapshot only for a synchronous turn. A nested translation gets its own.
+    /** @type {Float64Array | null} */
+    let spare = null;
+    const phasesNow = ()=>{
+        const before = spare ?? new Float64Array(PHASES.length);
+        spare = null;
+        for (let k = 0; k < PHASES.length; k++)
+        {
+            before[k] = counts[PHASES[k]];
+        }
+        return before;
+    };
+    /** @param {Float64Array} before @param {number} startedAt */
     const notePhases = (before, startedAt)=>{
-        const took = phasesNow().map((ms, k)=>ms - before[k]);
-        noteHeld(PHASES[took.indexOf(Math.max(...took))].slice(0, -2), startedAt);
+        let longest = -Infinity;
+        let winner = 0;
+        for (let k = 0; k < PHASES.length; k++)
+        {
+            const ms = counts[PHASES[k]] - before[k];
+            if (ms > longest)
+            {
+                longest = ms;
+                winner = k;
+            }
+        }
+        spare = before;
+        noteHeld(PHASE_NAMES[winner], startedAt);
     };
     /**
      * One batch: formed here, and emitted here too while no worker takes it.

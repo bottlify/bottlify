@@ -404,7 +404,7 @@
  "modules/core/src/layers/media/internal/png.js": 2,
  "modules/core/src/layers/media/internal/s3tc.js": 3,
  "modules/core/src/layers/media/module.js": 3,
- "modules/core/src/layers/memory/internal/accessors.js": 7,
+ "modules/core/src/layers/memory/internal/accessors.js": 6,
  "modules/core/src/layers/memory/internal/faults.js": 1,
  "modules/core/src/layers/memory/internal/page-holds.js": 1,
  "modules/core/src/layers/memory/internal/reader.js": 1,

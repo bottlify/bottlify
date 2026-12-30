@@ -705,6 +705,41 @@ test('a block of a region formed and not yet published is not queued when it is 
         }
     });
 
+test('a timed feed reports its own longest phase across nested feeds, ties and errors', ()=>{
+    const counts = { formingMs: 1, lookupMs: 1, emitMs: 2, encodeMs: 4, storeMs: 6,
+        instantiateMs: 3, publishMs: 1, queueMax: 0 };
+    /** @type {string[]} */
+    const phases = [];
+    /** @type {() => void} */
+    let step = ()=>{};
+    const { translateNow } = createForming({
+        settings: { translate: true, timings: true, holdMs: 4 }, workerUrl: 'worker',
+        profileAt: -1, readModules: ()=>step(), counts,
+        translators: [], freeTranslator: ()=>null, translatorReady: ()=>true,
+        toPublish: [], batchesOut: ()=>false, candidates: new Candidates(undefined),
+        noteHeld: (/** @type {string} */ name)=>phases.push(name),
+    });
+    step = ()=>{
+        counts.lookupMs += 5;
+        step = ()=>{ counts.emitMs += 2; };
+        assert.equal(translateNow(), 0);
+    };
+    assert.equal(translateNow(), 0);
+    step = ()=>{
+        counts.publishMs += 0.5;
+        counts.storeMs += 0.5;
+    };
+    assert.equal(translateNow(), 0);
+    step = ()=>{
+        counts.instantiateMs++;
+        throw Error('interrupted');
+    };
+    assert.throws(translateNow, /interrupted/);
+    step = ()=>{};
+    assert.equal(translateNow(), 0);
+    assert.deepEqual(phases, ['emit', 'lookup', 'store', 'instantiate', 'forming']);
+});
+
 test('an idle feed checks the workers and hot buckets in place', async()=>{
     const translator = { pending: null };
     const { translateNow } = createForming({
