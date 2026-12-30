@@ -4,21 +4,99 @@
  * See LICENSE for details
  */
 
+import { createDomInput } from '../../../input/dom.js';
+
 const label = document.querySelector('h1');
+const canvas = document.querySelector('#frame');
+const capture = document.createElement('button');
+const status = document.createElement('span');
+label.replaceChildren(status, capture);
 document.title = 'Bottlify · OpenGL on Rust/WASM';
 const style = document.createElement('style');
 style.textContent = `
-body { margin: 0; background: #101317; text-align:center; }
-h1 { color: #b4e8d2; font: 14px/36px monospace; height:36px; margin:0; }
-#frame { border:0; width:min(100vw, (100vh - 40px)*4/3); height:auto; image-rendering:auto; }
-#out { text-align:left; }
+body { margin:0; background:#101317; text-align:center; overflow:hidden; }
+h1 { margin:0; padding:0 12px; height:44px; display:flex; gap:18px; align-items:center;
+    justify-content:center; color:#b4e8d2; font:13px monospace; }
+button { padding:5px 12px; color:#e7fff4; background:#21433a; cursor:pointer;
+    font:13px system-ui; border:1px solid #578c7d; border-radius:6px; }
+#frame { border:0; width:min(100vw, (100vh - 46px)*4/3); height:auto; image-rendering:auto; }
+#out { display:none; }
 `;
 document.head.append(style);
-label.textContent = 'Bottlify  /  Loading OpenGL · Rust WASM';
+const game = ()=>window.__bottlify__;
+const locked = ()=>document.pointerLockElement === canvas;
+const hint = ()=>{ capture.textContent = locked()
+    ? 'Mouse in the game · Esc releases it' : 'Capture the mouse · click the game'; };
+hint();
+
+// Use the player's DOM router for relative deltas, held keys, wheel and focus.
+// The first press focuses the viewport without firing a weapon.
+const controls = createDomInput({ canvas,
+    send(event){
+        if (event.kind !== 'pointerMove' || controls.focused() || locked())
+        {
+            void game()?.input?.(event);
+        }
+    },
+});
+function engage(){
+    controls.focus();
+    controls.lockPointer();
+}
+canvas.addEventListener('pointerdown', event=>{
+    if (!locked())
+    {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        engage();
+    }
+}, true);
+capture.addEventListener('click', ()=>{
+    if (locked())
+    {
+        document.exitPointerLock();
+    }
+    else
+    {
+        engage();
+    }
+});
+canvas.addEventListener('keydown', event=>{
+    if (event.code === 'F2' && !event.repeat)
+    {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        engage();
+    }
+}, true);
+document.addEventListener('pointerlockchange', ()=>{
+    hint();
+    if (locked())
+    {
+        controls.focus();
+    }
+    else
+    {
+        canvas.blur();
+    }
+});
+document.addEventListener('pointerlockerror', ()=>{
+    capture.textContent = 'The browser did not capture the mouse · press again or F2';
+});
+window.addEventListener('blur', ()=>canvas.blur());
 let last = -Infinity;
 async function update(){
     try
     {
+        const page = game();
+        const frames = page?.presentsNow?.() ?? 0;
+        status.textContent = 'OpenGL · Rust/WASM  /  WebGPU   ·   '
+            + (frames ? 'frame ' + frames : 'loading…');
+        if (page?.result)
+        {
+            status.textContent = page.result.error ?? 'The game has stopped';
+            return;
+        }
         const reply = await window.__bottlify__?.debug?.('devices');
         const report = reply?.devices?.find(d=>d?.rust);
         if (!report)
@@ -27,7 +105,7 @@ async function update(){
         }
         const { swaps, draws, submitted, lists, pipelines, error } = report.rust;
         const failure = report.failure || error;
-        label.textContent = failure ? 'Rust GL error · ' + failure.split('\n')[0]
+        status.textContent = failure ? 'Rust GL error · ' + failure.split('\n')[0]
             : 'Bottlify  /  OpenGL · Rust WASM  /  WebGPU     ·     frame ' + swaps
                 + '     ·     draws ' + submitted;
         if (failure || performance.now() - last > 4500)
@@ -48,76 +126,22 @@ async function update(){
 }
 void update();
 
-// The regular CDP page has no keyboard or mouse forwarding. Only capture input
-// after an explicit click, and release held controls when the window loses focus.
-const canvas = document.querySelector('#frame');
-const keys = new Set();
-const buttons = new Set();
-const names = ['left', 'middle', 'right'];
-const send = event=>window.__bottlify__?.input?.(event);
-canvas.tabIndex = 0;
-canvas.title = 'Click to play · WASD to move · Esc to release the mouse';
-canvas.addEventListener('keydown', event=>{
-    if (event.metaKey || event.altKey || event.repeat)
+export async function play(request){
+    const page = game();
+    const visibility = ()=>void fetch('/rust-status', { method: 'POST',
+        body: document.visibilityState + ' ' + performance.now() });
+    document.addEventListener('visibilitychange', visibility);
+    visibility();
+    try
     {
-        return;
+        const gpu = await page.gpu;
+        if (!gpu.available)
+        {
+            throw new Error(gpu.reason || 'WebGPU unavailable');
+        }
+        page.start(request);
     }
-    event.preventDefault();
-    keys.add(event.code);
-    send({ kind: 'key', code: event.code, down: true });
-});
-canvas.addEventListener('keyup', event=>{
-    if (keys.delete(event.code))
-    {
-        send({ kind: 'key', code: event.code, down: false });
+    catch (e){
+        page.result = { error: e.message };
     }
-});
-canvas.addEventListener('mousedown', event=>{
-    if (document.pointerLockElement !== canvas)
-    {
-        canvas.focus();
-        void canvas.requestPointerLock();
-        return;
-    }
-    const button = names[event.button];
-    if (button)
-    {
-        buttons.add(button);
-        send({ kind: 'pointerButton', button, down: true });
-    }
-});
-canvas.addEventListener('mouseup', event=>{
-    const button = names[event.button];
-    if (buttons.delete(button))
-    {
-        send({ kind: 'pointerButton', button, down: false });
-    }
-});
-canvas.addEventListener('contextmenu', event=>event.preventDefault());
-canvas.addEventListener('mousemove', event=>{
-    if (document.pointerLockElement === canvas)
-    {
-        send({ kind: 'pointerMove', dx: event.movementX, dy: event.movementY });
-    }
-});
-function release(){
-    for (const code of keys)
-    {
-        send({ kind: 'key', code, down: false });
-    }
-    for (const button of buttons)
-    {
-        send({ kind: 'pointerButton', button, down: false });
-    }
-    keys.clear();
-    buttons.clear();
 }
-document.addEventListener('pointerlockchange', ()=>{
-    if (document.pointerLockElement !== canvas)
-    {
-        release();
-        canvas.blur();
-    }
-});
-window.addEventListener('blur', release);
-canvas.addEventListener('blur', release);

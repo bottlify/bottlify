@@ -23,25 +23,8 @@ export function programOf(bytes){
     return { ir, needs };
 }
 
-const fixed = `
-struct Fixed {
-    modelViewProjection: mat4x4f,
-    modelView: mat4x4f,
-    color: vec4f,
-    clipControl: vec4f,
-    secondary: vec4f,
-    normal: vec4f,
-    fogParams: vec4f,
-    fogColor: vec4f,
-    texCoord: array<vec4f,8>,
-    transform: array<mat4x4f,8>,
-    envColor: array<vec4f,8>,
-    alpha: vec4f,
-}
-@group(0) @binding(0) var<uniform> uniforms: Fixed;
-`;
 const vary = { texcoords: [0, 1, 2, 3, 4, 5, 6, 7], fogCoord: false };
-function fixedVertex(inputs){
+function fixedVertex(inputs, active){
     const fields = inputs.map((v, i)=>'@location(' + i + ') ' + v.name + ': vec' + v.components
         + 'f,').join('\n');
     const read = (name, other)=>{
@@ -61,7 +44,8 @@ ${vertexOutStruct(vary, false)}
     let clip = uniforms.modelViewProjection * ${read('position', 'vec4f(0.,0.,0.,1.)')};
     out.position = ${CLIP_REMAP};
     out.color = ${read('color', 'uniforms.color')};
-    ${vary.texcoords.map(k=>'out.tc' + k + ' = uniforms.transform[' + k + '] * '
+    ${vary.texcoords.filter(k=>active.has(k)).map(k=>'out.tc' + k + ' = uniforms.transform'
+        + k + ' * '
         + read('texCoord' + k, 'vec4f(0.,0.,0.,1.)') + ';').join('\n')}
     return out;
 }`;
@@ -90,7 +74,7 @@ function fixedFragment(s, textures, test){
                 const source = s[t+(alpha ? 11 : 8)+a];
                 const operand = s[t+(alpha ? 17 : 14)+a];
                 const value = source === 0x1702 ? 'tex' + k : source === 0x8576
-                    ? 'uniforms.envColor[' + k + ']' : source === 0x8577
+                    ? 'uniforms.envColor' + k : source === 0x8577
                         ? 'input.color' : 'finalColor';
                 const field = alpha ? '.a' : operand >= 0x302 ? '.aaa' : '.rgb';
                 return operand & 1 ? '(1. - ' + value + field + ')' : value + field;
@@ -180,36 +164,78 @@ export function linkStages(s, programs, inputs){
     const attributes = inputs.map(v=>({ name: canonicalAttribName(v.slot),
         components: v.size, scalar: 'f32' }));
     const vs = vertex ? emitVertex(vertex.ir, attributes, vary, 0)
-        : { code: fixedVertex(attributes) };
+        : { code: fixedVertex(attributes,
+            new Set(fragment ? vary.texcoords : textures.map(t=>t.unit))) };
     const fs = fragment ? emitFragment(fragment.ir, 0, s[1], [test])
         : { code: fixedFragment(s, textures, test) };
     if (vs.error || fs.error)
     {
         throw new Error(vs.error || fs.error);
     }
+    // Build WGSL fields and the matching vec4 gather list together. Omit unused
+    // fixed-function state, then align only the stages present in this pipeline.
+    const code = vs.code + fs.code;
     const slots = new Uint32Array(128*5);
-    const from = (k, src)=>{
-        slots[5*k] = src;
-        slots[5*k+1] = 1;
-    };
-    for (let k = 0; k < 4; k++)
-    {
-        from(k, 608+4*k);
-        from(4+k, 576+4*k);
+    const fields = [];
+    const used = new Set(Array.from(code.matchAll(/\buniforms\.(\w+)/g), m=>m[1]));
+    let count = 0;
+    function field(name, src, vectors = 1){
+        if (!used.has(name))
+        {
+            return;
+        }
+        const type = vectors === 4 ? 'mat4x4f' : vectors === 8 ? 'array<vec4f,8>' : 'vec4f';
+        fields.push(name + ': ' + type + ',');
+        for (let k = 0; k < vectors; k++)
+        {
+            const at = count++ * 5;
+            if (src)
+            {
+                slots[at] = src + 4*k;
+                slots[at+1] = 1;
+            }
+            else if (name === 'clipControl')
+            {
+                new Float32Array(slots.buffer, (at+1)*4, 4).set([1, 0.5, 0.5, 0]);
+            }
+        }
     }
-    from(8, 28);
-    new Float32Array(slots.buffer, 4*(5*9+1), 4).set([1, 0.5, 0.5, 0]);
-    for (let k = 0; k < 32; k++)
-    {
-        from(22+k, 624+4*k);
-    }
+    field('modelViewProjection', 608, 4);
+    field('modelView', 576, 4);
+    field('color', 28);
+    field('clipControl', 0);
+    field('secondary', 0);
+    field('normal', 0);
+    field('fogParams', 0);
+    field('fogColor', 0);
+    field('texCoord', 0, 8);
     for (let k = 0; k < 8; k++)
     {
-        from(54+k, 84+32*k);
+        field('transform' + k, 624+16*k, 4);
+        field('envColor' + k, 84+32*k);
     }
-    from(62, 18);
-    parameters(slots, vertex, 64);
-    parameters(slots, fragment, 96);
-    return { code: 'diagnostic(off, derivative_uniformity);\n' + fixed + vs.code + fs.code,
-        textures, slots };
+    field('alpha', 18);
+    const blocks = [{ binding: 0, size: count*16, offset: 0 }];
+    function stage(program, binding){
+        if (!program)
+        {
+            return;
+        }
+        count = (count + 15) & ~15;
+        const size = Math.max(1, program.needs.params.length)
+            + (program.needs.genericFallbacks?.length ?? 0);
+        if (size > 32 || count + size > 128)
+        {
+            throw new Error('program parameter limit');
+        }
+        blocks.push({ binding, size: size*16, offset: count*16 });
+        parameters(slots, program, count);
+        count += size;
+    }
+    stage(vertex, 17);
+    stage(fragment, 18);
+    const fixed = 'struct Fixed { ' + fields.join(' ') + ' }\n'
+        + '@group(0) @binding(0) var<uniform> uniforms: Fixed;\n';
+    return { code: 'diagnostic(off, derivative_uniformity);\n' + fixed + code,
+        textures, slots, blocks, count };
 }
