@@ -284,7 +284,8 @@ export const workerRun = ()=>createMemory({ memory: { hot: 192 << 20 } });
  * @param {{ onDevice?: (device: any) => void, gpu?: boolean,
  *     worker?: Awaited<ReturnType<typeof createMemory>> | null,
  *     caps?: object, traps?: string[], bits?: 32 | 64,
- *     heapOver?: typeof countedHeap, quiet?: boolean }} [options]
+ *     heapOver?: typeof countedHeap, quiet?: boolean,
+ *     divergence?: (api: string, detail: string, kind?: string) => void }} [options]
  *     `onDevice` is told of each device made; `gpu` has the devices draw
  *     through a backend over a recording GPU, the machine's `gpu`; `worker`
  *     has them record what they are asked, as in a graphics worker, for a
@@ -296,7 +297,8 @@ export const workerRun = ()=>createMemory({ memory: { hot: 192 << 20 } });
  *     each call made as the x64 convention makes one and each trap read as
  *     the bridge's 64-bit trap reads one (`readLongCall`), out-parameters a
  *     pointer apart; `heapOver` the heap the graphics layer holds, `countedHeap` for none;
- *     `quiet` a recording GPU that keeps nothing it was asked
+ *     `quiet` a recording GPU that keeps nothing it was asked; `divergence` told what the seam
+ *     says it did not do
  */
 export function machine(version, guestCode, options = {}){
     // Drawn by a graphics worker, the process lies in a space over a run's memory, as a
@@ -401,7 +403,7 @@ export function machine(version, guestCode, options = {}){
         pointerSize: word,
         // A ring of the size the gates fill many times over (`getters-contract`'s bursts).
         ringBytes: COMMAND_RING_BYTES,
-        divergence: ()=>{},
+        divergence: options.divergence ?? (()=>{}),
         resolution: ()=>{},
         now: ()=>0,
     });
