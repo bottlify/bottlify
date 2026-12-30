@@ -1365,6 +1365,11 @@ export function scalars(layers){
                 {
                     metrics[name] = /** @type {any} */ (Object.fromEntries(fields
                         .filter(key=>typeof value[key] === 'number').map(key=>[key, value[key]])));
+                    // Who holds the homes of the frames away, by kind and name: null, no homes.
+                    if (name === 'frames' && value.away !== undefined)
+                    {
+                        /** @type {any} */ (metrics[name]).away = value.away;
+                    }
                     continue;
                 }
                 const entries = Object.entries(value);
