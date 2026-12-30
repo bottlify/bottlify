@@ -1375,13 +1375,13 @@ impl Batch<'_> {
         }
         Ok(())
     }
-    // A recorder has already answered the program. A draw its buffers cannot
-    // feed - none bound, or a range past the end - is left out alone and
-    // counted, as the JS device leaves it: the run's other calls are made.
+    // A recorder has already answered the program. A draw this device cannot
+    // make - no buffer bound, a range past the end, a stride short of the
+    // vertex - is left out alone and counted: the run's other calls are made.
     // Every such check comes before the draw takes room.
-    fn drawn(&mut self, a: &[u32]) -> Checked<()> {
+    fn drawn(&mut self, draw: impl FnOnce(&mut Self) -> Checked<()>) -> Checked<()> {
         let room = (self.len, self.cursor);
-        let result = self.streamed(a);
+        let result = draw(self);
         if self.played && result == Err(INVALID) && room == (self.len, self.cursor) {
             self.undrawn += 1;
             return Ok(());
@@ -2219,10 +2219,12 @@ impl Batch<'_> {
                     }
                 }
                 (DRAWPRIMITIVE, [_, _, _]) | (DRAWINDEXEDPRIMITIVE, [_, _, _, _, _, _]) => {
-                    self.drawn(a)?;
+                    self.drawn(|batch| batch.streamed(a))?;
                 }
                 (DRAWPRIMITIVEUP | DRAWINDEXEDPRIMITIVEUP, _) => {
-                    self.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, false)?;
+                    self.drawn(|batch| {
+                        batch.geometry(a, at + 2, slot == DRAWINDEXEDPRIMITIVEUP, external, false)
+                    })?;
                 }
                 (
                     BEGINSCENE | ENDSCENE | SETSCISSORRECT | SETVIEWPORT | SETRENDERSTATE
@@ -2354,7 +2356,7 @@ const WITH_REFUSALS: i32 = 1 << 30;
 // transition. Queued packets also preserve all their following commands.
 const MIXED_REFUSAL: i32 = 1 << 29;
 static mut UNDRAWN: u32 = 0;
-// Draws of the last run left out for want of a buffer or its range.
+// Draws of the last run left out (`drawn`).
 #[no_mangle]
 pub unsafe extern "C" fn undrawn() -> u32 {
     UNDRAWN

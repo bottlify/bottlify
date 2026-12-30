@@ -47,3 +47,43 @@ const told = status=>{
             ?? `a draw refused ${JSON.stringify(status.refusedDraw)}`}`);
     }
 };
+
+/**
+ * Why a gate counts them of this device: it writes its indices to the queue at the submit, after
+ * the draws of them are encoded, over which Safari 26 loses the frame's draws. The count goes, and
+ * the allowance with it, once a submit's uploads come before its passes (`roadmap/gpu-buffers.md`).
+ */
+export const LATE_INDICES = 'the indices written late go with their allowance';
+
+/** A draw's triangles, each from its least vertex on: a fan's are listed another way by each. */
+const triangles = (/** @type {string[]} */ vertices)=>{
+    const turned = [];
+    for (let at = 0; at < vertices.length; at += 3)
+    {
+        const one = vertices.slice(at, at + 3);
+        const least = one.indexOf([...one].sort()[0]);
+        turned.push(...one.slice(least), ...one.slice(0, least));
+    }
+    return turned;
+};
+
+/**
+ * What each draw of two renderers reads (`gpuReads`), as far as both must agree: the vertices in
+ * order and the texels. Their shaders and uniforms are their own, a texture this device leaves
+ * bound where the other binds none is not read, and the numbers of the indices follow the base.
+ *
+ * @param {string[]} rust @param {string[]} other @returns {[string[], string[]]}
+ */
+export function bytesDrawn(rust, other){
+    const [mine, theirs] = [rust, other].map(reads=>reads.filter(line=>!line.startsWith('clear'))
+        .map(line=>{
+            const [, draw, vertices, texels] = /** @type {RegExpExecArray} */ (
+                / (draw(?:Indexed)?) (.*?) uniforms.* texels (.*)$/.exec(line));
+            const read = vertices.split(' ').map(vertex=>vertex.replace(/^\d+:/, ''));
+            return { read: (draw === 'drawIndexed' && read.length % 3 === 0 ? triangles(read)
+                : read).join(' '), texels };
+        }));
+    return [mine.map(({ read, texels }, at)=>
+        `${read} texels ${theirs[at]?.texels === '' ? '' : texels}`),
+    theirs.map(({ read, texels })=>`${read} texels ${texels}`)];
+}

@@ -369,7 +369,8 @@ export function createFakeDevice(options = {}){
      * The buffers whose indices a draw encoded and not submitted reads, by its encoder. A write
      * into one is what WebGPU allows and Safari 26 loses the frame's draws over: it holds the new
      * indices to what an earlier frame's draw of the same range was proven against. No device
-     * refuses it, so it throws: whoever does it is red, whether or not the test looks at `errors`.
+     * refuses it, so it throws: whoever does it is red, whether or not the test looks at `errors`
+     * - but where a gate counts them (`lateIndices`), of a renderer known to.
      *
      * @type {Map<any, any>}
      */
@@ -378,6 +379,11 @@ export function createFakeDevice(options = {}){
     const beforeDraws = (buffer, op)=>{
         if (indexed.has(buffer))
         {
+            if (options.lateIndices)
+            {
+                options.lateIndices();
+                return;
+            }
             throw new Error(`${op}: "${buffer.descriptor?.label}" is written after a draw that`
                 + ' reads its indices is encoded, before its submit');
         }

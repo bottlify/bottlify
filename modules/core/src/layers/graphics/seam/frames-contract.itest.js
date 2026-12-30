@@ -1074,13 +1074,17 @@ export function streaming(seed, steps, nine){
  *     graphics worker
  * @param {32 | 64} [bits]  the process's width (`machine`)
  * @param {boolean} [drained]  the rings played after every third call, as between turns
+ * @param {((services: any) => any) | undefined} [plays]  the twin, where not the version's own
+ * @param {(() => void) | undefined} [lateIndices]  see `machine`
  */
-export async function play(version, guestCode, steps, worker = false, bits = 32, drained = false){
+export async function play(version, guestCode, steps, worker = false, bits = 32, drained = false,
+    plays = undefined, lateIndices = undefined)
+{
     const calls = callsOf(version);
     // Clip planes, which a Direct3D 9 device has none of until it is told it
     // has: its guest code takes a plane only below the count.
     const m = machine(version, guestCode, { gpu: true, worker: worker ? await workerRun() : null,
-        caps: { maxUserClipPlanes: 6 }, bits });
+        caps: { maxUserClipPlanes: 6 }, bits, plays, lateIndices });
     /** Where a D3DLOCKED_RECT's or D3DLOCKED_BOX's pBits is: past the pitch, a pointer's width. */
     const BITS = OUT + m.word;
     const gpu = gpuReads(m.gpu);

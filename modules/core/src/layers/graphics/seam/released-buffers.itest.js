@@ -19,7 +19,7 @@ import {
     D3D8, D3D9, D3DFMT_A8R8G8B8, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun,
 } from './guest-machine.itest.js';
 import { gpuReads, idle } from './frames-contract.itest.js';
-import { rustTwin } from '../d3d9-core/live/twin.fixture.js';
+import { LATE_INDICES, bytesDrawn, rustTwin } from '../d3d9-core/live/twin.fixture.js';
 
 /** @typedef {import('./guest-machine.itest.js').Call} Call */
 /** @typedef {[step: string, buffer: number]} Step */
@@ -73,16 +73,19 @@ const ORDERS = {
 
 /**
  * @param {import('./guest-machine.itest.js').Version} version @param {Step[]} steps
- * @param {Kind} kind @param {{ guest: boolean, worker?: boolean, plays?: any }} how
+ * @param {Kind} kind @param {{ guest: boolean, worker?: boolean, plays?: any,
+ *     lateIndices?: () => void }} how
  */
-async function played(version, steps, { is: kind, usage, pool, flags }, { guest, worker, plays }){
+async function played(version, steps, { is: kind, usage, pool, flags },
+    { guest, worker, plays, lateIndices })
+{
     const [textured, indexed] = [kind === 'texture', kind === 'indices'];
     /** @type {string[]} */
     const lost = [];
     /** @type {any} */
     let device = null;
     const m = machine(version, guest, { gpu: true, worker: worker ? await workerRun() : null,
-        plays,
+        plays, lateIndices,
         onDevice: made=>{
             device = made;
         },
@@ -248,23 +251,14 @@ function drawnFrom(seed, late){
 const SIDES = [{ where: 'here', worker: false, plays: undefined },
     { where: 'by a graphics worker', worker: true, plays: undefined }];
 const RUST = { where: 'by the Rust device', worker: true, plays: rustTwin };
-/**
- * The Rust device copies into an index buffer a draw of the same submit reads, which Safari 26
- * loses the frame's draws over: allowed here until its uploads go ahead of the pass
- * (`roadmap/gpu-buffers.md`).
- */
-const LATE_INDICES = /is written after a draw that reads its indices is encoded/;
-/** The vertices, indices and texels of each draw. @param {string[]} reads */
-const bytesDrawn = reads=>reads.filter(line=>!line.startsWith('clear')).map(line=>
-    /** @type {RegExpExecArray} */ (/ (draw(?:Indexed)? .*?) uniforms.*( texels .*)$/.exec(line))
-        .slice(1).join(''));
-
 for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D8], ['9', D3D9]]))
 {
     for (const { where, worker, plays } of version === D3D9 ? [...SIDES, RUST] : SIDES)
     {
-        /** The Rust device's programs `LATE_INDICES` ended. */
-        let known = 0;
+        let written = 0;
+        const lateIndices = plays && (()=>{
+            written++;
+        });
         /** @param {(late: boolean) => Step[] | null} stepsOf  null where a kind
          *     cannot be asked it @param {string} said */
         const same = async(stepsOf, said)=>{
@@ -277,24 +271,13 @@ for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D
                     continue;
                 }
                 const host = await played(version, steps, kind, { guest: false });
-                const guest = await played(version, steps, kind, { guest: true, worker, plays })
-                    .catch(e=>{
-                        if (plays && kind.is === 'indices' && LATE_INDICES.test(e.message))
-                        {
-                            known++;
-                            return null;
-                        }
-                        throw e;
-                    });
-                if (guest === null)
-                {
-                    continue;
-                }
+                const guest = await played(version, steps, kind, { guest: true, worker, plays,
+                    lateIndices });
                 const what = `${said}, kind ${KINDS.indexOf(kind)}: ${
                     steps.map(one=>one.join('')).join(' ')}`;
                 assert.deepEqual(guest.lost, [], what);
                 // Each renderer has shaders and uniforms of its own.
-                const [read, expected] = plays ? [guest.reads, host.reads].map(bytesDrawn)
+                const [read, expected] = plays ? bytesDrawn(guest.reads, host.reads)
                     : [guest.reads, host.reads];
                 assert.deepEqual(read, expected, what);
                 assert.ok(guest.inGuest.includes(kind.is === 'texture' ? 'LockRect' : 'Lock')
@@ -318,7 +301,7 @@ for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D
                     drawn += await same(late=>drawnFrom(seed, late), `seed ${seed}`);
                 }
                 assert.ok(drawn >= 200, `${drawn} draws compared`);
-                assert.equal(known > 0, plays !== undefined, 'LATE_INDICES goes with its cause');
+                assert.equal(written > 0, plays !== undefined, LATE_INDICES);
             });
     }
 }

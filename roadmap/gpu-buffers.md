@@ -71,7 +71,10 @@ One scheme for both, in one Rust file each module includes.
    measurement.
 4. **Only what was written:** the written pages within the lock, the ranges a call brought, the range
    of a `glBufferSubData`. A list of pieces, near ones joined; never one span over a gap.
-5. **Order without ending a pass.** Uploads go before every draw of the submit, so a write may not
+5. **Order without ending a pass.** A submit's passes are encoded once its uploads are all known, and
+   go after them: one submit a frame, as the JavaScript has. Today the module encodes each run as it
+   comes and writes its arena, generated indices with it, at the submit: WebGPU allows it, and Safari
+   26 loses a frame's draws over indices written after a draw of them is encoded. Uploads go before every draw of the submit, so a write may not
    reach a range a waiting draw reads. That is looked up by range. Where it does, whatever the flags,
    the buffer takes another GPU buffer and the rest of its contents are copied over on the GPU, as
    the JavaScript renames and carries. NOOVERWRITE over other bytes goes in place; DISCARD over a
@@ -86,6 +89,11 @@ One scheme for both, in one Rust file each module includes.
    as the device lives, never pages borrowed. Two devices, or two threads, are two instances, each
    with a stack of its own. No room at the bottle's limit is a refusal the caller is told of. The
    ring's bounds are checked in Rust at every write.
+   Safari counts the run's memory whole for each JavaScript object that wraps it (Cork Master's
+   measurement, WebKitGTK), so the graphics thread is to hold one: the instance. `writeBuffer` takes
+   a buffer source and nothing else, so sending from the run's memory needs a second, one view over
+   the ring made once. Without it the ring would lie in a small memory of its own, a second memory of
+   the module; whether Safari runs such a module is to be checked before the ring is written.
 8. **A frame larger than the ring goes in portions.** The ring does not grow: a level's hundreds of
    megabytes of textures pass through it. Its size is chosen for Safari, whose calls cost most.
 9. **Mapped staging is not taken now.** Chrome's thread pays half for it; Safari would pay more. The
@@ -97,12 +105,16 @@ One scheme for both, in one Rust file each module includes.
    may be bound as (`webgpu/ledger.js` `uploads`, in the run's report), so neither renderer counts
    itself; `tools/run/d3d9-capture-compare.mjs` prints both sides of one recording. OpenGL's 1.24 MB a frame against 0.73 is Cork Master's figure and is **not explained**:
    the uniforms written whole at every draw and client indices widened to 32 bits are suspects, no more.
-2. The lifetime gates (`released-buffers.itest.js`, `block-holds.test.js`, `device-memory.itest.js`)
-   over both renderers, and seeded programs of overlapping locks and draws: every draw reads the same
-   bytes, and the Rust path sends no more than the JavaScript. Among them two writes in a row to
-   other places of one buffer, between three draws.
+2. **Built.** The guest machine's twin may be the Rust device. `released-buffers.itest.js` (two
+   writes in a row to other places of one buffer, between three draws, among its orders),
+   `device-memory.itest.js` and `unbound-contract.itest.js` play it beside the JavaScript, and
+   `frames-contract-9-rust.itest.js` plays 40 seeded programs that stream through dynamic buffers:
+   every draw reads the same bytes. `block-holds.test.js` is of the COM device, one for both. The
+   late indices are counted and allowed by name (`LATE_INDICES`) until step 4. That the Rust path
+   sends no more than the JavaScript, in bytes and in submits, joins the gate with the ring.
 3. The Direct3D 9 module over the run's memory, its mirror unchanged: same pictures, same calls.
 4. The ring, with a test of its own order and overlap rules; Direct3D 9 on it, the mirror removed.
+   Its passes wait for the submit, so that no index is written late.
 5. OpenGL on it: the two 8 MiB arenas and the submit at an update removed.
 6. The stand: a game on each, memory, uploads and frame time against the step before. Safari on a Mac.
 
