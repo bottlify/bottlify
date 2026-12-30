@@ -1556,6 +1556,7 @@ export function createRecording(options){
      * @param {number} address @param {number} length @param {() => void} give
      */
     const giveOnceAnswered = (address, length, give)=>{
+        // cold: a surface let go of with its pixels still on their way back.
         Promise.allSettled([...unanswered]).then(()=>giveWhenRead(address, length, give));
     };
     /** A block goes back to the heap once what was lent of it is read. @param {number} address
