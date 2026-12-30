@@ -35,6 +35,12 @@ const RECORD = 8;
 /** The newest SLOTS - 1 times are read: 16 bytes each with a journal's header. */
 const SHAPE = { records: SLOTS - 1, bytes: SLOTS * 16 };
 
+/** A clock an isolated page can keep without keeping the run. */
+export function meterClock(){
+    const memory = createJournalMemory(SHAPE);
+    return new Uint8Array(memory.buffer, memory.at, memory.bytes);
+}
+
 /** @param {DataView} record */
 const timeOf = record=>record.getFloat64(0, true);
 
