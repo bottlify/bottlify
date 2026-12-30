@@ -2412,9 +2412,11 @@ export function createGlContext(options = {}){
          * as glPopAttrib restores it.
          *
          * @param {{ mask: number, values: any, textures: any, lighting: any,
-         *     programs: any }} saved
+         *     programs: any } | { copyAttribs: (mask: number) => any }} from
+         * @param {number} [mask]  when copying directly from another context
          */
-        pasteAttribs(saved){
+        pasteAttribs(from, mask){
+            const saved = 'copyAttribs' in from ? from.copyAttribs(mask ?? 0) : from;
             restore(saved.values);
             kernel.side.restoreServerTextures(saved.mask, saved.textures);
             kernel.side.restoreServerLighting(saved.lighting);
