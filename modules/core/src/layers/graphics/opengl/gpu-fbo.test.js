@@ -369,3 +369,41 @@ test('a blend of the constant colour sets the pass\'s constant', async()=>{
         alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
     });
 });
+
+test('indexed blending reads the enabled draw slot when slot zero is off', async()=>{
+    const r = rig();
+    const { gl, gpu } = r;
+    framebuffer(gl);
+    gl.glDrawBuffers([GL.NONE, GL.COLOR_ATTACHMENT0]);
+    gl.glEnablei(GL.BLEND, 1);
+    gl.glBlendColor(0.25, 0.5, 0.75, 1);
+    gl.glBlendFuncSeparatei(1, GL.CONSTANT_COLOR, GL.ONE, GL.ONE, GL.ZERO);
+    gl.glDrawArrays(GL.TRIANGLE_FAN, 0, 4);
+    gl.glBlendColor(0.75, 0.25, 1, 0.5);
+    gl.glDrawArrays(GL.TRIANGLE_FAN, 0, 4);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    await r.swap();
+    assert.deepEqual(r.renderer.diagnostics().failures, []);
+    assert.deepEqual(gpu.of('setBlendConstant').map((/** @type {any} */ c)=>c.color), [
+        { r: 0.25, g: 0.5, b: 0.75, a: 1 },
+        { r: 0.75, g: 0.25, b: 1, a: 0.5 },
+    ]);
+});
+
+test('unused indexed factors do not override the active constant alpha', async()=>{
+    const r = rig();
+    const { gl, gpu } = r;
+    framebuffer(gl);
+    gl.glDrawBuffers([GL.NONE, GL.NONE, GL.COLOR_ATTACHMENT0]);
+    gl.glEnable(GL.BLEND);
+    gl.glBlendFuncSeparate(GL.CONSTANT_COLOR, GL.ONE, GL.ONE, GL.ZERO);
+    gl.glBlendColor(0.25, 0.5, 0.75, 0.125);
+    gl.glBlendFuncSeparatei(2, GL.ONE_MINUS_CONSTANT_ALPHA, GL.ZERO, GL.CONSTANT_COLOR, GL.ZERO);
+    gl.glDrawArrays(GL.TRIANGLE_FAN, 0, 4);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    await r.swap();
+    assert.deepEqual(r.renderer.diagnostics().failures, []);
+    assert.deepEqual(gpu.of('setBlendConstant').map((/** @type {any} */ c)=>c.color),
+        [{ r: 0.125, g: 0.125, b: 0.125, a: 0.125 }]);
+    assert.deepEqual(r.divergences, []);
+});
