@@ -5646,6 +5646,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     /** @param {import('./stateblock.js').StateBlockRecord} record */
     const makeStateBlock = record=>createStateBlock({
         record,
+        // cold: with the block and its record, some hundreds of values.
         count: explicitCount(D3DPOOL.MANAGED, ()=>record.letGo()),
         // Neither is legal while another block is recording.
         capture: ()=>{

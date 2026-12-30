@@ -182,11 +182,12 @@ export class HeldBindings extends Map {
     }
 
     clear(){
+        // cold: at a Reset and at the device's or a state block's end.
         for (const [key, value] of super.entries())
         {
             this.#replace(key, value, undefined);
         }
-        super.clear();
+        super.clear(); // cold: with the walk above
     }
 }
 
@@ -222,18 +223,13 @@ export class BindingMap extends Map {
         return super.set(index, record);
     }
 
-    /** @param {number} index */
-    delete(index){
-        this.get(index)?.buffer?.letGo?.();
-        return super.delete(index);
-    }
-
     clear(){
+        // cold: at a Reset and at the device's or a state block's end.
         for (const record of this.values())
         {
             record.buffer?.letGo?.();
         }
-        super.clear();
+        super.clear(); // cold: with the walk above
     }
 }
 

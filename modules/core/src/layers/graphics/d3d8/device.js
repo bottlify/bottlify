@@ -1600,8 +1600,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         showGamma(true);
         // What it kept bound goes with it, and what its blocks and one being recorded held.
         unbindAll();
+        // cold: at the device's end.
         stateBlocks.forEach(block=>block.letGo());
-        stateBlocks.clear();
+        stateBlocks.clear(); // cold: with them
         recording?.letGo();
         renderTarget = rebound(renderTarget, null);
         depthStencil = rebound(depthStencil, null);
