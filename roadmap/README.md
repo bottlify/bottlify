@@ -8,6 +8,8 @@
 - [The frame is shown where it is drawn](frame-shown-where-drawn.md) - plan: the canvas and the screen on the graphics thread, one presenter in two halves, in five steps.
 - **[`cork-plan.md`](cork-plan.md):** cork's speed taken back, then direct calls, function regions and tiers (a plan).
 - **[`translator-tables.md`](translator-tables.md):** the translator's stages over tables of words, so that translating leaves no garbage (a plan).
+- **[`cork-rust.md`](cork-rust.md):** the translator, its runtime and the interpreter in Rust: every file, where it
+  goes and in which step (a plan).
 - **[`rust-emitter.md`](rust-emitter.md):** the emitter as wasm built from Rust: what a trial of the integer part
   measured, and the layers left (a plan).
 - **[`rust-emitter-64.md`](rust-emitter-64.md):** 64 bits in the Rust emitter: what is shared, the pieces and how each is
