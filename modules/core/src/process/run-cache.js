@@ -995,6 +995,8 @@ function serveChannel(server, answer, asked){
             server.serve(handle);
         }
         await server.clientFinished();
+        // Its memory is let go of next: closed by the client alone, this end writes there no more.
+        server.close();
     })();
     return {
         close: server.close,
