@@ -76,7 +76,7 @@ import { boundsOf, intersectAreas, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import {
     addressParams, addressed, forwarded, halvesOf, lowDword, messageAddress, messageOf, paramsOf,
-    passedOn, pointerWidth, wholeAddress, wideOf,
+    passedOn, pointerWidth, wholeAddress, wholeAnswer, wideOf,
 } from '../common/pointers.js';
 import { afterWait } from '../after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
@@ -944,6 +944,8 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           Runs any guest routine with the arguments it declares -- a hook
  *           procedure. Absent in a build with no bridge, and then no hook is
  *           ever called.
+ * @property {(own: ArrayLike<number | bigint>, entry: number,
+ *     args: ArrayLike<number | bigint>) => any} [goOn]  The bridge's `goOn`.
  * @property {() => unknown} [callerThread]
  *           Whose call is being handled, read before an await for `dispatch`
  *           afterwards. Absent in a build with no bridge, and then unnamed.
@@ -1557,6 +1559,66 @@ export function createWindowFunctions(host){
         return crossesAsItCame(message, reads) ? runTheirs(address, thread, message)
             : translated(host, message, reads, runTheirs.bind(null, address, thread),
                 record?.style);
+    };
+
+    /** What a procedure a call goes on in is handed. @type {(number | bigint)[]} */
+    const handedOn = [0, 0, 0, 0];
+    /**
+     * A message that is its call's last act goes on in the program's own procedure, which
+     * takes it as it came (`bridge.goOn`): null where a procedure of this side has it, or
+     * the call was not the program's own.
+     *
+     * @param {ArrayLike<number | bigint>} own  the call's arguments, as its handler has them
+     * @param {number} address @param {number} hwnd @param {number} message
+     * @param {number | bigint} wParam @param {number | bigint} lParam
+     */
+    const goOnIn = (own, address, hwnd, message, wParam, lParam)=>{
+        if (!host.goOn || procedures.has(wholeAddress(address)))
+        {
+            return null;
+        }
+        handedOn[0] = hwnd;
+        handedOn[1] = message;
+        handedOn[2] = wParam;
+        handedOn[3] = lParam;
+        return host.goOn(own, address, handedOn);
+    };
+
+    /**
+     * SendMessage's last act where the window is the caller's own thread's and its procedure
+     * reads the text of the call: null for every other window (`sendAcross`).
+     *
+     * @param {number[]} own  hWnd, Msg, wParam, lParam @param {boolean} unicode
+     */
+    const sendOn = (own, unicode)=>{
+        const record = live(own[0]);
+        if (!record || record.wndProc === 0 || procReads(record) !== unicode)
+        {
+            return null;
+        }
+        const owner = creatorOf(record);
+        const self = threadIdOf(host.callerThread?.());
+        return owner !== null && self !== null && owner !== self ? null
+            : goOnIn(own, record.wndProc, record.hwnd, own[1], forwarded(own, 2),
+                forwarded(own, 3, true));
+    };
+
+    /**
+     * DispatchMessage's, for a message of a window: a timer's own routine is guarded, and
+     * runs by `deliver`.
+     *
+     * @param {number[]} own @param {DispatchedMessage} message
+     */
+    const deliverOn = (own, message)=>{
+        const record = windows.get(message.hwnd);
+        if (!record || record.wndProc === 0 || procReads(record) !== (message.unicode === true)
+            || message.message === WM_TIMER && message.lParam !== 0)
+        {
+            return null;
+        }
+        const wide = message.wide ? paramsOf(message) : null;
+        return goOnIn(own, record.wndProc, message.hwnd, message.message,
+            wide ? wide[0] : message.wParam, wide ? wide[1] : message.lParam | 0);
     };
 
     /**
@@ -9024,7 +9086,7 @@ export function createWindowFunctions(host){
                 activeOfThread, activateInThread,
                 capture: ()=>captured, setCapture, releaseCapture, colors: systemColors,
                 menuTracked: menuTracking.holder,
-                heldByCaller, lowLevelHook, winEvent, procAs, procBehind, entryReads,
+                heldByCaller, lowLevelHook, winEvent, procAs, procBehind, entryReads, goOnIn, sendOn,
                 send, sendAcross, callProcedure, geometry, windowFromPoint, askedFromPoint,
                 isChild, repaint, comboInfo: controls.helpers.comboInfo,
                 appear, beforeChange, afterChange, eraseShown, wholeOnScreen, moveBits, dragging,
@@ -10635,7 +10697,17 @@ export function createWindowFunctions(host){
         DispatchMessage: {
             text: true,
             sig: 'LRESULT DispatchMessage(const MSG *lpMsg)',
-            handler: ([msg], text)=>deliver(readMessage(guest, msg, L, text)),
+            handler: (args, text)=>{
+                const message = readMessage(guest, args[0], L, text);
+                const going = deliverOn(args, message);
+                if (going !== null || host.pointerSize !== 8)
+                {
+                    return going ?? deliver(message);
+                }
+                // An answer of the procedure's a dword does not say, whole to the caller.
+                const wide = message.wide ??= {};
+                return andThen(deliver(message), answer=>wholeAnswer(answer, wide));
+            },
         },
 
         /**

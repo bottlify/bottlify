@@ -2189,20 +2189,16 @@ export function createWin32Module(){
             // calls writable data rather than code.
             const placeTable = createCodeArena(bytes=>allocator.allocate(bytes,
                 { owner: TABLES }));
-            if (pointerSize === 8)
-            {
-                // The code a 64-bit process's callbacks start at, which
-                // loads their argument registers whole.
-                bridge.placeLongCall((/** @type {Uint8Array} */ code)=>{
-                    // Its frame is the call's that made it, which the dispatcher knows.
-                    const at = placeCode(code.length, false);
-                    if (at !== 0)
-                    {
-                        memory.writeBytes(at, code);
-                    }
-                    return at;
-                });
-            }
+            // The code callbacks start at and go on by.
+            bridge.placeCode((/** @type {Uint8Array} */ code)=>{
+                // Its frame is the call's that made it, which the dispatcher knows.
+                const at = placeCode(code.length, false);
+                if (at !== 0)
+                {
+                    memory.writeBytes(at, code);
+                }
+                return at;
+            });
             const heap = {
                 /** @param {number} bytes @param {any} [options] */
                 allocate: (bytes, options)=>allocator.allocate(bytes, options),
@@ -6255,6 +6251,9 @@ export function createWin32Module(){
                             journal.trace('input.activate', '{0}', text);
                         }
                     },
+                    // Traced, a message goes by the road that says it.
+                    goOn: (own, entry, args)=>(journal.enabled('input.message',
+                        journal.Level.TRACE) ? null : bridge.goOn(own, entry, args)),
                     dispatch: (wndProc, message, thread, guarded)=>{
                         // The four arguments a window procedure declares, in
                         // order: at 64 bits a WPARAM widens as the UINT it is

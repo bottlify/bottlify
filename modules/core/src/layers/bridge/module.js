@@ -6,10 +6,11 @@
 
 import { Convention, calleeCleanup } from './internal/conventions.js';
 import { createParking } from './internal/parking.js';
-import { createDispatcher, placedBytes, qualified } from './internal/dispatch.js';
+import { createDispatcher, GOES_ON, placedBytes, qualified } from './internal/dispatch.js';
 import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven } from './internal/drive.js';
+import { wholeAddress } from '../../system/address.js';
 import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
 import { createVtables } from './internal/vtable.js';
 import { roomDenied } from '../../system/byte-range.js';
@@ -248,6 +249,9 @@ export function createBridgeModule(){
              */
             const lateAnswer = (value, zeroExtends)=>(typeof value === 'bigint' ? value
                 : zeroExtends ? BigInt(unsignedAddress(value)) : value | 0);
+
+            /** Where the call that answered `GOES_ON` goes, taken as its handler returns. */
+            const onward = { entry: 0, args: /** @type {ArrayLike<number | bigint>} */ ([]) };
 
             /**
              * A handler that has not finished: the thread is stopped, and told where
@@ -516,6 +520,12 @@ export function createBridgeModule(){
             // code a program later complains about actually came from.
             state.dispatcher = createDispatcher({
                 cpu, memory, parking: state.parking, suspend, lastError: config?.lastError,
+                goOn: frame=>{
+                    const { name, callerStack, restingStack, thread } = frame;
+                    record?.({ t: 'goes on', name, thread: thread?.name });
+                    state.callbacks.goOn(thread, name, callerStack,
+                        restingStack - callerStack - 4, onward.entry, onward.args);
+                },
                 inPlace: call=>{
                     if (isPromise(call) || call.wide)
                     {
@@ -759,18 +769,17 @@ export function createBridgeModule(){
                 },
 
                 /**
-                 * The few guest instructions a 64-bit process's callbacks start
-                 * at, which load the x64 convention's four argument registers
-                 * whole (`LONG_CALL_CODE` in `internal/callback.js`): whoever
-                 * owns guest code memory places them, when the first callback
-                 * is made.
+                 * The few guest instructions callbacks start at in a 64-bit process, and
+                 * those a call that goes on in guest code returns by in a 32-bit one
+                 * (`internal/callback.js`): whoever owns guest code memory places them,
+                 * when the first is needed.
                  *
                  * @param {(code: Uint8Array) => number} place  Writes the code
                  *     into executable guest memory and answers its address,
                  *     zero when there is no room.
                  */
-                placeLongCall(place){
-                    state.callbacks.placeLongCall(place);
+                placeCode(place){
+                    state.callbacks.placeCode(place);
                 },
 
                 /**
@@ -1058,6 +1067,30 @@ export function createBridgeModule(){
                             return Promise.resolve(answered | 0);
                         })
                         : driven(steps);
+                },
+
+                /**
+                 * What a handler answers whose last act is a guest routine's call and whose
+                 * answer is that routine's: the thread goes on in it with no wait, no turn and
+                 * nothing kept, and it returns to the program itself. Null where the handler
+                 * is not answering the program's own call - another handler called it, or one
+                 * that waited - and it makes the call by `callGuest`.
+                 *
+                 * @param {ArrayLike<number | bigint>} own  the arguments the handler was handed
+                 * @param {number} entry @param {ArrayLike<number | bigint>} args  Four at most.
+                 */
+                goOn(own, entry, args){
+                    const frame = state.parking.current();
+                    const call = frame?.entry;
+                    if (config?.driveGuestCalls === false || !live() || !call || call.hook
+                        || call.args !== own || entry === 0
+                        || !state.callbacks.goesOn(frame.restingStack - frame.callerStack - 4))
+                    {
+                        return null;
+                    }
+                    onward.entry = wholeAddress(entry);
+                    onward.args = args;
+                    return GOES_ON;
                 },
 
                 /**

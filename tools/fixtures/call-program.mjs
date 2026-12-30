@@ -19,9 +19,9 @@ export { le };
 
 /** Added to a parameter in a 64-bit program: the exit code counts these apart, from bit 24. */
 const HIGH = 2 ** 32;
-/** Where the first routine is, and how far apart they are. */
+/** Where the first routine is, where a program names no `room`, and how far apart they are. */
 const ROUTINES_AT = 0x900;
-const ROUTINE_BYTES = 0x100;
+const ROUTINE_BYTES = 0x200;
 
 /**
  * @typedef {import('./width-code.mjs').Arg} Arg
@@ -47,7 +47,7 @@ const ROUTINE_BYTES = 0x100;
  * @property {(object: string, slot: number, ...args: Arg[]) => void} method
  *     a method of the COM object a variable points at
  * @property {(name: string) => void} keep        the last answer into a variable
- * @property {(address: number, value: number, bytes?: number) => void} store
+ * @property {(address: number, value: Value, bytes?: number) => void} store
  */
 
 /**
@@ -61,11 +61,12 @@ const ROUTINE_BYTES = 0x100;
  * @param {Record<string, Routine>} program.routines
  * @param {Record<string, { tag?: number, methods: string[] }>} [program.objects]
  *     COM objects: the routines of a vtable, and the tag after the vtable's pointer
+ * @param {number} [program.room]  the main routine's bytes, at most
  * @param {(p: Writer) => void} program.main
  * @returns {Uint8Array}
  */
 export function callProgram({ bits, imageBase, imports, cells, variables = [], data = {}, routines,
-    objects = {}, main })
+    objects = {}, room = ROUTINES_AT, main })
 {
     const long = bits === 64;
     const width = bits / 8;
@@ -77,7 +78,7 @@ export function callProgram({ bits, imageBase, imports, cells, variables = [], d
         ...imageBase === undefined ? {} : { imageBase },
         imports: { ...imports,
             'KERNEL32.dll': [...imports['KERNEL32.dll'] ?? [], 'ExitProcess'] },
-        codeSize: ROUTINES_AT + names.length * ROUTINE_BYTES,
+        codeSize: room + names.length * ROUTINE_BYTES,
         data: {
             ...Object.fromEntries([...cells, ...variables].map(name=>[name, pointers(1)])),
             ...Object.fromEntries(Object.entries(objects).flatMap(([name, { methods }])=>[
@@ -90,7 +91,7 @@ export function callProgram({ bits, imageBase, imports, cells, variables = [], d
             // No label among them: each part is a byte.
             const bytes = /** @type {number[]} */ (written.parts);
             /** @param {string} name */
-            const routine = name=>code(ROUTINES_AT + names.indexOf(name) * ROUTINE_BYTES);
+            const routine = name=>code(room + names.indexOf(name) * ROUTINE_BYTES);
             /** @param {number} low */
             const parameter = low=>low + (long ? HIGH : 0);
             /** @type {Writer} */
@@ -136,7 +137,7 @@ export function callProgram({ bits, imageBase, imports, cells, variables = [], d
             for (const [name, made] of Object.entries(routines))
             {
                 const { count, cdecl, adds = {}, tag, then, leaf } = made;
-                const start = ROUTINES_AT + names.indexOf(name) * ROUTINE_BYTES;
+                const start = room + names.indexOf(name) * ROUTINE_BYTES;
                 assert.ok(bytes.length <= start, `${name} at ${start}, ${bytes.length} taken`);
                 bytes.push(...new Array(start - bytes.length).fill(0xcc));
                 if (long)

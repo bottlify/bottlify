@@ -92,12 +92,13 @@ test('the whole path was used, not shortcut', { timeout: 20000 }, async t=>{
     // is asked before it exists, the WM_NCCREATE, WM_NCCALCSIZE and
     // WM_CREATE it is told about as it is made, the probe, the close,
     // and the WM_DESTROY and WM_NCDESTROY the close produced, sent from
-    // inside the close's own handling, which is the one nesting. The window
-    // is made hidden and never shown, so nothing activates it. Fewer means
-    // something was answered on our side that the program was supposed to
-    // answer.
+    // inside the close's own handling. DispatchMessage goes on in the procedure,
+    // so nothing the host waits for nests. The window is made hidden and never
+    // shown, so nothing activates it. Fewer means something was answered on our
+    // side that the program was supposed to answer.
     assert.equal(byName.bridge.metrics.callbacks, 8);
-    assert.equal(byName.bridge.metrics.deepestCallback, 2);
+    assert.equal(byName.bridge.metrics.deepestCallback, 1);
+    assert.equal(byName.bridge.metrics.goneOn, 2, 'the probe and the close');
     assert.equal(byName.bridge.metrics.failure, null);
 
     const called = byName.bridge.metrics.lastCall;
