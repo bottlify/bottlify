@@ -580,7 +580,10 @@
    "sample": "a capture of 66a97adcb\nrep 0: 10 frames, 7.63 ms a frame (median 7.60, p90 8.38), 600 draws, 12.71 us a draw, 1523 bind groups, 2 buffer writes of 454 KB, 16 KB of texels a frame\nevery read had its bytes in the capture",
    "source": "a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), node 24 on a 4-core Linux VM, 2026-12-24",
    "read": "The first line names the engine captured. A line a rep: the played side's time a frame, calls and replay, and what the device was given. The last says whether every read had its bytes in the capture: a checkout that reads more than the one captured reads zeros there, the tool fails, and its times are not of the program's frames.",
-   "kind": "instrument"
+   "kind": "instrument",
+   "parts": [
+    "tools/read/graphics-play.mjs"
+   ]
   },
   {
    "path": "tools/read/shader-diff.mjs",
@@ -1006,11 +1009,34 @@
    "read": "One line per arm and size: usUpload is the renderer time per upload (wall clock of a run, waits for the ring included), msFrame a frame of uploads, jsBytesUpload the bytes V8 allocated an upload during the run (sampled every 64 bytes, collected objects included, the frame's awaits shared out), min/median/max over the rounds. Every upload is read back and compared; a mismatch throws. Arms: a a queue write of a view a part, b a mapped ring of GPUBuffers, c a queue write by offsets into one view."
   },
   {
+   "path": "tools/bench/gl-core-stand.mjs",
+   "category": "bench",
+   "browser": false,
+   "kind": "instrument",
+   "question": "What does the OpenGL graphics worker do per draw on the same captured calls in Chrome, Safari and Node?",
+   "command": "node tools/bench/gl-core-stand.mjs [--capture FILE] [--only triangle|random|doom|capture] [--seed 17] [--runs 3] [--chrome [--diagnostics] | --safari PORT] [--json]",
+   "parts": [
+    "tools/bench/gl-core-browser.mjs",
+    "tools/bench/gl-core-chrome.mjs",
+    "tools/bench/gl-core-node.mjs",
+    "tools/bench/gl-core-play.mjs",
+    "tools/bench/gl-core-safari.mjs",
+    "tools/bench/gl-core-scenes.mjs",
+    "tools/bench/gl-core-worker.mjs"
+   ],
+   "tests": [
+    "tools/bench/gl-core-stand.test.js"
+   ],
+   "sample": "{\n  \"frames\": 128,\n  \"glDrawsPerFrame\": 1,\n  \"gpuPerFrame\": {\n    \"draws\": 3,\n    \"bindings\": 3,\n    \"bufferWrites\": 1,\n    \"bufferBytes\": 32,\n    \"textureBytes\": 0\n  },\n  \"usPerGLDraw\": {\n    \"values\": [\n      46.7968862503767,\n      48.20311814546585,\n      46.13283835351467\n    ],\n    \"median\": 46.7968862503767,\n    \"min\": 46.13283835351467,\n    \"max\": 48.20311814546585\n  },\n  \"sampledGraphicsBytesPerFrame\": {\n    \"values\": [\n      580.59375,\n      588.15625,\n      543.125\n    ],\n    \"median\": 580.59375,\n    \"min\": 543.125,\n    \"max\": 588.15625\n  },\n  \"workerHeapAfterGC\": {\n    \"values\": [\n      7723620,\n      7723660,\n      7724140\n    ],\n    \"median\": 7723660,\n    \"min\": 7723620,\n    \"max\": 7724140\n  }\n}",
+   "source": "node tools/bench/gl-core-stand.mjs --chrome --capture FILE --json (triangle fields only), Apple M1, Chrome 159.0.8154.113, Bottlify 7cb5c8bb28 with this probe, Cellar 66bd55d, 2026-12-27",
+   "read": "Build first (npm run build). --chrome starts a fresh headless Chrome with the project V8 defaults and engine diagnostics switched off as for release. --chrome --diagnostics enables them for comparison with the source runs. --safari PORT uses a running safaridriver -p PORT. --capture adds the marked game.mjs recording to the three generated scenes. Each stream has two checked replays with identical GPU commands and complete memory, then three fresh timed replays and three separate splits. Times are worker microseconds per GL draw call (including rejected calls), with a fake GPU and no engine thread. Renderer time covers synchronous drawing, clear, blit and present. The rest includes state, dispatch and waiting. Node and Chrome sample graphics allocations including garbage on separate runs (256-byte interval, fake device and capture files excluded). Chrome maps the worker profile to the source files, checks a deliberate allocation and excludes it. allocationProfiles contains bytes per window by site. workerHeapAtMark and workerHeapAfterGC cover the whole worker after forced GC at each boundary. workerHeapBeforeGC is taken after the profiler stops and before the final forced collection. Node reports the whole process JS heap after GC. These heap readings include the open replay. Missing measurements are null. Chunk sizes include shader translation. The hashes of commands and of queue write payloads are separate. Compare counts and bytes across runtimes before reading the times."
+  },
+  {
    "path": "tools/bench/gl-ring-draws.mjs",
    "category": "bench",
    "browser": false,
    "question": "What does a draw cost the engine's thread, and the graphics worker, when an OpenGL context's command ring is played for the worker, in time and in bytes allocated, and how many holds of the run's cache does a frame ask for?",
-   "command": "node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3] [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--models 1] [--fresh 0]",
+   "command": "node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3] [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--models 1] [--fresh 0] [--capture FILE [--scene triangle|random --seed N]]",
    "tests": [],
    "sample": "remote, state doom, 690 draws a frame of 300 indices, 64 a ring run, 3000 other ranges kept, 24 frames (median of the last 21); node 26.15.0\nrun 1: 6.79 µs a draw (min 6.17, max 77.43), wire 690 bytes a draw, 0.0 holds a frame; worker 17.17 µs a draw (min 13.17)\nrun 2: 22.81 µs a draw (min 7.62, max 93.66), wire 690 bytes a draw, 0.0 holds a frame; worker 33.02 µs a draw (min 14.17)\nrun 3: 9.12 µs a draw (min 7.25, max 89.73), wire 690 bytes a draw, 0.0 holds a frame; worker 30.42 µs a draw (min 13.55)\nallocated a frame, sampled: engine 493 KB, worker 2018 KB\n  engine  299 KB  subarray :0\n  engine   29 KB  playRun commands.js:413\n  engine   26 KB  drawElementsWith context-arrays.js:1512\n  worker  487 KB  (anonymous) fake-device.fixture.js:641\n  worker  310 KB  record gpu.js:4013\n  worker  125 KB  typed wire.js:753",
    "source": "node tools/bench/gl-ring-draws.mjs --runs 3 (the sites from a run more under --no-turbo-inlining --no-maglev-inlining) on core 052a1f213 with the ring's pieces, marks and kept ranges reused and the draw's state key and bindings found without being made, an 8 GB M-series Mac shared with other jobs (load average above 20), 2026-12-18",
@@ -1459,6 +1485,21 @@
    "question": "Does the GPU light a fixed-function OpenGL vertex as the CPU does?",
    "command": "npm run cdp:lighting",
    "tests": []
+  },
+  {
+   "path": "tools/gates/gl-core-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "How do the existing GL context and an isolated Rust/Wasm subset compare in Chrome on the same ring bytes?",
+   "command": "node tools/gates/gl-core-gate.mjs [--adapter hardware] [--capture FILE]",
+   "tests": [
+    "tools/gates/gl-core-gate.test.js"
+   ],
+   "parts": [
+    "tools/gates/gl-core-draw.mjs"
+   ],
+   "read": "Six 64x64 GPU comparisons, 1000 seeded state and error checks, repeated submission and completion times in microseconds per GL draw. Allocation sampling covers graphics code. Isolated runs use pre-existing WebGPU stand-ins. --capture checks and measures only seven state calls from the marked window, without drawing the level. See roadmap/opengl-core-probe.md."
   },
   {
    "path": "tools/gates/gl-stages-gate.mjs",

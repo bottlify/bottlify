@@ -9,6 +9,9 @@
  * engine is to make none, and most of what it makes comes of a few forms, each with one that
  * costs nothing (`FORMS`). The types tell a Map from a list, so a form is known by what it is of.
  * Bytes a time in JavaScriptCore and V8, the code hot, are the memory session's of 2026-12-25.
+ * An await of what is settled, in a small function that loops, is by engine (2026-12-26, a
+ * 4-core Linux VM, the heap's growth over 2,000 of them, five times) 22 bytes in Chrome 159, 200
+ * in node 24.24.0, none in Bun 1.4.5 by its collector's log. The rule stays: one more turn it is.
  *
  * What is there already is in `garbage-forms-baseline.json`, by file, function and form, and only
  * shrinks: `--write` takes off what is gone; `--anew` makes it anew, for a merge of others' code.

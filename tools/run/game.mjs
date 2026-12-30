@@ -26,7 +26,7 @@
  *                                  [--watch-writes ADDRESS:LENGTH]...
  *                                  [--win32-config JSON] [--cpu-config JSON]
  *                                  [--placement spread|concentrate]
- *                                  [--graphics-worker] [--fake-gpu] [--journal-calls]
+ *                                  [--graphics-worker] [--rust-gl] [--fake-gpu] [--journal-calls]
  *                                  [--command-line STRING] [--args STRING] [--windows NAME]
  *                                  [--gpu sm1|sm2|sm3|sm4|sm5|host]
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
@@ -277,6 +277,11 @@ function parse(argv){
     const corkGiven = settingsOf(argv, '--cork-config');
     const cork = corkGiven ? { ...mode.cork, ...corkGiven } : mode.cork;
     const ranges = parseWriteWatches(argv);
+    if (argv.includes('--rust-gl') && (!argv.includes('--graphics-worker')
+        || !argv.includes('--coi') || argv.includes('--fake-gpu') || argv.includes('--as-shipped')))
+    {
+        throw new Error('game: --rust-gl requires --worker --graphics-worker --coi and a real GPU');
+    }
     if (argv.includes('--graphics-worker') && !argv.includes('--worker'))
     {
         // The graphics worker is lent the memory over the link of an engine in a worker.
@@ -785,6 +790,7 @@ function parse(argv){
         // It has the canvas and shows there, as the player's does; on SwiftShader, which
         // loses `mapAsync` beside a canvas but for some flags, its frames are sent back as
         // bytes. `canvas`, `bitmap` or `pixels` after the flag names the way.
+        rustGl: argv.includes('--rust-gl'),
         graphicsWorker: argv.includes('--graphics-worker')
             && (/^(canvas|bitmap|pixels)$/.exec(argv[argv.indexOf('--graphics-worker') + 1]
                 ?? '')?.[0]
@@ -2713,6 +2719,46 @@ export async function game(options){
         : {};
     const server = await serveStatic({
         ...options.asShipped ? { script: shippedScript } : {},
+        ...options.rustGl ? {
+            script(path, code){
+                if (path.endsWith('/layers/graphics/remote/plays-opengl.js'))
+                {
+                    return "export * from '../opengl-core/live/entry.mjs';";
+                }
+                if (path.endsWith('/test/page/game/game.js'))
+                {
+                    return "import '/src/layers/graphics/opengl-core/live/status.mjs';\n" + code;
+                }
+                let patched;
+                if (path.endsWith('/layers/graphics/remote/worker.js'))
+                {
+                    patched = code.replace(/run: here,\s+texelCache,/,
+                        'run: here, gpuDevice: device, texelCache,');
+                }
+                else if (path.endsWith('/layers/graphics/opengl/gpu.js'))
+                {
+                    patched = code.replace('function createGpuRenderer(services){',
+                        'function createGpuRenderer(services){ throw Error("JS GL disabled");');
+                }
+                else
+                {
+                    return code;
+                }
+                if (patched === code)
+                {
+                    throw new Error('game: cannot install Rust GL adapter in ' + path);
+                }
+                return patched;
+            },
+            answer(url, body){
+                if (url.pathname !== '/rust-status' || body === null)
+                {
+                    return null;
+                }
+                console.log('[Rust GL]', body.slice(0, 1500).replace(/[\r\n]/g, ' '));
+                return { json: true };
+            },
+        } : {},
         sandboxDir: PACKAGE_DIR,
         srcDir: join(PACKAGE_DIR, 'src'),
         extra: [

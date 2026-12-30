@@ -23,12 +23,16 @@ const ascii = text=>[...text].map(character=>character.charCodeAt(0)).concat(0);
 /** mov ecx, `rounds`; L: inc eax; dec ecx; jnz L @param {number} rounds */
 const loop = rounds=>[0xb9, ...u32(rounds), 0x40, 0x49, 0x75, 0xfc];
 
+/** Its being there tells a launcher that waits for it to end its game. */
+const ENOUGH = 'C:\\App\\enough';
+
 /** Works, starts a child, waits for it `ms`, ends it with 9 if it still runs, and exits.
- * @param {number} ms */
-const launcher = ms=>buildExe({
+ * @param {number} ms @param {boolean} [told]  waits so again until `ENOUGH` is there */
+const launcher = (ms, told = false)=>buildExe({
     imports: { 'KERNEL32.dll': ['CreateProcessA', 'WaitForSingleObject', 'TerminateProcess',
-        'ExitProcess'] },
-    data: { command: ascii('C:\\App\\game.exe'), startup: [...u32(68), ...new Array(64).fill(0)],
+        'GetFileAttributesA', 'ExitProcess'] },
+    data: { enough: ascii(ENOUGH), command: ascii('C:\\App\\game.exe'),
+        startup: [...u32(68), ...new Array(64).fill(0)],
         info: new Array(16).fill(0) },
     codeSize: 0x100,
     code: ({ iat, at })=>[...loop(300_000),
@@ -37,6 +41,9 @@ const launcher = ms=>buildExe({
         0x68, ...u32(at('command')), 0x6a, 0, 0xff, 0x15, ...u32(iat('CreateProcessA')),
         0x68, ...u32(ms), 0xff, 0x35, ...u32(at('info')),
         0xff, 0x15, ...u32(iat('WaitForSingleObject')),
+        // GetFileAttributesA(ENOUGH); inc eax; jz back to the wait's first push
+        ...told ? [0x68, ...u32(at('enough')), 0xff, 0x15, ...u32(iat('GetFileAttributesA')),
+            0x40, 0x74, -31 & 0xff] : [],
         0x6a, 9, 0xff, 0x35, ...u32(at('info')), 0xff, 0x15, ...u32(iat('TerminateProcess')),
         0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess'))],
 });
@@ -110,12 +117,23 @@ for (const [where, how] of /** @type {const} */ ([['in a worker', { concurrency:
 
 test('a game ended from outside has what each of its executors did', { timeout: 120_000 },
     async t=>{
-        // An executor opens after three seconds of threads that wait for one (`executor-need.js`).
-        const app = await run(launcher(8000),
+        const app = await run(launcher(50, true),
             threadsProgram({ rounds: 0x7fffffff, threads: 3, turns: 16 * 4096 }),
             { concurrency: 4, cpu: { cores: 3 } });
         t.after(()=>app.dispose());
-        await app.run({ timeoutMs: 90_000 });
+        const ended = app.run({ timeoutMs: 100_000 });
+        // An executor opens after three seconds of threads that wait for one (`executor-need.js`),
+        // and on a loaded machine whenever it can: the game is ended once one has worked.
+        let worked = false;
+        for (const until = performance.now() + 80_000; !worked && performance.now() < until;)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 50));
+            const [, second] = (await app.debug.accounts()).processes;
+            worked = second?.executors?.some((/** @type {any} */ one)=>one.cork?.allRetired > 0);
+        }
+        assert.ok(worked, 'no executor of the game worked in 80 s');
+        app.files.write(ENOUGH, new Uint8Array(1));
+        await ended;
         const { processes: [, second] } = await app.debug.accounts();
         assert.deepEqual([second.state, second.code], ['ended', 9]);
         assert.ok(second.executors.length > 0, 'its threads ran beside each other');

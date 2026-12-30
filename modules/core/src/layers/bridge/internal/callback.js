@@ -171,7 +171,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     /**
      * @param {any} thread
      * @returns {KeptList<{ name: string, restingStack: number, hostReturn: number,
-     *     callerStack?: number, at?: number,
+     *     callerStack?: number, at?: number, entry?: any, soon?: boolean,
      *     sent?: { eip: number, esp: number, registers: Record<string, any> | null } }>}
      */
     const hostCalls = thread=>(thread.hostCalls ??= new KeptList());
@@ -218,6 +218,15 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      * @type {Set<string>}
      */
     const outside = new Set();
+    /** A call that runs guest code goes on by microtasks as that returns, whoever answers it.
+     * @param {any} thread */
+    const answersSoon = thread=>{
+        const call = hostCalls(thread).last();
+        if (call !== undefined)
+        {
+            call.soon = true;
+        }
+    };
     /** The call `thread` is in, by name. @param {any} thread */
     const innermost = thread=>{
         const suspended = hostCalls(thread);
@@ -524,6 +533,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         frames.push(frame);
         // Off to run guest code, whatever it was doing before.
         outside.delete(innermost(thread));
+        answersSoon(thread);
         thread.awaitingHost = false;
         return start;
     }
@@ -588,12 +598,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         /**
          * The suspended call owns its return frame until the thread resumes.
          * @param {any} thread
-         * @param {Object} call
-         * @param {string} call.name
-         * @param {number} call.restingStack
-         * @param {number} call.hostReturn
-         * @param {number} [call.callerStack]  where the return address is
-         * @param {number} [call.at]
+         * @param {{ name: string, restingStack: number, hostReturn: number, callerStack?: number,
+         *     at?: number, entry?: any, soon?: boolean }} call  `callerStack`: where the return
+         *     address is; `soon`: whether its answer may come in microtasks
          */
         suspended(thread, call){
             abandonBelow(thread, wholeAddress(call.restingStack));
@@ -624,6 +631,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             thread.awaitingHost = !callingBack;
             // The dispatcher gives up this frame at suspension. Diagnostics time
             // the wait on the frame itself so a nested call has its own stamp.
+            call.soon = call.entry?.answeredElsewhere !== true;
             call.at = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? Date.now() : 0;
             hostCalls(thread).push(call);
         },
@@ -1019,6 +1027,10 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
 
         /** The host call `thread` is in, by name, or '' for none. @param {any} thread */
         hostCallOf: innermost,
+
+        /** Whether the call `thread` waits in may be answered in microtasks: not one another
+         * thread answers (`answeredElsewhere`). @param {any} thread */
+        answeredSoon: thread=>hostCalls(thread).last()?.soon !== false,
 
         /** Whether `call` was last answered from outside this thread. @param {string} call */
         answeredOutside: call=>outside.has(call),

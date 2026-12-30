@@ -162,18 +162,28 @@ export function createSharedUserData(options){
      * Split the milliseconds before multiplying by 10000 so the count of
      * 100-nanosecond units stays exact without a BigInt per field.
      *
-     * @param {number} at
+     * @param {number} at @param {number} which  its place in `highs`
      */
-    const writeTime = at=>{
+    const writeTime = (at, which)=>{
         const whole = at === KUSER.INTERRUPT_TIME ? written[0] : written[1] + FILETIME_EPOCH_MS;
         const upper = Math.floor(whole / TWO_16) * 10_000;
         const lower = whole % TWO_16 * 10_000;
         const sum = upper % TWO_16 * TWO_16 + lower;
         const high = Math.floor(upper / TWO_16) + Math.floor(sum / TWO_32);
+        // It changes once in seven minutes: till then the low word alone, by a plain store, whole
+        // as any aligned word is. What an atomic one answers is an object in Chrome past 2^30.
+        if (words && highs[which] === high)
+        {
+            words[at >> 2] = sum | 0;
+            return;
+        }
+        highs[which] = high;
         put(at + 8, high);
         put(at, sum | 0);
         put(at + 4, high);
     };
+    /** The high words written last, of the interrupt time and of the system time. */
+    const highs = new Float64Array([NaN, NaN]);
     /**
      * A word of the page: through the RAM's words where the memory layer has
      * them, every store an atomic one for a reader on another executor; the
@@ -234,8 +244,8 @@ export function createSharedUserData(options){
             put(KUSER.TICK_COUNT + 8, tickHigh);
             count(KUSER.TICK_COUNT, ticks);
             put(KUSER.TICK_COUNT + 4, tickHigh);
-            writeTime(KUSER.INTERRUPT_TIME);
-            writeTime(KUSER.SYSTEM_TIME);
+            writeTime(KUSER.INTERRUPT_TIME, 0);
+            writeTime(KUSER.SYSTEM_TIME, 1);
         },
     };
 }
