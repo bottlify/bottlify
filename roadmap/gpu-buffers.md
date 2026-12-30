@@ -102,7 +102,7 @@ One scheme for both, in one Rust file each module includes.
 ## The steps, each with its gate against the JavaScript device
 
 1. **Built.** Bytes and calls a frame by kind, counted at the browser's own queue by what the buffer
-   may be bound as (`webgpu/ledger.js` `uploads`, in the run's report), so neither renderer counts
+   may be bound as (`webgpu/ledger.js` `sentByKind`, in the run's report), so neither renderer counts
    itself; `tools/run/d3d9-capture-compare.mjs` prints both sides of one recording. OpenGL's 1.24 MB a frame against 0.73 is Cork Master's figure and is **not explained**:
    the uniforms written whole at every draw and client indices widened to 32 bits are suspects, no more.
 2. **Built.** The guest machine's twin may be the Rust device. `released-buffers.itest.js` (two

@@ -100,7 +100,7 @@ async function run({ frame, source, passes }){
             }
             if (counted === null && presented >= frame - COUNTED_FRAMES)
             {
-                counted = ledger.diagnostics().uploads;
+                counted = ledger.diagnostics().sentByKind;
                 countedAt = presented;
             }
             presented += record.presents ?? 0;
@@ -130,7 +130,7 @@ async function run({ frame, source, passes }){
                 throw new Error('No batch ending at requested frame, reached ' + presented);
             }
             await globalThis.lastPresent;
-            uploads = uploadsAFrame(counted, ledger.diagnostics().uploads, presented - countedAt);
+            uploads = uploadsAFrame(counted, ledger.diagnostics().sentByKind, presented - countedAt);
             image = await readback(device, globalThis.lastTexture);
         },
     });

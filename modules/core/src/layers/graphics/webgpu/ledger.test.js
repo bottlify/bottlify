@@ -322,7 +322,7 @@ test('what goes to the queue is counted by its buffer\'s use, in bytes whatever 
     device.createBuffer({ size: 256, usage: 0x4, mappedAtCreation: true });
     queue.writeTexture({ texture: { format: 'bc1-rgba-unorm' } }, words, {}, [8, 8]);
     queue.submit([]);
-    const { uploads } = ledger.diagnostics();
+    const { sentByKind: uploads } = ledger.diagnostics();
     assert.deepEqual([uploads.indices, uploads.mapped, uploads.textures, uploads.submits],
         [{ calls: 4, bytes: 32 + 24 + 12 + 12 }, { calls: 1, bytes: 256 },
             { calls: 1, bytes: 32 }, 1]);

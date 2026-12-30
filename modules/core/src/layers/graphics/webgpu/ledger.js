@@ -550,7 +550,7 @@ function openLedger(device, named){
             heaviestShapes: lines(shapes, 24),
             made: { ...made },
             // cold: for a report.
-            uploads: uploads && { submits: uploads.submits, ...Object.fromEntries(
+            sentByKind: uploads && { submits: uploads.submits, ...Object.fromEntries(
                 // cold: the same.
                 UPLOAD_KINDS.map(kind=>[kind, { ...uploads.kinds[kind] }])) },
             byCollector: Object.fromEntries(Object.entries(byCollector).map(([kind, one])=>
