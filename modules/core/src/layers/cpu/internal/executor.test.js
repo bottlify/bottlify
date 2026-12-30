@@ -23,7 +23,7 @@ import { LAST_TURN_MS, openWorker } from '../../../system/open-worker.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './unbroken.js';
 import { placeWords } from '../../../system/placed-words.js';
 import * as engine from '../../../../../cork/src/index.js';
-import { createMemory, frameName, openAccount, openWords } from '@bottlify/cellar';
+import { ThreadRunsOn, createMemory, frameName, openAccount, openWords } from '@bottlify/cellar';
 import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
 import { accountLosses } from '../module.js';
 import { testLog } from '../../log/testing.fixture.js';
@@ -1702,6 +1702,50 @@ test('an executor ended by force keeps its place until its worker\'s last turn i
         await closing;
         assert.equal(given.length, 1);
         assert.equal(lost.length, 1);
+    }
+    finally
+    {
+        run.close();
+    }
+});
+
+test('an executor whose thread runs on after it was ended gives nothing back, closed on purpose or'
+    + ' failed as it opened', { timeout: 60_000 }, async()=>{
+    const run = await createMemory({ memory: { hot: 64 << 20 } });
+    const config = { ...CONFIG, run, space: 2 ** 31, memorySize: 64 << 20, executors: 3,
+        cork: { ...CONFIG.cork, hashSlots: 1 << 16 } };
+    const host = createCorkHost({ ...config, engine });
+    /** @type {number[]} */
+    const given = [];
+    /** @type {string[]} */
+    const lost = [];
+    const runsOn = { __proto__: run, leave: async()=>'its thread is busy',
+        end: async(/** @type {any} */ worker)=>{
+            await run.end(worker);
+            throw new ThreadRunsOn(10_000);
+        },
+        give(/** @type {number} */ at){
+            given.push(at);
+            run.give(at);
+        } };
+    const rooms = { ...host, giveRoomOf: (/** @type {number} */ index)=>void given.push(index) };
+    const options = { storeFailed: failOnStore, host: /** @type {any} */ (rooms),
+        engineUrl: ENGINE_URL, config, run: /** @type {any} */ (runsOn),
+        account: { ...testAccountCalls, lost: (/** @type {string} */ detail)=>{
+            lost.push(detail);
+        } } };
+    try
+    {
+        const forced = await createRemoteExecutor({ ...options, index: 1 });
+        given.length = 0;
+        await assert.rejects(forced.close(), ThreadRunsOn);
+        assert.deepEqual(given, []);
+        lost.length = 0;
+        await assert.rejects(createRemoteExecutor({ ...options, index: 2,
+            engineUrl: new URL('./no-such-engine.js', import.meta.url).href }),
+        (/** @type {any} */ e)=>/executor 2: /.test(e.message) && e.runsOn === true);
+        assert.deepEqual(given, []);
+        assert.match(lost.join(), /executor 2: memory: the worker's thread runs on/);
     }
     finally
     {

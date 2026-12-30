@@ -18,13 +18,13 @@ import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { SAID_STRINGS, sharedNow } from './channel.js';
 import { FRAME, KIND, openRingIn, openRingOut, ringsAt } from './ring.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
-import { openGraphicsWorker } from '../../../host/graphics-worker.js';
+import { leaveRun, openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { lendingOver } from './lending.fixture.js';
 import { linkSide } from '../../../system/run-link.js';
 import { GRAPHICS_LINK } from './worker.js';
-import { createLinkMemory, linkBytes } from '@bottlify/cellar';
+import { ThreadRunsOn, createLinkMemory, linkBytes } from '@bottlify/cellar';
 import { bringDrawingApis } from '../api-code.fixture.js';
 
 await bringDrawingApis();
@@ -730,6 +730,23 @@ test('the run opens a device on its link and ends a refused or silent worker', a
     assert.equal(lost.worker, null);
     assert.ok(gone.terminated);
     assert.match(lost.reason ?? '', /device lost/);
+});
+
+test('a graphics worker whose thread runs on is not taken for one that died: said, and nothing of'
+    + ' it let go of', async t=>{
+    /** @type {string[]} */
+    const said = [];
+    t.mock.method(console, 'error', (/** @type {string} */ line)=>said.push(line));
+    const run = Object.create(testRun.run);
+    run.leave = async()=>'busy';
+    const worker = fakeWorker();
+    run.end = async()=>{ throw new ThreadRunsOn(10_000); };
+    assert.equal(await leaveRun(run, worker), null);
+    assert.ok(!worker.terminated, 'ended by the run already');
+    assert.match(said[1], /thread runs on 10000 ms/);
+    run.end = async()=>{ throw new Error('memory: that worker is not attached here'); };
+    assert.equal(await leaveRun(run, worker), null);
+    assert.ok(worker.terminated);
 });
 
 test('a frame the worker\'s GPU refused is said, with how often it was', async()=>{

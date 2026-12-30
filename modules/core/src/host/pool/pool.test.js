@@ -429,6 +429,37 @@ test('the run only gets the last place back after the worker has stopped', async
     assert.deepEqual(given, [taking]);
 });
 
+test('a place is given only once a page\'s worker has written its last: at once where it returned'
+    + ' the place, else after its last turn', async()=>{
+    for (const returns of [true, false])
+    {
+        /** @type {string[]} */
+        const did = [];
+        const pool = createTranslatorPool({ perProcess: 1,
+            run: { ...testRun, give: at=>{
+                did.push('given');
+                testRun.give(at);
+            } },
+            open: async()=>({
+                post(message){
+                    const words = openWords(message.place);
+                    message.port.close();
+                    returns && words.waitAsync(3, 1).then(()=>words.store(3, -1));
+                },
+                terminate: ()=>void did.push('terminated'),
+                lastTurn: async()=>{
+                    await new Promise(resolve=>setTimeout(resolve, 20));
+                    did.push('last turn');
+                },
+            }),
+        });
+        await pool.addProcess(1, { lend: port=>port.close(), recall: ()=>{} });
+        await pool.dispose();
+        assert.deepEqual(did, returns ? ['terminated', 'given']
+            : ['terminated', 'last turn', 'given']);
+    }
+});
+
 test('a failed transfer returns the unclaimed place and retires the worker', async()=>{
     const given = new Set();
     let closed = 0;

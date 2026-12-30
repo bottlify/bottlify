@@ -16,7 +16,7 @@ import { roomy, testCache } from '../cache/testing.fixture.js';
 import { memoryModule } from '../memory/module.js';
 import { cpuModule } from './module.js';
 import { testLog } from '../log/testing.fixture.js';
-import { createMemory, openTable } from '@bottlify/cellar';
+import { ThreadRunsOn, createMemory, openTable } from '@bottlify/cellar';
 import { testAccount } from './testing.fixture.js';
 
 const GUEST_CODE = 0x8000;
@@ -204,6 +204,45 @@ test('slices credit the address the guest ran at', async()=>{
     api.stop();
     await cpuModule.dispose();
 });
+
+for (const runsOn of [false, true])
+{
+    test(`a process goes with ${runsOn ? 'none of its memory given back, an executor\'s thread running'
+        + ' on' : 'its memory given back, its executors gone'}`, { timeout: 60_000 }, async t=>{
+        const run = await createMemory({ memory: { hot: 128 << 20 } });
+        const log = await testLog();
+        /** @type {string[]} */
+        const said = [];
+        const api = await cpuModule.create({ engineUrl: CORK, memoryBudget: testAccount(), run,
+            space: 2 ** 31, memorySize: 64 << 20, executors: 2, eagerExecutors: true,
+            loss: (/** @type {string} */ detail)=>said.push(detail),
+            cork: { hashSlots: 1 << 16 } }, /** @type {any} */ ({
+            requireApi: (/** @type {string} */ name)=>(name === 'cache' ? roomy.api : log),
+            provide: ()=>{},
+        }));
+        t.after(()=>run.close());
+        await api.boot();
+        while (run.figures().workers === 0 || api.executorsHeld?.() === 0)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        const end = run.end.bind(run);
+        if (runsOn)
+        {
+            t.mock.method(run, 'leave', async()=>'its thread is busy');
+            t.mock.method(run, 'end', async(/** @type {any} */ worker)=>{
+                await end(worker);
+                throw new ThreadRunsOn(10_000);
+            });
+        }
+        const free = run.pages.free();
+        await cpuModule.dispose();
+        const given = run.pages.free() - free;
+        // Its link's range and its tables' go all the same here: this one did end.
+        assert.ok(runsOn ? given < 32 : given > 100, `${given} pages given back`);
+        assert.equal(api.booted(), false);
+    });
+}
 
 test('a second instance in one realm boots on its own, never seeing the first one\'s machine',
     async()=>{
