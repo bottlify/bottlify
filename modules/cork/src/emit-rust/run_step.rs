@@ -22,6 +22,12 @@ pub const AGAIN: u32 = 16;
 /// It ran and the run leaves after it, at `Cpu::target`: the reason is above.
 pub const AFTER: u32 = 32;
 
+/// Past the ring of recent starts: its next index, what `enter` retired, and how many instructions
+/// were read anew, having no record.
+const NEXT_AT: usize = 256;
+const ENTERED_AT: usize = 257;
+const READS_AT: usize = 258;
+
 /// What an instruction is given of the run and changes in it, but for the registers.
 pub struct Cpu {
     /// The flags word, the arithmetic ones made.
@@ -77,6 +83,7 @@ unsafe fn run_loop(mut budget: u32) -> u32 {
     let mut lazy = NO_LAZY;
     let mut n = 0u32;
     let (records, mask) = (m.records, m.records_mask);
+    let reads = m.starts.add(READS_AT);
     m.code_write = NOWHERE;
     let why;
     'run: loop {
@@ -102,6 +109,7 @@ unsafe fn run_loop(mut budget: u32) -> u32 {
             break;
         }
         if !r.is_of(eip, code) || r.length() > room {
+            *reads = (*reads).wrapping_add(1);
             match r.read(eip, core::ptr::read_unaligned(code as *const [u8; 16]), room) {
                 Ok(()) => {}
                 Err(Unread::Beyond) => {
@@ -573,7 +581,7 @@ unsafe fn arrived(m: &mut Machine, to: W) -> Option<u32> {
     }
     let at = to as u32;
     if at.wrapping_sub(m.park) > 2 {
-        let index = m.starts.add(256);
+        let index = m.starts.add(NEXT_AT);
         *m.starts.add((*index & 255) as usize) = at;
         *index = (*index).wrapping_add(1);
     }
@@ -655,7 +663,7 @@ pub unsafe extern "C" fn enter(budget: u32) -> u32 {
     // What it retired must fit above the code's byte.
     let why = run(budget.min(0xffffff));
     *m.counter = (*m.counter).wrapping_add(m.retired);
-    let entered = m.starts.add(257);
+    let entered = m.starts.add(ENTERED_AT);
     *entered = (*entered).wrapping_add(m.retired);
     why | m.retired << 8
 }

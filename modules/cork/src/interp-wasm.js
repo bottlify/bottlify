@@ -71,7 +71,7 @@ export const HOT_SLOTS = 1 << 20;
 /** Starts the ring of recent ones holds. */
 const RING_STARTS = 256;
 /** Where the instruction reader's bytes lie in the area: past the counts, the ring, the ring's
- * next index and what the tier's runs from translated code have retired. */
+ * next index, what the tier's runs from translated code have retired and the instructions read. */
 export const INSTRUCTION_READER_AT = HOT_SLOTS + RING_STARTS * 4 + 16;
 /** Where in the area an instance keeps what is its own. */
 const OWN_AT = INSTRUCTION_READER_AT + INSTRUCTION_READER_BYTES;
@@ -347,6 +347,7 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             return /** @type {(budget: number) => number} */ (enter);
         },
         entered: ()=>view.getUint32(index + 4, true),
+        instructionsRead: ()=>view.getUint32(index + 8, true),
         hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
         starts,
         startIndex: ()=>view.getUint32(index, true),

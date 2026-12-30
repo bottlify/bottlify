@@ -46,10 +46,14 @@ export function describeRelinked(cork){
  * @returns {string}
  */
 export function describeShare(cork){
-    const { translatedShare: share, retired = 0, allRetired = 'not measured' } = cork;
-    return share >= 0 && share <= 1 && allRetired > 0
+    const { translatedShare: share, retired = 0, allRetired = 'not measured', interpreted = 0,
+        instructionsRead } = cork;
+    const byInterpreter = interpreted > 0 ? `, interpreted ${interpreted}${
+        instructionsRead === undefined ? '' : `, read anew ${instructionsRead} (${
+            (100 * instructionsRead / interpreted).toFixed(1)}%)`}` : '';
+    return (share >= 0 && share <= 1 && allRetired > 0
         ? `share ${(share * 100).toFixed(1)}% (retired ${retired})`
-        : `share not measured (retired ${retired} of ${allRetired})`;
+        : `share not measured (retired ${retired} of ${allRetired})`) + byInterpreter;
 }
 
 /**

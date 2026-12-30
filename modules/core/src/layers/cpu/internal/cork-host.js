@@ -5297,6 +5297,8 @@ export function createCorkHost(config){
             interpretedByScript: interpreter?.retired ?? 0,
             // And by either interpreter, the tier in wasm's runs from translated code included.
             interpreted: interpretedSoFar(),
+            // Of them read anew, the tier having no record of the instruction.
+            instructionsRead: wasmTier?.instructionsRead?.(),
             ...untiered.length === 0 ? {} : { untiered: [...untiered] },
         }),
         /** The translator's whole report: its regions, the store and every frame walked. */

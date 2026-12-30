@@ -526,6 +526,7 @@ export function engineContractProblem(engineModule, url){
  *     `WasmExit` with what it retired above the low byte, added to the counter word already;
  *     the module is instantiated if it was not
  * @property {() => number} entered     instructions those calls have retired, all told
+ * @property {() => number} [instructionsRead]  read anew, having no record of them
  * @property {Uint8Array} hotCounts     the counts, a slot per `(address >>> 2) & (HOT_SLOTS - 1)`
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped
