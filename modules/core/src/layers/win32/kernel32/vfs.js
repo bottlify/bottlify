@@ -734,6 +734,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         }
     };
     /** `look`'s answer. */
+    // cold: once a volume
     const seenEmpty = ()=>({ exists: true, isDirectory: false, size: 0, modified: 0,
         links: /** @type {number | undefined} */ (undefined),
         identity: /** @type {string | undefined} */ (undefined),

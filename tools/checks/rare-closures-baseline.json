@@ -411,12 +411,10 @@
   "CreateTexture",
   "CreateVolumeTexture",
   "Reset",
-  "UpdateTexture",
   "an empty default of CheckDeviceMultiSampleType",
   "an empty default of CreateDevice",
   "an empty default of GetRenderTargetData",
   "an empty default of UpdateSurface",
-  "an empty default of UpdateTexture",
   "an empty default of commands",
   "convertBytes",
   "fillPattern",
@@ -910,7 +908,6 @@
  "modules/core/src/layers/graphics/remote/replay.js": [
   "copyInTurn",
   "filledLater",
-  "freed",
   "methodOf",
   "viewsInto"
  ],

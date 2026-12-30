@@ -95,16 +95,7 @@ export function createNamedObjects({ table: shared, handles, run } = {}){
      * What an object is named by, the first where it has several.
      * @param {any} object
      */
-    const entryOf = object=>{
-        for (const entry of table.values())
-        {
-            if (entry.object === object)
-            {
-                return entry;
-            }
-        }
-        return null;
-    };
+    const entryOf = object=>table.of(object);
     const namespace = createObjectNamespace({
         at,
         handle: handle=>{
