@@ -247,3 +247,16 @@ test('4.5: objects named, their points given buffers and read', ()=>{
     gl.transformFeedbackBuffer(5, 0, buffer, 0, null);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'no such object');
 });
+
+test('deleting a buffer detaches points on an unbound feedback object before name reuse', ()=>{
+    const { gl } = rig();
+    const [xfb] = gl.glCreateTransformFeedbacks(1);
+    const [buffer] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, buffer);
+    gl.transformFeedbackBuffer(xfb, 1, buffer, 8, 64);
+    gl.glDeleteBuffersARB([buffer]);
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, buffer);
+    gl.glBindTransformFeedback(GL.TRANSFORM_FEEDBACK, xfb);
+    assert.deepEqual(gl.glGetIntegeri_v(GL.TRANSFORM_FEEDBACK_BUFFER_BINDING, 1), [0]);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+});

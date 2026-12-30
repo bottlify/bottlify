@@ -21,6 +21,7 @@
 
 import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
+import { INDEXED_BUFFER_TARGETS } from './context-uniform-buffers.js';
 import { TIMEOUT_IGNORED } from './context-sync.js';
 import { TESS } from './context-tessellation.js';
 import { wholeAddress } from '../../../system/address.js';
@@ -69,6 +70,21 @@ const asDouble = (low, high)=>{
  */
 export function laterEntryPoints(h){
     const { current, call, answer, readTyped, writeQuery, guest } = h;
+
+    // Forward invalid spans for the context to diagnose without first
+    // reading an unbounded guest list.
+    /** @param {boolean} range */
+    const bindBuffers = range=>(/** @type {number[]} */ [target, first, count, list, offsets, sizes])=>
+        call(context=>{
+            target >>>= 0;
+            first >>>= 0;
+            count |= 0;
+            const read = count > 0 && first + count <= (INDEXED_BUFFER_TARGETS.get(target)?.points ?? 0)
+                && wholeAddress(list) !== 0;
+            context.glBindBuffers(target, first, count, read ? readTyped('ui', list, count) : null,
+                read && range ? { offsets: pointersAt(guest, offsets, count, guest.iptr),
+                    sizes: pointersAt(guest, sizes, count, guest.iptr) } : null);
+        });
 
     /** How many values a sampler parameter's vector form reads. @param {number} pname */
     const samplerCount = pname=>((pname >>> 0) === GL.TEXTURE_BORDER_COLOR
@@ -476,17 +492,8 @@ export function laterEntryPoints(h){
         glBindImageTextures: ([first, count, list])=>call(context=>context.glBindImageTextures(
             first >>> 0, count | 0, wholeAddress(list) !== 0 && (count | 0) > 0
                 ? readTyped('ui', list, count | 0) : null)),
-        glBindBuffersBase: ([target, first, count, list])=>call(context=>context.glBindBuffers(
-            target >>> 0, first >>> 0, count | 0, wholeAddress(list) !== 0 && (count | 0) > 0
-                ? readTyped('ui', list, count | 0) : null, null)),
-        glBindBuffersRange: ([target, first, count, list, offsets, sizes])=>call(context=>{
-            const n = Math.max(0, count | 0);
-            context.glBindBuffers(target >>> 0, first >>> 0, count | 0,
-                wholeAddress(list) !== 0 && n > 0 ? readTyped('ui', list, n) : null,
-                wholeAddress(list) !== 0 && n > 0 ? { offsets: pointersAt(guest, offsets, n,
-                    guest.iptr),
-                sizes: pointersAt(guest, sizes, n, guest.iptr) } : null);
-        }),
+        glBindBuffersBase: bindBuffers(false),
+        glBindBuffersRange: bindBuffers(true),
         glTextureBuffer: ([texture, internal, buffer])=>answer(current()?.glTextureBuffer(
             texture >>> 0, internal >>> 0, buffer >>> 0, null)),
         glTextureBufferRange: ([texture, internal, buffer, offset, size])=>answer(

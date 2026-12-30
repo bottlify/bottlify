@@ -2874,6 +2874,7 @@ export function installArrayCalls(context, kernel){
         /**
          * @param {number} target
          * @param {number} size
+                kernel.side.detachIndexedBuffer?.(name);
          * @param {number | ByteSource | ByteWindow | null} data  an address, or the bytes or a
          *     part of them
          * @param {number} usage

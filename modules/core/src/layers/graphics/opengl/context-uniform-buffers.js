@@ -10,7 +10,7 @@
  * object, or a range of one, to a numbered point of a target, from which a
  * program's uniform blocks read (UNIFORM_BUFFER, GL_ARB_uniform_buffer_object)
  * and into which transform feedback writes. A target is a row of its own
- * here (`TARGETS`): its number of points, its offset alignment and the
+ * here (`INDEXED_BUFFER_TARGETS`): its number of points, its offset alignment and the
  * queries that answer it; adding one is adding a row.
  *
  * The rules, as the specification states them:
@@ -47,26 +47,29 @@ export const UNIFORM_BUFFER_CALLS_NOT_COMPILED = Object.freeze([
  * offset, the general binding glBindBufferBase sets too, and the indexed
  * queries of a point's buffer, start and size.
  *
- * @type {ReadonlyMap<number, { points: number, alignment: number, general: number,
- *     binding: number, start: number, size: number }>}
+ * @type {ReadonlyMap<number, { points: number, limit: number, alignment: number,
+ *     alignmentQuery?: number, sizeAlignment?: number, binding: number, start: number,
+ *     size: number }>}
  */
-const TARGETS = new Map([
-    [GL.UNIFORM_BUFFER, { points: BLOCK_LIMITS.bindings, alignment: UNIFORM_BUFFER_OFFSET_ALIGNMENT,
-        general: GL.UNIFORM_BUFFER_BINDING, binding: GL.UNIFORM_BUFFER_BINDING,
-        start: GL.UNIFORM_BUFFER_START, size: GL.UNIFORM_BUFFER_SIZE }],
+export const INDEXED_BUFFER_TARGETS = new Map([
+    [GL.UNIFORM_BUFFER, { points: BLOCK_LIMITS.bindings, limit: GL.MAX_UNIFORM_BUFFER_BINDINGS,
+        alignment: UNIFORM_BUFFER_OFFSET_ALIGNMENT, alignmentQuery: GL.UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+        binding: GL.UNIFORM_BUFFER_BINDING, start: GL.UNIFORM_BUFFER_START, size: GL.UNIFORM_BUFFER_SIZE }],
     // A range's offset and size are words (OpenGL 3.0 section 2.15).
-    [GL.TRANSFORM_FEEDBACK_BUFFER, { points: FEEDBACK_LIMITS.buffers, alignment: 4,
-        general: GL.TRANSFORM_FEEDBACK_BUFFER_BINDING,
+    [GL.TRANSFORM_FEEDBACK_BUFFER, { points: FEEDBACK_LIMITS.buffers,
+        limit: GL.MAX_TRANSFORM_FEEDBACK_BUFFERS, alignment: 4, sizeAlignment: 4,
         binding: GL.TRANSFORM_FEEDBACK_BUFFER_BINDING, start: GL.TRANSFORM_FEEDBACK_BUFFER_START,
         size: GL.TRANSFORM_FEEDBACK_BUFFER_SIZE }],
     [GL.SHADER_STORAGE_BUFFER, { points: STORAGE_LIMITS.bindings,
-        alignment: STORAGE_BUFFER_OFFSET_ALIGNMENT, general: GL.SHADER_STORAGE_BUFFER_BINDING,
+        limit: GL.MAX_SHADER_STORAGE_BUFFER_BINDINGS, alignment: STORAGE_BUFFER_OFFSET_ALIGNMENT,
+        alignmentQuery: GL.SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT,
         binding: GL.SHADER_STORAGE_BUFFER_BINDING, start: GL.SHADER_STORAGE_BUFFER_START,
         size: GL.SHADER_STORAGE_BUFFER_SIZE }],
     // GL holds a counter range's offset to words (4.2 section 6.7.1).
-    [GL.ATOMIC_COUNTER_BUFFER, { points: COUNTER_LIMITS.bindings, alignment: 4,
-        general: GL.ATOMIC_COUNTER_BUFFER_BINDING, binding: GL.ATOMIC_COUNTER_BUFFER_BINDING,
-        start: GL.ATOMIC_COUNTER_BUFFER_START, size: GL.ATOMIC_COUNTER_BUFFER_SIZE }],
+    [GL.ATOMIC_COUNTER_BUFFER, { points: COUNTER_LIMITS.bindings,
+        limit: GL.MAX_ATOMIC_COUNTER_BUFFER_BINDINGS, alignment: 4,
+        binding: GL.ATOMIC_COUNTER_BUFFER_BINDING, start: GL.ATOMIC_COUNTER_BUFFER_START,
+        size: GL.ATOMIC_COUNTER_BUFFER_SIZE }],
 ]);
 
 /** The targets a shader or transform feedback writes a buffer through. */
@@ -85,7 +88,7 @@ const DEVICE_WRITES = new Set(/** @type {number[]} */ ([GL.TRANSFORM_FEEDBACK_BU
 export function installUniformBufferCalls(context, kernel){
     const { enter, setError, setValue } = kernel;
     /** @type {Map<number, (BufferBinding | null)[]>} */
-    const tables = new Map([...TARGETS].map(([target, row])=>[target,
+    const tables = new Map([...INDEXED_BUFFER_TARGETS].map(([target, row])=>[target,
         new Array(row.points).fill(null)]));
 
     /**
@@ -118,6 +121,15 @@ export function installUniformBufferCalls(context, kernel){
         {
             return;
         }
+        bindPoint(target, index, name, offset, size, true);
+    };
+
+    /**
+     * Only a single bind creates objects and updates the general binding.
+     * @param {number} target @param {number} index @param {number} name
+     * @param {number} offset @param {number | null} size @param {boolean} single
+     */
+    const bindPoint = (target, index, name, offset, size, single)=>{
         const points = tables.get(target);
         if (!points)
         {
@@ -137,9 +149,9 @@ export function installUniformBufferCalls(context, kernel){
             }
             return;
         }
-        if (put(target, points, index, name, offset, size, true))
+        if (put(target, points, index, name, offset, size, single) && single)
         {
-            setValue(/** @type {any} */ (TARGETS.get(target)).general, name);
+            setValue(/** @type {any} */ (INDEXED_BUFFER_TARGETS.get(target)).binding, name);
         }
     };
 
@@ -153,13 +165,13 @@ export function installUniformBufferCalls(context, kernel){
      * @param {boolean} made @returns {boolean}
      */
     const put = (target, points, index, name, offset, size, made)=>{
-        const row = /** @type {any} */ (TARGETS.get(target));
+        const row = /** @type {any} */ (INDEXED_BUFFER_TARGETS.get(target));
         if (index < 0 || index >= points.length)
         {
             setError(GL.INVALID_VALUE);
             return false;
         }
-        if (target === GL.TRANSFORM_FEEDBACK_BUFFER && size !== null && size % 4 !== 0)
+        if (size !== null && row.sizeAlignment && size % row.sizeAlignment !== 0)
         {
             setError(GL.INVALID_VALUE);
             return false;
@@ -204,7 +216,7 @@ export function installUniformBufferCalls(context, kernel){
     // The indexed queries, through the table the context's glGet*i_v reads.
     const indexed = /** @type {Map<number, (index: number) => ({ kind: string,
      *     values: number[] } | null)>} */ (kernel.side.indexed ??= new Map());
-    for (const [target, row] of TARGETS)
+    for (const [target, row] of INDEXED_BUFFER_TARGETS)
     {
         /** @param {(point: BufferBinding | null) => number} read */
         const query = read=>(/** @type {number} */ index)=>(index < 0 || index >= row.points
@@ -251,6 +263,7 @@ export function installUniformBufferCalls(context, kernel){
     };
 
     Object.assign(kernel.side, {
+        bindIndexedPoint: bindPoint,
         /** What each transform feedback point holds: what a capture writes into. */
         feedbackBuffers: ()=>ranges(GL.TRANSFORM_FEEDBACK_BUFFER),
         /** What each shader storage point holds (4.3). */
@@ -292,6 +305,21 @@ export function installUniformBufferCalls(context, kernel){
              * @param {(BufferBinding | null)[]} points @param {number} index
              */
             read: (points, index)=>live(GL.TRANSFORM_FEEDBACK_BUFFER, index, points),
+        },
+        /** A spare can be reused with the same name before live() runs. @param {number} name */
+        detachIndexedBuffer(name){
+            /** @param {(BufferBinding | null)[]} points */
+            const detach = points=>{
+                for (let i = 0; i < points.length; i++)
+                {
+                    if (points[i]?.name === name)
+                    {
+                        points[i] = null;
+                    }
+                }
+            };
+            tables.forEach(detach);
+            kernel.side.detachOtherFeedbackBuffers?.(detach);
         },
         /** What each uniform buffer point holds: what a block reads from. */
         uniformBuffers: drawnFrom(GL.UNIFORM_BUFFER),
