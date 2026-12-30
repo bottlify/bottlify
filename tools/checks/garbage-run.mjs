@@ -33,7 +33,9 @@ import { measureWindows, orders, sleepWindows } from './garbage-windows.mjs';
 
 const { name, what, longer } = orders(process.argv.slice(2));
 const { graphics, heard, settle, ...scene } = sceneOf(name, RATE);
-const heaps = what === 'sleeps' ? null : await sampleHeaps({ interval: INTERVAL });
+const heaps = what === 'sleeps' ? null : await sampleHeaps({ interval: INTERVAL,
+    // One out of work is let go of seconds into a run, and makes nothing by then.
+    mayEnd: thread=>kindOf(thread) === 'translator' });
 // Cellar holds a node thread by a timer of this length while it sleeps, made and cleared at
 // every wait: one that stays keeps node's queue of timer lists as it is.
 setInterval(()=>{}, 1 << 30);

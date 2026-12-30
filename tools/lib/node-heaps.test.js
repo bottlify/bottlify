@@ -133,3 +133,20 @@ test('a worker\'s answer is taken between two pieces of code, not in the midst o
         await worker.terminate();
     }
 });
+
+test('a worker said to come to its end in a window is left out of it, and is no loss', async()=>{
+    const heaps = await sampleHeaps({ interval: 256, mayEnd: name=>name === 'done' });
+    const [stays, done] = await Promise.all([open('stays'), open('done')]);
+    try
+    {
+        await heaps.begin();
+        await done.terminate();
+        await setTimeout(50);
+        assert.deepEqual((await heaps.end()).map(({ name })=>name).sort(), ['main', 'stays']);
+    }
+    finally
+    {
+        heaps.stop();
+        await stays.terminate();
+    }
+});

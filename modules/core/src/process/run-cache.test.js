@@ -12,6 +12,7 @@ import {
     openQuiet, quietBytes, deadlineOf, grainsOf, linkCarrier, openAccount,
     openKeeper, openKeeperClient, openLink, reserveFlags,
 } from '@bottlify/cellar';
+import { createDoorbell, openClient, openDoorbell } from '@bottlify/cellar';
 import { PLACE_WORDS, waitFor } from '@bottlify/cellar/advanced';
 import { fullOfFrames } from './full-of-frames.fixture.js';
 import { CACHE_CALLS, openRunCache, placedPeak } from './run-cache.js';
@@ -63,6 +64,42 @@ test('a thread joined after the index grew finds every name, the ones put before
         {
             run.close();
         }
+    });
+
+test('an owner\'s channel closed by its client is written by nobody once its room is let go of',
+    async()=>{
+        const memory = await createMemory({ memory: { hot: 64 << 20, limit: 128 << 20 },
+            threads: 8 });
+        const run = await openRunCache({ memory: memory.arena, pages: memory.pages });
+        const bell = openDoorbell(createDoorbell({ memory: memory.memory,
+            at: memory.place(64) }));
+        const { at, length } = run.across().handlers.cache.serve('scratch');
+        openClient(new Uint8Array(memory.memory.buffer, at, length)).close();
+        while (run.figures().served > 0)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+        const room = new Uint8Array(memory.memory.buffer, at, 256);
+        const was = room.slice();
+        /** @type {Set<number>} */
+        const written = new Set();
+        const real = Atomics.wait;
+        // Looked at as this thread goes to sleep: it said there where it sleeps.
+        Atomics.wait = /** @type {any} */ ((/** @type {[any, number, any, number?]} */ ...args)=>{
+            room.forEach((byte, k)=>byte !== was[k] && written.add(k));
+            return real(...args);
+        });
+        try
+        {
+            bell.wait(bell.seen(), 20, 0);
+        }
+        finally
+        {
+            Atomics.wait = real;
+            run.close();
+            memory.close();
+        }
+        assert.deepEqual([...written], []);
     });
 
 test('the figures weigh each space on its own: its bodies, those in memory, the blocks they take',

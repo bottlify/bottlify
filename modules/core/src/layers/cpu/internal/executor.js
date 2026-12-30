@@ -21,7 +21,7 @@
 
 import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, WORK_WORDS, Word, framesPrefix, lookFor,
     signalStopped, stampUs } from './executor-channel.js';
-import { createDoorbell, frameName, openDoorbell, openWords, serveWhileWaiting }
+import { ThreadRunsOn, createDoorbell, frameName, openDoorbell, openWords, serveWhileWaiting }
     from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
@@ -326,7 +326,14 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             account.lost(`executor ${index} did not leave the run, and is ended: ${left}`);
         }
         workerEnded ??= left === null ? worker.terminate().then(()=>storeAsks.end())
-            : byForce(run.end(worker.raw).catch(()=>worker.terminate()));
+            : byForce(run.end(worker.raw).catch(e=>{
+                // Not gone: its rooms are its own, and none is given.
+                if (e instanceof ThreadRunsOn)
+                {
+                    throw e;
+                }
+                return worker.terminate();
+            }));
         await workerEnded;
     };
     /**
@@ -614,11 +621,22 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         await built.promise;
     }
     catch (e){
-        await endWorker(!ready);
-        run.give(statePlaced.at);
-        host.giveRoomOf?.(index);
-        throw new Error(`executor ${index}: ${failed ?? /** @type {any} */ (e)?.message ?? e}`,
-            { cause: e });
+        // Its rooms stay taken where its thread runs on, and why it failed is said all the same.
+        const runsOn = await endWorker(!ready).then(()=>false, over=>{
+            if (over instanceof ThreadRunsOn)
+            {
+                account.lost(`executor ${index}: ${over.message}`);
+                return true;
+            }
+            throw over;
+        });
+        if (!runsOn)
+        {
+            run.give(statePlaced.at);
+            host.giveRoomOf?.(index);
+        }
+        throw Object.assign(new Error(`executor ${index}: ${failed ?? /** @type {any} */ (e)?.message ?? e}`,
+            { cause: e }), { runsOn });
     }
 
     /**
@@ -895,7 +913,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         },
         /**
          * Ends the executor; resolved once its worker can no longer touch the
-         * process's memory, which a later process may then be given.
+         * process's memory, which a later process may then be given. Rejected with Cellar's
+         * `ThreadRunsOn` where its thread did not stop: nothing it had is given.
          * @returns {Promise<void>}
          */
         close(){

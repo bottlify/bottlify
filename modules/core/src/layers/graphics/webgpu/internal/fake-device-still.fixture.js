@@ -62,6 +62,14 @@ function overlaps(a, b){
         && itsLayer < layer + (one.arrayLayerCount ?? layers - layer);
 }
 
+/** What of its texture a view is, for a refusal to say. @param {any} view */
+function partOf({ texture, viewDescriptor = NO_DESCRIPTOR }){
+    const level = viewDescriptor.baseMipLevel ?? 0;
+    const levels = viewDescriptor.mipLevelCount ?? (texture.descriptor?.mipLevelCount ?? 1) - level;
+    return `${viewDescriptor.aspect ?? 'all'} of ${levels} level${levels === 1 ? '' : 's'} from ${
+        level}, layer ${viewDescriptor.baseArrayLayer ?? 0}, ${texture.descriptor?.format}`;
+}
+
 /** A list emptied and filled again in the room it has: an array's own `length = 0` lets go of
  * its room, and each frame made it anew. */
 class Kept {
@@ -208,7 +216,9 @@ export class PassRules {
                 {
                     return `[Texture "${resource.texture.descriptor?.label ?? ''}"] usage`
                         + ' (TextureBinding|RenderAttachment) includes writable usage and another'
-                        + ' usage in the same synchronization scope.';
+                        + ' usage in the same synchronization scope.'
+                        + ` Drawn into: ${partOf(view)}; read at ${entries[e].binding}: ${
+                            partOf(resource)}.`;
                 }
             }
         }

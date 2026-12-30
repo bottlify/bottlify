@@ -9,7 +9,7 @@ import { packStretch, stretchRecorder } from './internal/stretch.js';
 import { DEFAULT_INITIAL_STACK, DEFAULT_THUNK_BASE, defaultMemorySize,
     DEFAULT_THUNK_CAPACITY, MAX_EXECUTORS, processorsFor } from './machine.js';
 import { placeTsc } from './internal/tsc.js';
-import { mayWait, openAccount } from '@bottlify/cellar';
+import { ThreadRunsOn, mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
 import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/executor.js';
 import { WORK_WORDS, Word } from './internal/executor-channel.js';
@@ -585,6 +585,7 @@ export function createCpuModule(){
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
              *          ranAtOnce: number,
              *          closing: Map<number, Promise<void>>, retiredClosed: number,
+             *          runsOn: boolean,
              *          workClosed: Map<number, number>,
              *          opened: { index: number, asked: number, open: number }[],
              *          closedIdle: number,
@@ -624,6 +625,8 @@ export function createCpuModule(){
                 // How many were closed while idle, and what they retired, still the process's.
                 closedIdle: 0,
                 retiredClosed: 0,
+                // Whether a thread of an executor ran on after it was ended: it may write yet.
+                runsOn: false,
                 workClosed: new Map(),
                 // The timer that closes idle executors, while any is open.
                 bell: null,
@@ -994,6 +997,7 @@ export function createCpuModule(){
                     return undefined;
                 }, (/** @type {any} */ error)=>{
                     state.opening.delete(index);
+                    state.runsOn ||= error?.runsOn === true;
                     if (error?.code === NO_EXECUTOR_ROOM)
                     {
                         state.roomlessUntil = performance.now() + ROOMLESS_MS;
@@ -1058,6 +1062,7 @@ export function createCpuModule(){
                 }, (/** @type {any} */ error)=>{
                     // Its worker may still reach the memory: its place is not used again.
                     state.unopened.add(index);
+                    state.runsOn ||= error instanceof ThreadRunsOn;
                     log.warn('cpu', `executor ${index} did not close: ${error?.message ?? error}`);
                 }).finally(()=>state.closing.delete(index)));
             };
@@ -2836,10 +2841,26 @@ export function createCpuModule(){
                 // Every executor's worker gone before the machine is. One still
                 // opening closes itself once open.
                 current.openExecutor = null;
-                await Promise.allSettled([...current.opening.values(),
+                const opened = await Promise.allSettled([...current.opening.values(),
                     ...current.closing.values()]);
-                await Promise.all([...current.remotes, ...current.lostRemotes]
-                    .map(remote=>remote.close()));
+                const closes = await Promise.allSettled([...current.remotes,
+                    ...current.lostRemotes].map(remote=>remote.close()));
+                /** An executor whose thread runs on writes the process's memory: none is given. */
+                let runsOn = current.runsOn || opened.some(one=>one.status === 'rejected'
+                    && one.reason instanceof ThreadRunsOn);
+                for (const close of closes)
+                {
+                    if (close.status === 'fulfilled')
+                    {
+                        continue;
+                    }
+                    if (!(close.reason instanceof ThreadRunsOn))
+                    {
+                        throw close.reason;
+                    }
+                    runsOn = true;
+                    current.loss(`the process's memory stays taken: ${close.reason.message}`);
+                }
                 for (const remote of current.remotes)
                 {
                     current.closedRows.set(remote.index,
@@ -2848,15 +2869,18 @@ export function createCpuModule(){
                 current.remotes = [];
                 current.lostRemotes = [];
                 // The RAM's frames it held go back to the run's account, its executors gone.
-                current.contexts.close();
-                if (current.host)
+                if (!runsOn)
                 {
-                    current.host.giveBackAll();
-                    await spaceEnded(current.host, current.loss);
-                }
-                for (const { run, at } of current.placed.splice(0))
-                {
-                    run.give(at);
+                    current.contexts.close();
+                    if (current.host)
+                    {
+                        current.host.giveBackAll();
+                        await spaceEnded(current.host, current.loss);
+                    }
+                    for (const { run, at } of current.placed.splice(0))
+                    {
+                        run.give(at);
+                    }
                 }
                 current.bell = null;
                 current.host = null;

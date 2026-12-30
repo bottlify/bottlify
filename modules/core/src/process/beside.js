@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { serveWhileWaiting } from '@bottlify/cellar';
+import { ThreadRunsOn, serveWhileWaiting } from '@bottlify/cellar';
 import { CapturedProgram } from './image-resources.js';
 import { memoryRefused } from './memories.js';
 import { FIRST_PROCESS_ID } from './process-layout.js';
@@ -653,6 +653,7 @@ export function processesBeside(deps){
             // took the rest with it left the worker standing - its machine and
             // its memory - for the rest of the run.
             // The worker goes first.
+            let runsOn = false;
             await teardown([
                 // Listed no longer before it stops answering: a report asked of
                 // the first process standing never meets a worker going down.
@@ -666,9 +667,21 @@ export function processesBeside(deps){
                 ()=>held.client?.forget(),
                 // Ended and said gone in the run's memory, its link closed, where it was
                 // attached; its attach ended it otherwise.
-                ()=>(held.attached ? options.run.end(held.worker?.raw) : held.worker?.terminate()),
+                async()=>{
+                    try
+                    {
+                        // cold: once, as the process goes
+                        await (held.attached ? options.run.end(held.worker?.raw)
+                            : held.worker?.terminate());
+                    }
+                    catch (e){
+                        runsOn = e instanceof ThreadRunsOn;
+                        throw e;
+                    }
+                },
                 // Its memory, where it had not ended its space itself.
-                ()=>outlived.end(),
+                // Nothing of a thread that writes there yet.
+                ()=>(runsOn ? undefined : outlived.end()),
                 // A worker ended without saying so: what it held goes with it.
                 ()=>{
                     if (held.holder !== undefined)
@@ -712,7 +725,7 @@ export function processesBeside(deps){
                 },
                 // Once its link answers no more: an owner it did not let go of
                 // goes with it, said as a tail.
-                ()=>cacheAcross.end(),
+                ()=>(runsOn ? undefined : cacheAcross.end()),
                 // Its worker gone, the sound slots it left open are closed by the
                 // output's maker, which runs here.
                 ()=>current()?.audio?.settle?.(),

@@ -29,7 +29,8 @@ import { copyLight } from '../d3d8/state-values.js';
 import { D3DRS } from './constants.js';
 import { MAX_STREAMS } from './declaration.js';
 import { IDENTITY } from '../d3d8/matrix.js';
-import { captureInto } from '../d3d8/stateblock.js';
+import { BlockResources, captureInto } from '../d3d8/stateblock.js';
+import { rebound } from './resources.js';
 import { D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY } from './samplerstates.js';
 
 /** D3DSTATEBLOCKTYPE. */
@@ -85,13 +86,15 @@ const VERTEX_SAMPLER_FIRST = 257;
 const VERTEX_SAMPLER_COUNT = 4;
 
 /**
- * @typedef {Object} StateBlockRecord
+ * @typedef {Record9 & RecordStates} StateBlockRecord
+ */
+/**
+ * @typedef {Object} RecordStates
  *     Everything a block can hold. A map with no entry, or a field left
  *     undefined, is a state the block does not hold and Apply leaves alone.
  * @property {Map<number, number>} renderStates
  * @property {Map<number, number>} stageStates    Keyed by (stage << 8) | type.
  * @property {Map<number, number>} samplerStates  Keyed by (sampler << 8) | type, in D3DSAMP.
- * @property {Map<number, any>} textures           Per stage; null means "nothing bound".
  * @property {Map<number, Float32Array>} transforms
  * @property {Map<number, { light: any, enabled: boolean }>} lights
  * @property {Map<number, Float32Array>} vertexConstantsF   Per register, four floats.
@@ -100,26 +103,70 @@ const VERTEX_SAMPLER_COUNT = 4;
  * @property {Map<number, Float32Array>} pixelConstantsF
  * @property {Map<number, Int32Array>} pixelConstantsI
  * @property {Map<number, number>} pixelConstantsB
- * @property {Map<number, { buffer: any, offset: number, stride: number }>} streams
  * @property {Map<number, number>} streamFrequencies
  * @property {Map<number, Float32Array>} clipPlanes
  * @property {any} [material]
  * @property {any} [viewport]
  * @property {any} [scissor]
- * @property {{ declaration: any, fvf: number }} [vertexDeclaration]
- * @property {any} [vertexShader]       null when the block holds "no shader".
- * @property {any} [pixelShader]
- * @property {any} [indices]
  * @property {number} [nPatchMode]
  */
 
+/** Direct3D 9's resources, each undefined where the block does not name it and null for none. */
+class Record9 extends BlockResources {
+    /** @type {any} */
+    #indices;
+    /** @type {any} */
+    #vertexShader;
+    /** @type {any} */
+    #pixelShader;
+    /** @type {{ declaration: any, fvf: number } | undefined} */
+    #declaration;
+
+    get indices(){
+        return this.#indices;
+    }
+
+    set indices(value){
+        this.#indices = rebound(this.#indices, value);
+    }
+
+    get vertexShader(){
+        return this.#vertexShader;
+    }
+
+    set vertexShader(value){
+        this.#vertexShader = rebound(this.#vertexShader, value);
+    }
+
+    get pixelShader(){
+        return this.#pixelShader;
+    }
+
+    set pixelShader(value){
+        this.#pixelShader = rebound(this.#pixelShader, value);
+    }
+
+    get vertexDeclaration(){
+        return this.#declaration;
+    }
+
+    set vertexDeclaration(value){
+        rebound(this.#declaration?.declaration, value?.declaration);
+        this.#declaration = value;
+    }
+
+    letGo(){
+        super.letGo();
+        this.indices = this.vertexShader = this.pixelShader = this.vertexDeclaration = undefined;
+    }
+}
+
 /** @returns {StateBlockRecord} a record holding nothing yet */
 export function emptyRecord(){
-    return {
+    return Object.assign(new Record9(), {
         renderStates: new Map(),
         stageStates: new Map(),
         samplerStates: new Map(),
-        textures: new Map(),
         transforms: new Map(),
         lights: new Map(),
         vertexConstantsF: new Map(),
@@ -128,10 +175,9 @@ export function emptyRecord(){
         pixelConstantsF: new Map(),
         pixelConstantsI: new Map(),
         pixelConstantsB: new Map(),
-        streams: new Map(),
         streamFrequencies: new Map(),
         clipPlanes: new Map(),
-    };
+    });
 }
 
 /**
@@ -341,10 +387,7 @@ export function captureRecord(record, view, options = {}){
         record.samplerStates.set(key,
             view.stageStates(key >>> 8).get(SAMPLER_STATE_KEY[key & 0xff]) ?? 0);
     }
-    for (const stage of record.textures.keys())
-    {
-        record.textures.set(stage, view.textures.get(stage) ?? null);
-    }
+    record.captureTextures(view.textures);
     for (const type of record.transforms.keys())
     {
         captureInto(record.transforms, type, view.transforms.get(type) ?? IDENTITY,
