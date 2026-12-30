@@ -663,8 +663,6 @@ export function processesBeside(deps){
                 ()=>built.settle(),
                 // No word of its memory is written from here on: its frames go with it.
                 ()=>windowsAcross.forEach(id=>system.windows?.unmirror(id)),
-                // A root may still have the last batch of its process in use.
-                ()=>held.client?.forget(),
                 // Ended and said gone in the run's memory, its link closed, where it was
                 // attached; its attach ended it otherwise.
                 async()=>{
@@ -678,6 +676,10 @@ export function processesBeside(deps){
                         throw e;
                     }
                 },
+                // The graphics worker lets go of its roots only now: it gives back their rings and
+                // what was lent there, which this thread wrote till it ended. Before its memory: a
+                // root may still have the last batch in use.
+                ()=>(runsOn ? undefined : held.client?.forget()),
                 // Its memory, where it had not ended its space itself.
                 // Nothing of a thread that writes there yet.
                 ()=>(runsOn ? undefined : outlived.end()),
@@ -728,8 +730,8 @@ export function processesBeside(deps){
                 // Its worker gone, the sound slots it left open are closed by the
                 // output's maker, which runs here.
                 ()=>current()?.audio?.settle?.(),
-                ()=>held.shown?.dispose(),
-                ()=>held.client?.release(),
+                ()=>(runsOn ? undefined : held.shown?.dispose()),
+                ()=>(runsOn ? undefined : held.client?.release()),
                 ()=>presenter?.forget?.(request.id),
             ], e=>events.emit('error', { reason: 'teardown', error: e }));
         }
