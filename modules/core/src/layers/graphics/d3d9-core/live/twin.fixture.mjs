@@ -5,7 +5,6 @@
  */
 
 import { readFileSync } from 'node:fs';
-
 import { createProbeSync } from '../adapter.mjs';
 import { playRust } from './root.mjs';
 
@@ -47,13 +46,6 @@ const told = status=>{
             ?? `a draw refused ${JSON.stringify(status.refusedDraw)}`}`);
     }
 };
-
-/**
- * Why a gate counts them of this device: it writes its indices to the queue at the submit, after
- * the draws of them are encoded, over which Safari 26 loses the frame's draws. The count goes, and
- * the allowance with it, once a submit's uploads come before its passes (`roadmap/gpu-buffers.md`).
- */
-export const LATE_INDICES = 'the indices written late go with their allowance';
 
 /** A draw's triangles, each from its least vertex on: a fan's are listed another way by each. */
 const triangles = (/** @type {string[]} */ vertices)=>{

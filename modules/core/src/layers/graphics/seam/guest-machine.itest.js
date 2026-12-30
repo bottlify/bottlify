@@ -286,7 +286,7 @@ export const workerRun = ()=>createMemory({ memory: { hot: 192 << 20 } });
  *     caps?: object, traps?: string[], bits?: 32 | 64,
  *     heapOver?: typeof countedHeap, quiet?: boolean,
  *     divergence?: (api: string, detail: string, kind?: string) => void,
- *     plays?: (services: any) => any, lateIndices?: () => void }} [options]
+ *     plays?: (services: any) => any }} [options]
  *     `onDevice` is told of each device made; `gpu` has the devices draw
  *     through a backend over a recording GPU, the machine's `gpu`; `worker`
  *     has them record what they are asked, as in a graphics worker, for a
@@ -300,15 +300,14 @@ export const workerRun = ()=>createMemory({ memory: { hot: 192 << 20 } });
  *     pointer apart; `heapOver` the heap the graphics layer holds, `countedHeap` for none;
  *     `quiet` a recording GPU that keeps nothing it was asked; `divergence` told what the seam
  *     says it did not do; `plays` makes the twin of `worker` in place of the version's own
- *     device; `lateIndices` is told of an index buffer written after a draw of it is encoded
+ *     device
  */
 export function machine(version, guestCode, options = {}){
     // Drawn by a graphics worker, the process lies in a space over a run's memory, as a
     // process does: what the device hands its twin is lent there and read in place.
     /** @type {(device: any) => void} */
     const onDevice = options.onDevice ?? (()=>{});
-    const gpu = options.gpu ? createFakeDevice({ ...options.quiet ? { quiet: true } : {},
-        ...options.lateIndices ? { lateIndices: options.lateIndices } : {} }) : null;
+    const gpu = options.gpu ? createFakeDevice(options.quiet ? { quiet: true } : {}) : null;
     const space = options.worker ?? null;
     const { host, memory, vtables, word, readBytes, writeBytes, readU32, writeU32, allocate: place,
         allocateCode, call: callThrough, isTrap } = callMachine({ bits: options.bits, space });

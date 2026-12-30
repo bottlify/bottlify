@@ -160,6 +160,8 @@ const SHADER: &[u8] = concat!(
 const WORDS: usize = 512 * 1024;
 const MAX_INPUT: usize = WORDS / 2;
 const MAX_OPS: usize = 4096;
+/// A program's passes over one scene take turns between a few states.
+const KEPT_BLOCKS: usize = 8;
 const INVALID: i32 = -1;
 const UNSUPPORTED: i32 = -2;
 const FULL: i32 = -3;
@@ -622,6 +624,8 @@ struct Batch<'a> {
     state: State,
     uniform: Option<usize>,
     uniform_points: bool,
+    /// The last uniform blocks of each kind (globals, VS, PS): where, and their words.
+    last: [[(usize, usize); KEPT_BLOCKS]; 3],
     has_draw: bool,
     upload_from: usize,
     split: bool,
@@ -781,6 +785,7 @@ impl Batch<'_> {
         self.upload_from = WORDS;
         self.has_draw = false;
         self.uniform = None;
+        self.last = [[(0, 0); KEPT_BLOCKS]; 3];
         self.stages.vs.offset = None;
         self.stages.ps.offset = None;
     }
@@ -801,6 +806,26 @@ impl Batch<'_> {
         self.upload_from = self.upload_from.min(start);
         self.cursor = start + count;
         Ok(start)
+    }
+    // The uniform block just filled, or one of the last of its kind where that
+    // has the same bits: a state set to what it was, or in turns with others.
+    // `before` is where the room was before the block.
+    fn settled(&mut self, kind: usize, before: usize, start: usize) -> usize {
+        let words = self.cursor - start;
+        let at = start - self.base;
+        let kept = &mut self.last[kind];
+        let same = kept.iter().position(|&(last, size)| size == words
+            && self.tail[last - self.base..][..words] == self.tail[at..at + words]);
+        let place = same.unwrap_or(KEPT_BLOCKS - 1);
+        let block = if same.is_some() {
+            self.cursor = before;
+            kept[place]
+        } else {
+            (start, words)
+        };
+        kept.copy_within(..place, 1);
+        kept[0] = block;
+        block.0
     }
     fn push(&mut self, op: Op) -> Checked<()> {
         *self.ops.get_mut(self.len).ok_or(FULL)? = op;
@@ -887,8 +912,11 @@ impl Batch<'_> {
         } else {
             24
         };
+        let before = self.cursor;
         let start = self.reserve(size, 64)?;
         let at = start - self.base;
+        // A word the draw has no use for is zero, or equal blocks differ in it.
+        self.tail[at..at + size].fill(0);
         let [world, view, projection] = self.state.transforms;
         if clip != 0 {
             let offset = at + fixed::COMBINERS;
@@ -1101,6 +1129,7 @@ impl Batch<'_> {
             // Coordinate generation observes this even when lighting is off.
             self.tail[at + 23] |= ((self.numeric.render[NORMALIZENORMALS as usize] != 0) as u32) << 4;
         }
+        let start = self.settled(0, before, start);
         self.uniform = Some(start * 4);
         Ok(start * 4)
     }
@@ -1115,6 +1144,7 @@ impl Batch<'_> {
             let clip = self.clip_mask();
             let registers = words + 8 + stages::aux_words(aux);
             let size = registers + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
+            let before = self.cursor;
             let at = self.reserve(size, 64)?;
             let pos = at - self.base;
             self.stages.upload_vertex(&mut self.tail[pos..pos + words]);
@@ -1135,6 +1165,7 @@ impl Batch<'_> {
             if clip != 0 {
                 self.fixed.clip_planes(&mut self.tail[pos + registers..pos + size], clip, None);
             }
+            let at = self.settled(1, before, at);
             self.stages.vs.offset = Some(at * 4);
             at * 4
         };
@@ -1152,6 +1183,7 @@ impl Batch<'_> {
             let bumps = stages::bump_count(aux);
             let registers = words + 4 + stages::aux_words(aux) + 8 * bumps;
             let size = registers + 8 * self.state.bindings.fog as usize;
+            let before = self.cursor;
             let at = self.reserve(size, 64)?;
             let pos = at - self.base;
             self.tail[pos..pos + words].copy_from_slice(&self.stages.ps.words[..words]);
@@ -1212,6 +1244,7 @@ impl Batch<'_> {
                     &[16, 8, 0, 24].map(|i| (((rgb >> i) & 255u32) as f32 / 255.0).to_bits()),
                 );
             }
+            let at = self.settled(2, before, at);
             self.stages.ps.offset = Some(at * 4);
             at * 4
         };
@@ -1323,12 +1356,24 @@ impl Batch<'_> {
         let widen = !list && topology & 1 != 0 && format == 1 && reach > 65535
             && (0..vertices).any(|i| index_at(i) == 65535);
         let indices = if list { 3 * n } else if widen { vertices } else { 0 };
-        self.make_room(1, Self::UNIFORM_ROOM + self.stages.vs.used.saturating_sub(256) * 4 + indices);
-        if external == 0 || (indexed && !list && !widen) {
-            self.upload_from = self.upload_from.min(args_at + args);
-        }
-        let vertex = if external != 0 { 0 } else { (args_at + args + index_words) * 4 };
-        let mut index = if indexed { (args_at + args) * 4 } else { 0 };
+        // Among other calls the data goes beside the uniforms: sent from where
+        // it lies, it would take the calls after it along.
+        let moved = external == 0 && !standalone;
+        self.make_room(1, Self::UNIFORM_ROOM + self.stages.vs.used.saturating_sub(256) * 4 + indices
+            + if moved { data.len() } else { 0 });
+        let at = if moved {
+            let start = self.reserve(data.len(), 1)?;
+            let to = start - self.base;
+            self.tail[to..to + data.len()].copy_from_slice(data);
+            start
+        } else {
+            if external == 0 || (indexed && !list && !widen) {
+                self.upload_from = self.upload_from.min(args_at + args);
+            }
+            args_at + args
+        };
+        let vertex = if external != 0 { 0 } else { (at + index_words) * 4 };
+        let mut index = if indexed { at * 4 } else { 0 };
         let mut count = vertices;
         if list {
             count = n * 3;
@@ -2422,6 +2467,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool, external: 
         state: DEVICE,
         uniform: None,
         uniform_points: false,
+        last: [[(0, 0); KEPT_BLOCKS]; 3],
         has_draw: false,
         upload_from: WORDS,
         split: false,

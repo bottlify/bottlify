@@ -5570,9 +5570,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return D3DERR_INVALIDCALL;
         }
         let hr = validateShader(tokens, kind, supported);
-        const extended = hr !== D3D_OK && kind === SHADER_KIND.VERTEX
+        const moreFloats = hr !== D3D_OK && kind === SHADER_KIND.VERTEX
             && services.extendedVertexFloats && (softwareVertexProcessing || mixedVertexProcessing);
-        if (extended) hr = validateShader(tokens, kind, supported, true);
+        if (moreFloats)
+        {
+            hr = validateShader(tokens, kind, supported, true);
+        }
         if (hr !== D3D_OK)
         {
             const version = versionOf(tokens[0]);
@@ -5599,7 +5602,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         shadersMade[kind === SHADER_KIND.PIXEL ? 'pixel' : 'vertex']++;
         out.shader = createShader({ kind, tokens, count: explicitCount() });
-        if (extended && mixedVertexProcessing) out.shader.mixedSoftware = true;
+        if (moreFloats && mixedVertexProcessing) out.shader.mixedSoftware = true;
         return D3D_OK;
     };
 

@@ -19,7 +19,7 @@ import {
     D3D8, D3D9, D3DFMT_A8R8G8B8, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun,
 } from './guest-machine.itest.js';
 import { gpuReads, idle } from './frames-contract.itest.js';
-import { LATE_INDICES, bytesDrawn, rustTwin } from '../d3d9-core/live/twin.fixture.js';
+import { bytesDrawn, rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
 
 /** @typedef {import('./guest-machine.itest.js').Call} Call */
 /** @typedef {[step: string, buffer: number]} Step */
@@ -73,11 +73,10 @@ const ORDERS = {
 
 /**
  * @param {import('./guest-machine.itest.js').Version} version @param {Step[]} steps
- * @param {Kind} kind @param {{ guest: boolean, worker?: boolean, plays?: any,
- *     lateIndices?: () => void }} how
+ * @param {Kind} kind @param {{ guest: boolean, worker?: boolean, plays?: any }} how
  */
 async function played(version, steps, { is: kind, usage, pool, flags },
-    { guest, worker, plays, lateIndices })
+    { guest, worker, plays })
 {
     const [textured, indexed] = [kind === 'texture', kind === 'indices'];
     /** @type {string[]} */
@@ -85,7 +84,7 @@ async function played(version, steps, { is: kind, usage, pool, flags },
     /** @type {any} */
     let device = null;
     const m = machine(version, guest, { gpu: true, worker: worker ? await workerRun() : null,
-        plays, lateIndices,
+        plays,
         onDevice: made=>{
             device = made;
         },
@@ -255,10 +254,6 @@ for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D
 {
     for (const { where, worker, plays } of version === D3D9 ? [...SIDES, RUST] : SIDES)
     {
-        let written = 0;
-        const lateIndices = plays && (()=>{
-            written++;
-        });
         /** @param {(late: boolean) => Step[] | null} stepsOf  null where a kind
          *     cannot be asked it @param {string} said */
         const same = async(stepsOf, said)=>{
@@ -271,8 +266,7 @@ for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D
                     continue;
                 }
                 const host = await played(version, steps, kind, { guest: false });
-                const guest = await played(version, steps, kind, { guest: true, worker, plays,
-                    lateIndices });
+                const guest = await played(version, steps, kind, { guest: true, worker, plays });
                 const what = `${said}, kind ${KINDS.indexOf(kind)}: ${
                     steps.map(one=>one.join('')).join(' ')}`;
                 assert.deepEqual(guest.lost, [], what);
@@ -301,7 +295,6 @@ for (const [name, version] of /** @type {[string, typeof D3D9][]} */ ([['8', D3D
                     drawn += await same(late=>drawnFrom(seed, late), `seed ${seed}`);
                 }
                 assert.ok(drawn >= 200, `${drawn} draws compared`);
-                assert.equal(written > 0, plays !== undefined, LATE_INDICES);
             });
     }
 }

@@ -1066,6 +1066,19 @@ export function streaming(seed, steps, nine){
 }
 
 /**
+ * What a run handed the browser's queue: how many submits, and the bytes of its writes.
+ *
+ * @param {any} gpu
+ */
+function sentBy(gpu){
+    /** @param {string} op */
+    const of = op=>gpu.calls.filter((/** @type {any} */ call)=>call.op === op);
+    return { submits: of('submit').length, writes: of('writeBuffer').length,
+        bytes: of('writeBuffer').reduce((/** @type {number} */ sum, /** @type {any} */ call)=>
+            sum + call.size, 0) };
+}
+
+/**
  * The program run on one machine: its answers, what it read back, what the
  * GPU was given, and which calls the guest code took.
  *
@@ -1075,16 +1088,15 @@ export function streaming(seed, steps, nine){
  * @param {32 | 64} [bits]  the process's width (`machine`)
  * @param {boolean} [drained]  the rings played after every third call, as between turns
  * @param {((services: any) => any) | undefined} [plays]  the twin, where not the version's own
- * @param {(() => void) | undefined} [lateIndices]  see `machine`
  */
 export async function play(version, guestCode, steps, worker = false, bits = 32, drained = false,
-    plays = undefined, lateIndices = undefined)
+    plays = undefined)
 {
     const calls = callsOf(version);
     // Clip planes, which a Direct3D 9 device has none of until it is told it
     // has: its guest code takes a plane only below the count.
     const m = machine(version, guestCode, { gpu: true, worker: worker ? await workerRun() : null,
-        caps: { maxUserClipPlanes: 6 }, bits, plays, lateIndices });
+        caps: { maxUserClipPlanes: 6 }, bits, plays });
     /** Where a D3DLOCKED_RECT's or D3DLOCKED_BOX's pBits is: past the pitch, a pointer's width. */
     const BITS = OUT + m.word;
     const gpu = gpuReads(m.gpu);
@@ -1620,7 +1632,7 @@ export async function play(version, guestCode, steps, worker = false, bits = 32,
     run(calls.device('EndScene'));
     run(calls.present);
     await idle(m.gpu);
-    return { answers, gpu, inGuest, done, moves, intoKept, heldAcross, drains,
+    return { answers, sent: sentBy(m.gpu), gpu, inGuest, done, moves, intoKept, heldAcross, drains,
         storages: Object.fromEntries([...storages].map(([on, set])=>[on, set.size])),
         guestSlots: m.guestSlots() };
 }

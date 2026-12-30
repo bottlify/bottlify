@@ -98,11 +98,16 @@ export function frontImages(device, stats){
         forget(null);
         for (const owner of extra.keys()) forget(owner);
     }
+    /** Whether a write to this surface leaves what is on the screen behind. */
+    function shows(target){
+        return pinned.has(target?.gpu);
+    }
+    /** Whether it did, by a kept copy or by another image under the surface. */
     function writing(target, discard, commands){
-        if (!pinned.size || !target) return;
+        if (!pinned.size || !target) return false;
         const source = target.gpu;
         const frame = pinned.get(source);
-        if (!frame) return;
+        if (!frame) return false;
         const pair = storage(frame.owner, source);
         if (discard)
         {
@@ -119,16 +124,17 @@ export function frontImages(device, stats){
         else
         {
             // A draw, subrectangle or upload still needs old texels.
-            commands().copyTextureToTexture({ texture: source }, { texture: pair.gpu },
+            commands.copyTextureToTexture({ texture: source }, { texture: pair.gpu },
                 [source.width, source.height]);
             frame.saved = pair;
             stats.frontCopies++;
         }
         pinned.delete(source);
+        return true;
     }
     function read(owner){
         const frame = owner ? extra.get(owner) : shown;
         return frame?.saved?.gpu ?? frame?.gpu;
     }
-    return { remember, forget, read, reset, writing };
+    return { remember, forget, read, reset, shows, writing };
 }

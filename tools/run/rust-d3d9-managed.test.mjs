@@ -35,8 +35,16 @@ function setup(t, batchSubmits = true){
             t.after(()=>delete globalThis[key]);
         }
     }
-    const writes = [], events = [];
-    const gpuDevice = { ...gpu.device, createSampler: services.createSampler,
+    const writes = [], events = [], staged = [];
+    const gpuDevice = { ...gpu.device, createCommandEncoder(descriptor){
+        const encoder = gpu.device.createCommandEncoder(descriptor);
+        const copy = encoder.copyBufferToTexture;
+        encoder.copyBufferToTexture = (from, to, size)=>{
+            staged.push([to.mipLevel, ...to.origin, ...size, from.buffer.bytes[from.offset]]);
+            copy(from, to, size);
+        };
+        return encoder;
+    }, createSampler: services.createSampler,
         queue: { ...gpu.queue, submit(items){
             events.push('submit');
             gpu.queue.submit(items);
@@ -74,7 +82,12 @@ function setup(t, batchSubmits = true){
     assert.deepEqual(send(draw), []);
     device.rustQueries.flush();
     events.length = 0;
-    return { send, texture, device, fill, events };
+    // What the kept commands write, once they are encoded.
+    const copied = ()=>{
+        device.rustQueries.flush();
+        return staged.splice(0);
+    };
+    return { send, texture, device, fill, events, copied };
 }
 const whole = value=>[[0, 0, 0, 0, 16, 16, 1, value], [1, 0, 0, 0, 8, 8, 1, value+1]];
 const part = value=>[[0, 6, 6, 0, 4, 4, 1, value], [1, 3, 3, 0, 2, 2, 1, value+1]];
@@ -99,10 +112,11 @@ test('direct AddDirtyRect still updates only its rectangle', t=>{
     assert.deepEqual(send(draw), []);
 });
 test('a packet may sample the old region before marking the new one', t=>{
-    const { send, texture, device, events } = setup(t);
-    assert.deepEqual(send([...draw, mark, ...draw], [texture]), part(10));
-    device.rustQueries.flush();
-    assert.deepEqual(events, ['submit', 'write', 'write', 'submit']);
+    const { send, texture, events, copied } = setup(t);
+    assert.deepEqual(send([...draw, mark, ...draw], [texture]), []);
+    assert.deepEqual(copied(), part(10));
+    // The queue's write would go ahead of the first draw.
+    assert.deepEqual(events, ['submit']);
     assert.deepEqual(send(draw), []);
 });
 
@@ -115,12 +129,12 @@ test('a rejected packet does not mark a managed mip or submit an earlier draw', 
 });
 
 test('eviction reloads a hidden mip only when it becomes visible again', t=>{
-    const { send, texture, device } = setup(t);
+    const { send, texture, device, copied } = setup(t);
     assert.equal(texture.SetLOD(1), 0);
     assert.equal(device.EvictManagedResources(), 0);
     assert.deepEqual(send(draw), whole(10).slice(1));
     assert.equal(texture.SetLOD(0), 1);
-    assert.deepEqual(send(draw), whole(10).slice(0, 1));
+    assert.deepEqual([...send(draw), ...copied()], whole(10).slice(0, 1));
     assert.deepEqual(send(draw), []);
 });
 test('eviction marks all managed faces and volumes, leaving other pools and released objects alone', ()=>{

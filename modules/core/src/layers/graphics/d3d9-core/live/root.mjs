@@ -320,18 +320,14 @@ export function rustFactory(services, create, notify, replayed = false){
                 };
             }
             installBlocks();
-            // The implicit chain already calls device.Present. Additional
-            // chains own independent back buffers and can present while a
-            // different render target is bound.
-            const display = (result, shown, buffer, owner = null)=>{
-                if (result !== 0)
+            // What the program drew goes in the submit of the frame that shows it.
+            const show = (id, owner)=>{
+                const ticket = frames?.recorded();
+                const frame = backend.beginFrame();
+                try
                 {
-                    return result;
-                }
-                const texture = probe.flush(buffer ? store.identify(buffer) : 0);
-                probe.rememberFront(owner, shown, texture);
-                if (shown)
-                {
+                    const texture = probe.flush(id, frame.ahead);
+                    probe.rememberFront(owner, true, texture);
                     counts.width = texture.width;
                     counts.height = texture.height;
                     let screen = screens.get(texture);
@@ -341,11 +337,31 @@ export function rustFactory(services, create, notify, replayed = false){
                             width: texture.width, height: texture.height, format: texture.format });
                         screens.set(texture, screen);
                     }
-                    const ticket = frames?.recorded();
-                    const frame = backend.beginFrame();
                     frame.present(screen);
+                }
+                finally
+                {
                     frame.end();
-                    frames?.submitted(ticket);
+                    probe.settled();
+                }
+                frames?.submitted(ticket);
+            };
+            // The implicit chain already calls device.Present. Additional
+            // chains own independent back buffers and can present while a
+            // different render target is bound.
+            const display = (result, shown, buffer, owner = null)=>{
+                if (result !== 0)
+                {
+                    return result;
+                }
+                const id = buffer ? store.identify(buffer) : 0;
+                if (shown)
+                {
+                    show(id, owner);
+                }
+                else
+                {
+                    probe.rememberFront(owner, shown, probe.flush(id));
                 }
                 if (!buffer)
                 {
@@ -367,10 +383,10 @@ export function rustFactory(services, create, notify, replayed = false){
             after(device, 'CreateAdditionalSwapChain', (_parameters, out)=>{
                 const chain = out.swapChain;
                 chain.GetFrontBufferData = into=>readFront(into, chain);
-                const show = chain.Present;
+                const presented = chain.Present;
                 chain.Present = function(shown = true){
                     const buffer = this.backBuffers[0];
-                    return display(show.call(this, shown), shown, buffer, this);
+                    return display(presented.call(this, shown), shown, buffer, this);
                 };
                 const release = chain.release;
                 chain.release = function(){

@@ -136,11 +136,12 @@ test('writes after a draw keep their order in one submission', t=>{
     run(record('DrawPrimitive', 5, 0, 2), record('EndScene'));
     assert.equal(rust.stats.submits, 0);
     rust.flush();
-    assert.equal(rust.stats.bufferWrites, 1);
-    assert.equal(rust.stats.stagedWrites, 1);
-    assert.equal(rust.stats.stagedBytes, 20);
+    // The second draw reads another buffer: no pass is cut for the write.
+    assert.equal(rust.stats.renamed, 1);
+    assert.equal(rust.stats.bufferWrites, 2);
+    assert.equal(rust.stats.stagedWrites, 0);
     assert.equal(rust.stats.draws, 2);
-    assert.equal(rust.stats.passes, 2);
+    assert.equal(rust.stats.passes, 1);
     assert.equal(rust.stats.submits, 1);
 });
 
@@ -224,7 +225,7 @@ test('an occlusion measurement starts a new pass after batched draws', async t=>
     assert.equal(rust.stats.passes, 3);
 });
 
-test('adjacent appends share a pass, but wrapping into earlier vertices orders the copy', t=>{
+test('adjacent appends share a pass, and wrapping into earlier vertices takes another buffer', t=>{
     const { rust, run, queue } = probe(t);
     const write = queue.writeBuffer;
     let append;
@@ -252,11 +253,11 @@ test('adjacent appends share a pass, but wrapping into earlier vertices orders t
     run(record('DrawPrimitive', 5, 0, 2), record('EndScene'));
     rust.flush();
     assert.equal(rust.stats.draws, 5);
-    assert.equal(rust.stats.passes, 2);
-    assert.equal(rust.stats.bufferWrites, 2);
-    assert.equal(rust.stats.bufferBytes, 320);
-    assert.equal(rust.stats.stagedWrites, 1);
-    assert.equal(rust.stats.stagedBytes, 80);
+    assert.equal(rust.stats.passes, 1);
+    assert.equal(rust.stats.renamed, 1);
+    assert.equal(rust.stats.bufferWrites, 3);
+    assert.equal(rust.stats.bufferBytes, 400);
+    assert.equal(rust.stats.stagedWrites, 0);
     const expected = new Uint8Array(240).fill(1).fill(255, 80, 160).fill(3, 160);
     assert.deepEqual(append, expected);
 });

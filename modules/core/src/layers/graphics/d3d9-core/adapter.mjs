@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { KeptCommands } from './kept-commands.mjs';
+import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
 import { passState } from './pass-adapter.mjs';
 import { frontImages } from './front-adapter.mjs';
@@ -149,6 +151,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         }
         packed.set(new Uint8Array(core.memory.buffer, ptr, bytes), dest);
     }
+    const staged = new Uint32Array(4097), renamed = new Uint32Array(4097);
     const consumed = new Uint32Array(4097), readEnd = new Uint32Array(4097);
     // Non-indexed draws read a known prefix of each stream. Later appends
     // can go before this submission if every earlier draw ends below them.
@@ -158,7 +161,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         readEnd[slot] = consumed[slot] === serial ? Math.max(readEnd[slot], high) : high;
         consumed[slot] = serial;
     }
-    let used = 0, baseOffset = 0, serial = 1, batches = 0;
+    let used = 0, baseOffset = 0, serial = 1;
     const stats = { passes: 0, programmable: 0, draws: 0, uploads: 0, bytes: 0, submits: 0,
         shaderRequests: 0, shaderCreates: 0, shaderHits: 0, liveShaders: 0,
         pipelineCreates: 0, pipelineHits: 0, liveImages: 0, textureWrites: 0,
@@ -166,21 +169,30 @@ export function createProbeSync(device, compiledModule, width, height, options =
         stretchCopies: 0, stretchDraws: 0, textureGroups: 0, textureGroupHits: 0,
         bufferWrites: 0, bufferBytes: 0, liveBuffers: 0, stagedWrites: 0, stagedBytes: 0 };
     const front = frontImages(device, stats);
-    function commands(){
-        return encoder ??= device.createCommandEncoder();
-    }
+    // Encoded at the submit, once all that its passes read is uploaded.
+    const encoder = new KeptCommands(device);
+    const ahead = new KeptCommands(device);
+    const renames = new RenamedBuffers(device, stats, ahead);
     function writing(target, discard = false){
         const current = target?.gpu === texture;
-        front.writing(target, discard, commands);
+        const kept = front.writing(target, discard, encoder);
         if (current) texture = target.gpu;
+        return kept;
+    }
+    function written(surface, discard){
+        if (front.shows(surface)) finishPass();
+        if (writing(surface, discard)) images.markRead(surface);
     }
     const drawState = passState(stats);
     const queries = queryAdapter(device, options);
     const images = imageAdapter(device, core, stats, options, texture, depth, checked, word,
-        drain, regenerate);
+        drain, regenerate, ()=>{
+            finishPass();
+            return encoder;
+        }, stageTexels);
     function makeBuffer(slot, bytes, index){
         resources[slot] = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST
-            | (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX) });
+            | GPUBufferUsage.COPY_SRC | (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX) });
         stats.liveBuffers++;
         if (input.buffer !== core.memory.buffer)
         {
@@ -234,7 +246,20 @@ export function createProbeSync(device, compiledModule, width, height, options =
         {
             writeAppends();
         }
-        if (packed && consumed[slot] === serial && offset >= readEnd[slot]
+        const unread = consumed[slot] !== serial || offset >= readEnd[slot];
+        if (unread && renamed[slot] === serial)
+        {
+            // The copy that filled this buffer has yet to run: the write
+            // follows it, ahead of every pass as well.
+            writeAppends();
+            if (used + bytes <= packed.length)
+            {
+                stage(ahead, slot, offset, ptr, bytes);
+                return;
+            }
+            drain();
+        }
+        else if (packed && unread && consumed[slot] === serial
             && used <= scratch && scratch + bytes <= packed.length)
         {
             if (!appended)
@@ -247,19 +272,17 @@ export function createProbeSync(device, compiledModule, width, height, options =
             return;
         }
         writeAppends();
-        if (consumed[slot] === serial)
+        if (consumed[slot] === serial && !rename(slot, offset, bytes))
         {
-            // A buffer consumed earlier must be updated outside the pass.
-            // Arena offsets and dirty ranges are DWORD-aligned.
-            finishPass();
-            if (packed && used + bytes <= packed.length)
+            // Past what a submit may copy: vertices are updated between two
+            // passes, indices, which no kept draw may see written, by a submit.
+            if (packed && !(resources[slot].usage & GPUBufferUsage.INDEX)
+                && used + bytes <= packed.length)
             {
-                pack(ptr, bytes, used);
+                finishPass();
+                stage(encoder, slot, offset, ptr, bytes);
+                staged[slot] = serial;
                 readEnd[slot] = 0xffffffff;
-                encoder.copyBufferToBuffer(arena, used, resources[slot], offset, bytes);
-                used += bytes;
-                stats.stagedWrites++;
-                stats.stagedBytes += bytes;
                 return;
             }
             drain();
@@ -268,16 +291,75 @@ export function createProbeSync(device, compiledModule, width, height, options =
         stats.bufferWrites++;
         stats.bufferBytes += bytes;
     }
+    // Arena offsets and dirty ranges are DWORD-aligned.
+    function stage(commands, slot, offset, ptr, bytes){
+        pack(ptr, bytes, used);
+        commands.copyBufferToBuffer(arena, used, resources[slot], offset, bytes);
+        used += bytes;
+        stats.stagedWrites++;
+        stats.stagedBytes += bytes;
+    }
+    // Texels for a level the kept draws read: a copy between two passes, its
+    // rows as wide apart as a copy takes them. Past the arena's room they have
+    // a buffer of their own: a run being drawn has its offsets in the arena,
+    // so nothing is submitted here.
+    function stageTexels(to, source, layout, size, rowBytes, rows){
+        const row = (rowBytes + 255) & ~255, layers = size[2] ?? 1, bytes = row * rows * layers;
+        const fits = packed && ((used + 255) & ~255) + bytes <= packed.length;
+        const own = fits ? null : device.createBuffer({ label: 'texels', size: bytes,
+            usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
+        const at = own ? 0 : (used + 255) & ~255;
+        if (!own) writeAppends();
+        const room = own ? new Uint8Array(own.getMappedRange()) : /** @type {Uint8Array} */ (packed);
+        for (let z = 0; z < layers; z++)
+        {
+            for (let y = 0; y < rows; y++)
+            {
+                const from = (layout.offset ?? 0)
+                    + (z * (layout.rowsPerImage ?? rows) + y) * layout.bytesPerRow;
+                room.set(source.subarray(from, from + rowBytes), at + (z * rows + y) * row);
+            }
+        }
+        if (own)
+        {
+            own.unmap();
+            renames.spend(own);
+        }
+        else
+        {
+            used = at + bytes;
+        }
+        finishPass();
+        encoder.copyBufferToTexture({ buffer: own ?? arena, offset: at, bytesPerRow: row,
+            rowsPerImage: rows }, { ...to, origin: [...to.origin] }, [...size]);
+        stats.stagedWrites++;
+        stats.stagedBytes += bytes;
+    }
+    // A buffer updated between two passes is copied from no more: the copy
+    // runs ahead of them.
+    function rename(slot, offset, bytes){
+        const next = staged[slot] === serial ? null
+            : renames.rename(resources[slot], offset, bytes);
+        if (!next) return false;
+        renamed[slot] = bytes < next.size ? serial : 0;
+        resources[slot] = next;
+        consumed[slot] = 0;
+        return true;
+    }
     function dropBuffer(slot){
         if (consumed[slot] === serial)
         {
-            drain();
+            consumed[slot] = renamed[slot] = 0;
+            renames.retire(resources[slot]);
         }
-        resources[slot].destroy();
+        else
+        {
+            resources[slot].destroy();
+        }
         resources[slot] = null;
         stats.liveBuffers--;
     }
-    let encoder, pass, passDraws = 0;
+    let pass, passDraws = 0;
     const paired = new WeakMap();
     function cacheFor(vs, ps){
         let byPixel = paired.get(vs);
@@ -574,7 +656,6 @@ export function createProbeSync(device, compiledModule, width, height, options =
     // share one copy. Keep the original group's entries immutable.
     function depthSnapshot(z, sampled){
         finishPass();
-        encoder ??= device.createCommandEncoder();
         const w = Math.max(1, z.gpu.width >> z.level);
         const h = Math.max(1, z.gpu.height >> z.level);
         const { gpu, view } = temporary(w, h, z.gpu.format, -2);
@@ -692,7 +773,6 @@ export function createProbeSync(device, compiledModule, width, height, options =
     let mips;
     function regenerate(t, linear){
         finishPass();
-        encoder ??= device.createCommandEncoder();
         if (!mips)
         {
             const code = new TextDecoder().decode(new Uint8Array(core.memory.buffer,
@@ -744,7 +824,6 @@ export function createProbeSync(device, compiledModule, width, height, options =
     function stretch(src, dst, sx, sy, sw, sh, dx, dy, dw, dh, mode, uniform){
         finishPass();
         releaseBindings();
-        encoder ??= device.createCommandEncoder();
         const from = images.copySource(src >>> 0), to = images.surface(dst >>> 0);
         // A ring StretchRect bypasses COM's copy and its picture invalidation.
         to.lockedTarget?.pixelsLost();
@@ -798,7 +877,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
         copy.setPipeline(program);
         copy.setScissorRect(dx, dy, dw, dh);
         offsets[0] = uniform + baseOffset;
-        copy.setBindGroup(0, binding, offsets, 0, 1);
+        copy.setBindGroup(0, binding, offsets, 0);
         copy.draw(3);
         copy.end();
         stats.stretchDraws++;
@@ -932,7 +1011,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
             pass.setStencilReference(stencil & 255);
         }
         offsets[0] = uniform + baseOffset;
-        pass.setBindGroup(0, group, offsets, 0, 1);
+        pass.setBindGroup(0, group, offsets, 0);
         pass.draw(3);
         passDraws++;
         if (flags & 1) markTargets();
@@ -955,7 +1034,6 @@ export function createProbeSync(device, compiledModule, width, height, options =
             return; // A NULL color target without depth has no WebGPU attachments.
         }
         finishPass();
-        encoder ??= device.createCommandEncoder();
         // The first pass of every draw or clear passes here, including
         // partial clears. A staged attachment copies back to the real one.
         for (let i = 0; i < slots.length; i++)
@@ -1260,9 +1338,8 @@ export function createProbeSync(device, compiledModule, width, height, options =
             && (slots[0]?.gpu === texture || slots[0]?.parent)
             && (!active.z || active.z.gpu === depth)
             && !queries.counting() && !queries.pending() && !(managed && state[managed])
-            && !directUp && batches < 63)
+            && !directUp)
         {
-            batches++;
             return;
         }
         finishPass();
@@ -1278,15 +1355,17 @@ export function createProbeSync(device, compiledModule, width, height, options =
             }
             return;
         }
-        // Short runs leave room for the GPU to overlap the next batch
-        // with encoding. A frame-sized upload delays the first GPU work.
-        if (!packed || queries.pending() || ++batches >= 4)
+        // One submit a frame: what must see the pixels, a full arena and a
+        // write to something the kept draws read each ask for theirs.
+        if (!packed || queries.pending())
         {
             drain();
         }
     }
-    function drain(){
-        if (!encoder)
+    // Given `carry`, the commands go with a submit of its owner's, who says
+    // when it has gone (`settled`).
+    function drain(carry){
+        if (encoder.empty)
         {
             return;
         }
@@ -1299,18 +1378,32 @@ export function createProbeSync(device, compiledModule, width, height, options =
             stats.uploads++;
             stats.bytes += used;
         }
-        device.queue.submit([encoder.finish()]);
-        queries.submitted();
-        images.submitted();
-        encoder = null;
-        used = batches = baseOffset = 0;
+        const commands = encoder.encode(ahead);
+        if (carry)
+        {
+            carry(commands);
+        }
+        else
+        {
+            device.queue.submit([commands]);
+            settled();
+            stats.submits++;
+        }
+        used = baseOffset = 0;
         serial = (serial + 1) >>> 0;
         if (!serial)
         {
             consumed.fill(0);
+            staged.fill(0);
+            renamed.fill(0);
             serial = 1;
         }
-        stats.submits++;
+    }
+    // What waited for the submit: counts to read, objects its draws read.
+    function settled(){
+        queries.submitted();
+        images.submitted();
+        renames.submitted();
     }
     function checked(result){
         if (result < 0)
@@ -1777,14 +1870,13 @@ export function createProbeSync(device, compiledModule, width, height, options =
             finishPass();
             queries.api.beginOcclusion(query);
         },
-        // Both upload APIs drain before issuing queue writes. Any copy of
-        // the previous image must be in that drain.
+        // A copy of the previous image is a kept command: the write follows it.
         updateSurface(id, format, x, y, w, h, guest, address, pitch){
-            writing(images.surface(id, false));
+            written(images.peek(id));
             return images.api.updateSurface(id, format, x, y, w, h, guest, address, pitch);
         },
         colorFill(id, rect, value){
-            writing(images.surface(id, false), !rect);
+            written(images.peek(id), !rect);
             return images.api.colorFill(id, rect, value);
         },
         rememberFront: front.remember,
@@ -1875,8 +1967,9 @@ export function createProbeSync(device, compiledModule, width, height, options =
             previous.view = view;
             texture = first.gpu;
         },
-        flush(backBuffer = 0){
-            drain();
+        settled,
+        flush(backBuffer = 0, carry = undefined){
+            drain(carry);
             return backBuffer ? images.surface(word(backBuffer), false).gpu : texture;
         },
         createVertexBuffer(id, length, usage, fvf, pool){
@@ -2035,6 +2128,7 @@ export function createProbeSync(device, compiledModule, width, height, options =
             clearTemporary();
             front.reset();
             queries.dispose();
+            renames.dispose();
             images.dispose();
             declarations.clear();
             shapes.clear();

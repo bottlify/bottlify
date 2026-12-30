@@ -44,7 +44,9 @@ test('untextured VS uses the same fixed color stages as FVF, PS retains its own 
         draw, vs(11), draw, ps(12), draw, ps(0), record('SetRenderState', 60, 0xff208040),
         draw, vs(0), draw);
     assert.deepEqual(draws.map(d=>d.cascade), [false, true, false, true, false]);
-    assert.deepEqual(draws.map(d=>d.factor), [0xff404040, 0xff404040, 0, 0xff208040, 0xff208040]);
+    // The third, its pixels a shader's, has no colour stages in its block.
+    assert.deepEqual(draws.filter((_, k)=>k !== 2).map(d=>d.factor),
+        [0xff404040, 0xff404040, 0xff208040, 0xff208040]);
     assert.deepEqual([draws[1].first, draws[1].second], [7, 4]);
 });
 

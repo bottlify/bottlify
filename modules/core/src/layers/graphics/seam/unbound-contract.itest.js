@@ -20,7 +20,7 @@ import {
     D3D8, D3D9, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine,
     random, workerRun,
 } from './guest-machine.itest.js';
-import { rustTwin } from '../d3d9-core/live/twin.fixture.js';
+import { rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
 
 /** @typedef {import('./guest-machine.itest.js').Call} Call */
 

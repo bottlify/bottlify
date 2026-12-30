@@ -16,7 +16,7 @@ import { machine as machine10 } from './d3d10-ring.itest.js';
 import { D3D10_BIND, D3D10_CPU_ACCESS, D3D10_USAGE } from '../d3d10/constants.js';
 import { D3D8, D3D9, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun }
     from './guest-machine.itest.js';
-import { rustTwin } from '../d3d9-core/live/twin.fixture.js';
+import { rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
 
 const DEVICES = 24;
 /** What a call that threw on the host answers (`machine`). */

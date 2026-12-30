@@ -71,7 +71,8 @@ test('JS device and Wasm accept the same records, at most one upload per run', a
         }
         for (const [, , , vertex, , , , uniform] of draws)
         {
-            assert.ok(vertex < scene.bytes.length);
+            // Beside the uniforms, or the calls after it would be sent along.
+            assert.ok(vertex >= scene.bytes.length);
             assert.equal(uniform % 256, 0);
             assert.ok(uniform >= scene.bytes.length);
         }
@@ -755,7 +756,11 @@ test('pass descriptors follow sparse targets and changing clear flags without re
     assert.equal(second.depth.stencilClearValue, 9);
     assert.deepEqual(last.colors, [[true, 'clear', { r: 0, g: 1, b: 0, a: 1 }]]);
     assert.equal(last.depth, undefined);
-    assert.equal(saved[0], saved[2]);
+    // A submit fills again the descriptors of the last one.
+    rust.input.set(data);
+    rust.replay(data.length);
+    rust.flush();
+    assert.equal(saved[3], saved[0]);
     assert.equal(saved[2].colorAttachments[0].view, null);
     rust.destroy();
 });
@@ -896,7 +901,8 @@ test('Crysis A8 surface locks upload the dirty rectangle with the original row s
             reads.push([data.pitch, data.bytes.length]);
             return data;
         },
-    }, { createView(){} }, { createView(){} }, x=>x, x=>x, ()=>{});
+    }, { createView(){} }, { createView(){} }, x=>x, x=>x, ()=>{}, ()=>{}, ()=>{},
+    device.queue.writeTexture);
     const store = resources(out.device, services.guest,
         { ...images.api, setDefaultSurfaces(){} }, {});
     assert.equal(out.device.CreateTexture(1024, 1024, 1, 0, D3DFMT.A8, 1, made), 0);
@@ -962,7 +968,8 @@ test('visible mip levels stay ready until invalidated or exposed by LOD', t=>{
     const stats = {};
     const images = imageAdapter(device, core, stats, {
         readTexture(id, level){ reads.push([id, level]); },
-    }, { createView(){} }, { createView(){} }, x=>x, x=>x, ()=>{});
+    }, { createView(){} }, { createView(){} }, x=>x, x=>x, ()=>{}, ()=>{},
+    ()=>device.createCommandEncoder());
     const ps = { reads: [512], signature: '0' };
     const state = new Uint32Array(45);
     state[5] = 12;
@@ -1048,9 +1055,11 @@ test('compact managed mips grow by GPU copies before exposing an absolute surfac
     assert.deepEqual(writes, [1]);
     rust.setLOD(13, 1);
     assert.deepEqual(textures[1].size, [8, 8, 1]);
+    rust.flush();
     assert.deepEqual(copies, [[0, 1, [4, 4, 1]], [1, 2, [4, 4, 1]], [2, 3, [4, 4, 1]]]);
     rust.getSurfaceLevel(14, 13, 3);
     assert.deepEqual(textures[2].size, [16, 16, 1]);
+    rust.flush();
     assert.equal(copies.length, 7);
     rust.setLOD(13, 0);
     assert.equal(textures.length, 3);

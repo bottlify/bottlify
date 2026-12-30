@@ -1696,3 +1696,15 @@ test('the screen is told of every texture written before the GPU is given the wr
     }
     assert.deepEqual(gpu.errors, []);
 });
+
+test('another device\'s commands go ahead of the frame\'s, in its one submit', ()=>{
+    const { gpu, backend } = harness();
+    const theirs = gpu.device.createCommandEncoder().finish();
+    const frame = backend.beginFrame();
+    frame.ahead(theirs);
+    frame.end();
+    const sent = gpu.calls.filter((/** @type {any} */ call)=>call.op === 'submit');
+    assert.deepEqual(sent.map((/** @type {any} */ call)=>call.buffers.length), [2]);
+    assert.equal(sent[0].buffers[0], theirs);
+    assert.deepEqual(gpu.errors, []);
+});

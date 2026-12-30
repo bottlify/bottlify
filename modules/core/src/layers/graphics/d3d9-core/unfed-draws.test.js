@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 import { commandSlot } from '../d3d9/commands.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
-import { createHere } from './live/twin.fixture.js';
+import { createHere } from './live/twin.fixture.mjs';
 
 const POSITION_COLOUR = 0x42;
 const TRIANGLES = 4;

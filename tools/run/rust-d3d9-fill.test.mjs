@@ -57,7 +57,7 @@ test('partial ColorFill streams stripes from the same WASM memory with correct p
     const { gpuDevice } = setup(t);
     const writes = [];
     const queue = { ...gpuDevice.queue, writeTexture(to, data, layout, extent){
-        writes.push({ at: [...to.origin], buffer: data, pitch: layout.bytesPerRow,
+        writes.push({ at: [...to.origin], buffer: data.buffer, pitch: layout.bytesPerRow,
             size: [...extent] });
     } };
     const p = createProbeSync({ ...gpuDevice, queue }, wasm, 16, 16);
