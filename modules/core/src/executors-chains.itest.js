@@ -311,7 +311,7 @@ test('a process in a worker of its own opens the executors its threads want, as 
             main: [...pinned('first', 1), ...pinned('second', 2), ...wait('first'),
                 ...wait('second'), 0x6a, 0x07, ...call('ExitProcess')],
             worker: [
-                0xb9, ...u32(LOOPS), //            mov ecx, LOOPS
+                0xb9, ...u32(50 * LOOPS), //       mov ecx, 50 * LOOPS
                 0x49, 0x75, 0xfd, //               L: dec ecx; jnz L
                 0x31, 0xc0, 0xc2, 0x04, 0x00, //   xor eax, eax; ret 4
             ],

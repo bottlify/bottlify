@@ -2298,7 +2298,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
         did.set(thread, (did.get(thread) ?? 0) + ms);
         // On the second executor each stretch's end is a call that counts itself.
         thread.crossings += thread !== long ? 0
-            : Math.max(0, calls(wall) - (slice.thread === long ? 1 / STRETCH : 0)) * ms;
+            : (calls(wall) - (slice.thread === long ? 1 / STRETCH : 0)) * ms;
         const its = visits.get(thread);
         if (its === undefined)
         {
