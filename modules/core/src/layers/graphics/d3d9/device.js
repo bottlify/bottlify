@@ -81,9 +81,9 @@ import { copyLight, copyMaterial, createViewports, depthWordsOf, sameLight, same
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { createDefaultRenderStates } from './renderstates.js';
 import {
-    HeldBindings, chainBytes, createReferenceCount, createSurface,
+    BindingMap, HeldBindings, chainBytes, createReferenceCount, createSurface,
     createTexture, createVideoMemory, createVolumeTexture, packColour, packerOf, rectMoveOf,
-    regionAtLevel, VolumeUpdate, writeFrontBuffer, writePixels,
+    LevelsUpdate, rebound, VolumeUpdate, writeFrontBuffer, writePixels,
 } from './resources.js';
 import {
     SURFACE_TYPE, reportedBackBufferCount, validatePresentParameters, volumeCreateResult,
@@ -118,6 +118,12 @@ import {
 import { copyFloats } from '../../../system/floats.js';
 import { unsignedOf } from '../../../system/kept-numbers.js';
 
+/** What a call tells of its moves where nobody asks. @type {{ moves?: SurfaceMove[] }} */
+const UNREAD = {};
+/** Where a texture says which surface a level is, asked again for the next. */
+const HELD_LEVEL = { surface: /** @type {any} */ (null) };
+/** The larger side of a surface. @param {import('./resources.js').SurfaceDesc} desc */
+const largerSide = desc=>Math.max(desc.Width, desc.Height);
 /** Where a StretchRect's copy goes to, filled again by each. */
 const STRETCHED_TO = { x: 0, y: 0 };
 /** @type {any} */
@@ -1166,6 +1172,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     let materialVersion = 0;
     const viewportOf = createViewports();
     const volumeUpdate = new VolumeUpdate();
+    const levelsUpdate = new LevelsUpdate();
     /** @type {Map<number, Float32Array>} */
     let clipPlanes = new Map();
     /** @param {number} index @returns {number} the plane an index names */
@@ -1973,19 +1980,19 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return vertexDeclaration;
         },
         set vertexDeclaration(value){
-            vertexDeclaration = value;
+            bindDeclaration(value);
         },
         get vertexShader(){
             return vertexShader;
         },
         set vertexShader(value){
-            vertexShader = value;
+            vertexShader = rebound(vertexShader, value);
         },
         get pixelShader(){
             return pixelShader;
         },
         set pixelShader(value){
-            pixelShader = value;
+            pixelShader = rebound(pixelShader, value);
         },
         get indices(){
             return indices;
@@ -2236,6 +2243,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         zero.offset = 0;
         zero.stride = 0;
     };
+    /** Bound, and held as the shaders are. @param {{ declaration: any, fvf: number }} next */
+    const bindDeclaration = next=>{
+        rebound(vertexDeclaration.declaration, next.declaration);
+        vertexDeclaration = next;
+    };
+    const unbindShaders = ()=>{
+        bindDeclaration(NO_DECLARATION);
+        vertexShader = rebound(vertexShader, null);
+        pixelShader = rebound(pixelShader, null);
+    };
     const unbindIndices = ()=>{
         indices = rebound(indices, null);
         baseVertexIndex = 0;
@@ -2251,8 +2268,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * @param {number} [face]  A cube map's; a texture of one face has only the first.
      */
     const levelSurface = (texture, level, face = 0)=>{
-        /** @type {{ surface?: any }} */
-        const held = {};
+        const held = HELD_LEVEL;
+        held.surface = null;
         if (!texture || typeof texture.GetSurfaceLevel !== 'function'
             || (texture.cube
                 ? texture.GetCubeMapSurface(face, level, held)
@@ -2284,8 +2301,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         {
             return;
         }
-        for (const move of moves)
+        for (let k = 0; k < moves.length; k++)
         {
+            const move = moves[k];
             if (move.rowBytes === move.fromPitch && move.rowBytes === move.toPitch)
             {
                 guest.copy(move.to, move.from, move.rowBytes * move.rows);
@@ -2565,6 +2583,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         textures.clear();
         streams.clear();
         indices = rebound(indices, null);
+        unbindShaders();
+        recording?.letGo();
         rebound(renderTargets[0], null);
         unbindExtraTargets();
         renderTargets.fill(null);
@@ -2647,9 +2667,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         materialVersion++;
         clipPlanes = new Map();
         nPatchMode = 0;
-        vertexDeclaration = NO_DECLARATION;
-        vertexShader = null;
-        pixelShader = null;
+        unbindShaders();
         vertexConstants.clear();
         pixelConstants.clear();
         streams.clear();
@@ -3165,6 +3183,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 inScene = false;
             }
+            recording?.letGo();
             recording = null;
             deviceState = DEVICE_STATE.OK;
             if (!extended)
@@ -3820,7 +3839,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.vertexDeclaration = next;
                 return D3D_OK;
             }
-            vertexDeclaration = next;
+            bindDeclaration(next);
             marks.shaders.raise();
             return D3D_OK;
         },
@@ -3870,7 +3889,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.vertexDeclaration = next;
                 return D3D_OK;
             }
-            vertexDeclaration = next;
+            bindDeclaration(next);
             marks.shaders.raise();
             return D3D_OK;
         },
@@ -3910,7 +3929,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.vertexShader = shader ?? null;
                 return D3D_OK;
             }
-            vertexShader = shader ?? null;
+            vertexShader = rebound(vertexShader, shader ?? null);
             marks.shaders.raise();
             return D3D_OK;
         },
@@ -3944,7 +3963,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.pixelShader = shader ?? null;
                 return D3D_OK;
             }
-            pixelShader = shader ?? null;
+            pixelShader = rebound(pixelShader, shader ?? null);
             marks.shaders.raise();
             return D3D_OK;
         },
@@ -4925,7 +4944,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {any} source @param {any} destination
          * @param {{ moves?: SurfaceMove[] }} [out]
          */
-        UpdateTexture(source, destination, out = {}){
+        UpdateTexture(source, destination, out = UNREAD){
             if (!source || !destination || source === destination)
             {
                 return D3DERR_INVALIDCALL;
@@ -4998,33 +5017,40 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // not by count (Wine's test_updatetexture, cases 6, 7 and 10), and
             // levels of one larger side and two shapes carry where they
             // overlap (case 11).
-            const largest = (/** @type {any} */ surface)=>{
-                const desc = describe(surface);
-                return Math.max(desc.Width, desc.Height);
-            };
+            const side = largerSide(to);
             let skipped = 0;
             if (!destination.autoGen)
             {
                 while (skipped < source.levels - 1
-                    && largest(levelSurface(source, skipped)) > largest(target))
+                    && largerSide(describe(levelSurface(source, skipped))) > side)
                 {
                     skipped++;
                 }
                 // A source with no level as large as the destination's top
                 // one in its larger side is no match: Windows writes past the
                 // destination there (the case the test leaves out).
-                if (largest(levelSurface(source, skipped)) !== largest(target))
+                if (largerSide(describe(levelSurface(source, skipped))) !== side)
                 {
                     return D3DERR_INVALIDCALL;
                 }
             }
-            const faces = source.cube ? 6 : 1;
-            let overlapped = false;
-            /** @type {{ one: any, other: any, level: number, face: number, rect?: any }[]} */
-            const pairs = [];
-            for (let face = 0; face < faces; face++)
+            // The levels below are of the top ones' sizes halved: these alone say it.
+            const matched = describe(levelSurface(source, skipped));
+            if (matched.Width !== to.Width || matched.Height !== to.Height)
             {
-                for (let level = 0; level < destination.levels; level++)
+                report('update-size', 'UpdateTexture between levels of two sizes: they were'
+                    + ' carried where they overlap');
+            }
+            const update = levelsUpdate;
+            update.begin();
+            for (let face = 0; face < (source.cube ? 6 : 1); face++)
+            {
+                // What the source was written in since it was last carried, and
+                // nothing more: an update of a source nobody touched moves nothing
+                // (Wine's d3d9 add_dirty_rect_test). A cube's faces are carried
+                // each by its own region.
+                const region = source.takeDirtyRegion?.(face) ?? null;
+                for (let level = 0; level < (region && sameBytes ? destination.levels : 0); level++)
                 {
                     const one = levelSurface(source, level + skipped, face);
                     const other = levelSurface(destination, level, face);
@@ -5032,45 +5058,20 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     {
                         break;
                     }
-                    const desc = describe(one);
-                    const into = describe(other);
-                    overlapped ||= desc.Width !== into.Width || desc.Height !== into.Height;
-                    pairs.push({ one, other, level: level + skipped, face });
+                    update.carry(one, other, region, level + skipped);
                 }
             }
-            if (overlapped)
+            update.end();
+            deliverMoves(update.moves, out);
+            for (let k = 0; k < update.count; k++)
             {
-                report('update-size', 'UpdateTexture between levels of two sizes: they were'
-                    + ' carried where they overlap');
-            }
-            // What the source was written in since it was last carried, and
-            // nothing more: an update of a source nobody touched moves nothing
-            // (Wine's d3d9 add_dirty_rect_test). A cube's faces are carried
-            // each by its own region.
-            const regions = Array.from({ length: faces },
-                (_, face)=>source.takeDirtyRegion?.(face) ?? null);
-            /** @type {SurfaceMove[]} */
-            const moves = [];
-            const carried = sameBytes ? pairs.filter(pair=>regions[pair.face] !== null) : [];
-            for (const pair of carried)
-            {
-                const { one, other, level, face } = pair;
-                const desc = describe(one);
-                const into = describe(other);
-                const rect = pair.rect = regionAtLevel(regions[face], level,
-                    Math.min(desc.Width, into.Width), Math.min(desc.Height, into.Height));
-                moves.push(rectMove(one, rect, other, { x: rect.left, y: rect.top }));
-            }
-            deliverMoves(moves, out);
-            for (const { other, rect } of carried)
-            {
-                pictures.drew(other);
-                renderer?.markDirty(other, rect);
+                pictures.drew(update.written[k]);
+                renderer?.markDirty(update.written[k], update.parts[k]);
             }
             // All its levels at once: by each, a new texture's lower ones went up twice.
-            if (carried.length > 0)
+            if (update.count > 0)
             {
-                renderer?.takeUp?.(carried[0].other, carried[0].rect);
+                renderer?.takeUp?.(update.written[0], update.parts[0]);
             }
             return D3D_OK;
         },
@@ -5635,7 +5636,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     /** @param {import('./stateblock.js').StateBlockRecord} record */
     const makeStateBlock = record=>createStateBlock({
         record,
-        count: explicitCount(),
+        // cold: with the block and its record, some hundreds of values.
+        count: explicitCount(D3DPOOL.MANAGED, ()=>record.letGo()),
         // Neither is legal while another block is recording.
         capture: ()=>{
             owed?.settle();
@@ -5906,51 +5908,6 @@ export function answerViewport(state, out){
         MinZ: rect.minDepth, MaxZ: rect.maxDepth };
     out.depthWords = state.depthWords
         ?? depthWordsOf({ MinZ: rect.minDepth, MaxZ: rect.maxDepth });
-}
-
-/**
- * A binding's move from one resource to another: the device holds what it
- * binds, so a resource the program released to nothing while bound lives on
- * until it is unbound, as Windows keeps it (Wine's d3d9ex test_reset_ex).
- *
- * @param {any} previous @param {any} next
- * @returns {any} next
- */
-export function rebound(previous, next){
-    if (previous !== next)
-    {
-        next?.hold?.();
-        previous?.letGo?.();
-    }
-    return next;
-}
-
-/**
- * The device's streams, whose records carry the binding's hold with them:
- * a record set over another moves it, and clearing them lets every one go.
- *
- * @extends {Map<number, { buffer: any, offset: number, stride: number }>}
- */
-class BindingMap extends Map {
-    /** @param {number} index @param {{ buffer: any, offset: number, stride: number }} record */
-    set(index, record){
-        rebound(this.get(index)?.buffer ?? null, record?.buffer ?? null);
-        return super.set(index, record);
-    }
-
-    /** @param {number} index */
-    delete(index){
-        this.get(index)?.buffer?.letGo?.();
-        return super.delete(index);
-    }
-
-    clear(){
-        for (const record of this.values())
-        {
-            record.buffer?.letGo?.();
-        }
-        super.clear();
-    }
 }
 
 /**

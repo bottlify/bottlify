@@ -12,4 +12,5 @@ export const MAIN = 'main';
 /** @param {string} name */
 export const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? 'executor'
     : name.startsWith('fake-graphics-worker') ? 'graphics'
-        : name.startsWith('translator') ? 'translator' : name);
+        // What compiles functions ahead is the translator's too, and let go of as it is.
+        : name.startsWith('translator') || name.startsWith('ahead') ? 'translator' : name);

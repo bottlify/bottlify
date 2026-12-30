@@ -18,12 +18,16 @@ export { MAIN };
 
 /**
  * Follows every worker made from here on; nothing is sampled before `begin`.
- * @param {{ interval?: number, answerMs?: number, alive?: boolean }} [options]  `alive`: only
+ * @param {{ interval?: number, answerMs?: number, alive?: boolean,
+ *     mayEnd?: (name: string) => boolean }} [options]  `alive`: only
  *     what is still held when a window closes, collected first; `interval`: the bytes between
  *     two samples, 1064 telling boxed numbers from objects; `answerMs`: how long a worker may
- *     take to answer - one in a native call answers once that returns
+ *     take to answer - one in a native call answers once that returns; `mayEnd`: a worker that
+ *     ends in a window is no loss, as one let go of once it is out of work
  */
-export async function sampleHeaps({ interval = 1064, answerMs = 5000, alive = false } = {}){
+export async function sampleHeaps({ interval = 1064, answerMs = 5000, alive = false,
+    mayEnd = ()=>false } = {})
+{
     const session = new Session();
     session.connect();
     /** @type {Map<string, string>} */
@@ -84,9 +88,10 @@ export async function sampleHeaps({ interval = 1064, answerMs = 5000, alive = fa
         ask(sessionId, 'Runtime.runIfWaitingForDebugger').catch(()=>{});
     });
     on('NodeWorker.detachedFromWorker', ({ params })=>{
-        if (open)
+        const name = workers.get(params.sessionId) ?? params.sessionId;
+        if (open && !mayEnd(name))
         {
-            ended.push(workers.get(params.sessionId) ?? params.sessionId);
+            ended.push(name);
         }
         workers.delete(params.sessionId);
     });
