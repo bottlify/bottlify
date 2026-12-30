@@ -152,7 +152,7 @@ pub struct Ins {
     pub rep: bool,
     pub repne: bool,
     /// A segment's prefix, whichever.
-    pub segmented: bool,
+    pub segment: Option<u8>,
     /// The operand-size prefix.
     pub narrow: bool,
     /// The address-size prefix.
@@ -417,15 +417,101 @@ pub fn decode_by<R: FnMut(u32) -> u8>(read: &mut R, eip: u32, long: bool) -> Dec
     if long { decode_as::<R, true>(read, eip) } else { decode_as::<R, false>(read, eip) }
 }
 
+/// What a first byte is before it is an opcode: a prefix, and one of long mode's alone.
+const PREFIX: u8 = 1;
+const REX: u8 = 2;
+/// Of long mode, by the low nine bits of an opcode's text (`Ins::opcode`): it has none such, its
+/// operand is a quadword whatever the prefixes say, or one by the stack. Those whose text has a
+/// group's row are in the lists alone (`listed`).
+const DROPPED: u8 = 4;
+const BRANCH: u8 = 8;
+const STACKED: u8 = 16;
+const LISTED: u8 = 32;
+static KINDS: [u8; 512] = {
+    let mut kinds = [0; 512];
+    let prefixes = [0x66, 0x67, 0xf0, 0xf2, 0xf3, 0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65];
+    let mut k = 0;
+    while k < prefixes.len() {
+        kinds[prefixes[k]] |= PREFIX;
+        k += 1;
+    }
+    k = 0x40;
+    while k < 0x50 {
+        kinds[k] |= REX;
+        k += 1;
+    }
+    k = 0;
+    while k < long::INVALID.len() {
+        kinds[long::INVALID[k] as usize] |= DROPPED;
+        k += 1;
+    }
+    let mut from = 0;
+    while from < 2 {
+        let list: &[u16] = if from == 0 { &long::BRANCHES } else { &long::STACK };
+        k = 0;
+        while k < list.len() {
+            let text = list[k] as usize;
+            kinds[text & 511] |= if text > 511 { LISTED } else if from == 0 { BRANCH }
+                else { STACKED };
+            k += 1;
+        }
+        from += 1;
+    }
+    kinds
+};
+
+/// How a row's operands are read: the shapes most instructions have, each with one jump for all of
+/// its operands, and the rest, a jump an operand.
+#[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
+enum Shape { Any, Nothing, PlaceReg, RegPlace, Place, PlaceValue, Low, Target, Fixed, LowValue,
+    VectorPlace }
+static SHAPES: [(Shape, bool); ENTRIES.len()] = {
+    let mut shapes = [(Shape::Any, false); ENTRIES.len()];
+    let mut k = 0;
+    while k < ENTRIES.len() {
+        let row = &ENTRIES[k];
+        let [a, b, c] = [row.forms[0] >> 4, row.forms[1] >> 4, row.forms[2] >> 4];
+        let shape = match (row.n, a, b) {
+            (0, ..) => Shape::Nothing,
+            (1, 1, _) => Shape::Place,
+            (1, 4, _) => Shape::Low,
+            (1, 6, _) => Shape::Target,
+            (2, 1, 3) => Shape::PlaceReg,
+            (2, 3, 1) => Shape::RegPlace,
+            (2, 1, 5) => Shape::PlaceValue,
+            (2, 8, 5) if row.forms[0] == 0x80 || row.forms[0] == 0x84 => Shape::Fixed,
+            (2, 4, 5) => Shape::LowValue,
+            (2, 0xa, 0xb) => Shape::VectorPlace,
+            _ => Shape::Any,
+        };
+        // Whether one of them is where the ModRM byte says, so that its address is read.
+        let mut places = false;
+        let mut at = 0;
+        while at < row.n as usize {
+            places |= matches!([a, b, c][at], 1 | 2 | 0xb | 0xc)
+                || a_place(row.forms[at]);
+            at += 1;
+        }
+        shapes[k] = (shape, places && row.modrm);
+        k += 1;
+    }
+    shapes
+};
+const fn a_place(form: u8) -> bool {
+    form >> 4 == 9 && form != 0x90
+}
+
 /// Each width has a decoder of its own: asked as it ran, the width cost 32-bit code a sixth more.
-fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> Decoded {
+#[inline(always)]
+pub fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> Decoded {
     let long = WIDE;
     let mut c = Cursor { read, from: eip, at: eip, over: false, modrm: -1, held: None,
         reach: Reach::Word, rex: 0 };
     let (mut lock, mut rep, mut repne, mut narrow, mut near) = (false, false, false, false, false);
     let mut segment = None;
     let mut opcode = c.next();
-    loop {
+    while KINDS[opcode as usize] & (PREFIX | if long { REX } else { 0 }) != 0 {
         // One counts right before the opcode alone.
         let rex = if long && opcode & 0xf0 == 0x40 { opcode } else { 0 };
         match opcode {
@@ -435,11 +521,10 @@ fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> D
             0xf0 => lock = true,
             0xf2 => (repne, rep) = (true, false),
             0xf3 => (rep, repne) = (true, false),
-            // Those four are flat in long mode, which passes over their prefixes.
-            0x26 | 0x2e | 0x36 | 0x3e if long => {}
-            0x26 | 0x2e | 0x36 | 0x3e => segment = Some((opcode >> 3 & 3) as u8),
             0x64 | 0x65 => segment = Some((opcode & 7) as u8),
-            _ => break,
+            // Those four are flat in long mode, which passes over their prefixes.
+            _ if long => {}
+            _ => segment = Some((opcode >> 3 & 3) as u8),
         }
         c.rex = rex;
         if c.over {
@@ -453,7 +538,7 @@ fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> D
         (true, false) => Reach::Long,
         (true, true) => Reach::LongWord,
     };
-    if long && long::INVALID.contains(&(opcode as u16)) {
+    if long && KINDS[opcode as usize] & DROPPED != 0 {
         return Decoded::Refused(c.name(opcode as u16));
     }
     let further = c.rex << 3 & 8;
@@ -516,9 +601,11 @@ fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> D
         return Decoded::Refused(c.name(text));
     }
     if long {
-        if long::BRANCHES.contains(&text) {
+        let kind = KINDS[text as usize & 511];
+        if kind & BRANCH != 0 && text < 512 || kind & LISTED != 0 && long::BRANCHES.contains(&text) {
             operand_size = 8;
-        } else if long::STACK.contains(&text) {
+        } else if kind & STACKED != 0 && text < 512
+            || kind & LISTED != 0 && long::STACK.contains(&text) {
             operand_size = if narrow { 2 } else { 8 };
         } else if text == 0x5c7 && c.rex & 8 != 0 {
             // 0f c7 /1 of sixteen bytes.
@@ -526,135 +613,196 @@ fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> D
         }
     }
     let row = &ENTRIES[entry as usize - 2];
-    if row.modrm {
-        c.modrm();
-    }
+    let (shape, places) = SHAPES[entry as usize - 2];
+    let m = if row.modrm { c.modrm() } else { 0xc0 };
     let sized = |code: u8| [0, 1, 2, operand_size, 4, 8, 16, operand_size.max(4)]
         [(code & 7) as usize];
+    // A segment there is none of is refused before the address is read.
+    if row.forms[0] >> 4 == 0xd && row.n > 0 && m >> 3 & 7 > 5 {
+        return Decoded::Refused(c.name(text));
+    }
+    // The ModRM byte's address is read before all past it, whichever operand it is.
+    let place = if places && m < 0xc0 {
+        let place = c.memory();
+        Operand { way: place.way & !SEGMENT | segment.unwrap_or(if matches!(place.base, 4 | 5) { SS }
+            else { DS }), ..place }
+    } else {
+        NONE
+    };
     let mut ops = [NONE; 3];
     let mut memory = false;
     let mut mmx = text == 0x177;
     let reach = c.reach.way();
     let mut main = 0;
-    for k in 0..row.n as usize {
-        let form = row.forms[k];
-        let size = sized(form);
-        let one = match form >> 4 {
-            class @ (1 | 2 | 0xb | 0xc) => {
-                let m = c.modrm();
-                if m >= 0xc0 {
-                    if class == 2 {
-                        return Decoded::Refused(c.name(text));
-                    }
-                    if class == 1 { register(m & 7 | further, size, c.rex) }
-                        else { vector(form, m & 7 | further, size) }
-                } else if class == 0xc {
-                    // Its address is read all the same, as the JavaScript does.
-                    c.memory();
-                    return Decoded::Refused(c.name(text));
-                } else {
-                    Operand { size, ..c.memory() }
-                }
+    let rex = c.rex;
+    macro_rules! place { ($form:expr) => {{
+        let size = sized($form);
+        if m >= 0xc0 { register(m & 7 | further, size, rex) }
+            else { memory = true; Operand { size, ..place } }
+    }}; }
+    macro_rules! value { ($form:expr) => {{
+        let form: u8 = $form;
+        let (size, value) = match form & 15 {
+            1 => (1, c.next()),
+            2 => {
+                let value = c.next() as i8 as i32 as u32;
+                (operand_size, if operand_size == 2 { value & 0xffff } else { value })
             }
-            3 => register(c.modrm() >> 3 & 7 | c.rex << 1 & 8, size, c.rex),
-            4 => register(z, size, c.rex),
-            5 => {
-                let (size, value) = match form & 15 {
-                    1 => (1, c.next()),
-                    2 => {
-                        let value = c.next() as i8 as i32 as u32;
-                        (operand_size, if operand_size == 2 { value & 0xffff } else { value })
-                    }
-                    3 => (2, c.word()),
-                    _ => (operand_size, if operand_size == 2 { c.word() } else { c.dword() }),
-                };
-                // A quadword by its sign, but for the one that has all its bytes.
-                let upper = if size < 8 { 0 } else if form & 15 == 6 { c.dword() }
-                    else { (value as i32 >> 31) as u32 };
-                Operand { kind: IMM, size, value, upper, ..NONE }
-            }
-            6 => {
-                let value = if form & 15 == 1 {
-                    c.next() as i8 as i32 as u32
-                } else if operand_size == 2 && !long {
-                    c.word() as i16 as i32 as u32
-                } else {
-                    c.dword()
-                };
-                Operand { kind: REL, size: if long { 8 } else { 4 }, value, ..NONE }
-            }
-            7 => {
-                let value = if reach == SHORT { c.word() } else { c.dword() };
-                let upper = if reach == LONG { c.dword() } else { 0 };
-                Operand { kind: MEM, size, value, upper, way: reach, ..NONE }
-            }
-            8 => match form & 7 {
-                0 => register(0, 1, 0),
-                1 => register(1, 1, 0),
-                2 => register(0, 2, 0),
-                3 => register(2, 2, 0),
-                4 => register(0, operand_size, 0),
-                n => register(n as u32 - 5, 4, 0),
-            },
-            9 if form == 0x90 => Operand { kind: IMM, size: 1, value: 1, ..NONE },
-            9 => {
-                Operand { size: FIXED_SIZES[(form & 15) as usize - 1], ..c.memory() }
-            }
-            0xa if form & !1 == 0xa8 => {
-                let reg = if form & 1 != 0 { c.modrm() as i8 & 7 } else { 0 };
-                Operand { kind: X87, size: 10, reg, ..NONE }
-            }
-            0xa if form == 0xa0 => vector(form, 0, 16),
-            0xa => vector(form, c.modrm() >> 3 & 7 | c.rex << 1 & 8, size),
-            0xd => {
-                if c.modrm() >> 3 & 7 > 5 {
-                    return Decoded::Refused(c.name(text));
-                }
-                Operand { kind: SEG, value: c.modrm() >> 3 & 7, ..NONE }
-            }
-            0xe => Operand { kind: SEG, value: form as u32 & 15, ..NONE },
-            0xf if form == 0xf0 => {
-                Operand { kind: MEM, size: 1, base: 3, index: 0, way: reach, ..NONE }
-            }
-            0xf => {
-                // The source by esi takes a segment, the destination by edi none.
-                let source = form & 8 == 0;
-                Operand { kind: MEM, size, base: if source { 6 } else { 7 }, way: reach, ..NONE }
-            }
-            _ => NONE,
+            3 => (2, c.word()),
+            _ => (operand_size, if operand_size == 2 { c.word() } else { c.dword() }),
         };
-        // The destination by edi is in ES whatever the prefix.
-        let one = Operand { way: one.way & !SEGMENT | match one.kind {
-            MEM if form >> 3 == 0x1f => ES,
-            MEM => segment.unwrap_or(if matches!(one.base, 4 | 5) { SS } else { DS }),
-            _ => DS,
-        }, ..one };
-        memory |= one.kind == MEM;
-        mmx |= one.kind == MM;
-        if k == 0 && one.kind != SEG {
-            main = one.size;
+        // A quadword by its sign, but for the one that has all its bytes.
+        let upper = if size < 8 { 0 } else if form & 15 == 6 { c.dword() }
+            else { (value as i32 >> 31) as u32 };
+        Operand { kind: IMM, size, value, upper, ..NONE }
+    }}; }
+    match shape {
+        Shape::Nothing => {}
+        Shape::PlaceReg => {
+            ops[0] = place!(row.forms[0]);
+            main = ops[0].size;
+            ops[1] = register(m >> 3 & 7 | rex << 1 & 8, sized(row.forms[1]), rex);
         }
-        ops[k] = one;
+        Shape::RegPlace => {
+            ops[1] = place!(row.forms[1]);
+            main = sized(row.forms[0]);
+            ops[0] = register(m >> 3 & 7 | rex << 1 & 8, main, rex);
+        }
+        Shape::Place => {
+            ops[0] = place!(row.forms[0]);
+            main = ops[0].size;
+        }
+        Shape::PlaceValue => {
+            ops[0] = place!(row.forms[0]);
+            main = ops[0].size;
+            ops[1] = value!(row.forms[1]);
+        }
+        Shape::Low | Shape::LowValue => {
+            main = sized(row.forms[0]);
+            ops[0] = register(z, main, rex);
+            if shape == Shape::LowValue {
+                ops[1] = value!(row.forms[1]);
+            }
+        }
+        Shape::Fixed => {
+            main = if row.forms[0] == 0x80 { 1 } else { operand_size };
+            ops[0] = register(0, main, 0);
+            ops[1] = value!(row.forms[1]);
+        }
+        Shape::Target => {
+            let value = if row.forms[0] & 15 == 1 {
+                c.next() as i8 as i32 as u32
+            } else if operand_size == 2 && !long {
+                c.word() as i16 as i32 as u32
+            } else {
+                c.dword()
+            };
+            // From the instruction's end, which is here.
+            let to = c.at.wrapping_sub(eip) as i64 + eip as i64 + value as i32 as i64;
+            let to = if operand_size == 2 && !long { to & 0xffff } else { to };
+            main = if long { 8 } else { 4 };
+            // Long mode's is not taken within 4 GiB.
+            ops[0] = Operand { kind: REL, size: main, value: to as u32,
+                upper: if long { (to >> 32) as u32 } else { 0 }, ..NONE };
+        }
+        Shape::VectorPlace => {
+            let form = row.forms[1];
+            main = sized(row.forms[0]);
+            ops[0] = vector(row.forms[0], m >> 3 & 7 | rex << 1 & 8, main);
+            ops[1] = if m >= 0xc0 { vector(form, m & 7 | further, sized(form)) }
+                else { memory = true; Operand { size: sized(form), ..place } };
+            mmx |= ops[0].kind == MM || ops[1].kind == MM;
+        }
+        Shape::Any => {
+            for k in 0..row.n as usize {
+                let form = row.forms[k];
+                let size = sized(form);
+                let one = match form >> 4 {
+                    class @ (1 | 2 | 0xb | 0xc) => {
+                        if m < 0xc0 && class != 0xc {
+                            Operand { size, ..place }
+                        } else if m >= 0xc0 && class == 1 {
+                            register(m & 7 | further, size, c.rex)
+                        } else if m >= 0xc0 && class != 2 {
+                            vector(form, m & 7 | further, size)
+                        } else {
+                            return Decoded::Refused(c.name(text));
+                        }
+                    }
+                    3 => register(c.modrm() >> 3 & 7 | c.rex << 1 & 8, size, c.rex),
+                    4 => register(z, size, c.rex),
+                    5 => value!(form),
+                    7 => {
+                        let value = if reach == SHORT { c.word() } else { c.dword() };
+                        let upper = if reach == LONG { c.dword() } else { 0 };
+                        Operand { kind: MEM, size, value, upper, way: reach, ..NONE }
+                    }
+                    8 => match form & 7 {
+                        0 => register(0, 1, 0),
+                        1 => register(1, 1, 0),
+                        2 => register(0, 2, 0),
+                        3 => register(2, 2, 0),
+                        4 => register(0, operand_size, 0),
+                        n => register(n as u32 - 5, 4, 0),
+                    },
+                    9 if form == 0x90 => Operand { kind: IMM, size: 1, value: 1, ..NONE },
+                    9 => {
+                        Operand { size: FIXED_SIZES[(form & 15) as usize - 1], ..place }
+                    }
+                    0xa if form & !1 == 0xa8 => {
+                        let reg = if form & 1 != 0 { c.modrm() as i8 & 7 } else { 0 };
+                        Operand { kind: X87, size: 10, reg, ..NONE }
+                    }
+                    0xa if form == 0xa0 => vector(form, 0, 16),
+                    0xa => vector(form, c.modrm() >> 3 & 7 | c.rex << 1 & 8, size),
+                    0xd => {
+                        if c.modrm() >> 3 & 7 > 5 {
+                            return Decoded::Refused(c.name(text));
+                        }
+                        Operand { kind: SEG, value: c.modrm() >> 3 & 7, ..NONE }
+                    }
+                    0xe => Operand { kind: SEG, value: form as u32 & 15, ..NONE },
+                    0xf if form == 0xf0 => {
+                        Operand { kind: MEM, size: 1, base: 3, index: 0, way: reach, ..NONE }
+                    }
+                    0xf => {
+                        // The source by esi takes a segment, the destination by edi none.
+                        let source = form & 8 == 0;
+                        Operand { kind: MEM, size, base: if source { 6 } else { 7 }, way: reach, ..NONE }
+                    }
+                    _ => NONE,
+                };
+                // The destination by edi is in ES whatever the prefix.
+                let one = Operand { way: one.way & !SEGMENT | match one.kind {
+                    MEM if form >> 3 == 0x1f => ES,
+                    MEM => segment.unwrap_or(if matches!(one.base, 4 | 5) { SS } else { DS }),
+                    _ => DS,
+                }, ..one };
+                memory |= one.kind == MEM;
+                mmx |= one.kind == MM;
+                if k == 0 && one.kind != SEG {
+                    main = one.size;
+                }
+                ops[k] = one;
+            }
+        }
     }
     if c.over {
         return Decoded::Refused(NAMELESS);
     }
     let length = c.at.wrapping_sub(eip);
     let end = eip as i64 + length as i64;
-    for one in &mut ops[..row.n as usize] {
-        if one.kind == REL {
-            let to = end + one.value as i32 as i64;
-            let to = if operand_size == 2 && !long { to & 0xffff } else { to };
-            // Long mode's is not taken within 4 GiB.
-            (one.value, one.upper) = (to as u32, if long { (to >> 32) as u32 } else { 0 });
-        } else if one.rip() {
-            let to = end + one.disp();
-            (one.value, one.upper) = (to as u32, if near { 0 } else { (to >> 32) as u32 });
+    if place.rip() {
+        for one in &mut ops[..row.n as usize] {
+            if one.rip() {
+                let to = end + one.disp();
+                (one.value, one.upper) = (to as u32, if near { 0 } else { (to >> 32) as u32 });
+            }
         }
     }
-    let lockable = matches!(row.op, ADD | ADC | AND | DEC | INC | NEG | NOT | OR | SBB | SUB | XOR
+    let lockable = || matches!(row.op, ADD | ADC | AND | DEC | INC | NEG | NOT | OR | SBB | SUB | XOR
         | BTC | BTR | BTS | CMPXCHG | CMPXCHG8B | CMPXCHG16B | XADD | XCHG);
-    if lock && (!lockable || ops[0].kind != MEM) || lock && !memory
+    if lock && (!lockable() || ops[0].kind != MEM || !memory)
         || ops[0].kind == SEG && ops[0].value == 1 && row.op == MOV {
         return Decoded::Refused(c.name(text));
     }
@@ -669,7 +817,7 @@ fn decode_as<R: FnMut(u32) -> u8, const WIDE: bool>(read: &mut R, eip: u32) -> D
         memory,
         rep,
         repne,
-        segmented: segment.is_some(),
+        segment,
         narrow,
         near,
         lock,

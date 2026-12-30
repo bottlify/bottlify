@@ -34,7 +34,7 @@ export async function loadInstructionReader(address = 'i32'){
 
 /** The bytes a reader keeps in the run's memory: its module's statics, the instruction's bytes
  * and what it is, and a stack. */
-export const INSTRUCTION_READER_BYTES = 24576;
+export const INSTRUCTION_READER_BYTES = 26624;
 const STACK = 2048;
 /** The longest instruction there is. */
 const LONGEST = 15;
