@@ -50,6 +50,7 @@ import {
 import { GAMMA_RAMP_ENTRIES } from './structs.js';
 import { DEFAULT_RENDER_STATES, createDefaultRenderStates } from './renderstates.js';
 import { DrawMarks } from './draw-marks.js';
+import { StateHash } from './statehash.js';
 import { createStageProcessing } from './stage-processing.js';
 import { createDefaultStageStates } from './stagestates.js';
 import { IDENTITY } from './matrix.js';
@@ -748,6 +749,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         (behaviourFlags & D3DCREATE.SOFTWARE_VERTEXPROCESSING) !== 0;
 
     /** @type {Map<number, number>} */
+    /** One for all the maps of states. */
+    let stateHash = new StateHash();
     let renderStates = defaultStates();
 
     /** @type {Map<number, { light: Light, enabled: boolean }>} */
@@ -1008,7 +1011,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             enableAutoDepthStencil: presentParameters.enableAutoDepthStencil === true,
             maxPointSize: caps.maxPointSize,
             softwareVertexProcessing,
-        });
+        }, stateHash);
     }
 
     /**
@@ -1249,7 +1252,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         {
             stageStates.push(/** @type {any} */ (undefined));
         }
-        return stageStates[stage] = createDefaultStageStates(stage);
+        return stageStates[stage] = createDefaultStageStates(stage, stateHash);
     };
 
     /**
@@ -1608,6 +1611,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             return lightsVersion;
         },
         marks,
+        get stateHash(){
+            return stateHash;
+        },
         get material(){
             return material;
         },
@@ -2171,6 +2177,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             inScene = false;
             deviceState = DEVICE_STATE.OK;
+            stateHash = new StateHash();
             renderStates = defaultStates();
             stageStates.length = 0;
             transforms = new Map();

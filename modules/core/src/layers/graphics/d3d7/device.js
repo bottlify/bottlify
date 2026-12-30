@@ -53,6 +53,7 @@ import { D3DCLEAR, D3DLOCK, D3DFMT_INDEX, D3DTSS } from '../d3d8/constants.js';
 import { createDefaultRenderStates } from '../d3d8/renderstates.js';
 import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
+import { StateHash } from '../d3d8/statehash.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
 import { STAGE_COUNT, createRenderer } from '../d3d8/render.js';
@@ -834,12 +835,14 @@ export function createDirect3D7(ddraw, services = {}){
         /** @param {any} surface */
         const notTexture = surface=>surface !== null && (surface.caps & DDSCAPS_TEXTURE) === 0;
         let inScene = false;
+        /** One for all the maps of states. */
+        const stateHash = new StateHash();
         /** @type {Map<number, number>} */
         let renderStates = createDefaultRenderStates({
             enableAutoDepthStencil: attachedDepth(target) !== null,
             maxPointSize: 1,
             softwareVertexProcessing: false,
-        });
+        }, stateHash);
         // D3D8's table with D3D7's own added. The states past D3D7's last
         // stay for the renderer, which is Direct3D 8's: a D3D7 device always
         // adds what it blends and writes every channel, which is what BLENDOP
@@ -1023,7 +1026,7 @@ export function createDirect3D7(ddraw, services = {}){
             {
                 return existing;
             }
-            const made = createDefaultStageStates(stage);
+            const made = createDefaultStageStates(stage, stateHash);
             stageStates.set(stage, made);
             return made;
         };
@@ -1084,6 +1087,7 @@ export function createDirect3D7(ddraw, services = {}){
                 return renderStates;
             },
             stageStates: stageStatesFor,
+            stateHash,
             textures: /** @type {any} */ (rendererTextures),
             get stream(){
                 return stream;

@@ -83,10 +83,11 @@ function resolveStageStateDefault(entry, stage){
 
 /**
  * @param {number} stage
+ * @param {import('./statehash.js').StateHash | null} [hash]  the device's
  * @returns {Map<number, number>} every stage state, at the value a fresh device has
  */
-export function createDefaultStageStates(stage){
-    const states = new HashedStates();
+export function createDefaultStageStates(stage, hash = null){
+    const states = new HashedStates(hash, stage);
     for (const entry of DEFAULT_STAGE_STATES)
     {
         states.set(entry.state, resolveStageStateDefault(entry, stage) >>> 0);

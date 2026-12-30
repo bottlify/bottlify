@@ -70,6 +70,7 @@ import {
 import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { DrawMarks } from '../d3d8/draw-marks.js';
+import { StateHash } from '../d3d8/statehash.js';
 import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
 import {
@@ -1133,11 +1134,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         services.divergence('Direct3D 9', detail);
     };
 
+    /** One for all the maps of states. */
+    let stateHash = new StateHash();
     /** @type {Map<number, number>} */
     let renderStates = createDefaultRenderStates({
         enableAutoDepthStencil: presentParameters.enableAutoDepthStencil === true,
         maxPointSize: caps.maxPointSize,
-    });
+    }, stateHash);
 
     /** @type {Map<number, { light: Light, enabled: boolean }>} */
     let lights = new Map();
@@ -1420,7 +1423,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         {
             stageStates.push(/** @type {any} */ (undefined));
         }
-        return stageStates[stage] = addDirect3D9StageDefaults(createDefaultStageStates(stage));
+        return stageStates[stage] = addDirect3D9StageDefaults(
+            createDefaultStageStates(stage, stateHash));
     };
 
     /**
@@ -1957,6 +1961,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return lightsVersion;
         },
         marks,
+        get stateHash(){
+            return stateHash;
+        },
         get material(){
             return material;
         },
@@ -2685,10 +2692,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
     /** The state a plain device's reset puts back to what a new device has. */
     const resetState = ()=>{
+        stateHash = new StateHash();
         renderStates = createDefaultRenderStates({
             enableAutoDepthStencil: presentParameters.enableAutoDepthStencil === true,
             maxPointSize: caps.maxPointSize,
-        });
+        }, stateHash);
         lights = new Map();
         lightsVersion++;
         stageStates.length = 0;

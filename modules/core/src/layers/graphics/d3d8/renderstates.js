@@ -23,7 +23,7 @@
  * maximum point size.
  */
 
-import { HashedStates } from './statehash.js';
+import { HashedStates, RENDER_STATES } from './statehash.js';
 
 import {
     DEFAULT_RENDER_STATES as DEFAULT_RENDER_STATES_9, resolveRenderStateDefault
@@ -107,10 +107,11 @@ export function resolveRenderStateDefault(entry, inputs){
 
 /**
  * @param {DeviceStateInputs} inputs
+ * @param {import('./statehash.js').StateHash | null} [hash]  the device's
  * @returns {Map<number, number>} every render state, at the value a fresh device has
  */
-export function createDefaultRenderStates(inputs){
-    const states = new HashedStates();
+export function createDefaultRenderStates(inputs, hash = null){
+    const states = new HashedStates(hash, RENDER_STATES);
     for (const entry of DEFAULT_RENDER_STATES)
     {
         states.set(entry.state, resolveRenderStateDefault(entry, inputs) >>> 0);

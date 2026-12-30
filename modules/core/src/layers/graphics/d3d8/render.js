@@ -47,7 +47,6 @@ import { floatBits } from '../../../system/floats.js';
 import { createFrameHistory } from './frame-history.js';
 import { IDENTITY, multiplyMatrices } from './matrix.js';
 import { vertexCountOf } from './primitives.js';
-import { HashedStates } from './statehash.js';
 import {
     LastSampled, NO_ADDRESS_VARIANT, addressVariantOf, createSamplings, lodBiasOf, onesKey,
     putLodBias, textureDimensionOf, variantsKey,
@@ -1908,6 +1907,7 @@ const INVERSE = new Float64Array(9);
  *     happens once per change rather than once per draw. The world transform raises none: it
  *     moves between most draws, and whoever keeps a preparation owes it a fresh read on every
  *     one. A device that does not offer them is prepared for on every draw.
+ * @property {import('./statehash.js').StateHash} stateHash  Of `renderStates` and every stage's.
  * @property {Material} material
  * @property {boolean} [normalsByWorld]
  *     A device of Direct3D 1 to 6: its normals move by the world matrix itself
@@ -7653,9 +7653,19 @@ export function createRenderer(options){
      * @param {RenderModel} model
      */
     const formatsOf = model=>{
+        const known = lastFormats;
+        const targets = marksOf(model)?.targets.version;
+        // The two by themselves too: a fill's model is the device's with others in their place.
+        if (targets !== undefined && known.targets === targets && known.formats !== null
+            && known.renderTarget === model.renderTarget
+            && known.depthStencil === model.depthStencil)
+        {
+            return known.formats;
+        }
+        known.targets = targets;
+        known.depthStencil = model.depthStencil;
         const target = surfaceFor(model.renderTarget);
         const depth = model.depthStencil ? surfaceFor(model.depthStencil) : undefined;
-        const known = lastFormats;
         if (known.formats !== null && known.renderTarget === model.renderTarget
             && known.target === target && known.depth === depth
             && known.extraTargets === model.extraTargets
@@ -7682,7 +7692,8 @@ export function createRenderer(options){
     /** Each made once: a game changes among a few all through a frame. @type {TargetFormats[]} */
     const formatsMade = [];
     /** What `formatsOf` was last asked of, and its answer. */
-    const lastFormats = { renderTarget: /** @type {any} */ (null),
+    const lastFormats = { targets: /** @type {number | undefined} */ (undefined),
+        renderTarget: /** @type {any} */ (null), depthStencil: /** @type {any} */ (null),
         target: /** @type {any} */ (null), depth: /** @type {any} */ (null),
         extraTargets: /** @type {any} */ (null), formats: /** @type {TargetFormats | null} */ (null) };
     /** @param {any[] | undefined} formats @param {any[] | null} extra */
@@ -8420,25 +8431,9 @@ export function createRenderer(options){
      * @returns {number}
      */
     const programStateNumberOf = model=>{
-        const renderStates = model.renderStates;
-        if (!(renderStates instanceof HashedStates))
-        {
-            return stateNumberOf(model, PROGRAM_PROCESSING);
-        }
         const words = programStateWords;
-        let at = 0;
-        /** @type {HashedStates} */ (renderStates).hashInto(words, at);
-        at += 2;
-        for (let stage = 0; stage < STAGE_COUNT; stage++)
-        {
-            const states = model.stageStates(stage);
-            if (!(states instanceof HashedStates))
-            {
-                return stateNumberOf(model, PROGRAM_PROCESSING);
-            }
-            /** @type {HashedStates} */ (states).hashInto(words, at);
-            at += 2;
-        }
+        model.stateHash.into(words, 0);
+        let at = 2;
         counters.statesNamed++;
         const formats = formatsOf(model);
         words[at++] = formatIdOf(formats.targetFormat);
@@ -8447,13 +8442,11 @@ export function createRenderer(options){
         words[at++] = extraFormatsIdOf(formats.extraFormats);
         return programStateNumbering(words, at);
     };
-    const programStateWords = new Int32Array(2 + STAGE_COUNT * 2 + 4);
+    const programStateWords = new Int32Array(2 + 4);
     const programStateNumbering = createNumbering();
 
     /** The streams a declaration may read, as Direct3D 9 has them. */
     const PROGRAM_STREAMS = 16;
-    /** A shader draw's state is named apart from any vertex format. */
-    const PROGRAM_PROCESSING = Object.freeze({ fvf: 0, fixedFunctionLayout: null });
     const programWords = new Int32Array(10);
     const streamWords = new Int32Array(PROGRAM_STREAMS * 2);
     const streamNumbering = createNumbering();
@@ -10537,10 +10530,10 @@ export function createRenderer(options){
      * with. The world transform is the one state left out, because it moves
      * between most draws and the block is written afresh from it on every one.
      *
-     * The render and stage states are laid out as words and numbered with no
-     * string built: a program that flips one render state between draws names
-     * a state on every draw. Texture bindings and the draw's own shape are not
-     * in it: see `preparationKeyOf`, which adds them.
+     * The render and stage states are two words, the device's one hash of them
+     * (`StateHash`): a program that flips one between draws names a state on
+     * every draw. Texture bindings and the draw's own shape are not in it: see
+     * `preparationKeyOf`, which adds them.
      *
      * @param {RenderModel} model
      * @param {{ fvf: number, fixedFunctionLayout?: { id: number, streams?: number[] } | null }}
@@ -10550,17 +10543,7 @@ export function createRenderer(options){
     const stateNumberOf = (model, processing)=>{
         counters.statesNamed++;
         const streams = processing.fixedFunctionLayout?.streams ?? NO_STREAMS;
-        // Sized once for the words below, so that writing them tests nothing.
-        let needed = 4 + streams.length + 2 * model.renderStates.size;
-        for (let stage = 0; stage < STAGE_COUNT; stage++)
-        {
-            needed += 1 + 2 * model.stageStates(stage).size;
-        }
-        if (needed > stateScratch.length)
-        {
-            stateScratch = new Int32Array(Math.max(needed, stateScratch.length * 2));
-        }
-        const words = stateScratch;
+        const words = stateWords;
         let at = 0;
         words[at++] = slowStateOf(model);
         words[at++] = processing.fvf;
@@ -10571,57 +10554,13 @@ export function createRenderer(options){
         {
             words[at++] = strideOf(model, streams[index]);
         }
-        // Maps that keep a hash of themselves are named by it: two words
-        // each, rather than every pair laid out and hashed (`statehash.js`).
-        const renderStates = model.renderStates;
-        if (renderStates instanceof HashedStates)
-        {
-            const hashedStates = /** @type {HashedStates} */ (renderStates);
-            const mark = at;
-            hashedStates.hashInto(words, at);
-            at += 2;
-            let hashed = true;
-            for (let stage = 0; stage < STAGE_COUNT && hashed; stage++)
-            {
-                const states = model.stageStates(stage);
-                hashed = states instanceof HashedStates;
-                if (hashed)
-                {
-                    /** @type {HashedStates} */ (states).hashInto(words, at);
-                    at += 2;
-                }
-            }
-            if (hashed)
-            {
-                return stateNumbering(words, at);
-            }
-            at = mark;
-        }
-        words[at++] = model.renderStates.size;
-        stateAt = at;
-        // Through `forEach` with a callback made once rather than `for...of`,
-        // which makes an array of each entry, and a state has some hundreds.
-        model.renderStates.forEach(putEntry);
-        for (let stage = 0; stage < STAGE_COUNT; stage++)
-        {
-            const states = model.stageStates(stage);
-            stateScratch[stateAt++] = states.size;
-            states.forEach(putEntry);
-        }
-        return stateNumbering(stateScratch, stateAt);
-    };
-
-    /** @param {number} value @param {number} state */
-    const putEntry = (value, state)=>{
-        stateScratch[stateAt++] = state;
-        stateScratch[stateAt++] = value;
+        model.stateHash.into(words, at);
+        return stateNumbering(words, at + 2);
     };
 
     /** @type {readonly number[]} */
     const NO_STREAMS = Object.freeze([]);
-    let stateScratch = new Int32Array(2048);
-    /** Where `putEntry` writes next. */
-    let stateAt = 0;
+    const stateWords = new Int32Array(3 + PROGRAM_STREAMS + 2);
     const stateNumbering = createNumbering();
     let stateKey = -1;
     /** @type {number | undefined} */

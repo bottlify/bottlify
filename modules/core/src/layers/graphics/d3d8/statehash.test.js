@@ -7,18 +7,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
-import { HashedStates } from './statehash.js';
+import { HashedStates, RENDER_STATES, StateHash } from './statehash.js';
 
-/** @param {HashedStates} states */
-const hashOf = states=>{
-    const words = new Int32Array(2);
-    states.hashInto(words, 0);
-    return [...words];
+/** A map with a hash of its own. */
+const hashed = ()=>new HashedStates(new StateHash());
+/** @param {StateHash} hash */
+const read = hash=>{
+    const words = new Int32Array(3);
+    hash.into(words, 1);
+    assert.equal(words[0], 0);
+    return [...words.subarray(1)];
 };
+const hashOf = (/** @type {HashedStates} */ { hash })=>read(/** @type {StateHash} */ (hash));
 
 test('the hash names the contents, whatever order they were set in', ()=>{
-    const a = new HashedStates();
-    const b = new HashedStates();
+    const a = hashed();
+    const b = hashed();
     a.set(7, 1).set(8, 2).set(9, 3);
     b.set(9, 3).set(7, 1).set(8, 2);
     assert.deepEqual(hashOf(a), hashOf(b));
@@ -29,7 +33,7 @@ test('the hash names the contents, whatever order they were set in', ()=>{
 });
 
 test('a pair taken away or present at zero is a different state from none', ()=>{
-    const states = new HashedStates();
+    const states = hashed();
     const empty = hashOf(states);
     states.set(5, 0);
     assert.notDeepEqual(hashOf(states), empty);
@@ -43,7 +47,7 @@ test('a pair taken away or present at zero is a different state from none', ()=>
 test('every pair of a device\'s worth of states moves the hash', ()=>{
     // Two pairs that hash alike would name two states as one draw's.
     const seen = new Set();
-    const states = new HashedStates();
+    const states = hashed();
     for (let key = 0; key < 256; key++)
     {
         for (const value of [0, 1, 2, 0xffffffff, 0x3f800000])
@@ -56,7 +60,7 @@ test('every pair of a device\'s worth of states moves the hash', ()=>{
 });
 
 test('the count of changes moves with each write that changes a state, and with no other', ()=>{
-    const states = new HashedStates();
+    const states = hashed();
     /** @type {[() => unknown, number][]} */
     const writes = [[()=>states.set(1, 5), 1], [()=>states.set(1, 5), 0], [()=>states.set(1, 6), 1],
         [()=>states.set(1, 5), 1], [()=>states.delete(2), 0], [()=>states.delete(1), 1],
@@ -76,7 +80,7 @@ test('the hash is the same whenever it was first read: before any write, amid th
     };
     for (let round = 0; round < 50; round++)
     {
-        const [before, amid, after] = [new HashedStates(), new HashedStates(), new HashedStates()];
+        const [before, amid, after] = [hashed(), hashed(), hashed()];
         hashOf(before);
         const at = below(200);
         for (let step = 0; step < 200; step++)
@@ -95,17 +99,54 @@ test('the hash is the same whenever it was first read: before any write, amid th
 });
 
 test('the hash read again makes nothing: a draw reads it of nine maps', async()=>{
-    const states = new HashedStates();
-    states.set(7, 1).set(8, 2);
+    const hash = new StateHash();
+    Array.from({ length: 9 }, (_, stage)=>new HashedStates(hash, stage).set(7, 1).set(8, 2));
     const words = new Int32Array(2);
     let sum = 0;
     const made = await bytesPerCall(()=>{
         for (let time = 0; time < 100; time++)
         {
-            states.hashInto(words, 0);
+            hash.into(words, 0);
             sum ^= words[0];
         }
     }, { calls: 2000 });
     assert.ok(Number.isInteger(sum));
     assert.ok(made < 100, `${made} bytes by 100 reads`);
+});
+
+test('one hash of a device\'s maps tells whose a pair is, and does not ask when a map was made', ()=>{
+    /** The maps made one after another, `late` of them after the hash is read. */
+    const device = (/** @type {number} */ late)=>{
+        const hash = new StateHash();
+        /** @type {HashedStates[]} */
+        const maps = [];
+        [0, 1, 257, RENDER_STATES].forEach((which, k)=>{
+            k === 4 - late && read(hash);
+            maps.push(new HashedStates(hash, which));
+            maps[k].set(5, which);
+        });
+        return { hash, maps };
+    };
+    const early = device(0);
+    const lasting = read(early.hash);
+    for (const late of [1, 2, 4])
+    {
+        assert.deepEqual(read(device(late).hash), lasting, `${late} made after`);
+    }
+    // The same pair put in one map or another, or two maps' values changed over.
+    const seen = new Set([lasting.join()]);
+    early.maps.forEach((map, k)=>{
+        map.set(9, 1);
+        seen.add(read(early.hash).join());
+        map.delete(9);
+        assert.deepEqual(read(early.hash), lasting, `map ${k}`);
+    });
+    early.maps[0].set(5, 1);
+    early.maps[1].set(5, 0);
+    seen.add(read(early.hash).join());
+    assert.equal(seen.size, 6);
+    early.maps[0].clear();
+    early.maps[0].set(5, 0);
+    early.maps[1].set(5, 1);
+    assert.deepEqual(read(early.hash), lasting);
 });
