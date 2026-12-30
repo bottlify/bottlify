@@ -3264,6 +3264,19 @@ export function createFileFunctions(host){
         }
         return result;
     };
+    /** CreateFile's request, and how an open that went well answers: read before the next one,
+     * as nothing opens a file while another is opening. */
+    const wanting = { access: 0, share: 0, disposition: 0, flags: 0 };
+    const wentWell = { handle: 0, existed: false };
+    /** What the volume is asked for the open under way. */
+    const opening = { create: false, truncate: false, failIfExists: false, read: false,
+        write: false, shareRead: false, shareWrite: false, delete: false, shareDelete: false };
+    /** @param {number} handle @param {boolean} existed */
+    const openedAs = (handle, existed)=>{
+        wentWell.handle = handle;
+        wentWell.existed = existed;
+        return wentWell;
+    };
     /**
      * `openPath` without the account of what it refused.
      *
@@ -3347,7 +3360,7 @@ export function createFileFunctions(host){
                     // A folder watched through a completion port is opened so.
                     ...((flags >>> 0) & FILE_FLAG_OVERLAPPED) !== 0 ? { overlapped: true } : {} },
                 mappedAccess('file', rights | implied | (deleteOnClose ? DELETE : 0)));
-            return { handle, existed: true };
+            return openedAs(handle, true);
         }
         if (exists && disposition === CREATE_NEW)
         {
@@ -3395,9 +3408,16 @@ export function createFileFunctions(host){
         {
             // Before the file is made or emptied: with no handle to give, it is as it was.
             host.handles.room();
-            node = files.open(path, { read: terms.read, write, ...mode,
-                shareRead: terms.shareRead, shareWrite: terms.shareWrite,
-                delete: terms.delete, shareDelete: terms.shareDelete });
+            opening.create = mode.create === true;
+            opening.truncate = mode.truncate === true;
+            opening.failIfExists = mode.failIfExists === true;
+            opening.read = terms.read;
+            opening.write = write;
+            opening.shareRead = terms.shareRead;
+            opening.shareWrite = terms.shareWrite;
+            opening.delete = terms.delete;
+            opening.shareDelete = terms.shareDelete;
+            node = files.open(path, opening);
         }
         catch (e){
             if (!roomDenied(e))
@@ -3437,11 +3457,9 @@ export function createFileFunctions(host){
         // FILE_FLAG_DELETE_ON_CLOSE asks for DELETE with it, as CreateFile does.
         const handle = host.handles.open('file', {
             path, node, read, write, writeAttributes, position: 0, terms,
-            mode: kept ?? modeOfFlags(flags),
-            ...deleteOnClose ? { deleteOnClose } : {},
-            ...overlapped ? { overlapped } : {},
+            mode: kept ?? modeOfFlags(flags), deleteOnClose, overlapped,
         }, mappedAccess('file', rights | implied | (deleteOnClose ? DELETE : 0)));
-        return { handle, existed: exists };
+        return openedAs(handle, exists);
     };
 
     /**
@@ -3532,8 +3550,11 @@ export function createFileFunctions(host){
         }
         // CreateFile asks, beside what it was asked, to wait on the handle and
         // to read the file's attributes, as Windows' does.
-        const opened = openPath(path, { access, share, disposition, flags },
-            FILE_IMPLIED);
+        wanting.access = access;
+        wanting.share = share;
+        wanting.disposition = disposition;
+        wanting.flags = flags;
+        const opened = openPath(path, wanting, FILE_IMPLIED);
         if ('error' in opened)
         {
             return fail(opened.error, INVALID_HANDLE_VALUE);

@@ -736,6 +736,9 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         }
     };
 
+    /** What the volume is asked, read as it opens: one for every open. */
+    const asked = { read: false, write: false, shareRead: false, shareWrite: false,
+        delete: false, shareDelete: false, disposition: '', inherited: false };
     /**
      * The file the volume opens, or null and why as `refused`.
      *
@@ -1323,19 +1326,18 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             const existed = watches.size > 0 && (mode.create || mode.truncate)
                 ? statAt(path) !== null : null;
             refused = null;
-            const node = opened(path, {
-                read: mode.read !== false,
-                write: Boolean(mode.write),
-                shareRead: mode.shareRead !== false,
-                shareWrite: mode.shareWrite === true,
-                delete: mode.delete === true,
-                // Only CreateFile says how it shares deletion; a layer's own
-                // reader (an installer's database, a library a DLL loads) does
-                // not stand in the way of the program deleting the file.
-                shareDelete: mode.shareDelete !== false,
-                disposition: dispositionOf(mode),
-                inherited: mode.inherited === true,
-            });
+            asked.read = mode.read !== false;
+            asked.write = Boolean(mode.write);
+            asked.shareRead = mode.shareRead !== false;
+            asked.shareWrite = mode.shareWrite === true;
+            asked.delete = mode.delete === true;
+            // Only CreateFile says how it shares deletion; a layer's own
+            // reader (an installer's database, a library a DLL loads) does
+            // not stand in the way of the program deleting the file.
+            asked.shareDelete = mode.shareDelete !== false;
+            asked.disposition = dispositionOf(mode);
+            asked.inherited = mode.inherited === true;
+            const node = opened(path, asked);
             if (node && watches.size > 0)
             {
                 openedAt.set(node, path);
