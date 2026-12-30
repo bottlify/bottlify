@@ -1,6 +1,6 @@
 # Cork in Rust
 
-**Status: a plan and an inventory, 2026-12-30, on 6e9c0e1eb9.** The owner decided that what is under load moves
+**Status: a plan and an inventory, 2026-12-30, on 6e9c0e1eb9; steps I1 to I5 are done, outside the product.** The owner decided that what is under load moves
 to Rust and wasm, and that JavaScript keeps the glue between threads and the interface. It goes before what
 [runtime-in-wasm.md](runtime-in-wasm.md) concluded, whose list of what must stay and of the crossings a batch
 leaves is used here. Numbers are lines of files as they are, comments and all; none is a measurement of speed.
@@ -51,17 +51,23 @@ step with; then E2 and R1 to R7. R3 is the largest, and needed by all past it.
 
 ## The interpreter
 
-One text for both widths and both memories, generic by constants, where the C has a build by macro for each. An
+`emit-rust/run*.rs`: one text for both widths and both memories, where the C has a build by macro for each. An
 instruction is read by the translator's `decode.rs` and kept as a record, in a table in the run's memory with one
-place an address; a step compares the instruction's bytes with those the record was made of, so that no store
-into code has to drop one. A trial of that (eafee1dac4 has it and its numbers) ran
-the integer programs of `bench/micro` in half the C's time and two programs of 4,096 functions in twice it: code
-that does not fit the table is read anew, and reading by `decode.rs` takes 17 to 39 ns where the C runs a whole
-instruction in 15. Code met once is most of what an interpreter runs, so the reading has to get faster before I6;
-that is the first thing I1 measures.
+place an address (2^14 of them: 512 KiB an executor for 32-bit code, 768 KiB for long mode's); a step compares the
+instruction's bytes with those the record was made of, so that no store into code has to drop one.
 
-Its memory: the table lies in the area the interpreter has past the tables, at most 1 MiB an executor (a limit
-chosen, not measured).
+Its gate is `interp-rust.itest.js`: the suites of the interpreter in C over the one in Rust, both processor corpora
+among them, and the 40 programs of `bench/micro` over both, in either memory: the same registers, flags, memory and
+count of instructions, and no form left to JavaScript but `cli` and `sti`, which the C leaves too. In two things it
+answers sooner than the C, as the processor does: a `lock` before a register is #UD at once, and a nop's worth of
+prefixes past four is run.
+
+`bench/interpreter/run.mjs --against rust`, medians of 15 runs, a virtual machine (Xeon 2.10 GHz, 4 cores, node
+24.24.0; its noise reaches a third between runs): the geometric mean of its programs is 0.67 of the C's time at 32
+bits and 0.69 at 64. Lua takes 0.75 and 0.83, x87 arithmetic 0.82, scalar SSE 0.48. Calls among 4,096 functions take
+1.7 to 3.1 times the C's: half of their instructions are not in the table any more when they are met again and are
+read anew, which comes to some 45 ns each where the C runs a whole one in 15. A program in which that shows is one that runs most of its code once or twice; in Lua an
+instruction is interpreted 37 times on average before its block is hot.
 
 ## What is not known
 

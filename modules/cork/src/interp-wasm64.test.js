@@ -1008,14 +1008,15 @@ test('an instruction the tier does not run is left at RIP, unexecuted', ()=>{
     assert.equal(m.tier.retired(), 1);
     assert.equal(m.rip(), CODE + 3);
     assert.equal(m.reg(0), 6n);
-    // cli, a lock on a register, five prefixes.
-    for (const code of [[0xfa], [0xf0, 0x48, 0x01, 0xc8],
-        [0x66, 0x66, 0x66, 0x66, 0x66, 0x90]])
-    {
-        const left = directed([...code, 0xf4], { 3: BigInt(DATA) });
-        assert.equal(left.tier.run(100), WasmExit.UNSUPPORTED, Buffer.from(code).toString('hex'));
-        assert.equal(left.rip(), CODE);
-    }
+    const left = directed([0xfa, 0xf4]);
+    assert.equal(left.tier.run(100), WasmExit.UNSUPPORTED);
+    assert.equal(left.rip(), CODE);
+    // A lock on a register: left, or #UD already.
+    const locked = directed([0xf0, 0x48, 0x01, 0xc8, 0xf4]);
+    const exit = locked.tier.run(100);
+    assert.ok(exit === WasmExit.UNSUPPORTED
+        || exit === WasmExit.FAULT && locked.tier.exitValue() === 6, `ended ${exit}`);
+    assert.equal(locked.rip(), CODE);
 });
 
 test('a nop padded with prefixes past four runs as one instruction', ()=>{

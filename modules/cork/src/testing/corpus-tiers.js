@@ -11,8 +11,10 @@
  */
 
 import { Fault, Unsupported, blockState, interpret } from '../interp.js';
-import { WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter }
-    from '../interp-wasm.js';
+import {
+    INSTRUCTION_READER_AT, WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit,
+    createWasmInterpreter,
+} from '../interp-wasm.js';
 import { ENTERED_NOW, flatLayout, mmuAt, ownLayout, pagesFor, tablesSize, usedAt, usedSlot }
     from '../runtime/layout.js';
 import { createPageTable } from '../runtime/pages.js';
@@ -186,7 +188,7 @@ export function wasmTier(){
         // page below RAM and the tables' flags stay.
         bytes.fill(0, 0, 512);
         bytes.fill(0, layout.ramBase, layout.ramBase + RAM);
-        bytes.fill(0, area, area + WASM_INTERPRETER_AREA);
+        bytes.fill(0, area, area + INSTRUCTION_READER_AT);
         placeCase(view, layout, one);
         const state = blockState({ memory, layout });
         /** @type {{ vector: number, eip: number } | null} */

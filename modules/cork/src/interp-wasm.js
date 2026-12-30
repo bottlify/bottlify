@@ -31,6 +31,7 @@ import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runt
 import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 import { CallStack } from './runtime/state-places.js';
+import { BUILDS, OWN_BYTES, placesOf } from './interp-builds.js';
 import { INSTRUCTION_READER_BYTES, loadInstructionReader } from './instruction-reader.js';
 
 /** How a run of the tier ended. `interp-wasm.c` has the same numbers. */
@@ -71,8 +72,10 @@ const RING_STARTS = 256;
 /** Where the instruction reader's bytes lie in the area: past the counts, the ring, the ring's
  * next index and what the tier's runs from translated code have retired. */
 export const INSTRUCTION_READER_AT = HOT_SLOTS + RING_STARTS * 4 + 16;
+/** Where in the area an instance keeps what is its own. */
+const OWN_AT = INSTRUCTION_READER_AT + INSTRUCTION_READER_BYTES;
 /** Bytes the tier keeps past the tables. */
-export const WASM_INTERPRETER_AREA = INSTRUCTION_READER_AT + INSTRUCTION_READER_BYTES;
+export const WASM_INTERPRETER_AREA = OWN_AT + OWN_BYTES;
 /** Bytes an executor keeps for an instance's data and stack, its statics: the module is
  * position-independent, so each executor's instance has its own (the build fails past it). */
 export const WASM_INTERPRETER_STATICS = 12288;
@@ -91,14 +94,6 @@ const HOST_MATH = Object.freeze({
 /** The word `rdrand` fills. */
 const RANDOM = new Uint32Array(1);
 
-/** The builds, by name, each in a file of its own: a process runs one of them. */
-const BUILDS = {
-    '32': ()=>import('./interp-wasm.bytes.js'), '64': ()=>import('./interp-wasm64.bytes.js'),
-    space: ()=>import('./interp-wasm-space.bytes.js'),
-    // A memory64's (MEMORY64, wasm64): its places i64.
-    '32m64': ()=>import('./interp-wasm-m64.bytes.js'),
-    spaceM64: ()=>import('./interp-wasm-space-m64.bytes.js'),
-};
 /** @typedef {keyof typeof BUILDS} Build */
 
 /** The builds this thread has: loaded, or compiled by a peer, whose text it never needs.
@@ -271,6 +266,8 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         }
     };
     const instantiate = ()=>{
+        const { data, stack, records, count } = placesOf(area + OWN_AT,
+            { from: statics, to: statics + WASM_INTERPRETER_STATICS });
         const exports = /** @type {any} */ (new WebAssembly.Instance(wasmModule(key, shared, build), {
             env: {
                 memory, ...HOST_MATH,
@@ -283,8 +280,8 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
                     ports?.read(port, size) ?? -1,
                 portOut: (/** @type {number} */ port, /** @type {number} */ size,
                     /** @type {number} */ value)=>ports?.write(port, size, value >>> 0),
-                __memory_base: pointer(statics),
-                __stack_pointer: pointer(statics + WASM_INTERPRETER_STATICS, true),
+                __memory_base: pointer(data),
+                __stack_pointer: pointer(stack, true),
                 __table_base: pointer(0),
                 // A wasm64 build's table is a table64, as its memory is.
                 __indirect_function_table: new WebAssembly.Table(/** @type {any} */ ({
@@ -299,6 +296,10 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
             place(layout.fsBase), place(area), HOT_SLOTS, hotThreshold,
             // Past what a byte or a word can name: every port is the trap port then.
             trapPort ?? 0x10000, parkBase >>> 0, place(mmuAt(layout)));
+        if (records !== undefined)
+        {
+            exports.configureRecords(place(records), count);
+        }
         if (long)
         {
             exports.configureLong(place(layout.gsBase));

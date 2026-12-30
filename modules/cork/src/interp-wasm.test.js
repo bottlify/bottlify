@@ -19,7 +19,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Fault, Unsupported, blockState, interpret } from './interp.js';
 import {
-    HOT_SLOTS, WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter,
+    HOT_SLOTS, INSTRUCTION_READER_AT, WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit,
+    createWasmInterpreter,
 } from './interp-wasm.js';
 import { SOURCE_SHA256 } from './interp-wasm.bytes.js';
 import { SOURCE_SHA256 as SOURCE_SHA256_LONG } from './interp-wasm64.bytes.js';
@@ -458,15 +459,17 @@ test('the string instructions repeat, compare and stop as the JavaScript interpr
 
 test('the module is instantiated at the tier\'s first run, not when the tier is made', ()=>{
     const m = machine();
-    // Its data and stack live in the page below RAM, past the state block: a
-    // tier made and never run has written nothing there.
-    const own = m.bytes.subarray(512, m.layout.ramBase);
-    assert.ok(own.every(byte=>byte === 0), 'nothing of the module yet');
+    // Its data and stack live in the page below RAM, past the state block, or in the area past
+    // the counts: a tier made and never run has written nothing there.
+    const own = [m.bytes.subarray(512, m.layout.ramBase), m.bytes.subarray(
+        m.area + INSTRUCTION_READER_AT, m.area + WASM_INTERPRETER_AREA)];
+    const touched = ()=>own.some(bytes=>bytes.some(byte=>byte !== 0));
+    assert.ok(!touched(), 'nothing of the module yet');
     assert.equal(m.tier.retired(), 0);
     reset(m, [0x40, 0xf4], random(10));
     assert.equal(m.tier.run(100), WasmExit.HALT);
     assert.equal(m.tier.retired(), 2);
-    assert.ok(own.some(byte=>byte !== 0), 'the module\'s data, once it has run');
+    assert.ok(touched(), 'the module\'s data, once it has run');
 });
 
 test('an instruction the tier does not run is left at eip, unexecuted', ()=>{

@@ -302,11 +302,12 @@ if (isMainThread)
             side.table.set(DATA >>> 12, PageFlag.INACCESSIBLE);
             assert.equal(run(inc), WasmExit.FAULT);
             assert.equal(m.view.getUint32(at + DATA, true), 42);
-            // lock mov, and lock inc of a register: #UD.
-            for (const [code, exit] of /** @type {const} */ ([[[0xf0, 0x89, 0x03], WasmExit.FAULT],
-                [[0xf0, 0xff, 0xc3], WasmExit.UNSUPPORTED]]))
+            // lock mov, and lock inc of a register: #UD, by the tier or by whom it leaves it to.
+            for (const code of [[0xf0, 0x89, 0x03], [0xf0, 0xff, 0xc3]])
             {
-                assert.equal(run([...code]), exit);
+                const exit = run(code);
+                assert.ok(exit === WasmExit.UNSUPPORTED
+                    || exit === WasmExit.FAULT && side.tier.exitValue() === 6, `ended ${exit}`);
                 assert.equal(m.view.getUint32(side.layout.eip, true), CODE, 'nothing of it ran');
                 side.state = side.fresh();
                 assert.throws(()=>runJs(m, side, 1), { vector: 6 });

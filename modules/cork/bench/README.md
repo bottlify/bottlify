@@ -35,6 +35,15 @@ slower the engine was.
 `run.mjs --help` prints its header comment. A run's time includes translation and the cold code
 before it, which a program pays too.
 
+## The interpreter alone
+
+[`interpreter/run.mjs`](interpreter/run.mjs) runs the programs of [`micro/`](micro/) on the
+interpreter without the translator: nanoseconds an instruction, and with `--against rust` the one in
+C and the one in Rust by turns, with what each program left compared:
+
+    node modules/cork/bench/interpreter/run.mjs --against rust
+    node modules/cork/bench/interpreter/run.mjs --against rust --bits 64
+
 ## In the browser
 
 A change is judged by its figures from Chromium, not Node: the engine runs in Chromium, whose V8 is
