@@ -75,7 +75,7 @@ import { createClassRegistry } from './classes.js';
 import { boundsOf, intersectAreas, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import {
-    addressParams, addressed, forwarded, halvesOf, lowDword, messageAddress, messageOf, paramsOf,
+    addressParams, addressed, forwarded, halvesOf, lowDword, messageAddress, paramsOf,
     passedOn, pointerWidth, wholeAddress, wholeAnswer, wideOf,
 } from '../common/pointers.js';
 import { afterWait } from '../after-wait.js';
@@ -7718,10 +7718,22 @@ export function createWindowFunctions(host){
         {
             return (message >>> 0) === WM_NCCREATE ? 1 : 0;
         }
-        const taken = { hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3) };
-        // An ANSI one is in the page already: no routine made for each, where a game has thousands.
-        return wide ? toOurs(host, { ...taken, unicode: true },
-            text=>defWindowProc(record, text, thread)) : defWindowProc(record, taken, thread);
+        // An ANSI one is in the page already: a game has thousands.
+        /** @type {DispatchedMessage} */
+        const taken = { hwnd: hwnd >>> 0, message: message >>> 0, wParam: lowDword(args[2]),
+            lParam: lowDword(args[3]) };
+        const past = wideOf(args, 2, 3);
+        if (past)
+        {
+            taken.wide = past;
+        }
+        return wide ? defaultForWide(record, taken, thread) : defWindowProc(record, taken, thread);
+    };
+    /** `defaultFor` for a wide message, whose text comes to the page.
+     * @param {any} record @param {DispatchedMessage} taken @param {unknown} thread */
+    const defaultForWide = (record, taken, thread)=>{
+        taken.unicode = true;
+        return toOurs(host, taken, text=>defWindowProc(record, text, thread));
     };
 
     const mdi = createMdi({
@@ -9086,7 +9098,8 @@ export function createWindowFunctions(host){
                 activeOfThread, activateInThread,
                 capture: ()=>captured, setCapture, releaseCapture, colors: systemColors,
                 menuTracked: menuTracking.holder,
-                heldByCaller, lowLevelHook, winEvent, procAs, procBehind, entryReads, goOnIn, sendOn,
+                heldByCaller, lowLevelHook, winEvent, procAs, procBehind, entryReads, goOnIn,
+                sendOn,
                 send, sendAcross, callProcedure, geometry, windowFromPoint, askedFromPoint,
                 isChild, repaint, comboInfo: controls.helpers.comboInfo,
                 appear, beforeChange, afterChange, eraseShown, wholeOnScreen, moveBits, dragging,

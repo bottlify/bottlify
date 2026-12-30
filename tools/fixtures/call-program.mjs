@@ -21,7 +21,7 @@ export { le };
 const HIGH = 2 ** 32;
 /** Where the first routine is, where a program names no `room`, and how far apart they are. */
 const ROUTINES_AT = 0x900;
-const ROUTINE_BYTES = 0x200;
+const ROUTINE_BYTES = 0x400;
 
 /**
  * @typedef {import('./width-code.mjs').Arg} Arg

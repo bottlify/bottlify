@@ -26,7 +26,8 @@ import { isMain } from '../lib/common.mjs';
 const KNOWN = 100;
 
 /** Rows by weight, those under a hundredth of a step left out of the made.
- * @param {{ made: [string, number][], start: [string, number][], live: [string, number][], steps: number }} told
+ * @param {{ made: [string, number][], start: [string, number][], live: [string, number][],
+ *     steps: number }} told
  * @param {number} top */
 export function rowsOf({ made, start, live, steps }, top){
     if (!(steps > 0))
@@ -68,14 +69,15 @@ async function measure(name, seconds){
     const known = [...made].filter(([site])=>site.startsWith('makeKnownViews'));
     if (known.reduce((all, [, n])=>all + n, 0) !== KNOWN + 1)
     {
-        throw new Error(`the count found ${JSON.stringify(known)} of ${KNOWN} views made on purpose`);
+        throw new Error(`${JSON.stringify(known)} found of ${KNOWN} views made on purpose`);
     }
     known.forEach(([site])=>made.delete(site));
     if (till.ended)
     {
         throw new Error(`${name}: ${till.ended}`);
     }
-    return { made: [...made], start: [...start], live: [...await liveViews()], steps: till.steps - from.steps };
+    return { made: [...made], start: [...start], live: [...await liveViews()],
+        steps: till.steps - from.steps };
 }
 
 if (isMain(import.meta.url))
@@ -109,7 +111,8 @@ if (isMain(import.meta.url))
         }
         console.log(`${name}: ${told.perStep.toFixed(2)} views a step, ${told.started} to start `
             + `and settle, ${told.kept} kept`);
-        told.made.forEach(({ site, perStep })=>console.log(`  ${perStep.toFixed(2)} a step  ${site}`));
+        told.made.forEach(({ site, perStep })=>
+            console.log(`  ${perStep.toFixed(2)} a step  ${site}`));
         told.start.forEach(({ site, made })=>console.log(`  ${made} to start  ${site}`));
         told.live.forEach(({ site, kept })=>console.log(`  ${kept} kept  ${site}`));
     }

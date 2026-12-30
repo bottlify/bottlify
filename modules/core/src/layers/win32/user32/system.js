@@ -1404,6 +1404,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             : host.send(hwnd >>> 0, message >>> 0, lowDword(wParam), lowDword(lParam),
                 host.callerThread?.(), unicode, wide));
 
+    /** SendMessage where something is to do after the procedure.
+     * @param {number[]} args @param {boolean} unicode */
+    const sendWaited = (args, unicode)=>{
+        const wide = wideOf(args, 2, 3, true);
+        return andThen(sendMessage(args[0], args[1], args[2], args[3], unicode, undefined, wide),
+            result=>wholeAnswer(result, wide));
+    };
+
     /**
      * The character after the one at `at`, or `at` where the string ends.
      *
@@ -6243,16 +6251,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         SendMessage: {
             text: true,
             sig: 'LRESULT SendMessage(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
-            handler: (args, text)=>{
-                const going = host.sendOn?.(args, text.wide) ?? null;
-                if (going !== null)
-                {
-                    return going;
-                }
-                const wide = wideOf(args, 2, 3, true);
-                return andThen(sendMessage(args[0], args[1], args[2], args[3], text.wide, undefined,
-                    wide), result=>wholeAnswer(result, wide));
-            },
+            handler: (args, text)=>host.sendOn?.(args, text.wide) ?? sendWaited(args, text.wide),
         },
 
         /**
