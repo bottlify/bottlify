@@ -75,7 +75,7 @@ import {
 } from './validity.js';
 import {
     HeldBindings, chainBytes, createReferenceCount, createSurface,
-    createTexture, createVideoMemory, createVolumeTexture, LevelsUpdate, VolumeUpdate, rebound,
+    createTexture, createVideoMemory, createVolumeTexture, LevelsUpdate, rebound, VolumeUpdate,
     writeFrontBuffer, writePixels,
 } from '../d3d9/resources.js';
 import { volumeCreateResult, volumeLevelCount } from '../d3d9/validity.js';

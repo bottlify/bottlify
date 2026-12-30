@@ -83,7 +83,7 @@ import { createDefaultRenderStates } from './renderstates.js';
 import {
     BindingMap, HeldBindings, chainBytes, createReferenceCount, createSurface,
     createTexture, createVideoMemory, createVolumeTexture, packColour, packerOf, rectMoveOf,
-    rebound, LevelsUpdate, VolumeUpdate, writeFrontBuffer, writePixels,
+    LevelsUpdate, rebound, VolumeUpdate, writeFrontBuffer, writePixels,
 } from './resources.js';
 import {
     SURFACE_TYPE, reportedBackBufferCount, validatePresentParameters, volumeCreateResult,

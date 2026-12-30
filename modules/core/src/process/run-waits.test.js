@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMessageQueue } from '../layers/win32/user32/messages.js';
-import { answerSoon, runDeadlines } from './run-waits.js';
+import { answerSoon, runDeadlines, createWakeLists } from './run-waits.js';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 
 /** The machine's deadlines over the window half's own queue, at a time the test sets. */
 function machine(){
@@ -72,4 +73,26 @@ test('a look for an answer is over with the run, and asks nothing of a record gi
         assert.ok(asked > 0, 'it looks while the run goes on');
         ended = true;
         await looking;
+    });
+
+test('a wait is handed its wakes in their order, in a list of its own length that makes nothing',
+    async()=>{
+        const some = [1, 2, 3].map(value=>Promise.resolve(value));
+        const wakes = createWakeLists();
+        for (const counts of [[0, 1, 3, 1, 0, 2], [2, 3, 2, 1]])
+        {
+            for (const count of counts)
+            {
+                wakes.none();
+                const those = some.slice(3 - count);
+                those.forEach(wakes.add);
+                assert.deepEqual(wakes.list(), those);
+            }
+        }
+        const bytes = await bytesPerCall(()=>{
+            wakes.none();
+            wakes.add(some[0]);
+            wakes.list();
+        });
+        assert.ok(Number(bytes) < 16, `${bytes} bytes a wait`);
     });
