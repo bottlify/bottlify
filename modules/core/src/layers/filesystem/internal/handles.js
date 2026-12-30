@@ -426,6 +426,7 @@ export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} }
                 throw e;
             }
 
+            /** @type {FileHandle} */
             const handle = {
                 id: nextId++,
                 key,
@@ -437,8 +438,11 @@ export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} }
                 position: 0,
                 closed: false,
                 token,
-                ...request.section ? { section: request.section } : {},
             };
+            if (request.section)
+            {
+                handle.section = request.section;
+            }
             tree.remember?.(components);
             open.add(handle);
             opened++;
@@ -608,8 +612,17 @@ export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} }
          *
          * @param {string} key @returns {'readonly' | 'readwrite' | 'image' | null}
          */
-        mappedAs: key=>[...open].find(handle=>handle.key === key && !handle.closed
-            && handle.section)?.section ?? null,
+        mappedAs(key){
+            // A lookup must not copy the whole table on every CreateFile.
+            for (const handle of open)
+            {
+                if (handle.key === key && !handle.closed && handle.section)
+                {
+                    return handle.section;
+                }
+            }
+            return null;
+        },
 
         /**
          * Whether the file may be renamed or deleted as its opens stand:
