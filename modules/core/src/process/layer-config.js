@@ -183,6 +183,7 @@ export async function layerConfig(deps){
             // faults, as on Windows, rather than sliding through the zeroes.
             noExecuteBelow: 0x10000,
             executors: options.cpu?.cores ?? 1,
+            pageCold: options.cpu?.pageCold === true,
             bits: processBits,
             // An image past 4 GiB: the block its code lies in, and its low dword span,
             // where a handler's pointer into it lands.
@@ -452,6 +453,7 @@ export async function layerConfig(deps){
             // build composes below -- the device, the presenter, the screen --
             // is the run's and wins over a caller's value of the same name.
             ...options.graphics,
+            pageCold: options.cpu?.pageCold === true,
             // A stretch holds what this thread writes: no other writes the program's memory.
             ...options.cpu?.stretch ? { countsInGuest: false } : {},
             // A 64-bit process's structures, and none of the layer's i386 code.

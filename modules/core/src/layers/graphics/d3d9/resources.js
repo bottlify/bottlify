@@ -1504,6 +1504,7 @@ export function levelExtent(size, level){
 
 /**
  * @typedef {Object} TextureOptions
+ * @property {(from: number, to: number)=>void} [cooled]
  * @property {number} width
  * @property {number} height
  * @property {number} levels
@@ -1724,7 +1725,15 @@ class ResourceTexture {
             clearsFailedLock: strict,
             locks: new SurfaceLocks(),
             dirtied: (place, rect)=>this.#levelWritten(place, rect),
-            unlocked: (place, flags, rect)=>this.#unlocked?.(place, flags, rect),
+            unlocked: (place, flags, rect)=>{
+                this.#unlocked?.(place, flags, rect);
+                // Only a complete interior page can be returned. Keep the chain's
+                // address stable and let Cellar restore it on the next access.
+                if (how.cooled && place === how.levels - 1 && this.#faceBytes >= 65536)
+                {
+                    how.cooled(this.#block, this.#block + this.#faceBytes);
+                }
+            },
         };
     }
 

@@ -95,6 +95,7 @@ const SHAPE = {
         executorsAfterMs: 'number',
         fillerBeside: 'boolean',
         stretch: 'boolean',
+        pageCold: 'boolean',
         outlived: ['object', {
             space: 'function',
             thread: 'function',

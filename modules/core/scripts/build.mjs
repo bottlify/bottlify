@@ -253,6 +253,7 @@ await writeFamilies(DIST, SRC, ENGINE_BUILD, {
     'core-graphics': { worker: ['host/graphics.worker.js'] },
     'core-executor': { worker: ['layers/cpu/internal/executor.worker.js'] },
     'core-log': { worker: ['host/log.worker.js'] },
+    'core-cold-pages': { worker: ['process/cold-pages.worker.js'] },
     'core-unpacker': { worker: ['process/unpacker.worker.js'] },
 });
 // The package's entry by the name its exports map gives it.

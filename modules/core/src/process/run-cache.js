@@ -252,7 +252,7 @@ const NO_NAMES = [];
  *         | (() => Promise<import('../layers/filesystem/internal/run-folder.js').RunFolder | null>),
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
- *     sweepMs?: number, hotMost?: Record<string, number>, now?: () => number,
+ *     sweepMs?: number, coldAfterMs?: number, hotMost?: Record<string, number>, now?: () => number,
  *     watchLeft?: import('@bottlify/cellar').KeeperOptions['watchLeft'],
  *     memory?: import('@bottlify/cellar').KeeperOptions['memory'],
  *     pages?: import('@bottlify/cellar').Pages }} [opened]
@@ -301,7 +301,7 @@ export async function openRunCache(opened = {}){
     const open = disk=>openKeeper({
         // A cache alone (a tool's, a test's) counts in an account of the keeper's own.
         ...account ? { account, controlKind: 'keeper' } : { budget: budget ?? RUN_CACHE_BYTES },
-        segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
+        segmentBytes: SEGMENT_BYTES, coldAfterMs: opened.coldAfterMs ?? IDLE_MS, disk,
         // With no disk one gone for it would be fetched again.
         ...disk ? { hotMost: bounds } : {},
         ...now ? { now } : {},

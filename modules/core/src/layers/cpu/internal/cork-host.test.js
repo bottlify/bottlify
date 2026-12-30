@@ -5473,3 +5473,103 @@ test('a program that runs untranslated for a while is told of, one translated is
 test('a run with its calls made as transfers is refused: cork\'s own tests alone ask for it', ()=>{
     assert.throws(()=>host({ cork: { callReturn: false } }), /callReturn: false/);
 });
+
+test('cold hints return only full frames through a separate Cellar worker', async()=>{
+    const { collectPages } = await import('../../../process/cold-pages.js');
+    const { fakeOpfs } = await import('../../filesystem/internal/opfs.fixture.js');
+    const { openRunCache } = await import('../../../process/run-cache.js');
+    const run = await spaceRun();
+    const cache = await openRunCache({ memory: run.arena, pages: run.pages,
+        store: fakeOpfs().root, sweepMs: Infinity });
+    /** @type {string[]} */
+    const lost = [];
+    const close = await collectPages(run, detail=>lost.push(detail));
+    try
+    {
+        const h = spaceHost({ pageCold: true, pageFile: cache.pageFile, run });
+        const at = 0x40000000;
+        const figures = ()=>h.frames().figures();
+        assert.equal(h.back(at, at + 0x30000), true);
+        for (const i of [0, 1, 2])
+        {
+            h.writePhysical(at + i * 65536, Uint8Array.of(i + 1));
+        }
+        h.hint('cold', at + 1, at + 0x2ffff);
+        for (let i = 0; i < 100 && !figures().evicting && !lost.length; i++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 10));
+        }
+        assert.deepEqual(lost, []);
+        assert.equal(figures().pagesOut, 0);
+        assert.equal(figures().evicting, 1);
+        h.frames().settle();
+        assert.equal(figures().pagesOut, 1);
+        for (const i of [0, 2, 1])
+        {
+            assert.equal(h.readPhysical(at + i * 65536, 1)[0], i + 1);
+            assert.equal(figures().pagesIn, i === 1 ? 1 : 0);
+        }
+        await close();
+        h.hint('cold', at, at + 0x30000);
+        assert.equal(figures().pagesOut, 1);
+        h.release();
+        h.endSpace();
+    }
+    finally
+    {
+        await close();
+        await cache.close();
+        await run.close();
+    }
+});
+
+test('Cellar walks idle frames without game slices or texture hints', async()=>{
+    const { collectPages } = await import('../../../process/cold-pages.js');
+    const { readPaging } = await import('../../../process/cold-hints.js');
+    const { fakeOpfs } = await import('../../filesystem/internal/opfs.fixture.js');
+    const { openRunCache } = await import('../../../process/run-cache.js');
+    const run = await spaceRun();
+    const cache = await openRunCache({ memory: run.arena, pages: run.pages,
+        store: fakeOpfs().root, sweepMs: Infinity });
+    /** @type {string[]} */
+    const lost = [];
+    const close = await collectPages(run, detail=>lost.push(detail));
+    try
+    {
+        const h = spaceHost({ pageCold: true, pageFile: cache.pageFile, run });
+        const at = 0x40000000;
+        const count = 128;
+        assert.equal(h.back(at, at + count * 65536), true);
+        for (let i = 0; i < count; i++)
+        {
+            h.writePhysical(at + i * 65536, Uint8Array.of(i + 1));
+        }
+        const seen = new Uint32Array(4);
+        for (let i = 0; i < 100 && h.frames().figures().evicting < count && !lost.length; i++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 50));
+            readPaging(run, (index, value)=>{
+                seen[index] = value;
+            });
+        }
+        assert.deepEqual(lost, []);
+        assert.ok(h.frames().figures().evicting >= count);
+        assert.equal(seen[0], 0);
+        h.frames().settle();
+        assert.ok(h.frames().figures().pagesOut >= count);
+        assert.equal(seen[3], 0);
+        await close();
+        for (let i = 0; i < count; i++)
+        {
+            assert.equal(h.readPhysical(at + i * 65536, 1)[0], i + 1);
+        }
+        h.release();
+        h.endSpace();
+    }
+    finally
+    {
+        await close();
+        await cache.close();
+        await run.close();
+    }
+});

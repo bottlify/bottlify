@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { readPaging } from '../../process/cold-hints.js';
 import { createCorkHost, loadHostEngine } from './internal/cork-host.js';
 import { packStretch, stretchRecorder } from './internal/stretch.js';
 import { DEFAULT_INITIAL_STACK, DEFAULT_THUNK_BASE, defaultMemorySize,
@@ -353,6 +354,8 @@ const EXECUTOR_REPORTS = CPU_COUNTERS.length;
 // And those of them its link refused, each said in its executor's row.
 const EXECUTOR_REPORTS_REFUSED = EXECUTOR_REPORTS + 1;
 CPU_COUNTERS.push('executorReports', 'executorReportsRefused');
+const PAGING = CPU_COUNTERS.length;
+CPU_COUNTERS.push('cellar.pagesOut', 'cellar.pagesIn', 'cellar.onDisk', 'cellar.evictFailed');
 
 /**
  * What this layer holds of the heaps, which no account counts (`memory-zones.js`),
@@ -724,6 +727,8 @@ export function createCpuModule(){
 
             const frameCounters = log.metrics.counters('cpu', CPU_COUNTERS);
             state.figures = frameCounters;
+            /** @param {number} index @param {number} value */
+            const paging = (index, value)=>frameCounters.set(0, PAGING + index, value);
             // The run's accounts, named where they lie for a reader to open in place.
             if (config?.memoryBudget)
             {
@@ -739,6 +744,10 @@ export function createCpuModule(){
                 if (!state.host)
                 {
                     return;
+                }
+                if (config?.pageCold && config.run)
+                {
+                    readPaging(config.run, paging);
                 }
                 frameCounters.set(0, 0, state.running ? 1 : 0);
                 frameCounters.set(0, 1, retiredEverywhere(state));
@@ -796,6 +805,7 @@ export function createCpuModule(){
                 memoryBudget: config?.memoryBudget,
                 startup: config?.startup,
                 memoryHolder: config?.memoryHolder,
+                pageCold: config?.pageCold,
                 guestCharge: config?.guestCharge,
                 // The translator's module, imported at boot for `cork`.
                 engineUrl: config?.engineUrl ?? null,
@@ -1261,6 +1271,7 @@ export function createCpuModule(){
                         // the process's holder, given back with it.
                         memoryBudget: settings.memoryBudget,
                         memoryHolder: settings.memoryHolder,
+                        pageCold: settings.pageCold,
                         guestCharge: settings.guestCharge,
                         bits: settings.bits,
                         ...(settings.codeBase ? { codeBase: settings.codeBase,
@@ -1822,7 +1833,7 @@ export function createCpuModule(){
                  * The program's word about its memory's whole frames of [from, to)
                  * (`CorkHost.hint`): false only where a reclaim found contents gone.
                  *
-                 * @param {'discard' | 'offer' | 'reclaim' | 'pageIn'} kind
+                 * @param {'discard' | 'offer' | 'reclaim' | 'pageIn' | 'cold'} kind
                  * @param {number} from @param {number} to
                  */
                 hint: (kind, from, to)=>state.host?.hint?.(kind, from, to) ?? true,

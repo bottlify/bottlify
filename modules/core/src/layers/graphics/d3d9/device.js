@@ -671,6 +671,7 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     Told the range of the program's memory the renderer has copied and reads no more
  *     during this call (`remote/in-place.js`).
  * @property {(descriptor: any)=>any} [createSampler]
+ * @property {(from: number, to: number)=>void} [cooled]
  * @property {(bytes: number, cleared?: boolean)=>number} [allocate]
  *     Where a resource's storage goes. It has to be memory the guest can write
  *     through, because a lock hands the program this address and the unlock
@@ -764,7 +765,7 @@ const CONVERTED_RGB = new Set([D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5, 
  */
 export function createDirect3D9(options = {}){
     const {
-        backend, guest, createSampler, allocate: guestMemory,
+        backend, guest, createSampler, allocate: guestMemory, cooled,
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
@@ -777,7 +778,7 @@ export function createDirect3D9(options = {}){
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
     /** @type {HeldServices} */
     const services = {
-        backend, guest, createSampler, allocate: guestMemory,
+        backend, guest, createSampler, allocate: guestMemory, cooled,
         free: giveBack, divergence, dumpDraws, dumpEvery,
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
@@ -2548,6 +2549,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const heldTo = (share, resource)=>{
         const { release } = resource;
         let held = true;
+            cooled: spec.pool === D3DPOOL.SYSTEMMEM && !spec.allocate && !spec.cube
+                ? services.cooled : undefined,
         resource.release = ()=>{
             const left = release.call(resource);
             if (left === 0 && held)

@@ -259,14 +259,16 @@
  *           executorNeed?: Partial<
  *               import('./layers/kernel/internal/executor-need.js').NeedRule>,
  *           executorsAfterMs?: number, fillerBeside?: boolean,
- *           stretch?: boolean,
+ *           stretch?: boolean, pageCold?: boolean,
  *           outlived?: { space: (at: number, page: number, pages: number) => void,
  *               thread: (id: number) => void },
  *           whileOutside?: (space: any) => void,
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
- *           The machine's processor. `cores`: how many
+ *           The machine's processor. With `pageCold` and a page file, reuse the frames
+ *           of idle guest pages during loading. The RAM and commit limits do not change.
+ *           `cores`: how many
  *           processors the program is told it has -- by every road Windows has to say
  *           it -- and the executors that run its threads at once, each a worker past
  *           the process's own thread; 1 to 32. Unset, in a browser whose page can share

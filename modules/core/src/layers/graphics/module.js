@@ -994,6 +994,9 @@ export function createGraphicsModule(){
                 // which is what "degraded, not broken" means for this layer.
                 /** @returns {any} */
                 d3d9: (/** @type {any} */ caps)=>direct3d('d3d9', 'createDirect3D9', {
+                    cooled: config?.pageCold
+                        ? (/** @type {number} */ from, /** @type {number} */ to)=>
+                            memory.hint('cold', from, to) : undefined,
                     ...caps,
                     ...cardCaps(card, { vertex: { major: 3, minor: 0 },
                         pixel: { major: 3, minor: 0 } }),
@@ -1766,10 +1769,10 @@ export function createGraphicsModule(){
                 /** @param {any} call */
                 callGuest: call=>bridge.callGuest(call),
                 currentThread: ()=>bridge.callerThread(),
+                shaderCompiles: ()=>compileSpace(cache),
                 scratch: {
                     /** The process heap holds each small block's size in guest memory.
                      * @param {number} bytes */
-                shaderCompiles: ()=>compileSpace(cache),
                     allocate: bytes=>win32.processHeapAllocate(bytes),
                     /** @param {number} address */
                     free: address=>win32.heap().free(address),

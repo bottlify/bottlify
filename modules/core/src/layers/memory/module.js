@@ -608,7 +608,7 @@ export function createMemoryModule(){
                  * The program's word about its memory (the cpu layer's `hint`), a page
                  * of the range lent in place read out first where contents may go.
                  *
-                 * @param {'discard' | 'offer' | 'reclaim' | 'pageIn'} kind
+                 * @param {'discard' | 'offer' | 'reclaim' | 'pageIn' | 'cold'} kind
                  * @param {number} from @param {number} to
                  * @returns {boolean}
                  */

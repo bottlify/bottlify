@@ -16,6 +16,7 @@
  */
 
 export { createApp } from './host/create.js';
+export const supportsColdPages = true;
 
 /**
  * The engine's module graph, assembled (`core.js`), loaded when first asked
