@@ -864,12 +864,14 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} mask @returns {any} */
         saveServerTextures(mask){
+            // glGet* and the renderer read these live arrays directly.
+            const coordinates = mask & GL.CURRENT_BIT ? texCoords.map(v=>[...v]) : null;
             if ((mask & (GL.TEXTURE_BIT | GL.ENABLE_BIT)) === 0)
             {
-                return null;
+                return coordinates ? { coordinates } : null;
             }
             return {
-                active,
+                active, coordinates,
                 units: units.map(unit=>({
                     enabled: new Map(unit.enabled),
                     bindings: new Map(unit.bindings),
@@ -885,6 +887,17 @@ export function installTextureCalls(context, kernel){
         /** @param {number} mask @param {any} saved */
         restoreServerTextures(mask, saved){
             if (!saved)
+            {
+                return;
+            }
+            if (saved.coordinates)
+            {
+                for (let unit = 0; unit < texCoords.length; unit++)
+                {
+                    kernel.side.setTexCoord(unit, saved.coordinates[unit]);
+                }
+            }
+            if (!saved.units)
             {
                 return;
             }
@@ -1561,8 +1574,9 @@ export function installTextureCalls(context, kernel){
         const fits = width <= maxSize && height <= maxSize;
         if (isProxy)
         {
-            setProxyLevel(target, level, fits ? { width, height, internalFormat: internal,
-                border, baseFormat, texels: null, compressed: null } : null);
+            // Proxy levels return to the same pool as ordinary texture levels.
+            setProxyLevel(target, level, fits ? levelOf({ width, height, internalFormat: internal,
+                border, baseFormat, texels: null, compressed: null }) : null);
             return;
         }
         if (!fits)
