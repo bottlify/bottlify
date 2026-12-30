@@ -75,8 +75,8 @@ import {
 } from './validity.js';
 import {
     HeldBindings, chainBytes, createReferenceCount, createSurface,
-    createTexture, createVideoMemory, createVolumeTexture, rectMoveOf, regionAtLevel, VolumeUpdate,
-    rebound, writeFrontBuffer, writePixels,
+    createTexture, createVideoMemory, createVolumeTexture, LevelsUpdate, rebound, VolumeUpdate,
+    writeFrontBuffer, writePixels,
 } from '../d3d9/resources.js';
 import { volumeCreateResult, volumeLevelCount } from '../d3d9/validity.js';
 import {
@@ -766,6 +766,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     let materialVersion = 0;
     const viewportOf = createViewports();
     const volumeUpdate = new VolumeUpdate();
+    const levelsUpdate = new LevelsUpdate();
 
     /** @type {Map<number, { buffer: any, stride: number }>} */
     const streams = new Map();
@@ -3515,8 +3516,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 reportOnce('update-format', `UpdateTexture from format ${from.Format} into`
                     + ` ${to.Format} carried nothing: the texels are not converted`);
             }
-            /** @type {SurfaceMove[]} */
-            const moves = [];
+            const update = levelsUpdate;
+            update.begin();
             const levels = Math.min(sourceLevels - skip, destination.levels ?? 1);
             for (let face = 0; face < (source.cube ? 6 : 1); face++)
             {
@@ -3529,18 +3530,14 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                     const other = levelSurface(destination, level, face);
                     if (one && other)
                     {
-                        const desc = describe(one);
-                        const bounds = describe(other);
-                        const rect = regionAtLevel(region, skip + level,
-                            Math.min(desc.Width, bounds.Width),
-                            Math.min(desc.Height, bounds.Height));
-                        moves.push(rectMoveOf(one, rect, other, { x: rect.left, y: rect.top }));
+                        update.carry(one, other, region, skip + level);
                         renderer?.markDirty(other);
                         drew(other);
                     }
                 }
             }
-            out.moves = moves;
+            update.end();
+            out.moves = update.moves;
             return D3D_OK;
         },
 
