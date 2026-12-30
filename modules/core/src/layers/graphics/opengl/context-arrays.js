@@ -3169,6 +3169,7 @@ export function installArrayCalls(context, kernel){
                 return device.then((/** @type {Uint8Array | null} */ bytes)=>{
                     if (bytes)
                     {
+         * @param {{id:number, bytes:Uint8Array} | null} [reply] a worker read, never cached here
                         buffer.data.set(bytes.subarray(0, buffer.size));
                         buffer.captured = false;
                     }

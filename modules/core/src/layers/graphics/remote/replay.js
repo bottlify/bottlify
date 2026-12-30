@@ -2241,6 +2241,8 @@ export function createRecording(options){
         const creating = name.startsWith('Create') || name.startsWith('OpenShared');
         const copies = COPIES[name];
         const pure = PURE_GETTERS.has(name);
+        const subData = name === 'glGetBufferSubDataARB';
+        const namedBuffer = name === 'namedBuffer';
         const referring = name === 'addRef' || name === 'release';
         const renews = counting.renews.has(name);
         const polls = name === counting.poll;
@@ -2284,7 +2286,10 @@ export function createRecording(options){
             }
             /** What the device is given: its own objects rather than their proxies. */
             let applied = args;
-            if (depth > 0 || pure)
+            // bufferStore already fetched this getter's reply. Replaying the
+            // getter would send the bytes back and issue a second GPU read.
+            if (depth > 0 || pure || (subData && args[3])
+                || (namedBuffer && args[0] === 'glGetBufferSubDataARB' && args[2][2]))
             {
                 if (running)
                 {
@@ -2584,11 +2589,6 @@ export function createRecording(options){
             }
             const numbered = next;
             bindAll(result, making ? args : NOTHING, bind);
-            if (next !== numbered)
-            {
-                madeBy = name;
-            }
-            if (LEVELS.has(name))
             if (textureOut >= 0 && result === 0 && allocs.length
                 && typeof target.EvictManagedResources === 'function')
             {
@@ -2615,6 +2615,11 @@ export function createRecording(options){
                     }
                 }
             }
+            if (next !== numbered)
+            {
+                madeBy = name;
+            }
+            if (LEVELS.has(name))
             {
                 const out = args[count - 1];
                 const level = out?.surface ?? out?.volume;
@@ -3206,12 +3211,12 @@ export function createRecording(options){
             }
             const length = extentOf(address, null, found);
             forgetPending(address);
+            managed.delete(address);
             blocks.starts.splice(found, 1);
             blocks.ends.splice(found, 1);
             const read = lender ? ()=>lender.whenRead(address, length, give) : give;
             // A read-back not answered yet is written where the surface was: the heap could hand
             // the span to someone else before those pixels land on it.
-            managed.delete(address);
             if (unanswered.size === 0)
             {
                 read();

@@ -803,6 +803,8 @@ export function createOpengl(services){
 
     /** The context a call is made in after a wait, whichever thread runs then. */
     let acting = /** @type {any} */ (null);
+    // Scoped to the synchronous getter invocation after the worker replied.
+    let storeReply = /** @type {{id:number, bytes:Uint8Array} | null} */ (null);
     /** @returns {any | null} the calling thread's context */
     const current = ()=>acting ?? wgl.wglGetCurrentContext();
 
@@ -2899,12 +2901,12 @@ export function createOpengl(services){
         glGetBufferSubDataARB: (/** @type {number[]} */ [target, offset, size, out])=>{
             const context = current();
             return context ? deliverRead(out, context.glGetBufferSubDataARB(target >>> 0,
-                offset | 0, size | 0)) : 0;
+                offset | 0, size | 0, storeReply)) : 0;
         },
         glGetNamedBufferSubData: (/** @type {number[]} */ [buffer, offset, size, out])=>{
             const context = current();
             return context ? deliverRead(out, context.namedBuffer('glGetBufferSubDataARB',
-                buffer >>> 0, [offset | 0, size | 0])) : 0;
+                buffer >>> 0, [offset | 0, size | 0, storeReply])) : 0;
         },
         // A compressed level's blocks: the device answers a level it holds alone.
         glGetCompressedTexImageARB: (/** @type {number[]} */ [target, level, out])=>readBack(
@@ -3025,16 +3027,27 @@ export function createOpengl(services){
     const onceStored = (make, name, args, context, asked)=>{
         storesFor[name] = (storesFor[name] ?? 0) + asked.length;
         const versions = asked.map(buffer=>context.storeVersion(buffer));
-        const coming = asked.map(buffer=>context.bufferStore(buffer));
+        const range = asked.length === 1 && (name === 'glGetBufferSubData'
+            || name === 'glGetBufferSubDataARB' || name === 'glGetNamedBufferSubData');
+        const coming = asked.map(buffer=>range
+            ? context.bufferStore(buffer, args[1] | 0, args[2] | 0)
+            : context.bufferStore(buffer));
         const answered = (/** @type {(Uint8Array | null)[]} */ stores)=>{
             stores.forEach((bytes, k)=>context.takeStore(asked[k], bytes, versions[k]));
-            const before = acting;
+            const before = acting, previous = storeReply;
             acting = context;
             try
             {
                 // Written through another context meanwhile: asked for again.
-                return asked.some((buffer, k)=>context.storeVersion(buffer) !== versions[k])
-                    ? afterStores(make, name, args) : make(args);
+                if (asked.some((buffer, k)=>context.storeVersion(buffer) !== versions[k]))
+                {
+                    return afterStores(make, name, args);
+                }
+                // A shorter reply cannot populate takeStore's complete cache.
+                // Keep it for this getter alone, after the normal GL validation.
+                storeReply = range && stores[0] && stores[0].length === (args[2] | 0)
+                    ? {id:asked[0], bytes:stores[0]} : null;
+                return make(args);
             }
             finally
             {
@@ -3070,6 +3083,7 @@ export function createOpengl(services){
             ? doubts.errorAsked(ring, true) : null;
     };
     /** The handlers that answer at once, for a caller on this side that cannot wait.
+                storeReply = previous;
      * @type {Record<string, (args: number[]) => number | Promise<number>>} */
     const atOnce = {};
     for (const [name, entry] of Object.entries(table))
