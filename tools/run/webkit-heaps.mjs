@@ -43,7 +43,9 @@ const quad = (/** @type {Uint32Array} */ words, /** @type {number} */ at)=>
 const mapped = (/** @type {number} */ value)=>value > 0x550000000000 && value < 0x7fffffffffff;
 
 /**
- * The machine a block is of, or null where the 16 KB are no block.
+ * The machine a block is of, or null where the 16 KB are no block. Its count of marks begins at
+ * less than none, down to a thousand of the smallest cells; the full collection that last marked
+ * it is none for a block made since, and those are most of a heap that is let grow.
  *
  * @param {Uint32Array} words
  * @returns {number | null}
@@ -52,7 +54,7 @@ export function machineOf(words){
     const [handle, machine] = [quad(words, 0), quad(words, 1)];
     const cycle = words[8];
     return mapped(handle) && mapped(machine) && machine % 16 === 0
-        && high(words, 3) >>> 25 === 0x7f && cycle > 0 && cycle < MOST_FULLS ? machine : null;
+        && high(words, 3) >>> 26 === 0x3f && cycle < MOST_FULLS ? machine : null;
 }
 
 /** The atoms a block's bitmap from word `from` has set. */

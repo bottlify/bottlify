@@ -70,7 +70,13 @@ test('16 KB that are no block have no machine', ()=>{
     assert.equal(machineOf(new Uint32Array(PAGE)), null);
     assert.equal(machineOf(block({ machine: MACHINE + 8 })), null,
         'a machine lies at sixteen bytes');
-    assert.equal(machineOf(block({ cycle: 0 })), null);
+    assert.equal(machineOf(block({ cycle: 0 })), MACHINE,
+        'made since the last full collection: no cell of it was marked ever');
+    const small = block({});
+    small[7] = 0xfc190008;
+    assert.equal(machineOf(small), MACHINE, 'a block of the smallest cells');
+    small[7] = 0x00100008;
+    assert.equal(machineOf(small), null, 'the count of marks begins below zero');
     assert.equal(machineOf(block({ cycle: 340 })), MACHINE, 'a heap collected often is one still');
     // Under Malloc=1 the system's allocator places it: low, and at any sixteen bytes.
     assert.equal(machineOf(block({ machine: 0x55d0c0a81010 })), 0x55d0c0a81010);
