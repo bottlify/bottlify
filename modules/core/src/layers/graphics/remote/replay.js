@@ -1601,7 +1601,7 @@ export function createRecording(options){
         }
         const length = extentOf(address, null, found);
         forgetPending(address);
-        managed.delete(address);
+        managed.delete(address); // cold: as a texture is let go of
         blocks.starts.splice(found, 1);
         blocks.ends.splice(found, 1);
         if (unanswered.size === 0)
