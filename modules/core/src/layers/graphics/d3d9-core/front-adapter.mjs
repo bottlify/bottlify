@@ -1,0 +1,134 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+// A shown frame and an extra chain's latest presentation can share an
+// image. Hold its actual texture across flips. Detach it only on a write,
+// never by mapping pixels or waiting for the queue at Present.
+export function frontImages(device, stats){
+    const pinned = new Map(), extra = new Map(), spare = new Map();
+    let shown = null, recycled = null;
+    Object.assign(stats, { frontBytes: 0, peakFrontBytes: 0, frontAllocations: 0,
+        frontCopies: 0, frontRotations: 0, frontRecords: 0 });
+    // Logical payload, excluding backend alignment and driver allocations.
+    function bytes(gpu){
+        const { width, height, format } = gpu;
+        const unit = format === 'rgba32float' ? 16
+            : format === 'rgba16float' || format === 'rg32float' ? 8
+                : format === 'r16float' || format === 'rg8unorm' ? 2 : 4;
+        return width * height * unit;
+    }
+    function dispose(pair){
+        pair.gpu.destroy();
+        stats.frontBytes -= bytes(pair.gpu);
+    }
+    function storage(owner, source){
+        const { width, height, format } = source;
+        const idle = spare.get(owner);
+        if (idle)
+        {
+            spare.delete(owner);
+            if (idle.gpu.width === width && idle.gpu.height === height && idle.gpu.format === format)
+            {
+                return idle;
+            }
+            dispose(idle);
+        }
+        const gpu = device.createTexture({ label: 'D3D9 front reserve', format,
+            size: [width, height], usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+                | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+        stats.frontAllocations++;
+        stats.frontBytes += bytes(gpu);
+        stats.peakFrontBytes = Math.max(stats.frontBytes, stats.peakFrontBytes);
+        return { gpu, view: gpu.createView() };
+    }
+    function drop(frame){
+        if (!frame || shown === frame || extra.get(frame.owner) === frame) return;
+        const { owner, saved } = frame;
+        if (!saved) pinned.delete(frame.gpu);
+        else if (!spare.has(owner) && (shown?.owner === owner || extra.has(owner)))
+        {
+            spare.set(owner, saved);
+        }
+        else dispose(saved);
+        if (spare.has(owner) && shown?.owner !== owner && !extra.has(owner))
+        {
+            dispose(spare.get(owner));
+            spare.delete(owner);
+        }
+        // Keep one descriptor only. Never keep its texture or chain alive.
+        frame.owner = frame.gpu = frame.saved = null;
+        recycled = frame;
+    }
+    function remember(owner, visible, gpu){
+        if (!owner && !visible) return;
+        const previous = shown, last = extra.get(owner);
+        let frame = pinned.get(gpu);
+        if (!frame)
+        {
+            if (recycled)
+            {
+                frame = recycled;
+                recycled = null;
+                frame.owner = owner;
+                frame.gpu = gpu;
+            }
+            else
+            {
+                frame = { owner, gpu, saved: null };
+                stats.frontRecords++;
+            }
+            pinned.set(gpu, frame);
+        }
+        if (visible) shown = frame;
+        if (owner) extra.set(owner, frame);
+        drop(previous);
+        if (last !== previous) drop(last);
+    }
+    function forget(owner){
+        const previous = shown, last = extra.get(owner);
+        if (previous?.owner === owner) shown = null;
+        extra.delete(owner);
+        drop(previous);
+        if (last !== previous) drop(last);
+    }
+    function reset(){
+        forget(null);
+        for (const owner of extra.keys()) forget(owner);
+    }
+    function writing(target, discard, commands){
+        if (!pinned.size || !target) return;
+        const source = target.gpu;
+        const frame = pinned.get(source);
+        if (!frame) return;
+        const pair = storage(frame.owner, source);
+        if (discard)
+        {
+            // A full clear replaces every pixel. Reuse the old back
+            // buffer as the immutable front and clear the reserve.
+            const oldView = target.view;
+            target.gpu = pair.gpu;
+            target.view = pair.view;
+            pair.gpu = source;
+            pair.view = oldView;
+            frame.saved = pair;
+            stats.frontRotations++;
+        }
+        else
+        {
+            // A draw, subrectangle or upload still needs old texels.
+            commands().copyTextureToTexture({ texture: source }, { texture: pair.gpu },
+                [source.width, source.height]);
+            frame.saved = pair;
+            stats.frontCopies++;
+        }
+        pinned.delete(source);
+    }
+    function read(owner){
+        const frame = owner ? extra.get(owner) : shown;
+        return frame?.saved?.gpu ?? frame?.gpu;
+    }
+    return { remember, forget, read, reset, writing };
+}

@@ -1,0 +1,873 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+// Hardware-facing part only. Wasm owns format, conversion, sampler and target decisions.
+const formats = [null, 'bgra8unorm', 'rgba8unorm', 'depth24plus-stencil8', 'rg16float',
+    'rgba16float', 'r32float', 'bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm',
+    'bc5-rg-unorm', 'rgba8snorm', 'depth24plus', 'depth16unorm',
+    'r16float', 'rg32float', 'rgba32float', 'rg8unorm'];
+// View aliases share the underlying GPU storage. Only colour formats with
+// a compatible sRGB twin permit decode-before-filter sampling.
+const twins = formats.map((format, i)=>[1, 2, 7, 8, 9].includes(i) ? [format + '-srgb'] : []);
+export function depthFormatOf(core, format){
+    const value = core.default_depth_format(format);
+    if (value < 0)
+    {
+        throw new RangeError('Unsupported D3D9 depth format ' + format);
+    }
+    return formats[value];
+}
+const dimensions = [null, '2d', '2d', 'cube', '3d'];
+const modes = ['clamp-to-edge', 'repeat', 'mirror-repeat', 'clamp-to-edge'];
+const filter = ['nearest', 'nearest', 'linear', 'linear'];
+export function imageAdapter(device, core, stats, options, color, depth, checked, word,
+    drain, regenerate)
+{
+    const full = device.features?.has('float32-filterable')
+        && device.features.has('float32-blendable');
+    const features = (device.features?.has('texture-compression-bc') ? 1 : 0) | (full ? 2 : 0);
+    const images = new Map(), surfaces = new Map(), samplers = new Map(), layouts = new Map();
+    const groups = new Map();
+    stats.liveTextureGroups = stats.peakTextureGroups = stats.textureGroupEvictions = 0;
+    // A view change only retires the bind groups that reference that texture.
+    // Reverse links have the same lifetime and limit as the group cache.
+    function retire(key){
+        const { refs } = groups.get(key);
+        for (let i = 0; i < refs.length; i += 2)
+        {
+            refs[i].keys.delete(key);
+        }
+        groups.delete(key);
+        stats.liveTextureGroups = groups.size;
+    }
+    function unlink(t){
+        if (t.keys)
+        {
+            for (const key of t.keys)
+            {
+                retire(key);
+            }
+        }
+    }
+    const fallback = { color: { gpu: color, view: color.createView() },
+        depth: { gpu: depth, view: depth.createView() } };
+    let hasDefaults = false;
+    const invalid = ()=>{ throw new RangeError('Bad D3D9 texture, surface or level'); };
+    const get = id=>images.get(id) ?? invalid();
+    function make(id, width, height, d, levels, kind, usage, fmt, pool, mipFilter){
+        const ptr = checked(core.create_image(word(id), word(width), word(height), word(d),
+            word(levels), kind, word(usage), word(fmt), word(pool), features));
+        const meta = new Uint32Array(core.memory.buffer, ptr, 14);
+        const format = formats[meta[8]];
+        const faces = kind === 3 ? 6 : 1;
+        levels = meta[4];
+        const gpuLevels = usage & 0x400 ? checked(core.gpu_mip_levels(id)) : levels;
+        const autoGen = gpuLevels > levels;
+        const isDepth = format.startsWith('depth');
+        // Whole depth copies use COPY_DST. Never upload depth24plus guest
+        // bytes using writeTexture, which WebGPU does not permit.
+        let flags = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC
+            | GPUTextureUsage.COPY_DST;
+        if (usage & 3 || autoGen)
+        {
+            flags |= GPUTextureUsage.RENDER_ATTACHMENT;
+        }
+        const image = { id, width, height, d, gpu: null, view: null, kind, levels, faces,
+            gpuLevels, autoGen, mipFilter,
+            usage, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
+            none: fmt === 1280070990,
+            gpuFormat: meta[8], outputUnit: meta[12] ? core.converted_unit(meta[12]) : 0,
+            unit: meta[10], block: meta[9], convert: meta[12], refs: 1, lod: 0,
+            keys: null, dirty: false, pending: new Uint8Array(levels * faces) };
+        if (pool !== 1 || kind === 1 || usage & 3)
+        {
+            allocate(image, 0);
+        }
+        if (options.readTexture && kind !== 1 && !isDepth && !(usage & 3))
+        {
+            image.pending.fill(1);
+            image.dirty = true;
+        }
+        (kind === 1 ? surfaces : images).set(id, image);
+        stats.liveImages++;
+    }
+    function view(t){
+        t.srgbView = null;
+        t.footprint = t.srgbFootprint = null;
+        t.view = t.gpu.createView({ dimension: dimensions[t.kind], baseMipLevel: t.lod - t.base,
+            aspect: t.depthOnly ? 'depth-only' : 'all' });
+    }
+    function extent(t, level, block){
+        return [Math.ceil(Math.max(1, t.width >> level) / block) * block,
+            Math.ceil(Math.max(1, t.height >> level) / block) * block,
+            Math.max(1, t.d >> level) * t.faces];
+    }
+    // A managed texture can start at its first visible level. Grow towards
+    // level zero on demand, retaining writes to all previously resident mips.
+    function allocate(t, base, inDraw = false){
+        const block = t.convert ? 1 : t.block;
+        // BC base dimensions must be block aligned. Never round up the logical size.
+        if (block > 1)
+        {
+            while (base && ((t.width >> base) % 4 || (t.height >> base) % 4
+                || !(t.width >> base) || !(t.height >> base)))
+            {
+                base--;
+            }
+        }
+        const gpu = device.createTexture({ format: t.format, size: extent(t, base, 1),
+            mipLevelCount: t.gpuLevels - base, dimension: t.kind === 4 ? '3d' : '2d',
+            usage: t.flags, viewFormats: twins[t.gpuFormat] });
+        if (t.gpu)
+        {
+            // Only managed, non-renderable images start above mip zero.
+            // Their content comes from prior queue writes. A promotion on
+            // bind may copy now, but cannot finish an active pass or free
+            // its old source before the pending encoder has been submitted.
+            if (!inDraw) drain();
+            const encoder = device.createCommandEncoder();
+            for (let level = t.base; level < t.levels; level++)
+            {
+                encoder.copyTextureToTexture({ texture: t.gpu, mipLevel: level - t.base },
+                    { texture: gpu, mipLevel: level - base }, extent(t, level, block));
+            }
+            device.queue.submit([encoder.finish()]);
+            stats.submits++;
+            if (inDraw) superseded.push(t.gpu);
+            else t.gpu.destroy();
+            unlink(t);
+        }
+        t.gpu = gpu;
+        t.base = base;
+        view(t);
+    }
+    function checkLevel(t, level, face){
+        if (word(level) >= t.levels || word(face) >= t.faces)
+        {
+            invalid();
+        }
+    }
+    function write(id, level, bytes, pitch, face = 0, slicePitch = 0, t = get(id),
+        left = 0, top = 0, width = 0, height = 0)
+    {
+        checkLevel(t, level, face);
+        const w = width || Math.max(1, t.width >> level);
+        const h = height || Math.max(1, t.height >> level);
+        const layers = Math.max(1, t.d >> level);
+        const cols = Math.ceil(w / t.block), rows = Math.ceil(h / t.block);
+        const row = cols * t.unit;
+        pitch ||= row;
+        slicePitch ||= pitch * rows;
+        if (!(bytes instanceof Uint8Array) || word(pitch) < row || word(slicePitch) < pitch * rows
+            || bytes.byteLength < slicePitch * (layers - 1) + pitch * (rows - 1) + row)
+        {
+            invalid();
+        }
+        if (!t.gpu || t.base > level)
+        {
+            allocate(t, Math.min(t.lod, level));
+        }
+        const to = { texture: t.gpu, mipLevel: level - t.base, origin: [left, top, face] };
+        if (!t.convert && slicePitch % pitch === 0)
+        {
+            device.queue.writeTexture(to, bytes, { bytesPerRow: pitch,
+                rowsPerImage: slicePitch / pitch }, [cols * t.block, rows * t.block, layers]);
+            stats.textureWrites++;
+        }
+        else
+        {
+            const chunk = core.texel_capacity(), step = Math.floor(chunk / pitch);
+            if (!step)
+            {
+                invalid();
+            }
+            const input = new Uint8Array(core.memory.buffer, core.texels(), chunk);
+            for (let z = 0; z < layers; z++)
+            {
+                to.origin[2] = z + face;
+                for (let y = 0; y < rows; y += step)
+                {
+                    const count = Math.min(step, rows - y);
+                    const offset = slicePitch * z + pitch * y;
+                    to.origin[1] = top + y * t.block;
+                    const src = bytes.subarray(offset, offset + (count - 1) * pitch + row);
+                    if (t.convert)
+                    {
+                        input.set(src);
+                        const at = checked(core.convert_texels(t.convert, cols, count, pitch));
+                        device.queue.writeTexture(to, core.memory.buffer, { offset: at,
+                            bytesPerRow: cols * t.block * t.outputUnit },
+                        [w, Math.min(h - y * t.block, count * t.block)]);
+                    }
+                    else
+                    {
+                        device.queue.writeTexture(to, src, { bytesPerRow: pitch },
+                            [cols * t.block, count * t.block]);
+                    }
+                    stats.textureWrites++;
+                }
+            }
+        }
+        t.pending[face * t.levels + level] = 0;
+        if (t.autoGen) t.dirty = true;
+    }
+    let regionWords;
+    function readLevel(t, level, face){
+        const place = face * t.levels + level;
+        const part = t.pending[place] === 2 ? t.parts : null;
+        const at = place * 4;
+        const x = part ? part[at] : 0, y = part ? part[at + 1] : 0;
+        const w = part ? part[at + 2] : 0, h = part ? part[at + 3] : 0;
+        const data = part ? options.readTexture?.(t.id, level, face, x, y, w, h)
+            : options.readTexture?.(t.id, level, face);
+        if (data)
+        {
+            write(t.id, level, data.bytes, data.pitch, face, data.slicePitch, t, x, y, w, h);
+        }
+        t.pending[face * t.levels + level] = 0;
+        return !!data;
+    }
+    function ready(t){
+        for (let at = 0; at < t.pending.length; at++)
+        {
+            if (t.pending[at] && at % t.levels >= t.lod)
+            {
+                const level = at % t.levels, face = Math.floor(at / t.levels);
+                readLevel(t, level, face);
+            }
+        }
+        // Both cold bindings and cache hits arrive here on the first read
+        // after a write. Upload every pending cube face before making mips.
+        if (t.autoGen) regenerate(t, t.mipFilter?.() !== 1);
+        t.dirty = false;
+    }
+    function drop(t){
+        if (!--t.refs)
+        {
+            drain();
+            t.gpu?.destroy();
+            stats.liveImages--;
+        }
+    }
+    function release(table, id){
+        const t = table.get(id) ?? invalid();
+        checked(core.release_image(id));
+        unlink(t);
+        table.delete(id);
+        drop(t.parent ?? t);
+    }
+    const blanks = new Map();
+    function unbound(kind){
+        let t = blanks.get(kind);
+        if (!t)
+        {
+            // The JS renderer samples opaque black from an empty slot or a
+            // texture whose dimensionality does not match the shader.
+            const layers = kind === 3 ? 6 : 1;
+            const size = [1, 1, layers];
+            const gpu = device.createTexture({ format: 'rgba8unorm', size,
+                dimension: kind === 4 ? '3d' : '2d',
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+            device.queue.writeTexture({ texture: gpu }, new Uint32Array(layers).fill(0xff000000),
+                { bytesPerRow: 4, rowsPerImage: 1 }, size);
+            t = { gpu, id: 0, lod: 0, kind, view: gpu.createView({ dimension: dimensions[kind] }) };
+            blanks.set(kind, t);
+        }
+        return t;
+    }
+    function anisotropic(bits){
+        return (bits >> 10 & 3) && (bits >> 12 & 31) >= 2
+            && ((bits >> 6 & 3) === 3 || (bits >> 8 & 3) === 3);
+    }
+    function sampler(bits, lod, full){
+        // Use a view-relative clamp. MIPFILTER=NONE selects the texture's
+        // own finest level and ignores MAXMIPLEVEL.
+        const finest = Math.max(lod, bits >>> 24 & 31);
+        const clamp = full ? finest : finest - lod;
+        bits = bits & 0xffffff | clamp << 24;
+        let s = samplers.get(bits);
+        if (!s)
+        {
+            const mag = bits >> 6 & 3, min = bits >> 8 & 3, mip = bits >> 10 & 3;
+            const rawDepth = (bits >>> 17 & 127) === 64;
+            const aniso = !rawDepth && anisotropic(bits);
+            s = device.createSampler({ addressModeU: modes[bits & 3],
+                addressModeV: modes[bits >> 2 & 3], addressModeW: modes[bits >> 4 & 3],
+                minFilter: rawDepth ? 'nearest' : aniso ? 'linear' : filter[min],
+                magFilter: rawDepth ? 'nearest' : aniso ? 'linear' : filter[mag],
+                mipmapFilter: rawDepth ? 'nearest' : aniso ? 'linear' : filter[mip],
+                lodMinClamp: mip ? clamp : 0, lodMaxClamp: mip ? 32 : 0,
+                maxAnisotropy: aniso ? bits >> 12 & 31 : 1,
+                compare: (bits >>> 17 & 127) === 1 ? 'less-equal' : undefined });
+            samplers.set(bits, s);
+        }
+        return s;
+    }
+    const fixedStages = [null, null, 'shade2d', 'shadeCube', 'shadeVolume'].map(
+        (fixed, kind)=>({ fixed, reads: [kind << 8], signature: fixed, base: kind*2 - 3 }));
+    const shadowStage = { fixed: 'shadeShadow', reads: [512], signature: 'shadeShadow', base: 1 };
+    const fixedTypes = [null, 'Shadow', 'Color', 'Cube', 'Volume'];
+    const pairs = [];
+    function fixedPair(first, second){
+        const index = first * 5 + second;
+        if (!pairs[index])
+        {
+            const fixed = first === 2 && second === 2 ? 'shadePair'
+                : first === 1 && second === 1 ? 'shadeShadowPair'
+                : 'shade' + fixedTypes[first] + fixedTypes[second];
+            // Comparison views and ordinary color views both bind 2D textures.
+            const reads = [Math.max(2, first) << 8, (Math.max(2, second) << 8) | 1];
+            pairs[index] = { fixed, reads, signature: fixed, base: 1 };
+        }
+        return pairs[index];
+    }
+    function fixedBinding(state, at, layout, vertex, vtf){
+        const image = state[at+5] ? get(state[at+5]) : null;
+        // The sampler modes in Rust's binding snapshot distinguish comparison
+        // textures from INTZ, which must never use a comparison sampler.
+        const firstMode = state[at+25] >>> 17 & 127;
+        if (firstMode === 64)
+        {
+            return null;
+        }
+        const next = state[at+110] && state[at+6] ? get(state[at+6]) : null;
+        const secondMode = state[at+26] >>> 17 & 127;
+        // The first combiner can use only a constant or diffuse colour.
+        // Keep the second texture in slot one and bind a blank for slot zero.
+        const both = next && secondMode !== 64;
+        if (!both && !image)
+        {
+            return null;
+        }
+        const stage = both ? fixedPair(firstMode === 1 ? 1 : image?.kind ?? 2,
+            secondMode === 1 ? 1 : next.kind)
+            : firstMode === 1 ? shadowStage : fixedStages[image.kind];
+        const info = vertex ? stage.post ??= { ...stage, fixed: 'post_' + stage.fixed,
+            signature: 'post/' + stage.signature } : stage;
+        return binding(info, state, at, layout, vertex, vtf);
+    }
+    const noPixelReads = { reads: [], signature: 'none' };
+    // Share one texture group across stages. Rust packs vertex samplers
+    // 257..260 into slots 16..19 of the binding snapshot. Keep the original
+    // shader metadata stage-local and ordered exactly like the WGSL bindings.
+    function linked(ps, vs){
+        const pairs = vs.pairs ??= new WeakMap();
+        let info = pairs.get(ps);
+        if (!info)
+        {
+            const reads = [...ps.reads, ...vs.reads.map(read=>read + 16)];
+            info = { reads, fixed: ps.fixed, base: ps.base, start: ps.reads.length,
+                explicit: ps.explicit | (vs.explicit << 16),
+                signature: ps.signature + '/vs/' + vs.signature };
+            pairs.set(ps, info);
+        }
+        return info;
+    }
+    // Programmable samplers read a 2D texture or volume as bound even when
+    // the shader declares the other dimension. Cubes and depth keep their
+    // dedicated layouts and the ordinary mismatch fallback.
+    function accepts(bound, kind, programmable){
+        return bound.kind === kind || (programmable && !bound.depthOnly
+            && ((kind === 2 && bound.kind === 4) || (kind === 4 && bound.kind === 2)));
+    }
+    function binding(ps, state, at, vsLayout, psLayout, vtf){
+        if (vtf)
+        {
+            ps = linked(ps ?? noPixelReads, vtf);
+        }
+        const base = ps.base ?? 0;
+        const reads = ps.reads;
+        const start = ps.start ?? reads.length;
+        // Hash into a small bounded cache. Check the original words on
+        // a hit, so a collision can only cause a rebind, never a wrong draw.
+        // The same texture may be used by a fixed stage, a texld and a texldl
+        // in successive draws. Hash the shader layout too, avoiding eviction
+        // of a still-valid group on every switch.
+        let key = (ps.explicit ?? 0) ^ (base << 16) ^ (ps.fixed && psLayout ? 1 << 20 : 0);
+        for (let i = 0; i < reads.length; i++)
+        {
+            const slot = reads[i] & 255;
+            key = Math.imul(key ^ reads[i], 16777619);
+            key = Math.imul(key ^ state[at + 5 + slot], 16777619);
+            key = Math.imul(key ^ state[at + 25 + slot], 16777619);
+        }
+        let cached = groups.get(key);
+        if (cached?.signature === ps.signature)
+        {
+            // Release and view changes unlink every dependent group before
+            // an id can be reused. In-place writes keep the same view.
+            const refs = cached.refs;
+            let i = 0, dirty = false;
+            for (; i < reads.length; i++)
+            {
+                const slot = reads[i] & 255;
+                const t = refs[2*i];
+                const id = state[at + 5 + slot];
+                let bits = state[at + 25 + slot];
+                if (!t.id)
+                {
+                    // A missing or wrong-dimensional texture sampled the blank.
+                    // Recheck the live handle as its old id can now refer to a
+                    // matching texture. Blank views never carry depth state.
+                    if (id && accepts(get(id), t.kind, !ps.fixed || i >= start))
+                    {
+                        break;
+                    }
+                    bits &= ~(127 << 17);
+                }
+                else if (t.id !== id)
+                {
+                    break;
+                }
+                if (refs[2*i+1] !== bits)
+                {
+                    break;
+                }
+                dirty ||= t.dirty;
+            }
+            if (i === reads.length)
+            {
+                if (dirty)
+                {
+                    for (let j = 0; j < refs.length; j += 2)
+                    {
+                        if (refs[j].dirty)
+                        {
+                            ready(refs[j]);
+                        }
+                    }
+                }
+                stats.textureGroupHits++;
+                return cached;
+            }
+        }
+        let depthMask = 0, rawDepthMask = 0, crossed = 0;
+        const refs = [];
+        let footprints = 0;
+        for (let i = 0; i < reads.length; i++)
+        {
+            const slot = reads[i] & 255;
+            const id = state[at + 5 + slot];
+            const kind = reads[i] >> 8;
+            const bound = id ? get(id) : null;
+            const t = bound && accepts(bound, kind, !ps.fixed || i >= start)
+                ? bound : unbound(kind);
+            if (t.kind !== kind)
+            {
+                crossed |= 1 << i;
+            }
+            const bits = state[at + 25 + slot] & (t === bound ? -1 : ~(127 << 17));
+            // Anisotropic taps depend on the original texel footprint, even
+            // when SetLOD keeps the finer levels out of the selected range.
+            // Expose the full chain only to implicit reads. Leave uploads
+            // deferred and keep explicit LOD and fixed shaders view-relative.
+            const footprint = t.lod && t.kind === 2 && !t.depthOnly && !ps.fixed && i < start
+                && !(ps.explicit & 1 << slot) && anisotropic(bits);
+            if (footprint)
+            {
+                footprints |= 1 << i;
+            }
+            if (!t.gpu || (footprint && t.base))
+            {
+                allocate(t, footprint ? 0 : t.lod, true);
+            }
+            if (t.dirty)
+            {
+                ready(t);
+            }
+            if ((bits >>> 17 & 127) === 1)
+            {
+                depthMask |= 1 << i;
+            }
+            else if ((bits >>> 17 & 127) === 64)
+            {
+                rawDepthMask |= 1 << i;
+            }
+            refs.push(t, bits);
+        }
+        if (cached && groups.has(key))
+        {
+            retire(key);
+        }
+        else if (groups.size === 2048)
+        {
+            retire(groups.keys().next().value);
+            stats.textureGroupEvictions++;
+        }
+        const signature = ps.signature + '/' + depthMask + '/' + rawDepthMask + '/' + crossed;
+        let layout = layouts.get(signature);
+        if (!layout)
+        {
+            const entries = [];
+            for (let i = 0; i < reads.length; i++)
+            {
+                const visibility = i < start ? GPUShaderStage.FRAGMENT : GPUShaderStage.VERTEX;
+                const binding = i < start ? base + i * 2 : 32 + (i - start) * 2;
+                const shadow = depthMask & 1 << i, raw = rawDepthMask & 1 << i;
+                entries.push({ binding, visibility, texture: {
+                    sampleType: shadow || raw ? 'depth' : 'float',
+                    viewDimension: dimensions[refs[2*i].kind] } },
+                { binding: binding + 1, visibility, sampler: {
+                    type: shadow ? 'comparison' : raw ? 'non-filtering' : 'filtering' } });
+            }
+            const group = device.createBindGroupLayout({ entries });
+            layout = { group, pipeline: device.createPipelineLayout({
+                bindGroupLayouts: !psLayout ? [vsLayout, group]
+                    : ps.fixed ? [vsLayout, group, psLayout] : [vsLayout, psLayout, group] }) };
+            layouts.set(signature, layout);
+        }
+        let style = '', vertexStyle = '';
+        const entries = [];
+        for (let i = 0; i < reads.length; i++)
+        {
+            const slot = reads[i] & 255;
+            const bits = refs[2*i+1];
+            const binding = i < start ? base + i * 2 : 32 + (i - start) * 2;
+            let mode = '';
+            if ((bits >>> 17 & 127) || !(bits & 3) || !(bits & 12) || !(bits & 48))
+            {
+                mode += '/' + slot + ':' + (bits & 0xc6003f);
+            }
+            const t = refs[2*i];
+            if (crossed & (1 << i))
+            {
+                mode += '/' + slot + 'd' + t.kind;
+            }
+            if (t.lod && ps.explicit & 1 << slot)
+            {
+                mode += '/' + slot + '@' + t.lod;
+            }
+            if (i < start)
+            {
+                style += mode;
+            }
+            else
+            {
+                vertexStyle += mode;
+            }
+            // The fixed 2D stage computes addressing and LOD in its shader,
+            // like the reference. It always reads through a repeating linear sampler.
+            const flags = i < start && ps.fixed?.endsWith('shade2d') ? 0x0a95 : bits;
+            const footprint = footprints & (1 << i);
+            const srgb = (bits & (1 << 29)) && t.id && twins[t.gpuFormat].length;
+            let resource = t.view;
+            if (footprint)
+            {
+                resource = srgb ? t.srgbFootprint ??= t.gpu.createView({ format: twins[t.gpuFormat][0] })
+                    : t.footprint ??= t.gpu.createView();
+            }
+            else if (srgb)
+            {
+                resource = t.srgbView ??= t.gpu.createView({ dimension: dimensions[t.kind],
+                    baseMipLevel: t.lod - t.base, format: twins[t.gpuFormat][0] });
+            }
+            entries.push({ binding, resource },
+                { binding: binding + 1, resource: sampler(flags, t.lod, footprint) });
+        }
+        cached = { style, vertexStyle, fixed: ps.fixed, signature: ps.signature, refs,
+            layout: layout.pipeline,
+            rawDepth: rawDepthMask ? { layout: layout.group, entries } : null,
+            group: device.createBindGroup({ layout: layout.group, entries }) };
+        for (let i = 0; i < refs.length; i += 2)
+        {
+            (refs[i].keys ??= new Set()).add(key);
+        }
+        groups.set(key, cached);
+        stats.liveTextureGroups = groups.size;
+        stats.peakTextureGroups = Math.max(groups.size, stats.peakTextureGroups);
+        stats.textureGroups++;
+        return cached;
+    }
+    const api = {
+        generateMipSubLevels(id){
+            const t = get(id);
+            if (t.autoGen) t.dirty = true;
+        },
+        createTexture(id, w, h, levels, usage, fmt, pool, mipFilter){
+            make(id, w, h, 1, levels, 2, usage, fmt, pool, mipFilter);
+        },
+        createCubeTexture(id, edge, levels, usage, fmt, pool, mipFilter){
+            make(id, edge, edge, 1, levels, 3, usage, fmt, pool, mipFilter);
+        },
+        createVolumeTexture(id, w, h, d, levels, usage, fmt, pool){
+            make(id, w, h, d, levels, 4, usage, fmt, pool);
+        },
+        createOffscreenPlainSurface(id, w, h, fmt, pool){
+            make(id, w, h, 1, 1, 1, 0, fmt, pool);
+            const t = surfaces.get(id);
+            t.plain = true;
+            t.pending[0] = Number(Boolean(options.readTexture));
+        },
+        invalidatePlainSurface(id){
+            const t = surfaces.get(id);
+            if (!t?.plain)
+            {
+                invalid();
+            }
+            drain();
+            t.pending[0] = 1;
+        },
+        updateSurface(id, format, x, y, w, h, guest, address, pitch){
+            const length = checked(core.surface_update_span(word(id), word(format), word(x),
+                word(y), word(w), word(h), word(pitch)));
+            const surface = surfaces.get(id) ?? invalid();
+            const parent = surface.parent ?? surface;
+            const level = surface.level ?? 0, face = surface.face ?? 0;
+            drain();
+            if (surface === fallback.color && parent.inputFormat !== format)
+            {
+                const layout = checked(core.implicit_upload_format(format));
+                Object.assign(parent, { block: 1, unit: layout >>> 16, convert: layout & 65535,
+                    outputUnit: 4, d: 1, levels: 1, faces: 1, base: 0, inputFormat: format,
+                    width: color.width, height: color.height, pending: new Uint8Array(1) });
+            }
+            const partial = x || y || w !== Math.max(1, parent.width >> level)
+                || h !== Math.max(1, parent.height >> level);
+            if (partial && parent.pending[face * parent.levels + level])
+            {
+                // A first partial update must preserve the untouched texels.
+                // The COM copy is already reflected in this level's storage.
+                if (readLevel(parent, level, face))
+                {
+                    return;
+                }
+            }
+            write(parent.id, level, guest.view(address, length), pitch, face, 0,
+                parent, x, y, w, h);
+        },
+        colorFill(id, rect, value){
+            drain();
+            const t = surfaces.get(id) ?? invalid();
+            const parent = t.parent ?? t;
+            const level = t.level ?? 0;
+            const w = Math.max(1, (parent.width ?? color.width) >> level);
+            const h = Math.max(1, (parent.height ?? color.height) >> level);
+            const [r, g, b, a] = [value >> 16 & 255, value >> 8 & 255, value & 255, value >>> 24];
+            const x = rect?.left ?? rect?.[0] ?? 0, y = rect?.top ?? rect?.[1] ?? 0;
+            const endX = rect?.right ?? rect?.[2] ?? w, endY = rect?.bottom ?? rect?.[3] ?? h;
+            if (x < 0 || y < 0 || endX <= x || endY <= y || endX > w || endY > h)
+            {
+                invalid();
+            }
+            if (x === 0 && y === 0 && endX === w && endY === h
+                && (parent.usage & 1 || t === fallback.color))
+            {
+                const encoder = device.createCommandEncoder();
+                encoder.beginRenderPass({ colorAttachments: [{ view: t.view, loadOp: 'clear',
+                    storeOp: 'store', clearValue: [r / 255, g / 255, b / 255, a / 255] }] }).end();
+                device.queue.submit([encoder.finish()]);
+            }
+            else
+            {
+                const format = parent.gpuFormat ?? 1;
+                const pitch = (endX - x) * checked(core.fill_unit(format));
+                const rows = Math.min(endY - y, Math.floor(core.texel_capacity() / pitch));
+                const offset = checked(core.fill_color(format, value, pitch * rows));
+                const to = { texture: t.gpu, mipLevel: level, origin: [x, y, t.face ?? 0] };
+                const layout = { offset, bytesPerRow: pitch };
+                const size = [endX - x, rows];
+                for (let top = y; top < endY; top += rows)
+                {
+                    to.origin[1] = top;
+                    size[1] = Math.min(rows, endY - top);
+                    device.queue.writeTexture(to, core.memory.buffer, layout, size);
+                    stats.textureWrites++;
+                }
+            }
+            if (parent.autoGen) parent.dirty = true;
+            if (parent.pending)
+            {
+                parent.pending[(t.face ?? 0) * parent.levels + level] = 0;
+            }
+        },
+        createRenderTarget(id, w, h, fmt){
+            make(id, w, h, 1, 1, 1, 1, fmt, 0);
+        },
+        createDepthStencilSurface(id, w, h, fmt){
+            make(id, w, h, 1, 1, 1, 2, fmt, 0);
+        },
+        getSurfaceLevel(id, parent, level, face = 0){
+            const t = get(parent);
+            checkLevel(t, level, face);
+            checked(core.surface_level(word(id), parent, level, face));
+            // Surface handles use absolute mip numbers throughout the adapter.
+            if (!t.gpu || t.base)
+            {
+                allocate(t, 0);
+            }
+            t.refs++;
+            surfaces.set(id, { parent: t, gpu: t.gpu, level, face, none: t.none,
+                view: t.gpu.createView({ dimension: '2d', baseMipLevel: level, mipLevelCount: 1,
+                    baseArrayLayer: face, arrayLayerCount: 1 }) });
+        },
+        releaseTexture(id){ release(images, id); },
+        releaseSurface(id){ release(surfaces, id); },
+        invalidateMoves(id, layout, moves){
+            const t = get(id);
+            const slots = t.levels * t.faces;
+            if (layout.length !== 2 * slots || !moves.length || moves.length > slots) invalid();
+            drain();
+            const words = new Uint32Array(core.memory.buffer, core.texture_update_words(),
+                4 * (slots + moves.length));
+            for (let i = 0; i < slots; i++)
+            {
+                words[4*i] = layout[2*i];
+                words[4*i+1] = layout[2*i+1];
+            }
+            let at = slots * 4;
+            for (const move of moves)
+            {
+                words[at++] = move.to;
+                words[at++] = move.toPitch;
+                words[at++] = move.rowBytes;
+                words[at++] = move.rows;
+            }
+            let remaining = checked(core.texture_updates(id, slots, moves.length));
+            const rect = {};
+            for (let i = 0; remaining && i < slots; i++)
+            {
+                const at = i * 4;
+                if (!words[at+2]) continue;
+                rect.left = words[at];
+                rect.top = words[at+1];
+                rect.right = words[at+2];
+                rect.bottom = words[at+3];
+                api.invalidateTexture(id, i % t.levels, Math.floor(i / t.levels), rect);
+                remaining--;
+            }
+        },
+        invalidateTexture(id, level, face = 0, rect, fromTop = false){
+            drain();
+            const t = get(id);
+            checkLevel(t, level, face);
+            if (t.depthOnly)
+            {
+                return;
+            }
+            // A whole upload (including a fresh mip) dominates all parts.
+            const place = face * t.levels + level;
+            const at = place * 4;
+            const old = t.pending[place] === 2 ? t.parts : null;
+            const ptr = rect && t.pending[place] !== 1 && core.image_part(id, level,
+                Number(fromTop), rect.left, rect.top, rect.right, rect.bottom,
+                old ? old[at] : 0, old ? old[at + 1] : 0,
+                old ? old[at + 2] : 0, old ? old[at + 3] : 0);
+            if (ptr)
+            {
+                if (regionWords?.buffer !== core.memory.buffer)
+                {
+                    regionWords = new Uint32Array(core.memory.buffer);
+                }
+                const parts = t.parts ??= new Uint16Array(t.pending.length * 4);
+                for (let i = 0; i < 4; i++)
+                {
+                    parts[at + i] = regionWords[ptr / 4 + i];
+                }
+            }
+            t.pending[place] = ptr ? 2 : 1;
+            t.dirty ||= level >= t.lod;
+        },
+        uploadTexture(id, level, bytes, pitch, face, slicePitch){
+            drain();
+            write(id, level, bytes, pitch, face, slicePitch);
+        },
+        setLOD(id, value){
+            const t = get(id), previous = t.lod;
+            t.lod = Math.min(t.levels - 1, word(value));
+            if (t.lod === previous)
+            {
+                return previous;
+            }
+            checked(core.set_image_lod(id, t.lod));
+            // Mips hidden by an earlier LOD keep their pending bits.
+            t.dirty ||= t.lod < previous;
+            if (t.gpu && t.lod < t.base)
+            {
+                allocate(t, t.lod);
+            }
+            else if (t.gpu)
+            {
+                view(t);
+                unlink(t);
+            }
+            return previous;
+        },
+        setDefaultSurfaces(colorId, depthId){
+            checked(core.default_surfaces(word(colorId), word(depthId)));
+            hasDefaults = true;
+            surfaces.set(colorId, fallback.color);
+            if (depthId)
+            {
+                surfaces.set(depthId, fallback.depth);
+            }
+        },
+    };
+    const superseded = [];
+    function submitted(){
+        while (superseded.length) superseded.pop().destroy();
+    }
+    function dispose(){
+        submitted();
+        for (const t of blanks.values())
+        {
+            t.gpu.destroy();
+        }
+        blanks.clear();
+        for (const t of surfaces.values())
+        {
+            if (t !== fallback.color && t !== fallback.depth)
+            {
+                drop(t.parent ?? t);
+            }
+        }
+        for (const t of images.values())
+        {
+            drop(t);
+        }
+        images.clear();
+        surfaces.clear();
+        groups.clear();
+        stats.liveTextureGroups = 0;
+        layouts.clear();
+        samplers.clear();
+    }
+    return { api, fixedBinding, binding, dispose, submitted,
+        reset(next, z){
+            for (const [id, t] of surfaces)
+            {
+                if (t === fallback.color || t === fallback.depth)
+                {
+                    surfaces.delete(id);
+                }
+            }
+            color = next;
+            fallback.color = { gpu: color, view: color.createView() };
+            fallback.depth = { gpu: z, view: z.createView() };
+            hasDefaults = false;
+        },
+        copySource(id){
+            const surface = surfaces.get(id) ?? invalid();
+            if (surface.plain && surface.pending[0])
+            {
+                readLevel(surface, 0, 0);
+            }
+            const { parent, level, face } = surface;
+            // A plain texture may never have been bound for sampling. This
+            // copy requests its exact subresource even if LOD hides that mip.
+            if (parent && parent.pending[face * parent.levels + level])
+            {
+                readLevel(parent, level, face);
+            }
+            return surface;
+        },
+        surface(id, z){
+            if (id)
+            {
+                return surfaces.get(id) ?? invalid();
+            }
+            return z ? hasDefaults ? null : fallback.depth : fallback.color;
+        } };
+}

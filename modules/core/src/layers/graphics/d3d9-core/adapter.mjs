@@ -1,0 +1,2049 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
+import { passState } from './pass-adapter.mjs';
+import { frontImages } from './front-adapter.mjs';
+import { queryAdapter } from './query-adapter.mjs';
+import { imageAdapter, depthFormatOf } from './image-adapter.mjs';
+
+const elementFormats = ['float32', 'float32x2', 'float32x3', 'float32x4', 'unorm8x4',
+    'uint8x4', 'sint16x2', 'sint16x4', 'unorm8x4', 'snorm16x2', 'snorm16x4',
+    'unorm16x2', 'unorm16x4', null, null, 'float16x2', 'float16x4'];
+/** Synchronous WebGPU imports of the standalone Rust device. No D3D command interpretation. */
+const topology = ['line-list', 'line-strip', 'triangle-list', 'triangle-strip'];
+const format = [undefined, 'uint16', 'uint32'];
+const stencilOps = [null, 'keep', 'zero', 'replace', 'increment-clamp', 'decrement-clamp',
+    'invert', 'increment-wrap', 'decrement-wrap'];
+const blendOps = [null, 'add', 'subtract', 'reverse-subtract', 'min', 'max'];
+const compare = [undefined, 'never', 'less', 'equal', 'less-equal', 'greater', 'not-equal',
+    'greater-equal', 'always'];
+const face = ['none', 'back', 'front'];
+const factor = [undefined, 'zero', 'one', 'src', 'one-minus-src', 'src-alpha',
+    'one-minus-src-alpha', 'dst-alpha', 'one-minus-dst-alpha', 'dst', 'one-minus-dst',
+    'src-alpha-saturated', null, null, 'constant', 'one-minus-constant'];
+
+export async function createProbe(device, wasm, width, height){
+    return createProbeSync(device, await WebAssembly.compile(wasm), width, height);
+}
+
+export function createProbeSync(device, compiledModule, width, height, options = {}){
+    const instance = new WebAssembly.Instance(compiledModule, { gpu: {
+        upload, clear, draw, submit, stretch, clear_rect: clearRect,
+        make_buffer: makeBuffer, write_buffer: writeBuffer,
+        read_buffer: readBuffer, drop_buffer: dropBuffer } });
+    const core = instance.exports;
+    if (core.reset(width, height) !== 0)
+    {
+        throw new RangeError('Bad D3D9 probe extent');
+    }
+    core.auto_depth(Number(options.autoDepth ?? true));
+    const start = core.input(), capacity = core.capacity();
+    let input = new Uint8Array(core.memory.buffer, start, capacity);
+    const com = options.comBindings ? core.com_changes() / 4 : 0;
+    const managed = com && core.managed_region ? core.managed_region() / 4 : 0;
+    let syncingManaged = false;
+    // Only the bounds cross the ABI. Reuse the pending object until the
+    // consumer takes it, never retain a caller's rectangle or packet scratch.
+    const empty = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity,
+        front: Infinity, back: -Infinity };
+    const whole = { left: 0, top: 0, right: Infinity, bottom: Infinity };
+    let dirtyWords = new Float64Array(core.memory.buffer);
+    function mergeDirty(w, h, depth, faces, face, level, held, area){
+        const prev = typeof held === 'symbol' ? whole : held ?? empty;
+        const part = area ?? empty;
+        const ptr = core.merge_dirty(w, h, depth, faces, face, level, +(area != null),
+            part.left, part.top, part.right, part.bottom, depth ? part.front : 0,
+            depth ? part.back : 0, prev.left, prev.top, prev.right, prev.bottom,
+            depth ? prev.front : 0, depth ? prev.back : 0);
+        if (!ptr) return null;
+        if (ptr === 1) return held;
+        const at = ptr / 8;
+        const mark = held ?? {};
+        mark.left = dirtyWords[at];
+        mark.top = dirtyWords[at+1];
+        mark.right = dirtyWords[at+2];
+        mark.bottom = dirtyWords[at+3];
+        if (depth)
+        {
+            mark.front = dirtyWords[at+4];
+            mark.back = dirtyWords[at+5];
+        }
+        return mark;
+    }
+    const objectStart = core.objects();
+    const objectCapacity = core.object_capacity();
+    let list = new Uint32Array(core.memory.buffer, objectStart, objectCapacity);
+    // Keep the variable-length combiner loop out of ordinary shader modules.
+    // Software drivers can spend seconds compiling even a never-taken branch.
+    const manyFixed = { code: new TextDecoder().decode(
+        new Uint8Array(core.memory.buffer, core.shader(), core.shader_size())) };
+    // Additional texture reads introduce extra varyings and uniforms. Compile
+    // them only for the 3..8-read pipeline, even on long register-only chains.
+    const chainedFixed = { code: manyFixed.code.replaceAll(/^\/\/ @many\n.*?^\/\/ @end-many\n/gms, '') };
+    const fixedCode = chainedFixed.code.replaceAll(/^\/\/ @long-chain\n.*?^\/\/ @end-chain\n/gms, '');
+    const module = device.createShaderModule({ code: fixedCode });
+    let flatModule;
+    core.lazy_buffers(Number(Boolean(options.readBuffer)));
+    const newColor = ()=>device.createTexture({ format: 'bgra8unorm', size: [width, height],
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+        | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    let defaultZ = depthFormatOf(core, options.autoDepthFormat || 75);
+    const newDepth = ()=>device.createTexture({ format: defaultZ, size: [width, height],
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+            | GPUTextureUsage.COPY_DST });
+    const hasStencil = z=>z?.gpu.format === 'depth24plus-stencil8';
+    let texture = newColor(), depth = newDepth();
+    let state = new Uint32Array(core.memory.buffer);
+    let floats = new Float32Array(core.memory.buffer);
+    // Keep room for the full uniform binding at the final dynamic offset.
+    // Max float registers + viewport/point or alpha + 16 integer and
+    // four packed boolean registers. Only the active prefixes are uploaded.
+    const vertexFloats = core.configure_vertex_processing(options.vertexProcessing ?? 0);
+    const vsBytes = (vertexFloats + 2 + 20 + 6) * 16;
+    const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 32*28)*4;
+    const arena = device.createBuffer({ size: input.byteLength * 2 + Math.max(fixedBytes, vsBytes),
+        usage: GPUBufferUsage.VERTEX
+        | GPUBufferUsage.INDEX | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        | (options.batchSubmits ? GPUBufferUsage.COPY_SRC : 0) });
+    const groupLayout = device.createBindGroupLayout({ entries: [{ binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { hasDynamicOffset: true, minBindingSize: fixedBytes } }] });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [groupLayout] });
+    const group = device.createBindGroup({ layout: groupLayout,
+        entries: [{ binding: 0, resource: { buffer: arena, size: fixedBytes } }] });
+    const registers = (visibility, size)=>{
+        const bind = device.createBindGroupLayout({ entries: [{ binding: 0, visibility,
+            buffer: { hasDynamicOffset: true, minBindingSize: size } }] });
+        const uniform = device.createBindGroup({ layout: bind,
+            entries: [{ binding: 0, resource: { buffer: arena, size } }] });
+        return { bind, uniform, modules: new Map() };
+    };
+    const vertex = registers(GPUShaderStage.VERTEX, vsBytes);
+    const pixel = registers(GPUShaderStage.FRAGMENT, (225 + 20 + 2) * 16);
+    let mixedLayout;
+    const programLayout = device.createPipelineLayout({
+        bindGroupLayouts: [vertex.bind, pixel.bind] });
+    const offsets = new Uint32Array(1);
+    const pipelines = new Map();
+    const resources = [arena];
+    let zeroPoint, zeroStream;
+    // Runs can share an encoder and an upload. Each run gets disjoint
+    // offsets until submission. A new write to a consumed vertex/index
+    // buffer must stay behind every draw that uses the previous contents.
+    const packed = options.batchSubmits ? new Uint8Array(input.byteLength * 2) : null;
+    const packedWords = packed && new Uint32Array(packed.buffer);
+    // Small uniforms and vertex updates arrive dozens of times a frame.
+    // Preserve all bits, including NaNs, without allocating a view per packet.
+    function pack(ptr, bytes, dest){
+        if (bytes <= 4096 && !((ptr | bytes | dest) & 3)
+            && ptr + bytes <= state.byteLength)
+        {
+            const end = (ptr + bytes) >>> 2;
+            let out = dest >>> 2;
+            for (let i = ptr >>> 2; i < end; i++) packedWords[out++] = state[i];
+            return;
+        }
+        packed.set(new Uint8Array(core.memory.buffer, ptr, bytes), dest);
+    }
+    const consumed = new Uint32Array(4097), readEnd = new Uint32Array(4097);
+    // Non-indexed draws read a known prefix of each stream. Later appends
+    // can go before this submission if every earlier draw ends below them.
+    // Unknown ranges and ordered copies fence the entire buffer.
+    function consume(slot, end){
+        const high = Math.min(end, 0xffffffff);
+        readEnd[slot] = consumed[slot] === serial ? Math.max(readEnd[slot], high) : high;
+        consumed[slot] = serial;
+    }
+    let used = 0, baseOffset = 0, serial = 1, batches = 0;
+    const stats = { passes: 0, programmable: 0, draws: 0, uploads: 0, bytes: 0, submits: 0,
+        shaderRequests: 0, shaderCreates: 0, shaderHits: 0, liveShaders: 0,
+        pipelineCreates: 0, pipelineHits: 0, liveImages: 0, textureWrites: 0,
+        mipsGenerated: 0, mipPasses: 0,
+        stretchCopies: 0, stretchDraws: 0, textureGroups: 0, textureGroupHits: 0,
+        bufferWrites: 0, bufferBytes: 0, liveBuffers: 0, stagedWrites: 0, stagedBytes: 0 };
+    const front = frontImages(device, stats);
+    function commands(){
+        return encoder ??= device.createCommandEncoder();
+    }
+    function writing(target, discard = false){
+        const current = target?.gpu === texture;
+        front.writing(target, discard, commands);
+        if (current) texture = target.gpu;
+    }
+    const drawState = passState(stats);
+    const queries = queryAdapter(device, options);
+    const images = imageAdapter(device, core, stats, options, texture, depth, checked, word,
+        drain, regenerate);
+    function makeBuffer(slot, bytes, index){
+        resources[slot] = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST
+            | (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX) });
+        stats.liveBuffers++;
+        if (input.buffer !== core.memory.buffer)
+        {
+            dirtyWords = new Float64Array(core.memory.buffer);
+            state = new Uint32Array(core.memory.buffer);
+            floats = new Float32Array(core.memory.buffer);
+            input = new Uint8Array(core.memory.buffer, start, capacity);
+            list = new Uint32Array(core.memory.buffer, objectStart, objectCapacity);
+        }
+    }
+    const readStatus = { complete: false };
+    function readBuffer(id, address, offset, size, ptr, length, out){
+        readStatus.complete = false;
+        const src = options.readBuffer(id >>> 0, address >>> 0, offset, size, core.memory.buffer,
+            ptr, length, readStatus);
+        if (src == null)
+        {
+            return readStatus.complete ? 2 : 0;
+        }
+        if (Number.isInteger(src.start) && Number.isInteger(src.end))
+        {
+            state[out >>> 2] = word(src.start);
+            state[(out >>> 2) + 1] = word(src.end);
+            return readStatus.complete ? 3 : 1;
+        }
+        if (!(src instanceof Uint8Array) || src.byteLength !== size)
+        {
+            throw new RangeError('Bad deferred D3D9 buffer length for ' + (id >>> 0));
+        }
+        new Uint8Array(core.memory.buffer, ptr + offset, size).set(src);
+        return 1;
+    }
+    // Borrow unused space at the end of the packed upload for adjacent
+    // appends. Snapshot at unlock, since the CPU mirror may change again.
+    const scratch = packed ? Math.max(0, packed.length - 65536) : 0;
+    let appendSlot = 0, appendOffset = 0, appended = 0;
+    function writeAppends(){
+        if (!appended)
+        {
+            return;
+        }
+        device.queue.writeBuffer(resources[appendSlot], appendOffset,
+            packed.buffer, scratch, appended);
+        stats.bufferWrites++;
+        stats.bufferBytes += appended;
+        appended = 0;
+    }
+    function writeBuffer(slot, offset, ptr, bytes){
+        if (appended && (slot !== appendSlot || offset !== appendOffset + appended
+            || scratch + appended + bytes > packed.length))
+        {
+            writeAppends();
+        }
+        if (packed && consumed[slot] === serial && offset >= readEnd[slot]
+            && used <= scratch && scratch + bytes <= packed.length)
+        {
+            if (!appended)
+            {
+                appendSlot = slot;
+                appendOffset = offset;
+            }
+            pack(ptr, bytes, scratch + appended);
+            appended += bytes;
+            return;
+        }
+        writeAppends();
+        if (consumed[slot] === serial)
+        {
+            // A buffer consumed earlier must be updated outside the pass.
+            // Arena offsets and dirty ranges are DWORD-aligned.
+            finishPass();
+            if (packed && used + bytes <= packed.length)
+            {
+                pack(ptr, bytes, used);
+                readEnd[slot] = 0xffffffff;
+                encoder.copyBufferToBuffer(arena, used, resources[slot], offset, bytes);
+                used += bytes;
+                stats.stagedWrites++;
+                stats.stagedBytes += bytes;
+                return;
+            }
+            drain();
+        }
+        device.queue.writeBuffer(resources[slot], offset, core.memory.buffer, ptr, bytes);
+        stats.bufferWrites++;
+        stats.bufferBytes += bytes;
+    }
+    function dropBuffer(slot){
+        if (consumed[slot] === serial)
+        {
+            drain();
+        }
+        resources[slot].destroy();
+        resources[slot] = null;
+        stats.liveBuffers--;
+    }
+    let encoder, pass, passDraws = 0;
+    const paired = new WeakMap();
+    function cacheFor(vs, ps){
+        let byPixel = paired.get(vs);
+        if (!byPixel)
+        {
+            paired.set(vs, byPixel = new WeakMap());
+        }
+        let cache = byPixel.get(ps);
+        if (!cache)
+        {
+            byPixel.set(ps, cache = new Map());
+        }
+        return cache;
+    }
+    function stencilFace(bits){
+        return bits ? { compare: compare[bits >> 12 & 15], failOp: stencilOps[bits & 15],
+            depthFailOp: stencilOps[bits >> 4 & 15], passOp: stencilOps[bits >> 8 & 15] }
+            : undefined;
+    }
+    function blendPart(bits, operation){
+        const src = bits & 15;
+        if (src === 12 || src === 13)
+        {
+            bits = src === 12 ? 0x65 : 0x56;
+        }
+        return { operation: blendOps[operation],
+            srcFactor: operation >= 4 ? 'one' : factor[bits & 15],
+            dstFactor: operation >= 4 ? 'one' : factor[bits >> 4 & 15] };
+    }
+    function pipeline(key, stride, vs, ps, variantInfo, sampled, targets, at){
+        const cache = vs || ps ? cacheFor(vs ?? module, ps ?? module) : pipelines;
+        const stencil = state[at + 56] && hasStencil(targets.z) ? state[at + 50] : 0;
+        const stencilReadMask = stencil ? state[at + 51] : 0;
+        const stencilWriteMask = stencil ? state[at + 52] : 0;
+        const slope = key & 2 ? floats[at + 54] : 0;
+        // A WebGPU depthBias step varies by backend and backing format.
+        // Keep D3D9's normalized value in both the cache and the shader.
+        const bias = targets.z && (key & 2) ? floats[at + 104] : 0;
+        const clamp = bias !== 0 && slope === 0
+            && supportsDepthClamp(device, targets.z.gpu.format, bias);
+        const separate = key >> 16 & 255 && state[at + 105] & 65536 ? state[at + 105] : 0;
+        const ccw = stencil && state[at + 108] & 65536 ? state[at + 108] : stencil;
+        const masks = targets.colors.length > 1 ? state[at + 106] : 0;
+        const operation = key >> 16 & 255 ? state[at + 55] : 1;
+        // A small integer bucket avoids boxing key * 65536 + stride on hits.
+        // Stride is checked alongside the other immutable descriptor fields.
+        const signature = variantInfo?.signature ?? (!vs && (state[at + 109] & 0xffff4fbe));
+        const extra = variantInfo?.streams;
+        const prior = cache.get(key);
+        for (let item = prior; item; item = item.next)
+        {
+            if (item.stride !== stride || item.signature !== signature
+                || item.targets !== targets.signature
+                || item.stencil !== stencil || item.readMask !== stencilReadMask
+                || item.writeMask !== stencilWriteMask || item.slope !== slope
+                || item.bias !== bias || item.clamp !== clamp || item.separate !== separate
+                || item.ccw !== ccw || item.masks !== masks
+                || item.operation !== operation || item.layout !== sampled?.layout)
+            {
+                continue;
+            }
+            let matches = true;
+            if (extra)
+            {
+                for (let i = 0; i < extra.length; i++)
+                {
+                    if (item.streams[i] !== state[at + 60 + (extra[i] - 1) * 3])
+                    {
+                        matches = false;
+                        break;
+                    }
+                }
+            }
+            if (matches)
+            {
+                stats.pipelineHits++;
+                return item.pipeline;
+            }
+        }
+        return buildPipeline(key, stride, vs, ps, variantInfo, sampled, targets, at, cache,
+            prior, stencil, stencilReadMask, stencilWriteMask, slope, operation,
+            bias, clamp, separate, ccw, masks);
+    }
+    // Keep descriptor callbacks and their captured locals off the hit path.
+    function buildPipeline(key, stride, vs, ps, variantInfo, sampled, targets, at, cache,
+        prior, stencil, stencilReadMask, stencilWriteMask, slope, operation,
+        bias, clamp, separate, ccw, masks)
+    {
+        const screen = (key & 16) !== 0;
+        const plain = (key & 0x1000000) !== 0;
+        const factors = blendPart(key >> 16, operation);
+        const alpha = separate ? blendPart(separate, separate >> 8 & 15) : factors;
+        const attributes = [{ shaderLocation: 0, offset: 0,
+            format: screen ? 'float32x4' : 'float32x3' }];
+        const signature = !vs && (state[at + 109] & 0xffff4fbe);
+        // XYZW occupies four floats. XYZB1..5 put one to five DWORDs
+        // before NORMAL and the colors, even with packed indices.
+        const position = signature & 14;
+        let offset = screen || (signature & 0x4000) ? 16
+            : position >= 6 ? 12 + (position - 4) * 2 : 12;
+        const normal = signature & 16;
+        const specular = signature & 128;
+        if (normal)
+        {
+            attributes.push({ shaderLocation: 2, offset, format: 'float32x3' });
+            offset += 12;
+        }
+        if (signature & 32)
+        {
+            attributes.push({ shaderLocation: 6, offset, format: 'float32' });
+            offset += 4;
+        }
+        if (!plain)
+        {
+            attributes.push({ shaderLocation: 1, offset, format: 'unorm8x4' });
+            offset += 4;
+        }
+        if (specular)
+        {
+            attributes.push({ shaderLocation: 3, offset, format: 'unorm8x4' });
+            offset += 4;
+        }
+        if (vs && key & 0x2000000)
+        {
+            attributes.push({ shaderLocation: attributes.length, offset, format: 'float32x2' });
+        }
+        const stage = sampled?.fixed;
+        const mixed = !vs && !!ps;
+        const fixedStage = !vs && !!stage;
+        const point = !vs && Boolean((key >>> 26 & 3));
+        if ((fixedStage || mixed || point) && !variantInfo && key & 0x2000000)
+        {
+            const fvf = state[at + 109];
+            for (let i = 0; i < (fvf >>> 8 & 15); i++)
+            {
+                const size = ((fvf >>> (16+2*i) & 3) + 1) & 3;
+                attributes.push({ shaderLocation: i < 2 ? 4+i : 5+i,
+                    offset, format: elementFormats[size] });
+                offset += (size+1)*4;
+            }
+        }
+        const baseEntry = vs ? 'vs_main' : normal ? plain ? 'plainNormal' : 'modelNormal'
+            : plain ? screen ? 'screenPlain' : 'plain' : screen ? 'screen' : 'model';
+        const many = !!stage && state[at + 110] > 2;
+        const entryPoint = mixed ? 'fixedForPixel' : many && !vs ? 'texturedMany'
+            : fixedStage || point ? 'textured'
+            : specular ? baseEntry + 'Spec' : baseEntry;
+        const buffers = [{ arrayStride: stride, stepMode: (key >>> 26 & 3) ? 'instance' : 'vertex',
+            attributes: variantInfo?.attrs[0] ?? attributes }];
+        if (variantInfo)
+        {
+            for (const stream of variantInfo.streams)
+            {
+                const bits = state[at + 60 + (stream - 1) * 3];
+                buffers.push({ arrayStride: bits & 65535,
+                    stepMode: (key >>> 26 & 3) || bits & 65536 ? 'instance' : 'vertex',
+                    attributes: variantInfo.attrs[stream] });
+            }
+        }
+        if (stride && variantInfo?.lastOffset >= stride)
+        {
+            // WebGPU limits each attribute to one stride. Reuse the same
+            // resource for the next record, after any secondary streams.
+            const first = buffers[0];
+            const attrs = first.attributes;
+            first.attributes = attrs.filter(a=>a.offset < stride);
+            buffers.push({ arrayStride: stride, stepMode: first.stepMode,
+                attributes: attrs.filter(a=>a.offset >= stride)
+                    .map(a=>({ ...a, offset: a.offset - stride })) });
+        }
+        if (fixedStage || mixed || point)
+        {
+            // Alias unused inputs to the first position word. Their values
+            // are masked out by the FVF in the fixed-function shader.
+            const attrs = buffers[0].attributes = buffers[0].attributes.slice();
+            for (let loc = 1; loc <= 12; loc++)
+            {
+                if (!buffers.some(b=>b.attributes.some(a=>a.shaderLocation === loc)))
+                {
+                    attrs.push({ shaderLocation: loc, offset: 0, format: 'float32' });
+                }
+            }
+        }
+        if (mixed && !sampled)
+        {
+            mixedLayout ??= device.createPipelineLayout({
+                bindGroupLayouts: [groupLayout, pixel.bind] });
+        }
+        stats.pipelineCreates++;
+        // An attachment can stay bound even if this shader does not
+        // write it. WebGPU requires a zero write mask in that case.
+        const outputs = ps?.outputs ?? 1;
+        const flat = (key & 0x10000000) !== 0;
+        const clip = (key & 0x20000000) !== 0;
+        const extended = many ? manyProgram(state[at + 110])
+            : key & 0x40000000 ? chainedFixed : null;
+        // Do not touch ordinary or slope-only draws. An explicit oDepth
+        // has no bias marker and already overrides rasterized depth.
+        const applyBias = bias !== 0 && (!ps || ps.code.includes('/*bias '));
+        const shaderBias = applyBias && !clamp;
+        // Caller-supplied raw WGSL lacks the generated specialization hooks.
+        // Leave its native depth behavior unchanged.
+        const nativeBias = bias && !applyBias
+            ? Math.round(bias * (targets.z.gpu.format === 'depth16unorm' ? 65536 : 16777216)) : 0;
+        const built = device.createRenderPipeline({
+            layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
+            vertex: { module: nativeShader(vs ?? extended, flat, clip), entryPoint, buffers,
+                constants: variantInfo?.order },
+            primitive: { topology: topology[key & 3], stripIndexFormat: format[key >> 2 & 3],
+                cullMode: face[key >> 5 & 3] },
+            fragment: { module: nativeShader(ps ?? extended, flat, clip, shaderBias),
+                constants: shaderBias ? { biasUnits: bias, biasSlope: slope } : undefined,
+                entryPoint: stage || (ps ? 'ps_main' : !vs ? 'shade'
+                    : variantInfo?.fog ? 'diffuseFog' : 'diffuse'),
+                targets: targets.colors.map((t, i)=>t && ({ format: t.gpu.format,
+                    writeMask: !(outputs & (1 << i)) ? 0
+                        : i ? masks >> ((i-1)*4) & 15 : key >> 12 & 15,
+                    blend: key >> 16 & 255
+                        ? { color: factors, alpha } : undefined })) },
+            depthStencil: targets.z ? { format: targets.z.gpu.format,
+                depthWriteEnabled: Boolean(key & 2048),
+                depthCompare: compare[key >> 7 & 15], depthBiasSlopeScale: shaderBias ? 0 : slope,
+                depthBias: applyBias && clamp ? Math.sign(bias) * clampSteps : nativeBias,
+                depthBiasClamp: applyBias && clamp ? Math.max(-1, Math.min(1, bias)) : 0,
+                stencilFront: stencilFace(ccw),
+                stencilBack: stencilFace(stencil), stencilReadMask,
+                stencilWriteMask } : undefined,
+        });
+        cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
+            targets: targets.signature,
+            stencil, bias, clamp, separate, ccw, masks,
+            readMask: stencilReadMask, writeMask: stencilWriteMask, slope, operation,
+            streams: variantInfo?.streams.map(stream=>state[at + 60 + (stream - 1) * 3]),
+            layout: sampled?.layout, next: prior, pipeline: built });
+        return built;
+    }
+    // A standalone UP draw can borrow more vertices than the command arena
+    // holds. Only a validated draw reaches this callback.
+    let directUp;
+    function uploadDirectVertices(){
+        const { size, copy } = directUp;
+        const buffer = device.createBuffer({ size, usage: GPUBufferUsage.VERTEX,
+            mappedAtCreation: true });
+        directUp.buffer = buffer;
+        copy(new Uint8Array(buffer.getMappedRange()));
+        buffer.unmap();
+        stats.bufferWrites++;
+        stats.bufferBytes += size;
+    }
+    function upload(ptr, bytes, offset){
+        // Rust has validated the entire call. Copy before opening a pass or
+        // writing the arena, so an unavailable guest span cannot leave a draw.
+        if (directUp) uploadDirectVertices();
+        if (packed)
+        {
+            // Preserve alignment of every dynamic uniform, including for
+            // UP data which may start in the middle of a 256-byte block.
+            let dst = used + ((offset - used) & 255);
+            if (dst + bytes > packed.length)
+            {
+                drain();
+                dst = offset & 255;
+            }
+            if (appended && dst + bytes > scratch)
+            {
+                writeAppends();
+            }
+            baseOffset = dst - offset;
+            pack(ptr, bytes, dst);
+            used = dst + bytes;
+            return;
+        }
+        device.queue.writeBuffer(arena, offset, core.memory.buffer, ptr, bytes);
+        stats.uploads++;
+        stats.bytes += bytes;
+    }
+    const cover = new Map();
+    function temporary(w, h, kind, slot){
+        const id = w + '/' + h + '/' + kind + '/' + slot;
+        let item = cover.get(id);
+        if (!item)
+        {
+            const gpu = device.createTexture({ format: kind, size: [w, h],
+                usage: slot === -2 ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+                    : GPUTextureUsage.RENDER_ATTACHMENT | (slot < 0 ? 0
+                        : GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST) });
+            item = { gpu, view: gpu.createView({ aspect: slot === -2 ? 'depth-only' : 'all' }) };
+            cover.set(id, item);
+        }
+        return item;
+    }
+    // A draw writing its own INTZ input reads the depth from before the
+    // draw. Copy both aspects together, but bind only depth. Repeated slots
+    // share one copy. Keep the original group's entries immutable.
+    function depthSnapshot(z, sampled){
+        finishPass();
+        encoder ??= device.createCommandEncoder();
+        const w = Math.max(1, z.gpu.width >> z.level);
+        const h = Math.max(1, z.gpu.height >> z.level);
+        const { gpu, view } = temporary(w, h, z.gpu.format, -2);
+        encoder.copyTextureToTexture({ texture: z.gpu, mipLevel: z.level },
+            { texture: gpu }, [w, h]);
+        const raw = sampled.rawDepth;
+        if (raw.view !== view || raw.parent !== z.parent)
+        {
+            const entries = raw.entries.map((entry, i)=>sampled.refs[i] === z.parent
+                ? { binding: entry.binding, resource: view } : entry);
+            raw.group = device.createBindGroup({ layout: raw.layout, entries });
+            raw.view = view;
+            raw.parent = z.parent;
+        }
+        return raw.group;
+    }
+    function clearTemporary(){
+        for (const t of cover.values())
+        {
+            t.gpu.destroy();
+        }
+        cover.clear();
+    }
+    function resize(targets){
+        const { colors, z } = targets;
+        if (!colors.length || (colors.length === 1 && !z))
+        {
+            return;
+        }
+        let w = 0, h = 0;
+        for (const t of colors)
+        {
+            if (!t) continue;
+            w = Math.max(1, w, t.gpu.width >> (t.level ?? 0));
+            h = Math.max(1, h, t.gpu.height >> (t.level ?? 0));
+        }
+        if (z)
+        {
+            const zw = Math.max(1, z.gpu.width >> (z.level ?? 0));
+            const zh = Math.max(1, z.gpu.height >> (z.level ?? 0));
+            if (zw < w || zh < h)
+            {
+                targets.z = temporary(w, h, z.gpu.format, -1);
+            }
+            else
+            {
+                w = zw;
+                h = zh;
+            }
+        }
+        // WebGPU requires equal pass extents. Widen only smaller slots and
+        // copy each subresource's own rectangle back when this pass ends.
+        for (let i = 0; i < colors.length; i++)
+        {
+            const t = colors[i];
+            if (!t) continue;
+            const cw = Math.max(1, t.gpu.width >> (t.level ?? 0));
+            const ch = Math.max(1, t.gpu.height >> (t.level ?? 0));
+            if (cw === w && ch === h) continue;
+            stageColor(targets, i, w, h, cw, ch);
+        }
+    }
+    function stageColor(targets, i, w, h, cw, ch){
+        const t = targets.colors[i];
+        const next = temporary(w, h, t.gpu.format, i);
+        if (!targets.copies)
+        {
+            // Keep the original subresources in slots for texture alias checks.
+            targets.colors = targets.colors.slice();
+            targets.copies = [];
+        }
+        targets.copies.push({ from: { texture: t.gpu, mipLevel: t.level ?? 0,
+            origin: [0, 0, t.face ?? 0] }, into: { texture: next.gpu }, size: [cw, ch] });
+        targets.colors[i] = next;
+    }
+    // A sampled texture cannot be writable in the same WebGPU pass. End the
+    // previous pass first, even if resize already staged this color. Its copy
+    // back supplies the preceding draw's pixels to the next texture read.
+    function separateReads(targets, refs){
+        for (let i = 0; i < slots.length; i++)
+        {
+            const t = slots[i];
+            if (!t?.parent) continue;
+            for (let j = 0; j < refs.length; j += 2)
+            {
+                if (refs[j] !== t.parent) continue;
+                finishPass();
+                if (targets.colors[i] === t)
+                {
+                    const w = Math.max(1, t.gpu.width >> t.level);
+                    const h = Math.max(1, t.gpu.height >> t.level);
+                    stageColor(targets, i, w, h, w, h);
+                }
+                break;
+            }
+        }
+    }
+    function finishPass(){
+        if (pass)
+        {
+            drawState.begin(null);
+            queries.finish(pass, encoder);
+            if (active?.copies)
+            {
+                for (const item of active.copies)
+                {
+                    encoder.copyTextureToTexture(item.into, item.from, item.size);
+                }
+            }
+            pass = null;
+        }
+    }
+    // Encode in the same submission, after any previous render-to-texture
+    // writes. Consecutive views cover disjoint subresources of one image.
+    let mips;
+    function regenerate(t, linear){
+        finishPass();
+        encoder ??= device.createCommandEncoder();
+        if (!mips)
+        {
+            const code = new TextDecoder().decode(new Uint8Array(core.memory.buffer,
+                core.blit(), core.blit_size()));
+            const visibility = GPUShaderStage.FRAGMENT;
+            const bind = device.createBindGroupLayout({ entries: [
+                { binding: 0, visibility, texture: {} }, { binding: 1, visibility, sampler: {} },
+            ] });
+            mips = { module: device.createShaderModule({ code }), bind, programs: new Map(),
+                layout: device.createPipelineLayout({ bindGroupLayouts: [bind] }), filters: [] };
+        }
+        let program = mips.programs.get(t.format);
+        if (!program)
+        {
+            program = device.createRenderPipeline({ layout: mips.layout,
+                vertex: { module: mips.module, entryPoint: 'mipVertex' },
+                fragment: { module: mips.module, entryPoint: 'mipPixel',
+                    targets: [{ format: t.format }] } });
+            mips.programs.set(t.format, program);
+        }
+        const filter = linear ? 'linear' : 'nearest';
+        const sampler = mips.filters[+linear] ??= device.createSampler({
+            minFilter: filter, magFilter: filter });
+        const views = t.mipViews ??= [];
+        const groups = (t.mipBindings ??= [[], []])[+linear];
+        for (let face = 0; face < t.faces; face++)
+        {
+            const base = face * t.gpuLevels;
+            for (let level = 0; level < t.gpuLevels; level++)
+            {
+                const i = base + level;
+                const view = views[i] ??= t.gpu.createView({ dimension: '2d',
+                    baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: face, arrayLayerCount: 1 });
+                if (!level) continue;
+                const binding = groups[i] ??= device.createBindGroup({ layout: mips.bind,
+                    entries: [{ binding: 0, resource: views[i - 1] }, { binding: 1, resource: sampler }] });
+                const step = encoder.beginRenderPass({ label: 'mips:' + t.id + ':' + face + ':' + level,
+                    colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] });
+                step.setPipeline(program);
+                step.setBindGroup(0, binding);
+                step.draw(3);
+                step.end();
+                stats.mipPasses++;
+            }
+        }
+        stats.mipsGenerated++;
+    }
+    let blit;
+    function stretch(src, dst, sx, sy, sw, sh, dx, dy, dw, dh, mode, uniform){
+        finishPass();
+        releaseBindings();
+        encoder ??= device.createCommandEncoder();
+        const from = images.copySource(src >>> 0), to = images.surface(dst >>> 0);
+        // A ring StretchRect bypasses COM's copy and its picture invalidation.
+        to.lockedTarget?.pixelsLost();
+        if (to.parent?.autoGen) to.parent.dirty = true;
+        writing(to);
+        const source = from.gpu, target = to.gpu;
+        if (mode === 3)
+        {
+            encoder.copyTextureToTexture({ texture: source, mipLevel: from.level ?? 0,
+                origin: [sx, sy, from.face ?? 0] }, { texture: target, mipLevel: to.level ?? 0,
+                origin: [dx, dy, to.face ?? 0] }, [sw, sh]);
+            stats.stretchCopies++;
+            return;
+        }
+        if (!blit)
+        {
+            const code = new TextDecoder().decode(new Uint8Array(core.memory.buffer,
+                core.blit(), core.blit_size()));
+            const visibility = GPUShaderStage.FRAGMENT;
+            const bind = device.createBindGroupLayout({ entries: [
+                { binding: 0, visibility, texture: {} },
+                { binding: 1, visibility, sampler: {} },
+                { binding: 2, visibility, buffer: { hasDynamicOffset: true, minBindingSize: 16 } },
+            ] });
+            blit = { module: device.createShaderModule({ code }), bind, views: new WeakMap(),
+                programs: new Map(), layout: device.createPipelineLayout({
+                    bindGroupLayouts: [bind] }) };
+        }
+        let program = blit.programs.get(target.format);
+        if (!program)
+        {
+            program = device.createRenderPipeline({ layout: blit.layout,
+                vertex: { module: blit.module, entryPoint: 'blitVertex' },
+                fragment: { module: blit.module, entryPoint: 'blitPixel',
+                    targets: [{ format: target.format }] } });
+            blit.programs.set(target.format, program);
+        }
+        let pairs = blit.views.get(from.view);
+        if (!pairs)
+        {
+            blit.views.set(from.view, pairs = []);
+        }
+        const filter = mode === 2 ? 'linear' : 'nearest';
+        const binding = pairs[mode] ??= device.createBindGroup({ layout: blit.bind,
+            entries: [{ binding: 0, resource: from.view },
+                { binding: 1, resource: device.createSampler({ minFilter: filter,
+                    magFilter: filter }) },
+                { binding: 2, resource: { buffer: arena, size: 16 } }] });
+        const copy = encoder.beginRenderPass({ colorAttachments: [{ view: to.view,
+            loadOp: 'load', storeOp: 'store' }] });
+        copy.setPipeline(program);
+        copy.setScissorRect(dx, dy, dw, dh);
+        offsets[0] = uniform + baseOffset;
+        copy.setBindGroup(0, binding, offsets, 0, 1);
+        copy.draw(3);
+        copy.end();
+        stats.stretchDraws++;
+    }
+    // A pass owns the target bindings only until finishPass copies back.
+    // Reuse the slots, never cache a surface by handle across submissions.
+    let active;
+    const slots = [null, null, null, null];
+    // Remember writes to the original surfaces even if this pass stages
+    // smaller MRTs or aliases a currently sampled texture.
+    function markTargets(){
+        for (let i = 0; i < slots.length; i++)
+        {
+            const parent = slots[i]?.parent;
+            if (parent?.autoGen) parent.dirty = true;
+        }
+    }
+    const bound = { colors: slots, z: null, copies: null, id: 0, zId: 0, signature: '',
+        second: 0, third: 0, fourth: 0 };
+    function releaseBindings(){
+        active = null;
+        slots.fill(null);
+        bound.colors = slots;
+        bound.z = bound.copies = null;
+    }
+    // Only formats are immutable across target changes. Keep this small
+    // and bounded even if a game uses many different MRT configurations.
+    const formats = [];
+    let replaceFormat = 0;
+    function targetSignature(colors, z){
+        const a = colors[0]?.gpu.format, b = colors[1]?.gpu.format;
+        const c = colors[2]?.gpu.format, d = colors[3]?.gpu.format;
+        const depthFormat = z?.gpu.format;
+        for (let i = 0; i < formats.length; i++)
+        {
+            const item = formats[i];
+            if (item.a === a && item.b === b && item.c === c && item.d === d
+                && item.depthFormat === depthFormat && item.count === colors.length)
+            {
+                return item.signature;
+            }
+        }
+        const signature = colors.map(t=>t?.gpu.format).join(',') + '/' + depthFormat;
+        formats[replaceFormat] = { a, b, c, d, depthFormat, count: colors.length, signature };
+        replaceFormat = (replaceFormat + 1) & 15;
+        return signature;
+    }
+    function bindings(at){
+        const id = state[at], zId = state[at + 4];
+        if (active && id === active.id && zId === active.zId
+            && state[at + 1] === active.second && state[at + 2] === active.third
+            && state[at + 3] === active.fourth)
+        {
+            return active;
+        }
+        finishPass();
+        releaseBindings();
+        const primary = images.surface(id, false);
+        let count = primary.none ? 0 : 1;
+        slots[0] = primary.none ? null : primary;
+        for (let i = 1; i < 4; i++)
+        {
+            const handle = state[at + i];
+            slots[i] = handle ? images.surface(handle, false) : null;
+            if (handle)
+            {
+                count = i + 1;
+            }
+        }
+        slots.length = count;
+        // A Rust draw may bypass COM's draw methods. A later lock must
+        // ask for these pixels again, even if an earlier read was cached.
+        for (let i = 0; i < count; i++)
+        {
+            slots[i]?.lockedTarget?.pixelsLost();
+        }
+        bound.z = images.surface(zId, true);
+        bound.signature = targetSignature(slots, bound.z);
+        bound.id = id;
+        bound.zId = zId;
+        bound.second = state[at + 1];
+        bound.third = state[at + 2];
+        bound.fourth = state[at + 3];
+        resize(bound);
+        active = bound;
+        return active;
+    }
+    const partials = new Map();
+    let fill;
+    function clearRect(flags, stencil, x, y, w, h, uniform, ptr){
+        const targets = bindings(ptr >>> 2);
+        if (!targets.z && !targets.colors.length)
+        {
+            return; // A NULL color target without depth has no WebGPU attachments.
+        }
+        if (pass && depthAttachment.depthReadOnly) finishPass();
+        if (!pass)
+        {
+            clear(0, 0, 0, 0, 0, 1, 0, ptr);
+        }
+        const id = targets.signature + '/' + flags;
+        let program = partials.get(id);
+        if (!program)
+        {
+            fill ??= device.createShaderModule({ code: [
+                '@group(0) @binding(0) var<uniform> data:array<vec4f,6>;',
+                '@vertex fn vs(@builtin(vertex_index) n:u32)->@builtin(position) vec4f{',
+                'let p=array(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));',
+                'return vec4f(p[n],data[1].x,1.0);}',
+                'struct Fill { @location(0) a:vec4f, @location(1) b:vec4f,',
+                '@location(2) c:vec4f, @location(3) d:vec4f, }',
+                '@fragment fn fs()->Fill{return Fill(data[0],data[0],data[0],data[0]);}',
+            ].join('\n') });
+            const side = flags & 4 && hasStencil(targets.z) ? { passOp: 'replace' } : undefined;
+            program = device.createRenderPipeline({ layout,
+                vertex: { module: fill, entryPoint: 'vs' },
+                fragment: targets.colors.some(Boolean) ? { module: fill, entryPoint: 'fs',
+                    targets: targets.colors.map(t=>t && ({ format: t.gpu.format,
+                        writeMask: flags & 1 ? 15 : 0 })) } : undefined,
+                depthStencil: targets.z ? { format: targets.z.gpu.format, depthCompare: 'always',
+                    depthWriteEnabled: Boolean(flags & 2), stencilFront: side,
+                    stencilBack: side } : undefined });
+            partials.set(id, program);
+        }
+        // A fresh pass restores the full viewport before applying the clear rectangle.
+        pass.setPipeline(program);
+        pass.setViewport(x, y, w, h, 0, 1);
+        pass.setScissorRect(x, y, w, h);
+        if (flags & 4)
+        {
+            pass.setStencilReference(stencil & 255);
+        }
+        offsets[0] = uniform + baseOffset;
+        pass.setBindGroup(0, group, offsets, 0, 1);
+        pass.draw(3);
+        passDraws++;
+        if (flags & 1) markTargets();
+        drawState.begin(pass);
+    }
+    // WebGPU converts the dictionary synchronously at beginRenderPass. The
+    // four D3D9 colour slots share one clear value, including MRT clears.
+    const clearValue = { r: 0, g: 0, b: 0, a: 0 };
+    const attachments = Array.from({ length: 4 }, ()=>({ view: null,
+        loadOp: 'load', clearValue, storeOp: 'store' }));
+    const depthAttachment = { view: null, depthLoadOp: 'load', depthClearValue: 1,
+        depthStoreOp: 'store', stencilLoadOp: 'load', stencilClearValue: 0,
+        stencilStoreOp: 'store' };
+    const descriptor = { occlusionQuerySet: undefined, colorAttachments: [],
+        depthStencilAttachment: undefined };
+    function clear(flags, r, g, b, a, z, stencil, ptr, readOnly = false){
+        const targets = bindings(ptr >>> 2);
+        if (!targets.z && !targets.colors.length)
+        {
+            return; // A NULL color target without depth has no WebGPU attachments.
+        }
+        finishPass();
+        encoder ??= device.createCommandEncoder();
+        // The first pass of every draw or clear passes here, including
+        // partial clears. A staged attachment copies back to the real one.
+        for (let i = 0; i < slots.length; i++)
+        {
+            writing(slots[i], !!(flags & 1) && !targets.copies);
+        }
+        if (targets.copies && !(flags & 1))
+        {
+            for (const item of targets.copies)
+            {
+                encoder.copyTextureToTexture(item.from, item.into, item.size);
+            }
+        }
+        clearValue.r = r;
+        clearValue.g = g;
+        clearValue.b = b;
+        clearValue.a = a;
+        const colors = descriptor.colorAttachments;
+        colors.length = targets.colors.length;
+        for (let i = 0; i < colors.length; i++)
+        {
+            const target = targets.colors[i];
+            const slot = attachments[i];
+            slot.view = target?.view;
+            slot.loadOp = flags & 1 ? 'clear' : 'load';
+            colors[i] = target ? slot : null;
+        }
+        descriptor.depthStencilAttachment = targets.z ? depthAttachment : undefined;
+        if (targets.z)
+        {
+            depthAttachment.view = targets.z.view;
+            depthAttachment.depthReadOnly = readOnly;
+            depthAttachment.stencilReadOnly = readOnly;
+            depthAttachment.depthLoadOp = readOnly ? undefined : flags & 2 ? 'clear' : 'load';
+            depthAttachment.depthStoreOp = readOnly ? undefined : 'store';
+            depthAttachment.depthClearValue = flags & 2 ? z : 1;
+            const stencilEnabled = !readOnly && hasStencil(targets.z);
+            depthAttachment.stencilLoadOp = stencilEnabled ? flags & 4 ? 'clear' : 'load'
+                : undefined;
+            depthAttachment.stencilStoreOp = stencilEnabled ? 'store' : undefined;
+            depthAttachment.stencilClearValue = stencil & 255;
+        }
+        descriptor.occlusionQuerySet = queries.start();
+        try
+        {
+            pass = encoder.beginRenderPass(descriptor);
+            passDraws = 0;
+            stats.passes++;
+        }
+        finally
+        {
+            // Do not retain GPU resources after a pass, even on validation failure.
+            for (let i = 0; i < colors.length; i++)
+            {
+                attachments[i].view = null;
+            }
+            depthAttachment.view = null;
+            descriptor.occlusionQuerySet = undefined;
+        }
+        if (flags & 1) markTargets();
+        queries.begin(pass);
+        drawState.begin(pass);
+    }
+    const manyStages = new Map();
+    const manyPrograms = new Map();
+    function manyProgram(flags){
+        // The same WGSL serves fixed and programmable vertex processing.
+        const key = flags & ~16;
+        if (key < 32)
+        {
+            return manyFixed;
+        }
+        let program = manyPrograms.get(key);
+        if (!program)
+        {
+            const size = checked(core.compile_chain(key));
+            const extra = decoder.decode(new Uint8Array(core.memory.buffer, core.wgsl(), size));
+            program = { code: manyFixed.code + extra };
+            if (manyPrograms.size === capacityLimit)
+            {
+                manyPrograms.delete(manyPrograms.keys().next().value);
+            }
+            manyPrograms.set(key, program);
+        }
+        return program;
+    }
+    function manyStage(flags){
+        let stage = manyStages.get(flags);
+        if (!stage)
+        {
+            const count = flags & 15;
+            const kinds = flags >>> 5;
+            const fixed = (flags & 16 ? 'post_' : '') + (kinds ? 'shadeTyped' : 'shadeMany' + count);
+            // The fourth view type is 2D depth, raw or compared.
+            const dimensions = [2, 3, 4, 2];
+            const reads = Array.from({ length: count }, (_, i)=>
+                (dimensions[kinds >> (2*i) & 3] << 8) | i);
+            const signature = kinds ? fixed + '/' + flags : fixed;
+            stage = { fixed, signature, base: 1, reads };
+            if (manyStages.size === capacityLimit)
+            {
+                manyStages.delete(manyStages.keys().next().value);
+            }
+            manyStages.set(flags, stage);
+        }
+        return stage;
+    }
+    const constantStage = { fixed: 'post_constant', signature: 'post/constant', reads: [] };
+    function draw(key, stride, startVertex, index, type, count, uniform, vx, vy, vw, vh,
+        near, far, x, y, w, h, vs, ps, ptr, pixelOffset, vb, ib, first, base)
+    {
+        if (packed)
+        {
+            if (vb)
+            {
+                consume(vb, type || !stride ? 0xffffffff : startVertex + (first + count) * stride);
+            }
+            else
+            {
+                startVertex += baseOffset;
+            }
+            if (ib)
+            {
+                consume(ib, 0xffffffff);
+            }
+            else if (type)
+            {
+                index += baseOffset;
+            }
+            pixelOffset += baseOffset;
+        }
+        const at = ptr >>> 2;
+        const targets = bindings(at);
+        if (!targets.z && !targets.colors.length)
+        {
+            return; // A NULL color target without depth has no WebGPU attachments.
+        }
+        const vertexModule = vs ? vertex.modules.get(vs >>> 0) : undefined;
+        const pixelModule = ps ? pixel.modules.get(ps >>> 0) : undefined;
+        if ((vs && !vertexModule) || (ps && !pixelModule))
+        {
+            throw new Error('D3D9 shader handle missing from GPU adapter');
+        }
+        const vtf = vertexModule?.textured ? vertexModule : null;
+        // Linked vertex outputs COLOR0..1 and up to eight TEXCOORDs feed the
+        // fixed fragment. Keep its bank flag outside the full 32-bit
+        // varying mask (BLENDWEIGHT0 occupies bit 12).
+        let sampled = null;
+        if (key & 0x80000000)
+        {
+            sampled = images.binding(constantStage, state, at, groupLayout, vertex.bind, vtf);
+        }
+        else if (!ps && state[at + 110] > 2)
+        {
+            const flags = state[at + 110];
+            const stage = manyStage(flags);
+            sampled = images.binding(stage, state, at, groupLayout, vs ? vertex.bind : null, vtf);
+        }
+        else if (!ps && (state[at + 5] || (state[at + 110] && state[at + 6])))
+        {
+            sampled = images.fixedBinding(state, at, groupLayout, vs ? vertex.bind : null, vtf);
+        }
+        const post = !!vs && !!sampled;
+        // A pre-SM3 program carries the vertex factor and depth into the
+        // final color stage. Keep the unmodified SM3 interface and the
+        // no-fog pipeline cache independent of the fogged variants.
+        const fog = !!state[at + 111] && (!ps || pixelModule.legacy)
+            && (!vs || vertexModule.legacy) && !!(vs || ps);
+        const requested = post ? (state[at + 110] & 16 ? 0x7ff : 0x40f)
+            : pixelModule?.locations ?? 1;
+        if ((key & 0x20000000) && (requested & 0x3000))
+        {
+            throw new Error('D3D9 shader and user clip distances overlap at location 12 or 13');
+        }
+        const decl = state[at + 49];
+        const passthrough = !vs && !!ps && decl && state[at + 109] === 0xffffffff;
+        const program = passthrough ? declarations.get(decl).pre ??= { variants: new Map() }
+            : vertexModule;
+        if (!post && (pixelModule?.textured || vtf))
+        {
+            // The very same pixel shader can follow either vertex path.
+            // Their group-0 layouts differ, so use separate cache identities.
+            const info = program ? (pixelModule?.textured ? pixelModule : null) : pixelModule.mixed ??= {
+                reads: pixelModule.reads, signature: 'mixed/' + pixelModule.signature,
+                explicit: pixelModule.explicit };
+            sampled = images.binding(info, state, at,
+                program ? vertex.bind : groupLayout, pixel.bind, vtf);
+        }
+        if (sampled && (slots[0]?.parent || slots.length > 1))
+        {
+            separateReads(targets, sampled.refs);
+        }
+        const aliasesDepth = sampled?.rawDepth && targets.z?.parent
+            && sampled.refs.includes(targets.z.parent);
+        const readOnly = !!aliasesDepth && !(key & 2048) && !state[at + 56];
+        const snapshot = aliasesDepth && !readOnly ? depthSnapshot(targets.z, sampled) : null;
+        // Keep combined passes below WebKit's stencil reset at indexed draw 511
+        // (see webgpu/internal/long-pass.js).
+        if (pass && (passDraws >= 480 || (targets.z && depthAttachment.depthReadOnly !== readOnly)))
+        {
+            finishPass();
+        }
+        if (!pass)
+        {
+            clear(0, 0, 0, 0, 0, 1, 0, ptr, readOnly);
+        }
+        const specialized = passthrough || vertexModule?.tokens
+            ? variant(program, decl, (key >>> 26 & 3) | (post ? 4 : 0), requested,
+                state[at + 109], sampled, fog)
+            : !vs && decl ? fixedVariant(decl) : undefined;
+        if (vertexModule && !specialized && !vertexModule.shared)
+        {
+            throw new Error('D3D9 programmable draw needs an active declaration or typed FVF');
+        }
+        const fragment = pixelModule && (fog || sampled?.style)
+            ? pixelVariant(pixelModule, sampled, fog) : pixelModule?.shared;
+        drawState.setPipeline(pipeline(key, stride, specialized?.shared ?? vertexModule?.shared,
+            fragment, specialized, sampled, targets, at));
+        const alphaBlend = state[at + 105];
+        if ((key >> 16 & 255) && ((key >> 16 & 15) >= 14 || (key >> 20 & 15) >= 14
+            || (alphaBlend & 65536 && ((alphaBlend & 15) >= 14 || (alphaBlend >> 4 & 15) >= 14))))
+        {
+            const color = state[at + 107];
+            pass.setBlendConstant({ r: (color >> 16 & 255) / 255, g: (color >> 8 & 255) / 255,
+                b: (color & 255) / 255, a: (color >>> 24) / 255 });
+        }
+        if (state[at + 56])
+        {
+            drawState.setStencilReference(state[at + 53]);
+        }
+        if (sampled)
+        {
+            drawState.setBindGroup(sampled.fixed ? 1 : 2, snapshot ?? sampled.group);
+        }
+        drawState.setViewport(vx, vy, vw, vh, near, far);
+        drawState.setScissorRect(x, y, w, h);
+        offsets[0] = uniform + baseOffset;
+        drawState.setBindGroup(0, program && !post ? vertex.uniform : group, offsets, 0, 1);
+        if (vs || ps)
+        {
+            offsets[0] = pixelOffset;
+            drawState.setBindGroup(post ? 2 : 1, post ? vertex.uniform : pixel.uniform,
+                offsets, 0, 1);
+            stats.programmable++;
+        }
+        // An unused stream zero has no guest offset. The batch upload can
+        // start at the uniforms, so applying its negative shift is invalid.
+        if (directUp)
+        {
+            drawState.setVertexBuffer(0, directUp.buffer, 0);
+        }
+        else
+        {
+            drawState.setVertexBuffer(0, resources[vb], stride ? startVertex : 0);
+        }
+        if (specialized)
+        {
+            let slot = 1;
+            for (const stream of specialized.streams)
+            {
+                const addr = at + 58 + 3 * (stream - 1);
+                if (state[addr] === 0)
+                {
+                    const zeros = state[addr + 1] > 4
+                        ? zeroStream ??= device.createBuffer({ size: 2048, usage: GPUBufferUsage.VERTEX })
+                        : zeroPoint ??= device.createBuffer({ size: 4, usage: GPUBufferUsage.VERTEX });
+                    drawState.setVertexBuffer(slot++, zeros, 0);
+                    continue;
+                }
+                const bits = state[addr + 2];
+                consume(state[addr], type || bits & 65536 ? 0xffffffff
+                    : state[addr + 1] + (first + count) * (bits & 65535));
+                drawState.setVertexBuffer(slot++, resources[state[addr]], state[addr + 1]);
+            }
+            if (stride && specialized.lastOffset >= stride)
+            {
+                drawState.setVertexBuffer(slot, resources[vb], startVertex + stride);
+            }
+        }
+        if ((key >>> 26 & 3))
+        {
+            pass.draw(6, count, 0, first);
+        }
+        else if (type)
+        {
+            drawState.setIndexBuffer(resources[ib], format[type], index);
+            pass.drawIndexed(count, state[at + 57], first, base);
+        }
+        else
+        {
+            pass.draw(count, 1, first);
+        }
+        if (slots[0]?.parent || slots.length > 1) markTargets();
+        passDraws++;
+        stats.draws++;
+    }
+    function submit(){
+        // Share a pass across short packets targeting the back buffer or
+        // one texture level. Arena offsets stay disjoint until submission.
+        // bindings, separateReads and clear still split on a hazard.
+        if (packed && pass && active && !active.copies && slots.length === 1
+            && (slots[0]?.gpu === texture || slots[0]?.parent)
+            && (!active.z || active.z.gpu === depth)
+            && !queries.counting() && !queries.pending() && !(managed && state[managed])
+            && !directUp && batches < 63)
+        {
+            batches++;
+            return;
+        }
+        finishPass();
+        releaseBindings();
+        if (managed && state[managed])
+        {
+            const id = state[managed], count = state[managed + 1];
+            const rect = { left: state[managed + 2], top: state[managed + 3],
+                right: state[managed + 4], bottom: state[managed + 5] };
+            for (let level = 0; level < count; level++)
+            {
+                images.api.invalidateTexture(id, level, 0, rect, true);
+            }
+            return;
+        }
+        // Short runs leave room for the GPU to overlap the next batch
+        // with encoding. A frame-sized upload delays the first GPU work.
+        if (!packed || queries.pending() || ++batches >= 4)
+        {
+            drain();
+        }
+    }
+    function drain(){
+        if (!encoder)
+        {
+            return;
+        }
+        finishPass();
+        releaseBindings();
+        writeAppends();
+        if (used)
+        {
+            device.queue.writeBuffer(arena, 0, packed.buffer, 0, used);
+            stats.uploads++;
+            stats.bytes += used;
+        }
+        device.queue.submit([encoder.finish()]);
+        queries.submitted();
+        images.submitted();
+        encoder = null;
+        used = batches = baseOffset = 0;
+        serial = (serial + 1) >>> 0;
+        if (!serial)
+        {
+            consumed.fill(0);
+            serial = 1;
+        }
+        stats.submits++;
+    }
+    function checked(result){
+        if (result < 0)
+        {
+            const why = ['invalid record, resource or state', 'unsupported D3D9 command or value',
+                'batch or resource capacity exceeded'];
+            throw new Error(why[-result - 1]);
+        }
+        return result;
+    }
+    // A caller of a direct API can receive INVALIDCALL. A queue whose
+    // producer has already returned must instead expose the failed command.
+    function reportRefusal(stage, id, rejection){
+        const entry = stage.modules.get(id);
+        if (entry?.failure && !entry.reported)
+        {
+            entry.reported = true;
+            options.shaderRefused?.(rejection ? { ...entry.failure, ...rejection } : entry.failure);
+        }
+    }
+    const mixedRefusal = 0x20000000;
+    function directResult(result){
+        if (result >= 0 && (result & mixedRefusal))
+        {
+            stats.mixedRefusals = (stats.mixedRefusals ?? 0) + 1;
+            return -5; // rejected draw, but COM bindings must still be synchronized
+        }
+        if (result === -4)
+        {
+            stats.refusedShaderDraws = (stats.refusedShaderDraws ?? 0) + 1;
+            // Direct calls on a playback device have no return channel.
+            // Report the actual bound shader(s) once, even without Present.
+            reportRefusal(vertex, core.bound_shader(0) >>> 0);
+            reportRefusal(pixel, core.bound_shader(1) >>> 0);
+            return -1;
+        }
+        return result === -1 ? result : completed(result);
+    }
+    function completed(result){
+        if (result < 0)
+        {
+            const [index, slot, offset] = new Uint32Array(core.memory.buffer,
+                core.last_command(), 3);
+            throw new Error('D3D9 error ' + result + ' at command ' + index + ', slot ' + slot
+                + ', byte ' + offset + (result === -4 ? ' (unavailable shader)' : ''));
+        }
+        if (result & mixedRefusal)
+        {
+            stats.mixedRefusals = (stats.mixedRefusals ?? 0) + 1;
+            return result & ~mixedRefusal;
+        }
+        return result;
+    }
+    function word(value){
+        if (!Number.isInteger(value) || value < 0 || value > 0xffffffff)
+        {
+            throw new RangeError('Expected an unsigned DWORD');
+        }
+        return value;
+    }
+    // Key pipelines by the stable source record. A compiled pipeline survives
+    // eviction of the native module used to build it. Only a pipeline miss
+    // needs a module, so unused variants never reach the browser compiler.
+    const modules = new Map();
+    const native = new Map();
+    const capacityLimit = 64;
+    stats.moduleEvictions = 0;
+    stats.sourceCount = 0;
+    // Rust marks just the inter-stage color fields in each source. Resolve
+    // them lazily on pipeline misses, also for shaders registered before
+    // the render state changed. Both variants share the native LRU limit.
+    const flatCode = code=>code.replaceAll('/*flat*/', '@interpolate(flat) ');
+    // Resolve the portable user-plane path only on clipped pipeline misses.
+    // A disabled draw keeps the compact constant ABI and no extra varyings.
+    const clippedFixed = { code: fixedCode };
+    let clipLibrary;
+    let biasLibrary;
+    function nativeShader(shared, flat, clip, biased = false){
+        if (biased)
+        {
+            biasLibrary ??= new TextDecoder().decode(
+                new Uint8Array(core.memory.buffer, core.bias_shader(), core.bias_shader_size()));
+            shared ??= clippedFixed;
+            shared = shared.biased ??= {
+                code: shared.code.replaceAll(/\/\*bias\s(.*?)\*\//gs, '$1') + biasLibrary,
+            };
+        }
+        if (clip)
+        {
+            clipLibrary ??= new TextDecoder().decode(
+                new Uint8Array(core.memory.buffer, core.clip_shader(), core.clip_shader_size()));
+            shared ??= clippedFixed;
+            shared = shared.clipped ??= {
+                code: shared.code.replaceAll(/\/\*clip\s(.*?)\*\//gs, '$1') + clipLibrary,
+            };
+        }
+        if (!shared)
+        {
+            return flat ? (flatModule ??= device.createShaderModule({ code: flatCode(fixedCode) }))
+                : module;
+        }
+        if (flat && shared.code.includes('/*flat*/'))
+        {
+            shared = shared.flat ??= { code: flatCode(shared.code) };
+        }
+        let shader = native.get(shared);
+        if (shader)
+        {
+            native.delete(shared);
+        }
+        else
+        {
+            shader = device.createShaderModule({ code: shared.code });
+            stats.shaderCreates++;
+            if (native.size === capacityLimit)
+            {
+                native.delete(native.keys().next().value);
+                stats.moduleEvictions++;
+            }
+        }
+        native.set(shared, shader);
+        stats.liveShaders = native.size;
+        return shader;
+    }
+    function acquire(code, outputs = 1){
+        let shared = modules.get(code);
+        stats.shaderRequests++;
+        if (shared)
+        {
+            stats.shaderHits++;
+        }
+        else
+        {
+            shared = { refs: 0, code, outputs };
+            modules.set(code, shared);
+            stats.sourceCount++;
+        }
+        shared.refs++;
+        return shared;
+    }
+    function dropNative(shared){
+        native.delete(shared);
+        if (shared.flat) native.delete(shared.flat);
+        if (shared.clipped) dropNative(shared.clipped);
+        if (shared.biased) dropNative(shared.biased);
+    }
+    function drop(shared){
+        if (!--shared.refs)
+        {
+            modules.delete(shared.code);
+            dropNative(shared);
+            stats.liveShaders = native.size;
+        }
+    }
+    const declarations = new Map();
+    const shapes = new Map();
+    let nextDeclaration = 0;
+    function fixedVariant(decl){
+        const shape = declarations.get(decl);
+        if (!shape.fixed)
+        {
+            const words = new Uint32Array(core.memory.buffer, core.fixed_attributes(decl), 26);
+            const attrs = [[]], streams = [];
+            for (let shaderLocation = 0; shaderLocation < 13; shaderLocation++)
+            {
+                const addr = words[shaderLocation*2];
+                const kind = words[shaderLocation*2+1];
+                if (kind === 255)
+                {
+                    continue;
+                }
+                const stream = addr & 65535;
+                if (!attrs[stream])
+                {
+                    attrs[stream] = [];
+                    streams.push(stream);
+                }
+                attrs[stream].push({ shaderLocation, offset: addr >>> 16,
+                    format: elementFormats[kind] });
+            }
+            // WebKit can reject overrides unused by the selected vertex entry.
+            // Set the absolute channel order only for declared colour inputs.
+            const order = {};
+            if (words[3] !== 255) order.rgbaDiffuse = words[3] !== 4;
+            if (words[7] !== 255) order.rgbaSpecular = words[7] !== 4;
+            shape.fixed = { attrs, streams, order, signature: shape.bytes };
+        }
+        return shape.fixed;
+    }
+    function variant(entry, decl, points, requested, fvf, sampled, fog){
+        const shape = decl ? declarations.get(decl).number : -fvf;
+        let signature = requested < 4096 ? shape * 32768 + (points | (requested << 3))
+            : shape + '/' + points + '/' + requested;
+        if (fog)
+        {
+            signature += '/fog';
+            points |= 16;
+        }
+        if (sampled?.vertexStyle)
+        {
+            signature += '/vs' + sampled.vertexStyle;
+        }
+        let info = entry.variants.get(signature);
+        if (info)
+        {
+            return info;
+        }
+        const tokens = entry.tokens;
+        if (tokens)
+        {
+            new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
+        }
+        if (sampled?.vertexStyle)
+        {
+            setStyles(entry, sampled.refs, sampled.refs.length - 2*entry.reads.length);
+            points |= 8;
+        }
+        const length = checked(!tokens ? core.compile_transformed(decl, requested)
+            : decl ? core.compile_vertex(tokens.length, decl, points, requested)
+                : core.compile_fvf(tokens.length, fvf, points, requested));
+        const meta = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 72);
+        const attrs = [[]], streams = [];
+        for (let i = 0; i < 16; i++)
+        {
+            if (meta[24 + i] && meta[41 + 2 * i] !== 255)
+            {
+                const stream = meta[40 + 2 * i] & 65535;
+                if (!attrs[stream])
+                {
+                    attrs[stream] = [];
+                    streams.push(stream);
+                }
+                attrs[stream].push({ shaderLocation: i, offset: meta[40 + 2 * i] >>> 16,
+                    format: elementFormats[meta[41 + 2 * i]] });
+            }
+        }
+        const code = decoder.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
+        const shared = acquire(code);
+        const lastOffset = attrs[0].reduce((max, attr)=>Math.max(max, attr.offset), 0);
+        info = { shared, attrs, streams, shape, fog, lastOffset, signature: JSON.stringify(attrs) };
+        entry.variants.set(signature, info);
+        return info;
+    }
+    function setStyles(entry, refs, first){
+        const styles = new Uint32Array(core.memory.buffer, core.style_input(), 16);
+        styles.fill(0);
+        for (let i = 0; i < entry.reads.length; i++)
+        {
+            const slot = entry.reads[i] & 255;
+            const bits = refs[first + 2*i+1], texture = refs[first + 2*i];
+            const dimension = texture.kind === entry.reads[i] >> 8 ? 0 : texture.kind;
+            styles[slot] = bits >>> 17 & 127 | (bits & 3 ? 0 : 4) | (bits & 12 ? 0 : 8)
+                | (bits & 48 ? 0 : 16) | texture.lod << 7 | dimension << 24;
+        }
+    }
+    function pixelVariant(entry, sampled, fog){
+        const style = sampled?.style || '';
+        const signature = fog ? 'fog' + style : style;
+        const cached = entry.variants.get(signature);
+        if (cached)
+        {
+            return cached.shared;
+        }
+        const tokens = entry.tokens;
+        if (style)
+        {
+            setStyles(entry, sampled.refs, 0);
+        }
+        new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
+        const length = checked(core.compile_shader(tokens.length,
+            (style ? 0x10000 : 0) | (fog ? 0x20000 : 0)));
+        const code = decoder.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
+        const shared = acquire(code, entry.shared.outputs);
+        entry.variants.set(signature, { shared });
+        return shared;
+    }
+    function register(stage, id, code, count, fvf = 0, meta, tokens){
+        if (typeof code !== 'string' || !code.length)
+        {
+            throw new TypeError('Expected compiled WGSL');
+        }
+        checked(core.register_shader(word(id), Number(stage === pixel), word(count), fvf,
+            Number(Boolean(tokens)), meta?.[42] ?? 0));
+        const outputs = stage === pixel ? meta?.[3] ?? 1 : 0;
+        const shared = stage === vertex && tokens ? null : acquire(code, outputs);
+        const reads = meta?.slice(8, 8 + meta[1]);
+        const explicit = meta?.[41] ?? 0;
+        stage.modules.set(id, { shared, explicit, locations: meta?.[40] ?? 0,
+            legacy: !!tokens && (tokens[0] >>> 8 & 255) < 3,
+            textured: Boolean(meta?.[1]),
+            reads, signature: reads?.join(',') + '/' + explicit, tokens,
+            variants: tokens ? new Map() : null });
+    }
+    function release(stage, id){
+        checked(core.release_shader(word(id), Number(stage === pixel)));
+        const entry = stage.modules.get(id);
+        stage.modules.delete(id);
+        if (entry.shared)
+        {
+            drop(entry.shared);
+        }
+        if (entry.variants)
+        {
+            for (const info of entry.variants.values())
+            {
+                drop(info.shared);
+            }
+        }
+    }
+    const decoder = new TextDecoder();
+    function create(stage, id, tokens, fvf){
+        if (!(tokens instanceof Uint32Array) || tokens.length > core.token_limit()
+            || tokens[0] >>> 16 !== (stage === vertex ? 0xfffe : 0xffff))
+        {
+            throw new TypeError('Expected D3D9 shader DWORDs for the given stage');
+        }
+        new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
+        const length = core.compile_shader(tokens.length, word(fvf));
+        const meta = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 43);
+        // The live COM device already validated version, token structure and
+        // register limits on Create. Keep unsupported bytecode bindable for
+        // state-only use. Standalone compiler clients retain strict errors.
+        if (length < 0 && options.deferShaderErrors)
+        {
+            checked(core.register_unavailable_shader(word(id), Number(stage === pixel)));
+            const failure = { id, pixel: stage === pixel, code: length,
+                word: meta[0], opcode: meta[1] };
+            stage.modules.set(id, { shared: null, variants: null, failure });
+            stats.unavailableShaders = (stats.unavailableShaders ?? 0) + 1;
+            stats.lastShaderError = failure;
+            return;
+        }
+        if (length <= 0)
+        {
+            throw new Error('D3D9 compiler error ' + length + ' at word ' + meta[0]
+                + ' (opcode ' + meta[1] + ')');
+        }
+        const code = decoder.decode(new Uint8Array(core.memory.buffer, core.wgsl(), length));
+        const needsVariant = (stage === vertex && !fvf) || meta[1]
+            || (stage === pixel && (tokens[0] >>> 8 & 255) < 3);
+        register(stage, id, code, meta[0], fvf, meta, needsVariant ? tokens.slice() : null);
+    }
+    return {
+        createVertexShader(id, tokens, fvf = 0){
+            create(vertex, id, tokens, fvf);
+        },
+        createPixelShader(id, tokens){
+            create(pixel, id, tokens, 0);
+        },
+        registerVertexShader(id, code, viewportRegister){
+            register(vertex, id, code, viewportRegister);
+        },
+        registerPixelShader(id, code, floatRegisters){
+            register(pixel, id, code, floatRegisters);
+        },
+        boundDeclaration(){
+            return core.bound_declaration() >>> 0;
+        },
+        boundShader(isPixel){
+            return core.bound_shader(Number(isPixel)) >>> 0;
+        },
+        releaseVertexShader(id){
+            release(vertex, id);
+        },
+        releasePixelShader(id){
+            release(pixel, id);
+        },
+        get input(){ return input; },
+        syncBindings(apply, objects){
+            if (!com)
+            {
+                throw new Error('D3D9 COM tracking disabled');
+            }
+            syncingManaged = !!managed;
+            try
+            {
+                return apply(state, com, objects);
+            }
+            finally
+            {
+                syncingManaged = false;
+            }
+        },
+        get managedRegionApplied(){ return syncingManaged; },
+        mergeDirty: core.merge_dirty && mergeDirty,
+        get texture(){ drain(); return texture; },
+        stats,
+        validateDevice: core.validate_device,
+        processVertices: core.process_vertices,
+        numericState: core.numeric_state,
+        fixedKeys(lights){
+            return new Uint32Array(core.memory.buffer, core.fixed_keys(+lights),
+                core.fixed_count(+lights)).slice();
+        },
+        captureBlock(bytes){
+            if (bytes.length > input.length)
+            {
+                throw new RangeError('State block exceeds D3D9 packet capacity');
+            }
+            input.set(bytes);
+            checked(core.capture_block(bytes.length));
+            bytes.set(input.subarray(0, bytes.length));
+        },
+        fixedWords(kind, index = 0){
+            const ptr = core.fixed_words(kind, index);
+            return ptr ? new Uint32Array(core.memory.buffer, ptr, [16, 4, 17, 27][kind]).slice()
+                : null;
+        },
+        softwareProcessing: ()=>Boolean(core.software_processing()),
+        constantValues(isPixel, kind, first, count){
+            const components = kind === 'B' ? 1 : 4;
+            const Type = kind === 'F' ? Float32Array : kind === 'I' ? Int32Array : Uint32Array;
+            const ptr = kind === 'F' ? core.constant_words(+isPixel)
+                : core.extra_constant_words(+isPixel, +(kind === 'B'));
+            if (kind === 'F' && !isPixel && first + count > 256)
+            {
+                if (first < 0 || count < 0 || first + count > vertexFloats)
+                    throw new RangeError('Vertex constant range');
+                const low = Math.max(0, 256-first);
+                const result = new Uint32Array(count*4);
+                if (low) result.set(new Uint32Array(core.memory.buffer, ptr + first*16, low*4));
+                const high = core.high_words() + Math.max(0, first-256)*16;
+                result.set(new Uint32Array(core.memory.buffer, high, (count-low)*4), low*4);
+                return new Float32Array(result.buffer);
+            }
+            return new Type(core.memory.buffer, ptr + first*components*4, count*components).slice();
+        },
+        reset(w, h, autoDepth = true, extended = false, autoDepthFormat = 75){
+            drain();
+            checked(core.reset_state(word(w), word(h), Number(extended)));
+            if (!extended)
+            {
+                core.auto_depth(Number(autoDepth));
+            }
+            front.reset();
+            const nextZ = depthFormatOf(core, autoDepthFormat || 75);
+            if (width !== w || height !== h || nextZ !== defaultZ)
+            {
+                defaultZ = nextZ;
+                width = w;
+                height = h;
+                texture.destroy();
+                depth.destroy();
+                texture = newColor();
+                depth = newDepth();
+            }
+            releaseBindings();
+            clearTemporary();
+            images.reset(texture, depth);
+        },
+        ...images.api,
+        releaseSurface(id){
+            // A texture keeps the underlying image alive even after its
+            // surface handle is released. The handle can then be reused.
+            if (active && (active.id === id || active.zId === id))
+            {
+                finishPass();
+                releaseBindings();
+            }
+            images.api.releaseSurface(id);
+        },
+        ...queries.api,
+        beginOcclusion(query){
+            finishPass();
+            queries.api.beginOcclusion(query);
+        },
+        // Both upload APIs drain before issuing queue writes. Any copy of
+        // the previous image must be in that drain.
+        updateSurface(id, format, x, y, w, h, guest, address, pitch){
+            writing(images.surface(id, false));
+            return images.api.updateSurface(id, format, x, y, w, h, guest, address, pitch);
+        },
+        colorFill(id, rect, value){
+            writing(images.surface(id, false), !rect);
+            return images.api.colorFill(id, rect, value);
+        },
+        rememberFront: front.remember,
+        forgetFront(owner){
+            drain();
+            front.forget(owner);
+        },
+        frontTexture(owner){
+            drain();
+            return front.read(owner);
+        },
+        // A read targets the subresource bound by COM, not necessarily
+        // the most recently presented texture. Submit all earlier draws
+        // before asking the backend's reusable readback buffer for it.
+        readTarget(id, backend, w, h, lockedTarget){
+            drain();
+            const t = images.surface(word(id), false);
+            if (lockedTarget)
+            {
+                t.lockedTarget = lockedTarget;
+            }
+            const gpu = t.gpu;
+            const mipLevel = t.level ?? 0;
+            const frame = backend.beginFrame({ cut: null });
+            const read = frame.snapshot({ texture: gpu, mipLevel, layer: t.face ?? 0,
+                format: gpu.format, width: w, height: h });
+            frame.end();
+            return read();
+        },
+        // Snapshot bytes are compact. Rust selects the native fast path or
+        // converts complete rows in the bounded texture scratch.
+        writeTarget(pixels, guest, address, { Format, Width, Height }){
+            const pitch = checked(core.target_pitch(Format, Width, Height, pixels.byteLength));
+            if (!pitch)
+            {
+                guest.setBytes(address, pixels);
+                return;
+            }
+            const stride = pixels.byteLength / Height;
+            const capacity = core.texel_capacity();
+            const step = Math.floor(capacity / stride);
+            const storage = new Uint8Array(core.memory.buffer, core.texels(), capacity);
+            for (let y = 0; y < Height; y += step)
+            {
+                const rows = Math.min(step, Height - y);
+                storage.set(pixels.subarray(y * stride, (y + rows) * stride));
+                const at = checked(core.target_pixels(Format, Width, rows, stride * rows));
+                guest.setBytes(address + y * pitch,
+                    new Uint8Array(core.memory.buffer, at, rows * pitch));
+            }
+        },
+        writeFront(image, guest, address, width, height){
+            const capacity = core.texel_capacity() / 4;
+            const storage = new Uint8Array(core.memory.buffer, core.texels(), 4 * capacity);
+            for (let y = 0; y < height; y++)
+            {
+                const end = image && y < image.height ? Math.min(width, image.width) : 0;
+                for (let x = 0; x < width; x += capacity)
+                {
+                    const pixels = Math.min(capacity, width - x);
+                    const supplied = Math.min(pixels, Math.max(0, end - x));
+                    if (supplied)
+                    {
+                        const at = (y * image.width + x) * 4;
+                        storage.set(image.data.subarray(at, at + supplied * 4));
+                    }
+                    checked(core.front_pixels(pixels, supplied));
+                    guest.setBytes(address + 4 * (y * width + x), storage.subarray(0, pixels * 4));
+                }
+            }
+        },
+        // Present rotates the backing images, never the COM handles or
+        // the currently bound target. No GPU copy is necessary.
+        rotateBackBuffers(ids){
+            drain();
+            releaseBindings();
+            const first = images.surface(ids[0], false);
+            const gpu = first.gpu, view = first.view;
+            let previous = first;
+            for (let i = 1; i < ids.length; i++)
+            {
+                const next = images.surface(ids[i], false);
+                previous.gpu = next.gpu;
+                previous.view = next.view;
+                previous = next;
+            }
+            previous.gpu = gpu;
+            previous.view = view;
+            texture = first.gpu;
+        },
+        flush(backBuffer = 0){
+            drain();
+            return backBuffer ? images.surface(word(backBuffer), false).gpu : texture;
+        },
+        createVertexBuffer(id, length, usage, fvf, pool){
+            checked(core.create_vertex_buffer(word(id), word(length), word(usage),
+                word(fvf), word(pool)));
+        },
+        createIndexBuffer(id, length, usage, indexFormat, pool){
+            checked(core.create_index_buffer(word(id), word(length), word(usage),
+                word(indexFormat), word(pool)));
+        },
+        lock(id, offset = 0, size = 0, flags = 0, address = 0){
+            const ptr = checked(core.lock(word(id), word(offset), word(size), word(flags),
+                word(address)));
+            return new Uint8Array(core.memory.buffer, ptr, core.locked_size());
+        },
+        unlock(id, address = 0){
+            checked(core.unlock(word(id), word(address)));
+        },
+        releaseBuffer(id){
+            checked(core.release_buffer(word(id)));
+        },
+        addStorage(id, address, initial = false){
+            checked(core.add_storage(word(id), word(address), Number(initial)));
+        },
+        createVertexDeclaration(id, data){
+            if (!(data instanceof Uint8Array) || data.length > core.decl_capacity())
+            {
+                throw new RangeError('Expected packed D3DVERTEXELEMENT9 data');
+            }
+            new Uint8Array(core.memory.buffer, core.decl_input(), data.length).set(data);
+            checked(core.create_declaration(word(id), data.length));
+            const bytes = data.join(',');
+            let shape = shapes.get(bytes);
+            if (!shape)
+            {
+                shape = { bytes, number: ++nextDeclaration, refs: 0 };
+                shapes.set(bytes, shape);
+            }
+            shape.refs++;
+            declarations.set(id, shape);
+        },
+        releaseVertexDeclaration(id){
+            checked(core.release_declaration(word(id)));
+            const shape = declarations.get(id);
+            declarations.delete(id);
+            if (!--shape.refs)
+            {
+                shapes.delete(shape.bytes);
+                if (shape.pre)
+                {
+                    for (const item of shape.pre.variants.values())
+                    {
+                        drop(item.shared);
+                    }
+                }
+                for (const program of vertex.modules.values())
+                {
+                    if (program.variants)
+                    {
+                        for (const [key, item] of program.variants)
+                        {
+                            if (item.shape === shape.number)
+                            {
+                                drop(item.shared);
+                                program.variants.delete(key);
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        // A caller making an immediate COM call can consume INVALIDCALL.
+        // Only a playback device may continue past a refused shader draw.
+        replayUp(length, size, copy){
+            if (directUp || typeof copy !== 'function'
+                || !Number.isSafeInteger(length) || length < 8 || length > input.byteLength
+                || !Number.isSafeInteger(size) || size <= 0
+                || size > Math.min(device.limits?.maxBufferSize ?? Infinity, 256 << 20))
+            {
+                return -1;
+            }
+            directUp = { size, copy, buffer: null };
+            try
+            {
+                const result = core.replay_up(length, size);
+                // A temporary buffer must survive submission, even when the
+                // normal live encoder would retain several draws for later.
+                if (directUp.buffer) drain();
+                return directResult(result);
+            }
+            finally
+            {
+                const { buffer } = directUp;
+                directUp = null;
+                buffer?.destroy();
+            }
+        },
+        replayDirect(length, ids){
+            for (let i=0; i<ids.length; i++)
+            {
+                list[i] = word(ids[i]);
+            }
+            const result = core.replay_objects(length, ids.length);
+            return directResult(result);
+        },
+        replay(length, objectIds, identify){
+            if (!Number.isInteger(length) || length < 0 || length > input.byteLength)
+            {
+                throw new RangeError('Bad D3D9 input length');
+            }
+            if (objectIds === undefined)
+            {
+                return completed(core.replay(length));
+            }
+            if (word(objectIds.length) > objectCapacity)
+            {
+                throw new RangeError('Too many object references');
+            }
+            for (let i = 0; i < objectIds.length; i++)
+            {
+                const ref = objectIds[i];
+                // Lazy resource creation can grow memory and replace list.
+                // Evaluate the destination only after resolving this reference.
+                const id = identify ? (ref == null ? 0 : identify(ref)) : ref;
+                list[i] = word(id);
+            }
+            if (!options.recordedPackets)
+            {
+                return completed(core.replay_objects(length, objectIds.length));
+            }
+            const result = completed(core.replay_played(length, objectIds.length));
+            if (result & 0x40000000)
+            {
+                // IDs recorded at the first refusal, before later commands
+                // in the packet can replace or unbind the failed program.
+                const [count, command, slot, offset, vs, ps] =
+                    new Uint32Array(core.memory.buffer, core.refused_draws(), 6);
+                stats.refusedShaderDraws = (stats.refusedShaderDraws ?? 0) + count;
+                const refusal = { command, slot, offset };
+                reportRefusal(vertex, vs, refusal);
+                reportRefusal(pixel, ps, refusal);
+                return result & 0x3fffffff;
+            }
+            return result;
+        },
+        destroy(){
+            drain();
+            core.reset(width, height);
+            releaseBindings();
+            clearTemporary();
+            front.reset();
+            queries.dispose();
+            images.dispose();
+            declarations.clear();
+            shapes.clear();
+            texture.destroy();
+            depth.destroy();
+            zeroPoint?.destroy();
+            zeroStream?.destroy();
+            arena.destroy();
+            partials.clear();
+            pipelines.clear();
+            modules.clear();
+            native.clear();
+            stats.liveShaders = 0;
+            vertex.modules.clear();
+            pixel.modules.clear();
+        },
+    };
+}
