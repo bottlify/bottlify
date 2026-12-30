@@ -598,6 +598,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  *
  * @typedef {Object} FileSystem
  * @property {(path: string) => FileStat | null} stat
+ * @property {(path: string) => FileStat | null} [look]  `stat`, its answer read before the
+ *           next look.
  * @property {(path: string) => string | null} [removalRefused]
  *           Why the file may not be renamed or deleted as its opens stand, or null.
  * @property {(path: string) => boolean} [isOpen]  whether any process holds the file open
@@ -1019,6 +1021,12 @@ export function withSystemLibraries(real, libraries, where = {}){
             const name = found ? null : standingAt(path);
             return found ?? (name ? entryOf(name, path) : null);
         },
+        /** @param {string} path */
+        look: path=>{
+            const found = real.look ? real.look(path) : real.stat(path);
+            const name = found ? null : standingAt(path);
+            return found ?? (name ? entryOf(name, path) : null);
+        },
         /** @param {string} path @param {any} options */
         open: (path, options)=>{
             const node = real.open(path, options);
@@ -1180,6 +1188,8 @@ export function createFileFunctions(host){
         ? renameLayout.size : FILE_INFO_SIZES.get(type));
     const files = withSystemLibraries(host.files, host.systemLibraries,
         { programs: host.systemPrograms, wow64: host.machine64 === true });
+    /** `files.stat`, its answer read before the next look. @param {string} path */
+    const look = path=>(files.look ? files.look(path) : files.stat(path));
 
     // A machine has these directories before any program runs: GetTempPath
     // and GetSystemDirectory promise them, the registry names the program
@@ -1543,7 +1553,7 @@ export function createFileFunctions(host){
      * @param {string} path
      */
     const missing = path=>{
-        const parent = files.stat(parentOf(path));
+        const parent = look(parentOf(path));
         // A directory that is a reparse point of a tag no filter here
         // answers holds nothing a path can reach.
         if (parent?.exists && unhandledTag(parent.reparseTag ?? 0))
@@ -2907,7 +2917,7 @@ export function createFileFunctions(host){
             return piped === 0 ? FILE_ATTRIBUTE_NORMAL : fail(piped, INVALID_FILE_ATTRIBUTES);
         }
         const path = fullPath(given);
-        const entry = files.stat(path);
+        const entry = look(path);
         if (!entry || !entry.exists)
         {
             return fail(missing(path), INVALID_FILE_ATTRIBUTES);
@@ -3298,7 +3308,7 @@ export function createFileFunctions(host){
             return { error: ERROR_INVALID_PARAMETER };
         }
         const rights = fileRights(access, asksMaximum(access)
-            && (onReadOnlyMedia(path) || readOnlyFile(files.stat(path))));
+            && (onReadOnlyMedia(path) || readOnlyFile(look(path))));
         const read = (rights & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA)) !== 0;
         const write = (rights
             & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) !== 0;
@@ -3314,7 +3324,7 @@ export function createFileFunctions(host){
             return { error: ERROR_WRITE_PROTECT };
         }
 
-        const named = files.stat(path);
+        const named = look(path);
         const landed = named?.reparseTag && ((flags >>> 0) & FILE_FLAG_OPEN_REPARSE_POINT) === 0
             ? throughReparse(path, named) : null;
         if (landed !== null && landed.error !== undefined)

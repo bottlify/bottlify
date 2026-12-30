@@ -161,6 +161,11 @@ const IO_REPARSE_TAG_MOUNT_POINT = 0xa0000003;
 const tagOf = (/** @type {Node} */ node)=>node.reparse?.tag
     ?? (node.junction ? IO_REPARSE_TAG_MOUNT_POINT : 0);
 
+/** A record for `stat` to fill, all its fields there from the first. @returns {Entry} */
+export const emptyEntry = ()=>({ name: '', path: '', directory: false, size: 0, modified: 0,
+    hidden: false, readOnly: false, links: 1, identity: '', junction: null, reparseTag: 0,
+    attributes: null });
+
 /** How many junctions a path may pass through before it is a loop: Windows' own limit. */
 const MAX_JUNCTIONS = 63;
 
@@ -909,23 +914,35 @@ export function createOverlay({
          * @returns {Entry | null}
          */
         stat(components){
+            return this.look(components, emptyEntry());
+        },
+
+        /**
+         * `stat` into a record of the caller's: a tree of this process's alone, as one across
+         * a link answers with its own.
+         *
+         * @param {string[]} components @param {Entry} told
+         * @returns {Entry | null}
+         */
+        look(components, told){
             const node = find(components);
-            return node
-                ? {
-                    name: node.name,
-                    path: node.path,
-                    directory: node.directory,
-                    size: sizeOf(node),
-                    modified: node.modified,
-                    hidden: node.hidden,
-                    readOnly,
-                    links: node.body?.names.size ?? 1,
-                    identity: storePath(node),
-                    junction: node.junction ? node.junction.join('\\') : null,
-                    reparseTag: tagOf(node),
-                    attributes: node.attributes,
-                }
-                : null;
+            if (!node)
+            {
+                return null;
+            }
+            told.name = node.name;
+            told.path = node.path;
+            told.directory = node.directory;
+            told.size = sizeOf(node);
+            told.modified = node.modified;
+            told.hidden = node.hidden;
+            told.readOnly = readOnly;
+            told.links = node.body?.names.size ?? 1;
+            told.identity = storePath(node);
+            told.junction = node.junction ? node.junction.join('\\') : null;
+            told.reparseTag = tagOf(node);
+            told.attributes = node.attributes;
+            return told;
         },
 
         /**

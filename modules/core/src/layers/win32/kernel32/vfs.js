@@ -720,6 +720,30 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         }
     };
 
+    /** What the volume last said of a name, read before it is asked again. @type {any} */
+    const answered = { name: '', path: '', directory: false, size: 0, modified: 0, hidden: false,
+        readOnly: false, links: 1, identity: '', junction: null, reparseTag: 0, attributes: null };
+    /** `statAt` in one record. @param {string} path */
+    const lookAt = path=>{
+        try
+        {
+            return fs.stat(path, answered);
+        }
+        catch (e){
+            return refusedAs(e, null);
+        }
+    };
+    /** `look`'s answer. */
+    const seenEmpty = ()=>({ exists: true, isDirectory: false, size: 0, modified: 0,
+        links: /** @type {number | undefined} */ (undefined),
+        identity: /** @type {string | undefined} */ (undefined),
+        readOnly: /** @type {boolean | undefined} */ (undefined),
+        hidden: /** @type {boolean | undefined} */ (undefined),
+        junction: /** @type {string | undefined} */ (undefined),
+        reparseTag: /** @type {number | undefined} */ (undefined),
+        attributes: /** @type {number | undefined} */ (undefined) });
+    const seen = seenEmpty();
+
     /**
      * The operation, its refusal's code kept as `refused` on the way out.
      *
@@ -1134,11 +1158,27 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *             junction?: string, reparseTag?: number } | null}
          */
         stat(path){
-            const entry = statAt(path);
+            const entry = lookAt(path);
             // With the fields every entry has: one added to an object made without it is kept
             // in a store of its own.
             return entry ? tell(entry, { exists: true, isDirectory: false, size: 0,
                 modified: 0 }) : null;
+        },
+
+        /**
+         * `stat` in one record kept for every look: what it says is read before the next look.
+         *
+         * @param {string} path @returns {ReturnType<typeof seenEmpty> | null}
+         */
+        look(path){
+            const entry = lookAt(path);
+            if (!entry)
+            {
+                return null;
+            }
+            seen.links = seen.identity = seen.readOnly = seen.hidden = seen.junction
+                = seen.reparseTag = seen.attributes = undefined;
+            return tell(entry, seen);
         },
 
         /**
@@ -1752,7 +1792,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         deviceOf(path){
             try
             {
-                return fs.resolve?.(path)?.device ?? null;
+                return fs.deviceOf ? fs.deviceOf(path) : fs.resolve?.(path)?.device ?? null;
             }
             catch (e){
                 return refusedAs(e, null);
