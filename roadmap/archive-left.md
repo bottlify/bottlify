@@ -1,0 +1,629 @@
+# Commits of the archive that dev has in no form, 577 by title
+
+Found on 2026-12-30: not in dev by patch, nor by title, and under 40 % of their lines are in its files.
+A line: the commit in `cloud/archive`, its day, lines added, product files, copies, title. None is judged yet.
+
+## graphics: frame played (22)
+
+- 13011f9537 25.12 +9 p0 For the lamp's hunt on the Mac: the draw of a pass at which a state is lost is found too
+- 182f3131f5 25.12 +162 p6 A draw that uses the stencil reference sets it itself: Safari forgets it in a long pass
+- 286e912372 26.12 +7 p0 decisions: the ring looked at each millisecond is temporary, until one bell wakes a thread
+- 2d65d3ec8d 25.12 +1 p1 backend: what Safari compares with once it forgot the reference is not known
+- 4304f467f5 25.12 +3 p1 wire: an address's two dwords are written where it is split, not handed on one by one
+- 44985e28e3 26.12 +476 p7 OpenGL's command ring goes round while it is read, and is looked at each ms
+- 4790504077 26.12 +194 p14 A full enough command ring wakes the engine's thread, which polls it no more
+- 5119d4461a 26.12 +6 p0 shadow.test.js: the ring's gate keeps no list of its millions of atomic calls
+- 63b4f0a331 25.12 +2 p1 lending: the borrower's copy is typed apart, its comment block back under the limit
+- 650a691100 25.12 +133 p5 An address past 1 GiB goes from call to call as the object it is, and makes none on the way
+- 6ff3471155 26.12 +12 p2 The report names a guest routine's return among the calls waited on
+- 7635c45779 25.12 +36 p1 direct3d 9: a declaration set is bound by one record of its own, not a new one each time
+- 80483e2a34 26.12 +633 p15 OpenGL's command ring goes round while it is read, and wakes who reads it
+- 82707534af 25.12 +52 p4 A record's time is stamped and read where it lies, and a range that is one piece keeps its address
+- 8ba14cf03b 25.12 +30 p2 A part of a buffer read again by a draw is compared and copied where it lies, with no view a page
+- b1634d113b 26.12 +578 p14 x2 DirectInput: a read of a device with nothing in its buffer is answered in the guest
+- bc6b9da4bf 25.12 +3 p0 gpu-draw-state: a stencil reference is one draw's own, as each sets it
+- bde7f37100 25.12 +1 p1 Revert "backend: what Safari compares with once it forgot the reference is not known"
+- d22cc09afc 25.12 +35 p1 A service's answers go into one kept list, and its arguments by name, not into a list a call
+- e7e1aa4727 25.12 +9 p0 For the lamp's hunt on the Mac: a frame's draws given in fifteen ways that are the same by WebGPU
+- f2fd12a57b 26.12 +85 p7 OpenGL draws ring for the engine only while there is another executor
+- fc4ef7c477 26.12 +2 p1 dinput: the row's modules in the threads' lists, and a comment within its length
+
+## memory (14)
+
+- 0500158101 25.12 +80 p3 Graphics' stash is taken of the run by steps as copies need it: 1.4 MiB at first, not 16.4
+- 15aa8e7489 25.12 +5 p2 Comments within their length; the translator's thread has its places
+- 2b3a7671ce 25.12 +128 p4 A batch and its answer say the run's memory by places; a stash holds a copy of 16 MiB whole
+- 40db1cb6c7 25.12 +5 p0 A test of a small disk fits what a process holds now; run bytes told by the run
+- 56d5b5ee7d 25.12 +4 p0 Cellar at ff4ef9e; a device's place is had again, how often is not promised
+- 6896a546c5 25.12 +22 p3 An image's changed pages cross to a translator by their place too
+- 692d0e2781 25.12 +43 p3 x2 Two surfaces over different buffers of the memory are copied through the longer, no view made
+- 9d8d75f7be 25.12 +10 p0 Cellar at 945a927; a range grows into frames given back before any never touched
+- f2a3cce80d 25.12 +16 p2 A bottle under 1 GiB has an entry hash of 2^19 slots till a smaller one is measured
+- fe1805bdfe 25.12 +2 p1 The run's report says who waits for pages, whose they are and what is pinned
+- 3e6001acae 25.12 +859 p15 cork: what a step takes of a full store is one module, whichever batches it lies in
+- 54e0653cfe 25.12 +11 p0 back-again.itest.js: what comes back from a store is gathered, or in an instance still here
+- 881ccbd3d4 25.12 +2 p0 forming-parts.test.js: stored regions asked a region a step, as a step's hits are one module
+- b9e68325a7 25.12 +7 p1 The checks read the module's beginning where it is made, and the settings' table as it is
+
+## memory: Safari stand (22)
+
+- 099ed011ad 26.12 +1 p0 What was tried against regions never entered: callees not taken along, and a later hot
+- 0bbcd50e76 26.12 +1 p0 What not loading unused code would give the tab, by one snapshot: some 7 MB, put off
+- 0cb9ee5e16 26.12 +327 p0 The WebKitGTK stand's scripts, for a check in Safari: not to be landed
+- 11401550c5 25.12 +251 p0 Not to land: the scripts that took a WebKit tab whole and named its compiled code
+- 1bbfb9c0c5 25.12 +9 p0 jsc-made: what forms of code cost on JavaScriptCore
+- 28a9225302 25.12 +177 p1 webkit-made.mjs names the functions of the player's build
+- 4b75e4b34a 26.12 +197 p1 churn9: a Direct3D 9 program that makes and releases buffers and textures as it plays
+- 5a1e6573a4 25.12 +9 p0 A walk in Doom 3 by keys, along the level's own map
+- 5affc2eda1 25.12 +13 p0 webkit-made.mjs --run keeps the run beside its rows: frames, memory, collections, one clock
+- 5b03962588 25.12 +25 p0 jsc-made: what is a count and no memory told apart in every line
+- 5b669717f7 25.12 +2 p0 jsc-made: an array's walk costs until the code is optimised
+- 64ba3644c6 25.12 +24 p0 webkit-made.mjs says when a library's symbols are not there
+- 66d6b9f40d 25.12 +1 p0 Negative result: the memory's step of an eighth of its length on JavaScriptCore
+- 92550464dc 26.12 +10 p0 A round of 22 places in Doom 3, all reached on foot
+- 98c5f75589 25.12 +3 p0 One table for the owners: every function of ours whose compiled code lives in Doom 3's tab
+- bafff7d09a 25.12 +128 p2 Tables and bytes of code are taken by one check, the rare ways in functions of their own
+- d3fd1c21f3 25.12 +13 p0 source-names.mjs finds the sources of cork's output too
+- d768aca920 25.12 +2 p0 Two that did not pay on JavaScriptCore: smaller helpers, and larger batches
+- dd16ad3aa0 25.12 +4 p0 jsc-made: which lines are the stand-in card's, and which a count and no memory
+- ea2b915e99 25.12 +28 p0 webkit-made.mjs keeps the tab as it was, and tells the engine's own code apart
+- f12aede7a7 26.12 +21 p0 churn9: a sixth scene, textures let go of beside a level held of them
+- f394dd870a 26.12 +1 p0 What a smaller wasm by WebKit's marks would give, measured on Doom 3's own modules: some 4 MB, put off
+
+## memory: garbage, first touch (25)
+
+- 024c298242 25.12 +26 p3 x2 The run's memory made at the bottle's whole length where a run asks so: cork's wholeBottle
+- 1b3cad3f16 25.12 +95 p2 x2 Every test of core throws at a wait for another thread made inside a section of a space's frames
+- 2b124a587b 26.12 +8 p2 x2 The hash of entries has half the slots in a bottle of 512 MiB and more
+- 35b3481e4d 25.12 +9 p1 Why a memory whole at once cost Safari 500 MB is known, and when to have it again
+- 3aeb5ce91a 25.12 +21 p1 Not to land: a run's large rooms asked late among passing pieces, a script
+- 468ca9510b 25.12 +73 p6 x2 On JavaScriptCore the bottle is made at its whole length, and has one run from 512 MiB
+- 540ffd504b 25.12 +15 p1 For a hunt, not to land: the run looks once a second at a process's calls in place, and says what it found
+- 6525d42e07 25.12 +32 p2 A host's write hands on the address it was given and a length, not an end made anew
+- 81017cdd4f 25.12 +24 p1 A report says whose pages lie in a program's homes
+- 92c1eaf24e 25.12 +1 p1 A typedef within its length
+- 975679ca29 24.12 +1 p0 webkit-probe: a page that asks whether a memory's length costs anything
+- 9bf994d4d9 24.12 +55 p1 A hold's room wanted zero is asked of the cache so, not written over whole
+- 9e3065fe3b 25.12 +262 p4 Pages are held and let go by their numbers, down to the frame's pin
+- a070d6900c 25.12 +24 p1 A thread's stack asks for its frames in a row; Cellar at 1415f04
+- a18c498efa 24.12 +70 p4 The sound's copy arena is a share of the bottle, not 16 MiB of any
+- a87f9e9f5c 24.12 +41 p3 Revert the sound arena's own share of the bottle: one rule for the graphics' and the sound's stores comes instead
+- ad865e8241 26.12 +12 p1 A measuring program: eight long pieces of the cache held in a full bottle; not to be landed
+- c0eee67222 26.12 +8 p1 A program that takes and gives back memory by turns, for one measure; not to be landed
+- c50cbb3b0f 25.12 +21 p0 tools: machine code WebKit keeps is told from what a compile works with, by its plan
+- d910043dfc 25.12 +68 p2 Not to land: a thread's stack is named as far as one row of frames goes, with its two tests
+- e0b22caa09 25.12 +33 p1 The names of the bodies being written are a list of a few, not a table that is swept
+- f04649eccc 25.12 +36 p4 An engine that pays for a memory's length has no bottle in one run
+- f7fa268ae7 25.12 +321 p6 For a measurement only, not to land: the landing's line with the sound as the base has it
+- fa8f6c9759 25.12 +78 p3 `heapBase`: a run with the program's heap past the last home of its bottle
+- fb35e7d08a 26.12 +224 p1 DRAFT, NOT TO BE LANDED: what a program commits has its pages at their first touch
+
+## other (58)
+
+- 3ed9b0ad45 25.12 +112 p2 x2 What a read lacks is looked over once, and a block's promise is made for who waits for it
+- 17c810eb5d 25.12 +121 p38 One way to go on after a wait: common/after.js and seven private copies are afterWait now
+- 3d49dd254c 25.12 +14 p0 caller-after-wait.itest.js: a name nobody knows, asked on the second executor
+- dbdc804047 25.12 +167 p25 An error code met after a wait is the caller's, in every library that writes one
+- e4f24aba88 25.12 +4 p2 The sum's lists and the package's files: after-wait.js is a file of the installer's too
+- 2afe545c94 25.12 +3 p0 Draft, not for landing: garbage-page.mjs measures a scene as a shipped bundle has it
+- 48ddec80ae 26.12 +144 p3 DRAFT, not finished: a draw asks once at its head whether its state is the last draw's
+- 72a14e58db 25.12 +53 p1 gates: a draw's texels are read as it runs, and an update's time of upload is no difference
+- 170fb9e893 24.12 +228 p5 x2 cork: a table read in a loop by an index with an end is looked at before the loop
+- 2a273f4f0e 24.12 +6 p0 x2 cork-asm --flat: 32-bit code as a process in one run has it
+- 43b36ade12 24.12 +185 p3 cork: flags the next branch alone reads lie beside the record
+- 35cfeccdd2 24.12 +87 p1 cork: a byte written over a register leaves what lies above it in the bound
+- 877b3274e2 24.12 +1 p1 memory: who changes the regions is said as it is
+- 900246b7d8 25.12 +51 p1 bridge: a handler takes its arguments apart without garbage
+- b746fe078f 24.12 +38 p2 The table of the guest's regions is written without garbage
+- 1bc63a0d14 25.12 +129 p0 A check that no module makes a table as it loads that few programs ask for
+- 7b4f6481f8 25.12 +135 p8 Locales, time zones and the MP3 decoder's tables are made when first asked for
+- b992161b30 25.12 +4 p0 How to serve the package so that Safari holds each script once
+- 9c66070500 24.12 +1 p0 roadmap: OpenGL's fragment block in bind group 0 is not taken, for a device that hands zeroes
+- d9f76aea19 24.12 +7 p1 remote: a call recorded makes no scope for a target's lost pixels
+- e5440b835f 24.12 +8 p0 gl-ring-draws: the interaction programs read the parameters the frame writes for them
+- 765b7df576 25.12 +103 p1 A window's surface is seen by views kept with it, and the screen composed with no list made
+- a2c1c06f20 25.12 +44 p3 x2 An object's name is found by the object, and three in four characters not decomposed
+- e97850733c 25.12 +115 p9 What win32 made as its script loaded is made when asked for, and a changed window tells itself
+- 67a0eb0f96 26.12 +32 p1 Tests of cork's host that count pages or exits say which translator they are about
+- d53dc3bed5 26.12 +127 p6 The suites' pass by the Rust reaches the hosts tests build themselves
+- 5005ef6a82 25.12 +155 p0 every-mode.itest.js: two programs on two executors, the mode passing by either's call
+- eb6fccc363 25.12 +2 p0 every-mode.itest.js: a line within the lint's length
+- 0561a0c225 24.12 +489 p11 PROTOTYPE, never to be merged: the scan's regions over dev 385474fc6
+- c310bd3eed 24.12 +1 p1 PROTOTYPE: a function whose region was let go is formed from its start again
+- 734a74ab04 25.12 +40 p1 The report says which modules could go whole, and what came back after as long
+- 273468a3ca 22.12 +41 p2 cpu, tools: the holds' gate in long mode, and a buffer named first is followed to its block's end
+- f57559e222 22.12 +172 p11 core, cork: a view at a place another thread told is made over a buffer that reaches it
+- 664e6a6a4a 24.12 +1 p0 x2 after-merge knows the list of check-out-widths
+- a8589335e5 24.12 +519 p16 x2 A pointer, a handle or a size written out by a dword is found in every library
+- 07c5b2d0ed 24.12 +27 p1 UNFINISHED, not for merging: a region is formed again for its calls together, and not for little
+- fd0fc69c73 23.12 +99 p2 cork: only a large loop with a switch is no wasm loop
+- 9b988f7edf 26.12 +44 p5 What a starter makes over the run's memory is added to the translator's settings, not put in their place
+- 25eea8cc6d 26.12 +4 p0 The runner of Wine's tests and the launch probe have the translator a page's run has
+- beb2f1108c 26.12 +2 p1 The helpers' module is made once a runtime: said where the check of garbage asks
+- f7f7ff0de9 26.12 +107 p3 gdi32: a DC over lent memory and the null pen answer as Windows does
+- 3dfa69c921 26.12 +64 p4 x4 A translator lets go of the modules it compiled ahead: their weight is told to its collector
+- 53a5f83080 26.12 +1 p0 negative results: draws from buffers never written, passed by on the engine's device
+- abe19567b1 26.12 +138 p5 cork: a batch that outgrows its room is lent as much more, and goes into no array
+- c339bfc85e 26.12 +45 p4 x3 cork: `gatherMs`, a short queue waits so long for more regions to share a module
+- c8f64ebbdc 25.12 +61 p1 cork: a module compiled ahead shares its stand-ins and its calls' parameters
+- f76b6fe17f 25.12 +57 p0 A probe: what compiling a translator's module costs the thread that asks
+- 8f4cbbe269 25.12 +2 p1 entries.js: why the interpreter's probe compares no x87 top
+- ab117a3e7e 25.12 +94 p3 cork: with several executors a store drops the regions whose bytes it changed, not its whole page
+- 4c593b5fe1 25.12 +26 p1 A bundle's file asked after again is told by the answer it had
+- a6278b10a9 24.12 +76 p0 tools: the vertex pull gate holds 8-bit normalised channels to their exact value
+- e7b4455fb1 25.12 +24 p1 cork: an entry is written into the hash through a view that is kept
+- f291f6e486 22.12 +488 p10 PROTOTYPE, never to be merged: regions formed by a scan of the image (skeleton: true)
+- a5a6801467 24.12 +320 p6 A block of guest memory opened once is read by offsets, and a ring's reader makes no addresses
+- d5b8a44287 25.12 +4 p1 translateFirst: its line says that reads tested are not the product's default
+- 5c4e8923f1 24.12 +50 p0 a draft for the tools session: the OpenGL draw path's garbage in Chromium, by function
+- dc543585f3 24.12 +265 p0 The conformance stand handed over: baselines by failing line, and what runs a whole set
+- 225e4ad9e2 25.12 +26 p1 A bundle's body is read in one loop, with no async function around each read
+
+## threads: no long frames (55)
+
+- 014b0acd88 25.12 +308 p2 x6 An executor more is opened once the time lost for want of it is worth an opening
+- 01bc2ae5a9 25.12 +21 p3 x2 An executor warming up has the processor state of the thread that runs now
+- 063ae70557 23.12 +1 p1 The page file is not handed to a process until it gives its dead packs back
+- 06cb96f670 25.12 +18 p2 x5 An executor warming up waits for a region formed and not yet published
+- 0a5b116394 26.12 +98 p5 x2 A thread that waits for another's write stands aside on every executor, not the process's alone
+- 0c8aafa272 25.12 +10 p1 x4 An executor more waits for twenty seconds of little new code, by eight loads and not by two
+- 0cd7ab0125 25.12 +141 p13 x6 An executor more waits while the program's code is being made, as at a load
+- 12ca015922 25.12 +135 p2 x10 A thread that fills its executor and is kept waiting there has one more opened
+- 1630502e9a 24.12 +6 p1 x2 Revert "A thread that ran here last waits for a short visitor, whatever its home"
+- 184840a59d 25.12 +37 p1 A suite on several cores says how they open: BOTTLIFY_CORES_OPEN, start or ready
+- 1935519033 25.12 +80 p13 x2 An executor more is opened at 0.4 s lost, whatever code is being made
+- 1eb40776c4 25.12 +57 p9 x5 A report says what each executor did each second
+- 1ec374e8b3 25.12 +52 p4 x2 An executor that opens asks for the program's code by whole batches, the hottest first
+- 2509075ad5 24.12 +1 p1 The raise's look at a thread its host still answers asks the run queue
+- 26fe1e628e 25.12 +3 p1 x6 executor-need.js: its rule said in fewer lines
+- 2882f6c0de 25.12 +158 p4 A thread that calls the host much stays on the process's executor, as at a level's load
+- 2decb34c0e 25.12 +168 p8 Draft, not to land: an executor gives the event loop its turns while something is due
+- 2e97674aa5 25.12 +71 p1 x2 An executor inflates the stored records it reads itself, not the program's thread
+- 31475a8e7b 24.12 +2 p0 Revert "The long thread's fixture keeps to the line length"
+- 317171be4c 25.12 +103 p2 Draft, not to land: an executor is opened once the time lost for want of it is worth an opening
+- 3254b39120 25.12 +4 p2 x5 A thread's executor is looked for among those open to threads
+- 3259d5f1d7 23.12 +52 p1 A run's report tells the slices given in parts: their share of the time and their ends, by window
+- 3769f00f26 26.12 +98 p0 Data: what Doom 3's translated code spends, by function, by purpose and by rule turned off
+- 3f174a0d34 25.12 +38 p1 x2 A ready thread bound to a busy executor is waited for at the bell
+- 3f3ae32bb8 25.12 +221 p6 x5 An executor that opens takes the code the program ran lately before a thread is put on it
+- 42405c70cc 23.12 +6 p3 A slice asks the runtime for its count of modules alone
+- 56642a9c98 25.12 +133 p3 Draft, not to land: a thread goes to another executor by degrees
+- 6b413b2e9c 26.12 +50 p0 Plan: small buffers cut from one room, for the long frame of a place first seen
+- 6d9290bcc4 24.12 +2 p1 A thread alone runs on for 2 ms, not 1
+- 712a978ea3 26.12 +40 p0 Data: Doom 3's translated code by region: short blocks are the dear ones, long x87 is near its work
+- 71c495d5cd 25.12 +22 p1 x6 Little new code holds no opening off: a small program on two threads has its executor at 5 s
+- 7411fe09cf 25.12 +35 p3 x5 An executor warming up looks first at what the others learned of the program
+- 7ece224a69 23.12 +102 p6 A slice of translated code ends by the clock too, no later than the soonest deadline
+- 82b83fe531 25.12 +278 p12 Draft, not to land: compiled modules and cuts handed to an executor that opens
+- 835ba567d4 25.12 +81 p4 x5 What a slice begins with is one function, and an executor warming up begins with it too
+- 851b2bf75b 25.12 +10 p0 The program a test puts in a worker is made with the other test programs, and the gates know it
+- 875baed00d 24.12 +304 p0 threads-beside: A311's table comes from one tool
+- 89d9da82a4 26.12 +1 p0 Data: the x87 region's overhead is 0.2 % of the run, not 0.1
+- 9ce56cf18c 23.12 +24 p1 A slice is given in parts only near new code or after a slice past its time
+- a2d962e239 24.12 +230 p3 A thread nobody is ready beside runs on in one turn, in pieces, for 1 ms
+- a7b0faea4b 24.12 +14 p1 A thread that computes keeps its part beside one that works long and waits a little
+- adaf6d6d32 25.12 +7 p1 x2 threads.js: names and a loop as lint has them
+- b116149a4d 24.12 +2 p0 threads-beside: its options are typed as the tools' gate asks
+- b4b11abbcf 26.12 +17 p0 The plan of small rooms corrected: its longest frame was of a place outside the level
+- cabe9ea6ad 25.12 +103 p8 Draft, not to land: an executor that opens is handed the first one's compiled modules
+- cc98267a2b 24.12 +1 p0 threads-beside: how the arm without A311's payment is made
+- d6e2e3f767 23.12 +5 p1 A slice on the guest's own clock is counted, never given in parts
+- da6d001189 24.12 +28 p3 cpu.placement 'firstBeside': the first thread lives on the second executor, for a run watched
+- e1ecb066a4 24.12 +30 p1 Revert "The count of threads ready at once costs a slice nothing to see"
+- edd6e69d7e 23.12 +15 p1 A slice is given in parts only where a deadline is due within 64 ms and code is new
+- f3cf2c782d 25.12 +1 p1 Draft, not to land: the first program stays on the engine's thread at any concurrency
+- f4471ddc41 24.12 +80 p0 Late timed waits are counted by a virtual clock, on one executor and two
+- f9b7940f46 24.12 +9 p1 Revert "The report says how long two threads were ready to compute at once"
+- fa7c1cbf03 25.12 +79 p1 A wait for the other executors is told by whether one ran the program
+- fc4d02fa25 24.12 +3 p0 The long thread's fixture keeps to the line length
+
+## tools (35)
+
+- 048e4be380 25.12 +167 p3 opengl: a level given leaves less for the collector
+- 0b06070b88 25.12 +70 p1 opengl: an S3TC level the device has only decoded keeps its blocks, in the run's cache
+- 20d9cd37a4 25.12 +95 p4 Revert "opengl: a texture's levels, writes and parameters are lists of a few pairs, not three Maps"
+- 270225ccac 25.12 +5 p0 carries.itest: its buffers name a usage, as the strict card asks of a write
+- 2c627673a0 25.12 +5 p0 grown-memory.test.js: what is looked at lies past the first buffer of a doubling
+- 36c7daae1c 25.12 +39 p1 gl-ring-contract: the ring is read by its address, in place, and in place once it starts over
+- 462873649e 25.12 +134 p5 opengl: a texture's levels, writes and parameters are lists of a few pairs, not three Maps
+- 58440cf84d 25.12 +13 p1 webgpu: a lock ended keeps no view, and one held follows the run's memory
+- 6aea4ef380 26.12 +440 p1 x2 opengl: a buffer object's copy lies in a shared page, and goes once no draw has asked for it for long
+- 6b4b5684c3 25.12 +13 p1 opengl: a draw's rectangles are compared whole, between lists of doubles
+- 818e3342e3 25.12 +29 p2 command rings: a run's words are answered without an object a run
+- 8d4fc442dc 26.12 +125 p3 opengl: what recorded draws read of a buffer is a record a frame, and none of four closures
+- ae036a9dae 25.12 +2 p1 Revert "threads: a thread is looked for by its TEB in a loop, not by a function made each time"
+- b1f3ba5c2d 26.12 +400 p8 opengl: a buffer object's store is placed by the thread that makes it, and asks nobody
+- bc7f705675 25.12 +87 p3 opengl: a texture drawn into a memory DC's bitmap has its texels where a worker draws the windows
+- c697e1b37b 26.12 +467 p9 opengl: a level nobody works with is a number, and a texture's own lists are fewer
+- c88608472d 25.12 +51 p0 roadmap: what OpenGL is made of, its lines, and what runs for a draw
+- cb360fd60d 25.12 +6 p1 opengl: a context on a memory DC answers its own reads where a worker draws the windows
+- d79f04b7e7 25.12 +143 p3 opengl: a context whose twin draws makes no image of what it reads
+- daa3ca86a6 25.12 +9 p1 command rings: what a run's words are answered in is kept by nobody
+- e51cec1690 25.12 +73 p8 command rings: a run's words and where they begin are asked together, a run left half made is a loss
+- e748c885dd 25.12 +5 p1 threads: a thread is looked for by its TEB in a loop, not by a function made each time
+- e801c202c5 25.12 +36 p1 gl-threads-contract: the ring is read in place too, as a process's is
+- ed5bec1103 25.12 +1 p1 opengl: the lists of float copies and rare closures shrink by what is gone
+- f0809ee016 25.12 +32 p1 opengl: the lists of recordings are counted, not popped
+- f9668e126a 25.12 +425 p14 opengl: what a context keeps in rooms hangs on no buffer the memory had before it grew
+- fbeb5f43b4 26.12 +297 p1 opengl: a buffer object's copy on the device goes once no draw has asked for it for long
+- fe275639e0 25.12 +1 p0 check-kept-rooms: OpenGL's owners keep no view of their rooms any more
+- 226a6cb6a2 25.12 +83 p1 lists-by-number: held to the pattern by random forms, 6000 a run
+- 90bcb09efc 25.12 +8 p1 lists-by-number.mjs: its lines within the hundred
+- 9716c89829 25.12 +1 p1 x2 The lists the types and the files make, made anew
+- ca5adbc629 25.12 +31 p0 game.mjs: an executor whose last answer is of its first second is not measured
+- d03146a5ea 25.12 +6 p1 bridge: a plan's slots are put where they stay
+- f41948b05b 25.12 +90 p8 DirectSound, winmm: a call reads the clock into a place, and notes what it did in numbers
+- ff4d042aad 25.12 +44 p4 bridge: an export placed makes nothing beside its place
+
+## translator (53)
+
+- 0c5dae67af 25.12 +7 p0 What JavaScript holds in Doom 3's tab: two prices of a script, and the sums checked by another
+- 340fb3b803 25.12 +26 p1 A hold's record opened before the next is asked for goes to spare then
+- 348bb4f919 25.12 +16 p0 Test: the program that waits for the graphics worker presents a frame every eight rounds
+- 961a1c08e2 25.12 +59 p0 What JavaScript holds in Doom 3's tab, by part of the engine and thread
+- bb56ebd765 25.12 +35 p0 What JavaScript holds in Doom 3's tab, put right: 554 MB of 1,312, from the tab taken whole
+- cab037a7ca 25.12 +45 p0 The peak of Doom 3's tab, and the load against the translator's second head
+- cc934bdf7d 25.12 +1 p0 negative-results: DLLs in parts are worth some 4 MB a worker, measured, not the 2 reckoned
+- ce04a71f05 26.12 +191 p4 cork: a batch and its answer name what lies in the run's memory by place, not by a view
+- d4ba20b075 25.12 +7 p0 What JavaScript holds in Doom 3's tab: the price of a script that is only loaded
+- dafad2b0e5 25.12 +8 p0 What JavaScript holds in Doom 3's tab: some 530 MB, with the bounds of the figure
+- f587bcc96a 25.12 +5 p0 What JavaScript holds in Doom 3's tab: why the price of a script differs
+- 056a6b8dd4 25.12 +1 p1 The lists the types and the files make, made anew over cloud/zero
+- 1b33021d7b 25.12 +71 p2 A SAFEARRAY's bounds are read where they lie, again
+- 11cdb91daf 22.12 +16 p0 roadmap: the skeleton's rows on the bench, and what the frame helper's call cost
+- 15b10bd52f 22.12 +8 p0 roadmap: the skeleton's stop beside the three stops measured before it
+- 2efb4d6acc 22.12 +51 p0 roadmap: a plan of the skeleton in the product
+- 32b59f21b1 22.12 +58 p0 roadmap: cork's speed rows of 2026-12-22, kept for when speed is taken up
+- 5935f5744d 22.12 +3 p0 roadmap: what the skeleton's Doom 3 rounds had in every arm
+- 6167a5556a 22.12 +34 p0 roadmap: the skeleton filled live - a fifth less wasm on SQLite with no region formed again
+- 6e669857ea 22.12 +120 p0 roadmap: the skeleton's rules apart, by weight and by speed; the scan finds loops
+- 7047fb01cf 22.12 +92 p0 prototype: what a scan at load finds of an image's functions, blocks and tables
+- 7f5a859bbb 22.12 +5 p0 roadmap: the skeleton's open questions of a shared skeleton and of code that comes later
+- 92bc8cc699 22.12 +11 p0 prototype: the scratch change behind the first figures of one region a function
+- a13b29445e 22.12 +10 p0 roadmap: the skeleton lies in shared memory as tables, read in place by every runtime
+- bbfd327692 22.12 +37 p0 roadmap: a late scan keeps its gain, and where the skeleton's image, name and old regions come from
+- bf2896405c 22.12 +61 p0 roadmap: the plan for a skeleton of the program made as it loads
+- c2060fadd8 22.12 +10 p0 roadmap: the skeleton's figures taken with wrong loops are marked invalidated
+- d0a4a3b10f 22.12 +6 p0 roadmap: the frame exit counted in machine instructions, and SQLite's row that did not repeat
+- db148c0d21 22.12 +70 p0 prototype: which guest code a run's regions hold more than once, and why
+- dc4da7d2dc 22.12 +19 p0 roadmap: which commits slowed vm, how much each, and what its loop spends today
+- dc6ab23f33 22.12 +3 p0 prototype: the scan decodes a block's rest once, whatever ways lead into it
+- f66a3c2590 22.12 +176 p0 PROTOTYPE: how deep functions take the stack, and the copies by holders and by runs
+- 16fb4e0590 25.12 +65 p0 What a region makes is counted over every form of the hardware corpora too
+- 2c4a88d830 25.12 +285 p3 cork: the x87 plan of a region is written over by the next one's
+- 3765b291e7 25.12 +66 p2 cork: what a region's instructions are is noted in a record its emitter keeps
+- 8d056e39fe 25.12 +289 p8 cork: the rare forms are emitted with nothing made for them
+- a58dc4a3e2 25.12 +370 p1 cork: a locked instruction is emitted with nothing made for it
+- e1329e0ffc 25.12 +13 p2 cork: the float forms' opcodes are tables made without a loop at a module's top
+- 1d511e7aee 26.12 +5 p2 New code gathers only where the work here is bounded by time
+- 346feec5b2 26.12 +34 p1 New code that waits for more goes as any translator answers, not by its timer alone
+- 541918c0de 26.12 +57 p3 A translator takes the whole queue of new code, 16 ms after its last batch at the soonest
+- 741480b4fe 26.12 +5 p2 A setting of no name is said by the engine of the Rust alone too
+- b07c9af128 26.12 +3 p0 Gate: a large region is refused room six times, not twelve
+- 4d09b5e54f 26.12 +3 p0 tools: the garbage list names the way into wasm as it is called now
+- 7eec7ad5a1 26.12 +29 p1 cork: a block's steps read no clock where no timings are kept
+- c6e5261691 26.12 +73 p0 tools: region-garbage has the thread's time too, a run with no store and cork's settings
+- eaecbcd8a1 26.12 +55 p3 cork: a candidate asked of a translator is one object with all its fields
+- f163fcb981 26.12 +51 p4 cork: a region published counts its granules and finds its image with no closure
+- 4b3bfb1bcf 25.12 +21 p2 cork: publishing a region gives JavaScriptCore no scope to make
+- 4f08f03753 24.12 +3 p1 cork: version 263, its digests and records over the present dev
+- 5ae5e5ab10 25.12 +26 p1 cork: a stored region's bytes are hashed with no function made for them
+- d0e6e5040b 25.12 +1 p0 negative results: functions not compiled ahead on JavaScriptCore
+- fd78258cb4 25.12 +2 p1 cork: a comment's line within the measure
+
+## translator: 64 bits, interpreter (32)
+
+- 097efc4ba6 23.12 +16 p0 Plan: one run at 64 bits counted as it stands on the branch
+- 1ee65c1fb7 24.12 +177 p3 x2 user32: an accelerator with Ctrl, Shift or Alt is matched, and sends its command
+- 20f352b4cd 25.12 +1 p0 x3 negative results: a region bounded by its guest bytes
+- 232561fdb5 26.12 +11679 p11 What a table of decoded instructions would miss can be counted in a game
+- 2410793270 24.12 +120 p4 x2 user32: a typed character survives a program's own MSG, a bitmap caret is drawn by its bitmap
+- 29ba9bfd86 25.12 +44 p1 x2 A working body keeps its buffer between regions
+- 2d6460324a 25.12 +152 p6 x4 At 64 bits a way out stores what some way to it wrote, a call's return loads what is read
+- 2f945f34f6 25.12 +323 p4 x2 A module's functions are told by where their bytes lie, and its bodies and lists are taken again
+- 311ea90c91 25.12 +338 p4 x2 A way out past which the flags are written before they are read stores of the record its kind alone
+- 39e65779c4 24.12 +67 p1 kernel32: a 64-bit program's interlocked list has its sixteen-byte header and whole links
+- 3a02380604 24.12 +144 p5 A window's text set wide keeps the letters its code page lacks
+- 40fd67eccc 25.12 +379 p3 x2 A module's builder and a batch's writer are taken again
+- 4afcd64aa8 23.12 +3 p0 tests: the last reserve whose stack stays below the default stack pointer
+- 61cceced37 24.12 +27 p2 user32: GetWindowTextLength asks the window, as GetWindowText does
+- 73b3fb3c5a 25.12 +244 p4 x2 What a loop and an instruction are planned with is taken again by the next region
+- 86826f1241 24.12 +165 p2 x2 winsock: a 64-bit program's addrinfo, WSAOVERLAPPED, WSAMSG and address list are its own
+- 888f5f29d9 24.12 +76 p5 x2 comctl32: a rebar owns its bands' windows, a ComboBoxEx's text is its edit's, blank images are clear
+- ab96ef21d5 25.12 +84 p0 webkit-probe/byte-atomics: what an engine's last compiler leaves out of the atomics, in one number
+- ae0391d2fa 25.12 +115 p2 x2 A table read by number is met by where it starts, its view on to the range's end
+- b0a9181e12 23.12 +8 p0 Plan: one run at 64 bits counted as built
+- b182236f70 24.12 +40 p2 x2 winsock: WSADATA of a 64-bit program has its limits before its texts
+- b39ffe073d 25.12 +4 p0 webkit-probe/byte-atomics.js: its types told
+- bd76d32b46 25.12 +2 p0 webkit-probe/byte-atomics.js: the operations' table told its type
+- bdd4c702d7 24.12 +3 p1 bridge: an export's declaration is copied whole, not a field at a time
+- c5e6f629fa 24.12 +50 p6 bridge: what a 64-bit caller leaves above a declared dword is no lost address
+- c636f471c5 25.12 +11 p1 Not to land: the count tells marked frames and an unwritten base apart
+- d1aa7f92ea 25.12 +337 p4 A way out past which the flags are written before they are read stores no flag record
+- d40db369b6 25.12 +152 p2 x2 The encoder looks for room once an instruction, and what is written between is written without a look
+- e6c54c57cf 25.12 +2 p0 negative results: a region bounded by its guest bytes, a look at the head of a loop over index lists
+- eafee1dac4 26.12 +423 p4 Keep the trial of an interpreter's step in Rust, with its numbers
+- ee65b05c4f 25.12 +61 p5 Not to land: counts how each access by the frame table finds its frame
+- f859abb02a 25.12 +60 p0 machine-causes: a look for a frame, the way of a marked one and the delta it gives have names
+
+## translator: fewer crossings (44)
+
+- 031c0fcf17 25.12 +163 p6 What runs of a module that mostly does not is gathered into another, and the module let go
+- 085c088b8c 24.12 +1 p0 Negative results: a relink that waits for a collection
+- 0bde53c410 24.12 +82 p6 A relink may ask for a collection and wait for it before its next module (`relinkDead`, off)
+- 0fc8a68aa2 25.12 +1 p0 Trade-offs: no relink at all, the reason it was declined does not hold
+- 0fda482147 25.12 +78 p3 A block in a loop the program was met at has its entry as its region is first made
+- 13aeee759c 24.12 +47 p1 A process whose image lies past 4 GiB runs on one executor, its code all translated
+- 1e562770d1 25.12 +64 p2 What a gathering would take asks a pool for a translator, as a relink does
+- 2821ef14e0 24.12 +26 p5 x2 A new executor's functions are compiled before its first thread
+- 298eb3f787 25.12 +25 p0 Data: compiled modules a translator's worker still owns
+- 2ed67081a3 26.12 +30 p0 What leaves the cache for spans, and when spans give their pages back
+- 39363c35dd 25.12 +29 p0 cpu tests: a loop entered once is translated by its turns alone
+- 3bab06d50e 25.12 +5 p0 Data: how each look for a seam ended, by address
+- 3f55a3d429 24.12 +49 p5 A process that ends does not wait for an executor taking its code
+- 4601549657 26.12 +45 p0 Two threads asleep for each other: a test of an ask's time, and a trial cure
+- 496e8adaa7 24.12 +309 p8 x2 A second executor has the process's code before its first thread, and opens in parts
+- 4a2c8bed90 25.12 +72 p3 x2 An executor the program left for another lets its code go by what that one runs
+- 55f01ac368 25.12 +2 p0 held-modules.test.js: a line within its length
+- 5977679ede 24.12 +65 p2 x2 The report says how an executor closed, and what of it held the engine's thread
+- 5caf1d652a 24.12 +5 p0 The report's imports within lint's length
+- 6024ca26bd 25.12 +61 p4 A gathering of what runs waits till the program reaches next to no new code
+- 6b06aca031 24.12 +116 p1 A relink moves an old module's cold regions right after its hot ones
+- 6b958f7a65 24.12 +147 p5 A new executor takes the process's code by weight, and the report says what of it ran
+- 8a07dae267 25.12 +20 p0 Data: the regions the Rust emitter refuses for room in Doom 3
+- 95f9c92800 25.12 +2 p0 Data: what the unnamed regions are
+- 9b2629093f 25.12 +47 p1 A region another of its batch has every entry of is not made beside it
+- 9dc3a3e954 24.12 +4 p0 x2 docs: the paragraph on an executor's opening keeps to its lines
+- a70d3097fe 26.12 +19 p0 Data: what the translator's worker owns with the engine the one owner
+- a71665bf84 24.12 +50 p3 The report says how much compiled code is dead, and not collected, at a relink's peak
+- ab90b3b648 25.12 +37 p2 A region left out as held by another, and its ways in, cost no scope where there are none
+- b822eb2f97 25.12 +28 p0 Data: regions that leave held at their own entry, by the phone's settings
+- bab4a23042 24.12 +19 p5 What a new executor takes at most is a setting, `cpu.executorTakesBytes`
+- bd3dbe8da5 24.12 +27 p3 A region too large for the room left ends no executor's taking, and what it holds is said
+- c26271a797 24.12 +11 p2 A process that ends has its translated code collected sooner, as was meant
+- caf241efa8 25.12 +22 p0 Data: the engine's thread by function, garbage and what is kept, Doom 3 and System Shock
+- cbbc5a51f8 26.12 +56 p1 A look for frames come home makes nothing, and takes a quarter of the time
+- cd76f5d0ff 24.12 +86 p2 A run under observation says how full its hot counts are and what fewer would fold
+- cdc09e9219 25.12 +47 p4 A setting: nothing is let go as cold while the program reaches new code (`coldWaits`)
+- d2606d6e5d 25.12 +26 p6 Where a slice's budget ran out is no start of a region, and none is asked for there
+- d380b44fca 25.12 +95 p2 A quadword on the x87 stack is exact from one region to the next, and through an exchange
+- dd7d61a6eb 25.12 +667 p10 A flat region that misses its run asks where the page lies, and goes to the frame table only after
+- de997e264e 25.12 +65 p4 A load is over once little new code has come for 20 s of work, by what a game's load was seen to do
+- e4ed1d3fad 26.12 +20 p2 A look for frames come home reads the table by halves: Chrome made a number of the heap a frame
+- ee9b9b563a 24.12 +147 p0 A test of the trap flag at both widths, by what Wine's ntdll:exception has of Windows
+- f29039018d 25.12 +31 p2 Whether a region lies whole in another of its batch is read off their summaries
+
+## windows: Visual C++ 2013 (19)
+
+- 11d1ab6b53 25.12 +10 p0 tools: the disk for WebKitGTK leaves no buffer to the collector
+- 129306bc5c 25.12 +63 p0 tools: webkit-holds tells memory by thread and by when it was asked for
+- 1ba4692310 25.12 +3 p0 roadmap: the posted modules' cure, batches by places and a script held once did not pay
+- 2d0e48624e 25.12 +8 p0 One page for one reader: who keeps a compiled wasm module, the thread that made it or the one that uses it
+- 490b1f40e9 25.12 +27 p0 tools: webkit.mjs tells what of the held wasm runs, and waits for a slow browser
+- 6a2ce0229a 25.12 +9 p0 tools: a test that the WebKitGTK disk leaves no buffer behind
+- 6a2f56bda9 25.12 +1 p0 webkit.mjs: what it costs to ask the engine for its diagnostics each second
+- 77e28ac0f6 25.12 +1 p0 A line in the negative results: one call for a run of the wasm builder's calls
+- 94c81cdca2 25.12 +7 p0 tools: the malloc ledger does not wait for its own lock
+- 957b9729a4 25.12 +62 p0 A second bare page: whether a WebKit keeps a record of each wasm constant
+- aead9ef075 25.12 +7 p0 One reading for one reader: the maps of a tab in WebKit at 290 s, and what splits them
+- b0da395c6c 25.12 +2 p0 Two settings that do not lessen the replaced machine code in JavaScriptCore
+- c0203d2d96 25.12 +1 p0 A line in the negative results: the x87 lowering as a table in place of a switch
+- cc63eac9ac 25.12 +2 p0 roadmap: branch hints stay on JavaScriptCore, 3.5 MB for some 2 to 3 % of speed
+- d748f171cb 25.12 +1 p0 roadmap: WebKit's sweeper is not starved by a queue that is never empty
+- e8be864fdd 25.12 +421 p0 webkit-samples: what each thread of a tab in WebKit does, by time, the engine's part too
+- f20cb5fcf4 25.12 +85 p0 A bare page that shows whether a WebKit keeps wasm code better code replaced
+- fcf5915ec8 25.12 +36 p1 The stand-in card detaches a mapped range at unmap and at destroy, as a browser does
+- ff8538c939 25.12 +1 p0 The negative results: the builder's one call measured again without the probes of the bench
+
+## windows: decisions (12)
+
+- 04a68aaf2e 25.12 +62 p0 x4 cork-host.test.js: whether the hole or the translator's answer comes first is given, not raced for
+- 065a30e77c 24.12 +12 p0 tools: Wine's tests in a page can be drawn in the graphics worker, as the product draws
+- 36e8e86ff7 25.12 +112 p3 x3 core: the last translator no process has is closed once it slept ten seconds
+- 46f331ded7 25.12 +43 p2 x2 cork: what tests for holes a whole run has not is replaced by the relink's pace
+- 48f8e8cb92 25.12 +169 p6 x4 cork: a run whole again lets go of no code, what tests for its holes is replaced as it runs
+- 4fe30f8ecb 24.12 +623 p13 x2 direct3d 9: the engine's thread leaves out the setters only the worker reads
+- 5f879edce9 24.12 +147 p1 direct3d 9: a gate of every call left out before every call that is made
+- 70ae6a64f3 25.12 +3 p1 x2 pool.js: what the pool is made with, said in fewer lines
+- 7974076eb0 25.12 +2 p0 limits: a page put out for 10 s on end faults as one whose bytes cannot be read
+- 83a322bef3 24.12 +126 p6 direct3d 9: a refused Reset or a loss leaves the guest's block as the guest set it
+- a03ec38b79 24.12 +39 p0 x2 tools: d3d9-ring-draws takes a game's shape, and tells the ring's time by part
+- c03e4d9dde 24.12 +137 p2 x2 direct3d 9: a ring's draws are not made on the engine's thread, only what they need is sent
+
+## windows: kernel and garbage (47)
+
+- 0115b24e28 24.12 +9 p0 roadmap: what Windows makes of a memory's length, by the source
+- 0562ee46e9 25.12 +1 p0 x4 negative-results: a list of what calls take off the stack, for libraries with code of their own
+- 0782979007 24.12 +1 p1 d3dx9: the shader compiler's digest after the pointers a proxy takes whole
+- 0caa29f4e7 25.12 +291 p2 A bundle takes every list apart by its numbers, not the handlers' alone
+- 127bd4f05d 25.12 +50 p2 winmm: a buffer played and its notice use the records of those before
+- 1412051033 25.12 +188 p6 The report tells a sound cut short from silence, and who held the thread meanwhile
+- 166d814f75 24.12 +4 p0 x3 roadmap: four ways to a smaller engine heap, weighed and not taken
+- 1fd8a3b829 25.12 +27 p3 bridge: the calls that wait are kept in lines, which keep their storage as they empty
+- 22df07e88e 25.12 +9 p0 x2 once-shown.itest.js: the picture is watched until the next one, not looked at 700 ms after
+- 23ffdbb552 25.12 +5 p0 The gate of an interpreted slice's looks counts them once its loop is warm
+- 2462a2049e 25.12 +36 p1 x3 A common control is made at the first message of a window of its class
+- 2bf304b9a2 25.12 +30 p2 DirectSound: a look at a buffer's row makes no array
+- 2edc82df86 25.12 +586 p0 x5 check-garbage-forms: a hot function, by count, has no form that makes an object at every call
+- 32a9cb7c07 25.12 +341 p1 stretch-function: one function of a recorded stretch, called alone and timed warm
+- 36d0cf0153 24.12 +68 p0 Test: a program commits what the run's cache leaves; red until Cellar gives it
+- 372412bfcf 24.12 +72 p0 roadmap: a window as long as a program's addresses, in a bottle of any size
+- 47d34dd0e2 25.12 +1200 p4 x3 OpenGL's routines are laid out by the build, not in every process
+- 486215cae6 24.12 +20 p0 roadmap: what a late call into the guest still lacks before it can land
+- 489898de31 25.12 +95 p1 A process that ends takes nothing of its parent's with it: a test, and no fault
+- 5489850839 24.12 +63 p2 A call into the guest made as its thread is sent elsewhere waits until it is back
+- 5cac000665 25.12 +408 p8 x4 A library whose exports are all calls into the engine is written from the build's list of them
+- 63e952d060 24.12 +1 p0 x3 roadmap: an interpreted slice's look at the clock by its work saved Doom no garbage
+- 68f5f5abf7 25.12 +44 p9 The event loop's work that holds the process's executor is told apart: code made, a bundle's bytes
+- 6a496c47dc 24.12 +8 p1 x3 A turn that follows one that ran credits the clock once, not twice
+- 6d3208a597 24.12 +49 p3 x3 kernel: a turn's lengths and walks make no garbage
+- 76da55451d 25.12 +221 p3 x2 An executor says what it waited longer than 5 ms for: which host call, page or ask
+- 7a72ea38af 25.12 +204 p9 x2 What the process's executor was at as another waited long for it is said beside the wait
+- 7b07bb2212 24.12 +1 p0 roadmap: what the prototype's failing tests name, said right
+- 8243cef0a2 25.12 +23 p2 The page's idle wait makes no scope for the closures of its rarest road
+- 956a4a844d 24.12 +18 p1 x3 kernel: calls into the host are timed in a build with its diagnostics alone
+- a0f1348f14 24.12 +271 p17 x3 A turn reads the host's clock twice, and hands no time from call to call
+- acafb696be 25.12 +86 p1 system/line.js: a queue or a stack that keeps its storage as it empties
+- b467e2288c 24.12 +37 p3 x3 cork: a stored region's bytes are hashed as they lie, not asked for one by one
+- b827e9d9b4 25.12 +70 p2 The Visual C++ runtimes' code comes with the runtime a program loads
+- b86d227ffa 24.12 +35 p2 The report counts the rows of the heap's tables on the host
+- bb4dc84edc 25.12 +1 p0 x3 negative-results: a large function compiled as its file arrives
+- c039182a0f 24.12 +60 p2 kernel: a wait for another executor reads the clock twice a round, not six times
+- c6357ff884 24.12 +43 p5 x3 The clocks' words and the ready count reach the guest without a number made
+- cb32a96dc4 25.12 +58 p0 A test that a thread of another executor is answered inside the engine's own turn
+- dcf0dfc0c4 25.12 +6 p1 A pointer argument of a 32-bit call is a small number where it is small
+- dd345d5ed4 24.12 +34 p1 x3 cpu: an interpreted slice looks at its time by its work, not by its stretches
+- e1a50350f1 25.12 +57 p1 A page is not held where its frame came back to another place than its home
+- e2a892d358 25.12 +2 p1 narrowEnd says why it is a loop, with what each way takes
+- ea6eb5ca77 24.12 +1 p0 negative results: a view's own reads told to the bundle's readers
+- f13e358c56 24.12 +1096 p15 A wait may look at its event or semaphore again before it sleeps (win32.waitLook), off by default
+- f61b03662b 25.12 +1 p0 negative-results: an answer that rings the run loop's own bell comes 5 to 10 us later
+- ffb401a989 24.12 +1 p0 x3 roadmap: idle code is let go by a V8 switch only, which a page cannot set
+
+## windows: signatures and width (74)
+
+- 016081c924 24.12 +1306 p89 x2 Structures a 64-bit program fills are read at its width, each declared once
+- 096587ee95 24.12 +38 p13 The last handlers made by helpers take their arguments as they come
+- 0afb14a570 25.12 +661 p24 x2 ntdll takes its parameters as the bridge hands them
+- 12dfcf2186 25.12 +76 p7 The C++ runtimes' structures and shlwapi's scratch are declared, no offset by hand
+- 132ff6a192 24.12 +35 p1 An address an export answers the host is not cut to a dword
+- 14cff4ab51 25.12 +107 p4 The lists' step with the sound session's cures, and the kept strings in the report
+- 1629e36f67 25.12 +266 p6 The bridge hands each argument whole, by its declared type
+- 1a0069c7f1 25.12 +34 p1 And [a, b] = [b, a] by number: a bundle's lists are one step's
+- 20c6b655eb 24.12 +494 p18 ole32 takes its parameters as the bridge hands them
+- 231a162b83 24.12 +277 p0 diff-handlers compares COM methods, and calls past a difference with exact slots
+- 25a9f7307e 24.12 +170 p17 d3dx9 and d3dx10 take their parameters as the bridge hands them
+- 2664318d83 24.12 +24 p4 The graphics libraries' seam and dxva2 take their parameters as the bridge hands them
+- 271bb58926 25.12 +596 p11 x2 advapi32 takes its parameters as the bridge hands them
+- 281d580f92 25.12 +107 p2 A guest string read again is the one read before
+- 2a3d4410b0 24.12 +228 p8 comctl32 takes its parameters as the bridge hands them
+- 2b8031f697 24.12 +30 p2 script takes its parameters as the bridge hands them
+- 2e7da11797 24.12 +321 p12 shlwapi takes its parameters as the bridge hands them
+- 2ee2b2766b 24.12 +116 p2 msi takes its parameters as the bridge hands them
+- 311aa7fab8 24.12 +88 p0 check-signatures counts what the declared type already settles, and no sign meant
+- 313dade656 25.12 +2083 p61 user32, gdi32 and comctl32 take their parameters as the bridge hands them
+- 35f72caa93 24.12 +33 p1 A callback's context past 2 GiB, and a native packet's key, held by tests
+- 376c970560 24.12 +59 p2 rpcrt4 takes its parameters as the bridge hands them
+- 37dd2402be 25.12 +71 p2 A SAFEARRAY's bounds are read where they lie
+- 3b3b549377 24.12 +38 p10 windowscodecs and gdiplus take their parameters as the bridge hands them
+- 42892fe269 23.12 +7194 p276 A handler takes its parameters as the bridge hands them
+- 4444793df9 24.12 +215 p29 Twenty-two small libraries take their parameters as the bridge hands them
+- 466db2d80e 24.12 +114 p4 MMIOINFO, GCP_RESULTS and the objects shlwapi asks are read at the process's width
+- 467a4669a6 24.12 +12 p1 _ismbslead and _ismbstrail answer 0 under a single-byte page without reading
+- 5b5d7f5b9e 25.12 +121 p14 The graphics, audio, input and media layers take their parameters as the bridge hands them
+- 5c5f8bdb6b 24.12 +177 p2 iphlpapi takes its parameters as the bridge hands them
+- 6235cb1519 24.12 +138 p12 check-wide-limits watches the readers there are, and finds a resource name cut in half
+- 63dfb76953 24.12 +469 p24 x2 What a caller passes for `...` is one argument, the address of the first
+- 652f14755c 24.12 +33 p6 wintrust, uiautomationcore, msvfw32, msacm32 and comdlg32 take their parameters as the bridge hands them
+- 65cba6338a 25.12 +317 p24 d3dx, windowscodecs and dwrite take their parameters as the bridge hands them
+- 6697d6dcd6 24.12 +19 p3 wininet takes its parameters as the bridge hands them
+- 6801ede0c9 24.12 +406 p3 gdi32 takes its parameters as the bridge hands them
+- 6ce83ed1c3 25.12 +375 p31 A host's call hands an export what a program's would, at either width
+- 70129dfb14 24.12 +170 p24 The paired libraries' new handlers take their parameters as the bridge hands them
+- 7131dcbc70 24.12 +765 p49 x2 A message keeps its WPARAM and LPARAM whole, and the bridge hands no high halves apart
+- 7c7652d1fb 24.12 +449 p10 user32 takes its parameters as the bridge hands them
+- 8233b3d23e 24.12 +10 p1 combase takes its parameters as the bridge hands them
+- 829f5d6ad9 25.12 +1 p0 The most a split of win32 by DLL could give, written down
+- 84bc548941 24.12 +70 p4 libcef takes its parameters as the bridge hands them
+- 853cfd56f6 25.12 +993 p27 ole32, oleaut32 and rpcrt4 take their parameters as the bridge hands them
+- 89452072fd 25.12 +163 p2 A bundle's loop over a Map or a Set is left as the source has it
+- 96794b2260 25.12 +3 p0 Three build steps for less compiled code in Safari weighed, none built
+- 97dd37613d 24.12 +374 p5 oleaut32 takes its parameters as the bridge hands them
+- 9987e714ca 25.12 +372 p3 A bundle reads every list by number, not the handlers' alone
+- 9a13d31c16 24.12 +138 p14 The last helpers' handlers, MMIOINFO and the objects shlwapi asks take what the bridge hands them
+- 9ebbf0762f 24.12 +1 p1 The shader compiler's digest after its helpers' limits
+- a1a7196e86 25.12 +84 p0 Arguments as the bridge hands them, in the documents
+- a2fc348f94 24.12 +36 p4 winmm takes its parameters as the bridge hands them
+- a403bde0af 24.12 +496 p26 msvcrt takes its parameters as the bridge hands them
+- a811af6a4e 24.12 +9 p0 check-guest-pointers hands a handler what the bridge does
+- ad77d56516 24.12 +31 p0 ntdll's query tests hand the process handle the bridge does
+- af54da782e 24.12 +1021 p139 x2 A helper takes what a handler hands it, and an address answered is read whole
+- b67cacd0c1 25.12 +106 p11 check-signatures reads a handler handed to a call after its signature
+- b7bf1979ce 24.12 +3 p0 Two tests hand and name what a cleaned handler takes
+- bd3e24a242 25.12 +955 p0 The checks hold the line: 6,895 patches of a parameter are 11
+- c15c18fcbb 25.12 +928 p36 msvcrt and shlwapi's ordinals take their parameters as the bridge hands them
+- c3ce59d188 24.12 +89 p3 bcrypt and crypt32 take their parameters as the bridge hands them
+- c44822358b 24.12 +1531 p43 x2 kernel32 takes its parameters as the bridge hands them
+- cc9452dae7 25.12 +1389 p68 The other Windows libraries take their parameters as the bridge hands them
+- d0fae283fd 25.12 +71 p2 A bundle's loops tell for themselves what they go through
+- d997e564c7 25.12 +1 p1 The shader compiler's digest, of its files as they are
+- db5a3fc4f9 24.12 +115 p3 setupapi takes its parameters as the bridge hands them
+- dbe39b8c24 24.12 +94 p7 shell32 takes its parameters as the bridge hands them
+- e85d386795 24.12 +30 p6 The audio, input and media libraries take their parameters as the bridge hands them
+- ecf6daaf17 24.12 +345 p9 A host's call of an export reads its arguments and answer by the signature, in one place
+- f59e354114 24.12 +13 p1 A timer's id past a dword is whole as a number too
+- f6df668e9a 25.12 +1 p1 The signatures' baseline: twenty remakes went with the arrays' records
+- f8cbabf712 25.12 +481 p19 shell32 and shlwapi take their parameters as the bridge hands them
+- fac0ed6b66 25.12 +7 p0 A SAFEARRAY pointer a program never set is left as it lies, by a test
+- fb7cce77c5 25.12 +354 p6 What the libraries share takes parameters as the bridge hands them
+
+## windows: video (quartz) (54)
+
+- 03713c2f18 24.12 +51 p2 quartz: allow both filter graphs to aggregate
+- 06a4ffd342 24.12 +27 p1 quartz: stop filters even without memory to order them
+- 0780f399a4 24.12 +138 p5 quartz: read video properties from the connection and the client area
+- 10d698efb3 24.12 +143 p3 quartz: pause receiving filters before their producers
+- 1236d10528 24.12 +52 p2 quartz: share the graph event pointer and dispatch type
+- 13e5425e46 24.12 +259 p4 quartz: the AVI Decompressor offers the standard formats before the codec's choice
+- 17b89a2939 24.12 +72 p2 quartz: check the states filters reached before reporting success
+- 1da697417c 24.12 +103 p1 quartz: report the graph's stream time during playback
+- 1e62531bdb 24.12 +431 p7 quartz: control the renderer's window through IVideoWindow
+- 245a9f7e01 24.12 +106 p1 quartz: let AddSourceFilter open a file without a video decoder
+- 26deb62c16 24.12 +79 p4 quartz: report seeking capabilities shared by the graph's streams
+- 295e4d7323 24.12 +93 p2 quartz: stop the graph when an output allocator cannot start
+- 29fef17a67 24.12 +186 p4 quartz: start filters against the graph's reference clock
+- 2fb5bc9913 24.12 +54 p1 quartz: the AVI Splitter offers the stream's sample size and RGB layouts
+- 31fbcb3b7b 24.12 +75 p1 quartz: let the receiving pin accept or refuse each media type
+- 3315456e47 24.12 +89 p2 quartz: release the filter graph's site with the graph
+- 488d68567b 24.12 +147 p3 quartz: wait for all renderers before completing the graph
+- 4ce7280ab7 24.12 +40 p1 quartz: keep the caller's stack across a filter state change
+- 51261f9594 24.12 +67 p1 quartz: keep the video stream running past an empty or short picture
+- 5710ab377e 24.12 +153 p1 quartz: index the negotiated palette once for RGB8 output
+- 65e542ea0e 24.12 +261 p5 quartz: the Color Space Converter reserves output with each input sample
+- 663f2419ff 24.12 +196 p6 quartz: give the video input pin its renderer's window
+- 7764452aed 24.12 +76 p3 quartz: recover the AVI decoder after a bad frame or format
+- 7f94cc43c1 24.12 +113 p3 quartz: a sample can change either pin's format
+- 85ad6fe8a7 24.12 +310 p5 quartz: apply IBasicAudio levels to films and audio renderer tracks
+- 8d095dfc24 24.12 +194 p3 quartz: pass seeks through the graph and resume from the accepted time
+- 90c3fe4574 24.12 +45 p4 quartz: wait for a suspended audio device to resume
+- 929a192bde 24.12 +103 p2 quartz: expose the graph’s basic video type information
+- 97538959b3 24.12 +172 p4 quartz: try registered transforms after the graph's own filters
+- 9bcd9b4a92 24.12 +66 p3 quartz: keep the audio sample on its receiving thread
+- 9db0701024 24.12 +84 p3 quartz: let WAVEFORMATEX identify a renderer's input
+- a4280384d7 24.12 +334 p5 quartz: read a paused renderer's picture through IBasicVideo
+- aac97d1c8f 24.12 +172 p1 quartz: the Color Space Converter offers all six RGB layouts
+- b29b6415c9 24.12 +37 p2 quartz: audio preroll completes a pause without waiting for Run
+- b39bfb66e8 24.12 +39 p2 quartz: distinguish a null subtype from a partial media type
+- b843470a7a 24.12 +113 p2 quartz: enumerate a graph's filters newest first
+- ba5497d1da 24.12 +206 p1 quartz: the AVI Decompressor passes frame rectangles and flags to the codec
+- bbdbd82bd5 24.12 +58 p1 quartz: keep a read past EOF out of the completion queue
+- c252a54915 24.12 +199 p3 quartz: connect pins through transforms already in the graph
+- c264de7ebb 24.12 +167 p4 quartz: assign graph filter names and look them up
+- c4d811a0fe 24.12 +172 p3 quartz: signal completion when the last timed sample finishes
+- c8cbe6e894 24.12 +135 p3 quartz: read duration and stop position from the graph's filters
+- cc26323531 24.12 +46 p1 process: let a parked worker wake before skipping to a deadline
+- d80af18e65 24.12 +152 p1 quartz: the parser pins seek in the units of their streams
+- d8ad1a0af8 24.12 +150 p2 quartz: select a reference clock before pausing filters
+- dd95215a82 24.12 +68 p2 quartz: track a renderer's pause and end of stream
+- df03acf9f8 24.12 +210 p9 quartz: give IBasicAudio its Automation type through oleaut32
+- ea4799e3dc 24.12 +64 p1 quartz: an output pin reports its peer during ReceiveConnection
+- ead384d542 24.12 +29 p1 quartz: refresh the system clock inside the calling turn
+- f55afd3006 24.12 +46 p2 quartz: pause running filters before stopping the graph
+- f58947da89 24.12 +70 p2 quartz: wait for a fresh frame when video returns to Pause
+- f788e6afed 24.12 +17 p1 quartz: a failed skip leaves the next pin in place
+- f8134311fa 24.12 +108 p2 quartz: keep the video window controls available after RenderFile
+- fe939733a5 24.12 +109 p5 quartz: load a DirectSound renderer's device from its property bag
+
+## windows: winmm (11)
+
+- 1374e041bb 19.11 +980 p4 winmm: MCI keeps a device table and has a waveaudio device - every MCI command but a film's failed: no device opened, a command named by a type or file failed in an open nothing could do, and mciSendCommand answered only MCI_OPEN, always refused. mci.js is now MCI itself: devices by id (the lowest free) and by alias, opened by type, type!element, a type keyword or the element's extension, with new requiring an alias; close, sysinfo (quantity, name, installname, open), the all device (MCIERR_CANNOT_USE_ALL, one error or MCIERR_MULTIPLE), notify posting MM_MCINOTIFY to the window named, wait, and a device named by its file opened for one command and closed once it is done (play sound.wav). A command string is the canonical form: mciSendCommand's messages and blocks become its words and its answers go back into the block (modes, time formats, device types as numbers, a quantity into a DWORD, MCIERR_PARAM_OVERFLOW for a short buffer). mci-wave.js plays a WAVE file to the output waveOut uses, from and to a position in milliseconds, bytes or samples (MCI integers, colon form included), refusing ranges past the end or backwards, with status, set, capability, info, stop, pause, resume, seek and cue; with no capture device record answers MCIERR_WAVE_INPUTSUNSUITABLE, save and delete are refused and said. The video driver keeps its own words behind the table. Tests: play and positions on the clock, notify at a play's end, naming and refusals, auto-open and its closing, the command form's blocks, MCI integers. Wine winmm:mci 487 -> 378 (the rest is the parser's duplicate-flag checks Wine marks todo, the video window tests whose films do not open, and play tests that need a recorded file), winmm:mcicda 1 -> 0
+- 3e314052f0 19.11 +29 p1 ntdll: a process handle with only the limited query right reads only the classes Windows lets it - NtQueryInformationProcess answered every class through a handle opened with PROCESS_QUERY_LIMITED_INFORMATION, this process's own id included, where Windows answers STATUS_ACCESS_DENIED to all but the basic, quota, counters, times, hard-error mode, priority, handle count, WOW64, image name, LUID map, I/O and page priority, image information and cycle time classes (Wine's process.c test_process_info: ProcessDebugPort and ProcessDebugFlags, 4393). The handle's granted rights decide, before the class is asked of anyone; the pseudo-handle reads everything. Test: the debug and execute-flag classes refused through a limited handle, the image name read, the pseudo-handle unrefused (fails before)
+- 452e39262a 19.11 +141 p3 winmm: mmio finds a file as OpenFile does, and its error codes are Windows' - mmioOpen took a name as the volume reads it, so a relative name (mmioOpen("sound.wav")) named no file at all: a name is now made whole against the current directory, and a bare one opened without MMIO_CREATE or MMIO_EXIST is looked for where OpenFile and SearchPath look, through the one list kernel32 exports (searchDirectories). MMIO_PARSE writes the whole name back (cut to 127 characters by the wide call, left as it was by the ANSI one, MMIOERR_OUTOFMEMORY either way). MMIOERR_CHUNKNOTFOUND was 275 and MMIOERR_CANNOTOPEN 260, where mmsystem.h has 265 and 259. The sharing bits are honoured (exclusive, deny write, deny read, deny none), and a buffer given with no size and MMIO_ALLOCBUF is the default size of the caller's buffer, not one of mmio's own. Tests: MMIO_PARSE both widths, the search and when it is not made, the sharing terms, the buffer. Wine winmm:mmio 13 -> 0 failures, kernel32:path unchanged (26)
+- 4f85b7ea21 19.11 +9 p1 kernel32: DebugActiveProcess connects the thread to its debug object before it may refuse - a refused attach (this process itself, an id that names no process) left the thread with no debug object, so a WaitForDebugEvent after it answered ERROR_INVALID_HANDLE where Windows, which connects first (DbgUiConnectToDbg), times out with ERROR_SEM_TIMEOUT (Wine's loader.c test_ExitProcess, 3497). Test: the wait after a refused attach times out (fails before)
+- 50df5b223f 19.11 +71 p1 kernel32: a process handle for this process names its image, and a parent the attribute list names is the child's - QueryFullProcessImageName and GetProcessImageFileName read a handle OpenProcess gave for this process's own id as the run's record of it, which carries no image path, so both answered an empty name as found (Wine's process.c test_QueryFullProcessImageNameW: every small-buffer case TRUE with size 0, the native form refused); they now resolve the handle through process-target.js, the rule every process call goes by, where such a handle is this process and either query right reads the name, and the image is the one this process runs. PROC_THREAD_ATTRIBUTE_PARENT_PROCESS was accepted and ignored: a handle that names no process now fails CreateProcess with ERROR_INVALID_HANDLE before anything is made, one without PROCESS_CREATE_PROCESS with ERROR_ACCESS_DENIED, and the process named is the child's parent, its id the one the child reads; a child made with another process as its parent inherits none of that process's handles, said once (test_parent_process_attribute 4755/4769). Tests: an own-id handle answers the image whatever the run's record carries; a parent handle of 0xdeadbeef and NULL refused, the pseudo-handle and another process accepted with that parent (each fails before)
+- 5419ccb2a0 19.11 +27 p2 system: a pipe end duplicated for a console child keeps its mark as it crosses to a worker - a file duplicate a parent made for a child that inherits nothing crossed as consoleOnly with its flags, a pipe end lost both on the way (pipeHandlers described only what the end can do), so a window program in a worker of its own adopted ends only a console program keeps. The described end now carries the mark and the handle's flags and the stand-in is one handedDown drops for a window program, one rule for both kinds; the parent's served end goes when the child ends, as a file's hold does. Test: the mark and flags cross for the marked end only (fails before)
+- 78c0862fe0 19.11 +3 p1 kernel32: UpdateProcThreadAttribute names a second value of one kind ERROR_OBJECT_NAME_EXISTS, 698 - the constant was 5010, ERROR_OBJECT_ALREADY_EXISTS, and the unit test pinned the wrong number (Wine's process.c test_ProcThreadAttributeList, lines 4583/4600 'got 5010'). Test: the code is 698
+- 7bc29a8540 19.11 +19 p1 kernel32: DUPLICATE_SAME_ATTRIBUTES gives the duplicate its source's flags - the option was ignored, so a duplicate took bInheritHandle as asked (Wine's process.c test_DuplicateHandle 2617/2632/2645). The flags are the source handle's, none for a pseudo-handle, read before DUPLICATE_CLOSE_SOURCE may take the source; a pipe end's inheritance follows them. Test: none though bInheritHandle asked, both flags copied, none from a pseudo-handle (fails before)
+- 85edf4b618 19.11 +297 p3 winmm: PlaySound plays files and resources, and WAVE decoding is msacm32's - PlaySound played only a WAVE image in memory: SND_FILENAME, SND_RESOURCE and a name with no flag (an alias first, a file after) were refused, which is how a program plays its interface sounds. A name is now read in the call's width and found as mmioOpen finds a sound (a bare name as its .wav, one ending in a dot as it is), a resource of type WAVE from the module named (the program's own for none), and an alias that names no system sound falls back to the file as on Windows (the system sounds are not looked up, said once). Ordinal 2 is PlaySound's own address. parseWave now takes PCM of 8 to 32 bits and float, A-law and mu-law, and IMA ADPCM besides Microsoft ADPCM, through msacm32's block decoders - its own copy of the Microsoft ADPCM decoder is gone, and G.711 expansion moved beside it. GSM and MPEG audio answer FALSE, said. Tests: file, alias fallback, bare name, trailing dot, resource by name and id; G.711, IMA, 24-bit and float WAVEs. Wine winmm:wave 12 -> 2 failures (GSM and MP3)
+- b2508d7482 19.11 +5 p1 kernel32: a job's process id list refuses a buffer of the counts alone - QueryInformationJobObject's JobObjectBasicProcessIdList took 8 bytes, the two counts, as room and answered ERROR_MORE_DATA; the structure is the counts and one id, so a shorter buffer is ERROR_BAD_LENGTH (Wine's process.c test_QueryInformationJobObject 2896). Test: 8 bytes refused with ERROR_BAD_LENGTH, 12 still ERROR_MORE_DATA (fails before)
+- dd0df4e4d7 19.11 +4 p1 winmm: ordinal 2 stays PlaySoundA, as winmm.spec numbers it - the PlaySound change made it PlaySound, which the export-table test pins against; on Windows PlaySound and PlaySoundA are one function at one address, which the builtin tables cannot say, so Wine's wave.c:1857 (ordinal 2 is the address of PlaySound) stays failing and the comment says why
