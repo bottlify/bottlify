@@ -5,8 +5,12 @@
  */
 
 //! run_record - an instruction as the interpreter keeps it: read once by the translator's decoder
-//! (`decode.rs`), kept at its address's place in a table of the run's memory, and compared with
-//! the bytes it was read from at every step, so that nobody has to drop it as code is written.
+//! (`decode.rs`), kept in the run's memory and compared with the bytes it was read from at every
+//! step, so that nobody has to drop it as code is written.
+//!
+//! Records lie in the order their instructions first ran, a ring that writes over its oldest: the
+//! next one is beside the last, and code met now and then reads a line of memory for two
+//! instructions. Where another way is taken, a place's record is found by a word an address.
 
 use crate::decode::{self, Decoded, Ins, Operand};
 use crate::run_machine::{HIGH, W, WIDE};
@@ -184,14 +188,54 @@ static FAMILIES: [(Family, u8); OPS] = {
     of
 };
 
-impl Record {
-    /// The place of an address's record.
-    #[inline(always)]
-    pub unsafe fn of<'a>(records: *mut u8, mask: u32, eip: W) -> &'a mut Record {
-        let at = (eip as u32 ^ eip as u32 >> 14) & mask;
-        &mut *(records as *mut Record).add(at as usize)
+/// The ring of records and where in it an address's lies.
+#[derive(Clone, Copy)]
+pub struct Records {
+    /// A power of two of them, and one past them that is never any instruction's.
+    ring: *mut Record,
+    count: u32,
+    /// A word an address, by its low bits: twice as many as there are records.
+    places: *mut u16,
+}
+
+impl Records {
+    pub const NONE: Records = Records { ring: core::ptr::null_mut(), count: 0,
+        places: core::ptr::null_mut() };
+
+    /// In memory of zeros: `count` records and one, and the places after them.
+    pub unsafe fn lying(at: *mut u8, count: u32) -> Records {
+        let ring = at as *mut Record;
+        Records { ring, count, places: ring.add(count as usize + 1) as *mut u16 }
     }
 
+    #[inline(always)]
+    unsafe fn place(&self, eip: W) -> *mut u16 {
+        self.places.add(((eip as u32 ^ eip as u32 >> 15) & self.count * 2 - 1) as usize)
+    }
+
+    /// Where an address's record is if it has one, which the record says (`is_of`).
+    #[inline(always)]
+    pub unsafe fn find(&self, eip: W) -> *mut Record {
+        self.ring.add(*self.place(eip) as usize)
+    }
+
+    #[inline(always)]
+    pub unsafe fn at(&self, index: u32) -> *mut Record {
+        self.ring.add(index as usize)
+    }
+
+    /// The record at `index` is `eip`'s from now on: the index of the next to write.
+    pub unsafe fn took(&self, eip: W, index: u32) -> u32 {
+        // One longer than what is kept has no address, and gives its place to the next.
+        if (*self.at(index)).tag == 0 {
+            return index;
+        }
+        *self.place(eip) = index as u16;
+        index + 1 & self.count - 1
+    }
+}
+
+impl Record {
     #[inline(always)]
     pub fn length(&self) -> u32 {
         (self.more & LENGTH) as u32

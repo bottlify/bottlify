@@ -273,7 +273,7 @@ for the access keeps testing one window for several (`closedReached`).
   slice.
 - **One interpreter.** What is not translated yet runs on the interpreter in wasm
   (`emit-rust/run.rs`), from the first instruction: each is read by the translator's decoder, kept as
-  a record in a table of the run's memory and compared with its bytes at every step, so a store into
+  a record in the run's memory, in the order code first ran, and compared with its bytes at every step, so a store into
   code drops none. The one in JavaScript is the reference it is tested
   against, form by form (`interp-wasm-forms.test.js`), and a debug run's write trace; an engine
   entry without an emitter in JavaScript (`index-rust.js`) does not load it.

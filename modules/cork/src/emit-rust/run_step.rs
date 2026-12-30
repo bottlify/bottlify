@@ -13,7 +13,7 @@ use crate::run_integer;
 use crate::run_simd;
 use crate::run_x87;
 use crate::run_machine::*;
-use crate::run_record::{number, what, kind, Record, Unread, IMM, MEM, OF_TWO};
+use crate::run_record::{number, what, kind, Unread, IMM, MEM, OF_TWO};
 
 /// How an instruction ended, beside the reasons a run leaves for (`run_machine.rs`): it ran, or it
 /// is to run once more, memory another thread changed meanwhile.
@@ -82,7 +82,8 @@ unsafe fn run_loop(mut budget: u32) -> u32 {
     let mut fl = *m.eflags;
     let mut lazy = NO_LAZY;
     let mut n = 0u32;
-    let (records, mask) = (m.records, m.records_mask);
+    let records = m.records;
+    let mut beside = records.find(eip);
     let reads = m.starts.add(READS_AT);
     m.code_write = NOWHERE;
     let why;
@@ -96,7 +97,6 @@ unsafe fn run_loop(mut budget: u32) -> u32 {
         let straight = eip as u32 & 0xfff <= 0xff0 && !m.beyond(eip, 16)
             && m.flags_at(eip) & (INACCESSIBLE | NO_EXECUTE) == 0;
         let (code, room) = if straight { (m.at(eip) as *const u8, 16) } else { gathered(m, eip) };
-        let r = Record::of(records, mask, eip);
         if !straight && room == 0 {
             // Past the window there is no page to name.
             if m.beyond(eip, 1) {
@@ -108,10 +108,15 @@ unsafe fn run_loop(mut budget: u32) -> u32 {
             why = m.fault(13);
             break;
         }
-        if !r.is_of(eip, code) || r.length() > room {
+        let mut r = beside;
+        if !(*r).is_of(eip, code) {
+            r = records.find(eip);
+        }
+        if !(*r).is_of(eip, code) || (*r).length() > room {
             *reads = (*reads).wrapping_add(1);
-            match r.read(eip, core::ptr::read_unaligned(code as *const [u8; 16]), room) {
-                Ok(()) => {}
+            r = records.at(m.next_record);
+            match (*r).read(eip, core::ptr::read_unaligned(code as *const [u8; 16]), room) {
+                Ok(()) => m.next_record = records.took(eip, m.next_record),
                 Err(Unread::Beyond) => {
                     m.cannot_reach(eip.wrapping_add(room as W), 1, READS);
                     m.fault_at = eip as u64 + room as u64;
@@ -128,6 +133,7 @@ unsafe fn run_loop(mut budget: u32) -> u32 {
                 }
             }
         }
+        beside = r.add(1);
         let r = &*r;
         let next = eip.wrapping_add(r.length() as W);
         // A dword or a register's quadword, by the first operand.
@@ -548,6 +554,7 @@ unsafe fn run_loop(mut budget: u32) -> u32 {
                 why = met;
                 break;
             }
+            beside = records.find(eip);
         }
         if m.code_write != NOWHERE {
             why = met_code(m);

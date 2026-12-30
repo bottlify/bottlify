@@ -11,11 +11,15 @@
  * its gate holds it to the one in C (`interp-c.itest.js`).
  *
  *   node modules/cork/bench/interpreter/run.mjs [--bits 64] [--repeats 3] [--only lua] [--json]
- *       [--memory64] [--against c]
+ *       [--memory64] [--cold 2000] [--against c]
  *
  * `--against c` runs it over the interpreter in C too, the two by turns in processes of their
  * own, `--repeats` of each, and prints how they compare. A program much of which the interpreter
  * leaves to JavaScript says little of its speed: the share is printed.
+ *
+ * `--cold N` runs N instructions at a time, 2 MB of other memory written between: in a game the
+ * interpreter meets code now and then, its records gone from the processor's caches. Hot loops
+ * alone said a third faster of a layout that was slower than the C there.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -33,7 +37,7 @@ import { createPageTable } from '../../src/runtime/pages.js';
 const { values } = parseArgs({ options: { bits: { type: 'string', default: '32' },
     repeats: { type: 'string', default: '3' }, only: { type: 'string', default: '' },
     json: { type: 'boolean', default: false }, against: { type: 'string' },
-    memory64: { type: 'boolean', default: false } } });
+    memory64: { type: 'boolean', default: false }, cold: { type: 'string', default: '0' } } });
 const bits = values.bits === '64' ? 64 : 32;
 const repeats = Number(values.repeats);
 const IMAGES = new URL(`../micro/images${bits === 64 ? '64' : ''}/`, import.meta.url);
@@ -41,7 +45,9 @@ const files = readdirSync(IMAGES).filter(file=>file.includes(values.only ?? ''))
 const RAM = 32 << 20;
 const START = 0x401000;
 const STACK = 0x800000;
-const RUN = 1 << 30;
+const cold = Number(values.cold);
+const RUN = cold || 1 << 30;
+const OTHERS = new Float64Array(cold ? 1 << 18 : 0);
 
 /** A memory64 is a run's: the state past the program's memory, and long mode's in a space. */
 const placed = !values.memory64 ? {} : { address: /** @type {const} */ ('i64'),
@@ -63,7 +69,6 @@ function measured(){
         : new WebAssembly.Memory({ initial: pages, maximum: pages });
     createPageTable(memory, layout);
     const tier = createWasmInterpreter({ memory, layout, area: layout.tables + tablesSize(layout),
-
         // Past what the counts tell only at its powers: a program is run to its end.
         hotThreshold: 255, trapPort: 0xb077, parkBase: 0x100000 });
     if (tier === null)
@@ -93,10 +98,13 @@ function measured(){
             layout }));
         let retired = 0;
         let left = 0;
-        const started = performance.now();
+        let time = 0;
         for (;;)
         {
+            OTHERS.fill(retired);
+            const started = performance.now();
             const code = tier.run(RUN);
+            time += performance.now() - started;
             retired += tier.retired();
             if (code === WasmExit.HALT)
             {
@@ -121,7 +129,6 @@ function measured(){
                 left += state.retired;
             }
         }
-        const time = performance.now() - started;
         const digest = createHash('sha256')
             .update(bytes.subarray(layout.ramBase, layout.ramBase + RAM)).update(registers)
             .update(String(view.getUint32(layout.eflags, true))).digest('hex');
@@ -139,7 +146,7 @@ function measured(){
 /** The same in a process of its own, `loaded` before it. @returns {Ran[]} */
 const elsewhere = (/** @type {string[]} */ ...loaded)=>JSON.parse(execFileSync(process.execPath,
     [...loaded, fileURLToPath(import.meta.url), '--json', '--bits', String(bits),
-        ...values.memory64 ? ['--memory64'] : [], '--repeats',
+        ...values.memory64 ? ['--memory64'] : [], '--cold', String(cold), '--repeats',
         // The first are before the browser's better code of it.
         '5', '--only', values.only ?? ''], { maxBuffer: 1 << 26 }).toString());
 

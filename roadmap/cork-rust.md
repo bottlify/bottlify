@@ -52,9 +52,12 @@ step with; then E2 and R1 to R7. R3 is the largest, and needed by all past it.
 ## The interpreter
 
 `emit-rust/run*.rs`: one text for both widths and both memories, where the C has a build by macro for each. An
-instruction is read by the translator's `decode.rs` and kept as a record, in a table in the run's memory with one
-place an address (2^14 of them: 512 KiB an executor for 32-bit code, 768 KiB for long mode's); a step compares the
-instruction's bytes with those the record was made of, so that no store into code has to drop one.
+instruction is read by the translator's `decode.rs` and kept as a record in the run's memory, 2^14 of them: 512 KiB
+an executor for 32-bit code, 768 KiB for long mode's. A step compares the instruction's bytes with those the record
+was made of, so that no store into code has to drop one. Records lie in the order their instructions first ran, a
+ring, and a word an address says where one is when another way is taken. One place an address, as it was at first,
+spread them over 128 bytes an instruction, and in Doom 3 the interpreter took longer than the C's, 1.8 and 2.1 s for
+1.5, while it was a third faster on every bench: they ran hot loops. `--cold` of the bench shows it now.
 
 It is held by the suites of `interp-wasm*`, both processor corpora among them, and to the one in C by
 `interp-c.itest.js`, the 40 programs of `bench/micro` over both in either memory: the same registers, flags, memory and
@@ -65,9 +68,10 @@ prefixes past four is run.
 `bench/interpreter/run.mjs --against c`, medians of 15 runs, a virtual machine (Xeon 2.10 GHz, 4 cores, node
 24.24.0; its noise reaches a third between runs): the geometric mean of its programs is 0.67 of the C's time at 32
 bits and 0.69 at 64. Lua takes 0.75 and 0.83, x87 arithmetic 0.82, scalar SSE 0.48. Calls among 4,096 functions take
-1.7 to 3.1 times the C's: half of their instructions are not in the table any more when they are met again and are
-read anew, which comes to some 45 ns each where the C runs a whole one in 15. A program in which that shows is one that runs most of its code once or twice; in Lua an
-instruction is interpreted 37 times on average before its block is hot.
+1.6 to 3.1 times the C's: half of their instructions have no record any more when they are met again and are read
+anew, some 45 ns each where the C runs a whole one in 15. In Doom 3's demo, to its level and 70 s in it, that is 1.1 to
+3.4 % of what is interpreted, and the interpreter's time over the load is 1.17, 1.20 and 1.49 s for the C's 1.16, 1.38
+and 1.51 (three runs each by turns, two executors, 512 MB, no GPU, Chrome 159 with its profiler on).
 
 ## What is not known
 

@@ -10,6 +10,7 @@
 //! One text for 32-bit code and long mode (`long`), whose register is a `W`; the width is the
 //! build's, as an instance runs one program.
 
+use crate::run_record::Records;
 use core::ptr::{addr_of, addr_of_mut, read_unaligned, write_unaligned};
 use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::SeqCst};
 
@@ -118,8 +119,9 @@ pub struct Machine {
     pub own_marks: u8,
     /// The flags word, for an instruction that reads or writes it outside the loop.
     pub flags: u32,
-    pub records: *mut u8,
-    pub records_mask: u32,
+    pub records: Records,
+    /// The record to be written next.
+    pub next_record: u32,
     // What a run tells.
     pub retired: u32,
     pub worked: u32,
@@ -167,7 +169,7 @@ static mut MACHINE: Machine = Machine {
         empty: core::ptr::null_mut(), control: core::ptr::null_mut(),
         status: core::ptr::null_mut(), xmm: core::ptr::null_mut(), mxcsr: core::ptr::null_mut(),
     },
-    exact_marks: core::ptr::null_mut(), own_marks: 0, flags: 0, records: core::ptr::null_mut(), records_mask: 0,
+    exact_marks: core::ptr::null_mut(), own_marks: 0, flags: 0, records: Records::NONE, next_record: 0,
     retired: 0, worked: 0, worked_now: 0, exit_value: 0, exit_high: 0, exit_size: 0, fault_at: 0, fault_kind: 0,
     shadowed: false, stepping: false, fetched_from: 0, code_write: NOWHERE, code_write_size: 0,
 };
@@ -688,11 +690,11 @@ pub unsafe extern "C" fn configure(ram: Place, page_flags: Place, code_ranges: P
     m.frames = frames as _;
 }
 
-/// Where the records of instructions lie, a power of two of them.
+/// Where the records of instructions lie, a power of two of them (`Records::lying`).
 #[no_mangle]
 pub unsafe extern "C" fn configureRecords(at: Place, count: u32) {
-    machine().records = at as _;
-    machine().records_mask = count - 1;
+    machine().records = Records::lying(at as _, count);
+    machine().next_record = 0;
 }
 
 #[no_mangle]
