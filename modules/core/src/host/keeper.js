@@ -35,12 +35,11 @@
  * follows on that link in order with reads, including the first one.
  */
 
-import { WrongLayout, linkMemoryAt, openLink } from '@bottlify/cellar';
+import { WrongLayout, openLink } from '@bottlify/cellar';
 import { linkSide } from '../system/run-link.js';
 import { createLogReader, sumZones } from '../layers/log/reader.js';
 import { journalPlaces } from './journal-places.js';
 import { watchSleeps } from '../system/sleeps.js';
-import { keepRun } from './keep-run.js';
 import { linkable } from './page-link.js';
 
 /**
@@ -348,11 +347,8 @@ export function serveKeeper(port, options = {}){
     /** @type {import('@bottlify/cellar').Link | null} */
     let link = null;
     let watched = false;
-    /**
-     * @param {import('@bottlify/cellar').LinkEnd} end
-     * @param {import('@bottlify/cellar').LinkEnd['memory']} [memory]
-     */
-    const join = (end, memory = end.memory)=>{
+    /** @param {import('@bottlify/cellar').LinkEnd} end */
+    const join = end=>{
         link?.close();
         processes.clear();
         const handlers = { keeper: {
@@ -369,7 +365,7 @@ export function serveKeeper(port, options = {}){
                 if (places)
                 {
                     processes.set(id, createLogReader({
-                        memory: journalPlaces(places, memory) }));
+                        memory: journalPlaces(places, end.memory) }));
                 }
             },
             /**
@@ -377,11 +373,11 @@ export function serveKeeper(port, options = {}){
              * @param {number} [sleeps]  where it says what it sleeps on, where that is asked for
              */
             attach(places, sequenceBase, sleeps){
-                sleeps && !watched && watchSleeps({ memory }, sleeps, 'keeper');
+                sleeps && !watched && watchSleeps(end, sleeps, 'keeper');
                 watched ||= Boolean(sleeps);
                 // Drain the old journal once more before switching readers.
                 poll();
-                reader = createLogReader({ memory: journalPlaces(places, memory) });
+                reader = createLogReader({ memory: journalPlaces(places, end.memory) });
                 cursor = Math.max(cursor, reader.base?.() ?? 0, sequenceBase);
                 poll();
                 attached?.();
@@ -394,25 +390,12 @@ export function serveKeeper(port, options = {}){
         link.serve().catch(e=>console.error('log keeper: the page\'s link stopped:'
             + ` ${String(e?.stack ?? e)}`));
     };
-    /** @type {ReturnType<typeof keepRun> | null} */
-    let direct = null;
     if (port)
     {
         port.onmessage = ({ data })=>{
-            if (data?.type === 'direct')
-            {
-                direct?.close();
-                direct = keepRun(data.port, join, line=>link?.tell('page', 'stall', [line]));
-                return;
-            }
-            if (direct)
-            {
-                direct.receive(data);
-                return;
-            }
             if (data?.type === 'join')
             {
-                join(data.link ?? linkMemoryAt(data.memory, data.at).b);
+                join(data.link);
             }
         };
     }
@@ -453,9 +436,6 @@ export function serveKeeper(port, options = {}){
             {
                 port.onmessage = null;
             }
-            direct?.close();
-            direct = null;
-            processes.clear();
             link?.close();
             // Of the run's memory, both: a keeper on the page's own thread is held as long
             // as the page holds its app, and the run's memory would be with it.

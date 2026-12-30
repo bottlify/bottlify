@@ -41,7 +41,7 @@ import { encodeUtf16Into, utf16, utf16z } from './utf16.js';
 /**
  * @typedef {Pick<import('../../../system/port.js').PortMemory,
  *     'assert' | 'writeBytes' | 'readInto'> & {
- *     scanCString: (address: number, limit?: number) => { index: number },
+ *     scanCString: (address: number, limit?: number) => number,
  *     scanWideString: (address: number, limit?: number) => number }} TextMemory
  */
 /** @typedef {(address: number, text: string, room?: number,
@@ -159,7 +159,7 @@ const unitForUnit = (memory, unit)=>({
  */
 export function createTexts(memory, port){
     /** @param {number} address @param {number} limit */
-    const scan = (address, limit)=>memory.scanCString(address, limit).index;
+    const { scanCString: scan } = memory;
     return {
         A: textOf({
             wide: false,

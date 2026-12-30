@@ -813,7 +813,7 @@ export async function openImageFile(filesystem, blocks, path, refused){
             }
             else
             {
-                put(bytes.subarray(from, from + length), at);
+                put(bytes.subarray(from, from + length), at); // cold: a long name's
             }
         };
         function fill(){

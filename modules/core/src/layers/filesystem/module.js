@@ -188,6 +188,7 @@ const handedOut = (tree, components, path, fetch)=>{
                     for (let at = 0; at < size; at += PIECE_SIZE)
                     {
                         const length = Math.min(PIECE_SIZE, size - at);
+                        // cold: a piece of a saved file, a disk's write behind each
                         yield paged.sourced ? await read(at, length, buffer)
                             : paged.read(at, length, buffer);
                     }
@@ -208,6 +209,7 @@ const handedOut = (tree, components, path, fetch)=>{
             parts: { value: async function* (){
                 for (let at = 0; at < size; at += PIECE_SIZE)
                 {
+                    // cold: a piece of a saved file, a disk's write behind each
                     yield await read(at, Math.min(PIECE_SIZE, size - at));
                 }
             } },

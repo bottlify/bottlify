@@ -261,8 +261,7 @@ export function createStreaming(host){
      * pin may insist on its own -- and is handed over the way CBaseOutputPin
      * hands over the one it decided on.
      *
-     * @param {Source} source @param {number} peer @param {any} [thread]
-     * @returns {Promise<number>}
+     * @param {Source} source @param {number} peer @param {any} [thread] @returns {Promise<number>}
      */
     const connect = async(source, peer, thread = host.currentThread())=>{
         if (source.peer !== 0)

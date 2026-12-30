@@ -613,7 +613,7 @@ export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} }
          * @param {string} key @returns {'readonly' | 'readwrite' | 'image' | null}
          */
         mappedAs(key){
-            // A lookup must not copy the whole table on every CreateFile.
+            // cold: once a CreateFile, an iterator where it was a copy of every handle
             for (const handle of open)
             {
                 if (handle.key === key && !handle.closed && handle.section)

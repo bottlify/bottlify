@@ -189,5 +189,5 @@ export function countedUnits(guest){
         }
         return value;
     };
-    return { compare, hash };
+    return { compare, hash }; // cold: once a process
 }

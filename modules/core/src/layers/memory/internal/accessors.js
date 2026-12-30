@@ -93,9 +93,6 @@ const copyAt = (into, offset, part)=>{
  */
 const SCAN_CHUNK = 256;
 
-/** The scan table that marks nothing: only a terminator ends the walk. */
-const NO_BYTES = new Uint8Array(256);
-
 /**
  * A chunk begins and ends on a unit, but a frame may end on its low byte.
  * Carry only whether that byte was zero. Nonnegative answers are byte offsets.
@@ -121,28 +118,6 @@ function wideEnd(found, offset, bytes, from = 0, length = bytes.length){
     return ((offset + length) & 1) && bytes[from + length - 1] === 0 ? LOW_ZERO : -1;
 }
 const LOW_ZERO = -2;
-
-/**
- * @typedef {{ index: number, byte: number }} Match
- * @param {Uint8Array | Match} wanted @param {number} offset @param {Uint8Array} bytes
- * @param {number} [from] @param {number} [length]
- * @returns {Uint8Array | Match}
- */
-function findByte(wanted, offset, bytes, from = 0, length = bytes.length){
-    if (!(wanted instanceof Uint8Array))
-    {
-        return wanted;
-    }
-    for (let i = 0; i < length; i++)
-    {
-        const byte = bytes[from + i];
-        if (byte === 0 || wanted[byte] !== 0)
-        {
-            return { index: offset + i, byte };
-        }
-    }
-    return wanted;
-}
 
 /**
  * @param {number} found @param {number} offset @param {Uint8Array} bytes
@@ -862,32 +837,13 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         },
 
         /**
-         * The scan form of the same walk: the first byte a table marks, or the
-         * terminator, whichever comes first, as an index and the byte itself.
+         * An ANSI string's bytes before its terminator, no text made of them.
          *
-         * For the C functions whose answer sits near the front of a string that
-         * is not near -- a span, a search -- and for the ones that want the
-         * string's length rather than its text. readCString answers those too,
-         * but only by materialising the whole string as a JS string first: a
-         * copy, a decode and a byte of garbage collection per character, for a
-         * caller that was only ever going to look at the first few.
-         *
-         * @param {number} address
-         * @param {number} limit    Refuses to scan past this many bytes.
-         * @param {Uint8Array} wanted  Byte values that end the scan, nonzero at
-         *     the ones that do. The terminator ends it whether marked or not.
-         * @returns {{ index: number, byte: number }}
+         * @param {number} address @param {number} [limit]  Refuses to scan past this many bytes.
          */
-        scanCString(address, limit = 4096, wanted = NO_BYTES){
-            if (wanted === NO_BYTES)
-            {
-                const end = scan('NUL', 1, address, limit, narrowEnd, -1);
-                return { index: scannedFrom + end, byte: 0 };
-            }
-            const found = /** @type {{ index: number, byte: number }} */ (
-                scan('NUL', 1, address, limit, findByte, wanted));
-            found.index += scannedFrom;
-            return found;
+        scanCString(address, limit = 4096){
+            const end = scan('NUL', 1, address, limit, narrowEnd, -1);
+            return scannedFrom + end;
         },
 
         /**

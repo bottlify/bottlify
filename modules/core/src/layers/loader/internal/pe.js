@@ -175,10 +175,8 @@ export function parsePe(bytes, { wide = false, bits: processBits } = {}){
  * A file read by offset where it lies: `at` answers `length` bytes from `offset`, fewer
  * past its end; `length` is its size. Bytes of the host's own are one (`fileBytes`); a
  * file of the volume read in place another, with no host array the size of the file.
- *
- * A reader can also fill a caller's range directly, with zeros past EOF.
- * withTable lends a reader for a single synchronous table scan. Its scratch
- * bytes expire at the next read. Never use it for the mapped image.
+ * `readInto` fills a caller's range, zeros past its end; `withTable` lends a reader for
+ * one synchronous scan of a table, its bytes good until the next read.
  * @typedef {{ length: number, at: (offset: number, length: number) => Uint8Array,
  *     readInto?: (offset: number, into: Uint8Array) => void,
  *     withTable?: <T>(read: (table: FileBytes) => T) => T }} FileBytes

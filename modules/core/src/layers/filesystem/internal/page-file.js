@@ -1164,6 +1164,7 @@ export function createPageFileStore(pageFile){
             {
                 throw new RangeError('page file: read buffer too small');
             }
+            // cold: a view for a file's last piece alone
             const out = into ? into.length === span ? into : into.subarray(0, span)
                 : new Uint8Array(span);
             // A reused buffer also needs the zeroes between and past pieces.

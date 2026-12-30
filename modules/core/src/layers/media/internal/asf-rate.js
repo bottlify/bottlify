@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { bufferPort } from '../../../system/port.js';
+
 /**
  * Some ASF demuxers report the millisecond clock as the video frame rate.
  * Recover the cadence from successive starts of video objects, ignoring
@@ -30,10 +32,9 @@ export function asfRate(file){
         }
         read += n;
     }
-    /** @param {number} at */
-    const u32 = at=>view.getUint32(at, true);
-    const end = u32(16);
-    if (u32(0) !== 0x75b22630 || end < 30 || end + 50 > limit || u32(end) !== 0x75b22636)
+    const { u32: dword } = bufferPort(data);
+    const end = dword(16);
+    if (dword(0) !== 0x75b22630 || end < 30 || end + 50 > limit || dword(end) !== 0x75b22636)
     {
         return 0;
     }
@@ -41,16 +42,16 @@ export function asfRate(file){
     let video = 0;
     for (let at = 30; at + 24 <= end;)
     {
-        const size = u32(at + 16);
+        const size = dword(at + 16);
         if (size < 24 || at + size > end)
         {
             return 0;
         }
-        if (u32(at) === 0x8cabdca1 && size >= 104 && u32(at + 92) === u32(at + 96))
+        if (dword(at) === 0x8cabdca1 && size >= 104 && dword(at + 92) === dword(at + 96))
         {
-            packet = u32(at + 92);
+            packet = dword(at + 92);
         }
-        if (u32(at) === 0xb7dc0791 && size >= 78 && u32(at + 24) === 0xbc19efc0)
+        if (dword(at) === 0xb7dc0791 && size >= 78 && dword(at + 24) === 0xbc19efc0)
         {
             video = data[at + 72] & 127;
         }
@@ -80,9 +81,9 @@ export function asfRate(file){
         {
             const extra = data[pos + 6];
             if (extra >= 8 && pos + 7 + extra <= at + packet
-                && (data[pos] & 127) === video && u32(pos + 2) === 0)
+                && (data[pos] & 127) === video && dword(pos + 2) === 0)
             {
-                const ms = u32(pos + 11);
+                const ms = dword(pos + 11);
                 if (last >= 0 && ms - last >= 4 && ms - last <= 200)
                 {
                     steps.push(ms - last);

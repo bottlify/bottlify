@@ -28,13 +28,12 @@ import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { journalPlaces } from './journal-places.js';
 import { framesByClock, watchStalls } from './stall-watch.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
-import { meterClock } from './frame-clock.js';
 import { openPageEnd } from './page-link.js';
 import { sayLeaving } from '../system/leaving.js';
 import { receivedVolume } from './exit-volume.js';
 import { tellOpen } from '../system/link-tell.js';
 import { errorText } from '../system/error-text.js';
-import { linkMemoryAt, openLink } from '@bottlify/cellar';
+import { openLink } from '@bottlify/cellar';
 import { callInParts } from '../system/answer-parts.js';
 import { linkSide } from '../system/run-link.js';
 
@@ -96,14 +95,9 @@ function openKeeper(given, failed){
     port.addEventListener?.('error', failed);
     port.addEventListener?.('messageerror', failed);
     return {
-        /** @param {any} message @param {MessagePort[]} [ports] */
-        send(message, ports = []){
-            port.postMessage(message, ports);
-        },
         /** @param {import('@bottlify/cellar').LinkEnd} link */
         join(link){
-            port.postMessage({ type: 'join', memory: link.memory,
-                at: link.out.control.byteOffset });
+            port.postMessage({ type: 'join', link });
         },
         close(){
             port.removeEventListener?.('error', failed);
@@ -118,7 +112,6 @@ function openKeeper(given, failed){
 
 /**
  * @typedef {Object} RemoteAppOptions
- * @property {AbortSignal} [startSignal]  Cancel an unfinished start on a dedicated worker.
  * @property {any} worker
  *     The worker running `engine.worker.js`, or any port that answers like it.
  *     The caller's to end: disposing the application leaves the worker ready
@@ -155,7 +148,6 @@ export async function createRemoteApp(wiring){
     // A controller lives as long as its canvas. Do not retain the input file
     // through the callbacks that only need the run's export mode.
     const collect = Boolean(options.collectOnExit);
-    const hasSpeaker = Boolean(options.audio?.drained);
     /** What crossed, by kind: the cost of the page's own tooling, counted. */
     const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0,
         'log-memory': 0,
@@ -248,10 +240,7 @@ export async function createRemoteApp(wiring){
         {
             traffic.request++;
             onLink(link=>{
-                // A separate control link has no guest arena for oversized replies.
-                const parts = TELLS.test(method) || (isolate && (method === 'run'
-                    || method === 'files.read' || method === 'files.list'));
-                (parts ? callInParts(link, 'engine', 'told', [method, args])
+                (TELLS.test(method) ? callInParts(link, 'engine', 'told', [method, args])
                     : link.call('engine', 'request', [method, args])).then(value=>{
                     traffic.answer++;
                     resolve(value);
@@ -324,9 +313,6 @@ export async function createRemoteApp(wiring){
     /** @type {import('@bottlify/cellar').Link | null} */
     let keeperLink = null;
     let keeperGone = false;
-    /** @type {Uint8Array | null} */
-    let meter = null;
-    let speakerId = 0;
     /** Ends the watch for stops (`sleeps`). @type {(() => void) | null} */
     let watching = null;
     const keeper = openKeeper(givenKeeper, e=>{
@@ -335,17 +321,6 @@ export async function createRemoteApp(wiring){
         pageLoss('the log keeper failed')(e?.message ?? e);
     });
 
-    // Only the two workers get the ends of this channel. The window sees
-    // neither the run's memory nor a journal view into its backing store.
-    const isolate = options.isolatePage && 'send' in keeper && !worker.startLocal;
-    /** @param {any} message @param {MessagePort[]} [ports] */
-    const tellKeeper = (message, ports = [])=>{
-        if (gone || keeperGone || !('send' in keeper))
-        {
-            throw refused('keeper');
-        }
-        keeper.send(message, ports);
-    };
     /**
      * @param {string} name
      * @param {unknown[]} [args]
@@ -411,27 +386,18 @@ export async function createRemoteApp(wiring){
         }
         if (message.type === 'page-link')
         {
-            const { memory, pageAt, keeperAt } = message;
-            const end = linkMemoryAt(memory, pageAt).b;
-            const journalLink = linkMemoryAt(memory, keeperAt);
+            const memory = /** @type {WebAssembly.Memory} */ (message.end.memory);
             leaving = ()=>sayLeaving(memory, message.leaving);
             watching?.();
-            watching = message.sleeps && memory instanceof WebAssembly.Memory ? watchStalls({
-                memory, at: message.sleeps, shown: framesByClock(memory, message.sleeps),
-                say: line=>{
+            watching = message.sleeps ? watchStalls({ memory, at: message.sleeps,
+                shown: framesByClock(memory, message.sleeps), say: line=>{
                     console.warn(`stall: ${line}`);
                     request('note', ['stall', line]).catch(()=>{});
                 } }) : null;
             // The first journal can already be waiting when the page begins serving.
             keeperLink?.close();
-            const keeperSide = linkSide({ handlers: { page: {
-                /** @param {string} line */
-                stall(line){
-                    console.warn(`stall: ${line}`);
-                    request('note', ['stall', line]).catch(()=>{});
-                },
-            } }, lost: pageLoss('the log keeper\'s link') });
-            const toKeeper = keeperSide.open(openLink(journalLink.a, keeperSide.handlers));
+            const keeperSide = linkSide({ handlers: {}, lost: pageLoss('the log keeper\'s link') });
+            const toKeeper = keeperSide.open(openLink(message.keeper.a, keeperSide.handlers));
             toKeeper.serve().catch(pageLoss('the log keeper\'s link stopped'));
             keeperLink = toKeeper;
             let joined = false;
@@ -443,10 +409,7 @@ export async function createRemoteApp(wiring){
                 }
                 if (!joined)
                 {
-                    if (!isolate)
-                    {
-                        keeper.join(journalLink.b);
-                    }
+                    keeper.join(message.keeper.b);
                     joined = true;
                 }
                 else
@@ -454,11 +417,11 @@ export async function createRemoteApp(wiring){
                     traffic['log-memory']++;
                 }
                 const ready = toKeeper.call('keeper', 'attach', [places, base, message.sleeps]);
-                latestLog = isolate ? null : journalPlaces(places, memory);
+                latestLog = journalPlaces(places, message.end.memory);
                 await ready;
             };
             pageLink?.close();
-            const link = openPageEnd(end, told, pageLoss('the engine link'), journal,
+            const link = openPageEnd(message.end, told, pageLoss('the engine link'), journal,
                 async(id, places)=>void await toKeeper.call('keeper', 'process', [id, places]));
             pageLink = link;
             for (const use of beforeLink.splice(0))
@@ -530,14 +493,12 @@ export async function createRemoteApp(wiring){
             keeperLink = null;
             latestLog = null;
             runTable = null;
-            meter = null;
             audio = null;
             beforeLink.length = 0;
             handlers.clear();
             sinks.clear();
         }
     };
-    const cancelled = ()=>release(new Error('the cancelled start was disposed'));
     worker.onmessage = receive;
     worker.onerror = failed;
     /** @type {import('./messages.js').Started} */
@@ -545,8 +506,6 @@ export async function createRemoteApp(wiring){
     let running = false;
     try
     {
-        wiring.startSignal?.throwIfAborted();
-        wiring.startSignal?.addEventListener('abort', cancelled, { once: true });
         if (page && typeof page.addEventListener === 'function')
         {
             const tellSeen = ()=>tell('visibility', Boolean(page.hidden));
@@ -569,25 +528,11 @@ export async function createRemoteApp(wiring){
         }
 
         const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;
-        const channels = isolate ? new MessageChannel() : null;
-        try
-        {
-            if (channels)
-            {
-                tellKeeper({ type: 'direct', port: channels.port1 }, [channels.port1]);
-            }
-            started = await request('start',
-                [options, offscreen, ...channels ? [channels.port2] : []],
-                [...transfer, ...channels ? [channels.port2] : [],
-                    ...((!worker.startLocal || transfer.length)
-                    && offscreen && offscreen !== canvas
-                        ? [offscreen] : [])]);
-        }
-        finally
-        {
-            channels?.port1.close();
-            channels?.port2.close();
-        }
+        started = await request('start',
+            [options, offscreen],
+            [...transfer, ...((!worker.startLocal || transfer.length)
+                && offscreen && offscreen !== canvas
+                ? [offscreen] : [])]);
 
         running = true;
         // The engine subscribed for what was asked before the start: an event it
@@ -613,10 +558,6 @@ export async function createRemoteApp(wiring){
         }
         release(new Error('the failed start was disposed'));
         throw e;
-    }
-    finally
-    {
-        wiring.startSignal?.removeEventListener('abort', cancelled);
     }
     const capacity = options.log?.capacity || MIRROR_CAPACITY;
 
@@ -728,18 +669,7 @@ export async function createRemoteApp(wiring){
         /** @returns {Promise<{ count: number, history: import('./messages.js').Presented[] | null,
          *     notRecorded?: string }>}  no history where the graphics worker shows the frames */
         presented: ()=>request('presented'),
-        async frameClock(){
-            if (!isolate)
-            {
-                return request('frameClock');
-            }
-            if (!meter)
-            {
-                meter = meterClock();
-                tellKeeper({ type: 'meter', clock: meter });
-            }
-            return meter;
-        },
+        frameClock: ()=>request('frameClock'),
 
         /**
          * An engine's account of where the guest ran, by address, weighted by
@@ -927,24 +857,6 @@ export async function createRemoteApp(wiring){
         },
 
         soundOutput(){
-            if (isolate && hasSpeaker)
-            {
-                return {
-                    /** @param {MessagePort} port */
-                    connectPort(port){
-                        const id = ++speakerId;
-                        tellKeeper({ type: 'speaker', id, port }, [port]);
-                        /** @param {string} type */
-                        const notify = type=>{
-                            if (!gone && !keeperGone)
-                            {
-                                tellKeeper({ type, id });
-                            }
-                        };
-                        return { close: ()=>notify('close'), stopped: ()=>notify('stopped') };
-                    },
-                };
-            }
             const { output } = sound();
             if (!output)
             {

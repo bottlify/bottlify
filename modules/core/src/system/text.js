@@ -156,7 +156,7 @@ export function utf8Range(bytes, from, length){
         }
         return utf8Decoder.decode(input);
     }
-    return utf8.decode(bytes.subarray(from, from + length));
+    return utf8.decode(bytes.subarray(from, from + length)); // cold: longer than a name
 }
 
 /** UTF-16, low byte first: a wide string's bytes. A leading byte order mark is dropped. */
@@ -285,7 +285,7 @@ function appendAnsi(text, offset, bytes, from = 0, length = bytes.byteLength){
         }
         return text + decodeAnsiBytes(input);
     }
-    return text + decodeAnsiBytes(bytes.subarray(from, from + length));
+    return text + decodeAnsiBytes(bytes.subarray(from, from + length)); // cold: longer than a name
 }
 
 /**

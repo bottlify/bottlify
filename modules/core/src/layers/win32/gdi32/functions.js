@@ -145,6 +145,32 @@ const MM_ANISOTROPIC = 8;
 /** The two modes in which the program, not the mode, decides the extents. */
 const SCALABLE_MAP_MODES = new Set([MM_ISOTROPIC, MM_ANISOTROPIC]);
 
+/** A pen's of no dashes of its own. @type {readonly number[]} */
+const NO_DASHES = Object.freeze([]);
+
+/**
+ * A pen's dashes as the program lists them; none for a list it cannot have: a geometric pen's
+ * are none negative and not all nothing.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {number} at @param {number} count
+ * @param {boolean} geometric @returns {readonly number[]}
+ */
+function dashesAt(guest, at, count, geometric){
+    const dashes = [];
+    let longest = 0;
+    for (let index = 0; index < count; index++)
+    {
+        const dash = guest.i32(at + index * 4);
+        if (geometric && dash < 0)
+        {
+            return NO_DASHES;
+        }
+        longest = Math.max(longest, dash);
+        dashes.push(dash);
+    }
+    return geometric && longest === 0 ? NO_DASHES : dashes;
+}
+
 /**
  * A right-to-left layout: the device is read from its right edge, x mapped
  * to width - 1 - x after everything else, and the mode reads MM_ANISOTROPIC
@@ -3417,13 +3443,11 @@ export function createGdiFunctions(host){
                 const geometric = ((style >>> 0) & PS_TYPE_MASK) === PS_GEOMETRIC;
                 const user = kind === PS_USERSTYLE;
                 const entries = user && count <= 16 && dashes !== 0
-                    ? Array.from({ length: count }, (_, index)=>guest.i32(dashes + index * 4)) : [];
+                    ? dashesAt(guest, dashes, count, geometric) : NO_DASHES;
                 if (wholeAddress(brush) === 0 || kind > PS_ALTERNATE
                     || (!geometric && (kind !== PS_NULL && width !== 1 || kind === PS_INSIDEFRAME))
                     || (geometric && kind === PS_ALTERNATE)
-                    || (user ? entries.length === 0 || geometric
-                        && (entries.some(entry=>entry < 0) || entries.every(entry=>entry === 0))
-                        : count !== 0))
+                    || (user ? entries.length === 0 : count !== 0))
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;

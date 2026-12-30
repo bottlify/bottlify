@@ -302,6 +302,7 @@ export function openSleeps(memory, at){
             if (index >= words.length)
             {
                 const end = (index + 1) * 4;
+                // cold: at a growth
                 if (end > bufferNow(memory).byteLength)
                 {
                     return null;

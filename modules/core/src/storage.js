@@ -410,10 +410,8 @@ export function opfsSession(key, directory){
     const buffers = {};
 
     /**
-     * An entry: its header, then the file's bytes in the parts its store keeps
-     * them in. A file an installer writes a piece at a time is in every save
-     * while it grows, and joining it into one array, then into a record, made
-     * two copies of all of it each time.
+     * An entry: its header, then the file's bytes in the parts its store keeps them in. Joined
+     * into one array, then a record, a file an installer grows was copied twice at each save.
      *
      * @param {any} folder @param {string} path
      * @param {Uint8Array | { bytes: Uint8Array,

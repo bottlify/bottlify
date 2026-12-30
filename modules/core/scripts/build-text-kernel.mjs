@@ -6,7 +6,7 @@
 
 import wabt from 'wabt';
 import { readFile, writeFile } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../../../tools/lib/common.mjs';
 
 const target = new URL('../src/system/text-kernel.bytes.js', import.meta.url);
 
@@ -44,7 +44,7 @@ export async function buildTextKernel(){
     return body;
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)
+if (isMain(import.meta.url))
 {
     await writeFile(target, await buildTextKernel());
 }

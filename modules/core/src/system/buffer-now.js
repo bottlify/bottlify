@@ -41,6 +41,7 @@ export function growthOf(memory){
         const buffer = memory.buffer;
         if (buffer === seen)
         {
+            // cold: the length of a growable buffer alone, which no engine gives a run yet
             if (!tracksLength || buffer.byteLength === length)
             {
                 return false;
@@ -54,7 +55,7 @@ export function growthOf(memory){
         }
         if (tracksLength)
         {
-            length = buffer.byteLength;
+            length = buffer.byteLength; // cold: at a growth
         }
         return true;
     };
