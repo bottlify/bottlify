@@ -293,7 +293,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [maxQueued]        Candidates kept waiting at most; past it the coldest,
  *     oldest is evicted (the interpreter notes it again should it get hot). Default 8192.
  * @property {number} [missThreshold]    Untranslated exits to one address before the engine
- *     queues it as a candidate of its own. Default 256.
+ *     queues it as a candidate of its own. Default 64.
  * @property {('x87' | 'mmx' | 'sse')[]} [leaveOut]  Instruction classes the translator leaves
  *     to the other executor (a region exits before one), so a defect can be localised by
  *     class from a run; a run with any class left out keeps no translation store. Default none.
